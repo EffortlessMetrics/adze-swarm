@@ -43,7 +43,7 @@ advisory step is therefore never an obstacle to landing PRs.
 | `ripr.toml` | analysis mode, severities, suppression ledger pointer |
 | `policy/ripr-suppressions.toml` | per-path suppressions with owner/expiry |
 
-Severities are pinned to `notice` / `warning`. There is no `error`
+Severities are pinned to `note` / `warning`. There is no `error`
 severity in the adze configuration; ripr is advisory by policy and by
 config, not just by workflow flag.
 
