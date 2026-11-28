@@ -5,31 +5,25 @@
 # mutants; do not use mutation-runtime language ("killed" / "survived")
 # when reading or writing ripr policy.
 #
-# This config keeps ripr advisory: every severity is "notice" or "warning",
-# and `[policy] fail_on = []` ensures the workflow never blocks merge.
+# This config keeps ripr advisory: severities stay at note/warning level,
+# so the workflow never blocks merge.
 #
 # See docs/ci/ripr.md.
 
-schema_version = "1.0"
-
 [analysis]
-mode = "diff"
+mode = "draft"
 
-[policy]
-fail_on = []
-
-[report]
+[reports]
 max_related_tests = 8
-include_context = true
 
-[severity]
-exposed = "notice"
+[severity.findings]
+exposed = "note"
 weakly_exposed = "warning"
 reachable_unrevealed = "warning"
-no_static_path = "notice"
-infection_unknown = "notice"
-propagation_unknown = "notice"
-static_unknown = "notice"
+no_static_path = "note"
+infection_unknown = "note"
+propagation_unknown = "note"
+static_unknown = "note"
 
 [suppressions]
 path = "policy/ripr-suppressions.toml"
