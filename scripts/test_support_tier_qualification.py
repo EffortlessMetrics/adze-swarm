@@ -86,7 +86,7 @@ if case == "doc_failure" and "--doc" in argv:
 
 class SupportedQualificationControls(unittest.TestCase):
     def run_case(self, case: str):
-        with tempfile.TemporaryDirectory(prefix="adze qualification λ ") as temporary:
+        with tempfile.TemporaryDirectory(prefix="adze qualification λ ", ignore_cleanup_errors=True) as temporary:
             root = Path(temporary)
             (root / "scripts/lib").mkdir(parents=True)
             for relative in (
@@ -99,15 +99,15 @@ class SupportedQualificationControls(unittest.TestCase):
             # production environment switch or bypass is introduced.
             (root / "scripts/test_support_tier_qualification.py").write_text(
                 "import os\nraise SystemExit(23 if os.environ['QUALIFICATION_CASE'] "
-                "== 'contract_failure' else 0)\n", encoding="utf-8"
+                "== 'contract_failure' else 0)\n", encoding="utf-8", newline="\n"
             )
             formatter = root / "scripts/fmt-workspace.sh"
-            formatter.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            formatter.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8", newline="\n")
             formatter.chmod(0o755)
             binary_dir = root / "bin"
             binary_dir.mkdir()
             cargo = binary_dir / "cargo"
-            cargo.write_text(FAKE_CARGO, encoding="utf-8")
+            cargo.write_text(FAKE_CARGO, encoding="utf-8", newline="\n")
             cargo.chmod(0o755)
             calls = root / "cargo-calls.jsonl"
             result = subprocess.run(
