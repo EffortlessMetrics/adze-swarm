@@ -1,0 +1,213 @@
+//! Actual Linux descendant-warden contracts for #1066.
+//!
+//! The warden is the real `adze` binary re-executed through its pre-clap
+//! bootstrap, so these controls prove the shipped entry point, not a
+//! test-only helper. Production runner capture and cache admission are not
+//! switched to this backend here.
+#![cfg(target_os = "linux")]
+
+#[path = "../src/runner_warden.rs"]
+#[allow(dead_code)] // warden_entry is exercised through the real CLI binary
+mod runner_warden;
+
+use runner_warden::{
+    Terminal, TerminalKind, WardenError, WardenPolicy, WardenRequest, decode_terminal,
+    encode_terminal_for_test,
+};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+fn policy() -> WardenPolicy {
+    WardenPolicy {
+        stdout_bytes: 8192,
+        stderr_bytes: 8192,
+        total_timeout: Duration::from_secs(5),
+        cleanup_timeout: Duration::from_secs(2),
+    }
+}
+
+fn warden_exe() -> PathBuf {
+    assert_cmd::cargo::cargo_bin!("adze").to_path_buf()
+}
+
+fn shell_request(script: &str) -> WardenRequest {
+    WardenRequest {
+        program: OsString::from("/bin/sh"),
+        args: vec![OsString::from("-c"), OsString::from(script)],
+        env: Vec::new(),
+        cwd: None,
+    }
+}
+
+fn capture(
+    request: WardenRequest,
+    policy: WardenPolicy,
+) -> Result<runner_warden::WardenOutput, WardenError> {
+    runner_warden::capture_with_warden(&request, policy, &warden_exe())
+}
+
+fn read_pid(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn assert_not_running(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Ok(stat) => {
+                let state = stat.rsplit_once(") ").unwrap().1.chars().next().unwrap();
+                if matches!(state, 'Z' | 'X') {
+                    return;
+                }
+            }
+            other => panic!("cannot inspect descendant {pid}: {other:?}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "descendant {pid} is still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn test_warden_preserves_bytes_and_natural_nonzero_status() {
+    let output = capture(
+        shell_request("printf 'out \\377'; printf 'err' >&2; exit 7"),
+        policy(),
+    )
+    .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"out \xff");
+    assert_eq!(output.stderr, b"err");
+    assert!(output.terminal.descendants_exhausted);
+    assert_eq!(output.terminal.kind, TerminalKind::Natural);
+}
+
+#[test]
+fn test_warden_exhausts_setsid_escapee_after_leader_exit() {
+    let temp = tempfile::tempdir().unwrap();
+    let pid_file = temp.path().join("escapee.pid");
+    let mut request = shell_request(
+        "setsid sleep 30 >/dev/null 2>&1 & printf '%s' \"$!\" > \"$PID_FILE\"; printf done; exit 0",
+    );
+    request.env.push((
+        OsString::from("PID_FILE"),
+        pid_file.clone().into_os_string(),
+    ));
+    let started = Instant::now();
+    let output = capture(request, policy()).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "warden waited for the escapee's lifetime"
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"done");
+    assert!(output.terminal.descendants_exhausted);
+    assert!(
+        output.terminal.reaped_descendants >= 1,
+        "{:?}",
+        output.terminal
+    );
+    assert_not_running(read_pid(&pid_file));
+}
+
+#[test]
+fn test_warden_exhausts_double_forked_daemon_holding_stdout() {
+    let temp = tempfile::tempdir().unwrap();
+    let pid_file = temp.path().join("daemon.pid");
+    let mut request = shell_request(
+        "setsid sh -c 'sleep 30 & printf \"%s\" \"$!\" > \"$PID_FILE\"' & while [ ! -s \"$PID_FILE\" ]; do sleep 0.01; done; printf ready; exit 0",
+    );
+    request.env.push((
+        OsString::from("PID_FILE"),
+        pid_file.clone().into_os_string(),
+    ));
+    let started = Instant::now();
+    let output = capture(request, policy()).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(output.status.success());
+    assert!(output.terminal.descendants_exhausted);
+    assert_not_running(read_pid(&pid_file));
+}
+
+#[test]
+fn test_warden_deadline_is_not_a_natural_success() {
+    let limits = WardenPolicy {
+        total_timeout: Duration::from_millis(600),
+        cleanup_timeout: Duration::from_secs(2),
+        ..policy()
+    };
+    let started = Instant::now();
+    let error = capture(shell_request("exec sleep 30"), limits).unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        matches!(
+            error,
+            WardenError::Deadline {
+                natural_status: None
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn test_warden_leaves_unrelated_child_running() {
+    struct ReapOnDrop(Child);
+    impl Drop for ReapOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut outsider = ReapOnDrop(Command::new("sleep").arg("30").spawn().unwrap());
+    let output = capture(shell_request("printf ok"), policy()).unwrap();
+    assert_eq!(output.stdout, b"ok");
+    assert!(
+        outsider.0.try_wait().unwrap().is_none(),
+        "unrelated child was terminated"
+    );
+}
+
+#[test]
+fn test_terminal_frame_rejects_truncation_bad_checksum_and_wrong_nonce() {
+    let terminal = Terminal {
+        kind: TerminalKind::Natural,
+        nonce: [7u8; 16],
+        leader_raw_status: Some(7 << 8),
+        descendants_exhausted: true,
+        reaped_descendants: 2,
+    };
+    let frame = encode_terminal_for_test(&terminal);
+    assert_eq!(decode_terminal(&frame, &[7u8; 16]).unwrap(), terminal);
+    assert!(decode_terminal(&frame[..frame.len() - 1], &[7u8; 16]).is_err());
+    let mut corrupted = frame.clone();
+    corrupted[40] ^= 0xff;
+    assert!(decode_terminal(&corrupted, &[7u8; 16]).is_err());
+    assert!(decode_terminal(&frame, &[8u8; 16]).is_err());
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    assert!(decode_terminal(&trailing, &[7u8; 16]).is_err());
+}
+
+#[test]
+fn test_real_cli_warden_bootstrap_rejects_missing_request_fd() {
+    let output = Command::new(warden_exe())
+        .args(["__adze_warden_v1", "3", "4"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(runner_warden::WARDEN_SETUP_EXIT),
+        "{output:?}"
+    );
+}
