@@ -295,9 +295,10 @@ fn resolve_symbol_inner(
             for member in seq {
                 let cardinality =
                     resolve_symbol_inner(grammar, member, visiting, exclude_anonymous, cache);
-                // Epsilon members contribute no child; they do not make a
-                // sequence multiple nor affect its target set.
+                // Members with no targets contribute no child, but a
+                // recursive occurrence still marks the sequence multiple.
                 if cardinality.targets.is_empty() {
+                    combined.multiple |= cardinality.multiple;
                     continue;
                 }
                 presentable += 1;
@@ -328,7 +329,14 @@ fn resolve_symbol_inner(
             if let Some(origin) = grammar.optional_origins.get(id) {
                 if visiting.contains(id) {
                     cache.cycle_fallbacks += 1;
-                    return TargetSet::leaf(symbol);
+                    // The enclosing frame is already computing this helper's
+                    // targets; a recursive occurrence adds repetition, not a
+                    // leaf reference to a rule that gets no node type.
+                    return TargetSet {
+                        optional: false,
+                        multiple: true,
+                        targets: Vec::new(),
+                    };
                 }
                 visiting.push(*id);
                 let present = origin.present.clone();
@@ -359,7 +367,16 @@ fn resolve_symbol_inner(
             }
             if visiting.contains(id) {
                 cache.cycle_fallbacks += 1;
-                return TargetSet::leaf(symbol);
+                // As above: recursion into a transparent rule contributes
+                // the enclosing frame's targets with repetition, never a
+                // dangling leaf for a hidden rule with no node type. A
+                // declared supertype or named rule never reaches here: it
+                // returns as a leaf before this guard.
+                return TargetSet {
+                    optional: false,
+                    multiple: true,
+                    targets: Vec::new(),
+                };
             }
             if let Some(cached) = cache.entries.get(&(*id, exclude_anonymous)) {
                 return cached.clone();
@@ -1179,6 +1196,70 @@ mod tests {
             .map(|t| t["type"].as_str().unwrap())
             .collect();
         assert_eq!(subtype_types, vec!["item", "other"]);
+    }
+
+    #[test]
+    fn test_recursive_hidden_rule_expands_without_dangling_reference() {
+        use crate::node_types::NodeTypesGenerator;
+
+        let mut grammar = Grammar::new("recursive-hidden".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".to_string())),
+        );
+        for (id, name) in [
+            (20u16, "node"),
+            (21, "_list"),
+            (22, "item"),
+            (24, "expr"),
+            (25, "holder"),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        grammar.fields.insert(FieldId(1), "value".to_string());
+        let mut pid = 0u16;
+        let nt = |id: u16| Symbol::NonTerminal(SymbolId(id));
+        // node -> _list (unfielded child through recursive hidden rule)
+        add_rule(&mut grammar, &mut pid, 20, vec![nt(21)], vec![]);
+        // expr (supertype) -> _list; holder -> value:_list
+        add_rule(&mut grammar, &mut pid, 24, vec![nt(21)], vec![]);
+        grammar.supertypes.push(SymbolId(24));
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            25,
+            vec![nt(21)],
+            vec![(FieldId(1), 0)],
+        );
+        // _list -> item item _list | item (recursive, multi-symbol: Opaque)
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            21,
+            vec![nt(22), nt(22), nt(21)],
+            vec![],
+        );
+        add_rule(&mut grammar, &mut pid, 21, vec![nt(22)], vec![]);
+        assert_eq!(aux_shape(&grammar, SymbolId(21)), AuxShape::Opaque);
+        add_rule(&mut grammar, &mut pid, 22, vec![term(1)], vec![]);
+
+        let children = child_semantics_for_grammar(&grammar);
+        let node_children = children
+            .get(&SymbolId(20))
+            .expect("node must have expanded children");
+        assert_eq!(node_children.targets, vec![nt(22)]);
+        assert!(node_children.multiple, "recursive list yields many items");
+        assert!(node_children.required);
+
+        let fields = field_semantics_for_grammar(&grammar);
+        let value = field(&fields, 25, "value");
+        assert_eq!(value.targets, vec![nt(22)]);
+        assert!(value.multiple);
+        let subtypes = subtype_semantics_for_grammar(&grammar);
+        assert_eq!(subtypes.get(&SymbolId(24)), Some(&vec![nt(22)]));
+
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        assert!(!json.contains("_list"), "dangling _list reference: {json}");
     }
 
     #[test]
