@@ -66,51 +66,62 @@ fn leaf(symbol: &Symbol) -> Option<SymbolId> {
 /// helper with a recognized composite shape (`Choice`, `Optional` via its
 /// choice-with-epsilon form, `Repeat`, or `RepeatOne`). Hand-written rules
 /// with the same shape are also denied, which is safe: denial never
-/// invents a target. Leaf repeat items are not included.
+/// invents a target. Leaf repeat items are not included: a named
+/// nonterminal item is a user leaf even if its alternatives are
+/// choice-shaped, and owners are checked across every alternative.
 #[must_use]
 pub fn unadmitted_nested_repeat_owners(grammar: &Grammar) -> Vec<SymbolId> {
     use crate::field_schema::{AuxShape, aux_shape};
     let mut denied = Vec::new();
     for (owner, rules) in &grammar.rules {
-        if rules.len() != 1 {
-            continue;
-        }
-        let rule = &rules[0];
-        let is_denied = rule.fields.iter().any(|(field, position)| {
-            if !grammar.fields.contains_key(field) {
-                return false;
-            }
-            let Some(Symbol::NonTerminal(helper)) = rule.rhs.get(*position) else {
-                return false;
-            };
-            let Some(carrier) = grammar.rules.get(helper) else {
-                return false;
-            };
-            // Carrier must be a repeat: one epsilon alternative plus one
-            // self-recursive alternative. A wider recursive alternative
-            // is a sequence item, itself composite.
-            let has_empty = carrier
-                .iter()
-                .any(|alt| alt.rhs.is_empty() || alt.rhs == [Symbol::Epsilon]);
-            if !has_empty {
-                return false;
-            }
-            carrier.iter().any(|alt| {
-                match alt.rhs.as_slice() {
-                    [Symbol::NonTerminal(head), item] if head == helper => {
-                        match item {
-                            // A leaf item is an ordinary (rev3-candidate) repeat.
-                            Symbol::Terminal(_) | Symbol::External(_) => false,
-                            Symbol::NonTerminal(inner) => {
-                                *inner != *helper
-                                    && !matches!(aux_shape(grammar, *inner), AuxShape::Opaque)
-                            }
-                            _ => true,
-                        }
-                    }
-                    [Symbol::NonTerminal(head), ..] if head == helper => true,
-                    _ => false,
+        // Any alternative can carry the fielded nested repeat; admission
+        // (`for_grammar`) only certifies single-rule owners, but denial
+        // must not silently downgrade a multi-alternative owner to
+        // facts-only `Unavailable`.
+        let is_denied = rules.iter().any(|rule| {
+            rule.fields.iter().any(|(field, position)| {
+                if !grammar.fields.contains_key(field) {
+                    return false;
                 }
+                let Some(Symbol::NonTerminal(helper)) = rule.rhs.get(*position) else {
+                    return false;
+                };
+                let Some(carrier) = grammar.rules.get(helper) else {
+                    return false;
+                };
+                // Carrier must be a repeat: one epsilon alternative plus one
+                // self-recursive alternative. A wider recursive alternative
+                // is a sequence item, itself composite.
+                let has_empty = carrier
+                    .iter()
+                    .any(|alt| alt.rhs.is_empty() || alt.rhs == [Symbol::Epsilon]);
+                if !has_empty {
+                    return false;
+                }
+                carrier.iter().any(|alt| {
+                    match alt.rhs.as_slice() {
+                        [Symbol::NonTerminal(head), item] if head == helper => {
+                            match item {
+                                // A leaf item is an ordinary (rev3-candidate) repeat.
+                                Symbol::Terminal(_) | Symbol::External(_) => false,
+                                Symbol::NonTerminal(inner) => {
+                                    // A named nonterminal is a user leaf item
+                                    // (`Repeat(NonTerminal)`), even when its own
+                                    // alternatives are choice-shaped; only an
+                                    // unnamed generated aux helper denotes a
+                                    // nested composite item. Unnamed ambiguous
+                                    // shapes stay fail-closed (denial only).
+                                    *inner != *helper
+                                        && !grammar.rule_names.contains_key(inner)
+                                        && !matches!(aux_shape(grammar, *inner), AuxShape::Opaque)
+                                }
+                                _ => true,
+                            }
+                        }
+                        [Symbol::NonTerminal(head), ..] if head == helper => true,
+                        _ => false,
+                    }
+                })
             })
         });
         if is_denied {

@@ -69,7 +69,7 @@ impl RepeatFieldOrigin {
     pub fn is_nested_composite(&self) -> bool {
         !matches!(
             self.item,
-            Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_)
+            Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_) | Symbol::Epsilon
         )
     }
     /// Local ordinal of the emitted recursive helper alternative.
@@ -100,9 +100,30 @@ pub fn remap_repeat_field_origins(
         ) else {
             return false;
         };
+        // Every symbol inside the item must have a successor too: a
+        // partially mapped item would otherwise keep a stale pre-renumber
+        // ID that can collide with an unrelated new symbol.
+        if !item_symbols_mapped(&origin.item, old_to_new) {
+            return false;
+        }
         origin.source_rule.owner = owner;
         origin.helper = helper;
         crate::compiler_identity::remap_origin_symbol(&mut origin.item, old_to_new);
         true
     });
+}
+
+fn item_symbols_mapped(symbol: &Symbol, old_to_new: &HashMap<SymbolId, SymbolId>) -> bool {
+    match symbol {
+        Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+            old_to_new.contains_key(id)
+        }
+        Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+            item_symbols_mapped(inner, old_to_new)
+        }
+        Symbol::Choice(symbols) | Symbol::Sequence(symbols) => {
+            symbols.iter().all(|s| item_symbols_mapped(s, old_to_new))
+        }
+        Symbol::Epsilon => true,
+    }
 }
