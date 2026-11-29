@@ -340,6 +340,46 @@ fn tampered_receipt_selection_does_not_validate() {
 }
 
 #[test]
+fn stale_receipt_relabel_and_under_execution_are_rejected() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact"),
+        "stale-relabel.txt",
+    ))
+    .unwrap();
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    receipt.validate_against_output(&raw).unwrap();
+
+    // Same-length ID substitution: counts/rows/digest still match, but the
+    // named test never appears in the retained per-test output.
+    let mut relabeled = receipt.clone();
+    relabeled.selected_test_ids = vec!["alpha::cfg_gated_canary".into()];
+    let err = relabeled
+        .validate_against_output(&raw)
+        .expect_err("relabeled selected_test_ids must fail");
+    assert!(matches!(err, ProofError::InconsistentReceipt(_)), "{err}");
+
+    // Under-execution: two IDs claimed selected, only one executed.
+    let mut under = receipt.clone();
+    under.selected_test_ids = vec![
+        "alpha::real_canary".into(),
+        "alpha::cfg_gated_canary".into(),
+    ];
+    under.counts.selected = 2;
+    let err = under
+        .validate_against_output(&raw)
+        .expect_err("executed+ignored < selected must fail");
+    assert!(matches!(err, ProofError::InconsistentReceipt(_)), "{err}");
+
+    // Executable substitution: same row count, different binary identity.
+    let mut swapped = receipt;
+    swapped.executables[0].path = "C:\\\\fake\\\\other-test-binary.exe".into();
+    let err = swapped
+        .validate_against_output(&raw)
+        .expect_err("swapped executable path must fail");
+    assert!(matches!(err, ProofError::InconsistentReceipt(_)), "{err}");
+}
+
+#[test]
 fn missing_target_produces_explicit_non_success() {
     let result = run_executed_proof(&spec(
         manifest_command("--test no_such_target alpha::real_canary -- --exact"),
