@@ -177,9 +177,7 @@ pub mod grammar {
         pub parameters: Parameters,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\n")]
-        _newline: String,
-        pub body: Block,
+        pub body: Suite,
     }
 
     #[adze::language]
@@ -210,6 +208,34 @@ pub mod grammar {
         pub statements: Vec<Statement>,
     }
 
+    /// Suite after `:` in a compound statement (CPython `suite`).
+    /// `Block` is the newline-led form; `Inline` is simple statements
+    /// on the same line, separated by `;` and ended by a newline.
+    #[adze::language]
+    pub enum Suite {
+        Inline(InlineSuite),
+        Block(BlockSuite),
+    }
+
+    #[adze::language]
+    pub struct InlineSuite {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = ";")] ())]
+        pub statements: Vec<SimpleStmt>,
+        // CPython `simple_stmt` permits one trailing `;` before NEWLINE.
+        #[adze::leaf(text = ";")]
+        pub _trailing_semicolon: Option<()>,
+        #[adze::leaf(pattern = r"\n")]
+        _newline: String,
+    }
+
+    #[adze::language]
+    pub struct BlockSuite {
+        #[adze::leaf(pattern = r"\n")]
+        _newline: String,
+        pub body: Block,
+    }
+
     #[adze::language]
     pub struct ClassDefinition {
         #[adze::leaf(text = "class")]
@@ -218,9 +244,7 @@ pub mod grammar {
         pub bases: Option<ClassBases>,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\n")]
-        _newline: String,
-        pub body: Block,
+        pub body: Suite,
     }
 
     #[adze::language]
@@ -245,9 +269,7 @@ pub mod grammar {
         pub condition: Expression,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\n")]
-        _newline: String,
-        pub body: Block,
+        pub body: Suite,
         pub else_clause: Option<ElseClause>,
     }
 
@@ -257,9 +279,7 @@ pub mod grammar {
         _else: (),
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\n")]
-        _newline: String,
-        pub body: Block,
+        pub body: Suite,
     }
 
     #[adze::language]
@@ -269,9 +289,7 @@ pub mod grammar {
         pub condition: Expression,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\n")]
-        _newline: String,
-        pub body: Block,
+        pub body: Suite,
     }
 
     #[adze::language]
@@ -284,9 +302,7 @@ pub mod grammar {
         pub iter: Expression,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\n")]
-        _newline: String,
-        pub body: Block,
+        pub body: Suite,
     }
 
     #[adze::language]
