@@ -4,6 +4,16 @@
 //! projection used to interpolate already-built child `Value`s through
 //! `serde_json::json!`, which re-serializes (deep-clones) each subtree at
 //! every ancestor, and it recursed one call frame per tree level.
+//!
+//! Scope bound (adversarial review): *constructing* the `Value` is now
+//! iterative, but `serde_json` itself still renders and drops a deeply
+//! nested `Value` recursively. In debug, `serde_json::to_string` already
+//! overflows at the 600-term deep chain below while construction and the
+//! iterative oracle still succeed, and at 3,000 terms (14,998 nodes)
+//! construction succeeds while rendering/dropping overflow the stack
+//! (exit 0xC00000FD). A separate lifecycle test therefore renders at a
+//! shallow depth; do not add deep rendering without an iterative
+//! rendering/dropping API.
 
 #![cfg(all(test, feature = "pure-rust", feature = "serialization"))]
 
@@ -137,6 +147,99 @@ fn test_json_projection_deep_chain_matches_document_without_recursion() {
         Some(source.len() as u64)
     );
     assert_json_matches_document(document.tree().root(), &json["tree"]["root"]);
+}
+
+#[test]
+fn test_json_projection_render_lifecycle_at_shallow_depth() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+    // Consumer lifecycle (build -> render -> drop) at a depth serde_json
+    // can sustain; see the module-doc scope bound for the deep failure.
+    let source = deep_source(100);
+    let document = grammar::parse_document(&source).expect("chain should parse");
+    let json = document.to_json_value();
+    let rendered = serde_json::to_string(&json).expect("JSON should render");
+    assert_eq!(
+        rendered,
+        serde_json::to_string(&document.to_json_value()).expect("re-render")
+    );
+    assert!(rendered.len() > source.len());
+    drop(json);
+}
+
+/// Recursive oracle mirroring the pre-fix `json!` construction, built
+/// only from the public `AdzeNode` API. Used on small inputs (where its
+/// own recursion is safe) to prove the iterative builder did not change
+/// output on recovered, error-bearing, or empty documents — the deep and
+/// wide tests above only cover clean parses.
+fn recursive_oracle(node: AdzeNode<'_>) -> Value {
+    let identity = node.identity();
+    let flags = node.flags();
+    let text = if node.child_count() == 0 {
+        node.utf8_text().ok()
+    } else {
+        None
+    };
+    let children = node
+        .child_edges()
+        .filter_map(|edge| {
+            edge.child().map(|child| {
+                serde_json::json!({
+                    "child_index": edge.child_index(),
+                    "field_name": edge.field_name(),
+                    "field_id": edge.field_id().map(|f| f.get()),
+                    "node": recursive_oracle(child),
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "id": node.node_id().as_usize(),
+        "kind": identity.visible_name(),
+        "kind_id": identity.visible_id().0,
+        "grammar_kind": identity.grammar_name(),
+        "grammar_id": identity.grammar_id().0,
+        "alias_symbol_id": identity.alias_symbol_id().map(|s| s.0),
+        "has_alias": identity.has_alias(),
+        "visible_is_named": identity.visible_is_named(),
+        "grammar_is_named": identity.grammar_is_named(),
+        "range": {
+            "start_byte": node.start_byte(),
+            "end_byte": node.end_byte(),
+            "start_point": {"row": node.point_range().start.row, "column": node.point_range().start.column},
+            "end_point": {"row": node.point_range().end.row, "column": node.point_range().end.column},
+        },
+        "flags": {
+            "named": flags.is_named(), "visible": flags.is_visible(), "extra": flags.is_extra(),
+            "terminal": flags.is_terminal(), "supertype": flags.is_supertype(),
+            "error": flags.is_error(), "missing": flags.is_missing(), "has_error": flags.has_error(),
+        },
+        "text": text,
+        "children": children,
+    })
+}
+
+#[test]
+fn test_json_projection_matches_recursive_oracle_on_recovered_inputs() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+    for source in [
+        "1+2", "1-2*3", "1+", "1++2", "", " ", "(1+2)*3", "é+1", "1 2", "+", "foo",
+    ] {
+        let document = grammar::parse_document(source)
+            .unwrap_or_else(|e| panic!("{source:?} should produce a document: {e:?}"));
+        let json = document.to_json_value();
+        let expected = recursive_oracle(document.tree().root());
+        assert_eq!(
+            json["tree"]["root"], expected,
+            "value mismatch for {source:?}"
+        );
+        assert_eq!(
+            json["tree"]["root"].to_string(),
+            expected.to_string(),
+            "rendered mismatch for {source:?}"
+        );
+    }
 }
 
 #[test]

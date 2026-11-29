@@ -62,7 +62,9 @@ pub(super) fn node_to_document_json(root: AdzeNode<'_>) -> serde_json::Value {
     // (`to_value(&value)`), deep-cloning every subtree at each ancestor.
     // Moving each finished child value into its parent exactly once keeps
     // the projection linear in the number of nodes and preserves the exact
-    // key order and values the recursive `json!` form produced.
+    // key order and values the recursive `json!` form produced. This makes
+    // construction stack-safe; rendering or dropping the returned deeply
+    // nested `serde_json::Value` still recurses inside serde_json.
     let mut order: Vec<AdzeNode<'_>> = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
