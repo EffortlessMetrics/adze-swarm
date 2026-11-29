@@ -1,14 +1,16 @@
 //! Tests for the #1072 machine-readable API snapshot/diff tool.
-use xtask::api_snapshot::{Profile, Snapshot, diff_snapshots, parse_snapshot, render_snapshot};
+use xtask::api_snapshot::{
+    Profile, Snapshot, diff_snapshots, items_from_rustdoc_json, parse_snapshot, render_snapshot,
+};
 
 fn snap(profile: Profile, items: &[&str]) -> Snapshot {
-    Snapshot::new(
-        profile,
-        "test",
-        61,
-        items.iter().map(|s| s.to_string()).collect(),
-    )
-    .unwrap()
+    // Pad with shared fillers so Snapshot::new's MIN_ITEMS guard passes;
+    // identical fillers in both snapshots never appear in diffs.
+    let mut all: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+    for i in 0..20 {
+        all.push(format!("module adze::filler{i}"));
+    }
+    Snapshot::new(profile, "test", 61, all).unwrap()
 }
 
 #[test]
@@ -84,6 +86,53 @@ fn test_api_snapshot_profile_mismatch_is_diff() {
         &["module adze::document", "struct adze::S"],
     );
     assert!(!diff_snapshots(&a, &b).is_empty());
+}
+
+#[test]
+fn test_api_snapshot_format_version_mismatch_is_diff() {
+    let a = snap(Profile::Default, &["struct adze::S"]);
+    let mut b = a.clone();
+    b.format_version = 62;
+    assert!(!diff_snapshots(&a, &b).is_empty());
+    let mut small = a.clone();
+    small.items.truncate(3);
+    assert!(parse_snapshot(&render_snapshot(&small).unwrap()).is_err());
+}
+
+fn rustdoc_with_method(input_ty: &str) -> String {
+    let mut index = String::from(
+        "\"0\":{\"name\":\"adze\",\"visibility\":\"public\",\"inner\":{\"module\":{\"is_stripped\":false,\"items\":[",
+    );
+    for i in 1..=20 {
+        if i > 1 {
+            index.push(',');
+        }
+        index.push_str(&i.to_string());
+    }
+    index.push_str("]}}}");
+    for i in 1..=20 {
+        index.push_str(&format!(
+            ",\"{i}\":{{\"name\":\"f{i}\",\"visibility\":\"public\",\"inner\":{{\"function\":{{\"sig\":{{\"inputs\":[],\"output\":{{\"primitive\":\"u32\"}}}}}}}}}}"
+        ));
+    }
+    index.push_str(&format!(
+        ",\"99\":{{\"name\":\"method\",\"visibility\":\"public\",\"inner\":{{\"function\":{{\"sig\":{{\"inputs\":[[\"x\",{{\"primitive\":\"{input_ty}\"}}]],\"output\":{{\"primitive\":\"bool\"}}}}}}}}}}"
+    ));
+    format!(
+        "{{\"root\":0,\"format_version\":61,\"index\":{{{index}}},\"paths\":{{\"99\":{{\"crate_id\":0,\"path\":[\"adze\",\"S\",\"method\"],\"kind\":\"function\"}}}}}}"
+    )
+}
+
+#[test]
+fn test_api_snapshot_associated_method_signature_change_is_captured() {
+    let (_, a) = items_from_rustdoc_json(&rustdoc_with_method("u32")).unwrap();
+    let (_, b) = items_from_rustdoc_json(&rustdoc_with_method("u64")).unwrap();
+    assert!(
+        a.iter()
+            .any(|i| i.starts_with("function adze::S::method {")),
+        "{a:?}"
+    );
+    assert_ne!(a, b, "method signature change must change extracted items");
 }
 
 #[test]

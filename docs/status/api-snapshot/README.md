@@ -15,7 +15,11 @@ is recorded in each file. Item lines exclude docs, spans and rustdoc ids
 and are sorted, so private implementation-only edits do not churn the
 snapshot, while a public addition, removal, re-export change, signature
 change or cfg-only exposure appears as a reviewable `+`/`-` diff.
-A failed extraction refuses to emit an (empty) snapshot.
+Associated items (methods, associated types/consts) are emitted with
+their canonicalized signatures, not bare names, so a method signature
+change is also a diff. A failed or implausibly small (<20-item)
+extraction refuses to emit an (empty) snapshot, and `--check` also
+fails on crate/features/rustdoc-`format_version` mismatches.
 
 ## Profiles
 

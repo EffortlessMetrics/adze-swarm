@@ -144,7 +144,7 @@ impl Snapshot {
             .into_iter()
             .collect();
         items.sort();
-        if items.len() < 2 {
+        if items.len() < MIN_ITEMS {
             bail!(
                 "api snapshot produced only {} item(s); \
                  refusing to emit an empty apparently-valid snapshot",
@@ -206,6 +206,24 @@ pub fn diff_snapshots(baseline: &Snapshot, new: &Snapshot) -> SnapshotDiff {
             new.profile.name()
         ));
     }
+    if baseline.krate != new.krate {
+        diff.notes.push(format!(
+            "crate mismatch: baseline={} new={}",
+            baseline.krate, new.krate
+        ));
+    }
+    if baseline.features != new.features {
+        diff.notes.push(format!(
+            "features mismatch: baseline={:?} new={:?}",
+            baseline.features, new.features
+        ));
+    }
+    if baseline.format_version != new.format_version {
+        diff.notes.push(format!(
+            "rustdoc format_version mismatch: baseline={} new={}",
+            baseline.format_version, new.format_version
+        ));
+    }
     let base: BTreeSet<&str> = baseline.items.iter().map(String::as_str).collect();
     let newset: BTreeSet<&str> = new.items.iter().map(String::as_str).collect();
     diff.added = newset.difference(&base).map(|s| s.to_string()).collect();
@@ -227,10 +245,21 @@ pub fn parse_snapshot(text: &str) -> Result<Snapshot> {
             s.schema_version
         );
     }
-    if s.items.len() < 2 {
+    if s.items.len() < MIN_ITEMS {
         bail!(
             "api snapshot has only {} item(s); refusing empty snapshot",
             s.items.len()
+        );
+    }
+    if s.krate != "adze" {
+        bail!("api snapshot krate {:?} != \"adze\"", s.krate);
+    }
+    if s.features != s.profile.features() {
+        bail!(
+            "api snapshot features {:?} do not match profile {} ({:?})",
+            s.features,
+            s.profile.name(),
+            s.profile.features()
         );
     }
     Ok(s)
@@ -419,7 +448,7 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
     // Supplement with rustdoc `paths` (canonical paths for associated
     // items/variants that module walking does not visit as children).
     if let Some(paths) = doc.get("paths").and_then(Value::as_object) {
-        for info in paths.values() {
+        for (id, info) in paths {
             if info.get("crate_id").and_then(Value::as_u64) != Some(0) {
                 continue;
             }
@@ -433,11 +462,27 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
                 .join("::");
             let kind = info.get("kind").and_then(Value::as_str).unwrap_or("item");
             let line_prefix = format!("{kind} {joined} ");
-            if !items
+            if items
                 .iter()
                 .any(|i| i.starts_with(&line_prefix) || i == &format!("{kind} {joined}"))
             {
-                items.insert(format!("{kind} {joined}"));
+                continue;
+            }
+            // Associated items (methods, assoc consts/types) are not module
+            // children and their parent's `impls` are dropped by
+            // canonicalize, so a bare name line would hide signature
+            // changes. Emit the canonicalized inner JSON when available.
+            match index.get(id).and_then(|it| it.get("inner")) {
+                Some(inner) => {
+                    let canon = canonicalize(inner, &index);
+                    items.insert(format!(
+                        "{kind} {joined} {}",
+                        serde_json::to_string(&canon)?
+                    ));
+                }
+                None => {
+                    items.insert(format!("{kind} {joined}"));
+                }
             }
         }
     }
