@@ -13,6 +13,10 @@ mod runner_output;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
+// Not yet wired into the static-runner capture path; cache admission stays
+// disabled until that integration is separately qualified (#1066).
+#[allow(dead_code)]
+mod runner_warden;
 #[cfg(windows)]
 mod runner_windows;
 #[cfg(windows)]
@@ -153,6 +157,16 @@ impl OutputFormat {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = runner_warden::bootstrap_if_requested() {
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("error: descendant warden failed: {error}");
+                std::process::exit(runner_warden::WARDEN_SETUP_EXIT);
+            }
+        }
+    }
     #[cfg(windows)]
     if let Some(result) = runner_windows::bootstrap_if_requested() {
         match result {
