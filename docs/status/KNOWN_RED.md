@@ -1,7 +1,7 @@
 # Known red
 
-**Last updated:** 2026-11-03
-**Update scope:** CLI dynamic-mode refusal canary reference only; the remaining exclusions and proof rows were not requalified by this update.
+**Last updated:** 2026-11-29
+**Update scope:** Exclusion audit against actual `.github/workflows/`, `Cargo.toml`, `runtime/fuzz/Cargo.toml`, and `scripts/ci-supported.sh` at `d2791474`; stale fuzz, deployment, and manifest-warning rows corrected below. Product canary rows were not requalified by this update.
 
 This file tracks intentional exclusions from the supported lane:
 
@@ -72,11 +72,10 @@ These are intentionally excluded for now because they are prototypes, platform-s
 ### Not in the supported lane (workflows)
 These may run as optional signal (nightly/manual/canary), but are not required for merge:
 
-- fuzzing lanes (20 targets exist but run on schedule/manual dispatch)
-- wide platform matrices
+- fuzzing lanes (8 targets in `runtime/fuzz/fuzz_targets/`; only `fuzz_lexer_simple`, `fuzz_glr_parser`, and `fuzz_incremental_edits` run, in the `ci.yml` `Fuzz Testing` job on schedule or `workflow_dispatch` with `run_full_ci`; the other 5 targets have no CI job)
+- wide platform matrices (`ci.yml` schedule/`workflow_dispatch` only)
 - workflow_dispatch-only CI lanes and manual opt-ins (e.g. feature-matrix examples/burn-in paths)
-- deployment workflows (mdBook / pages)
-- performance regression canaries
+- performance regression canaries (`criterion-smoke.yml` weekly/dispatch and label-gated `pure-rust-ci.yml` jobs)
 - All other `.github/workflows/ci.yml` jobs are optional unless explicitly promoted in settings.
 - Release-surface-only published `cargo install adze-cli` proof. `just
   package-local adze-cli` passed on 2026-05-19 and verifies the local CLI
@@ -211,10 +210,21 @@ Notes:
   manual dispatch, it remains non-blocking due to workflow `continue-on-error:
   true`.
 
+## Exclusion audit (2026-11-29, at `d2791474`)
+
+| Exclusion | Verdict | Evidence |
+|---|---|---|
+| `runtime2/`, `cli/`, `lsp-generator/`, `playground/`, `wasm-demo/`, `golden-tests/`, `benchmarks/`, `grammars/*`, `crates/*` | Still real | All directories exist; none is in the 7-crate `scripts/ci-supported.sh` list. Several appear only as bounded product canaries below. |
+| Fuzzing | Real, count corrected | 8 targets (above); `ci.yml` triggers are only `schedule` + `workflow_dispatch`. |
+| Wide matrices / dispatch-only / perf canaries | Still real | `ci.yml`, `criterion-smoke.yml`, `pure-rust-ci.yml` triggers/jobs as corrected above. |
+| Deployment (mdBook/pages) | Stale — removed | No workflow in `.github/workflows/` (19 files) references mdBook, Pages, or deployment. |
+| Other `ci.yml` jobs optional | Still real | `.github/settings.yml` requires only `Rust Small Result` and `Product Proof Result`. |
+| Excluded-lane witness | Passes | `cargo test --manifest-path runtime2/Cargo.toml --features test-utils --test basic language_smoke_exposes_metadata_queries -- --exact`: exit 0, 1 passed / 0 failed / 6 filtered out. The exclusion is a support-tier choice, not a known failure. |
+
 ## Known warnings (non-blocking)
 
 - ~~`rustdoc::private_intra_doc_links` warning in `adze` (runtime) crate doc build~~ — **Resolved.** 0 rustdoc warnings across supported crates.
-- `unused manifest key` warnings in `lsp-generator/Cargo.toml` and `wasm-demo/Cargo.toml` — these are excluded crates.
+- ~~`unused manifest key` warnings in `lsp-generator/Cargo.toml` and `wasm-demo/Cargo.toml`~~ — **Resolved/removed 2026-11-29.** `cargo metadata --no-deps` on `d2791474` emits no such warning. Both are workspace members excluded from `ci-supported` (not workspace-`exclude`d; the workspace `exclude` list is only `runtime/fuzz`, `tools/ts-bridge`, `example`).
 
 ---
 
