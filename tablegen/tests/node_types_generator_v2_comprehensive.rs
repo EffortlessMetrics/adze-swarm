@@ -844,17 +844,18 @@ fn v2_fields_key_absent_when_no_fields() {
 }
 
 #[test]
-fn v2_children_key_present_for_rule_with_child() {
-    // Canonical children emission (Gate B).
+fn v2_children_reported_for_named_unfielded_child() {
+    // Canonical children emission: `root -> IDENT` has one named,
+    // unfielded, mandatory child, so `children` must describe it.
     let nodes = build_and_parse(single_rule_grammar());
     let root = find_node(&nodes, "root").unwrap();
-    let children = root.get("children").expect("children must be present");
-    assert!(
-        children["types"]
-            .as_array()
-            .is_some_and(|types| !types.is_empty()),
-        "children must list the child kind: {children}"
-    );
+    let children = root.get("children").expect("children must be emitted");
+    assert_eq!(children["required"], true);
+    assert_eq!(children["multiple"], false);
+    let types = children["types"].as_array().expect("children types");
+    assert_eq!(types.len(), 1);
+    assert_eq!(types[0]["type"].as_str(), Some("IDENT"));
+    assert_eq!(types[0]["named"], true);
 }
 
 #[test]
