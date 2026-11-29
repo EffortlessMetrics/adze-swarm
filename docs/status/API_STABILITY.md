@@ -144,6 +144,19 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 | `tree_sitter` (external crate) | Deprecated | `tree-sitter-standard` | — |
 | `tree_sitter_c2rust` | Deprecated | `tree-sitter-c2rust` | — |
 
+> **Per-profile inventory (#871/#1072):** `runtime/tests/api_profile_inventory.rs`
+> is the checked downstream inventory for separately run profiles. `ts-compat`
+> declares `pure-rust` because `ts_compat` is built over the document/`parser_v4`
+> substrate; requesting it alone previously failed with internal `E0432`/`E0433`
+> errors while `--all-features` masked the gap. `tree-sitter-standard` without
+> `pure-rust` re-exports the package-renamed `tree-sitter` dependency as
+> `adze::tree_sitter`; requesting it alone previously failed with
+> `E0432: unresolved import crate::tree_sitter`. Run each profile separately:
+> `cargo test -p adze --no-default-features --features ts-compat --test api_profile_inventory`,
+> `cargo test -p adze --no-default-features --features tree-sitter-standard --test api_profile_inventory`,
+> and `cargo test -p adze --features pure-rust --test api_profile_inventory`.
+> This does not promote either backend profile beyond its row above.
+
 ### Feature Flags
 
 | Flag | Default | Description |
@@ -153,7 +166,7 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 | `serialization` | — | Tree serialization to JSON / S-expressions |
 | `simd` | — | SIMD-accelerated lexer |
 | `wasm` | — | WASM build support |
-| `ts-compat` | — | Tree-sitter compatibility API |
+| `ts-compat` | — | Tree-sitter compatibility API (enables `pure-rust`) |
 | `incremental_glr` | — | GLR incremental parsing support |
 | `external_scanners` | — | External scanner support |
 | `query` | — | Query predicates support |
