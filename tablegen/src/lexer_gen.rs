@@ -1341,21 +1341,25 @@ mod unicode_candidate_tests {
         let arm_start = tokens
             .find("7u16 =>")
             .expect("declarator lex state arm must be generated");
-        let arm = &tokens[arm_start..];
+        // Bound the slice to this arm only (up to the unknown-mode arm), so
+        // candidates offered by other lex states cannot satisfy these
+        // assertions if states are added or reordered.
+        let arm_end = tokens[arm_start..]
+            .find("_ => false")
+            .map(|idx| arm_start + idx)
+            .unwrap_or(tokens.len());
+        let arm = &tokens[arm_start..arm_end];
         assert!(
             !arm.starts_with("7u16 => false"),
             "declarator lex state must not reject every token: {arm}"
         );
-        // The identifier candidate (symbol index 2) with its `$`-admitting
-        // matcher is in this mode.
-        let arm_body = &arm[..arm.len().min(4000)];
         assert!(
             arm.contains("2u16"),
-            "declarator mode must offer the identifier token: {arm_body}"
+            "declarator mode must offer the identifier token: {arm}"
         );
         assert!(
             arm.contains("$"),
-            "declarator mode identifier matcher must admit `$`: {arm_body}"
+            "declarator mode identifier matcher must admit `$`: {arm}"
         );
     }
 
