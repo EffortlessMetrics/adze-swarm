@@ -414,11 +414,11 @@ fn decode_request(bytes: &[u8]) -> Result<RequestCodec, WardenError> {
 /// unique for the boot lifetime even when the PID number is recycled.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ProcIdentity {
-    pid: i32,
-    ppid: i32,
-    pgrp: i32,
-    start_time: u64,
+pub(crate) struct ProcIdentity {
+    pub(crate) pid: i32,
+    pub(crate) ppid: i32,
+    pub(crate) pgrp: i32,
+    pub(crate) start_time: u64,
 }
 
 #[cfg(target_os = "linux")]
@@ -577,6 +577,28 @@ fn scan_identities(warden_pid: Option<i32>, leader_pgrp: Option<i32>) -> Vec<Pro
     targets
 }
 
+/// Custody scan targets for `leader`. Process-group membership is only
+/// trusted while the leader incarnation that created the group is still
+/// the current occupant of its PID: after that leader is reaped, its PID
+/// (and therefore its pgrp number) can be recycled by an unrelated group,
+/// and a bare-pgrp scan would classify that group's members — with fresh,
+/// individually valid identities — as custody targets. Once the leader is
+/// gone, genuine former group members are reached through the adopted
+/// (ppid == warden) cascade as their parents are killed and they are
+/// reparented to the subreaper warden.
+#[cfg(target_os = "linux")]
+pub(crate) fn custody_targets(warden_pid: i32, leader: Option<ProcIdentity>) -> Vec<ProcIdentity> {
+    let leader_alive = leader.is_some_and(|identity| {
+        proc_identity(identity.pid).is_some_and(|current| current.start_time == identity.start_time)
+    });
+    let leader_pgrp = if leader_alive {
+        leader.map(|identity| identity.pid)
+    } else {
+        None
+    };
+    scan_identities(Some(warden_pid), leader_pgrp)
+}
+
 /// Kill every custody target through its verified pidfd identity.
 /// Returns `false` when pidfd custody is degraded (unavailable/failed),
 /// in which case callers must not claim exhaustion (fail-closed).
@@ -592,7 +614,7 @@ fn kill_custody_targets(warden_pid: i32, leader: Option<ProcIdentity>) -> bool {
             VerifiedKill::Unsupported | VerifiedKill::Failed => healthy = false,
         }
     }
-    for identity in scan_identities(Some(warden_pid), leader_pid) {
+    for identity in custody_targets(warden_pid, leader) {
         if Some(identity.pid) == leader_pid {
             continue;
         }

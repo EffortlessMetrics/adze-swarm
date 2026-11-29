@@ -243,6 +243,65 @@ fn test_pid_reuse_stale_identity_does_not_signal_current_occupant() {
     }
 }
 
+#[test]
+fn test_recycled_leader_pgrp_does_not_classify_unrelated_group_members() {
+    // A pgrp number is a bare PID: once the leader incarnation is gone it
+    // can be recycled as an unrelated group's number. Custody targets must
+    // therefore trust group membership only while the exact leader
+    // incarnation is still alive; a stale leader identity must not pull
+    // the current group members into the target set.
+    use std::os::unix::process::CommandExt;
+    let temp = tempfile::tempdir().unwrap();
+    let pid_file = temp.path().join("sleep.pid");
+    let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+    let mut leader = Command::new("/bin/sh")
+        .args(["-c", &script])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let leader_pid = leader.id() as i32;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let member_pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "group member did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let real_start = runner_warden::process_start_time(leader_pid).expect("leader start_time");
+    let warden_pid = std::process::id() as i32;
+    let stale_leader = runner_warden::ProcIdentity {
+        pid: leader_pid,
+        ppid: warden_pid,
+        pgrp: leader_pid,
+        start_time: real_start.wrapping_add(1),
+    };
+    let stale_targets = runner_warden::custody_targets(warden_pid, Some(stale_leader));
+    assert!(
+        !stale_targets.iter().any(|t| t.pid == member_pid),
+        "stale (recycled) leader identity classified unrelated group member {member_pid}: {stale_targets:?}"
+    );
+    let live_leader = runner_warden::ProcIdentity {
+        start_time: real_start,
+        ..stale_leader
+    };
+    let live_targets = runner_warden::custody_targets(warden_pid, Some(live_leader));
+    assert!(
+        live_targets.iter().any(|t| t.pid == member_pid),
+        "live leader's group member {member_pid} missing from custody targets: {live_targets:?}"
+    );
+    // Cleanup through exact identities only.
+    if let Some(start) = runner_warden::process_start_time(member_pid) {
+        let _ = runner_warden::kill_verified_process(member_pid, start);
+    }
+    if let Some(start) = runner_warden::process_start_time(leader_pid) {
+        let _ = runner_warden::kill_verified_process(leader_pid, start);
+    }
+    let _ = leader.wait();
+}
+
 fn fake_warden(temp: &tempfile::TempDir, script: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = temp.path().join("fake-warden.sh");
