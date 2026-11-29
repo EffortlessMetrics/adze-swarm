@@ -355,16 +355,12 @@ fn test_fn_names_in(dir: &Path) -> Vec<String> {
 /// `--exact` multi-segment filters must equal a qualified test path
 /// exactly: adding a bogus segment (`bogus::left::left_only`), dropping a
 /// declaring segment, or swapping one (`right::left_only`) never matches
-/// `left::left_only` (#1058). Bare exact names match a leaf.
+/// `left::left_only` (#1058). Bare exact names match only a top-level
+/// test: Cargo `--exact` compares the whole test path, so a bare name
+/// never selects `left::left_only`.
 fn filter_matches(filter: &str, exact: bool, fn_names: &[String]) -> bool {
     if exact {
-        if filter.contains("::") {
-            fn_names.iter().any(|name| name == filter)
-        } else {
-            fn_names
-                .iter()
-                .any(|name| name.rsplit("::").next() == Some(filter))
-        }
+        fn_names.iter().any(|name| name == filter)
     } else {
         let leaf = filter.rsplit("::").next().unwrap_or(filter);
         fn_names.iter().any(|name| {
@@ -940,7 +936,7 @@ fn test_validator_rejects_bogus_and_truncated_exact_prefixes() {
         )],
     );
     let manifest = "cargo test --manifest-path Cargo.toml --test picked";
-    for filter in ["bogus::left::left_only", "bogus::left_only"] {
+    for filter in ["bogus::left::left_only", "bogus::left_only", "left_only"] {
         let error = validate_command(&root, &format!("{manifest} {filter} -- --exact"))
             .expect_err(&format!("{filter} must be rejected"));
         assert!(error.contains("selects no test"), "{filter}: {error}");
