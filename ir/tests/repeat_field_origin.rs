@@ -206,6 +206,43 @@ fn test_repeat_origins_are_retained_on_grammar_and_survive_round_trip() {
 }
 
 #[test]
+fn test_retained_origins_survive_later_normalization_with_new_repeat_site() {
+    let mut g = fixture();
+    g.try_normalize().unwrap();
+    assert_eq!(g.repeat_field_origins.len(), 1);
+    let first_helper = g.repeat_field_origins[0].helper();
+    // Add a second fielded repeat owner after the first normalization and
+    // normalize again: the previously retained record must not be replaced
+    // by only the newly recorded site.
+    g.fields.insert(FieldId(2), "more".into());
+    add(
+        &mut g,
+        20,
+        vec![repeat(named(11))],
+        vec![(FieldId(2), 0)],
+        5,
+    );
+    let new_sites = g.try_normalize_with_repeat_field_origins().unwrap();
+    assert_eq!(new_sites.len(), 1);
+    assert_eq!(
+        g.repeat_field_origins.len(),
+        2,
+        "retained origins must accumulate, not be overwritten: {:?}",
+        g.repeat_field_origins
+    );
+    assert!(
+        g.repeat_field_origins
+            .iter()
+            .any(|site| site.helper() == first_helper && site.field() == FieldId(1))
+    );
+    assert!(
+        g.repeat_field_origins
+            .iter()
+            .any(|site| site.field() == FieldId(2))
+    );
+}
+
+#[test]
 fn test_failed_normalization_leaks_neither_mutated_rules_nor_partial_origins() {
     use adze_ir::{AliasSequence, GrammarError};
     let mut g = fixture();

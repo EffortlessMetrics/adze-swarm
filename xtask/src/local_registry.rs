@@ -537,6 +537,9 @@ impl IsolatedRegistry {
         let journal = self.command_journal("init")?;
         let status = match journal {
             Some((artifact_root, mut journal)) => {
+                // The unjournaled path inherits the process cwd; record that
+                // effective cwd instead of moving execution to the parent.
+                let cwd = std::env::current_dir().context("binding init command cwd")?;
                 let request = ReleaseCommand::new(
                     "installed-cli-init".into(),
                     adze_binary.as_os_str().to_owned(),
@@ -546,7 +549,7 @@ impl IsolatedRegistry {
                         OsString::from("--output"),
                         parent_path.as_os_str().to_owned(),
                     ],
-                    parent_path.clone(),
+                    cwd,
                     vec![EnvironmentChange::Set {
                         name: "CARGO_HOME".into(),
                         value: self.cargo_home.path().as_os_str().to_owned(),
@@ -2403,6 +2406,14 @@ binary.write_text('installed fixture')
         let completion: Value =
             serde_json::from_slice(&fs::read(entry.join("completion.json")).unwrap()).unwrap();
         assert_eq!(intent["request"]["name"], "installed-cli-init");
+        // The pre-journal init inherited the process cwd (no explicit
+        // current_dir); journaling must record that effective cwd, not
+        // silently move execution into the starter output parent.
+        assert_eq!(
+            intent["request"]["cwd"]["display"],
+            std::env::current_dir().unwrap().to_str().unwrap(),
+            "{intent}"
+        );
         assert_eq!(intent["package_first_qualified"], false);
         assert_eq!(completion["package_first_qualified"], false);
         assert_eq!(

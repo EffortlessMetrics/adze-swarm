@@ -1070,10 +1070,14 @@ impl Grammar {
             return Err(error);
         }
         // Retain newly recorded sites for later stages. An already-normalized
-        // grammar records none here and keeps its earlier retained records.
-        if !repeat_fields.is_empty() {
-            self.repeat_field_origins = repeat_fields.clone();
-        }
+        // grammar records none here and keeps its earlier retained records;
+        // a later normalization with new sites must accumulate, not replace.
+        let new_origins: Vec<_> = repeat_fields
+            .iter()
+            .filter(|origin| !self.repeat_field_origins.contains(origin))
+            .cloned()
+            .collect();
+        self.repeat_field_origins.extend(new_origins);
         Ok(repeat_fields)
     }
 
