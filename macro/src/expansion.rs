@@ -21,13 +21,73 @@ struct LeafTransforms {
     try_transform: Option<Expr>,
 }
 
-fn leaf_transforms(attrs: &[Attribute]) -> Result<LeafTransforms> {
-    let leaf_attr = attrs
+const LEAF_PARAMETERS: [&str; 4] = ["text", "pattern", "transform", "try_transform"];
+
+fn leaf_params(attrs: &[Attribute]) -> Result<Option<Punctuated<NameValueExpr, Token![,]>>> {
+    let mut leaf_attrs = attrs
         .iter()
-        .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-    let leaf_params = leaf_attr
-        .map(|attr| attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated))
-        .transpose()?;
+        .filter(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
+    let Some(leaf_attr) = leaf_attrs.next() else {
+        return Ok(None);
+    };
+    if let Some(duplicate) = leaf_attrs.next() {
+        return Err(syn::Error::new_spanned(
+            duplicate,
+            "duplicate `#[adze::leaf]` attribute; combine its parameters into one attribute",
+        ));
+    }
+    let params =
+        leaf_attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)?;
+    let mut seen = HashSet::new();
+    for param in &params {
+        let name = param.path.to_string();
+        if !LEAF_PARAMETERS.contains(&name.as_str()) {
+            return Err(syn::Error::new_spanned(
+                &param.path,
+                format!(
+                    "unknown `#[adze::leaf]` parameter `{name}`; supported parameters are `text`, `pattern`, `transform` and `try_transform`"
+                ),
+            ));
+        }
+        if !seen.insert(name.clone()) {
+            return Err(syn::Error::new_spanned(
+                &param.path,
+                format!("duplicate `#[adze::leaf]` parameter `{name}`; specify it only once"),
+            ));
+        }
+    }
+    Ok(Some(params))
+}
+
+fn validate_leaf_attrs(contents: &[Item]) -> Result<()> {
+    fn check(attrs: &[Attribute]) -> Result<()> {
+        leaf_params(attrs).map(|_| ())
+    }
+    for item in contents {
+        match item {
+            Item::Enum(item_enum) => {
+                check(&item_enum.attrs)?;
+                for variant in &item_enum.variants {
+                    check(&variant.attrs)?;
+                    for field in &variant.fields {
+                        check(&field.attrs)?;
+                    }
+                }
+            }
+            Item::Struct(item_struct) => {
+                check(&item_struct.attrs)?;
+                for field in &item_struct.fields {
+                    check(&field.attrs)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn leaf_transforms(attrs: &[Attribute]) -> Result<LeafTransforms> {
+    let leaf_params = leaf_params(attrs)?;
     let find_param = |name: &str| {
         leaf_params.as_ref().and_then(|params| {
             params
@@ -55,9 +115,7 @@ fn leaf_token_kind(attrs: &[Attribute]) -> Option<String> {
     let leaf_attr = attrs
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))?;
-    let params = leaf_attr
-        .parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
-        .ok()?;
+    let params = leaf_params(std::slice::from_ref(leaf_attr)).ok()??;
     let literal_param = |name: &str| {
         params.iter().find_map(|param| {
             if param.path == name
@@ -86,12 +144,12 @@ fn leaf_token_kind(attrs: &[Attribute]) -> Option<String> {
 }
 
 fn attrs_have_try_transform(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path() == &syn::parse_quote!(adze::leaf)
-            && attr
-                .parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
-                .is_ok_and(|params| params.iter().any(|param| param.path == "try_transform"))
-    })
+    // Callers run after `validate_leaf_attrs`, so a parse failure here is
+    // unreachable in `expand_grammar`; keep the boolean probe total.
+    leaf_params(attrs)
+        .ok()
+        .flatten()
+        .is_some_and(|params| params.iter().any(|param| param.path == "try_transform"))
 }
 
 fn field_has_try_transform(field: &Field) -> bool {
@@ -522,6 +580,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             )
         })?;
 
+    validate_leaf_attrs(&new_contents)?;
     let extraction_mode = if grammar_uses_try_transform(&new_contents) {
         ExtractMode::Fallible
     } else {
