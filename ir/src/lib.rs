@@ -53,7 +53,7 @@ pub use field_origin::{OptionalFieldOrigin, OptionalOrigin, SourceRuleId};
 mod repeat_field_origin;
 // Internal producer seam shared with compiler crates, not a supported document API.
 #[doc(hidden)]
-pub use repeat_field_origin::RepeatFieldOrigin;
+pub use repeat_field_origin::{RepeatFieldOrigin, remap_repeat_field_origins};
 
 /// Core grammar representation supporting all Tree-sitter features including GLR
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

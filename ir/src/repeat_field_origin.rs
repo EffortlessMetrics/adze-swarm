@@ -1,5 +1,7 @@
 //! Allocation-time coordinates for direct explicit-IR `field(Repeat(atom))` sites.
 
+use std::collections::HashMap;
+
 use crate::{FieldId, SourceRuleId, Symbol, SymbolId};
 
 /// Read-only facts recorded by one normalization invocation. All IDs and slots
@@ -63,4 +65,29 @@ impl RepeatFieldOrigin {
     pub fn empty_alternative(&self) -> usize {
         self.empty_alternative
     }
+}
+
+/// Remap caller-held repeat-field origins after symbol renumbering.
+///
+/// Mirrors [`crate::remap_compiler_identity`] for the stored optional
+/// origins: an origin is retained only when both its source owner and its
+/// allocated helper survive the renumbering, and its opaque item symbol is
+/// remapped recursively. Origins whose owner or helper has no mapped
+/// successor are dropped rather than left pointing at stale symbol IDs.
+pub fn remap_repeat_field_origins(
+    origins: &mut Vec<RepeatFieldOrigin>,
+    old_to_new: &HashMap<SymbolId, SymbolId>,
+) {
+    origins.retain_mut(|origin| {
+        let (Some(&owner), Some(&helper)) = (
+            old_to_new.get(&origin.source_rule.owner),
+            old_to_new.get(&origin.helper),
+        ) else {
+            return false;
+        };
+        origin.source_rule.owner = owner;
+        origin.helper = helper;
+        crate::compiler_identity::remap_origin_symbol(&mut origin.item, old_to_new);
+        true
+    });
 }
