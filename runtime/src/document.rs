@@ -26,8 +26,9 @@ use diagnostics::{attach_related_nodes, build_diagnostics, source_line};
 use json_projection::{ambiguity_to_json, diagnostic_to_json, node_to_document_json};
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
-#[cfg(feature = "ts-compat")]
 pub(crate) use source_position::SourceLineIndex;
+#[cfg(test)]
+pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
 use tree_builder::{build_flat_tree, insert_symbol};
 use typed_ast::TypedAstExtractionTarget;

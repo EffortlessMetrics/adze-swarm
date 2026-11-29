@@ -78,7 +78,7 @@ std::thread_local! {
 }
 
 #[cfg(test)]
-pub(super) fn index_build_stats() -> (usize, usize) {
+pub(crate) fn index_build_stats() -> (usize, usize) {
     (
         INDEX_BUILDS.with(|n| n.get()),
         INDEXED_BYTES.with(|n| n.get()),
@@ -119,7 +119,7 @@ impl SourceLineIndex {
         }
     }
 
-    pub(super) fn point_range(&self, range: Range<usize>) -> PointRange {
+    pub(crate) fn point_range(&self, range: Range<usize>) -> PointRange {
         PointRange {
             start: self.point(range.start),
             end: self.point(range.end),

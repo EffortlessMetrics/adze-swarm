@@ -6,6 +6,8 @@
 
 use crate::Extract;
 #[cfg(feature = "pure-rust")]
+use crate::document::SourceLineIndex;
+#[cfg(feature = "pure-rust")]
 use core::ffi::{CStr, c_char};
 
 #[cfg(feature = "pure-rust")]
@@ -928,6 +930,7 @@ fn recovery_diagnostics_for_document_root_with_missing(
     fn collect(
         node: &crate::parser_v4::ParseNode,
         source: &str,
+        positions: &std::cell::OnceCell<SourceLineIndex>,
         missing: &[(usize, Vec<String>)],
         initial_expected: &[String],
         failure_expected: &[(usize, Vec<String>)],
@@ -986,10 +989,9 @@ fn recovery_diagnostics_for_document_root_with_missing(
             out.push(crate::document::ParseDiagnostic {
                 start_byte,
                 end_byte,
-                point_range: crate::document::PointRange::from_byte_range(
-                    source,
-                    start_byte..end_byte,
-                ),
+                point_range: positions
+                    .get_or_init(|| SourceLineIndex::new(source))
+                    .point_range(start_byte..end_byte),
                 found,
                 expected: expected_override.unwrap_or_else(|| {
                     let from_missing = missing
@@ -1020,6 +1022,7 @@ fn recovery_diagnostics_for_document_root_with_missing(
             collect(
                 child,
                 source,
+                positions,
                 missing,
                 initial_expected,
                 failure_expected,
@@ -1027,10 +1030,12 @@ fn recovery_diagnostics_for_document_root_with_missing(
             );
         }
     }
+    let positions = std::cell::OnceCell::new();
     let mut diagnostics = Vec::new();
     collect(
         root,
         source,
+        &positions,
         missing,
         initial_expected,
         failure_expected,
@@ -1720,6 +1725,7 @@ fn parse_document_from_glr_errors(
     parse_table: &adze_glr_core::ParseTable,
     errors: Vec<crate::errors::ParseError>,
 ) -> crate::document::AdzeDocument {
+    let positions = std::cell::OnceCell::new();
     let diagnostics = errors
         .iter()
         .map(|error| {
@@ -1732,10 +1738,9 @@ fn parse_document_from_glr_errors(
             crate::document::ParseDiagnostic {
                 start_byte,
                 end_byte,
-                point_range: crate::document::PointRange::from_byte_range(
-                    input,
-                    start_byte..end_byte,
-                ),
+                point_range: positions
+                    .get_or_init(|| SourceLineIndex::new(input))
+                    .point_range(start_byte..end_byte),
                 found: Some(match &error.reason {
                     crate::errors::ParseErrorReason::UnexpectedEof => "end of input".to_string(),
                     // Token identity, not rendered prose (#1030): the
@@ -2657,14 +2662,14 @@ fn document_diagnostics_for_parse_errors(
     lang: &crate::pure_parser::TSLanguage,
     parser_errors: &[crate::pure_parser::ParseError],
 ) -> Vec<crate::document::ParseDiagnostic> {
+    let positions = std::cell::OnceCell::new();
     parser_errors
         .iter()
         .map(|error| {
             let facts = lr_diagnostic_facts(input, lang, error);
-            let point_range = crate::document::PointRange::from_byte_range(
-                input,
-                facts.start_byte..facts.end_byte,
-            );
+            let point_range = positions
+                .get_or_init(|| SourceLineIndex::new(input))
+                .point_range(facts.start_byte..facts.end_byte);
             let message = crate::diagnostic_format::unexpected_token_message(
                 facts.found.clone(),
                 facts.expected.clone(),
@@ -3420,6 +3425,51 @@ mod tests {
             assert_eq!(
                 matches!(typed.reason, crate::errors::ParseErrorReason::UnexpectedEof),
                 found == "end of input"
+            );
+        }
+    }
+
+    #[test]
+    fn test_document_diagnostics_many_errors_build_line_index_once() {
+        // #1068: one shared line index per diagnostic batch, not a prefix
+        // rescan per error. Counters are the deterministic witness.
+        let names = [
+            c"end".as_ptr() as *const u8,
+            c"identifier".as_ptr() as *const u8,
+        ];
+        let language = TSLanguage {
+            symbol_count: 2,
+            token_count: 2,
+            symbol_names: names.as_ptr(),
+            ..FIELD_LANGUAGE
+        };
+        let source = "alpha\nbeta\ngamma\ndelta\n";
+        let errors: Vec<crate::pure_parser::ParseError> = (0..8)
+            .map(|index| crate::pure_parser::ParseError {
+                work_limit: None,
+                position: index * 3,
+                point: byte_to_point(source.as_bytes(), index * 3),
+                expected: vec![1],
+                found: 1,
+            })
+            .collect();
+        let before = crate::document::index_build_stats();
+        let diagnostics = document_diagnostics_for_parse_errors(source, &language, &errors);
+        let after = crate::document::index_build_stats();
+        assert_eq!(diagnostics.len(), errors.len());
+        assert_eq!(after.0 - before.0, 1, "one line-index build per batch");
+        assert_eq!(
+            after.1 - before.1,
+            source.len(),
+            "source bytes inspected once, not once per diagnostic"
+        );
+        for diagnostic in &diagnostics {
+            assert_eq!(
+                diagnostic.point_range,
+                crate::document::PointRange::from_byte_range(
+                    source,
+                    diagnostic.start_byte..diagnostic.end_byte
+                )
             );
         }
     }
