@@ -36,6 +36,9 @@ enum CandidatePattern {
     ByteClassPlus(&'static [u8]),
     LineComment(u8),
     Whitespace,
+    /// Exactly one whitespace char (`\s`): unlike [`Whitespace`](Self::Whitespace),
+    /// never consumes a run, so a newline+indent stays separate tokens.
+    WhitespaceSingle,
     /// Decimal number: `(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`.
     DecimalNumber,
 }
@@ -308,6 +311,7 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::ByteClassPlus(_)
                 | CandidatePattern::LineComment(_)
                 | CandidatePattern::Whitespace
+                | CandidatePattern::WhitespaceSingle
                 | CandidatePattern::DecimalNumber => {}
             }
         }
@@ -422,7 +426,7 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 r"[-+*/]" => Some(CandidatePattern::CharClass(b"-+*/")),
                 // `\s` is exactly one whitespace char; a run matcher would
                 // swallow a following newline+indent as one extra token.
-                r"\s" => Some(CandidatePattern::CharClass(b" \t\n\x0b\x0c\r")),
+                r"\s" => Some(CandidatePattern::WhitespaceSingle),
                 r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
                 r"#[^\r\n]*" => Some(CandidatePattern::LineComment(b'#')),
@@ -661,7 +665,7 @@ impl CandidatePattern {
             | CandidatePattern::LineComment(_)
             | CandidatePattern::Whitespace
             | CandidatePattern::DecimalNumber => usize::MAX,
-            CandidatePattern::CharClass(_) => 1,
+            CandidatePattern::CharClass(_) | CandidatePattern::WhitespaceSingle => 1,
         }
     }
 }
@@ -882,6 +886,16 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             }
             Some(len)
         },
+        // `\s` is one char (incl. vertical tab, which `is_ascii_whitespace`
+        // omits); a run matcher would swallow newline+indent as one token.
+        CandidatePattern::WhitespaceSingle => quote! {
+            let first = lexer_byte_at_rel(lexer, 0) as u8;
+            if first.is_ascii_whitespace() || first == 0x0b {
+                Some(1)
+            } else {
+                None
+            }
+        },
         // Mirror of `decimal_match_len`; the two must agree.
         CandidatePattern::DecimalNumber => quote! {
             let mut len: usize;
@@ -951,6 +965,7 @@ mod unicode_candidate_tests {
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::LineComment(_) => "LineComment",
             CandidatePattern::Whitespace => "Whitespace",
+            CandidatePattern::WhitespaceSingle => "WhitespaceSingle",
             CandidatePattern::DecimalNumber => "DecimalNumber",
         }
     }
@@ -983,7 +998,7 @@ mod unicode_candidate_tests {
             (r"\w+", "WordPlus"),
             (r"[a-z]+", "LowerPlus"),
             (r"[-+*/]", "CharClass"),
-            (r"\s", "CharClass"),
+            (r"\s", "WhitespaceSingle"),
             (r"\s+", "Whitespace"),
             (r"\s*", "Whitespace"),
             (r"[ \t\r\n]+", "ByteClassPlus"),

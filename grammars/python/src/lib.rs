@@ -96,8 +96,10 @@ pub mod grammar {
     #[adze::language]
     pub struct SimpleStatement {
         pub statement: SimpleStmt,
+        // Optional so a final statement at EOF without a trailing
+        // newline (`pass`, `x = 1`) still terminates the statement.
         #[adze::leaf(pattern = r"\n")]
-        _newline: String,
+        _newline: Option<String>,
     }
 
     #[adze::language]
