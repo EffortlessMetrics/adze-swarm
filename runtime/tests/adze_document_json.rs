@@ -775,6 +775,99 @@ fn arithmetic_with_expression_child_alias(
     std::sync::Arc::new(lang)
 }
 
+#[test]
+fn to_json_string_matches_value_rendering_on_shallow_documents() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar as fielded;
+    use adze_example::typed_ast_contract::grammar as typed;
+
+    // Byte-equality oracle: the iterative renderer must match the
+    // established `serde_json::to_string(&to_json_value())` bytes exactly.
+    let fielded_doc = fielded::parse_document("1+2").expect("fielded shallow document");
+    assert_eq!(
+        fielded_doc.to_json_string(),
+        serde_json::to_string(&fielded_doc.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve shallow byte output"
+    );
+    let diagnostic_doc =
+        typed::parse_document("1 + \u{03bb}").expect("diagnostic shallow document");
+    assert_eq!(
+        diagnostic_doc.to_json_string(),
+        serde_json::to_string(&diagnostic_doc.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve diagnostics and shallow byte output"
+    );
+    let typed_doc = typed::parse_document("1+2+3").expect("typed shallow document");
+    assert_eq!(
+        typed_doc.to_json_string(),
+        serde_json::to_string(&typed_doc.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve nested shallow byte output"
+    );
+}
+
+#[test]
+#[cfg(feature = "glr")]
+fn to_json_string_matches_value_rendering_on_ambiguous_document() {
+    use adze_example::ambiguous_expr::grammar;
+
+    let document = grammar::parse_document("1 + 2 + 3").expect("ambiguous shallow document");
+    assert_eq!(
+        document.to_json_string(),
+        serde_json::to_string(&document.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve ambiguity summaries and shallow byte output"
+    );
+}
+
+#[test]
+fn to_json_string_renders_3000_term_document_without_recursion() {
+    use adze_example::typed_ast_contract::grammar;
+
+    // 3000 left-associated terms nest thousands of levels deep. Building,
+    // rendering, or dropping a `serde_json::Value` for this document
+    // overflows the stack (witnessed as STATUS_STACK_OVERFLOW on the old
+    // `to_string(&to_json_value())` path); `to_json_string` must not.
+    let source = vec!["1"; 3000].join("+");
+    let document = grammar::parse_document(&source).expect("deep document should parse");
+
+    let mut node_count = 0usize;
+    let mut stack = vec![document.tree().root()];
+    while let Some(node) = stack.pop() {
+        node_count += 1;
+        for edge in node.child_edges() {
+            if let Some(child) = edge.child() {
+                stack.push(child);
+            }
+        }
+    }
+    assert!(
+        node_count > 3000,
+        "deep witness should contain many nodes: {node_count}"
+    );
+
+    let rendered = document.to_json_string();
+    assert!(
+        rendered.starts_with("{\"schema\":\"adze.document.v1\",\"source\":{\"byte_len\":"),
+        "deep rendering should start with the document envelope: {:.80}",
+        rendered
+    );
+    assert_eq!(
+        rendered.matches("\"children\":[").count(),
+        node_count,
+        "every node should render exactly one children array"
+    );
+    assert_eq!(
+        rendered.matches("\"text\":\"1\"").count(),
+        3000,
+        "every one of the 3000 terms should render as a leaf"
+    );
+    assert!(
+        rendered.ends_with("}}"),
+        "deep rendering should close the document envelope"
+    );
+    assert!(
+        rendered.len() > source.len() * 10,
+        "deep rendering should be complete"
+    );
+}
+
 fn find_json_node<'a>(
     node: &'a Value,
     kind: &str,

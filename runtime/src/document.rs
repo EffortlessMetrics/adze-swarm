@@ -23,7 +23,9 @@ mod typed_conversion;
 use changed_ranges::conservative_changed_ranges;
 use diagnostics::{attach_related_nodes, build_diagnostics, source_line};
 #[cfg(feature = "serialization")]
-use json_projection::{ambiguity_to_json, diagnostic_to_json, node_to_document_json};
+use json_projection::{
+    ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
+};
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
 pub(crate) use source_position::SourceLineIndex;
@@ -456,6 +458,21 @@ impl AdzeDocument {
         );
         document_object.insert("tree".to_string(), serde_json::Value::Object(tree_object));
         serde_json::Value::Object(document_object)
+    }
+
+    /// Render this document as a compact JSON string without building a
+    /// deep `serde_json::Value`.
+    ///
+    /// The output is byte-identical to
+    /// `serde_json::to_string(&self.to_json_value())` for documents whose
+    /// `Value` projection can be built and rendered safely. Unlike that
+    /// composition, this method walks the tree with an explicit heap stack,
+    /// so deeply nested documents (whose `Value` build, serialization, or
+    /// drop would overflow the call stack) render successfully. Prefer this
+    /// method over `to_json_value` when only the rendered string is needed.
+    #[cfg(feature = "serialization")]
+    pub fn to_json_string(&self) -> String {
+        document_to_json_string(self)
     }
 
     /// Return diagnostics directly related to a document-local node id.
