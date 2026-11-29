@@ -8,8 +8,8 @@ preview), #325 Option B audit-only (no public mutation/publish).
 **Status key:** `proved` = gate-scope receipt on an accepted candidate;
 `stale` = bounded receipt exists but predates current main or covers only a
 sub-slice; `missing` = no gate-scope executed receipt. No checkbox is `proved`
-at gate scope while its owners remain open — bounded sub-proofs are named, not
-promoted.
+at gate scope without a gate-scope executed receipt on an accepted candidate,
+regardless of owner issue state — bounded sub-proofs are named, not promoted.
 
 | Gate | Checkbox (#853) | Owner issue(s) | Source symbol / test | Last executed receipt (commit + cmd + counts) | Status |
 |---|---|---|---|---|---|
@@ -29,7 +29,7 @@ promoted.
 | B7 | Working developer journeys + compiled recipes | #874/#1129/#1130/#1131/#1138/#1140/#882 | `adze-cli` getting-started tests; `testing/downstream-starter` | #1132 sample contract 9 + anchor 1 + edit/break/repair 1 (54.61s) at H `817ffd68`, Linux source-path only per #853 — Windows/installed/human journey open | stale |
 | C1 | Exact release graph + source/archive/install/binary provenance | #1064/#1065/#881 | `policy/release-graph.toml` (12 rows); `xtask -- promotion-packet` | #1260 provenance landed G=M `39ee7416` Rust 126145201156/Product 126135154416, Supported 60,229/0/70; packet `d3c04f57` lists graph but no receipts | stale |
 | C2 | Current selected Linux/Windows package-first receipts + fixed-runner performance | #880/#869 | `xtask/src/local_registry_starter.rs`; perf `xtask -- perf-receipt` | #1264 fixture Linux+Windows pass at `1af55bb3` (tiny fixture, not starter); #869 no fixed-runner receipt cited in #1137 | missing |
-| C3 | Honest CLI protocol/cache + bounded dynamic-loading claim | #866/#1066/#1067/#872; #1154 credited | `local_release_command.rs` / `ReleaseCommand`; cache `build_key=None` | #1160 cache Ga28 Product FAILED (Windows clippy, Linux Busy) 40/1/1 on cache target; #1268/#1269 defects open; journal17/0/0 at G `99479ff8` is data-only, unwired (#1270) | missing |
+| C3 | Honest CLI protocol/cache + bounded dynamic-loading claim | #866/#1066 (reopened — unsupported closure, see closed-vs-unfinished-audit.md)/#1067/#872; #1154 credited | `local_release_command.rs` / `ReleaseCommand`; no `build_key` symbol on main (cache custody receipt missing) | #1160 cache Ga28 Product FAILED (Windows clippy, Linux Busy) 40/1/1 on cache target; #1268/#1269 defects open; journal17/0/0 at G `99479ff8` is data-only, unwired (#1270) | missing |
 | C4 | Validated current-v2 requirements/slice graph; obsolete machinery retired only after parity | #915–#920 (#920 retirement) | `docs/reference/SPEC_SYSTEM.md`; `.adze/goals` migration artifacts | No parity/retirement receipt cited; #915/#920 open at audit | missing |
 | C5 | Current docs/support/known-gap reconciliation + read-only swarm-to-public handoff | #873/#881 | This file; `SUPPORT_TIERS.md` (2026-11-03), `NOW_NEXT_LATER.md` (2026-07-19, stale), `KNOWN_RED.md` | Packet `d2791474` (#1298) refreshes identity only, receipts empty; support ledger predates `1af55bb3` landings | stale |
 | C6 | Separate recorded maintainer release decision | #325 (Option B audit-only), #1125 | — (decision record, no source symbol) | #1125 open, no maintainer choice recorded (#853 body); #325 held, no publish authorization | missing |
