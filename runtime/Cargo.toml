@@ -20,6 +20,9 @@ include = [
     "!examples/external_scanner_demo.rs",
     "!examples/glr_ambiguity.rs",
     "!examples/lang_probe.rs",
+    # This demo's real code uses the development-only runtime2 crate behind a
+    # feature the adze crate does not declare, so it can only print a stub.
+    "!examples/incremental_demo.rs",
 ]
 
 [package.metadata.docs.rs]
