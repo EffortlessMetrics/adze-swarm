@@ -2371,11 +2371,18 @@ binary.chmod(0o700)
             fake_server_command("import sys,time; print(12345,flush=True); sys.stdout.write('x'*200000); sys.stdout.flush(); sys.stderr.write('stdout drained'); sys.stderr.flush(); time.sleep(10)"),
         ], server_test_limits()).unwrap();
         assert_eq!(port, 12345);
-        // Synchronize on the drained-stderr event itself, not a wall-clock
-        // deadline that flakes on loaded runners (#1233). If stdout were
-        // not drained, the child would block on the full pipe and this
-        // event would never arrive.
+        // Synchronize on the drained-stderr event itself, not a tight
+        // wall-clock deadline that flakes on loaded runners (#1233). If
+        // stdout were not drained, the child would block on the full pipe
+        // and this event would never arrive. The generous deadline below
+        // is only a failure bound so a regression fails instead of hanging
+        // CI; success never depends on it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while server.stderr.lock().unwrap().bytes != b"stdout drained" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "post-handshake stdout was not drained"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let pid = server.child.id();
