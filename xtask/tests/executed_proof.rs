@@ -98,6 +98,31 @@ fn nocapture_is_forwarded_and_does_not_change_selection() {
 }
 
 #[test]
+fn nocapture_before_separator_is_rejected_not_dropped() {
+    // `--nocapture` is only a harness passthrough after `--`; in Cargo
+    // position it must be rejected, never silently ignored.
+    let err = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary --nocapture"),
+        "nocapture-misplaced.txt",
+    ))
+    .expect_err("misplaced --nocapture must be rejected");
+    assert!(matches!(err, ProofError::UnsupportedFlag(_)), "{err}");
+}
+
+#[test]
+fn nocapture_does_not_smuggle_other_harness_flags() {
+    let err = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --nocapture --show-output"),
+        "nocapture-smuggle.txt",
+    ))
+    .expect_err("unknown harness flag after --nocapture must be rejected");
+    assert!(
+        matches!(&err, ProofError::UnsupportedFlag(flag) if flag == "--show-output"),
+        "{err}"
+    );
+}
+
+#[test]
 fn test_retained_output_cannot_overwrite_existing_evidence() {
     let spec = spec(
         manifest_command("alpha::real_canary -- --exact"),

@@ -95,6 +95,21 @@ fn pack_fixture(parent: &Path, archive: &Path, members: &[&str]) {
             .status()
         {
             Ok(status) if status.success() => return,
+            // An interpreter that ran but failed must not silently fall
+            // through to system `tar` when any path is non-ASCII: `tar`
+            // would mangle it to `?` and build a corrupt fixture that
+            // fails later for an unrelated-looking reason.
+            Ok(status)
+                if std::iter::once(parent.to_string_lossy())
+                    .chain(std::iter::once(archive.to_string_lossy()))
+                    .chain(members.iter().map(|m| std::borrow::Cow::Borrowed(*m)))
+                    .any(|text| !text.is_ascii()) =>
+            {
+                panic!(
+                    "tar fixture creation via {interpreter} failed ({status}) \
+                     with non-ASCII paths; refusing lossy `tar` fallback"
+                )
+            }
             Ok(_) => break,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => panic!("tar fixture creation via {interpreter}: {error}"),
@@ -292,6 +307,47 @@ fn test_provenance_evidence_root_has_no_windows_verbatim_prefix() {
         evidence.root().display()
     );
     assert!(evidence.root().ends_with("evidence"));
+}
+
+#[cfg(windows)]
+#[test]
+fn test_plain_canonical_path_keeps_verbatim_when_plain_form_differs() {
+    // A trailing-dot directory is creatable through the verbatim path,
+    // but plain Win32 parsing normalizes the dot away, so stripping the
+    // prefix would point at a different (or missing) directory. The
+    // guard must keep the verbatim spelling in that case.
+    let fixture = tempfile::tempdir().unwrap();
+    let verbatim = format!(r"\\?\{}", fixture.path().display());
+    let dotted = PathBuf::from(format!(r"{verbatim}\trailing."));
+    fs::create_dir(&dotted).unwrap();
+    let canonical = fs::canonicalize(&dotted).unwrap();
+    assert!(
+        canonical.to_string_lossy().starts_with(r"\\?\"),
+        "fixture must start verbatim: {}",
+        canonical.display()
+    );
+    assert_eq!(plain_canonical_path(canonical.clone()), canonical);
+    fs::remove_dir(&dotted).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn test_plain_canonical_path_strips_verbatim_for_ordinary_dir() {
+    let fixture = tempfile::Builder::new()
+        .prefix("adze plain λ-")
+        .tempdir()
+        .unwrap();
+    let canonical = fs::canonicalize(fixture.path()).unwrap();
+    let plain = plain_canonical_path(canonical);
+    assert!(
+        !plain.to_string_lossy().starts_with(r"\\?\"),
+        "ordinary dir must lose the verbatim prefix: {}",
+        plain.display()
+    );
+    assert_eq!(
+        fs::canonicalize(&plain).unwrap(),
+        fs::canonicalize(fixture.path()).unwrap()
+    );
 }
 
 #[test]
