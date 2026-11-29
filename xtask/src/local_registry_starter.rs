@@ -169,6 +169,18 @@ fn run_commands(
         }
     }
     let journey = project_plan(&inputs.root, &observations).and_then(|commands| {
+        crate::local_release_command::write_whole_run_receipt(
+            &inputs.root,
+            "starter",
+            &PLAN.map(|(name, _)| name),
+            &observations,
+        )?;
+        crate::local_release_command::verify_whole_run_receipt(
+            &inputs.root,
+            "starter",
+            &PLAN.map(|(name, _)| name),
+            &observations,
+        )?;
         crate::local_release_receipt::validate_starter_proof(&commands)?;
         Ok(commands)
     });

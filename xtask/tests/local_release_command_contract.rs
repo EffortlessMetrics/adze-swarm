@@ -8,7 +8,8 @@ mod local_release_command;
 
 use local_release_command::{
     CapturePolicy, CommandJournal, CommandObservation, EnvironmentChange, JournalLimits,
-    ReleaseCommand, SourceBinding, reconcile_observations,
+    ReleaseCommand, SourceBinding, reconcile_observations, verify_whole_run_receipt,
+    write_whole_run_receipt,
 };
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -783,4 +784,58 @@ fn test_reconcile_five_commands_checks_complete_ordered_plan() {
     let error = check(&PLAN, &observations).unwrap_err();
     assert!(format!("{error:#}").contains("artifact bytes changed"));
     assert!(format!("{error:#}").contains(&stdout.display().to_string()));
+}
+
+#[test]
+fn test_whole_run_receipt_binds_cross_operation_non_utf8_channels() {
+    let root = tempfile::tempdir().unwrap();
+    let mut journal = CommandJournal::create(root.path(), binding(), limits()).unwrap();
+    let mut observations = Vec::new();
+    for (name, code, stdout) in [
+        ("op-a", 7_u32, b"\xff\x00a".to_vec()),
+        ("op-b", 0_u32, b"ok".to_vec()),
+    ] {
+        let req = request(root.path());
+        let renamed = ReleaseCommand::new(
+            name.into(),
+            req.program().into(),
+            req.arguments().to_vec(),
+            req.cwd().into(),
+            vec![],
+            req.policy(),
+        )
+        .unwrap();
+        observations.push(
+            journal
+                .begin(renamed)
+                .unwrap()
+                .complete(CommandObservation::natural(
+                    status(code),
+                    stdout,
+                    b"e".to_vec(),
+                ))
+                .unwrap(),
+        );
+    }
+    let names = ["op-a", "op-b"];
+    let path = write_whole_run_receipt(root.path(), "contract", &names, &observations).unwrap();
+    let receipt = read_json(&path);
+    assert_eq!(receipt["operations"][0]["exit_code"], 7);
+    assert_eq!(receipt["operations"][0]["stdout"]["utf8"], false);
+    assert_eq!(receipt["operations"][1]["stdout"]["utf8"], true);
+    assert_eq!(
+        receipt["operations"][0]["intent_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    verify_whole_run_receipt(root.path(), "contract", &names, &observations).unwrap();
+    assert!(write_whole_run_receipt(root.path(), "contract", &names, &observations).is_err());
+    fs::write(
+        root.path().join("commands/00000001/stdout.bin"),
+        b"tampered!",
+    )
+    .unwrap();
+    assert!(verify_whole_run_receipt(root.path(), "contract", &names, &observations).is_err());
 }

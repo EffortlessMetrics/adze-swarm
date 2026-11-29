@@ -783,3 +783,70 @@ fn test_starter_with_unexpected_preflight_lock_rejects_new_baseline() {
     );
     assert!(!root.path().join("commands").exists());
 }
+
+fn named(root: &Path, base: &ReleaseCommand, name: &str) -> ReleaseCommand {
+    ReleaseCommand::new(
+        name.into(),
+        base.program().into(),
+        base.arguments().to_vec(),
+        root.into(),
+        base.environment().to_vec(),
+        base.policy(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations() {
+    use crate::local_release_command::{verify_whole_run_receipt, write_whole_run_receipt};
+    let (root, mut journal) = fixture();
+    let binary = child(
+        root.path(),
+        "import sys; sys.stdout.buffer.write(bytes([255,0,97])); sys.stderr.buffer.write(bytes([254,98])); sys.exit(7)",
+        &[],
+    );
+    let text = child(
+        root.path(),
+        "import sys; sys.stdout.write('ok'); sys.exit(0)",
+        &[],
+    );
+    let obs = vec![
+        capture(&mut journal, named(root.path(), &binary, "op-binary")).unwrap(),
+        capture(&mut journal, named(root.path(), &text, "op-text")).unwrap(),
+    ];
+    let path =
+        write_whole_run_receipt(root.path(), "starter", &["op-binary", "op-text"], &obs).unwrap();
+    assert_eq!(path, root.path().join("whole-run-receipt.json"));
+    let receipt = json(&path);
+    assert_eq!(receipt["kind"], "local-release-whole-run");
+    assert_eq!(receipt["package_first_qualified"], false);
+    assert_eq!(receipt["operations"][0]["name"], "op-binary");
+    assert_eq!(receipt["operations"][0]["exit_code"], 7);
+    assert_eq!(receipt["operations"][0]["stdout"]["bytes"], 3);
+    assert_eq!(
+        receipt["operations"][0]["stdout"]["sha256"],
+        sha256(&[255, 0, 97])
+    );
+    assert_eq!(receipt["operations"][0]["stdout"]["utf8"], false);
+    assert_eq!(receipt["operations"][0]["stderr"]["utf8"], false);
+    assert_eq!(receipt["operations"][1]["stdout"]["utf8"], true);
+    assert_eq!(receipt["operations"][1]["exit_code"], 0);
+    assert_eq!(receipt["whole_run_sha256"].as_str().unwrap().len(), 64);
+    verify_whole_run_receipt(root.path(), "starter", &["op-binary", "op-text"], &obs).unwrap();
+}
+
+#[test]
+fn test_whole_run_receipt_rejects_tamper_and_duplicate() {
+    use crate::local_release_command::{verify_whole_run_receipt, write_whole_run_receipt};
+    let (root, mut journal) = fixture();
+    let base = child(root.path(), "import sys; sys.stdout.write('ok')", &[]);
+    let obs = vec![capture(&mut journal, named(root.path(), &base, "only-op")).unwrap()];
+    write_whole_run_receipt(root.path(), "starter", &["only-op"], &obs).unwrap();
+    assert!(write_whole_run_receipt(root.path(), "starter", &["only-op"], &obs).is_err());
+    fs::write(
+        root.path().join("commands/00000001/stdout.bin"),
+        b"tampered",
+    )
+    .unwrap();
+    assert!(verify_whole_run_receipt(root.path(), "starter", &["only-op"], &obs).is_err());
+}
