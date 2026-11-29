@@ -70,7 +70,10 @@ with artifact identities preserved), and `.allow/imports/` (legacy goals as
 historical evidence only). Parity is checked by
 `cargo run -p xtask -- check-spec-system --mode blocking` alongside the legacy
 `check-doc-artifacts` and `check-active-goal`, which remain enforced until
-#920.
+#920. Parity covers every artifact field (not only id/kind/path/status/owner),
+the profile must declare a `support_tiers` root and no root may point at a
+goals directory, and mutable-state keys are rejected under suffixed or cased
+spellings (`head_sha`, `worker_id`, `Branch`, …) as well as exact names.
 
 Pinned-tool blocker: the locally installed `cargo-allow 0.1.10` generates the
 legacy profile shape (`.allow/goals/active.toml`, `roots.goals`) and rejects

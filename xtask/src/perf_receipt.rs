@@ -169,6 +169,9 @@ pub struct RunOptions {
 }
 
 pub fn run(profile: Profile, opts: &RunOptions) -> Result<()> {
+    if opts.run && opts.iterations == 0 {
+        bail!("--iterations must be > 0 (a zero-iteration run is not a measurement)");
+    }
     match profile {
         Profile::ProductSmoke => print_product_smoke(),
     }
@@ -418,10 +421,9 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     Ok(())
 }
 
-/// Advisory median comparison; prints noise-aware deltas, never fails.
-pub fn compare_receipts(baseline_path: &Path, current: &serde_json::Value) -> Result<()> {
-    let baseline: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(baseline_path)?).context("baseline is not JSON")?;
+/// Advisory comparison lines: deltas, plus cases dropped from or
+/// duplicated in either receipt (a dropped case must not pass silently).
+pub fn comparison_lines(baseline: &serde_json::Value, current: &serde_json::Value) -> Vec<String> {
     let get_cases = |v: &serde_json::Value| -> Vec<(String, f64)> {
         v.get("cases")
             .and_then(|c| c.as_array())
@@ -440,12 +442,23 @@ pub fn compare_receipts(baseline_path: &Path, current: &serde_json::Value) -> Re
             })
             .unwrap_or_default()
     };
-    let base = get_cases(&baseline);
+    let base = get_cases(baseline);
     let cur = get_cases(current);
-    println!(
-        "comparison vs {} (advisory, noise threshold {NOISE_THRESHOLD_PCT}%):",
-        baseline_path.display()
-    );
+    let mut lines = Vec::new();
+    let duplicates = |cases: &[(String, f64)], side: &str, lines: &mut Vec<String>| {
+        let mut seen: Vec<&str> = Vec::new();
+        for (key, _) in cases {
+            if seen.contains(&key.as_str()) {
+                lines.push(format!(
+                    "- {key}: ADVISORY: duplicate case in {side} receipt (first occurrence used)"
+                ));
+            } else {
+                seen.push(key.as_str());
+            }
+        }
+    };
+    duplicates(&base, "baseline", &mut lines);
+    duplicates(&cur, "current", &mut lines);
     for (key, cur_median) in &cur {
         match base.iter().find(|(k, _)| k == key) {
             Some((_, base_median)) if *base_median > 0.0 => {
@@ -457,12 +470,33 @@ pub fn compare_receipts(baseline_path: &Path, current: &serde_json::Value) -> Re
                 } else {
                     "faster beyond noise"
                 };
-                println!(
+                lines.push(format!(
                     "- {key}: baseline {base_median:.0} ns, current {cur_median:.0} ns, {delta:+.1}% ({verdict})"
-                );
+                ));
             }
-            _ => println!("- {key}: no baseline case (new)"),
+            _ => lines.push(format!("- {key}: no baseline case (new)")),
         }
+    }
+    for (key, _) in &base {
+        if !cur.iter().any(|(k, _)| k == key) {
+            lines.push(format!(
+                "- {key}: ADVISORY: baseline case missing from current receipt (dropped surface?)"
+            ));
+        }
+    }
+    lines
+}
+
+/// Advisory median comparison; prints noise-aware deltas, never fails.
+pub fn compare_receipts(baseline_path: &Path, current: &serde_json::Value) -> Result<()> {
+    let baseline: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(baseline_path)?).context("baseline is not JSON")?;
+    println!(
+        "comparison vs {} (advisory, noise threshold {NOISE_THRESHOLD_PCT}%):",
+        baseline_path.display()
+    );
+    for line in comparison_lines(&baseline, current) {
+        println!("{line}");
     }
     Ok(())
 }
@@ -530,6 +564,34 @@ mod tests {
                 assert_ne!(case.oracle, "-", "measured {surface} needs an oracle");
             }
         }
+    }
+
+    #[test]
+    fn comparison_reports_dropped_and_duplicate_cases() {
+        let baseline = serde_json::json!({"cases": [
+            {"surface": "parse", "fixture": "a", "timing": {"median_ns": 1000}},
+            {"surface": "parse", "fixture": "gone", "timing": {"median_ns": 1000}},
+            {"surface": "parse", "fixture": "a", "timing": {"median_ns": 1000}}
+        ]});
+        let current = serde_json::json!({"cases": [
+            {"surface": "parse", "fixture": "a", "timing": {"median_ns": 1000}}
+        ]});
+        let lines = comparison_lines(&baseline, &current).join("\n");
+        assert!(lines.contains("missing from current"), "{lines}");
+        assert!(lines.contains("duplicate case in baseline"), "{lines}");
+    }
+
+    #[test]
+    fn run_rejects_zero_iterations() {
+        let opts = RunOptions {
+            run: true,
+            output: None,
+            runner_class: "test".into(),
+            iterations: 0,
+            warmup: 0,
+            compare: None,
+        };
+        assert!(run(Profile::ProductSmoke, &opts).is_err());
     }
 
     #[test]

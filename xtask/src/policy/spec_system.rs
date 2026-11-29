@@ -62,16 +62,16 @@ pub fn run(mode: &str) -> Result<()> {
         errors.push("live goal file .allow/goals/active.toml must not exist".into());
     }
 
-    let legacy: LedgerFile = toml::from_str(
-        &std::fs::read_to_string(root.join(LEGACY_LEDGER_PATH))
-            .with_context(|| format!("reading {LEGACY_LEDGER_PATH}"))?,
-    )
-    .with_context(|| format!("parsing {LEGACY_LEDGER_PATH}"))?;
+    let legacy_raw = std::fs::read_to_string(root.join(LEGACY_LEDGER_PATH))
+        .with_context(|| format!("reading {LEGACY_LEDGER_PATH}"))?;
+    let legacy: LedgerFile =
+        toml::from_str(&legacy_raw).with_context(|| format!("parsing {LEGACY_LEDGER_PATH}"))?;
     let new_raw = std::fs::read_to_string(root.join(NEW_LEDGER_PATH))
         .with_context(|| format!("reading {NEW_LEDGER_PATH}"))?;
     let new: LedgerFile =
         toml::from_str(&new_raw).with_context(|| format!("parsing {NEW_LEDGER_PATH}"))?;
     errors.extend(validate_parity(&legacy.artifacts, &new.artifacts));
+    errors.extend(validate_full_parity(&legacy_raw, &new_raw));
     errors.extend(find_mutable_keys(&new_raw));
 
     for art in &new.artifacts {
@@ -118,15 +118,32 @@ fn validate_profile(raw: &str) -> Vec<String> {
         if roots.contains_key("goals") {
             errors.push("profile must not configure roots.goals".into());
         }
-        for required in ["proposals", "specs", "adrs", "plans", "artifact_ledger"] {
+        for required in [
+            "proposals",
+            "specs",
+            "adrs",
+            "plans",
+            "support_tiers",
+            "artifact_ledger",
+        ] {
             if !roots.contains_key(required) {
                 errors.push(format!("profile roots missing {required}"));
+            }
+        }
+        // A root may not be smuggled to a goals directory under another name.
+        for (name, root_value) in roots {
+            if let Some(path) = root_value.as_str()
+                && path.split(['/', '\\']).any(|seg| seg == "goals")
+            {
+                errors.push(format!(
+                    "profile root {name} must not point at a goals directory"
+                ));
             }
         }
     } else {
         errors.push("profile missing [roots]".into());
     }
-    if value.to_string().contains("active_goal_required = true") {
+    if requires_active_goal(&value) {
         errors.push("profile must not require an active goal".into());
     }
     errors.extend(find_mutable_keys(raw));
@@ -161,6 +178,77 @@ fn validate_parity(legacy: &[ArtifactEntry], new: &[ArtifactEntry]) -> Vec<Strin
     errors
 }
 
+fn requires_active_goal(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Table(table) => table.iter().any(|(key, val)| {
+            (key == "active_goal_required" && val.as_bool() == Some(true))
+                || requires_active_goal(val)
+        }),
+        toml::Value::Array(items) => items.iter().any(requires_active_goal),
+        _ => false,
+    }
+}
+
+/// Full per-artifact parity: fields beyond the five identity fields
+/// (`links_to`, `milestone`, …) must not drift in the imported ledger either.
+fn validate_full_parity(legacy_raw: &str, new_raw: &str) -> Vec<String> {
+    let tables = |raw: &str| -> BTreeMap<String, toml::Value> {
+        let value: toml::Value = raw
+            .parse()
+            .unwrap_or(toml::Value::Table(Default::default()));
+        value
+            .get("artifact")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| Some((a.get("id")?.as_str()?.to_owned(), a.clone())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let legacy = tables(legacy_raw);
+    let new = tables(new_raw);
+    let mut errors = Vec::new();
+    for (id, old) in &legacy {
+        if let Some(cur) = new.get(id)
+            && cur != old
+            && {
+                // Identity drift is already reported by validate_parity;
+                // report only drift in the remaining fields here.
+                let strip = |v: &toml::Value| {
+                    let mut t = v.as_table().cloned().unwrap_or_default();
+                    for k in ["id", "kind", "path", "status", "owner"] {
+                        t.remove(k);
+                    }
+                    toml::Value::Table(t)
+                };
+                strip(cur) != strip(old)
+            }
+        {
+            errors.push(format!(
+                "artifact {id} non-identity fields changed in current-v2 ledger"
+            ));
+        }
+    }
+    errors
+}
+
+fn is_mutable_key(key: &str) -> bool {
+    let normalized = key.to_ascii_lowercase();
+    if FORBIDDEN_KEYS.contains(&normalized.as_str()) || normalized.contains("ci_status") {
+        return true;
+    }
+    // Suffixed spellings (`head_sha`, `worker_id`, `branch_name`) carry the
+    // same mutable state; `base` stays exact-only to avoid flagging
+    // legitimate `base_*` configuration.
+    const STEMS: &[&str] = &[
+        "branch", "head", "worktree", "worker", "session", "queue", "progress", "reviewer",
+    ];
+    normalized
+        .split(['_', '-'])
+        .any(|token| STEMS.contains(&token))
+}
+
 fn find_mutable_keys(raw: &str) -> Vec<String> {
     let value: toml::Value = match raw.parse() {
         Ok(v) => v,
@@ -180,7 +268,7 @@ fn collect_mutable(value: &toml::Value, prefix: &str, errors: &mut Vec<String>) 
                 } else {
                     format!("{prefix}.{key}")
                 };
-                if FORBIDDEN_KEYS.contains(&key.as_str()) {
+                if is_mutable_key(key) {
                     errors.push(format!("mutable state key forbidden: {path}"));
                 }
                 collect_mutable(val, &path, errors);
@@ -211,8 +299,16 @@ mod tests {
 
     #[test]
     fn test_profile_current_v2_without_goal_root_passes() {
-        let raw = "generation = \"current-v2\"\n[roots]\nproposals=\"docs/proposals\"\nspecs=\"docs/specs\"\nadrs=\"docs/adr\"\nplans=\"plans\"\nartifact_ledger=\".allow/artifacts/doc-artifacts.toml\"\n";
+        let raw = "generation = \"current-v2\"\n[roots]\nproposals=\"docs/proposals\"\nspecs=\"docs/specs\"\nadrs=\"docs/adr\"\nplans=\"plans\"\nsupport_tiers=\"docs/status/SUPPORT_TIERS.md\"\nartifact_ledger=\".allow/artifacts/doc-artifacts.toml\"\n";
         assert!(validate_profile(raw).is_empty());
+    }
+
+    #[test]
+    fn test_full_parity_detects_non_identity_drift() {
+        let legacy = "[[artifact]]\nid=\"A\"\nkind=\"spec\"\npath=\"docs/specs/x.md\"\nstatus=\"accepted\"\nowner=\"runtime/api\"\nlinks_to=[\"B\"]\n";
+        let drifted = "[[artifact]]\nid=\"A\"\nkind=\"spec\"\npath=\"docs/specs/x.md\"\nstatus=\"accepted\"\nowner=\"runtime/api\"\nlinks_to=[\"C\"]\n";
+        assert_eq!(validate_full_parity(legacy, drifted).len(), 1);
+        assert!(validate_full_parity(legacy, legacy).is_empty());
     }
 
     #[test]
@@ -235,5 +331,29 @@ mod tests {
     fn test_mutable_keys_rejected() {
         let raw = "id=\"x\"\nbranch=\"main\"\n";
         assert_eq!(find_mutable_keys(raw).len(), 1);
+    }
+
+    #[test]
+    fn test_mutable_key_variants_rejected() {
+        // Suffixed / cased spellings carry the same mutable state.
+        let raw = "head_sha=\"abc\"\nworker_id=\"w1\"\nBranch=\"main\"\nsession_id=\"s1\"\n";
+        assert_eq!(
+            find_mutable_keys(raw).len(),
+            4,
+            "{:?}",
+            find_mutable_keys(raw)
+        );
+    }
+
+    #[test]
+    fn test_profile_missing_support_tiers_root_rejected() {
+        let raw = "generation = \"current-v2\"\n[roots]\nproposals=\"docs/proposals\"\nspecs=\"docs/specs\"\nadrs=\"docs/adr\"\nplans=\"plans\"\nartifact_ledger=\".allow/artifacts/doc-artifacts.toml\"\n";
+        assert!(!validate_profile(raw).is_empty());
+    }
+
+    #[test]
+    fn test_profile_root_value_pointing_at_goals_rejected() {
+        let raw = "generation = \"current-v2\"\n[roots]\nproposals=\"docs/proposals\"\nspecs=\".allow/goals\"\nadrs=\"docs/adr\"\nplans=\"plans\"\nsupport_tiers=\"docs/status/SUPPORT_TIERS.md\"\nartifact_ledger=\".allow/artifacts/doc-artifacts.toml\"\n";
+        assert!(!validate_profile(raw).is_empty());
     }
 }

@@ -31,7 +31,8 @@ pub fn summarize_samples(mut samples: Vec<u64>) -> Option<TimingSummary> {
     let median_ns = if samples_len % 2 == 1 {
         samples[samples_len / 2]
     } else {
-        (samples[samples_len / 2 - 1] + samples[samples_len / 2]) / 2
+        ((u128::from(samples[samples_len / 2 - 1]) + u128::from(samples[samples_len / 2])) / 2)
+            as u64
     };
     let sum: u128 = samples.iter().map(|v| u128::from(*v)).sum();
     Some(TimingSummary {
@@ -72,6 +73,12 @@ mod tests {
     fn summarize_samples_even_median_averages_middle_pair() {
         let s = summarize_samples(vec![40, 10, 30, 20]).expect("non-empty");
         assert_eq!(s.median_ns, 25);
+    }
+
+    #[test]
+    fn summarize_samples_even_median_does_not_overflow() {
+        let s = summarize_samples(vec![u64::MAX, u64::MAX]).expect("non-empty");
+        assert_eq!(s.median_ns, u64::MAX);
     }
 
     #[test]
