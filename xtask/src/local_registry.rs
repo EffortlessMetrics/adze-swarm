@@ -1160,12 +1160,18 @@ fn packaged_manifest_text(crate_path: &Path) -> Result<String> {
     let archive_dir = crate_path
         .parent()
         .context("packaged crate path has no parent")?;
-    let output = Command::new("tar")
-        .args(["-xOf"])
+    let mut tar = Command::new("tar");
+    tar.args(["-xOf"])
         .arg(archive_name)
         .arg("--")
-        .arg(&manifest_member)
-        .current_dir(archive_dir)
+        .arg(&manifest_member);
+    // A bare file name has an empty parent: omit `current_dir` so the
+    // basename resolves in the process working directory (an empty
+    // directory argument is rejected by the process launcher).
+    if !archive_dir.as_os_str().is_empty() {
+        tar.current_dir(archive_dir);
+    }
+    let output = tar
         .output()
         .context("extracting Cargo.toml from packaged crate via tar")?;
     if !output.status.success() {
@@ -2984,6 +2990,44 @@ adze = "0.10.0"
         let packaged = packaged_manifest_text(&archive).unwrap();
         assert_eq!(packaged, pinned);
         assert!(manifest_isolation_violations(&packaged, &expected).is_empty());
+    }
+
+    #[test]
+    fn test_packaged_manifest_text_accepts_bare_relative_crate_path() {
+        struct BareCrateGuard(PathBuf);
+        impl Drop for BareCrateGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let archive_root = root.join("bare-fixture-0.1.0");
+        fs::create_dir(&archive_root).unwrap();
+        let manifest = "[package]\nname='bare-fixture'\nversion='0.1.0'\n";
+        fs::write(archive_root.join("Cargo.toml"), manifest).unwrap();
+        let archive = root.join("bare-fixture.crate");
+        assert!(
+            Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(root)
+                .arg("bare-fixture-0.1.0")
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        // A bare file name has an empty parent; it must still resolve in the
+        // process working directory instead of failing to spawn `tar`.
+        let bare_name = format!("adze-bare-manifest-{}.crate", std::process::id());
+        let bare_path = std::env::current_dir().unwrap().join(&bare_name);
+        let _guard = BareCrateGuard(bare_path.clone());
+        fs::copy(&archive, &bare_path).unwrap();
+        let packaged = packaged_manifest_text(Path::new(&bare_name)).unwrap();
+        assert_eq!(packaged, manifest);
     }
 
     #[test]

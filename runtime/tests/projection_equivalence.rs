@@ -711,9 +711,10 @@ fn glr_dangling_else_projection_digest_child() {
 #[cfg(feature = "glr")]
 #[test]
 fn glr_dangling_else_separate_processes_agree_on_projection() {
-    if std::env::var_os(DANGLING_ELSE_CHILD_ENV).is_some() {
-        return;
-    }
+    // No early return on `DANGLING_ELSE_CHILD_ENV`: the children below run
+    // only the digest test by exact name, so this test cannot recurse, and
+    // honouring the marker here would let an ambient environment variable
+    // turn the separate-process proof into a vacuous pass.
     let expected = dangling_else_projection_digest();
     let exe = std::env::current_exe().expect("test binary path should be available");
     for run in 0..2 {
