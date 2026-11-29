@@ -126,6 +126,8 @@ pub struct TsLexerHost<'a> {
     input: &'a [u8],
     pos: usize,
     end_mark: usize,
+    token_start: usize,
+    end_marked: bool,
 }
 
 impl<'a> TsLexerHost<'a> {
@@ -165,7 +167,13 @@ impl<'a> TsLexerHost<'a> {
         let wrapper = TSLexerWrapper::from_mut_lexer(lexer);
         if wrapper.host.pos < wrapper.host.input.len() {
             wrapper.host.pos += 1;
-            if !skip {
+            if skip {
+                // Only leading skips (before any token byte) move the start.
+                if wrapper.host.end_mark <= wrapper.host.token_start {
+                    wrapper.host.token_start = wrapper.host.pos;
+                    wrapper.host.end_mark = wrapper.host.pos;
+                }
+            } else if !wrapper.host.end_marked {
                 wrapper.host.end_mark = wrapper.host.pos;
             }
         }
@@ -175,6 +183,7 @@ impl<'a> TsLexerHost<'a> {
     extern "C" fn mark_end(lexer: *mut TSLexer) {
         let wrapper = TSLexerWrapper::from_mut_lexer(lexer);
         wrapper.host.end_mark = wrapper.host.pos;
+        wrapper.host.end_marked = true;
     }
 
     extern "C" fn get_column(lexer: *mut TSLexer) -> u32 {
@@ -227,7 +236,15 @@ impl GrammarLexer {
     /// receives `valid_symbols` indexed by external-token index; a
     /// scanner-emitted token whose `valid_symbols` entry is `false` (or
     /// out of range) is rejected and the internal lexer runs instead,
-    /// with the host position restored to `pos`.
+    /// with the host position restored to `pos`. External index 0 is a
+    /// legitimate token when `valid_symbols[0]` is true. The scanner is
+    /// not called at all when `valid_symbols` has fewer than
+    /// `external_token_count` entries, because a native scanner reads
+    /// that many entries through the raw pointer. Returned `start`
+    /// excludes bytes the scanner advanced over with `skip == true`,
+    /// and an explicit `mark_end` is preserved across later lookahead
+    /// advances. Scanner state still does not survive across calls;
+    /// stateful branch isolation remains Experimental under #931.
     pub fn next(
         &self,
         input: &str,
@@ -250,6 +267,8 @@ impl GrammarLexer {
                 input: input.as_bytes(),
                 pos,
                 end_mark: pos,
+                token_start: pos,
+                end_marked: false,
             },
         };
         wrapper.refresh_lookahead();
@@ -259,10 +278,13 @@ impl GrammarLexer {
         let lang = unsafe { &*self.lang };
         if mode.external_lex_state != 0
             && let Some(scan) = lang.external_scanner.scan
+            && valid_symbols.len() >= lang.external_token_count as usize
             && valid_symbols.iter().any(|valid| *valid)
         {
             let saved_pos = wrapper.host.pos;
             let saved_end = wrapper.host.end_mark;
+            let saved_start = wrapper.host.token_start;
+            let saved_marked = wrapper.host.end_marked;
             let instance = lang
                 .external_scanner
                 .create
@@ -283,25 +305,26 @@ impl GrammarLexer {
             }
             let emitted = wrapper.lexer.result_symbol as usize;
             let accepted = scanned
-                && wrapper.lexer.result_symbol != 0
+                && emitted < lang.external_token_count as usize
                 && valid_symbols.get(emitted).copied().unwrap_or(false);
             if accepted {
                 let kind = if lang.external_scanner.symbol_map.is_null() {
                     u32::from(wrapper.lexer.result_symbol)
                 } else {
-                    // SAFETY: `emitted` was just proven in range of
-                    // `valid_symbols`, whose length is the external-token
-                    // count that also bounds `symbol_map`.
+                    // SAFETY: `emitted < external_token_count`, which is
+                    // the length of a real language's `symbol_map`.
                     u32::from(unsafe { *lang.external_scanner.symbol_map.add(emitted) })
                 };
                 return Some(NextToken {
                     kind,
-                    start: pos as u32,
+                    start: wrapper.host.token_start as u32,
                     end: wrapper.host.end_mark as u32,
                 });
             }
             wrapper.host.pos = saved_pos;
             wrapper.host.end_mark = saved_end;
+            wrapper.host.token_start = saved_start;
+            wrapper.host.end_marked = saved_marked;
             wrapper.lexer.result_symbol = 0;
             wrapper.refresh_lookahead();
         }
@@ -317,7 +340,7 @@ impl GrammarLexer {
 
         Some(NextToken {
             kind: wrapper.lexer.result_symbol as u32,
-            start: pos as u32,
+            start: wrapper.host.token_start as u32,
             end: wrapper.host.end_mark as u32,
         })
     }
@@ -362,8 +385,8 @@ mod tests {
         assert_eq!((lexer.get_column)(lexer), 0, "stubbed get_column returns 0");
         let log_message = c"parser callback test".as_ptr();
         (lexer.log)(lexer, log_message);
-        (lexer.mark_end)(lexer);
         (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
         lexer.result_symbol = 7;
         true
     }
@@ -430,6 +453,9 @@ mod tests {
         assert_eq!(token.end, 1);
     }
 
+    // Serializes tests sharing SCANNER_CREATES/SCANNER_DESTROYS so parallel
+    // runs cannot interleave create/destroy counts.
+    static SCANNER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static SCANNER_CREATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static SCANNER_DESTROYS: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
@@ -449,10 +475,57 @@ mod tests {
         _valid_symbols: *const bool,
     ) -> bool {
         let lexer = unsafe { &mut *lexer };
+        (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
+        lexer.result_symbol = 1;
+        true
+    }
+
+    extern "C" fn stub_scanner_scan_index_zero(
+        _scanner: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _valid_symbols: *const bool,
+    ) -> bool {
+        let lexer = unsafe { &mut *lexer };
+        (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
+        lexer.result_symbol = 0;
+        true
+    }
+
+    extern "C" fn stub_scanner_scan_mark_then_lookahead(
+        _scanner: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _valid_symbols: *const bool,
+    ) -> bool {
+        let lexer = unsafe { &mut *lexer };
+        (lexer.advance)(lexer, false);
         (lexer.mark_end)(lexer);
         (lexer.advance)(lexer, false);
         lexer.result_symbol = 1;
         true
+    }
+
+    extern "C" fn stub_scanner_scan_skip_then_token(
+        _scanner: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _valid_symbols: *const bool,
+    ) -> bool {
+        let lexer = unsafe { &mut *lexer };
+        (lexer.advance)(lexer, true);
+        (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
+        lexer.result_symbol = 1;
+        true
+    }
+
+    fn external_test_language_with_scan(
+        symbol_map: &[u16],
+        scan: Option<extern "C" fn(*mut std::ffi::c_void, *mut TSLexer, *const bool) -> bool>,
+    ) -> TSLanguage {
+        let mut lang = external_test_language(symbol_map);
+        lang.external_scanner.scan = scan;
+        lang
     }
 
     fn external_test_language(symbol_map: &[u16]) -> TSLanguage {
@@ -497,6 +570,7 @@ mod tests {
 
     #[test]
     fn external_scanner_token_accepted_when_valid_symbol_true() {
+        let _lock = SCANNER_TEST_LOCK.lock().unwrap();
         let symbol_map = [40u16, 41u16];
         let lang = external_test_language(&symbol_map);
         let lexer = unsafe { GrammarLexer::new(&lang) };
@@ -522,6 +596,7 @@ mod tests {
 
     #[test]
     fn contract_external_scanner_must_respect_valid_symbols() {
+        let _lock = SCANNER_TEST_LOCK.lock().unwrap();
         let symbol_map = [40u16, 41u16];
         let lang = external_test_language(&symbol_map);
         let lexer = unsafe { GrammarLexer::new(&lang) };
@@ -544,6 +619,108 @@ mod tests {
     }
 
     #[test]
+    fn external_scanner_token_index_zero_accepted_when_valid() {
+        let _lock = SCANNER_TEST_LOCK.lock().unwrap();
+        let symbol_map = [40u16, 41u16];
+        let lang =
+            external_test_language_with_scan(&symbol_map, Some(stub_scanner_scan_index_zero));
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let token = lexer
+            .next(
+                "ab",
+                0,
+                LexMode {
+                    lex_state: 0,
+                    external_lex_state: 1,
+                },
+                &[true, false],
+            )
+            .expect("external index 0 must be accepted when valid");
+        assert_eq!(token.kind, 40);
+        assert_eq!((token.start, token.end), (0, 1));
+    }
+
+    #[test]
+    fn external_scanner_undersized_valid_symbols_skips_scanner() {
+        let _lock = SCANNER_TEST_LOCK.lock().unwrap();
+        let symbol_map = [40u16, 41u16];
+        let lang = external_test_language(&symbol_map);
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let creates_before = SCANNER_CREATES.load(std::sync::atomic::Ordering::SeqCst);
+        let token = lexer
+            .next(
+                "ab",
+                0,
+                LexMode {
+                    lex_state: 0,
+                    external_lex_state: 1,
+                },
+                &[true],
+            )
+            .expect("internal fallback must run for undersized mask");
+        assert_eq!(token.kind, 7);
+        assert_eq!(
+            SCANNER_CREATES.load(std::sync::atomic::Ordering::SeqCst),
+            creates_before,
+            "undersized mask must not reach native scanner"
+        );
+    }
+
+    #[test]
+    fn external_scanner_mark_end_preserved_across_lookahead() {
+        let _lock = SCANNER_TEST_LOCK.lock().unwrap();
+        let symbol_map = [40u16, 41u16];
+        let lang = external_test_language_with_scan(
+            &symbol_map,
+            Some(stub_scanner_scan_mark_then_lookahead),
+        );
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let token = lexer
+            .next(
+                "ab",
+                0,
+                LexMode {
+                    lex_state: 0,
+                    external_lex_state: 1,
+                },
+                &[false, true],
+            )
+            .expect("valid external token must be accepted");
+        assert_eq!(token.kind, 41);
+        assert_eq!(
+            (token.start, token.end),
+            (0, 1),
+            "lookahead advance must not overwrite mark_end"
+        );
+    }
+
+    #[test]
+    fn external_scanner_skipped_input_sets_token_start() {
+        let _lock = SCANNER_TEST_LOCK.lock().unwrap();
+        let symbol_map = [40u16, 41u16];
+        let lang =
+            external_test_language_with_scan(&symbol_map, Some(stub_scanner_scan_skip_then_token));
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let token = lexer
+            .next(
+                " ab",
+                0,
+                LexMode {
+                    lex_state: 0,
+                    external_lex_state: 1,
+                },
+                &[false, true],
+            )
+            .expect("valid external token must be accepted");
+        assert_eq!(token.kind, 41);
+        assert_eq!(
+            (token.start, token.end),
+            (1, 2),
+            "skipped byte must not be in token start"
+        );
+    }
+
+    #[test]
     fn get_column_tracks_newlines_and_crlf() {
         let mut wrapper = TSLexerWrapper {
             lexer: TSLexer {
@@ -560,6 +737,8 @@ mod tests {
                 input: b"ab\ncd\r\nef",
                 pos: 2,
                 end_mark: 0,
+                token_start: 0,
+                end_marked: false,
             },
         };
         assert_eq!(TsLexerHost::get_column(&mut wrapper.lexer as *mut _), 2);
@@ -586,6 +765,8 @@ mod tests {
                 input: b"hello",
                 pos: 0,
                 end_mark: 0,
+                token_start: 0,
+                end_marked: false,
             },
         };
         assert!(TsLexerHost::is_at_included_range_start(
