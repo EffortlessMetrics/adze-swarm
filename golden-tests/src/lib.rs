@@ -399,6 +399,77 @@ mod tests {
         })
     }
 
+    /// Shape/range witness beyond the S-expression hash: `tree_to_sexp`
+    /// emits neither byte/point ranges nor field names, so a range drift
+    /// would pass the hash unchanged. Literal expectations below are
+    /// written from the fixture `";\n"`, not derived from parser output.
+    /// Field parity is a non-claim: `ParsedNode` exposes no
+    /// `field_name_for_child`, so no field label is compared here.
+    #[test]
+    #[cfg(feature = "javascript-grammar")]
+    fn javascript_canary_shape_and_ranges_witness() {
+        let mut parser = adze::pure_parser::Parser::new();
+        parser
+            .set_language(adze_javascript::grammar::language())
+            .unwrap();
+        let parsed = parser.parse_string(";\n");
+        assert!(parsed.errors.is_empty());
+        let root = parsed.root.unwrap();
+        type NodeFact = (String, bool, bool, usize, usize, (u32, u32), (u32, u32));
+        let mut flat: Vec<NodeFact> = Vec::new();
+        fn walk(node: &adze::pure_parser::ParsedNode, out: &mut Vec<NodeFact>) {
+            out.push((
+                node.kind().to_string(),
+                node.is_named(),
+                node.is_extra(),
+                node.start_byte(),
+                node.end_byte(),
+                (node.start_point().row, node.start_point().column),
+                (node.end_point().row, node.end_point().column),
+            ));
+            for child in node.children() {
+                walk(child, out);
+            }
+        }
+        walk(&root, &mut flat);
+        type ExpectedFact<'a> = (&'a str, bool, bool, usize, usize, (u32, u32), (u32, u32));
+        let expected: Vec<ExpectedFact<'_>> = vec![
+            ("Program", true, false, 0, 2, (0, 0), (1, 0)),
+            (
+                "Program_statements_vec_contents",
+                true,
+                false,
+                0,
+                2,
+                (0, 0),
+                (1, 0),
+            ),
+            ("Statement", true, false, 0, 2, (0, 0), (1, 0)),
+            ("Statement_Empty", true, false, 0, 2, (0, 0), (1, 0)),
+            ("EmptyStatement", true, false, 0, 2, (0, 0), (1, 0)),
+            (";", false, false, 0, 1, (0, 0), (0, 1)),
+            ("_/\\s/", false, true, 1, 2, (0, 1), (1, 0)),
+        ];
+        assert_eq!(flat.len(), expected.len(), "node count: {flat:?}");
+        for (actual, want) in flat.iter().zip(expected.iter()) {
+            assert_eq!(
+                (
+                    actual.0.as_str(),
+                    actual.1,
+                    actual.2,
+                    actual.3,
+                    actual.4,
+                    actual.5,
+                    actual.6
+                ),
+                *want
+            );
+        }
+        // Root range exactly covers the fixture including the extra.
+        assert_eq!(root.start_byte(), 0);
+        assert_eq!(root.end_byte(), 2);
+    }
+
     #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
     fn projected_child(source: &str, child: adze::pure_parser::ParsedNode) -> String {
         let root =
