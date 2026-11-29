@@ -36,6 +36,10 @@ enum CandidatePattern {
     ByteClassPlus(&'static [u8]),
     LineComment(u8),
     Whitespace,
+    /// Quoted string for `'([^'\\]|\\.)*'` / `"([^"\\]|\\.)*"`; payload is
+    /// the quote byte. Unterminated strings fail closed, and `\.` never
+    /// escapes a newline (regex `.` excludes `\n`).
+    QuotedString(u8),
 }
 
 /// Generate a mode-aware lexer function for the grammar.
@@ -305,7 +309,8 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::CharClass(_)
                 | CandidatePattern::ByteClassPlus(_)
                 | CandidatePattern::LineComment(_)
-                | CandidatePattern::Whitespace => {}
+                | CandidatePattern::Whitespace
+                | CandidatePattern::QuotedString(_) => {}
             }
         }
     }
@@ -416,6 +421,8 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 r"\s" | r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
                 r"#[^\r\n]*" => Some(CandidatePattern::LineComment(b'#')),
+                r"'([^'\\]|\\.)*'" => Some(CandidatePattern::QuotedString(b'\'')),
+                r#""([^"\\]|\\.)*""# => Some(CandidatePattern::QuotedString(b'"')),
                 _ => None,
             }
         }
@@ -607,7 +614,8 @@ impl CandidatePattern {
             | CandidatePattern::UnicodeIdentifier
             | CandidatePattern::ByteClassPlus(_)
             | CandidatePattern::LineComment(_)
-            | CandidatePattern::Whitespace => usize::MAX,
+            | CandidatePattern::Whitespace
+            | CandidatePattern::QuotedString(_) => usize::MAX,
             CandidatePattern::CharClass(_) => 1,
         }
     }
@@ -829,6 +837,58 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             }
             Some(len)
         },
+        // Mirror of `quoted_string_match_len`; the two must agree.
+        CandidatePattern::QuotedString(quote_byte) => {
+            let quote = *quote_byte as u32;
+            quote! {
+                if lexer_byte_at_rel(lexer, 0) != #quote {
+                    return None;
+                }
+                let mut len = 1usize;
+                loop {
+                    let byte = lexer_byte_at_rel(lexer, len);
+                    if byte == 0 {
+                        return None;
+                    }
+                    if byte == #quote {
+                        return Some(len + 1);
+                    }
+                    if byte == b'\\' as u32 {
+                        let next = lexer_byte_at_rel(lexer, len + 1);
+                        // `\.` requires a following byte and `.` excludes `\n`.
+                        if next == 0 || next == b'\n' as u32 {
+                            return None;
+                        }
+                        len += 2;
+                    } else {
+                        len += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Quoted-string oracle for `'([^'\\]|\\.)*'` / `"([^"\\]|\\.)*"`.
+/// Mirrors the generated `QuotedString` match expression; the two must agree.
+/// An escaped char (`\\.`) is consumed as a pair, except a newline, which
+/// regex `.` excludes; unterminated input fails closed.
+#[cfg(test)]
+fn quoted_string_match_len(input: &[u8], quote: u8) -> Option<usize> {
+    if input.first() != Some(&quote) {
+        return None;
+    }
+    let mut len = 1;
+    loop {
+        match input.get(len) {
+            None => return None,
+            Some(&b) if b == quote => return Some(len + 1),
+            Some(b'\\') => match input.get(len + 1) {
+                Some(b'\n') | None => return None,
+                Some(_) => len += 2,
+            },
+            Some(_) => len += 1,
+        }
     }
 }
 
@@ -853,7 +913,45 @@ mod unicode_candidate_tests {
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::LineComment(_) => "LineComment",
             CandidatePattern::Whitespace => "Whitespace",
+            CandidatePattern::QuotedString(_) => "QuotedString",
         }
+    }
+
+    #[test]
+    fn quoted_string_spellings_have_candidates() {
+        assert!(matches!(
+            regex_candidate(r"'([^'\\]|\\.)*'"),
+            Some(CandidatePattern::QuotedString(b'\''))
+        ));
+        assert!(matches!(
+            regex_candidate(r#""([^"\\]|\\.)*""#),
+            Some(CandidatePattern::QuotedString(b'"'))
+        ));
+        for spelling in [r"'([^'\\]|\\.)*'", r#""([^"\\]|\\.)*""#] {
+            assert!(
+                unsupported_pattern_reason(&TokenPattern::Regex(spelling.to_string()), false)
+                    .is_none(),
+                "{spelling} must not be reported unsupported"
+            );
+        }
+        assert_eq!(quoted_string_match_len(b"\"hi\"", b'"'), Some(4));
+        assert_eq!(quoted_string_match_len(b"'hi'", b'\''), Some(4));
+        assert_eq!(quoted_string_match_len(b"\"\"", b'"'), Some(2));
+        assert_eq!(quoted_string_match_len(b"\"hi\" +", b'"'), Some(4));
+        assert_eq!(quoted_string_match_len(br#""a\"b""#, b'"'), Some(6));
+        assert_eq!(quoted_string_match_len(br"'a\'b'", b'\''), Some(6));
+        assert_eq!(quoted_string_match_len(b"\"it's\"", b'"'), Some(6));
+        // Bare newline is content (`[^"\\]` includes it); only `\.` excludes it.
+        assert_eq!(quoted_string_match_len(b"\"a\nb\"", b'"'), Some(5));
+        // Unterminated, escaped closing quote, wrong opener fail closed.
+        assert_eq!(quoted_string_match_len(b"\"hi", b'"'), None);
+        assert_eq!(quoted_string_match_len(br#""hi\"#, b'"'), None);
+        assert_eq!(quoted_string_match_len(b"x\"hi\"", b'"'), None);
+        assert_eq!(quoted_string_match_len(b"", b'"'), None);
+        // Review repair: `\.` must not escape a newline (regex `.` excludes `\n`);
+        // the prior matcher consumed `\<LF>` as an escape pair.
+        assert_eq!(quoted_string_match_len(b"\"a\\\nb\"", b'"'), None);
+        assert_eq!(quoted_string_match_len(b"'a\\\nb'", b'\''), None);
     }
 
     #[test]
