@@ -2498,6 +2498,28 @@ binary.chmod(0o700)
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_http_server_space_unicode_path_serves_selected_root_on_windows() {
+        // A double quote is illegal in Windows filenames (#1064: do not
+        // manufacture Windows-illegal filenames), so the Windows legal
+        // equivalent is a space plus non-ASCII directory name. The root
+        // reaches the server only as filesystem data via current_dir, and
+        // canonicalize yields a verbatim `\\?\` path on this host.
+        let parent = tempfile::tempdir().expect("temporary registry parent");
+        let root = parent.path().join("registry été root");
+        fs::create_dir(&root).expect("legal Windows path");
+        fs::write(root.join("sentinel.txt"), b"selected registry root").expect("registry sentinel");
+
+        let (child, port) = start_http_server(&root).expect("path is data, not Python source");
+        let pid = child.child.id();
+        let response = registry_http_get(port, "/sentinel.txt");
+        assert!(response.starts_with("HTTP/1.0 200"), "{response}");
+        assert!(response.ends_with("selected registry root"), "{response}");
+        drop(child);
+        assert_child_reaped(pid);
+    }
+
     #[cfg(unix)]
     #[test]
     fn test_http_server_quote_unicode_path_serves_selected_root() {
