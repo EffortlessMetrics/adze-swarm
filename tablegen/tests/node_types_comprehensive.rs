@@ -407,7 +407,7 @@ fn nonterminal_reference_in_fields() {
 }
 
 // ---------------------------------------------------------------------------
-// 12. External symbol produces named "external" type reference
+// 12. External symbol produces a type reference named by its declaration
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -437,7 +437,9 @@ fn external_symbol_type_ref() {
     let block = find_node(&nodes, "block").expect("missing 'block'");
     let indent_types = &block["fields"]["indent"]["types"];
     let first = &indent_types[0];
-    assert_eq!(first["type"].as_str(), Some("external"));
+    // The declared external name (`indent`) is emitted; the literal
+    // "external" is only a fallback for undeclared symbol ids.
+    assert_eq!(first["type"].as_str(), Some("indent"));
     assert_eq!(first["named"], true);
 }
 
