@@ -296,9 +296,16 @@ fn resolve_symbol_inner(
                 let cardinality =
                     resolve_symbol_inner(grammar, member, visiting, exclude_anonymous, cache);
                 // Members with no targets contribute no child, but a
-                // recursive occurrence still marks the sequence multiple.
+                // recursive occurrence is a targetless marker for the
+                // enclosing rule's targets: it still counts as present
+                // (per its own optionality) and marks repetition, so a
+                // recursive-only sequence is not treated as absent.
                 if cardinality.targets.is_empty() {
                     combined.multiple |= cardinality.multiple;
+                    if cardinality.multiple {
+                        presentable += 1;
+                        combined.optional &= cardinality.optional;
+                    }
                     continue;
                 }
                 presentable += 1;
@@ -311,7 +318,11 @@ fn resolve_symbol_inner(
                 }
             }
             if presentable == 0 {
-                return TargetSet::empty_optional();
+                return TargetSet {
+                    optional: true,
+                    multiple: combined.multiple,
+                    targets: Vec::new(),
+                };
             }
             if presentable > 1 {
                 combined.multiple = true;
@@ -1258,6 +1269,60 @@ mod tests {
 
         let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
         assert!(!json.contains("_list"), "dangling _list reference: {json}");
+    }
+
+    #[test]
+    fn test_recursive_only_alternative_preserves_cardinality() {
+        use crate::node_types::NodeTypesGenerator;
+
+        let mut grammar = Grammar::new("recursive-only".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".to_string())),
+        );
+        for (id, pat) in [(2u16, "("), (3, ")")] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                token(pat, TokenPattern::String(pat.to_string())),
+            );
+        }
+        for (id, name) in [(20u16, "node"), (21, "_branch"), (22, "item")] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        let mut pid = 0u16;
+        let nt = |id: u16| Symbol::NonTerminal(SymbolId(id));
+        // node -> _branch
+        add_rule(&mut grammar, &mut pid, 20, vec![nt(21)], vec![]);
+        // _branch -> "(" _branch _branch ")" | item
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            21,
+            vec![term(2), nt(21), nt(21), term(3)],
+            vec![],
+        );
+        add_rule(&mut grammar, &mut pid, 21, vec![nt(22)], vec![]);
+        add_rule(&mut grammar, &mut pid, 22, vec![term(1)], vec![]);
+
+        let children = child_semantics_for_grammar(&grammar);
+        let node_children = children
+            .get(&SymbolId(20))
+            .expect("node must have expanded children");
+        assert_eq!(node_children.targets, vec![nt(22)]);
+        assert!(
+            node_children.required,
+            "every terminating parse yields a named child: {node_children:?}"
+        );
+        assert!(
+            node_children.multiple,
+            "recursive branching yields several children: {node_children:?}"
+        );
+
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        assert!(
+            !json.contains("_branch"),
+            "dangling _branch reference: {json}"
+        );
     }
 
     #[test]
