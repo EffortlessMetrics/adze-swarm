@@ -98,6 +98,14 @@ deterministic arithmetic only (GLR, recovered-invalid, UTF-8/multiline, CST,
 query, diagnostics and tablegen surfaces are deferred in the manifest);
 deterministic and GLR paths must be reported separately when GLR is added.
 
+Observed finding in that baseline (verified with a second 1-iteration run):
+`json_projection` median is ~0.12s / ~3.1s / ~27.7s for the 244B / 1,096B /
+2,896B arithmetic fixtures while `parse` on the same fixtures is
+~0.0001–0.001s — JSON projection is superlinear on this grammar and dominates
+receipt wall time at the default 30 iterations. This is recorded as a
+baseline fact only; no tuning is done here (correctness first, no
+optimization without its own oracle and owner).
+
 ## Receipt Fields
 
 A comparable performance receipt should include:
