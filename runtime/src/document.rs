@@ -2494,6 +2494,80 @@ mod tests {
     }
 
     #[test]
+    fn test_nested_composite_repeat_projection_is_explicit_incomplete() {
+        // Rev4 fail-closed oracle: Choice/Optional/Repeat inside Repeat are
+        // producer-recorded, but no projection revision on this base admits
+        // them. The owner must report explicit Incomplete, never a silent
+        // empty field, Ok, or facts-only Unavailable.
+        use crate::document::field_projection::FieldProjectionError;
+        use adze_ir::{FieldId, ProductionId, Rule, Symbol};
+        let mut grammar = Grammar::new("nested-repeat".to_string());
+        grammar.fields.insert(FieldId(1), "xs".to_string());
+        grammar.rule_names.insert(SymbolId(10), "doc".to_string());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![Symbol::Repeat(Box::new(Symbol::Choice(vec![
+                Symbol::Terminal(SymbolId(1)),
+                Symbol::Terminal(SymbolId(2)),
+            ])))],
+            fields: vec![(FieldId(1), 0)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        });
+        let sites = grammar.try_normalize_with_repeat_field_origins().unwrap();
+        assert_eq!(sites.len(), 1, "nested composite site is producer-recorded");
+        assert!(sites[0].is_nested_composite());
+        let helper = sites[0].helper();
+        let mut table = ParseTable::default();
+        table.symbol_metadata = vec![
+            symbol_metadata("ERROR", SymbolId(0), true),
+            symbol_metadata("a", SymbolId(1), false),
+            symbol_metadata("b", SymbolId(2), false),
+            symbol_metadata("doc", SymbolId(10), true),
+            symbol_metadata("repeat_helper", helper, true),
+        ];
+        table.symbol_count = table.symbol_metadata.len();
+        table.index_to_symbol = table
+            .symbol_metadata
+            .iter()
+            .map(|metadata| metadata.symbol_id)
+            .collect();
+        table.field_names = vec!["xs".to_string()];
+        let source = "a";
+        let node =
+            |symbol: SymbolId, start: usize, end: usize, children: Vec<ParseNode>| ParseNode {
+                symbol,
+                symbol_id: symbol,
+                start_byte: start,
+                end_byte: end,
+                field_name: None,
+                alias_symbol_id: None,
+                children,
+            };
+        let root = node(
+            SymbolId(10),
+            0,
+            1,
+            vec![node(helper, 0, 1, vec![node(SymbolId(1), 0, 1, vec![])])],
+        );
+        let document =
+            AdzeDocument::from_parse_result(source, root, 0, "nested-repeat", &grammar, &table);
+        let owner = (0..document.tree().node_count())
+            .map(NodeId::new)
+            .find(|id| document.tree().node(*id).unwrap().grammar_id() == SymbolId(10))
+            .unwrap();
+        assert_eq!(
+            document.validate_fields_strict_at(owner),
+            Err(FieldProjectionError::Incomplete { node: owner })
+        );
+        assert_eq!(
+            document.field_projection_view(owner, &["xs"]).unwrap_err(),
+            FieldProjectionError::Incomplete { node: owner }
+        );
+    }
+
+    #[test]
     fn reparse_fallback_metadata_records_full_reparse_fallback() {
         let (grammar, table) = fielded_language();
         let source_file = SymbolId(1);

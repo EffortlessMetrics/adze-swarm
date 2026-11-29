@@ -102,7 +102,10 @@ pub fn remap_compiler_identity(grammar: &mut Grammar, old_to_new: &HashMap<Symbo
     });
 }
 
-fn remap_origin_symbol(symbol: &mut crate::Symbol, mapping: &HashMap<SymbolId, SymbolId>) {
+pub(crate) fn remap_origin_symbol(
+    symbol: &mut crate::Symbol,
+    mapping: &HashMap<SymbolId, SymbolId>,
+) {
     use crate::Symbol;
     match symbol {
         Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
