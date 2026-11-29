@@ -381,6 +381,12 @@ enum Commands {
         #[arg(long, default_value = "blocking")]
         mode: String,
     },
+    /// Validate .allow current-v2 bootstrap parity with legacy doc-artifacts (#916).
+    CheckSpecSystem {
+        /// Operating mode: advisory (warnings only) | blocking (fail on errors).
+        #[arg(long, default_value = "blocking")]
+        mode: String,
+    },
     /// Cheap merge-queue admission (#1026): emit/validate/revoke admission records.
     QueueAdmission {
         #[command(subcommand)]
@@ -870,6 +876,9 @@ fn run_cli() -> Result<()> {
         }
         Commands::CheckActiveGoal { mode } => {
             policy::active_goal::run(&mode)?;
+        }
+        Commands::CheckSpecSystem { mode } => {
+            policy::spec_system::run(&mode)?;
         }
         Commands::QueueAdmission { action } => match *action {
             QueueAdmissionAction::Emit {

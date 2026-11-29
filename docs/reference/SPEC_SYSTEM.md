@@ -60,6 +60,28 @@ Until #918's structural slice format lands, carry equivalent scope, requirements
 and seam information in PR prose. Do not wait for the entire governance migration
 to begin an otherwise specified, independently testable product repair.
 
+## Current-v2 bootstrap (#916)
+
+The current-v2 bootstrap is checked in under `.allow/` in advisory/shadow
+posture: `.allow/config.toml` (ledger federation), `.allow/profiles/spec-system.toml`
+(`generation = "current-v2"`, no `roots.goals`, no active-goal requirement),
+`.allow/artifacts/doc-artifacts.toml` (imported from `policy/doc-artifacts.toml`
+with artifact identities preserved), and `.allow/imports/` (legacy goals as
+historical evidence only). Parity is checked by
+`cargo run -p xtask -- check-spec-system --mode blocking` alongside the legacy
+`check-doc-artifacts` and `check-active-goal`, which remain enforced until
+#920.
+
+Pinned-tool blocker: the locally installed `cargo-allow 0.1.10` generates the
+legacy profile shape (`.allow/goals/active.toml`, `roots.goals`) and rejects
+the legacy `links_to` ledger field, so it does not implement the adopted
+current-v2 contract. Do not run its `init` in this repository. #916 still
+requires selecting and documenting an exact cargo-allow source commit
+containing the 0.2.0 current-v2 contract before `cargo-allow doctor/check/
+worklist --profile spec-system` can be claimed as proof; the xtask parity
+check above is the interim structural proof, not a cargo-allow receipt.
+Next in dependency order: #917 normative requirement blocks.
+
 ## Legacy migration boundary
 
 `.adze/goals/active.toml`, its archives, older active-goal references and checkers
