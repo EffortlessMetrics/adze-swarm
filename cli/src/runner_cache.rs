@@ -281,12 +281,11 @@ fn prepare_private_root(_root: &Path) -> bool {
 /// Compute the content-addressed key, or `None` outside the safe envelope.
 fn build_key(spec: &RunnerSpec<'_>) -> Option<String> {
     // Do not promote a partial source hash to an executable identity. The
-    // selected dependency graph, immutable resolution and build configuration
-    // have no custody proof yet, including for published installs. The
-    // `CompiledInputEnvelope` is the admission precondition for a future key:
-    // until a capture can hold every dimension in owned custody during the
-    // build (today `capture_compiled_input_envelope` refuses for lack of a
-    // pre-build lock), this stays `None` and warm reuse stays disabled.
+    // dormant staging build now holds an owned pre-build lock and compiles
+    // grammar-custody copies, but path-dependency trees are still read from
+    // their original locations during compilation, so complete custody is
+    // unproved, including for published installs. This stays `None` and
+    // warm reuse stays disabled.
     let _ = spec;
     log::debug!(
         "runner cache skipped: unresolved dependency/configuration custody; Cargo rebuild required"
@@ -377,9 +376,10 @@ fn candidate_hasher(spec: &RunnerSpec<'_>) -> Option<Sha256> {
 /// admit reuse only when byte-identical; any changed input changes the digest.
 ///
 /// This is an admission precondition only. It does not enable warm reuse:
-/// [`build_key`] still returns `None`, and a pre/post envelope comparison
-/// cannot exclude an A→B→A change during compilation, so no envelope alone
-/// authorizes execution until inputs are held in owned custody during a build.
+/// [`build_key`] still returns `None`. A pre/post envelope comparison cannot
+/// exclude an A→B→A change; the dormant build therefore compiles owned
+/// grammar-custody copies under an owned pre-build lock, while path
+/// dependencies remain outside custody, so no envelope authorizes execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompiledInputEnvelope {
     digest: String,
@@ -494,12 +494,22 @@ pub(crate) fn envelope_from_parts(
 }
 
 /// Capture the production envelope, refusing when any dimension lacks custody.
-/// Today this always refuses for production runners: the rendered runner has
-/// no pre-build `Cargo.lock` in owned custody (its lock appears only inside a
-/// staging build), so there is no immutable resolved dependency identity yet.
+/// The production capture passes no lock and always refuses; only the dormant
+/// staging build supplies an [`OwnedPreBuildLock`] it generated itself.
 pub(crate) fn capture_compiled_input_envelope(
     spec: &RunnerSpec<'_>,
     process: &ProcessRunner,
+) -> anyhow::Result<Option<CompiledInputEnvelope>> {
+    capture_compiled_input_envelope_with_lock(spec, process, None)
+}
+
+/// Capture with an owned pre-build lock (see [`OwnedPreBuildLock`]). The
+/// production path passes `None` and still refuses; only the dormant
+/// `build_and_publish` staging path supplies a lock it generated itself.
+pub(crate) fn capture_compiled_input_envelope_with_lock(
+    spec: &RunnerSpec<'_>,
+    process: &ProcessRunner,
+    lockfile: Option<&[u8]>,
 ) -> anyhow::Result<Option<CompiledInputEnvelope>> {
     let Some(source) = candidate_hasher(spec) else {
         return Ok(None);
@@ -526,16 +536,168 @@ pub(crate) fn capture_compiled_input_envelope(
     .iter()
     .map(|name| (name.to_string(), std::env::var(name).ok()))
     .collect();
-    // No pre-build runner lock exists in owned custody; pass None so the
-    // envelope refuses rather than borrowing a neighbouring workspace lock.
+    // Without a caller-owned pre-build lock the envelope refuses rather
+    // than borrowing a neighbouring workspace lock.
     Ok(envelope_from_parts(
         source,
         &toolchain,
-        None,
+        lockfile,
         &dependencies,
         &cargo_configs,
         &build_env,
     ))
+}
+
+/// A `Cargo.lock` generated in owned staging before any compilation, held as
+/// bytes so a later staging lock can be compared against the exact pre-build
+/// resolution. Empty locks refuse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedPreBuildLock {
+    bytes: Vec<u8>,
+}
+
+impl OwnedPreBuildLock {
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+        (!bytes.is_empty()).then_some(Self { bytes })
+    }
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    /// True only when the staging lock still equals the owned pre-build bytes.
+    pub(crate) fn matches_staging(&self, staging: &Path) -> bool {
+        runner_cache_io::read_regular(&staging.join("Cargo.lock"), MAX_MANIFEST_BYTES)
+            .is_ok_and(|current| current == self.bytes)
+    }
+}
+
+/// Generate the rendered runner's lock in owned staging, before compilation.
+/// A failed generation is a Cargo failure, never a cache miss.
+fn generate_owned_pre_build_lock(
+    staging: &Path,
+    process: &ProcessRunner,
+) -> anyhow::Result<OwnedPreBuildLock> {
+    let invocation = RunnerInvocation {
+        program: "cargo".into(),
+        args: vec![
+            "generate-lockfile".into(),
+            "--manifest-path".into(),
+            staging.join("Cargo.toml").into_os_string(),
+        ],
+        environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+    };
+    let output = process
+        .capture(&invocation)
+        .context("cached runner Cargo lock generation")?;
+    if !output.status.success() {
+        return Err(anyhow::Error::new(CargoFailed {
+            status: output.status,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        }));
+    }
+    let bytes = runner_cache_io::read_regular(&staging.join("Cargo.lock"), MAX_MANIFEST_BYTES)
+        .context(CacheStorageFailure)?;
+    OwnedPreBuildLock::from_bytes(bytes)
+        .ok_or_else(|| anyhow::anyhow!("generated runner Cargo.lock is empty"))
+}
+
+/// Grammar closure bytes copied into owned staging before compilation.
+/// Rendered templates are redirected to these copies, so the compiler reads
+/// owned bytes: an A→B→A change of the original during the build cannot be
+/// compiled, which a pre/post envelope comparison alone could never prove.
+/// Path-dependency trees are not copied here; that gap keeps reuse disabled.
+#[derive(Clone, Debug)]
+pub(crate) struct GrammarCustody {
+    grammar: PathBuf,
+    files: Vec<(PathBuf, [u8; 32])>,
+}
+
+impl GrammarCustody {
+    pub(crate) fn grammar_path(&self) -> &Path {
+        &self.grammar
+    }
+    /// Rewrite a rendered template from the original grammar path (plain or
+    /// Rust-literal rendering) to the owned custody grammar path.
+    pub(crate) fn redirect_template(&self, template: &str, spec: &RunnerSpec<'_>) -> String {
+        let mut out = template.to_string();
+        let mut originals = vec![spec.grammar.to_path_buf()];
+        if let Ok(canonical) = spec.grammar.canonicalize()
+            && canonical != spec.grammar
+        {
+            originals.push(canonical);
+        }
+        for original in originals {
+            out = replace_path_renderings(&out, &original, &self.grammar);
+        }
+        out
+    }
+    /// True only when every owned custody copy still hashes to its snapshot.
+    pub(crate) fn verify_intact(&self) -> bool {
+        self.files.iter().all(|(path, digest)| {
+            runner_cache_io::read_regular(path, MAX_CLOSURE_BYTES)
+                .is_ok_and(|bytes| hash_bytes(&bytes) == *digest)
+        })
+    }
+}
+
+fn replace_path_renderings(template: &str, from: &Path, to: &Path) -> String {
+    let from_text = from.display().to_string();
+    let to_text = to.display().to_string();
+    template
+        .replace(&format!("{from_text:?}"), &format!("{to_text:?}"))
+        .replace(&from_text, &to_text)
+}
+
+/// Grammar closure `(relative, bytes)` in deterministic order, or `None` on
+/// the same refusals that refuse the candidate hasher.
+fn grammar_closure_files(spec: &RunnerSpec<'_>) -> Option<Vec<(String, Vec<u8>)>> {
+    let grammar_abs = spec.grammar.canonicalize().ok()?;
+    let grammar_base = grammar_abs.parent()?.to_path_buf();
+    let mut closure = Vec::new();
+    let mut seen = ClosureSeen::default();
+    let mut budget = MAX_CLOSURE_BYTES;
+    collect_closure(
+        &grammar_abs,
+        &grammar_base,
+        &grammar_base,
+        &mut closure,
+        &mut seen,
+        0,
+        &mut budget,
+    )
+    .ok()?;
+    closure.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(closure)
+}
+
+/// Copy the grammar closure into `staging/input-custody`, preserving the
+/// relative layout modules resolve against. Refuses absolute/`..` relatives.
+pub(crate) fn take_grammar_custody(
+    spec: &RunnerSpec<'_>,
+    staging: &Path,
+) -> Option<GrammarCustody> {
+    let closure = grammar_closure_files(spec)?;
+    let root = staging.join("input-custody");
+    let mut files = Vec::new();
+    for (relative, bytes) in &closure {
+        let rel_path = Path::new(relative);
+        if rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        let dest = root.join(rel_path);
+        std::fs::create_dir_all(dest.parent()?).ok()?;
+        std::fs::write(&dest, bytes).ok()?;
+        files.push((dest, hash_bytes(bytes)));
+    }
+    let grammar_name = spec.grammar.file_name()?;
+    Some(GrammarCustody {
+        grammar: root.join(grammar_name),
+        files,
+    })
 }
 
 /// Full `rustc -vV` identity (version, commit, host, LLVM), not just release/host.
@@ -1091,13 +1253,32 @@ pub(crate) fn build_and_publish(
     let mut reservation = store
         .reserve(key, runner_cache_store::ENTRY_ALLOWANCE)
         .context(CacheStorageFailure)?;
+    // Take owned copies of the grammar closure first; rendered templates
+    // that reference the grammar are redirected to them below. When custody
+    // is refused, templates keep their original paths and the envelope
+    // still refuses, so no reuse authority is created either way.
+    let custody = take_grammar_custody(spec, staging);
+    if let Some(custody) = &custody {
+        log::debug!(
+            "runner grammar custody: {}",
+            custody.grammar_path().display()
+        );
+    }
+    let build_rs = custody.as_ref().map_or_else(
+        || spec.build_rs.clone(),
+        |c| c.redirect_template(&spec.build_rs, spec),
+    );
+    let main_rs = custody.as_ref().map_or_else(
+        || spec.main_rs.clone(),
+        |c| c.redirect_template(&spec.main_rs, spec),
+    );
     let setup = (|| -> anyhow::Result<()> {
         let src_dir = staging.join("src");
         std::fs::create_dir_all(&src_dir).context(CacheStorageFailure)?;
         std::fs::write(staging.join("Cargo.toml"), &spec.cargo_toml)
             .context(CacheStorageFailure)?;
-        std::fs::write(staging.join("build.rs"), &spec.build_rs).context(CacheStorageFailure)?;
-        std::fs::write(src_dir.join("main.rs"), &spec.main_rs).context(CacheStorageFailure)
+        std::fs::write(staging.join("build.rs"), &build_rs).context(CacheStorageFailure)?;
+        std::fs::write(src_dir.join("main.rs"), &main_rs).context(CacheStorageFailure)
     })();
     if let Err(error) = setup {
         return match reservation.abort() {
@@ -1106,15 +1287,12 @@ pub(crate) fn build_and_publish(
         };
     }
 
-    // Pre-build envelope snapshot; a differing post-build envelope refuses
-    // publication. Today capture refuses (no lock custody), so this is a
-    // precondition check, not an A→B→A custody proof.
-    let pre_build_envelope = capture_compiled_input_envelope(spec, process).unwrap_or_default();
     eprintln!("compiling parse runner...");
     let invocation = RunnerInvocation {
         program: "cargo".into(),
         args: vec![
             "build".into(),
+            "--locked".into(),
             "--message-format=json-render-diagnostics".into(),
             "--manifest-path".into(),
             staging.join("Cargo.toml").into_os_string(),
@@ -1128,6 +1306,12 @@ pub(crate) fn build_and_publish(
         ],
     };
     let assembly = (|| -> anyhow::Result<()> {
+        // Owned pre-build lock: generate and hold the exact resolution bytes
+        // before compilation, then build --locked against them.
+        let owned_lock = generate_owned_pre_build_lock(staging, process)?;
+        let pre_build_envelope =
+            capture_compiled_input_envelope_with_lock(spec, process, Some(owned_lock.bytes()))
+                .unwrap_or_default();
         let output = process.capture(&invocation).context("cached runner Cargo build")?;
         if !output.status.success() {
             return Err(anyhow::Error::new(CargoFailed {
@@ -1143,8 +1327,17 @@ pub(crate) fn build_and_publish(
         if grammar_candidate_key(spec, process)?.as_deref() != Some(key) {
             anyhow::bail!("runner candidate changed during compilation");
         }
+        if !owned_lock.matches_staging(staging) {
+            anyhow::bail!("runner pre-build Cargo.lock changed during compilation");
+        }
+        if let Some(custody) = &custody
+            && !custody.verify_intact()
+        {
+            anyhow::bail!("runner grammar custody copies changed during compilation");
+        }
         let post_build_envelope =
-            capture_compiled_input_envelope(spec, process).unwrap_or_default();
+            capture_compiled_input_envelope_with_lock(spec, process, Some(owned_lock.bytes()))
+                .unwrap_or_default();
         if let (Some(pre), Some(post)) = (&pre_build_envelope, &post_build_envelope)
             && !pre.admits_reuse_of(post)
         {
@@ -1164,8 +1357,8 @@ pub(crate) fn build_and_publish(
             anyhow::bail!("incomplete copied runner artifact");
         }
         reservation.write(Artifact::Manifest, &manifest).context(CacheStorageFailure)?;
-        // This post-build lock is retained evidence only; it is not the future
-        // pre-build resolved lock/envelope authority.
+        // This lock was generated and held before the build and verified
+        // byte-identical above, so it is pre-build resolution evidence.
         reservation.copy(Artifact::Lockfile, &staging.join("Cargo.lock"))
             .context(CacheStorageFailure)?;
         reservation.write(Artifact::BuildLog, &tail_bytes(&output.stderr, BUILD_LOG_TAIL))
@@ -2119,6 +2312,105 @@ mod tests {
             .expect("envelope"),
             "lock change must change envelope"
         );
+    }
+
+    #[test]
+    fn owned_pre_build_lock_refuses_empty_and_detects_change() {
+        assert!(super::OwnedPreBuildLock::from_bytes(Vec::new()).is_none());
+        let lock = super::OwnedPreBuildLock::from_bytes(b"lock-v1".to_vec()).expect("lock");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let staging = temp.path();
+        std::fs::write(staging.join("Cargo.lock"), b"lock-v1").unwrap();
+        assert!(
+            lock.matches_staging(staging),
+            "unchanged staging lock must match owned pre-build lock"
+        );
+        std::fs::write(staging.join("Cargo.lock"), b"lock-v2").unwrap();
+        assert!(
+            !lock.matches_staging(staging),
+            "changed staging lock must not match owned pre-build lock"
+        );
+        std::fs::write(staging.join("Cargo.lock"), b"lock-v1").unwrap();
+        assert!(lock.matches_staging(staging));
+    }
+
+    #[test]
+    fn grammar_custody_compiler_consumes_owned_copy_not_original() {
+        // A->B->A witness: mutate the original after custody is taken, then
+        // restore it. A pre/post envelope comparison cannot see this, so the
+        // discriminating proof is that rendered templates point at the owned
+        // custody copy and that copy still holds the A bytes.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let grammar = write_grammar(temp.path(), "grammar.rs", SINGLE);
+        let staging = temp.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let mut spec = test_spec(&grammar, "grammar");
+        spec.build_rs = format!(
+            "fn main() {{ let g = {:?}; }}",
+            grammar.display().to_string()
+        );
+        spec.main_rs = format!("#[path = {:?}] mod g;", grammar.display().to_string());
+        let custody = super::take_grammar_custody(&spec, &staging).expect("grammar custody");
+        let custody_grammar = custody.grammar_path().to_path_buf();
+        assert!(
+            custody_grammar.starts_with(&staging),
+            "custody grammar must live in owned staging"
+        );
+        assert_ne!(custody_grammar, grammar);
+        assert_eq!(std::fs::read(&custody_grammar).unwrap(), SINGLE.as_bytes());
+        let build_rs = custody.redirect_template(&spec.build_rs, &spec);
+        let main_rs = custody.redirect_template(&spec.main_rs, &spec);
+        assert!(
+            build_rs.contains(&custody_grammar.display().to_string().replace('\\', "\\\\")),
+            "build.rs must consume custody copy: {build_rs}"
+        );
+        assert!(
+            main_rs.contains(&custody_grammar.display().to_string().replace('\\', "\\\\")),
+            "main.rs must consume custody copy: {main_rs}"
+        );
+        assert!(!build_rs.contains(&grammar.display().to_string().replace('\\', "\\\\")));
+        // A -> B -> A on the original during the (simulated) build window.
+        write_grammar(temp.path(), "grammar.rs", &format!("{SINGLE}// B\n"));
+        write_grammar(temp.path(), "grammar.rs", SINGLE);
+        assert_eq!(
+            std::fs::read(&custody_grammar).unwrap(),
+            SINGLE.as_bytes(),
+            "custody copy is unaffected by A->B->A on the original"
+        );
+        assert!(
+            custody.verify_intact(),
+            "owned custody copies must remain intact"
+        );
+        assert!(
+            super::build_key(&spec).is_none(),
+            "custody proof in this slice must not enable warm reuse"
+        );
+        // Tampering with the owned copy itself is detected.
+        std::fs::write(&custody_grammar, b"tampered").unwrap();
+        assert!(
+            !custody.verify_intact(),
+            "tampered custody copy must fail verification"
+        );
+    }
+
+    #[test]
+    fn envelope_with_owned_lock_still_does_not_enable_reuse() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let grammar = write_grammar(temp.path(), "grammar.rs", SINGLE);
+        let spec = test_spec(&grammar, "grammar");
+        let deps = vec![("dep:adze".to_string(), b"pub fn x() {}".to_vec())];
+        let lock = super::OwnedPreBuildLock::from_bytes(b"lock-v1".to_vec()).expect("lock");
+        let env = super::envelope_from_parts(
+            super::candidate_hasher(&spec).expect("hasher"),
+            "rustc 1.95 host-a",
+            Some(lock.bytes()),
+            &deps,
+            &[],
+            &[],
+        )
+        .expect("envelope with owned lock");
+        assert!(!env.digest().is_empty());
+        assert!(super::build_key(&spec).is_none());
     }
 
     #[test]
