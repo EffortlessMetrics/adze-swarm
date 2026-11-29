@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.918.generated-lexer-metadata.v1"
+generation = 1
+source_issue = "issue:918"
+design_reference = "ADZE-SPEC-0010#generated-language-identity"
+change_class = "runtime_behavior_change"
+claim_boundary = "Pilot slice: scope contract for generated-lexer characterization against generated language metadata only; claims no implementation, evidence, or support change until its own PR lands them."
+non_goals = ["No lexer behavior change in the governance PR", "No support-tier promotion"]
+return_conditions = ["Requirement generation advances", "Owned seam moves to another slice"]
+owned_seams = ["glr-core/src/ts_lexer.rs", "glr-core/src/lexical_commitment.rs"]
+shared_seams = ["docs/specs/ADZE-SPEC-0010-language-metadata-and-node-types.md", "tablegen/src/language_gen.rs"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "runtime/src/lib.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#generated-language-identity"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

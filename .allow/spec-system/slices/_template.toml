@@ -1,0 +1,30 @@
+# Implementation slice template (#918). Copy to
+# adze-<issue>-<slug>-v1.toml; files starting with "_" are not validated
+# as real slices. Do not add branch/head/base/worktree/worker/session/
+# queue/progress/CI fields: GitHub owns live state, slices own scope.
+schema_version = "2.0"
+id = "adze.slice.<issue>.<slug>.v1"
+generation = 1
+source_issue = "issue:<number>"
+design_reference = "ADZE-SPEC-XXXX#requirement-id"
+change_class = "runtime_behavior_change"
+claim_boundary = "What this slice claims, and what it explicitly does not."
+non_goals = ["..."]
+return_conditions = ["..."]
+owned_seams = ["crate/src/file.rs"]
+shared_seams = ["docs/specs/ADZE-SPEC-XXXX-....md"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-XXXX#requirement-id"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+# receipt_ref is required iff state = "current".
+
+[support_claim]
+state = "unchanged"

@@ -375,6 +375,12 @@ enum Commands {
         #[arg(long, default_value = "blocking")]
         mode: String,
     },
+    /// Validate .allow/spec-system/slices/*.toml (#918): schema, seam overlap, claim rules.
+    CheckSpecSlices {
+        /// Operating mode: advisory (warnings only) | blocking (fail on errors).
+        #[arg(long, default_value = "blocking")]
+        mode: String,
+    },
     /// Validate .adze/goals/active.toml: fields present, IDs unique, references valid.
     CheckActiveGoal {
         /// Operating mode: advisory (warnings only) | blocking (fail on errors).
@@ -867,6 +873,9 @@ fn run_cli() -> Result<()> {
         }
         Commands::CheckDocArtifacts { mode } => {
             policy::doc_artifacts::run(&mode)?;
+        }
+        Commands::CheckSpecSlices { mode } => {
+            policy::spec_slices::run(&mode)?;
         }
         Commands::CheckActiveGoal { mode } => {
             policy::active_goal::run(&mode)?;

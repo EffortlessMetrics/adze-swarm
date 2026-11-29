@@ -56,9 +56,14 @@ spec and ADR distinctions. A needed decision packet can be prepared without
 claiming its recommendation has been accepted. Runtime changes cite their actual
 accepted behavior owner; issue prose does not overrule a conflicting accepted ADR.
 
-Until #918's structural slice format lands, carry equivalent scope, requirements
-and seam information in PR prose. Do not wait for the entire governance migration
-to begin an otherwise specified, independently testable product repair.
+#918's structural slice format lives in `.allow/spec-system/slices/`
+(`_template.toml` plus pilot slices), validated by
+`cargo xtask check-spec-slices`; see `spec-slices.md` for authoring,
+overlap, claim-advancement, and retirement rules. Slices stack conceptually
+on #916's profile (PR #1312) and #917's requirement blocks: when the pinned
+cargo-allow 0.2.0 tool lands, `check/explain/worklist` become the external
+oracle and this checker retires. Do not wait for the entire governance
+migration to begin an otherwise specified, independently testable repair.
 
 ## Legacy migration boundary
 
