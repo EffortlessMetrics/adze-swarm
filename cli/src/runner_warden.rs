@@ -1086,11 +1086,12 @@ pub(crate) fn capture_with_warden(
     let terminal_pipe = unsafe { std::fs::File::from_raw_fd(terminal_read) };
     let stdout_thread = read_bounded(stdout_pipe, policy.stdout_bytes);
     let stderr_thread = read_bounded(stderr_pipe, policy.stderr_bytes);
+    let (terminal_sender, terminal_receiver) = std::sync::mpsc::channel::<Vec<u8>>();
     let terminal_thread = std::thread::spawn(move || {
         let mut pipe = terminal_pipe;
         let mut bytes = Vec::new();
         let _ = pipe.read_to_end(&mut bytes);
-        bytes
+        let _ = terminal_sender.send(bytes);
     });
     // SAFETY: request_write becomes an owned file and is closed by dropping.
     let mut request_pipe = unsafe { std::fs::File::from_raw_fd(request_write) };
@@ -1146,31 +1147,62 @@ pub(crate) fn capture_with_warden(
             code: warden_status.code(),
         });
     }
-    let (stdout, stdout_overflow) = stdout_thread
-        .join()
-        .map_err(|_| invalid("warden stdout reader panicked"))?;
-    let (stderr, stderr_overflow) = stderr_thread
-        .join()
-        .map_err(|_| invalid("warden stderr reader panicked"))?;
-    let frame = terminal_thread
-        .join()
-        .map_err(|_| invalid("warden terminal reader panicked"))?;
-    if stdout_overflow {
-        return Err(WardenError::Limit("stdout".to_string()));
-    }
-    if stderr_overflow {
-        return Err(WardenError::Limit("stderr".to_string()));
-    }
-    let terminal = decode_terminal(&frame, &nonce)?;
+    // Validate custody before joining the output readers: a clean warden
+    // exit proves nothing by itself, and an escapee holding a stdout/stderr
+    // pipe write end would otherwise hang the parent on those joins before
+    // the missing or non-natural terminal frame is ever reported. On any
+    // custody failure the reader handles are dropped (detached), matching
+    // the failed-warden and bounded-window paths above.
+    // The frame is written before the warden exits, so after a clean exit
+    // it must be followed promptly by EOF. A stray holder of the terminal
+    // write end (which the real warden denies its leader via close-on-exec)
+    // must not hang the parent: bound the wait and detach every reader.
+    let frame = match terminal_receiver.recv_timeout(Duration::from_secs(2)) {
+        Ok(frame) => frame,
+        Err(_) => {
+            drop(stdout_thread);
+            drop(stderr_thread);
+            drop(terminal_thread);
+            return Err(invalid("warden terminal frame was not followed by EOF"));
+        }
+    };
+    drop(terminal_thread);
+    let terminal = match decode_terminal(&frame, &nonce) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            drop(stdout_thread);
+            drop(stderr_thread);
+            return Err(error);
+        }
+    };
     match terminal.kind {
         TerminalKind::Natural => {
             if !terminal.descendants_exhausted {
+                drop(stdout_thread);
+                drop(stderr_thread);
                 return Err(WardenError::NotExhausted);
             }
-            let raw = terminal
-                .leader_raw_status
-                .ok_or_else(|| invalid("natural terminal has no leader status"))?;
+            let raw = match terminal.leader_raw_status {
+                Some(raw) => raw,
+                None => {
+                    drop(stdout_thread);
+                    drop(stderr_thread);
+                    return Err(invalid("natural terminal has no leader status"));
+                }
+            };
             let status = ExitStatus::from_raw(raw);
+            let (stdout, stdout_overflow) = stdout_thread
+                .join()
+                .map_err(|_| invalid("warden stdout reader panicked"))?;
+            let (stderr, stderr_overflow) = stderr_thread
+                .join()
+                .map_err(|_| invalid("warden stderr reader panicked"))?;
+            if stdout_overflow {
+                return Err(WardenError::Limit("stdout".to_string()));
+            }
+            if stderr_overflow {
+                return Err(WardenError::Limit("stderr".to_string()));
+            }
             // The terminal reader joined after read_to_end, so the frame
             // was followed by EOF; the warden status above was verified
             // clean before any reader was joined.

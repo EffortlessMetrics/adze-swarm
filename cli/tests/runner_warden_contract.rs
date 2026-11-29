@@ -358,6 +358,24 @@ fn test_parent_bounded_window_returns_despite_escapee_holding_stdout() {
 }
 
 #[test]
+fn test_parent_returns_promptly_when_clean_exit_warden_escapee_holds_stdout() {
+    let temp = tempfile::tempdir().unwrap();
+    // A warden that exits 0 without any terminal frame has proven nothing;
+    // an escapee holding its stdout pipe must not hang the parent on a
+    // reader join before the missing frame is reported.
+    let fake = fake_warden(&temp, "#!/bin/sh\nsetsid sleep 10 &\nexit 0\n");
+    let started = Instant::now();
+    let error =
+        runner_warden::capture_with_warden(&shell_request("printf unused"), policy(), &fake)
+            .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "parent blocked on a reader join for a clean-exit warden with no frame: {error:?}"
+    );
+    assert!(matches!(error, WardenError::Protocol(_)), "{error:?}");
+}
+
+#[test]
 fn test_real_cli_warden_bootstrap_rejects_missing_request_fd() {
     let output = Command::new(warden_exe())
         .args(["__adze_warden_v1", "3", "4"])
