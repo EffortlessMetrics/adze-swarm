@@ -81,6 +81,25 @@ fn archive_fixture() -> TempDir {
 }
 
 fn pack_fixture(parent: &Path, archive: &Path, members: &[&str]) {
+    // System `tar` on Windows mangles non-ANSI (Unicode) paths to `?`, so
+    // pack through Python's tarfile with paths as argv data (as the
+    // production archive helper does); fall back to `tar` without Python.
+    const PACK: &str = "import sys,tarfile\nwith tarfile.open(sys.argv[1],'w:gz') as t:\n for m in sys.argv[3:]: t.add(sys.argv[2]+'/'+m, arcname=m)\n";
+    for interpreter in ["python3", "python"] {
+        match Command::new(interpreter)
+            .args(["-c", PACK])
+            .arg(archive)
+            .arg(parent)
+            .args(members)
+            .env("PYTHONUTF8", "1")
+            .status()
+        {
+            Ok(status) if status.success() => return,
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("tar fixture creation via {interpreter}: {error}"),
+        }
+    }
     let status = Command::new("tar")
         .arg("-czf")
         .arg(archive)
@@ -254,6 +273,25 @@ fn test_provenance_artifact_directory_is_outside_source_and_exclusive() {
         fs::read_to_string(parent.path().join("evidence/sentinel")).unwrap(),
         "existing user bytes"
     );
+}
+
+#[test]
+fn test_provenance_evidence_root_has_no_windows_verbatim_prefix() {
+    // Regression (#880/#1065): canonicalizing the artifact parent leaked a
+    // `\\?\` prefix into the evidence root, and Git for Windows then failed
+    // `git archive --output <root>/source.tar` with `//?/...: No such file`.
+    let fixture = source_fixture();
+    let parent = tempfile::Builder::new()
+        .prefix("adze evidence λ with spaces-")
+        .tempdir()
+        .unwrap();
+    let evidence = new_evidence(fixture.path(), parent.path());
+    assert!(
+        !evidence.root().to_string_lossy().starts_with(r"\\?\"),
+        "evidence root must be a plain path for external tools: {}",
+        evidence.root().display()
+    );
+    assert!(evidence.root().ends_with("evidence"));
 }
 
 #[test]
