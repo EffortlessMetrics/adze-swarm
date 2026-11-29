@@ -811,9 +811,12 @@ pub(crate) fn capture_with_warden(
     if let Err(error) = write_result {
         let _ = warden.kill();
         let _ = warden.wait();
-        let _ = stdout_thread.join();
-        let _ = stderr_thread.join();
-        let _ = terminal_thread.join();
+        // Do not join the reader threads: an escaped descendant may hold a
+        // pipe write end open, so a reader may never see EOF. Dropping the
+        // handles detaches them and returns the error promptly.
+        drop(stdout_thread);
+        drop(stderr_thread);
+        drop(terminal_thread);
         return Err(WardenError::Setup(error.to_string()));
     }
     let parent_deadline = Instant::now()
@@ -833,14 +836,28 @@ pub(crate) fn capture_with_warden(
             Ok(None) => {
                 let _ = warden.kill();
                 let _ = warden.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
-                let _ = terminal_thread.join();
+                // See the write-error path: never join readers here, an
+                // escaped descendant holding a pipe write end would hang
+                // the caller past the bounded window.
+                drop(stdout_thread);
+                drop(stderr_thread);
+                drop(terminal_thread);
                 return Err(invalid("warden did not exit within its bounded window"));
             }
             Err(error) => return Err(WardenError::Setup(error.to_string())),
         }
     };
+    if !warden_status.success() {
+        // Check exit status before joining readers for the same reason:
+        // a failed warden has not proven descendant exhaustion, so its
+        // escapees may still hold the pipe write ends open.
+        drop(stdout_thread);
+        drop(stderr_thread);
+        drop(terminal_thread);
+        return Err(WardenError::WardenExit {
+            code: warden_status.code(),
+        });
+    }
     let (stdout, stdout_overflow) = stdout_thread
         .join()
         .map_err(|_| invalid("warden stdout reader panicked"))?;
@@ -850,11 +867,6 @@ pub(crate) fn capture_with_warden(
     let frame = terminal_thread
         .join()
         .map_err(|_| invalid("warden terminal reader panicked"))?;
-    if !warden_status.success() {
-        return Err(WardenError::WardenExit {
-            code: warden_status.code(),
-        });
-    }
     if stdout_overflow {
         return Err(WardenError::Limit("stdout".to_string()));
     }
