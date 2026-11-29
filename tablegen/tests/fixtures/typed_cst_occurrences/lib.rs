@@ -82,6 +82,58 @@ mod tests {
     }
 
     #[test]
+    fn test_repeat_projection_zero_one_several_node_ids_order_and_ranges() {
+        // Independent oracle: item nodes (grammar 11) found by scanning the
+        // physical tree, with their literal texts and byte ranges. The
+        // projection must return exactly those NodeIds, in source order.
+        for source in ["[]", "[a]", "[abc]"] {
+            let document = ir_repeat::parse_document(source).expect("valid explicit IR input");
+            assert_complete(&document, source);
+            let expected: Vec<_> = (0..document.tree().node_count())
+                .map(|index| document.tree().node(NodeId::new(index)).unwrap())
+                .filter(|node| node.grammar_id().0 == 11)
+                .map(|node| {
+                    (
+                        node.node_id(),
+                        node.utf8_text().unwrap().to_owned(),
+                        node.byte_range(),
+                    )
+                })
+                .collect();
+            let root = document.tree().root().node_id();
+            assert_eq!(document.validate_fields_strict_at(root), Ok(()));
+            let view = document
+                .field_projection_view(root, &["items"])
+                .expect("repeat owner must have a checked projection");
+            let actual: Vec<_> = view
+                .nodes("items")
+                .map(|target| {
+                    let node = document.tree().node(target.node_id()).unwrap();
+                    // Opaque named target: the item node itself, never its
+                    // letter child (grammar 1).
+                    assert_eq!(node.grammar_id().0, 11);
+                    (
+                        target.node_id(),
+                        node.utf8_text().unwrap().to_owned(),
+                        node.byte_range(),
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected, "{source:?}");
+            if source == "[]" {
+                // Zero repeat occurrences: no target and no zero-width
+                // Empty/None occurrence is fabricated.
+                assert!(actual.is_empty());
+            }
+        }
+        // The nullable None distinction stays with the annotated path: a
+        // trailing None is a real zero-width occurrence there, unlike the
+        // empty repeat above which yields no occurrence at all.
+        let direct = nullable::parse("1,").expect("retained nullable typed input");
+        assert_eq!(number_values(&direct), [(Some(1), (0, 1)), (None, (2, 2))]);
+    }
+
+    #[test]
     fn test_nullable_values_and_spans_match_retained_independent_cases() {
         let cases: &[(&str, &[ExpectedItem])] = &[
             ("", &[]),
@@ -210,6 +262,11 @@ mod tests {
                                     "helper": optional.helper,
                                     "present": optional.present_alternative,
                                     "empty": optional.empty_alternative,
+                                })),
+                                "repeat": field.repeat.map(|repeat| json!({
+                                    "helper": repeat.helper,
+                                    "recursive": repeat.recursive_alternative,
+                                    "empty": repeat.empty_alternative,
                                 })),
                             })
                         })
