@@ -264,11 +264,127 @@ fn collect_test_fn_names(source: &str, names: &mut Vec<String>, prefix: &[String
         let inner = t.trim_start_matches("#[").trim_end_matches(']');
         inner == "test" || inner.starts_with("test(") || inner.ends_with("::test")
     }
+    // Stateful scanner state for `code_only`: literals and block comments
+    // may span lines, so these persist across the line loop.
+    #[derive(Default)]
+    struct ScanState {
+        block_comment_depth: usize,
+        in_string: bool,
+        raw_string_hashes: Option<usize>,
+    }
+    fn code_only(line: &str, state: &mut ScanState) -> String {
+        let chars: Vec<char> = line.chars().collect();
+        let mut out = String::with_capacity(line.len());
+        let mut i = 0;
+        while i < chars.len() {
+            if state.block_comment_depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    state.block_comment_depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    state.block_comment_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(hashes) = state.raw_string_hashes {
+                if chars[i] == '"' && (0..hashes).all(|k| chars.get(i + 1 + k) == Some(&'#')) {
+                    state.raw_string_hashes = None;
+                    i += 1 + hashes;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if state.in_string {
+                if chars[i] == '\\' {
+                    i += 2;
+                } else {
+                    if chars[i] == '"' {
+                        state.in_string = false;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            match chars[i] {
+                '/' if chars.get(i + 1) == Some(&'/') => break,
+                '/' if chars.get(i + 1) == Some(&'*') => {
+                    state.block_comment_depth = 1;
+                    i += 2;
+                }
+                'r' | 'b' => {
+                    // Raw string: r".." / r#".."# / br#".."#; byte string b"..".
+                    let mut j = i;
+                    if chars[j] == 'b' && chars.get(j + 1) == Some(&'r') {
+                        j += 1;
+                    }
+                    if chars[j] == 'r' {
+                        let mut k = j + 1;
+                        let mut hashes = 0;
+                        while chars.get(k) == Some(&'#') {
+                            hashes += 1;
+                            k += 1;
+                        }
+                        if chars.get(k) == Some(&'"') {
+                            state.raw_string_hashes = Some(hashes);
+                            i = k + 1;
+                            continue;
+                        }
+                    }
+                    if chars[i] == 'b' && chars.get(i + 1) == Some(&'"') {
+                        state.in_string = true;
+                        i += 2;
+                        continue;
+                    }
+                    out.push(chars[i]);
+                    i += 1;
+                }
+                '"' => {
+                    state.in_string = true;
+                    i += 1;
+                }
+                '\'' => {
+                    // Char literal ('x', '}', '\'', '\\') vs lifetime ('a):
+                    // only a char literal consumes through a closing quote.
+                    let is_char = if chars.get(i + 1) == Some(&'\\') {
+                        let mut k = i + 2;
+                        while k < chars.len() && chars[k] != '\'' {
+                            k += if chars[k] == '\\' { 2 } else { 1 };
+                        }
+                        k < chars.len()
+                    } else {
+                        chars.get(i + 2) == Some(&'\'')
+                    };
+                    if is_char {
+                        let mut k = i + 1;
+                        while k < chars.len() && chars[k] != '\'' {
+                            k += if chars[k] == '\\' { 2 } else { 1 };
+                        }
+                        i = k + 1;
+                    } else {
+                        out.push(chars[i]);
+                        i += 1;
+                    }
+                }
+                c => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
     let mut armed = false;
     let mut inline_mods: Vec<(String, usize)> = Vec::new();
     let mut brace_depth = 0usize;
+    let mut scan_state = ScanState::default();
     for line in source.lines() {
         let t = line.trim();
+        let code = code_only(line, &mut scan_state);
+        let code_t = code.trim();
         let mut path: Vec<String> = prefix.to_vec();
         path.extend(inline_mods.iter().map(|(name, _)| name.clone()));
         if t.starts_with("#[") {
@@ -298,13 +414,13 @@ fn collect_test_fn_names(source: &str, names: &mut Vec<String>, prefix: &[String
         {
             armed = false;
         }
-        if let Some(name) = declared_mod_name(t)
-            && t.contains('{')
+        if let Some(name) = declared_mod_name(code_t)
+            && code_t.contains('{')
         {
             inline_mods.push((name, brace_depth + 1));
         }
-        let opens = t.matches('{').count();
-        let closes = t.matches('}').count();
+        let opens = code_t.matches('{').count();
+        let closes = code_t.matches('}').count();
         brace_depth = brace_depth.saturating_add(opens).saturating_sub(closes);
         // Pop mods whose block closed: an entry opened at depth d is live
         // only while current depth >= d (prefix entries are not tracked here).
@@ -937,6 +1053,50 @@ fn test_validator_rejects_bogus_and_truncated_exact_prefixes() {
     );
     let manifest = "cargo test --manifest-path Cargo.toml --test picked";
     for filter in ["bogus::left::left_only", "bogus::left_only", "left_only"] {
+        let error = validate_command(&root, &format!("{manifest} {filter} -- --exact"))
+            .expect_err(&format!("{filter} must be rejected"));
+        assert!(error.contains("selects no test"), "{filter}: {error}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_validator_ignores_braces_in_literals_and_comments() {
+    // Braces in char/string/raw literals and comments must not close or
+    // extend an inline module: later tests keep their qualified path.
+    let root = fixture_tree(
+        "literal-braces",
+        "",
+        &[(
+            "tests/picked.rs",
+            "mod left {\n\
+                 #[test]\n\
+                 fn left_only() { assert_eq!('}', '}'); let s = \"}\"; let r = r#\"}\"#; /* } */ }\n\
+                 // stray } in a line comment\n\
+                 /* block { comment\n\
+                    still } comment */\n\
+                 #[test]\n\
+                 fn after_stray() {}\n\
+             }\n\
+             mod right {\n\
+                 #[test]\n\
+                 fn right_only() { let s = \"{\"; let c = '{'; }\n\
+             }\n\
+             #[test]\n\
+             fn top_level() {}\n",
+        )],
+    );
+    let manifest = "cargo test --manifest-path Cargo.toml --test picked";
+    for filter in [
+        "left::after_stray",
+        "left::left_only",
+        "right::right_only",
+        "top_level",
+    ] {
+        validate_command(&root, &format!("{manifest} {filter} -- --exact"))
+            .unwrap_or_else(|e| panic!("{filter} must be selected: {e}"));
+    }
+    for filter in ["after_stray", "right::after_stray", "left::right_only"] {
         let error = validate_command(&root, &format!("{manifest} {filter} -- --exact"))
             .expect_err(&format!("{filter} must be rejected"));
         assert!(error.contains("selects no test"), "{filter}: {error}");
