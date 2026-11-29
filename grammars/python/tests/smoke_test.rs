@@ -19,11 +19,28 @@ fn test_simple_python_parse() {
 }
 
 #[test]
+fn test_python_parse_without_trailing_newline() {
+    adze_python::register_scanner();
+    for source in [
+        "pass",
+        "x = 1",
+        "1 + 2",
+        "x = 1\ny = 2",
+        "def hello():\n    pass",
+    ] {
+        let root = adze_python::parse(source)
+            .unwrap_or_else(|e| panic!("{source:?} must parse cleanly at EOF: {e}"));
+        assert_eq!(root.kind(), "Module", "{source:?} root must be Module");
+        assert!(!root.has_error(), "{source:?} must not contain error nodes");
+    }
+}
+
+#[test]
 fn test_python_parse_rejects_error_recovery() {
     adze_python::register_scanner();
     // Recovered roots containing error nodes must not be reported as Ok.
-    assert!(adze_python::parse("1 + 2").is_err());
     assert!(adze_python::parse("x = \n").is_err());
+    assert!(adze_python::parse("x = ").is_err());
 }
 
 #[test]
