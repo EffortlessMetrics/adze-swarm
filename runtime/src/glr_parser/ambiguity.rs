@@ -59,24 +59,32 @@ pub(super) struct SelectedCompleteStack {
 }
 
 pub(crate) fn subtree_selection_key(node: &Subtree) -> SubtreeSelectionKey {
+    // Iterative preorder, identical key order to a recursive walk.
     let mut key = Vec::new();
-    append_subtree_selection_key(node, &mut key);
-    key
-}
-
-fn append_subtree_selection_key(node: &Subtree, key: &mut SubtreeSelectionKey) {
-    key.push((
-        node.node.byte_range.start,
-        node.node.byte_range.end,
-        node.node.symbol_id.0,
-        u16::from(node.node.is_error),
-        node.children.len(),
-    ));
-
-    for edge in &node.children {
-        key.push((usize::MAX, usize::MAX, edge.field_id, 0, 0));
-        append_subtree_selection_key(&edge.subtree, key);
+    enum Step<'a> {
+        Edge(u16),
+        Node(&'a Subtree),
     }
+    let mut pending = vec![Step::Node(node)];
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Edge(field_id) => key.push((usize::MAX, usize::MAX, field_id, 0, 0)),
+            Step::Node(current) => {
+                key.push((
+                    current.node.byte_range.start,
+                    current.node.byte_range.end,
+                    current.node.symbol_id.0,
+                    u16::from(current.node.is_error),
+                    current.children.len(),
+                ));
+                for edge in current.children.iter().rev() {
+                    pending.push(Step::Node(&edge.subtree));
+                    pending.push(Step::Edge(edge.field_id));
+                }
+            }
+        }
+    }
+    key
 }
 
 type AlternativeCanonicalKey = (
@@ -181,11 +189,13 @@ pub(crate) fn canonicalize_alternative_entries<T>(
 }
 
 pub(crate) fn subtree_node_count(node: &Subtree) -> usize {
-    1 + node
-        .children
-        .iter()
-        .map(|edge| subtree_node_count(&edge.subtree))
-        .sum::<usize>()
+    let mut count = 0usize;
+    let mut pending = vec![node];
+    while let Some(current) = pending.pop() {
+        count += 1;
+        pending.extend(current.children.iter().map(|edge| &*edge.subtree));
+    }
+    count
 }
 
 pub(super) fn version_selection_reason(left: &ParseStack, right: &ParseStack) -> SelectionReason {

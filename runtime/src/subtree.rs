@@ -265,6 +265,32 @@ impl Subtree {
     }
 }
 
+impl Drop for Subtree {
+    fn drop(&mut self) {
+        // Dismantle uniquely-owned descendants iteratively: dropping a
+        // deep Arc chain through the derived field drops recurses one
+        // call frame per level and overflows on deep streaming trees.
+        let mut pending: Vec<Arc<Subtree>> = Vec::new();
+        pending.extend(
+            std::mem::take(&mut self.children)
+                .into_iter()
+                .map(|edge| edge.subtree),
+        );
+        pending.extend(std::mem::take(&mut self.alternatives));
+        while let Some(arc) = pending.pop() {
+            if let Ok(mut subtree) = Arc::try_unwrap(arc) {
+                pending.extend(
+                    std::mem::take(&mut subtree.children)
+                        .into_iter()
+                        .map(|edge| edge.subtree),
+                );
+                pending.extend(std::mem::take(&mut subtree.alternatives));
+                // `subtree` now owns no descendants, so its drop is shallow.
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
