@@ -650,6 +650,131 @@ fn parse_document_json_identity_named_flags_match_native_identity() {
     );
 }
 
+#[test]
+#[cfg(feature = "ts-compat")]
+fn parse_document_json_emits_alias_visible_kind_distinct_from_grammar_kind() {
+    use adze::parser_v4::Parser as CoreParser;
+
+    let lang = arithmetic_with_expression_child_alias("binary_expression");
+    let expression_symbol = symbol_named(&lang, "expression");
+    let alias_symbol = symbol_named(&lang, "binary_expression");
+    let mut parser = CoreParser::new(lang.grammar.clone(), lang.table.clone(), lang.name.clone());
+
+    let document = parser
+        .parse_document("1-2")
+        .expect("document parse should succeed");
+    let json = document.to_json_value();
+
+    let root = &json["tree"]["root"];
+    assert_eq!(root["kind"].as_str(), Some("source_file"));
+    assert_eq!(root["has_alias"].as_bool(), Some(false));
+
+    let edges = root["children"]
+        .as_array()
+        .expect("root should serialize child edges");
+    assert_eq!(edges.len(), 1, "root should have one child edge: {root}");
+    let aliased = &edges[0]["node"];
+    assert_eq!(
+        aliased["kind"].as_str(),
+        Some("binary_expression"),
+        "JSON kind must be the alias-visible name, not the grammar name"
+    );
+    assert_eq!(
+        aliased["kind_id"].as_u64(),
+        Some(u64::from(alias_symbol.0)),
+        "JSON kind_id must be the alias symbol id"
+    );
+    assert_eq!(
+        aliased["grammar_kind"].as_str(),
+        Some("expression"),
+        "JSON grammar_kind must retain the raw grammar name"
+    );
+    assert_eq!(
+        aliased["grammar_id"].as_u64(),
+        Some(u64::from(expression_symbol.0)),
+        "JSON grammar_id must retain the raw grammar symbol id"
+    );
+    assert_eq!(
+        aliased["alias_symbol_id"].as_u64(),
+        Some(u64::from(alias_symbol.0))
+    );
+    assert_eq!(aliased["has_alias"].as_bool(), Some(true));
+
+    // The JSON identity must agree with the native document identity.
+    let native = document
+        .tree()
+        .root()
+        .child(0)
+        .expect("native root should expose the aliased child");
+    let identity = native.identity();
+    assert_eq!(identity.visible_name(), Some("binary_expression"));
+    assert_eq!(identity.grammar_name(), Some("expression"));
+    assert_eq!(
+        aliased["kind"].as_str(),
+        identity.visible_name(),
+        "JSON kind must match native visible identity"
+    );
+    assert_eq!(
+        aliased["grammar_kind"].as_str(),
+        identity.grammar_name(),
+        "JSON grammar_kind must match native grammar identity"
+    );
+}
+
+#[cfg(feature = "ts-compat")]
+fn symbol_named(lang: &adze::ts_compat::Language, name: &str) -> adze::adze_ir::SymbolId {
+    let index = lang
+        .table
+        .symbol_metadata
+        .iter()
+        .position(|metadata| metadata.name == name)
+        .unwrap_or_else(|| panic!("arithmetic fixture should expose '{name}' symbol metadata"));
+    lang.table.symbol_metadata[index].symbol_id
+}
+
+#[cfg(feature = "ts-compat")]
+fn arithmetic_with_expression_child_alias(
+    alias_name: &str,
+) -> std::sync::Arc<adze::ts_compat::Language> {
+    use adze::{adze_glr_core::SymbolMetadata, adze_ir::SymbolId};
+
+    let mut lang = (*adze_example::ts_langs::arithmetic()).clone();
+    let source_file = symbol_named(&lang, "source_file");
+    let alias_symbol = SymbolId(lang.table.symbol_metadata.len() as u16);
+
+    lang.table.symbol_metadata.push(SymbolMetadata {
+        name: alias_name.to_string(),
+        is_visible: true,
+        is_named: true,
+        is_supertype: false,
+        is_terminal: false,
+        is_extra: false,
+        is_fragile: false,
+        symbol_id: alias_symbol,
+    });
+    lang.table.symbol_count = lang
+        .table
+        .symbol_count
+        .max(lang.table.symbol_metadata.len());
+    lang.table
+        .index_to_symbol
+        .resize(lang.table.symbol_metadata.len(), SymbolId(0));
+    lang.table.index_to_symbol[alias_symbol.0 as usize] = alias_symbol;
+
+    let source_file_rule = lang
+        .table
+        .rules
+        .iter()
+        .position(|rule| rule.lhs == source_file && rule.rhs_len == 1)
+        .expect("arithmetic fixture should reduce source_file from expression");
+    lang.table
+        .alias_sequences
+        .resize_with(source_file_rule + 1, Vec::new);
+    lang.table.alias_sequences[source_file_rule] = vec![Some(alias_symbol)];
+
+    std::sync::Arc::new(lang)
+}
+
 fn find_json_node<'a>(
     node: &'a Value,
     kind: &str,
