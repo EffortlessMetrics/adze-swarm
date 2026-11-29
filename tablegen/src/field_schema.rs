@@ -170,21 +170,53 @@ impl TargetSet {
     }
 }
 
+/// True when a leaf target is an anonymous (string-pattern) token, which
+/// has no named node type and so never counts as a `children` entry.
+fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
+    match symbol {
+        Symbol::Terminal(id) => !matches!(
+            grammar.tokens.get(id).map(|token| &token.pattern),
+            Some(adze_ir::TokenPattern::Regex(_))
+        ),
+        _ => false,
+    }
+}
+
 /// Resolve one field-position symbol to cardinality and leaf targets,
 /// seeing through helper wrappers produced by normalization.
 ///
 /// `visiting` guards against helper cycles: re-entering a helper being
 /// resolved falls back to opaque rather than recursing forever.
 fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolId>) -> TargetSet {
+    resolve_symbol_inner(grammar, symbol, visiting, false)
+}
+
+/// Like [`resolve_symbol`], but anonymous tokens are excluded before
+/// cardinality is composed, as `children` metadata describes only named
+/// children without fields.
+fn resolve_child_symbol(
+    grammar: &Grammar,
+    symbol: &Symbol,
+    visiting: &mut Vec<SymbolId>,
+) -> TargetSet {
+    resolve_symbol_inner(grammar, symbol, visiting, true)
+}
+
+fn resolve_symbol_inner(
+    grammar: &Grammar,
+    symbol: &Symbol,
+    visiting: &mut Vec<SymbolId>,
+    exclude_anonymous: bool,
+) -> TargetSet {
     match symbol {
         Symbol::Epsilon => TargetSet::empty_optional(),
         Symbol::Optional(inner) => {
-            let mut inner_set = resolve_symbol(grammar, inner, visiting);
+            let mut inner_set = resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous);
             inner_set.optional = true;
             inner_set
         }
         Symbol::Repeat(inner) => {
-            let mut inner_set = resolve_symbol(grammar, inner, visiting);
+            let mut inner_set = resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous);
             if inner_set.targets.is_empty() {
                 return TargetSet::empty_optional();
             }
@@ -193,7 +225,7 @@ fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolI
             inner_set
         }
         Symbol::RepeatOne(inner) => {
-            let mut inner_set = resolve_symbol(grammar, inner, visiting);
+            let mut inner_set = resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous);
             if inner_set.targets.is_empty() {
                 return TargetSet::empty_optional();
             }
@@ -209,7 +241,12 @@ fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolI
             let mut any_branch = false;
             for choice in choices {
                 any_branch = true;
-                combined.union_into(resolve_symbol(grammar, choice, visiting));
+                combined.union_into(resolve_symbol_inner(
+                    grammar,
+                    choice,
+                    visiting,
+                    exclude_anonymous,
+                ));
             }
             if !any_branch {
                 combined.optional = true;
@@ -228,7 +265,8 @@ fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolI
             };
             let mut presentable = 0usize;
             for member in seq {
-                let cardinality = resolve_symbol(grammar, member, visiting);
+                let cardinality =
+                    resolve_symbol_inner(grammar, member, visiting, exclude_anonymous);
                 // Epsilon members contribute no child; they do not make a
                 // sequence multiple nor affect its target set.
                 if cardinality.targets.is_empty() {
@@ -251,14 +289,22 @@ fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolI
             }
             combined
         }
-        Symbol::Terminal(_) | Symbol::External(_) => TargetSet::leaf(symbol),
+        Symbol::Terminal(_) | Symbol::External(_) => {
+            if exclude_anonymous && is_anonymous_target(grammar, symbol) {
+                TargetSet::empty_optional()
+            } else {
+                TargetSet::leaf(symbol)
+            }
+        }
         Symbol::NonTerminal(id) => {
             if let Some(origin) = grammar.optional_origins.get(id) {
                 if visiting.contains(id) {
                     return TargetSet::leaf(symbol);
                 }
                 visiting.push(*id);
-                let mut resolved = resolve_symbol(grammar, &origin.present, visiting);
+                let present = origin.present.clone();
+                let mut resolved =
+                    resolve_symbol_inner(grammar, &present, visiting, exclude_anonymous);
                 visiting.pop();
                 resolved.optional = true;
                 return resolved;
@@ -280,10 +326,41 @@ fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolI
                 return TargetSet::leaf(symbol);
             }
             match aux_shape(grammar, *id) {
-                AuxShape::Opaque => TargetSet::leaf(symbol),
+                AuxShape::Opaque => {
+                    // Hidden rules never create a node, so a multi-symbol
+                    // or single-symbol hidden rule must be expanded through
+                    // its right-hand sides instead of being emitted as a
+                    // dangling leaf reference. The `visiting` check above
+                    // keeps cycles from recursing forever.
+                    let alternatives: Vec<Vec<Symbol>> = grammar
+                        .rules
+                        .get(id)
+                        .map(|rules| rules.iter().map(|rule| rule.rhs.clone()).collect())
+                        .unwrap_or_default();
+                    if alternatives.is_empty() {
+                        return TargetSet::leaf(symbol);
+                    }
+                    visiting.push(*id);
+                    let mut combined = TargetSet {
+                        optional: false,
+                        multiple: false,
+                        targets: Vec::new(),
+                    };
+                    for rhs in &alternatives {
+                        combined.union_into(resolve_symbol_inner(
+                            grammar,
+                            &Symbol::Sequence(rhs.clone()),
+                            visiting,
+                            exclude_anonymous,
+                        ));
+                    }
+                    visiting.pop();
+                    combined
+                }
                 AuxShape::Repeat { inner } => {
                     visiting.push(*id);
-                    let mut resolved = resolve_symbol(grammar, &inner, visiting);
+                    let mut resolved =
+                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous);
                     visiting.pop();
                     if resolved.targets.is_empty() {
                         return TargetSet::empty_optional();
@@ -294,7 +371,8 @@ fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolI
                 }
                 AuxShape::RepeatOne { inner } => {
                     visiting.push(*id);
-                    let mut resolved = resolve_symbol(grammar, &inner, visiting);
+                    let mut resolved =
+                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous);
                     visiting.pop();
                     if resolved.targets.is_empty() {
                         return TargetSet::empty_optional();
@@ -313,7 +391,12 @@ fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolI
                         targets: Vec::new(),
                     };
                     for member in &members {
-                        combined.union_into(resolve_symbol(grammar, member, visiting));
+                        combined.union_into(resolve_symbol_inner(
+                            grammar,
+                            member,
+                            visiting,
+                            exclude_anonymous,
+                        ));
                     }
                     visiting.pop();
                     combined
@@ -465,7 +548,7 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
                     continue;
                 }
                 let mut visiting = Vec::new();
-                let resolved = resolve_symbol(grammar, symbol, &mut visiting);
+                let resolved = resolve_child_symbol(grammar, symbol, &mut visiting);
                 if !resolved.targets.is_empty() {
                     cards.push(resolved);
                 }
@@ -955,5 +1038,96 @@ mod tests {
             .collect();
         seq_types.sort();
         assert_eq!(seq_types, vec!["num", "word"]);
+    }
+
+    #[test]
+    fn test_hidden_multi_symbol_rule_expands_in_children_fields_and_subtypes() {
+        use crate::node_types::NodeTypesGenerator;
+
+        let mut grammar = Grammar::new("hidden".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".to_string())),
+        );
+        grammar.tokens.insert(
+            SymbolId(2),
+            token("word", TokenPattern::Regex(r"[a-z]+".to_string())),
+        );
+        for (id, name) in [
+            (20u16, "node"),
+            (21, "_pair"),
+            (22, "item"),
+            (23, "other"),
+            (24, "expr"),
+            (25, "holder"),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        grammar.fields.insert(FieldId(1), "value".to_string());
+        let mut pid = 0u16;
+        let nt = |id: u16| Symbol::NonTerminal(SymbolId(id));
+        // node -> _pair (unfielded child through hidden multi-symbol rule)
+        add_rule(&mut grammar, &mut pid, 20, vec![nt(21)], vec![]);
+        // _pair -> item other (multi-symbol, non-recursive: Opaque shape)
+        add_rule(&mut grammar, &mut pid, 21, vec![nt(22), nt(23)], vec![]);
+        assert_eq!(aux_shape(&grammar, SymbolId(21)), AuxShape::Opaque);
+        add_rule(&mut grammar, &mut pid, 22, vec![term(1)], vec![]);
+        add_rule(&mut grammar, &mut pid, 23, vec![term(2)], vec![]);
+        // expr (supertype) -> _pair
+        add_rule(&mut grammar, &mut pid, 24, vec![nt(21)], vec![]);
+        grammar.supertypes.push(SymbolId(24));
+        // holder -> value:_pair (field through same hidden rule)
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            25,
+            vec![nt(21)],
+            vec![(FieldId(1), 0)],
+        );
+
+        let children = child_semantics_for_grammar(&grammar);
+        let node_children = children
+            .get(&SymbolId(20))
+            .expect("node must have expanded children");
+        assert_eq!(node_children.targets, vec![nt(22), nt(23)]);
+        assert!(node_children.required);
+        assert!(node_children.multiple);
+
+        let fields = field_semantics_for_grammar(&grammar);
+        let value = field(&fields, 25, "value");
+        assert_eq!(value.targets, vec![nt(22), nt(23)]);
+        assert!(value.multiple);
+
+        let subtypes = subtype_semantics_for_grammar(&grammar);
+        assert_eq!(
+            subtypes.get(&SymbolId(24)),
+            Some(&vec![nt(22), nt(23)]),
+            "supertype must expand hidden rule, not reference it"
+        );
+
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        assert!(!json.contains("_pair"), "dangling _pair reference: {json}");
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        let by_type: std::collections::HashMap<&str, &serde_json::Value> = parsed
+            .iter()
+            .map(|n| (n["type"].as_str().unwrap_or(""), n))
+            .collect();
+        assert!(!by_type.contains_key("_pair"));
+        let child_types: Vec<&str> = by_type["node"]["children"]["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(child_types, vec!["item", "other"]);
+        assert_eq!(by_type["node"]["children"]["multiple"], true);
+        assert_eq!(by_type["node"]["children"]["required"], true);
+        let subtype_types: Vec<&str> = by_type["expr"]["subtypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(subtype_types, vec!["item", "other"]);
     }
 }
