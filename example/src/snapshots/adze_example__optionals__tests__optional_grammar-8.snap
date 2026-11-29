@@ -2,21 +2,23 @@
 source: src/optionals.rs
 expression: "grammar::parse(\"_2.\")"
 ---
-Err(
-    [
-        ParseError {
-            reason: UnexpectedToken(
-                "_2",
+Ok(
+    Language {
+        v: None,
+        _s: (),
+        t: Spanned {
+            value: Some(
+                Number {
+                    v: 2,
+                },
             ),
-            start: 1,
-            end: 1,
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                ".",
+            span: (
+                1,
+                2,
             ),
-            start: 2,
-            end: 2,
         },
-    ],
+        _d: Some(
+            (),
+        ),
+    },
 )

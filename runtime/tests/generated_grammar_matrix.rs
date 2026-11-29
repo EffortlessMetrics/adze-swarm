@@ -38,6 +38,53 @@ fn test_fallible_transform_overflow_structured_error() {
     assert_eq!(first.byte_span(), 0..10);
 }
 
+/// Row: `Option<T>` and optional fields (#1062). Present/absent
+/// combinations return exact values; the nested `Spanned<Option<_>>`
+/// keeps its value range (zero-width when absent), and overflow in an
+/// optional leaf is a structured conversion error, not a panic.
+#[test]
+fn test_optional_fields_exact_values_and_overflow() {
+    use adze::errors::ParseErrorReason;
+    use adze_example::optionals::grammar::{Language, parse, parse_document};
+
+    type Case = (
+        &'static str,
+        Option<i32>,
+        Option<i32>,
+        (usize, usize),
+        Option<()>,
+    );
+    let cases: &[Case] = &[
+        ("_", None, None, (1, 1), None),
+        ("_.", None, None, (1, 1), Some(())),
+        ("1_", Some(1), None, (2, 2), None),
+        ("1_2.", Some(1), Some(2), (2, 3), Some(())),
+        ("_2", None, Some(2), (1, 2), None),
+        ("42_7.", Some(42), Some(7), (3, 4), Some(())),
+    ];
+    for (input, v, t, span, d) in cases {
+        let parsed = parse(input).unwrap_or_else(|e| panic!("{input:?} parses: {e:?}"));
+        assert_eq!(parsed.v, *v, "leading optional for {input:?}");
+        assert_eq!(parsed.t.value.as_ref().map(|n| n.v), *t, "{input:?}");
+        assert_eq!(parsed.t.span, *span, "span for {input:?}");
+        assert_eq!(parsed._d, *d, "trailing optional for {input:?}");
+    }
+
+    let document = parse_document("1_2.").expect("document parses");
+    let via_doc: Language = document.ast().expect("document AST extracts");
+    assert_eq!(via_doc.v, Some(1));
+    assert_eq!(via_doc.t.value.as_ref().map(|n| n.v), Some(2));
+    assert_eq!(via_doc.t.span, (2, 3));
+
+    let errors = parse("2147483648_").expect_err("overflow is a conversion error");
+    let first = errors.first().expect("at least one conversion error");
+    assert!(
+        matches!(first.reason, ParseErrorReason::ConversionFailed(_)),
+        "overflow should be a conversion failure: {first:?}"
+    );
+    assert_eq!(first.byte_span(), 0..10);
+}
+
 /// Row: tuple enum variant + `Box<T>` recursion + `#[adze::prec_left(1)]`.
 /// Left associativity is asserted by exact tree shape, not parse success.
 #[test]
