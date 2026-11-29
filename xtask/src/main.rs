@@ -177,6 +177,24 @@ enum Commands {
         /// Receipt profile to print.
         #[arg(long, value_enum, default_value = "product-smoke")]
         profile: PerfReceiptProfile,
+        /// Actually run correctness oracle + timed product paths and emit a JSON receipt.
+        #[arg(long)]
+        run: bool,
+        /// Write the JSON receipt to this path (only with --run).
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+        /// Runner class recorded in the receipt (e.g. developer-workstation, cx53).
+        #[arg(long, default_value = "developer-workstation")]
+        runner_class: String,
+        /// Timed iterations per case (only with --run).
+        #[arg(long, default_value = "30")]
+        iterations: u32,
+        /// Warmup iterations per case (only with --run).
+        #[arg(long, default_value = "3")]
+        warmup: u32,
+        /// Baseline receipt JSON to compare against (advisory, only with --run).
+        #[arg(long)]
+        compare: Option<std::path::PathBuf>,
     },
     /// Run local environment doctor checks (toolchain, targets, workspace)
     Doctor,
@@ -377,6 +395,12 @@ enum Commands {
     },
     /// Validate .adze/goals/active.toml: fields present, IDs unique, references valid.
     CheckActiveGoal {
+        /// Operating mode: advisory (warnings only) | blocking (fail on errors).
+        #[arg(long, default_value = "blocking")]
+        mode: String,
+    },
+    /// Validate .allow current-v2 bootstrap parity with legacy doc-artifacts (#916).
+    CheckSpecSystem {
         /// Operating mode: advisory (warnings only) | blocking (fail on errors).
         #[arg(long, default_value = "blocking")]
         mode: String,
@@ -764,8 +788,26 @@ fn run_cli() -> Result<()> {
         } => {
             baseline::compare_baseline(&sh, &baseline_version, threshold)?;
         }
-        Commands::PerfReceipt { profile } => {
-            perf_receipt::run(profile.into())?;
+        Commands::PerfReceipt {
+            profile,
+            run,
+            output,
+            runner_class,
+            iterations,
+            warmup,
+            compare,
+        } => {
+            perf_receipt::run(
+                profile.into(),
+                &perf_receipt::RunOptions {
+                    run,
+                    output,
+                    runner_class,
+                    iterations,
+                    warmup,
+                    compare,
+                },
+            )?;
         }
         Commands::Lint {
             fix,
@@ -870,6 +912,9 @@ fn run_cli() -> Result<()> {
         }
         Commands::CheckActiveGoal { mode } => {
             policy::active_goal::run(&mode)?;
+        }
+        Commands::CheckSpecSystem { mode } => {
+            policy::spec_system::run(&mode)?;
         }
         Commands::QueueAdmission { action } => match *action {
             QueueAdmissionAction::Emit {

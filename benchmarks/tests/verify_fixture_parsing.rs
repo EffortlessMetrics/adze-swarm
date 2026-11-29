@@ -345,6 +345,27 @@ fn verify_product_smoke_perf_receipt_is_documented() {
 }
 
 #[test]
+fn verify_measured_perf_receipt_is_documented() {
+    assert!(
+        PERF_BASELINES.contains("perf-receipt --profile product-smoke --run"),
+        "baselines.md must document the measured --run receipt (#869)"
+    );
+    assert!(
+        PERF_RECEIPT_SOURCE.contains("cli_starter"),
+        "perf receipt manifest must cover the CLI starter path"
+    );
+    assert!(
+        PERF_RECEIPT_SOURCE.contains("deferred:"),
+        "perf receipt manifest must give deferred reasons for unmeasured paths"
+    );
+    assert!(
+        PERF_BASELINES.contains("not** the named fixed-runner")
+            || PERF_BASELINES.contains("not the named fixed-runner"),
+        "baselines.md must state the committed baseline is not the fixed-runner baseline"
+    );
+}
+
+#[test]
 #[ignore = "KNOWN BUG: arithmetic parser rejects single-literal expressions like '1'"]
 fn verify_valid_arithmetic_expressions_do_parse() {
     // Sanity check: ensure the parser actually works with valid input

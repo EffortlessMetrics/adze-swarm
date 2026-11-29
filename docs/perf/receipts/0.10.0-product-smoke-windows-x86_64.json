@@ -1,0 +1,337 @@
+{
+  "schema": 1,
+  "kind": "adze-perf-receipt",
+  "issue": 869,
+  "status": "advisory",
+  "blocking": false,
+  "commit": "50ef3675f24cfa10f371079fce9bf371fe4fa7e9",
+  "runner_class": "developer-workstation",
+  "environment": {
+    "os": "windows",
+    "arch": "x86_64",
+    "cpu": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+    "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+    "profile": "release",
+    "features": "adze-benchmarks defaults (adze pure-rust, serialization); adze-cli defaults"
+  },
+  "settings": {
+    "warmup": 3,
+    "iterations": 30
+  },
+  "oracle_command": "cargo test -q -p adze-benchmarks --test verify_fixture_parsing verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar -- --exact --nocapture",
+  "oracle_result": "pass (before timing)",
+  "cases": [
+    {
+      "surface": "parse",
+      "fixture": "arithmetic/small.expr",
+      "fixture_bytes": 244,
+      "fixture_sha256": "c6d4cbd292e889f0e9bf0a7877330be9569d8d86a602b715c0d3a7e484361e22",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 103200,
+        "median_ns": 118150,
+        "mean_ns": 119733,
+        "max_ns": 162100
+      }
+    },
+    {
+      "surface": "parse_document",
+      "fixture": "arithmetic/small.expr",
+      "fixture_bytes": 244,
+      "fixture_sha256": "c6d4cbd292e889f0e9bf0a7877330be9569d8d86a602b715c0d3a7e484361e22",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 108700,
+        "median_ns": 145300,
+        "mean_ns": 182403,
+        "max_ns": 528200
+      }
+    },
+    {
+      "surface": "typed_ast_projection",
+      "fixture": "arithmetic/small.expr",
+      "fixture_bytes": 244,
+      "fixture_sha256": "c6d4cbd292e889f0e9bf0a7877330be9569d8d86a602b715c0d3a7e484361e22",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 51900,
+        "median_ns": 56650,
+        "mean_ns": 66553,
+        "max_ns": 131700
+      }
+    },
+    {
+      "surface": "json_projection",
+      "fixture": "arithmetic/small.expr",
+      "fixture_bytes": 244,
+      "fixture_sha256": "c6d4cbd292e889f0e9bf0a7877330be9569d8d86a602b715c0d3a7e484361e22",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 70382900,
+        "median_ns": 116298750,
+        "mean_ns": 140712856,
+        "max_ns": 662714100
+      }
+    },
+    {
+      "surface": "parse",
+      "fixture": "arithmetic/medium.expr",
+      "fixture_bytes": 1096,
+      "fixture_sha256": "0e49d0798c555f9775392f3f44f57fc12122f182b9fd442a45f268bf727b1d3b",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 379800,
+        "median_ns": 447150,
+        "mean_ns": 550193,
+        "max_ns": 2967900
+      }
+    },
+    {
+      "surface": "parse_document",
+      "fixture": "arithmetic/medium.expr",
+      "fixture_bytes": 1096,
+      "fixture_sha256": "0e49d0798c555f9775392f3f44f57fc12122f182b9fd442a45f268bf727b1d3b",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 386300,
+        "median_ns": 425350,
+        "mean_ns": 447866,
+        "max_ns": 694800
+      }
+    },
+    {
+      "surface": "typed_ast_projection",
+      "fixture": "arithmetic/medium.expr",
+      "fixture_bytes": 1096,
+      "fixture_sha256": "0e49d0798c555f9775392f3f44f57fc12122f182b9fd442a45f268bf727b1d3b",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 208100,
+        "median_ns": 239700,
+        "mean_ns": 271806,
+        "max_ns": 988900
+      }
+    },
+    {
+      "surface": "json_projection",
+      "fixture": "arithmetic/medium.expr",
+      "fixture_bytes": 1096,
+      "fixture_sha256": "0e49d0798c555f9775392f3f44f57fc12122f182b9fd442a45f268bf727b1d3b",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 1840185900,
+        "median_ns": 3142745150,
+        "mean_ns": 3469351043,
+        "max_ns": 6953006800
+      }
+    },
+    {
+      "surface": "parse",
+      "fixture": "arithmetic/large.expr",
+      "fixture_bytes": 2896,
+      "fixture_sha256": "86edd53ad207527dc874fa537f708a75172f69b92df6e1ca3fb447ead9a45c6f",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 665300,
+        "median_ns": 996400,
+        "mean_ns": 1005990,
+        "max_ns": 1888500
+      }
+    },
+    {
+      "surface": "parse_document",
+      "fixture": "arithmetic/large.expr",
+      "fixture_bytes": 2896,
+      "fixture_sha256": "86edd53ad207527dc874fa537f708a75172f69b92df6e1ca3fb447ead9a45c6f",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 678000,
+        "median_ns": 992400,
+        "mean_ns": 1020586,
+        "max_ns": 1959000
+      }
+    },
+    {
+      "surface": "typed_ast_projection",
+      "fixture": "arithmetic/large.expr",
+      "fixture_bytes": 2896,
+      "fixture_sha256": "86edd53ad207527dc874fa537f708a75172f69b92df6e1ca3fb447ead9a45c6f",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 347200,
+        "median_ns": 564050,
+        "mean_ns": 552026,
+        "max_ns": 647200
+      }
+    },
+    {
+      "surface": "json_projection",
+      "fixture": "arithmetic/large.expr",
+      "fixture_bytes": 2896,
+      "fixture_sha256": "86edd53ad207527dc874fa537f708a75172f69b92df6e1ca3fb447ead9a45c6f",
+      "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
+      "timing": {
+        "samples": 30,
+        "warmup": 3,
+        "min_ns": 10951036500,
+        "median_ns": 27699183900,
+        "mean_ns": 28017153763,
+        "max_ns": 60257472100
+      }
+    },
+    {
+      "surface": "cli_starter",
+      "fixture": "adze --version (release binary spawn)",
+      "fixture_bytes": null,
+      "fixture_sha256": null,
+      "oracle": "every spawn exits 0 with non-empty --version output",
+      "cli_version_output": "adze 0.10.0",
+      "timing": {
+        "cold_first_spawn_ns": 854296900,
+        "warm_median_ns": 22811600,
+        "warm_samples": 3
+      }
+    }
+  ],
+  "manifest": [
+    {
+      "surface": "parse",
+      "fixture": "arithmetic/{small,medium,large}.expr",
+      "command": "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+      "oracle": "parse ok + parse_document ok + zero diagnostics (runner, before timing)",
+      "claim_boundary": "advisory median only; no throughput guarantee",
+      "status": "measured"
+    },
+    {
+      "surface": "parse_document",
+      "fixture": "arithmetic/{small,medium,large}.expr",
+      "command": "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+      "oracle": "same as parse, plus JSON schema+tree present",
+      "claim_boundary": "advisory median only",
+      "status": "measured"
+    },
+    {
+      "surface": "typed_ast_projection",
+      "fixture": "arithmetic/{small,medium,large}.expr (prebuilt document)",
+      "command": "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+      "oracle": "document.ast::<Expression>() ok before timing",
+      "claim_boundary": "advisory median only",
+      "status": "measured"
+    },
+    {
+      "surface": "json_projection",
+      "fixture": "arithmetic/{small,medium,large}.expr (prebuilt document)",
+      "command": "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+      "oracle": "to_json_value() carries schema+tree before timing",
+      "claim_boundary": "advisory median only; schema correctness proven elsewhere",
+      "status": "measured"
+    },
+    {
+      "surface": "cli_starter",
+      "fixture": "adze --version process spawn (release binary)",
+      "command": "xtask perf-receipt --run (spawns target/release/adze)",
+      "oracle": "exit 0 and non-empty version output on every spawn",
+      "claim_boundary": "process-start wall time only; cold=first spawn after build, warm=later spawns; no install/cold-cache claim",
+      "status": "measured"
+    },
+    {
+      "surface": "typed_cst_projection",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim",
+      "status": "deferred: no dedicated CST projection fixture benchmark yet (SPEC-0014)"
+    },
+    {
+      "surface": "tree_sitter_projection",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim; no Tree-sitter parity claim",
+      "status": "deferred: no selected-tree projection benchmark yet"
+    },
+    {
+      "surface": "query_compile_and_matching",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim",
+      "status": "deferred: no supported-subset query fixture benchmark yet"
+    },
+    {
+      "surface": "diagnostics_rendering",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim",
+      "status": "deferred: no recovery-fixture diagnostics benchmark yet"
+    },
+    {
+      "surface": "glr_selected_parse_and_ambiguity",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim; deterministic and GLR reported separately when added",
+      "status": "deferred: glr benches compile-only; ambiguity summary not timed"
+    },
+    {
+      "surface": "parse_table_generation_compression",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim",
+      "status": "deferred: core_baselines compile-only; no timed tablegen receipt"
+    },
+    {
+      "surface": "tslanguage_abi_encode_decode",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim",
+      "status": "deferred: ABI covered by tablegen tests, not timed"
+    },
+    {
+      "surface": "incremental_edit",
+      "fixture": "-",
+      "command": "-",
+      "oracle": "-",
+      "claim_boundary": "non-claim: no real edit-aware API measured",
+      "status": "deferred: incremental_bench is full-reparse comparison, not a product claim"
+    }
+  ],
+  "comparison_policy": {
+    "noise_threshold_pct": 10.0,
+    "blocking": false,
+    "note": "compare medians per surface+fixture; |delta| <= threshold is noise; larger deltas are advisory review prompts, never release blockers from a single baseline"
+  },
+  "limitations": [
+    "developer-workstation receipts are local investigation only and are NOT the fixed-runner 0.10.0 baseline; the named fixed-runner baseline is deferred until a CX53/scheduled-release runner run is recorded",
+    "no peak/allocation measurement (not reliably available cross-platform here)",
+    "CLI starter measures process spawn of --version only; it does not measure grammar build, parse of a starter project, cold cargo cache, or installed-package startup",
+    "deterministic arithmetic only; GLR conflict, recovered-invalid, UTF-8/multiline, CST, query, diagnostics and tablegen surfaces are deferred in the manifest",
+    "no throughput/memory guarantee, no Tree-sitter parity, no incremental claim"
+  ]
+}
