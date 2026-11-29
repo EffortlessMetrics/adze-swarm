@@ -51,10 +51,11 @@
 //! | `blocking-allowlist` | FAIL | report only | report only | FAIL (hard) | FAIL (hard) |
 //! | `blocking-strict` | FAIL | FAIL | FAIL | FAIL (hard) | FAIL (hard) |
 //!
-//! Scan-integrity failures (unreadable/unparseable inputs, an empty
-//! production denominator) fail in every mode so a broken scan can never
-//! report a successful complete scan. Proposal generation applies the same
-//! integrity checks before writing a proposal; it never adopts exceptions.
+//! Scan-integrity failures (directory-traversal errors, unreadable or
+//! unparseable inputs, an empty production denominator) fail in every mode
+//! so a broken scan can never report a successful complete scan. Proposal
+//! generation applies the same integrity checks before writing a proposal;
+//! it never adopts exceptions.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -632,7 +633,27 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
     {
         let entry = match entry {
             Ok(e) => e,
-            Err(_) => continue,
+            Err(err) => {
+                // A traversal failure (unreadable directory, missing root,
+                // loop, ...) means part of the selected tree was never
+                // scanned. Record it as a failed file so scan integrity
+                // fails in every mode instead of reporting a clean scan
+                // over a silently truncated denominator (#867).
+                let path = err
+                    .path()
+                    .map(|p| {
+                        p.strip_prefix(root)
+                            .unwrap_or(p)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    })
+                    .unwrap_or_else(|| root.to_string_lossy().replace('\\', "/"));
+                stats.failed.push(FailedFile {
+                    path,
+                    reason: format!("traversal_error: {err}"),
+                });
+                continue;
+            }
         };
         if !entry.file_type().is_file() {
             continue;
@@ -643,7 +664,13 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
         }
         let rel = match path.strip_prefix(root) {
             Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
+            Err(err) => {
+                stats.failed.push(FailedFile {
+                    path: path.to_string_lossy().replace('\\', "/"),
+                    reason: format!("traversal_error: outside scan root: {err}"),
+                });
+                continue;
+            }
         };
         stats.selected += 1;
         let scope = classify_file(&rel, prefixes);
@@ -1221,6 +1248,49 @@ fn expecting(x: Option<i32>) -> i32 { x.expect("boom") }
             classify_file("tooling/src/main.rs", &prefixes),
             Scope::OutOfScope
         );
+    }
+
+    #[test]
+    fn test_scan_workspace_records_traversal_failure_not_silent_skip() {
+        // A root the walker cannot enter yields a walkdir error entry.
+        // It must land in `failed` (hard scan-integrity failure in every
+        // mode), not be silently skipped as if the scan were complete.
+        let missing = std::path::Path::new("definitely-missing-no-panic-scan-root-867");
+        let (_findings, stats) =
+            scan_workspace(missing, &["runtime/".to_string()]).expect("scan returns stats");
+        assert!(
+            !stats.failed.is_empty(),
+            "traversal failure must be recorded in failed files, got {stats:?}"
+        );
+        assert!(
+            stats.failed.iter().any(|f| f.reason.contains("traversal")),
+            "failure must identify traversal as its cause: {:?}",
+            stats.failed
+        );
+        assert!(ensure_scan_integrity(&stats.failed, stats.production_files).is_err());
+    }
+
+    #[test]
+    fn test_scan_workspace_scans_temp_production_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_dir = dir.path().join("runtime").join("src");
+        std::fs::create_dir_all(&src_dir).expect("mkdir");
+        std::fs::write(
+            src_dir.join("lib.rs"),
+            "fn f(x: Option<i32>) { let _ = x.unwrap(); }\n",
+        )
+        .expect("write fixture");
+        let (findings, stats) =
+            scan_workspace(dir.path(), &["runtime/".to_string()]).expect("scan returns stats");
+        assert_eq!(
+            stats.failed.len(),
+            0,
+            "unexpected failures: {:?}",
+            stats.failed
+        );
+        assert_eq!(stats.production_files, 1);
+        assert_eq!(stats.scanned, 1);
+        assert!(findings.iter().any(|f| f.family == Family::Unwrap));
     }
 
     #[test]
