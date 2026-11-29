@@ -1,5 +1,9 @@
 // JavaScript grammar for adze
 // Simplified version for v0.5.0-beta
+//
+// Non-claim: variable declarations and assignment are NOT claimed to parse
+// through `adze::pure_parser` today. See `README.md` in this crate and the
+// `*_not_claimed_witness` tests below, which pin the current rejection.
 
 #![allow(
     clippy::manual_non_exhaustive,
@@ -409,6 +413,49 @@ mod tests {
     /// produce lexical errors and must not be absorbed into token spans
     /// (span contract: the `;` token text stays `";"`, covered by the
     /// golden canary `canary_expression.js` = `";\n"`).
+    fn parse_errors(source: &str) -> Vec<String> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(super::grammar::language())
+            .expect("failed to construct adze-javascript language");
+        let result = parser.parse_bytes(source.as_bytes());
+        result.errors.iter().map(|e| format!("{e:?}")).collect()
+    }
+
+    /// Witness for the non-claim in this crate's README: declarations are
+    /// rejected today, including the valid comma-separated form, so a
+    /// separator-only grammar fix cannot be claimed as working. The
+    /// comma-less `let x = 12abc;` case (Number `12` + Identifier `abc`)
+    /// is included so it is never silently read as two declarators by a
+    /// future change without updating this witness.
+    #[test]
+    fn test_variable_declarations_not_claimed_witness() {
+        for source in [
+            "let x = 12abc;",
+            "let x = 1, y = 2;",
+            "let x = 1;",
+            "var a, b;",
+        ] {
+            assert!(
+                !parse_errors(source).is_empty(),
+                "non-claim witness: {source:?} is currently rejected; \
+                 if this now parses, update README.md and replace this witness \
+                 with positive declaration tests (including comma separation)"
+            );
+        }
+    }
+
+    /// Witness: there is no assignment `Expression` variant, and
+    /// `x = 1;` is currently rejected through `pure_parser`.
+    #[test]
+    fn test_assignment_not_claimed_witness() {
+        assert!(
+            !parse_errors("x = 1;").is_empty(),
+            "non-claim witness: `x = 1;` is currently rejected; \
+             if this now parses, update README.md and add positive tests"
+        );
+    }
+
     #[test]
     fn test_whitespace_variants_parse_without_errors() {
         for source in [";\n", "; ;", ";\n", "  ;  ", "; ;\n", ";;", "; ;;"] {
