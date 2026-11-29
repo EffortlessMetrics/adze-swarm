@@ -29,6 +29,28 @@ pub struct GeneratedFieldFact {
     pub targets: &'static [u16],
 }
 
+/// A canonical non-field child fact for one owning node kind.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedChildFact {
+    /// Public grammar identity of the owning node kind.
+    pub owner: u16,
+    /// Whether every alternative requires an unfielded child.
+    pub required: bool,
+    /// Whether the owner admits multiple unfielded children (repeat carrier).
+    pub multiple: bool,
+    /// Canonical leaf targets, in public grammar identity space.
+    pub targets: &'static [u16],
+}
+
+/// Resolved subtype targets for one declared supertype.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedSubtypeFact {
+    /// Public grammar identity of the supertype.
+    pub supertype: u16,
+    /// Canonical subtype leaf targets, in public grammar identity space.
+    pub targets: &'static [u16],
+}
+
 /// Canonical field facts bound to one immutable generated native language.
 ///
 /// Constructed by generated Rust code, alongside the language and its tables.
@@ -47,6 +69,10 @@ pub struct GeneratedFieldSchemaV1 {
     pub field_names: &'static [&'static str],
     /// Canonical facts; never reconstructed from native production metadata.
     pub facts: &'static [GeneratedFieldFact],
+    /// Canonical non-field child facts per owner (node-types `children`).
+    pub children: &'static [GeneratedChildFact],
+    /// Resolved subtype targets per declared supertype.
+    pub subtypes: &'static [GeneratedSubtypeFact],
 }
 
 /// Native language and its co-generated canonical metadata.
@@ -86,6 +112,19 @@ pub enum GeneratedSchemaError {
         owner: u16,
         /// Canonical field name.
         field: &'static str,
+    },
+    /// A child fact references an unknown owner or target, is empty, or duplicates an owner.
+    #[error("invalid generated child fact for owner {owner}")]
+    InvalidChildFact {
+        /// Public owner identity.
+        owner: u16,
+    },
+    /// A subtype fact references an unknown supertype or target, is empty,
+    /// lists itself, or duplicates a supertype.
+    #[error("invalid generated subtype fact for supertype {supertype}")]
+    InvalidSubtypeFact {
+        /// Public supertype identity.
+        supertype: u16,
     },
 }
 
@@ -138,6 +177,42 @@ impl GeneratedLanguageDescriptor {
                     != expected.as_bytes()
             {
                 return Err(E::FieldNames);
+            }
+        }
+        let is_non_token = |id: u16| {
+            native_symbols
+                .iter()
+                .position(|candidate| *candidate == id)
+                .is_some_and(|column| column >= language.token_count as usize)
+        };
+        let targets_valid = |targets: &[u16]| {
+            !targets.is_empty()
+                && targets.iter().all(|target| public.contains(target))
+                && targets
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    == targets.len()
+        };
+        let mut seen_children = std::collections::BTreeSet::new();
+        for fact in schema.children {
+            if !is_non_token(fact.owner)
+                || !seen_children.insert(fact.owner)
+                || !targets_valid(fact.targets)
+            {
+                return Err(E::InvalidChildFact { owner: fact.owner });
+            }
+        }
+        let mut seen_subtypes = std::collections::BTreeSet::new();
+        for fact in schema.subtypes {
+            if !is_non_token(fact.supertype)
+                || !seen_subtypes.insert(fact.supertype)
+                || !targets_valid(fact.targets)
+                || fact.targets.contains(&fact.supertype)
+            {
+                return Err(E::InvalidSubtypeFact {
+                    supertype: fact.supertype,
+                });
             }
         }
         let mut seen = std::collections::BTreeSet::new();

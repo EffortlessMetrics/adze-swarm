@@ -20,6 +20,19 @@ owner/field entries. As with parsing itself, native pointers must obey the
 existing immutable static `TSLanguage` table contract. Validation is metadata
 pairing, not validation of pointers fabricated by unsafe code.
 
+The same sidecar also transports canonical non-field child facts
+(`GeneratedChildFact`: owner, required/multiple, leaf targets from
+`child_semantics_for_grammar`) and resolved supertype facts
+(`GeneratedSubtypeFact`: supertype and its subtype targets from
+`subtype_semantics_for_grammar`). `GeneratedLanguageDescriptor::validate`
+rejects unknown, empty, duplicate, or self-referential child/subtype facts.
+`LanguageMetadata::checked_child_semantics`, `subtypes`, and `is_subtype_of`
+expose them, and `AdzeDocument::validate_children()` validates every
+unfielded, non-extra child edge against them. Generated and explicit
+complete-IR construction agree because both project the same tablegen
+authority; only ABI-only documents (no sidecar) return
+`ChildValidationError::SchemaUnavailable` from `validate_children`.
+
 Generated `parse_document` binds its descriptor automatically. Both deterministic
 LR and GLR document construction receive the same validated schema source,
 including documents containing diagnostics or synthetic failure roots. Consumers
