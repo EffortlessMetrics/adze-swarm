@@ -1,7 +1,7 @@
 # Known red
 
-**Last updated:** 2026-11-03
-**Update scope:** CLI dynamic-mode refusal canary reference only; the remaining exclusions and proof rows were not requalified by this update.
+**Last updated:** 2026-11-29
+**Update scope:** Primitive CFG conformance exclusion and regenerated 13-case receipt at `d2791474` (#973–#977, #873) only; the remaining exclusions and proof rows were not requalified by this update.
 
 This file tracks intentional exclusions from the supported lane:
 
@@ -63,6 +63,11 @@ These are intentionally excluded for now because they are prototypes, platform-s
 - `golden-tests/` (useful contract, but can be heavy and multi-language)
 - `benchmarks/` (signal, not merge-blocking)
 - `grammars/*` (valuable, but not yet a stable published surface)
+- Primitive CFG conformance (`cfg.nullable_first_follow.v1`, #973–#977)
+  - **Support tier:** `Advisory` (local only).
+  - **Why excluded:** no CI workflow routes it; it is not in `Rust Small Result`, `Product Proof Result`, or `just ci-supported`, and hosted receipt admission remains incomplete (#977).
+  - **Bounded expectation:** the independent Python reference and candidate-built Rust `conformance_sets` driver agreed on 13/13 primitive cases at `d2791474` (see `SUPPORT_TIERS.md` and `conformance/receipts/cfg.nullable_first_follow.v1/receipt.md`). This is not proof of `Grammar::normalize()`, generated-parser semantics, or full-language equivalence, and the bounded observer was not in that receipt.
+  - **How it becomes supported:** add routed advisory CI with pinned Python >= 3.11 and candidate identity, complete receipt admission per #977, then explicit support-tier review. Do not promote on the local receipt alone.
 - `crates/*` support surfaces are not part of the required `ci-supported`
   lane unless one is also a core pipeline dependency. The 0.9
   microcrate-to-SRP collapse is complete; release readiness is guarded by
