@@ -337,12 +337,10 @@ fn test_fn_names_in(dir: &Path) -> Vec<String> {
                         file_prefix.push(stem.to_string());
                     }
                 }
-                // src/lib.rs and tests/<target>.rs roots are collected by
-                // callers with an empty prefix; directory walks here treat a
-                // lone root file in `dir` itself as unqualified.
-                if path.parent() == Some(dir) && prefix.is_empty() {
-                    file_prefix.clear();
-                }
+                // A non-root file directly in `dir` is a file module
+                // (`src/foo.rs`, `tests/<target>/sub.rs`): its stem is a
+                // real path segment. Root stems (lib/main/mod) are already
+                // excluded above, so no segment is cleared here.
                 collect_test_fn_names(&source, names, &file_prefix);
             }
         }
@@ -354,18 +352,14 @@ fn test_fn_names_in(dir: &Path) -> Vec<String> {
 
 /// Whether a Cargo test filter selects at least one known test.
 /// Non-exact filters match substrings of the full qualified path.
-/// `--exact` multi-segment filters must equal a qualified test path, or
-/// end with it on a segment boundary (allowing a leading crate segment):
-/// the leaf is bound to its declaring module, so `right::left_only`
-/// never matches `left::left_only` (#1058). Bare exact names match a leaf.
+/// `--exact` multi-segment filters must equal a qualified test path
+/// exactly: adding a bogus segment (`bogus::left::left_only`), dropping a
+/// declaring segment, or swapping one (`right::left_only`) never matches
+/// `left::left_only` (#1058). Bare exact names match a leaf.
 fn filter_matches(filter: &str, exact: bool, fn_names: &[String]) -> bool {
     if exact {
         if filter.contains("::") {
-            fn_names.iter().any(|name| {
-                name == filter
-                    || filter.ends_with(&format!("::{name}"))
-                    || name.ends_with(&format!("::{filter}"))
-            })
+            fn_names.iter().any(|name| name == filter)
         } else {
             fn_names
                 .iter()
@@ -927,6 +921,57 @@ fn test_validator_rejects_cross_module_exact_path() {
     let error = validate_command(&root, &format!("{manifest} left::right_only -- --exact"))
         .expect_err("left::right_only must be rejected");
     assert!(error.contains("selects no test"), "{error}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_validator_rejects_bogus_and_truncated_exact_prefixes() {
+    // Review falsifier: a qualified name must not satisfy an exact filter
+    // that adds a bogus segment or drops a declaring segment.
+    let root = fixture_tree(
+        "exact-prefix",
+        "",
+        &[(
+            "tests/picked.rs",
+            "mod left {\n\
+                 #[test]\n\
+                 fn left_only() {}\n\
+             }\n",
+        )],
+    );
+    let manifest = "cargo test --manifest-path Cargo.toml --test picked";
+    for filter in ["bogus::left::left_only", "bogus::left_only"] {
+        let error = validate_command(&root, &format!("{manifest} {filter} -- --exact"))
+            .expect_err(&format!("{filter} must be rejected"));
+        assert!(error.contains("selects no test"), "{filter}: {error}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_validator_binds_exact_filter_to_file_module() {
+    // `mod sub;` tests live in tests/picked/sub.rs: their path is
+    // `sub::sub_only`, not any `X::sub_only` and not bare-module drops.
+    let root = fixture_tree(
+        "file-module",
+        "",
+        &[
+            ("tests/picked.rs", "mod sub;\n"),
+            ("tests/picked/sub.rs", "#[test]\nfn sub_only() {}\n"),
+        ],
+    );
+    let manifest = "cargo test --manifest-path Cargo.toml --test picked";
+    validate_command(&root, &format!("{manifest} sub::sub_only -- --exact"))
+        .expect("sub::sub_only must be selected");
+    for filter in [
+        "wrong::sub_only",
+        "bogus::sub::sub_only",
+        "sub_only::sub_only",
+    ] {
+        let error = validate_command(&root, &format!("{manifest} {filter} -- --exact"))
+            .expect_err(&format!("{filter} must be rejected"));
+        assert!(error.contains("selects no test"), "{filter}: {error}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
