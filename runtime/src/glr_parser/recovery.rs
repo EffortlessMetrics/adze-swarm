@@ -15,7 +15,7 @@ impl GLRParser {
         };
         self.stacks.iter().any(|stack| {
             let s = stack.current_state();
-            !self.table.action_table[s.0 as usize][col].is_empty()
+            !self.action_cell(s, col).is_empty()
         })
     }
 
@@ -29,7 +29,7 @@ impl GLRParser {
         };
         stacks.iter().any(|stack| {
             let s = stack.current_state();
-            !self.table.action_table[s.0 as usize][col].is_empty()
+            !self.action_cell(s, col).is_empty()
         })
     }
 
@@ -44,15 +44,11 @@ impl GLRParser {
         };
         let result = self.stacks.iter().any(|stack| {
             let s = stack.current_state();
-            if s.0 as usize >= self.table.action_table.len() {
+            let cell = self.action_cell(s, col);
+            if cell.is_empty() && self.action_row(s).is_empty() {
                 debug_glr!("  State {} is out of bounds!", s.0);
                 return false;
             }
-            if col >= self.table.action_table[s.0 as usize].len() {
-                debug_glr!("  Column {} is out of bounds for state {}!", col, s.0);
-                return false;
-            }
-            let cell = &self.table.action_table[s.0 as usize][col];
             if !cell.is_empty() {
                 debug_glr!(
                     "  State {} has action for symbol {:?}: {:?}",
@@ -84,12 +80,12 @@ impl GLRParser {
     pub(super) fn shift_synthetic_token(&mut self, sym: SymbolId) {
         let mut new_stacks = Vec::new();
 
-        for stack in self.stacks.drain(..) {
+        for stack in std::mem::take(&mut self.stacks) {
             let state = stack.current_state();
             let mut shifted = false;
 
             if let Some(&symbol_idx) = self.table.symbol_to_index.get(&sym) {
-                let action_cell = &self.table.action_table[state.0 as usize][symbol_idx];
+                let action_cell = self.action_cell(state, symbol_idx);
 
                 for action in action_cell {
                     if let Action::Shift(new_state) = action {
@@ -140,9 +136,10 @@ impl GLRParser {
                 let state = test_stack.current_state();
 
                 let has_action = target_set.iter().any(|&sym| {
-                    self.table.symbol_to_index.get(&sym).is_some_and(|&col| {
-                        !self.table.action_table[state.0 as usize][col].is_empty()
-                    })
+                    self.table
+                        .symbol_to_index
+                        .get(&sym)
+                        .is_some_and(|&col| !self.action_cell(state, col).is_empty())
                 });
 
                 if has_action {
