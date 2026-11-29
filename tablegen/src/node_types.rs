@@ -179,20 +179,6 @@ impl<'a> NodeTypesGenerator<'a> {
 
                 // Add the node type if it's not internal
                 if !is_internal {
-                    let children = child_schema.get(symbol_id).map(|semantics| {
-                        let mut types: Vec<TypeRef> = semantics
-                            .targets
-                            .iter()
-                            .map(|target| self.symbol_to_type_ref(target, &symbol_names))
-                            .collect();
-                        types.sort();
-                        types.dedup();
-                        ChildrenInfo {
-                            multiple: semantics.multiple,
-                            required: semantics.required,
-                            types,
-                        }
-                    });
                     let subtypes = subtype_schema.get(symbol_id).map(|targets| {
                         let mut refs: Vec<SubtypeRef> = targets
                             .iter()
@@ -210,6 +196,26 @@ impl<'a> NodeTypesGenerator<'a> {
                         refs.dedup_by(|a, b| a.type_name == b.type_name && a.named == b.named);
                         refs
                     });
+                    // Supertypes carry only `subtypes`, never `children`.
+                    let children =
+                        if subtypes.is_some() || self.grammar.supertypes.contains(symbol_id) {
+                            None
+                        } else {
+                            child_schema.get(symbol_id).map(|semantics| {
+                                let mut types: Vec<TypeRef> = semantics
+                                    .targets
+                                    .iter()
+                                    .map(|target| self.symbol_to_type_ref(target, &symbol_names))
+                                    .collect();
+                                types.sort();
+                                types.dedup();
+                                ChildrenInfo {
+                                    multiple: semantics.multiple,
+                                    required: semantics.required,
+                                    types,
+                                }
+                            })
+                        };
                     node_types.push(NodeType {
                         type_name: name.clone(),
                         named: true,
@@ -1058,6 +1064,11 @@ mod tests {
         let names: Vec<&str> = subtypes.iter().map(|s| s.type_name.as_str()).collect();
         assert_eq!(names, vec!["item", "other"]);
         assert!(subtypes.iter().all(|s| s.named));
+        assert!(
+            node.children.is_none(),
+            "supertype must carry only subtypes, never children: {:?}",
+            node.children
+        );
     }
 
     #[test]
