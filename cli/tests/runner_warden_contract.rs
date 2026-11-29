@@ -210,6 +210,54 @@ fn test_terminal_frame_rejects_truncation_bad_checksum_and_wrong_nonce() {
     assert!(decode_terminal(&trailing, &[7u8; 16]).is_err());
 }
 
+fn fake_warden(temp: &tempfile::TempDir, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp.path().join("fake-warden.sh");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn test_parent_returns_promptly_when_failed_warden_escapee_holds_stdout() {
+    let temp = tempfile::tempdir().unwrap();
+    // The escapee inherits (and holds) the stdout pipe write end after the
+    // fake warden exits non-zero, so joining the reader thread would block
+    // for its whole lifetime instead of reporting the warden failure.
+    let fake = fake_warden(&temp, "#!/bin/sh\nsetsid sleep 10 &\nexit 3\n");
+    let started = Instant::now();
+    let error =
+        runner_warden::capture_with_warden(&shell_request("printf unused"), policy(), &fake)
+            .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "parent blocked on a reader join after warden failure: {error:?}"
+    );
+    assert!(
+        matches!(error, WardenError::WardenExit { code: Some(3) }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn test_parent_bounded_window_returns_despite_escapee_holding_stdout() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = fake_warden(&temp, "#!/bin/sh\nsetsid sleep 10 &\nexec sleep 10\n");
+    let limits = WardenPolicy {
+        total_timeout: Duration::from_millis(100),
+        cleanup_timeout: Duration::from_millis(100),
+        ..policy()
+    };
+    let started = Instant::now();
+    let error = runner_warden::capture_with_warden(&shell_request("printf unused"), limits, &fake)
+        .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "parent exceeded its bounded window: {error:?}"
+    );
+    assert!(matches!(error, WardenError::Protocol(_)), "{error:?}");
+}
+
 #[test]
 fn test_real_cli_warden_bootstrap_rejects_missing_request_fd() {
     let output = Command::new(warden_exe())
