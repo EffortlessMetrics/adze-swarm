@@ -608,12 +608,12 @@ impl<'a> Node<'a> {
 
     /// Check if this node is named after applying alias-visible identity.
     pub fn is_named(&self) -> bool {
+        // Symbol metadata is not indexed by visible id for generated
+        // languages (#870): resolve by symbol id, not array position.
         let visible_symbol = self.kind_id();
         self.tree
             .language
-            .table
-            .symbol_metadata
-            .get(visible_symbol as usize)
+            .symbol_metadata_for_id(visible_symbol)
             .map(|metadata| metadata.is_named)
             .unwrap_or_else(|| {
                 !self
@@ -630,9 +630,7 @@ impl<'a> Node<'a> {
         let visible_symbol = self.kind_id();
         self.tree
             .language
-            .table
-            .symbol_metadata
-            .get(visible_symbol as usize)
+            .symbol_metadata_for_id(visible_symbol)
             .map(|metadata| metadata.is_extra)
             .unwrap_or_else(|| {
                 self.tree
