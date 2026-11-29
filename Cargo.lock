@@ -75,6 +75,9 @@ dependencies = [
  "criterion",
  "indexmap",
  "insta",
+ "serde",
+ "serde_json",
+ "sha2",
  "tree-sitter 0.20.10",
 ]
 
