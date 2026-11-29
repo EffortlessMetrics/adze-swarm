@@ -152,9 +152,12 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > `pure-rust` re-exports the package-renamed `tree-sitter` dependency as
 > `adze::tree_sitter`; requesting it alone previously failed with
 > `E0432: unresolved import crate::tree_sitter`. Run each profile separately:
-> `cargo test -p adze --no-default-features --features ts-compat --test api_profile_inventory`,
-> `cargo test -p adze --no-default-features --features tree-sitter-standard --test api_profile_inventory`,
+> `cargo test -p adze --no-default-features --features ts-compat --test api_profile_inventory`
 > and `cargo test -p adze --features pure-rust --test api_profile_inventory`.
+> Standard-only proof is `cargo check -p adze --no-default-features --features tree-sitter-standard`
+> (library only) plus a standalone downstream crate: an in-package test run
+> under that flag re-enables `pure-rust` through dev-dependency feature
+> unification, so its test count is not standard-only evidence.
 > This does not promote either backend profile beyond its row above.
 
 ### Feature Flags

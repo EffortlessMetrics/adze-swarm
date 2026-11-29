@@ -2720,4 +2720,59 @@ mod tests {
         parser.process_eof(1);
         assert!(parser.finish().is_err());
     }
+
+    /// Adversarial review probe: wider malformed references than the
+    /// committed regression above (huge columns/states, forked bad actions,
+    /// oversized RHS, GOTO into a nonexistent state).
+    #[test]
+    fn test_glr_adversarial_malformed_tables_do_not_panic() {
+        fn run(table: ParseTable, grammar: Grammar) {
+            let mut parser = GLRParser::new(table, grammar);
+            parser.enable_error_recovery(crate::error_recovery::ErrorRecoveryConfig::default());
+            parser.process_token(SymbolId(1), "1", 0);
+            parser.process_token(SymbolId(1), "1", 1);
+            parser.process_eof(2);
+            let _ = parser.finish();
+        }
+        let plain = || Grammar::new("adv".to_string());
+        // Column index far beyond the row width.
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 999);
+        t.action_table = vec![vec![vec![Action::Shift(StateId(1))]]];
+        run(t, plain());
+        // Shift to the largest state id.
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 0);
+        t.action_table = vec![vec![vec![Action::Shift(StateId(u16::MAX))]]];
+        run(t, plain());
+        // Fork of two bad actions.
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 0);
+        t.action_table = vec![vec![vec![
+            Action::Shift(StateId(999)),
+            Action::Reduce(RuleId(999)),
+        ]]];
+        run(t, plain());
+        // Reduce whose table RHS length is huge and whose GOTO targets 999.
+        let mut grammar = Grammar::new("adv-goto".to_string());
+        grammar.rules.entry(SymbolId(2)).or_default().push(Rule {
+            lhs: SymbolId(2),
+            rhs: vec![Symbol::Terminal(SymbolId(1))],
+            precedence: None,
+            associativity: None,
+            production_id: adze_ir::ProductionId(0),
+            fields: vec![],
+        });
+        grammar.set_start_symbol(SymbolId(2));
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 0);
+        t.action_table = vec![vec![vec![Action::Reduce(RuleId(0))]]];
+        t.rules = vec![adze_glr_core::ParseRule {
+            lhs: SymbolId(2),
+            rhs_len: u16::MAX,
+        }];
+        t.goto_table = vec![vec![StateId(999)]];
+        t.nonterminal_to_index.insert(SymbolId(2), 0);
+        run(t, grammar);
+    }
 }

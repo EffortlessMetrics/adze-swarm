@@ -8,9 +8,22 @@
 //!
 //! ```text
 //! cargo test -p adze --no-default-features --features ts-compat --test api_profile_inventory
-//! cargo test -p adze --no-default-features --features tree-sitter-standard --test api_profile_inventory
 //! cargo test -p adze --features pure-rust --test api_profile_inventory
 //! ```
+//!
+//! Caveat (adversarial review): an in-package
+//! `--no-default-features --features tree-sitter-standard` test run does
+//! **not** isolate the standard-only profile. Building this package's tests
+//! enables its dev-dependencies (e.g. `adze-example`, whose default features
+//! pull in `adze/pure-rust`), so feature unification turns `pure-rust` back
+//! on, the `not(pure-rust)` standard test below is compiled out, and the
+//! tests that run are the pure-Rust ones. Standard-only proof therefore
+//! comes from the library check (dev-dependencies excluded)
+//! `cargo check -p adze --no-default-features --features tree-sitter-standard`
+//! plus a standalone downstream crate depending on `adze` with only that
+//! feature (verified in review with a hand-written `Extract` impl naming
+//! `adze::tree_sitter::Node`), not from this file's test count under that
+//! flag.
 //!
 //! Inventory (intended facade unless noted):
 //! - every profile: `Extract`, `ExtractDefault`, `WithLeaf`, `WithTryLeaf`,
