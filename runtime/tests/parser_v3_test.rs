@@ -33,6 +33,7 @@ fn create_simple_arithmetic_grammar() -> Grammar {
         wrapper_token_relations: indexmap::IndexMap::new(),
         optional_origins: indexmap::IndexMap::new(),
         optional_field_origins: Vec::new(),
+        repeat_field_origins: Vec::new(),
     };
 
     // Define symbol IDs

@@ -100,6 +100,9 @@ pub fn remap_compiler_identity(grammar: &mut Grammar, old_to_new: &HashMap<Symbo
         origin.helper = helper;
         true
     });
+    grammar
+        .repeat_field_origins
+        .retain_mut(|origin| origin.remap_symbols(old_to_new));
 }
 
 fn remap_origin_symbol(symbol: &mut crate::Symbol, mapping: &HashMap<SymbolId, SymbolId>) {

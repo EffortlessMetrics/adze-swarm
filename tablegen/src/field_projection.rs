@@ -6,7 +6,10 @@ use adze_ir::{Grammar, Symbol, SymbolId};
 
 /// Shared projection interpretation revision. Revision 2 certifies direct FIELD
 /// observations for admitted single-rule owners with no optional transitions.
-pub const FIELD_PROJECTION_REVISION: u32 = 2;
+/// Revision 3 adds retained repeat carriers: a field occurrence may expand to
+/// zero, one, or several target occurrences in source order. An empty repeat
+/// yields zero occurrences; it never yields an Empty/None occurrence.
+pub const FIELD_PROJECTION_REVISION: u32 = 3;
 
 /// One original field occurrence in an unambiguous prepared owner rule.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +22,8 @@ pub struct FieldOccurrence {
     pub target: SymbolId,
     /// Explicit optional carrier, if this occurrence may be absent.
     pub optional: Option<OptionalCarrier>,
+    /// Explicit repeat carrier, if this occurrence expands to several targets.
+    pub repeat: Option<RepeatCarrier>,
 }
 /// Explicit producer-sanctioned retained or unary-elided optional carrier.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +33,18 @@ pub struct OptionalCarrier {
     /// Present syntax alternative in the carrier's rule list.
     pub present_alternative: usize,
     /// Empty syntax alternative in that same list.
+    pub empty_alternative: usize,
+}
+/// Explicit producer-sanctioned recursive repeat carrier.
+/// The recursive alternative is `helper item`; the empty alternative is
+/// epsilon. Selected targets are the item children, in source order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepeatCarrier {
+    /// Allocated carrier identity.
+    pub helper: SymbolId,
+    /// Recursive syntax alternative in the carrier's rule list.
+    pub recursive_alternative: usize,
+    /// Zero-occurrence syntax alternative in that same list.
     pub empty_alternative: usize,
 }
 /// One admitted single-rule owner.
@@ -73,6 +90,16 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                 }
             }
         }
+        for origin in &grammar.repeat_field_origins {
+            if origin.source_rule().owner == *owner && origin.source_rule().alternative == 0 {
+                let binding = (origin.field(), origin.lowered_rhs_position());
+                if rule.rhs.get(binding.1) == Some(&Symbol::NonTerminal(origin.helper()))
+                    && !bindings.contains(&binding)
+                {
+                    bindings.push(binding);
+                }
+            }
+        }
         bindings.sort_by_key(|(_, position)| *position);
         let mut fields = Vec::new();
         let mut supported = true;
@@ -94,7 +121,50 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                 supported = false;
                 break;
             };
-            let (target, optional) = if let Some(origin) = grammar.optional_origins.get(&id) {
+            // A retained repeat site at this exact binding expands through
+            // its recursive carrier; the helper shape alone grants nothing.
+            let repeat_origin = grammar.repeat_field_origins.iter().find(|origin| {
+                origin.source_rule().owner == *owner
+                    && origin.source_rule().alternative == 0
+                    && origin.field() == field
+                    && origin.lowered_rhs_position() == position
+                    && origin.helper() == id
+            });
+            let (target, optional, repeat) = if let Some(origin) = repeat_origin {
+                let Some(target) = leaf(origin.item()) else {
+                    supported = false;
+                    break;
+                };
+                let Some(carrier_rules) = grammar.rules.get(&id) else {
+                    supported = false;
+                    break;
+                };
+                let recursive_ok = carrier_rules
+                    .get(origin.recursive_alternative())
+                    .is_some_and(|rule| {
+                        rule.rhs == [Symbol::NonTerminal(origin.helper()), origin.item().clone()]
+                    });
+                let empty_ok = carrier_rules
+                    .get(origin.empty_alternative())
+                    .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon]);
+                if !recursive_ok
+                    || !empty_ok
+                    || origin.recursive_alternative() == origin.empty_alternative()
+                    || target == origin.helper()
+                {
+                    supported = false;
+                    break;
+                }
+                (
+                    target,
+                    None,
+                    Some(RepeatCarrier {
+                        helper: id,
+                        recursive_alternative: origin.recursive_alternative(),
+                        empty_alternative: origin.empty_alternative(),
+                    }),
+                )
+            } else if let Some(origin) = grammar.optional_origins.get(&id) {
                 let Some(target) = leaf(&origin.present) else {
                     supported = false;
                     break;
@@ -127,9 +197,10 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                         present_alternative: origin.present_alternative,
                         empty_alternative: origin.empty_alternative,
                     }),
+                    None,
                 )
             } else {
-                (id, None)
+                (id, None, None)
             };
             // A legacy helper resolved by the fact analyzer is not a direct
             // target and has no producer-proven carrier transition.
@@ -140,6 +211,7 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                     fact.targets
                         .iter()
                         .any(|symbol| leaf(symbol) == Some(target))
+                        && (repeat.is_none() || fact.multiple)
                 })
             {
                 supported = false;
@@ -150,6 +222,7 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                 position,
                 target,
                 optional,
+                repeat,
             });
         }
         if supported {
@@ -202,6 +275,71 @@ mod tests {
                 .iter()
                 .any(|owner| owner.owner == SymbolId(10)),
             "no name/shape discovery may grant a carrier transition"
+        );
+    }
+    fn repeat_fixture() -> Grammar {
+        let mut grammar = Grammar::new("repeat_projection".into());
+        grammar.fields.insert(FieldId(1), "items".into());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![
+                Symbol::Terminal(SymbolId(2)),
+                Symbol::Repeat(Box::new(Symbol::NonTerminal(SymbolId(11)))),
+                Symbol::Terminal(SymbolId(3)),
+            ],
+            fields: vec![(FieldId(1), 1)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        });
+        grammar.add_rule(Rule {
+            lhs: SymbolId(11),
+            rhs: vec![Symbol::Terminal(SymbolId(1))],
+            fields: vec![],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(1),
+        });
+        grammar.normalize();
+        grammar
+    }
+    #[test]
+    fn test_repeat_projection_uses_retained_origin_not_helper_shape() {
+        let grammar = repeat_fixture();
+        let plan = for_grammar(&grammar);
+        let owner = plan
+            .iter()
+            .find(|owner| owner.owner == SymbolId(10))
+            .unwrap();
+        let field = &owner.fields[0];
+        assert_eq!(field.name, "items");
+        assert_eq!(field.target, SymbolId(11));
+        assert_eq!(field.optional, None);
+        let repeat = field.repeat.as_ref().unwrap();
+        assert_eq!(repeat.helper, SymbolId(1011));
+        assert_eq!(repeat.recursive_alternative, 0);
+        assert_eq!(repeat.empty_alternative, 1);
+        // Removing the retained record leaves an identical helper shape that
+        // must not be rediscovered.
+        let mut foreign = grammar.clone();
+        foreign.repeat_field_origins.clear();
+        assert!(
+            !for_grammar(&foreign)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(10)),
+            "helper shape alone may not grant a repeat transition"
+        );
+    }
+    #[test]
+    fn test_repeat_projection_rejects_stale_carrier_alternatives() {
+        let mut grammar = repeat_fixture();
+        // Swap the carrier alternatives so the retained ordinals are stale.
+        let helper = grammar.repeat_field_origins[0].helper();
+        grammar.rules.get_mut(&helper).unwrap().swap(0, 1);
+        assert!(
+            !for_grammar(&grammar)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(10))
         );
     }
     #[test]

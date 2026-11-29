@@ -1,7 +1,9 @@
 //! Execute the canonical optional-origin program over actual selected nodes.
 use super::{AdzeDocument, NodeId, ParseOutcome};
 use crate::generated_schema::GeneratedFieldProjectionV1;
-use adze_tablegen::field_projection::{FieldOccurrence, OptionalCarrier, OwnerProjection};
+use adze_tablegen::field_projection::{
+    FieldOccurrence, OptionalCarrier, OwnerProjection, RepeatCarrier,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A checked selected field path is unavailable or incomplete.
@@ -133,6 +135,11 @@ impl AdzeDocument {
                             helper: adze_ir::SymbolId(optional.helper),
                             present_alternative: optional.present_alternative,
                             empty_alternative: optional.empty_alternative,
+                        }),
+                        repeat: field.repeat.map(|repeat| RepeatCarrier {
+                            helper: adze_ir::SymbolId(repeat.helper),
+                            recursive_alternative: repeat.recursive_alternative,
+                            empty_alternative: repeat.empty_alternative,
                         }),
                     })
                     .collect(),
@@ -286,7 +293,12 @@ fn project_owner(
         .into_iter()
         .filter(|child| !child.is_extra())
         .collect();
-    if direct_certified && owner.fields.iter().all(|field| field.optional.is_none()) {
+    if direct_certified
+        && owner
+            .fields
+            .iter()
+            .all(|field| field.optional.is_none() && field.repeat.is_none())
+    {
         // Revision 2 certifies direct FIELD occurrences only for these admitted
         // single-rule, leaf-RHS owners. Do not search descendants or infer
         // transparency from names. Preserve every actual NodeId for diagnostics.
@@ -356,7 +368,64 @@ fn project_owner(
     for field in &owner.fields {
         let targets = fields.entry(field.name.to_owned()).or_default();
         let selected = children.get(field.position).ok_or_else(incomplete)?;
-        if let Some(optional) = field.optional.as_ref() {
+        if let Some(repeat) = field.repeat.as_ref() {
+            // Zero occurrences is the empty carrier alone: it contributes no
+            // target and no Empty/None occurrence. Otherwise walk only the
+            // producer-declared recursive chain; the item child is opaque.
+            if selected.grammar_id() != repeat.helper {
+                return Err(incomplete());
+            }
+            enum Work {
+                Visit(NodeId),
+                Emit(NodeId),
+            }
+            let mut work = vec![Work::Visit(selected.node_id())];
+            let mut seen = std::collections::BTreeSet::new();
+            while let Some(step) = work.pop() {
+                let current = match step {
+                    Work::Emit(target) => {
+                        targets.push(target);
+                        continue;
+                    }
+                    Work::Visit(current) => current,
+                };
+                if !seen.insert(current) {
+                    return Err(incomplete());
+                }
+                let carrier = document.tree().node(current).ok_or_else(incomplete)?;
+                if carrier.grammar_id() != repeat.helper
+                    || carrier.is_error()
+                    || carrier.is_missing()
+                {
+                    return Err(incomplete());
+                }
+                let carrier_children = carrier
+                    .child_edges()
+                    .map(|edge| edge.child().ok_or_else(incomplete))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let carrier_children: Vec<_> = carrier_children
+                    .into_iter()
+                    .filter(|child| !child.is_extra())
+                    .collect();
+                if carrier_children
+                    .iter()
+                    .any(|child| child.is_error() || child.is_missing())
+                {
+                    return Err(incomplete());
+                }
+                match carrier_children.as_slice() {
+                    [] => {}
+                    [inner, item]
+                        if inner.grammar_id() == repeat.helper
+                            && item.grammar_id() == field.target =>
+                    {
+                        work.push(Work::Emit(item.node_id()));
+                        work.push(Work::Visit(inner.node_id()));
+                    }
+                    _ => return Err(incomplete()),
+                }
+            }
+        } else if let Some(optional) = field.optional.as_ref() {
             if selected.grammar_id() == optional.helper {
                 let selected_children = selected
                     .child_edges()
