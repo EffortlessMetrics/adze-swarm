@@ -282,7 +282,11 @@ fn prepare_private_root(_root: &Path) -> bool {
 fn build_key(spec: &RunnerSpec<'_>) -> Option<String> {
     // Do not promote a partial source hash to an executable identity. The
     // selected dependency graph, immutable resolution and build configuration
-    // have no custody proof yet, including for published installs.
+    // have no custody proof yet, including for published installs. The
+    // `CompiledInputEnvelope` is the admission precondition for a future key:
+    // until a capture can hold every dimension in owned custody during the
+    // build (today `capture_compiled_input_envelope` refuses for lack of a
+    // pre-build lock), this stays `None` and warm reuse stays disabled.
     let _ = spec;
     log::debug!(
         "runner cache skipped: unresolved dependency/configuration custody; Cargo rebuild required"
@@ -304,6 +308,20 @@ pub(crate) fn grammar_candidate_key(
         log::debug!("runner cache skipped: rustc fingerprint unavailable");
         return Ok(None);
     };
+    // Admission precondition: a candidate key is not reuse authority until a
+    // complete compiled-input envelope can be captured. Today the envelope
+    // refuses (no pre-build lock custody), which is logged, not hidden.
+    match capture_compiled_input_envelope(spec, process) {
+        Ok(Some(envelope)) => {
+            log::debug!("runner compiled-input envelope: {}", envelope.digest());
+        }
+        Ok(None) => {
+            log::debug!("runner cache skipped: compiled-input envelope incomplete");
+        }
+        Err(error) => {
+            log::debug!("runner compiled-input envelope unavailable: {error:#}");
+        }
+    }
     Ok(Some(finish_candidate_key(hasher, &toolchain)))
 }
 
@@ -348,6 +366,318 @@ fn candidate_hasher(spec: &RunnerSpec<'_>) -> Option<Sha256> {
         hasher.update(hash_bytes(bytes));
     }
     Some(hasher)
+}
+
+/// Immutable compiled-input envelope: owned digest snapshot of every input
+/// dimension that can change the compiled runner (source closure, rendered
+/// config/templates, resolved lock, dependency bytes, Cargo config files,
+/// toolchain identity and build environment). Capture refuses (returns
+/// `None`) when any dimension has no custody: no pre-build lock, empty or
+/// floating dependency identity, or missing toolchain identity. Two envelopes
+/// admit reuse only when byte-identical; any changed input changes the digest.
+///
+/// This is an admission precondition only. It does not enable warm reuse:
+/// [`build_key`] still returns `None`, and a pre/post envelope comparison
+/// cannot exclude an A→B→A change during compilation, so no envelope alone
+/// authorizes execution until inputs are held in owned custody during a build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompiledInputEnvelope {
+    digest: String,
+    source_digest: String,
+    config_digest: String,
+    dependency_digest: String,
+    toolchain_digest: String,
+}
+
+impl CompiledInputEnvelope {
+    /// Combined digest over all input dimensions.
+    pub(crate) fn digest(&self) -> &str {
+        &self.digest
+    }
+    /// True only when `later` is byte-identical in every dimension.
+    pub(crate) fn admits_reuse_of(&self, later: &Self) -> bool {
+        self.digest == later.digest
+            && self.source_digest == later.source_digest
+            && self.config_digest == later.config_digest
+            && self.dependency_digest == later.dependency_digest
+            && self.toolchain_digest == later.toolchain_digest
+    }
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
+    hex_digest(hash_bytes(bytes))
+}
+
+/// Build an envelope from resolved parts, refusing any missing dimension.
+/// `source` is the candidate hasher (grammar closure + rendered templates);
+/// dependencies and cargo configs are hashed in sorted label order.
+pub(crate) fn envelope_from_parts(
+    source: Sha256,
+    toolchain: &str,
+    lockfile: Option<&[u8]>,
+    dependencies: &[(String, Vec<u8>)],
+    cargo_configs: &[(String, Option<Vec<u8>>)],
+    build_env: &[(String, Option<String>)],
+) -> Option<CompiledInputEnvelope> {
+    if toolchain.trim().is_empty() {
+        return None;
+    }
+    let lockfile = lockfile.filter(|bytes| !bytes.is_empty())?;
+    if dependencies.is_empty()
+        || dependencies
+            .iter()
+            .any(|(label, bytes)| label.is_empty() || bytes.is_empty())
+    {
+        return None;
+    }
+    let mut deps: Vec<&(String, Vec<u8>)> = dependencies.iter().collect();
+    deps.sort_by(|a, b| a.0.cmp(&b.0));
+    if deps.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return None;
+    }
+    let source_digest = hex_digest(source.finalize());
+    let toolchain_digest = digest_hex(toolchain.trim().as_bytes());
+    let mut dep_hasher = Sha256::new();
+    dep_hasher.update(b"lock=");
+    dep_hasher.update(hash_bytes(lockfile));
+    for (label, bytes) in deps {
+        dep_hasher.update(b"\0dep=");
+        dep_hasher.update(label.as_bytes());
+        dep_hasher.update(b"\0sha256=");
+        dep_hasher.update(hash_bytes(bytes));
+    }
+    let dependency_digest = hex_digest(dep_hasher.finalize());
+    let mut cfg: Vec<&(String, Option<Vec<u8>>)> = cargo_configs.iter().collect();
+    cfg.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut config_hasher = Sha256::new();
+    for (label, bytes) in cfg {
+        config_hasher.update(b"\0cfg=");
+        config_hasher.update(label.as_bytes());
+        match bytes {
+            Some(bytes) => {
+                config_hasher.update(b"=present\0");
+                config_hasher.update(hash_bytes(bytes));
+            }
+            None => config_hasher.update(b"=absent\0"),
+        }
+    }
+    for (name, value) in build_env {
+        config_hasher.update(b"\0env=");
+        config_hasher.update(name.as_bytes());
+        match value {
+            Some(value) => {
+                config_hasher.update(b"=1\0");
+                config_hasher.update(value.as_bytes());
+            }
+            None => config_hasher.update(b"=0\0"),
+        }
+    }
+    let config_digest = hex_digest(config_hasher.finalize());
+    let mut combined = Sha256::new();
+    combined.update(b"adze-compiled-input-envelope-v1\0");
+    for part in [
+        &source_digest,
+        &config_digest,
+        &dependency_digest,
+        &toolchain_digest,
+    ] {
+        combined.update(part.as_bytes());
+        combined.update(b"\0");
+    }
+    Some(CompiledInputEnvelope {
+        digest: hex_digest(combined.finalize()),
+        source_digest,
+        config_digest,
+        dependency_digest,
+        toolchain_digest,
+    })
+}
+
+/// Capture the production envelope, refusing when any dimension lacks custody.
+/// Today this always refuses for production runners: the rendered runner has
+/// no pre-build `Cargo.lock` in owned custody (its lock appears only inside a
+/// staging build), so there is no immutable resolved dependency identity yet.
+pub(crate) fn capture_compiled_input_envelope(
+    spec: &RunnerSpec<'_>,
+    process: &ProcessRunner,
+) -> anyhow::Result<Option<CompiledInputEnvelope>> {
+    let Some(source) = candidate_hasher(spec) else {
+        return Ok(None);
+    };
+    let Some(toolchain) = rustc_full_identity(process)? else {
+        return Ok(None);
+    };
+    let Some(dependencies) = collect_path_dependency_files(&spec.cargo_toml) else {
+        return Ok(None);
+    };
+    let grammar_abs = spec
+        .grammar
+        .canonicalize()
+        .unwrap_or_else(|_| spec.grammar.to_path_buf());
+    let Some(cargo_configs) = collect_cargo_config_files(&grammar_abs) else {
+        return Ok(None);
+    };
+    let build_env: Vec<(String, Option<String>)> = [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "CARGO_BUILD_PROFILE",
+    ]
+    .iter()
+    .map(|name| (name.to_string(), std::env::var(name).ok()))
+    .collect();
+    // No pre-build runner lock exists in owned custody; pass None so the
+    // envelope refuses rather than borrowing a neighbouring workspace lock.
+    Ok(envelope_from_parts(
+        source,
+        &toolchain,
+        None,
+        &dependencies,
+        &cargo_configs,
+        &build_env,
+    ))
+}
+
+/// Full `rustc -vV` identity (version, commit, host, LLVM), not just release/host.
+fn rustc_full_identity(process: &ProcessRunner) -> anyhow::Result<Option<String>> {
+    let invocation = RunnerInvocation {
+        program: "rustc".into(),
+        args: vec!["-vV".into()],
+        environment: Vec::new(),
+    };
+    let output = process.capture(&invocation).context("rustc identity")?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// Extract `path = "..."` dependency roots from the rendered runner manifest.
+fn rendered_path_dependencies(cargo_toml: &str) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let bytes = cargo_toml.as_bytes();
+    let mut index = 0;
+    while let Some(pos) = cargo_toml[index..].find("path").map(|p| p + index) {
+        let mut cursor = pos + 4;
+        let skip_ws = |c: &mut usize| {
+            while bytes.get(*c).is_some_and(|b| b.is_ascii_whitespace()) {
+                *c += 1;
+            }
+        };
+        skip_ws(&mut cursor);
+        if bytes.get(cursor) != Some(&b'=') {
+            index = pos + 4;
+            continue;
+        }
+        cursor += 1;
+        skip_ws(&mut cursor);
+        if bytes.get(cursor) != Some(&b'"') {
+            index = pos + 4;
+            continue;
+        }
+        cursor += 1;
+        let mut value = String::new();
+        while let Some(&byte) = bytes.get(cursor) {
+            cursor += 1;
+            match byte {
+                b'"' => break,
+                b'\\' if bytes.get(cursor).is_some() => {
+                    value.push(bytes[cursor] as char);
+                    cursor += 1;
+                }
+                _ => value.push(byte as char),
+            }
+        }
+        if !value.is_empty() {
+            roots.push(PathBuf::from(value));
+        }
+        index = cursor.max(pos + 4);
+    }
+    roots
+}
+
+/// Hash each path-dependency tree (manifest, build script, `src/**/*.rs`).
+/// Returns `None` on any unreadable/missing root; empty when there are no
+/// path dependencies (floating/version-only), which the envelope then refuses.
+fn collect_path_dependency_files(cargo_toml: &str) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut files = Vec::new();
+    for root in rendered_path_dependencies(cargo_toml) {
+        let canonical = root.canonicalize().ok()?;
+        let mut tree = Vec::new();
+        collect_dependency_tree(&canonical, &canonical, &mut tree)?;
+        tree.sort_by(|a, b| a.0.cmp(&b.0));
+        for (label, bytes) in tree {
+            files.push((format!("{}:{label}", canonical.display()), bytes));
+        }
+    }
+    Some(files)
+}
+
+fn collect_dependency_tree(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Option<()> {
+    for entry in std::fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
+            collect_dependency_tree(root, &path, out)?;
+        } else if path.extension().is_some_and(|e| e == "rs")
+            || path.file_name().is_some_and(|n| n == "Cargo.toml")
+        {
+            let bytes = runner_cache_io::read_regular(&path, MAX_CLOSURE_BYTES).ok()?;
+            out.push((path_suffix(&path, root), bytes));
+        }
+        if out.len() > MAX_CLOSURE_FILES {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// Snapshot Cargo config and toolchain files that can affect the runner build:
+/// `.cargo/config[.toml]` and `rust-toolchain[.toml]` on every grammar ancestor,
+/// plus the `CARGO_HOME` config. Absence is recorded, not ignored.
+fn collect_cargo_config_files(grammar_abs: &Path) -> Option<Vec<(String, Option<Vec<u8>>)>> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for ancestor in grammar_abs.ancestors() {
+        for rel in [
+            ".cargo/config.toml",
+            ".cargo/config",
+            "rust-toolchain.toml",
+            "rust-toolchain",
+        ] {
+            candidates.push(ancestor.join(rel));
+        }
+    }
+    if let Some(home) = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".cargo"))
+        })
+    {
+        candidates.push(home.join("config.toml"));
+        candidates.push(home.join("config"));
+    }
+    candidates.sort();
+    candidates.dedup();
+    let mut out = Vec::new();
+    for path in candidates {
+        let label = format!("cfg:{}", path.display());
+        if path.is_file() {
+            let bytes = runner_cache_io::read_regular(&path, MAX_MANIFEST_BYTES).ok()?;
+            out.push((label, Some(bytes)));
+        } else {
+            out.push((label, None));
+        }
+    }
+    Some(out)
 }
 
 /// Finish the same partial key with an explicitly acquired fingerprint.
@@ -776,6 +1106,10 @@ pub(crate) fn build_and_publish(
         };
     }
 
+    // Pre-build envelope snapshot; a differing post-build envelope refuses
+    // publication. Today capture refuses (no lock custody), so this is a
+    // precondition check, not an A→B→A custody proof.
+    let pre_build_envelope = capture_compiled_input_envelope(spec, process).unwrap_or_default();
     eprintln!("compiling parse runner...");
     let invocation = RunnerInvocation {
         program: "cargo".into(),
@@ -808,6 +1142,13 @@ pub(crate) fn build_and_publish(
         // immutable-input or Aâ†’Bâ†’A proof. The complete envelope is still gated.
         if grammar_candidate_key(spec, process)?.as_deref() != Some(key) {
             anyhow::bail!("runner candidate changed during compilation");
+        }
+        let post_build_envelope =
+            capture_compiled_input_envelope(spec, process).unwrap_or_default();
+        if let (Some(pre), Some(post)) = (&pre_build_envelope, &post_build_envelope)
+            && !pre.admits_reuse_of(post)
+        {
+            anyhow::bail!("runner compiled-input envelope changed during compilation");
         }
         let copied = reservation.copy(Artifact::Executable, &built).context(CacheStorageFailure)?;
         let built_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -1582,6 +1923,202 @@ mod tests {
         .unwrap_err();
         assert!(error.downcast_ref::<super::ProcessFailure>().is_some());
         assert!(format!("{error:#}").contains("poisoned"));
+    }
+
+    fn envelope_for(
+        spec: &super::RunnerSpec<'_>,
+        toolchain: &str,
+        lockfile: Option<&[u8]>,
+        dependencies: &[(String, Vec<u8>)],
+        cargo_configs: &[(String, Option<Vec<u8>>)],
+    ) -> Option<super::CompiledInputEnvelope> {
+        super::envelope_from_parts(
+            super::candidate_hasher(spec)?,
+            toolchain,
+            lockfile,
+            dependencies,
+            cargo_configs,
+            &[("RUSTFLAGS".to_string(), None)],
+        )
+    }
+
+    #[test]
+    fn envelope_requires_lock_toolchain_and_dependencies() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let grammar = write_grammar(temp.path(), "grammar.rs", SINGLE);
+        let spec = test_spec(&grammar, "grammar");
+        let deps = vec![("dep:adze".to_string(), b"pub fn x() {}".to_vec())];
+        let configs: Vec<(String, Option<Vec<u8>>)> = vec![];
+        assert!(envelope_for(&spec, "rustc 1.95", Some(b"lock-v1"), &deps, &configs).is_some());
+        assert!(
+            envelope_for(&spec, "rustc 1.95", None, &deps, &configs).is_none(),
+            "no pre-build lock custody must refuse the envelope"
+        );
+        assert!(
+            envelope_for(&spec, "rustc 1.95", Some(b""), &deps, &configs).is_none(),
+            "empty lock must refuse"
+        );
+        assert!(
+            envelope_for(&spec, "  ", Some(b"lock-v1"), &deps, &configs).is_none(),
+            "missing toolchain identity must refuse"
+        );
+        assert!(
+            envelope_for(&spec, "rustc 1.95", Some(b"lock-v1"), &[], &configs).is_none(),
+            "no dependency identity must refuse (floating/version-only deps)"
+        );
+        assert!(
+            envelope_for(
+                &spec,
+                "rustc 1.95",
+                Some(b"lock-v1"),
+                &[("dep:adze".to_string(), Vec::new())],
+                &configs
+            )
+            .is_none(),
+            "empty dependency bytes must refuse"
+        );
+    }
+
+    #[test]
+    fn envelope_changes_when_any_compiled_input_changes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let grammar = write_grammar(temp.path(), "grammar.rs", SINGLE);
+        let deps = vec![("dep:adze".to_string(), b"pub fn x() {}".to_vec())];
+        let configs = vec![("cfg:.cargo/config.toml".to_string(), None)];
+        let base_spec = test_spec(&grammar, "grammar");
+        let base = envelope_for(
+            &base_spec,
+            "rustc 1.95 host-a",
+            Some(b"lock-v1"),
+            &deps,
+            &configs,
+        )
+        .expect("complete envelope");
+        // Identical inputs are stable, and build_key still refuses reuse.
+        let again = envelope_for(
+            &base_spec,
+            "rustc 1.95 host-a",
+            Some(b"lock-v1"),
+            &deps,
+            &configs,
+        )
+        .expect("complete envelope");
+        assert_eq!(base, again);
+        assert!(base.admits_reuse_of(&again));
+        assert!(
+            super::build_key(&base_spec).is_none(),
+            "a complete envelope alone must not enable warm reuse in this slice"
+        );
+        // Source (grammar bytes) change.
+        write_grammar(temp.path(), "grammar.rs", &format!("{SINGLE}// v2\n"));
+        let changed_source = envelope_for(
+            &test_spec(&grammar, "grammar"),
+            "rustc 1.95 host-a",
+            Some(b"lock-v1"),
+            &deps,
+            &configs,
+        )
+        .expect("envelope");
+        assert_ne!(base, changed_source, "grammar change must change envelope");
+        assert!(!base.admits_reuse_of(&changed_source));
+        write_grammar(temp.path(), "grammar.rs", SINGLE);
+        // Rendered config (Cargo.toml template) change.
+        let mut config_spec = test_spec(&grammar, "grammar");
+        config_spec.cargo_toml = "[package]\nname = \"t2\"\n".to_string();
+        assert_ne!(
+            base,
+            envelope_for(
+                &config_spec,
+                "rustc 1.95 host-a",
+                Some(b"lock-v1"),
+                &deps,
+                &configs
+            )
+            .expect("envelope"),
+            "rendered Cargo.toml change must change envelope"
+        );
+        // Dependency bytes change.
+        assert_ne!(
+            base,
+            envelope_for(
+                &base_spec,
+                "rustc 1.95 host-a",
+                Some(b"lock-v1"),
+                &[("dep:adze".to_string(), b"pub fn x() { /*v2*/ }".to_vec())],
+                &configs
+            )
+            .expect("envelope"),
+            "dependency change must change envelope"
+        );
+        // Cargo config: absent -> present, and present bytes change.
+        let with_config = envelope_for(
+            &base_spec,
+            "rustc 1.95 host-a",
+            Some(b"lock-v1"),
+            &deps,
+            &[(
+                "cfg:.cargo/config.toml".to_string(),
+                Some(b"[build]\n".to_vec()),
+            )],
+        )
+        .expect("envelope");
+        assert_ne!(
+            base, with_config,
+            "cargo config appearing must change envelope"
+        );
+        assert_ne!(
+            with_config,
+            envelope_for(
+                &base_spec,
+                "rustc 1.95 host-a",
+                Some(b"lock-v1"),
+                &deps,
+                &[(
+                    "cfg:.cargo/config.toml".to_string(),
+                    Some(b"[build]\nrustflags=[]\n".to_vec()),
+                )],
+            )
+            .expect("envelope"),
+            "cargo config change must change envelope"
+        );
+        // Toolchain identity change.
+        assert_ne!(
+            base,
+            envelope_for(
+                &base_spec,
+                "rustc 1.96 host-a",
+                Some(b"lock-v1"),
+                &deps,
+                &configs
+            )
+            .expect("envelope"),
+            "toolchain change must change envelope"
+        );
+        assert_ne!(
+            base,
+            envelope_for(
+                &base_spec,
+                "rustc 1.95 host-b",
+                Some(b"lock-v1"),
+                &deps,
+                &configs
+            )
+            .expect("envelope"),
+            "host change must change envelope"
+        );
+        // Resolved lock change.
+        assert_ne!(
+            base,
+            envelope_for(
+                &base_spec,
+                "rustc 1.95 host-a",
+                Some(b"lock-v2"),
+                &deps,
+                &configs
+            )
+            .expect("envelope"),
+            "lock change must change envelope"
+        );
     }
 
     #[test]
