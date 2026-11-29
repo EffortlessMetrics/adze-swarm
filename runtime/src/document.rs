@@ -974,14 +974,14 @@ impl SyntaxTree {
     /// Field-carrying edges are the field consumer's scope; every other
     /// edge must name a kind admitted by the owner's `children` (directly
     /// or as a subtype of an admitted supertype), respect the repeat
-    /// carrier (`multiple`), and satisfy `required`.
+    /// carrier (`multiple`), and satisfy `required`. Generated sidecars
+    /// and CompleteIR both transport these facts; only an unavailable
+    /// schema fails closed.
     pub fn validate_children(
         &self,
         language: &LanguageMetadata,
     ) -> Result<(), ChildValidationError> {
-        // Child facts are only transported by the complete-IR schema;
-        // a generated sidecar or unavailable schema cannot prove a pass.
-        if language.field_schema_availability != FieldSchemaAvailability::CompleteIr {
+        if language.field_schema_availability == FieldSchemaAvailability::Unavailable {
             return Err(ChildValidationError::SchemaUnavailable);
         }
         for index in 0..self.nodes.len() {
@@ -1002,12 +1002,17 @@ impl SyntaxTree {
                 let Some(child_record) = self.node_record(child) else {
                     continue;
                 };
+                // Extras (e.g. whitespace) are not RHS children; they ride
+                // along as unfielded edges but carry no child grant.
+                if language
+                    .symbol(child_record.grammar_id())
+                    .is_some_and(|kind| kind.is_extra())
+                {
+                    continue;
+                }
                 unfielded.push((child, child_record.grammar_id()));
             }
             let Some(facts) = language.child_semantics(owner) else {
-                // Absence of facts means the known kind admits no unfielded
-                // children. Error/missing and unknown/helper owners carry
-                // no canonical grant to check against, so they are skipped.
                 if record.flags().is_error()
                     || record.flags().is_missing()
                     || language.symbol_name(owner).is_none()
@@ -1414,6 +1419,17 @@ impl LanguageMetadata {
         // Canonical per-node field facts, resolved once per language through
         // the same schema the table generator consumes. Targets keep their
         // grammar identities; only leaf symbols are stored.
+        let leaf_ids = |targets: &[adze_ir::Symbol]| -> Vec<SymbolId> {
+            targets
+                .iter()
+                .filter_map(|target| match target {
+                    adze_ir::Symbol::Terminal(id)
+                    | adze_ir::Symbol::NonTerminal(id)
+                    | adze_ir::Symbol::External(id) => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        };
         let (field_schema_availability, field_semantics, child_semantics, subtypes) = match schema {
             DocumentFieldSchema::Unavailable => (
                 FieldSchemaAvailability::Unavailable,
@@ -1434,17 +1450,38 @@ impl LanguageMetadata {
                         },
                     );
                 }
+                let children = schema
+                    .children
+                    .iter()
+                    .map(|fact| {
+                        (
+                            SymbolId(fact.owner),
+                            FieldSemantics {
+                                required: fact.required,
+                                multiple: fact.multiple,
+                                target_kinds: fact.targets.iter().copied().map(SymbolId).collect(),
+                            },
+                        )
+                    })
+                    .collect();
+                let subtypes = schema
+                    .subtypes
+                    .iter()
+                    .map(|fact| {
+                        (
+                            SymbolId(fact.supertype),
+                            fact.targets.iter().copied().map(SymbolId).collect(),
+                        )
+                    })
+                    .collect();
                 (
                     FieldSchemaAvailability::Generated {
                         format_version: schema.format_version,
                         schema_revision: schema.schema_revision,
                     },
                     facts,
-                    // Generated field sidecars do not yet transport
-                    // children/subtypes; absence follows field availability
-                    // via the checked accessors, never a guessed grant.
-                    BTreeMap::new(),
-                    BTreeMap::new(),
+                    children,
+                    subtypes,
                 )
             }
             DocumentFieldSchema::CompleteIr => {
@@ -1476,17 +1513,8 @@ impl LanguageMetadata {
                         (owner, semantics)
                     })
                     .collect();
-                let leaf_ids = |targets: &[adze_ir::Symbol]| -> Vec<SymbolId> {
-                    targets
-                        .iter()
-                        .filter_map(|target| match target {
-                            adze_ir::Symbol::Terminal(id)
-                            | adze_ir::Symbol::NonTerminal(id)
-                            | adze_ir::Symbol::External(id) => Some(*id),
-                            _ => None,
-                        })
-                        .collect()
-                };
+                // CompleteIR oracle: same tablegen authority the generated
+                // sidecar transports, computed here from the full grammar.
                 let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar)
                     .into_iter()
                     .map(|(owner, fact)| {
@@ -3282,6 +3310,93 @@ mod tests {
         assert!(!items.required, "zero repetitions admit absence");
         assert!(items.multiple, "repetition admits several children");
         assert_eq!(items.target_kinds, vec![SymbolId(11)]);
+    }
+
+    #[test]
+    fn test_complete_ir_oracle_carries_child_and_subtype_facts() {
+        // CompleteIR oracle: child/subtype facts computed from the full
+        // grammar must match the authority the generated sidecar transports.
+        use adze_ir::{ProductionId, Rule, Token, TokenPattern};
+        let mut grammar = Grammar::new("child-oracle".to_string());
+        for (id, name, pattern) in [
+            (1u16, "num", TokenPattern::Regex(r"\d+".to_string())),
+            (2, "word", TokenPattern::Regex("[a-z]+".to_string())),
+            (3, "plus", TokenPattern::String("+".to_string())),
+        ] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: name.to_string(),
+                    pattern,
+                    fragile: false,
+                },
+            );
+        }
+        for (id, name) in [
+            (10u16, "list"),
+            (11, "item"),
+            (12, "expr"),
+            (13, "binary"),
+            (14, "leaf"),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        let mut pid = ProductionId(0);
+        let mut add = |grammar: &mut Grammar, lhs: u16, rhs: Vec<adze_ir::Symbol>| {
+            grammar.add_rule(Rule {
+                lhs: SymbolId(lhs),
+                rhs,
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: pid,
+            });
+            pid = ProductionId(pid.0 + 1);
+        };
+        use adze_ir::Symbol::{NonTerminal as nt, Repeat, Terminal as term};
+        add(&mut grammar, 10, vec![Repeat(Box::new(nt(SymbolId(11))))]);
+        add(&mut grammar, 11, vec![term(SymbolId(1))]);
+        add(&mut grammar, 12, vec![nt(SymbolId(13))]);
+        add(&mut grammar, 12, vec![nt(SymbolId(14))]);
+        add(
+            &mut grammar,
+            13,
+            vec![nt(SymbolId(12)), term(SymbolId(3)), nt(SymbolId(12))],
+        );
+        add(&mut grammar, 14, vec![term(SymbolId(2))]);
+        grammar.supertypes.push(SymbolId(12));
+        grammar.set_start_symbol(SymbolId(10));
+        let language =
+            LanguageMetadata::from_runtime("child-oracle", &grammar, &ParseTable::default());
+        assert_eq!(
+            language.field_schema_availability(),
+            FieldSchemaAvailability::CompleteIr
+        );
+        let list = language
+            .child_semantics(SymbolId(10))
+            .expect("list child facts");
+        assert!(list.multiple && !list.required);
+        assert_eq!(list.target_kinds, vec![SymbolId(11)]);
+        let item = language
+            .child_semantics(SymbolId(11))
+            .expect("item child facts");
+        assert!(item.required && !item.multiple);
+        assert_eq!(item.target_kinds, vec![SymbolId(1)]);
+        assert_eq!(
+            language.subtypes(SymbolId(12)),
+            &[SymbolId(13), SymbolId(14)]
+        );
+        assert!(language.is_subtype_of(SymbolId(13), SymbolId(12)));
+        assert!(!language.is_subtype_of(SymbolId(11), SymbolId(12)));
+        // Generated transport and CompleteIR must agree on the same authority.
+        let transported = adze_tablegen::field_schema::child_semantics_for_grammar(&grammar);
+        for (owner, fact) in &transported {
+            let actual = language.child_semantics(*owner).unwrap();
+            assert_eq!(
+                (actual.required, actual.multiple),
+                (fact.required, fact.multiple)
+            );
+        }
     }
 
     #[test]
