@@ -116,9 +116,6 @@ impl<'a> NodeTypesGenerator<'a> {
             self.grammar.rules.len()
         );
 
-        // Find supertypes (rules that have other rules as alternatives)
-        let _supertypes: HashMap<adze_ir::SymbolId, Vec<adze_ir::SymbolId>> = HashMap::new();
-
         // Analyze rule relationships to find choice patterns
         for (symbol_id, rules) in &self.grammar.rules {
             if processed.contains(symbol_id) {
@@ -932,6 +929,136 @@ mod tests {
         let field = generated_field(&grammar, "node", "value");
         assert!(field.types.is_empty());
         assert!(!field.required);
+    }
+
+    fn generated_children(grammar: &Grammar, node_name: &str) -> ChildrenInfo {
+        let json = NodeTypesGenerator::new(grammar).generate().unwrap();
+        let parsed: Vec<NodeType> = serde_json::from_str(&json).unwrap();
+        let node = parsed
+            .iter()
+            .find(|nt| nt.type_name == node_name)
+            .unwrap_or_else(|| panic!("node {node_name} must be present in {json}"));
+        node.children
+            .as_ref()
+            .map(|c| ChildrenInfo {
+                multiple: c.multiple,
+                required: c.required,
+                types: c.types.clone(),
+            })
+            .unwrap_or_else(|| panic!("children must be present on {node_name} in {json}"))
+    }
+
+    fn child_grammar(rhs: Vec<Symbol>, fields: Vec<(FieldId, usize)>) -> Grammar {
+        let mut grammar = Grammar::new("g".to_string());
+        grammar.fields.insert(FieldId(0), "value".to_string());
+        for (id, name) in [(1u16, "a"), (2, "b")] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: name.to_string(),
+                    pattern: TokenPattern::Regex(name.to_string()),
+                    fragile: false,
+                },
+            );
+        }
+        grammar.rule_names.insert(SymbolId(10), "node".to_string());
+        grammar.rule_names.insert(SymbolId(11), "item".to_string());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(11),
+            rhs: vec![Symbol::Terminal(SymbolId(1))],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(9),
+        });
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs,
+            precedence: None,
+            associativity: None,
+            fields,
+            production_id: ProductionId(0),
+        });
+        grammar
+    }
+
+    #[test]
+    fn generate_children_for_repeated_unfielded_child_is_multiple_not_required() {
+        let grammar = child_grammar(
+            vec![Symbol::Repeat(Box::new(Symbol::NonTerminal(SymbolId(11))))],
+            vec![],
+        );
+        let children = generated_children(&grammar, "node");
+        assert!(children.multiple);
+        assert!(!children.required);
+        assert_eq!(children.types.len(), 1);
+        assert_eq!(children.types[0].type_name, "item");
+    }
+
+    #[test]
+    fn generate_children_excludes_field_bound_children() {
+        let grammar = child_grammar(
+            vec![
+                Symbol::Terminal(SymbolId(1)),
+                Symbol::NonTerminal(SymbolId(11)),
+            ],
+            vec![(FieldId(0), 0)],
+        );
+        let children = generated_children(&grammar, "node");
+        assert!(children.required);
+        assert!(!children.multiple);
+        assert_eq!(children.types.len(), 1);
+        assert_eq!(children.types[0].type_name, "item");
+    }
+
+    #[test]
+    fn generate_children_optional_child_is_not_required() {
+        let grammar = child_grammar(
+            vec![Symbol::Optional(Box::new(Symbol::NonTerminal(SymbolId(
+                11,
+            ))))],
+            vec![],
+        );
+        let children = generated_children(&grammar, "node");
+        assert!(!children.required);
+        assert!(!children.multiple);
+        assert_eq!(children.types[0].type_name, "item");
+    }
+
+    #[test]
+    fn generate_supertype_emits_complete_subtype_set() {
+        let mut grammar = child_grammar(vec![Symbol::NonTerminal(SymbolId(11))], vec![]);
+        grammar.rule_names.insert(SymbolId(12), "other".to_string());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(12),
+            rhs: vec![Symbol::Terminal(SymbolId(2))],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(10),
+        });
+        // Turn `node` into a supertype over item/other.
+        grammar.rules.get_mut(&SymbolId(10)).unwrap()[0].rhs =
+            vec![Symbol::NonTerminal(SymbolId(11))];
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![Symbol::NonTerminal(SymbolId(12))],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(11),
+        });
+        grammar.supertypes.push(SymbolId(10));
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let parsed: Vec<NodeType> = serde_json::from_str(&json).unwrap();
+        let node = parsed
+            .iter()
+            .find(|nt| nt.type_name == "node")
+            .expect("supertype node present");
+        let subtypes = node.subtypes.as_ref().expect("subtypes must be emitted");
+        let names: Vec<&str> = subtypes.iter().map(|s| s.type_name.as_str()).collect();
+        assert_eq!(names, vec!["item", "other"]);
+        assert!(subtypes.iter().all(|s| s.named));
     }
 
     #[test]
