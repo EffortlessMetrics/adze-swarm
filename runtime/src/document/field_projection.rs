@@ -138,15 +138,27 @@ impl AdzeDocument {
                     .collect(),
             })
             .collect();
-        self.bind_projection_owners(&owners, program.projection_revision >= 2);
+        // Generated transport on this base carries no nested-composite
+        // marker, so its non-admitted owners keep the Unavailable split;
+        // a rev4 transport marker is the stacked follow-up.
+        self.bind_projection_owners(&owners, program.projection_revision >= 2, &BTreeSet::new());
     }
 
     pub(crate) fn bind_complete_ir_projection(&mut self, grammar: &adze_ir::Grammar) {
         let owners = adze_tablegen::field_projection::for_grammar(grammar);
-        self.bind_projection_owners(&owners, true);
+        let incomplete: BTreeSet<_> =
+            adze_tablegen::field_projection::unadmitted_nested_repeat_owners(grammar)
+                .into_iter()
+                .collect();
+        self.bind_projection_owners(&owners, true, &incomplete);
     }
 
-    fn bind_projection_owners(&mut self, owners: &[OwnerProjection], direct_certified: bool) {
+    fn bind_projection_owners(
+        &mut self,
+        owners: &[OwnerProjection],
+        direct_certified: bool,
+        incomplete_owners: &BTreeSet<adze_ir::SymbolId>,
+    ) {
         let mut index = ProjectionIndex {
             available: true,
             fields: BTreeMap::new(),
@@ -169,10 +181,20 @@ impl AdzeDocument {
             {
                 continue;
             }
+            // Owners classified as unadmitted nested-composite repeats
+            // fail closed as explicit Incomplete; every other owner with
+            // no admitted program stays facts-only Unavailable (the
+            // downstream transitive-target contract relies on that split).
             let result = owners
                 .iter()
                 .find(|owner| owner.owner == record.grammar_id())
-                .ok_or(FieldProjectionError::Unavailable { node })
+                .ok_or_else(|| {
+                    if incomplete_owners.contains(&record.grammar_id()) {
+                        FieldProjectionError::Incomplete { node }
+                    } else {
+                        FieldProjectionError::Unavailable { node }
+                    }
+                })
                 .and_then(|owner| project_owner(self, node, owner, direct_certified));
             index.fields.insert(node, result);
         }

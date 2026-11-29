@@ -152,7 +152,7 @@ fn test_matching_normalized_shapes_and_ids_cannot_create_a_producer_record() {
     );
 }
 #[test]
-fn test_no_invented_origins_for_unfielded_composite_or_non_source_helpers() {
+fn test_no_invented_origins_for_unfielded_or_non_source_helpers() {
     let mut g = Grammar::new("unsupported".into());
     g.fields.insert(FieldId(1), "xs".into());
     add(
@@ -165,6 +165,60 @@ fn test_no_invented_origins_for_unfielded_composite_or_non_source_helpers() {
             Symbol::Sequence(vec![repeat(term(2))]),
         ],
         vec![(FieldId(1), 1), (FieldId(1), 2), (FieldId(1), 3)],
+        0,
+    );
+    // Only the directly fielded Repeat(Sequence..) site at source position 1
+    // records (composite, opaquely). The unfielded repeat at 0, the RepeatOne
+    // at 2, and the repeat nested inside a sequence at 3 do not.
+    let sites = g.try_normalize_with_repeat_field_origins().unwrap();
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].source_rhs_position(), 1);
+    assert!(sites[0].is_nested_composite());
+}
+
+#[test]
+fn test_nested_composite_items_inside_repeat_are_producer_recorded() {
+    // Choice / Optional / Repeat / RepeatOne inside Repeat: the item is
+    // composite, but the site is still a direct fielded Repeat site and
+    // must be recorded opaquely (rev4 projection admission is separate).
+    for item in [
+        Symbol::Choice(vec![term(1), named(11)]),
+        Symbol::Optional(Box::new(term(1))),
+        Symbol::Repeat(Box::new(term(1))),
+        Symbol::RepeatOne(Box::new(term(1))),
+    ] {
+        let mut g = Grammar::new("nested-composite".into());
+        g.fields.insert(FieldId(1), "xs".into());
+        add(
+            &mut g,
+            10,
+            vec![repeat(item.clone())],
+            vec![(FieldId(1), 0)],
+            0,
+        );
+        add(&mut g, 11, vec![term(9)], vec![], 1);
+        let sites = g.try_normalize_with_repeat_field_origins().unwrap();
+        let [site] = sites.as_slice() else {
+            panic!("one nested-composite site for {item:?}, got {sites:?}")
+        };
+        assert_eq!(site.item(), &item, "item preserved opaquely for {item:?}");
+        assert!(
+            site.is_nested_composite(),
+            "composite item classified: {item:?}"
+        );
+        assert_eq!(
+            g.rules[&site.helper()][site.empty_alternative()].rhs,
+            [Symbol::Epsilon]
+        );
+    }
+    // An epsilon-only composite item cannot designate an occurrence.
+    let mut g = Grammar::new("nested-epsilon".into());
+    g.fields.insert(FieldId(1), "xs".into());
+    add(
+        &mut g,
+        10,
+        vec![repeat(Symbol::Choice(vec![Symbol::Epsilon]))],
+        vec![(FieldId(1), 0)],
         0,
     );
     assert!(

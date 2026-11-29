@@ -1,4 +1,7 @@
-//! Allocation-time coordinates for direct explicit-IR `field(Repeat(atom))` sites.
+//! Allocation-time coordinates for direct explicit-IR `field(Repeat(item))` sites.
+//! Items may be atoms or nested composites (`Choice`/`Optional`/`Repeat`/
+//! `RepeatOne` inside `Repeat`); composite items are recorded opaquely and
+//! imply no projection admission (see [`RepeatFieldOrigin::is_nested_composite`]).
 
 use std::collections::HashMap;
 
@@ -56,6 +59,18 @@ impl RepeatFieldOrigin {
     /// Opaque item, preserving terminal/nonterminal/external identity.
     pub fn item(&self) -> &Symbol {
         &self.item
+    }
+    /// Whether the item is a nested composite (`Choice`, `Optional`,
+    /// `Repeat`, `RepeatOne`, or `Sequence`) rather than an atom.
+    /// Producer-recorded composite items are not admitted to any
+    /// projection revision on this base; consumers must fail closed
+    /// (runtime: explicit `Incomplete`) instead of treating the repeat
+    /// helper as a leaf target.
+    pub fn is_nested_composite(&self) -> bool {
+        !matches!(
+            self.item,
+            Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_)
+        )
     }
     /// Local ordinal of the emitted recursive helper alternative.
     pub fn recursive_alternative(&self) -> usize {
