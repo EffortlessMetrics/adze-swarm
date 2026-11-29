@@ -29,7 +29,7 @@ pub mod pattern;
 pub mod predicate_eval;
 
 pub use ast::{Query, QueryError};
-pub use compiler::compile_query;
+pub use compiler::{compile_query, compile_query_validated};
 pub use cursor::QueryCursor;
 pub use highlights::{Color, Highlight, Highlighter, Theme};
 pub use matcher::{QueryCapture, QueryMatch, QueryMatches};

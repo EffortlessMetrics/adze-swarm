@@ -1377,13 +1377,15 @@ fn subtypes_field_absent_for_non_supertype() {
 }
 
 #[test]
-fn children_field_absent_when_no_children_info() {
+fn children_field_present_for_rule_with_child() {
+    // Canonical children emission (Gate B).
     let g = GrammarBuilder::new("noch")
         .token("x", "x")
         .rule("start", vec!["x"])
         .build();
     let nodes = parse_json(&g);
     if let Some(start) = find_node(&nodes, "start") {
-        assert!(start.get("children").is_none() || start["children"].is_null());
+        let children = start.get("children").expect("children must be present");
+        assert_eq!(children["types"][0]["type"], "x");
     }
 }

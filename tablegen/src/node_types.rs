@@ -108,6 +108,8 @@ impl<'a> NodeTypesGenerator<'a> {
         // Canonical field facts, resolved once per grammar (including
         // through normalization helpers) so every consumer agrees.
         let schema = crate::field_schema::field_semantics_for_grammar(self.grammar);
+        let child_schema = crate::field_schema::child_semantics_for_grammar(self.grammar);
+        let subtype_schema = crate::field_schema::subtype_semantics_for_grammar(self.grammar);
 
         debug_trace!(
             "Debug: Processing {} rules for node types",
@@ -180,6 +182,38 @@ impl<'a> NodeTypesGenerator<'a> {
 
                 // Add the node type if it's not internal
                 if !is_internal {
+                    let children = child_schema.get(symbol_id).map(|semantics| {
+                        let mut types: Vec<TypeRef> = semantics
+                            .targets
+                            .iter()
+                            .map(|target| self.symbol_to_type_ref(target, &symbol_names))
+                            .filter(|kind| !kind.type_name.starts_with('_'))
+                            .collect();
+                        types.sort();
+                        types.dedup();
+                        ChildrenInfo {
+                            multiple: semantics.multiple,
+                            required: semantics.required,
+                            types,
+                        }
+                    });
+                    let subtypes = subtype_schema.get(symbol_id).map(|targets| {
+                        let mut refs: Vec<SubtypeRef> = targets
+                            .iter()
+                            .map(|target| {
+                                let type_ref = self.symbol_to_type_ref(target, &symbol_names);
+                                SubtypeRef {
+                                    type_name: type_ref.type_name,
+                                    named: type_ref.named,
+                                }
+                            })
+                            .collect();
+                        refs.sort_by(|a, b| {
+                            a.type_name.cmp(&b.type_name).then(a.named.cmp(&b.named))
+                        });
+                        refs.dedup_by(|a, b| a.type_name == b.type_name && a.named == b.named);
+                        refs
+                    });
                     node_types.push(NodeType {
                         type_name: name.clone(),
                         named: true,
@@ -188,8 +222,8 @@ impl<'a> NodeTypesGenerator<'a> {
                         } else {
                             Some(fields)
                         },
-                        children: None,
-                        subtypes: None,
+                        children,
+                        subtypes,
                     });
                 }
             }

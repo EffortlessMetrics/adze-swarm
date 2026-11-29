@@ -33,6 +33,7 @@ fn query(children: Vec<PatternNode>, predicates: Vec<Predicate>) -> Query {
         capture_names: HashMap::new(),
         property_settings: vec![],
         property_predicates: vec![],
+        subtype_targets: HashMap::new(),
     }
 }
 

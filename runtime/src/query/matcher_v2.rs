@@ -495,8 +495,15 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
-        // Check symbol
-        if pattern.symbol != node.symbol() {
+        // Check symbol: exact kind, or a subtype of the pattern's
+        // supertype kind (canonical node-types `subtypes`).
+        if pattern.symbol != node.symbol()
+            && !self
+                .query
+                .subtype_targets
+                .get(&pattern.symbol)
+                .is_some_and(|targets| targets.contains(&node.symbol()))
+        {
             return false;
         }
         // Confirm named/anonymous status matches the pattern expectation
@@ -1216,6 +1223,7 @@ mod tests {
             capture_names,
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
+            subtype_targets: HashMap::new(),
         }
     }
 
@@ -1233,6 +1241,7 @@ mod tests {
             capture_names: HashMap::new(),
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
+            subtype_targets: HashMap::new(),
         }
     }
 
@@ -1260,6 +1269,7 @@ mod tests {
             capture_names: HashMap::new(),
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
+            subtype_targets: HashMap::new(),
         }
     }
 
@@ -1446,6 +1456,7 @@ mod tests {
             capture_names,
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
+            subtype_targets: HashMap::new(),
         };
         let matcher = QueryMatcher::new(&query, "ab", &metadata);
         assert!(matcher.matches(&make_node(1, 0, 2)).is_empty());

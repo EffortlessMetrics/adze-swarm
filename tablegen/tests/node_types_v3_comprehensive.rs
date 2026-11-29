@@ -520,58 +520,68 @@ fn nonterminal_field_type_is_named() {
 // ===========================================================================
 
 #[test]
-fn simple_grammar_no_children_key() {
+fn simple_grammar_reports_children() {
     let nodes = generate_parsed(&simple_grammar());
-    for n in &nodes {
-        assert!(
-            n.get("children").is_none(),
-            "children should be absent: {n}"
-        );
-    }
+    // Canonical children emission (Gate B): rule nodes report children.
+    assert!(
+        nodes.iter().any(|n| n
+            .get("children")
+            .and_then(|c| c["types"].as_array())
+            .is_some_and(|types| !types.is_empty())),
+        "at least one rule node must report children: {nodes:?}"
+    );
 }
 
 #[test]
-fn chain_grammar_no_children_key() {
+fn chain_grammar_reports_children() {
     let nodes = generate_parsed(&chain_grammar());
-    for n in &nodes {
-        assert!(
-            n.get("children").is_none(),
-            "children should be absent: {n}"
-        );
-    }
+    // Canonical children emission (Gate B): rule nodes report children.
+    assert!(
+        nodes.iter().any(|n| n
+            .get("children")
+            .and_then(|c| c["types"].as_array())
+            .is_some_and(|types| !types.is_empty())),
+        "at least one rule node must report children: {nodes:?}"
+    );
 }
 
 #[test]
-fn recursive_grammar_no_children_key() {
+fn recursive_grammar_reports_children() {
     let nodes = generate_parsed(&recursive_grammar());
-    for n in &nodes {
-        assert!(
-            n.get("children").is_none(),
-            "children should be absent: {n}"
-        );
-    }
+    // Canonical children emission (Gate B): rule nodes report children.
+    assert!(
+        nodes.iter().any(|n| n
+            .get("children")
+            .and_then(|c| c["types"].as_array())
+            .is_some_and(|types| !types.is_empty())),
+        "at least one rule node must report children: {nodes:?}"
+    );
 }
 
 #[test]
-fn multi_rule_grammar_no_children_key() {
+fn multi_rule_grammar_reports_children() {
     let nodes = generate_parsed(&many_rules_grammar());
-    for n in &nodes {
-        assert!(
-            n.get("children").is_none(),
-            "children should be absent: {n}"
-        );
-    }
+    // Canonical children emission (Gate B): rule nodes report children.
+    assert!(
+        nodes.iter().any(|n| n
+            .get("children")
+            .and_then(|c| c["types"].as_array())
+            .is_some_and(|types| !types.is_empty())),
+        "at least one rule node must report children: {nodes:?}"
+    );
 }
 
 #[test]
-fn grammar_with_fields_still_no_children_key() {
+fn grammar_with_fields_reports_children() {
     let nodes = generate_parsed(&grammar_with_two_fields());
-    for n in &nodes {
-        assert!(
-            n.get("children").is_none(),
-            "children should be absent: {n}"
-        );
-    }
+    // Canonical children emission (Gate B): rule nodes report children.
+    assert!(
+        nodes.iter().any(|n| n
+            .get("children")
+            .and_then(|c| c["types"].as_array())
+            .is_some_and(|types| !types.is_empty())),
+        "at least one rule node must report children: {nodes:?}"
+    );
 }
 
 // ===========================================================================

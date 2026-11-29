@@ -42,7 +42,11 @@ pub enum ParseError {
 }
 
 /// A node in the parse tree
-#[derive(Debug, Clone)]
+///
+/// Cloning and dropping traverse iteratively so a deep selected tree
+/// (for example a long left-associative chain from the streaming GLR
+/// owner) does not consume call-stack depth proportional to its depth.
+#[derive(Debug)]
 pub struct ParseNode {
     pub symbol: SymbolId,
     pub symbol_id: SymbolId, // Keep both for compatibility
@@ -51,6 +55,46 @@ pub struct ParseNode {
     pub field_name: Option<String>,
     pub alias_symbol_id: Option<SymbolId>,
     pub children: Vec<ParseNode>,
+}
+
+impl Clone for ParseNode {
+    fn clone(&self) -> Self {
+        let mut frames = vec![(self, Vec::with_capacity(self.children.len()))];
+        loop {
+            let (node, child_index) = {
+                let (node, children) = frames.last().expect("root frame exists");
+                (*node, children.len())
+            };
+            if let Some(child) = node.children.get(child_index) {
+                frames.push((child, Vec::with_capacity(child.children.len())));
+                continue;
+            }
+            let (node, children) = frames.pop().expect("completed frame exists");
+            let cloned = Self {
+                symbol: node.symbol,
+                symbol_id: node.symbol_id,
+                start_byte: node.start_byte,
+                end_byte: node.end_byte,
+                field_name: node.field_name.clone(),
+                alias_symbol_id: node.alias_symbol_id,
+                children,
+            };
+            if let Some((_, siblings)) = frames.last_mut() {
+                siblings.push(cloned);
+            } else {
+                return cloned;
+            }
+        }
+    }
+}
+
+impl Drop for ParseNode {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(mut node) = pending.pop() {
+            pending.append(&mut node.children);
+        }
+    }
 }
 
 /// Parser state for incremental parsing

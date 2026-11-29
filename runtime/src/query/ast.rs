@@ -16,6 +16,10 @@ pub struct Query {
     pub property_settings: Vec<PropertySetting>,
     /// Property predicates
     pub property_predicates: Vec<PropertyPredicate>,
+    /// Resolved subtype targets per supertype symbol, from the canonical
+    /// schema (node-types `subtypes`). A pattern naming a supertype matches
+    /// any node whose kind is listed here for that supertype.
+    pub subtype_targets: HashMap<SymbolId, Vec<SymbolId>>,
 }
 
 /// A single pattern in a query
@@ -145,6 +149,16 @@ pub enum QueryError {
     #[error("Invalid field name: {0}")]
     InvalidField(String),
 
+    #[error("Node type {child} is not an admitted child of {owner}")]
+    InvalidChild { owner: String, child: String },
+
+    #[error("Quantifier {quantifier} on {child} requires a repeat carrier in {owner}")]
+    InvalidQuantifier {
+        owner: String,
+        child: String,
+        quantifier: &'static str,
+    },
+
     #[error("Invalid capture name: {0}")]
     InvalidCapture(String),
 
@@ -171,6 +185,7 @@ impl Query {
             capture_names: HashMap::new(),
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
+            subtype_targets: HashMap::new(),
         }
     }
 

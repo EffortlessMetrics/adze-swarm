@@ -13,6 +13,20 @@ expression: output
   },
   {
     "type": "start",
-    "named": true
+    "named": true,
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "a",
+          "named": false
+        },
+        {
+          "type": "b",
+          "named": false
+        }
+      ]
+    }
   }
 ]

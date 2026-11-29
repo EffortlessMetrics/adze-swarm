@@ -146,6 +146,7 @@ mod tests {
             capture_names,
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
+            subtype_targets: HashMap::new(),
         }
     }
 

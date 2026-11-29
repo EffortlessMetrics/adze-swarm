@@ -936,7 +936,14 @@ fn recovery_diagnostics_for_document_root_with_missing(
         failure_expected: &[(usize, Vec<String>)],
         out: &mut Vec<crate::document::ParseDiagnostic>,
     ) {
-        if node.symbol.0 == 0 {
+        // Iterative preorder: symbol-0 nodes are outermost errors, so
+        // their descendants are not visited, exactly as recursion did.
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop() {
+            if node.symbol.0 != 0 {
+                pending.extend(node.children.iter().rev());
+                continue;
+            }
             let mut start_byte = node.start_byte.min(source.len());
             let mut end_byte = node.end_byte.min(source.len()).max(start_byte);
             // Missing terminal inserted before a real token: the
@@ -1016,18 +1023,6 @@ fn recovery_diagnostics_for_document_root_with_missing(
                 related_nodes: Vec::new(),
                 message,
             });
-            return;
-        }
-        for child in &node.children {
-            collect(
-                child,
-                source,
-                positions,
-                missing,
-                initial_expected,
-                failure_expected,
-                out,
-            );
         }
     }
     let positions = std::cell::OnceCell::new();
@@ -1273,14 +1268,15 @@ fn collect_missing_token_names(
     language: &'static crate::pure_parser::TSLanguage,
     out: &mut Vec<(usize, Vec<String>)>,
 ) {
-    if node.is_missing {
-        let names = expected_symbol_names_for_diagnostic(language, &[node.symbol]);
-        if !names.is_empty() {
-            out.push((node.start_byte, names));
+    let mut pending = vec![node];
+    while let Some(current) = pending.pop() {
+        if current.is_missing {
+            let names = expected_symbol_names_for_diagnostic(language, &[current.symbol]);
+            if !names.is_empty() {
+                out.push((current.start_byte, names));
+            }
         }
-    }
-    for child in &node.children {
-        collect_missing_token_names(child, language, out);
+        pending.extend(current.children.iter().rev());
     }
 }
 
@@ -1337,14 +1333,15 @@ fn collect_leaf_terminals(
     node: &crate::pure_parser::ParsedNode,
     out: &mut Vec<(u16, usize, usize)>,
 ) {
-    if node.children.is_empty() {
-        if !node.is_missing && !node.is_error && !node.is_extra {
-            out.push((node.symbol, node.start_byte, node.end_byte));
+    let mut pending = vec![node];
+    while let Some(current) = pending.pop() {
+        if current.children.is_empty() {
+            if !current.is_missing && !current.is_error && !current.is_extra {
+                out.push((current.symbol, current.start_byte, current.end_byte));
+            }
+            continue;
         }
-        return;
-    }
-    for child in &node.children {
-        collect_leaf_terminals(child, out);
+        pending.extend(current.children.iter().rev());
     }
 }
 
@@ -1356,20 +1353,21 @@ fn collect_leaf_terminals_for_subtree(
     language: &'static crate::pure_parser::TSLanguage,
     out: &mut Vec<(u16, usize, usize)>,
 ) {
-    if subtree.children.is_empty() {
-        if !subtree.node.is_error
-            && !is_extra_symbol_for_diagnostic(language, subtree.node.symbol_id.0)
-        {
-            out.push((
-                subtree.node.symbol_id.0,
-                subtree.node.byte_range.start,
-                subtree.node.byte_range.end,
-            ));
+    let mut pending = vec![subtree];
+    while let Some(current) = pending.pop() {
+        if current.children.is_empty() {
+            if !current.node.is_error
+                && !is_extra_symbol_for_diagnostic(language, current.node.symbol_id.0)
+            {
+                out.push((
+                    current.node.symbol_id.0,
+                    current.node.byte_range.start,
+                    current.node.byte_range.end,
+                ));
+            }
+            continue;
         }
-        return;
-    }
-    for child in &subtree.children {
-        collect_leaf_terminals_for_subtree(&child.subtree, language, out);
+        pending.extend(current.children.iter().rev().map(|child| &*child.subtree));
     }
 }
 
@@ -1501,12 +1499,13 @@ fn failure_expected_for_document_root(
     leaves: &[(u16, usize, usize)],
 ) -> Vec<(usize, Vec<String>)> {
     fn collect_starts(node: &crate::parser_v4::ParseNode, out: &mut Vec<usize>) {
-        if node.symbol.0 == 0 {
-            out.push(node.start_byte);
-            return;
-        }
-        for child in &node.children {
-            collect_starts(child, out);
+        let mut pending = vec![node];
+        while let Some(current) = pending.pop() {
+            if current.symbol.0 == 0 {
+                out.push(current.start_byte);
+                continue;
+            }
+            pending.extend(current.children.iter().rev());
         }
     }
     let mut starts = Vec::new();
@@ -1538,17 +1537,19 @@ fn missing_token_names_for_subtree(
         language: &'static crate::pure_parser::TSLanguage,
         out: &mut Vec<(usize, Vec<String>)>,
     ) {
-        if subtree.node.is_error
-            && subtree.node.byte_range.is_empty()
-            && subtree.children.is_empty()
-        {
-            let names = expected_symbol_names_for_diagnostic(language, &[subtree.node.symbol_id.0]);
-            if !names.is_empty() {
-                out.push((subtree.node.byte_range.start, names));
+        let mut pending = vec![subtree];
+        while let Some(current) = pending.pop() {
+            if current.node.is_error
+                && current.node.byte_range.is_empty()
+                && current.children.is_empty()
+            {
+                let names =
+                    expected_symbol_names_for_diagnostic(language, &[current.node.symbol_id.0]);
+                if !names.is_empty() {
+                    out.push((current.node.byte_range.start, names));
+                }
             }
-        }
-        for child in &subtree.children {
-            collect(&child.subtree, language, out);
+            pending.extend(current.children.iter().rev().map(|child| &*child.subtree));
         }
     }
     let mut out = Vec::new();
@@ -2320,69 +2321,76 @@ pub fn lex_with_language_fn(
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn subtree_pure_flags(
+    subtree: &crate::subtree::Subtree,
+    language: &'static crate::pure_parser::TSLanguage,
+) -> (bool, bool) {
+    let in_bounds = (subtree.node.symbol_id.0 as usize) < language.symbol_count as usize
+        && !language.symbol_metadata.is_null();
+    if !in_bounds {
+        return (true, false);
+    }
+    // SAFETY: `symbol_metadata` is a pointer to `symbol_count` entries and
+    // the symbol index was bounds-checked above.
+    let metadata = unsafe {
+        *language
+            .symbol_metadata
+            .add(subtree.node.symbol_id.0 as usize)
+    };
+    ((metadata & 0x02) != 0, (metadata & 0x04) != 0)
+}
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn convert_subtree_to_pure(
     subtree: &crate::subtree::Subtree,
     language: &'static crate::pure_parser::TSLanguage,
     source: &[u8],
 ) -> crate::pure_parser::ParsedNode {
-    let is_named = if (subtree.node.symbol_id.0 as usize) < language.symbol_count as usize
-        && !language.symbol_metadata.is_null()
-    {
-        // SAFETY: `symbol_metadata` is a pointer to `symbol_count` entries.
-        // `subtree.node.symbol_id` was checked to be in bounds above.
-        let metadata = unsafe {
-            *language
-                .symbol_metadata
-                .add(subtree.node.symbol_id.0 as usize)
+    // Bottom-up iterative conversion: a deep streaming tree must not
+    // consume call-stack depth proportional to its depth.
+    let mut frames: Vec<(
+        &crate::subtree::Subtree,
+        Vec<crate::pure_parser::ParsedNode>,
+    )> = vec![(subtree, Vec::with_capacity(subtree.children.len()))];
+    loop {
+        let (node, child_index) = {
+            let (node, children) = frames.last().expect("root frame exists");
+            (*node, children.len())
         };
-        (metadata & 0x02) != 0
-    } else {
-        true
-    };
-    let is_extra = if (subtree.node.symbol_id.0 as usize) < language.symbol_count as usize
-        && !language.symbol_metadata.is_null()
-    {
-        // SAFETY: `symbol_metadata` is a pointer to `symbol_count` entries.
-        // `subtree.node.symbol_id` was checked to be in bounds above.
-        let metadata = unsafe {
-            *language
-                .symbol_metadata
-                .add(subtree.node.symbol_id.0 as usize)
+        if let Some(edge) = node.children.get(child_index) {
+            let child = &*edge.subtree;
+            frames.push((child, Vec::with_capacity(child.children.len())));
+            continue;
+        }
+        let (node, children) = frames.pop().expect("completed frame exists");
+        let (is_named, is_extra) = subtree_pure_flags(node, language);
+        let is_missing =
+            node.node.is_error && node.node.byte_range.is_empty() && node.children.is_empty();
+        let mut converted = crate::pure_parser::ParsedNode {
+            symbol: node.node.symbol_id.0,
+            children,
+            start_byte: node.node.byte_range.start,
+            end_byte: node.node.byte_range.end,
+            start_point: byte_to_point(source, node.node.byte_range.start),
+            end_point: byte_to_point(source, node.node.byte_range.end),
+            is_extra,
+            is_error: node.node.is_error,
+            is_missing,
+            is_named,
+            field_id: None,
+            language: Some(language as *const _),
         };
-        (metadata & 0x04) != 0
-    } else {
-        false
-    };
-    let is_missing =
-        subtree.node.is_error && subtree.node.byte_range.is_empty() && subtree.children.is_empty();
-
-    let children = subtree
-        .children
-        .iter()
-        .map(|child| {
-            let mut parsed_child = convert_subtree_to_pure(&child.subtree, language, source);
-            parsed_child.field_id = if child.field_id == crate::subtree::FIELD_NONE {
+        if let Some((parent, siblings)) = frames.last_mut() {
+            let edge = &parent.children[siblings.len()];
+            converted.field_id = if edge.field_id == crate::subtree::FIELD_NONE {
                 None
             } else {
-                Some(child.field_id)
+                Some(edge.field_id)
             };
-            parsed_child
-        })
-        .collect();
-
-    crate::pure_parser::ParsedNode {
-        symbol: subtree.node.symbol_id.0,
-        children,
-        start_byte: subtree.node.byte_range.start,
-        end_byte: subtree.node.byte_range.end,
-        start_point: byte_to_point(source, subtree.node.byte_range.start),
-        end_point: byte_to_point(source, subtree.node.byte_range.end),
-        is_extra,
-        is_error: subtree.node.is_error,
-        is_missing,
-        is_named,
-        field_id: None,
-        language: Some(language as *const _),
+            siblings.push(converted);
+        } else {
+            return converted;
+        }
     }
 }
 
@@ -2393,30 +2401,30 @@ fn convert_subtree_to_document_node(
     parse_table: &adze_glr_core::ParseTable,
     grammar: &adze_ir::Grammar,
 ) -> crate::parser_v4::ParseNode {
-    let mut children = subtree
-        .children
-        .iter()
-        .map(|child| {
-            let mut parsed_child =
-                convert_subtree_to_document_node(&child.subtree, language, parse_table, grammar);
-            parsed_child.field_name = if child.field_id == crate::subtree::FIELD_NONE {
-                None
-            } else {
-                field_name_for_child_edge(language, parse_table, child.field_id)
-            };
-            parsed_child
-        })
-        .collect::<Vec<_>>();
-
-    let child_symbols = subtree
-        .children
-        .iter()
-        .map(|child| child.subtree.node.symbol_id)
-        .collect::<Vec<_>>();
-    if let Some(rule_id) =
-        match_production_rule_id(parse_table, grammar, subtree.node.symbol_id, &child_symbols)
-    {
-        if let Some(alias_sequence) = parse_table.alias_sequences.get(rule_id) {
+    // Bottom-up iterative conversion, matching the deterministic
+    // owner's `convert_parsed_node_to_document_node` bound.
+    let mut frames: Vec<(&crate::subtree::Subtree, Vec<crate::parser_v4::ParseNode>)> =
+        vec![(subtree, Vec::with_capacity(subtree.children.len()))];
+    loop {
+        let (node, child_index) = {
+            let (node, children) = frames.last().expect("root frame exists");
+            (*node, children.len())
+        };
+        if let Some(edge) = node.children.get(child_index) {
+            let child = &*edge.subtree;
+            frames.push((child, Vec::with_capacity(child.children.len())));
+            continue;
+        }
+        let (node, mut children) = frames.pop().expect("completed frame exists");
+        let child_symbols = node
+            .children
+            .iter()
+            .map(|child| child.subtree.node.symbol_id)
+            .collect::<Vec<_>>();
+        if let Some(rule_id) =
+            match_production_rule_id(parse_table, grammar, node.node.symbol_id, &child_symbols)
+            && let Some(alias_sequence) = parse_table.alias_sequences.get(rule_id)
+        {
             for (child_index, alias_symbol_id) in alias_sequence.iter().enumerate() {
                 let Some(alias_symbol_id) = alias_symbol_id else {
                     continue;
@@ -2427,22 +2435,31 @@ fn convert_subtree_to_document_node(
                 child.alias_symbol_id = Some(*alias_symbol_id);
             }
         }
-    }
-
-    let symbol_id = if subtree.node.is_error {
-        adze_ir::SymbolId(0)
-    } else {
-        public_symbol_id_for_index(language, subtree.node.symbol_id.0)
-    };
-
-    crate::parser_v4::ParseNode {
-        symbol: symbol_id,
-        symbol_id,
-        start_byte: subtree.node.byte_range.start,
-        end_byte: subtree.node.byte_range.end,
-        field_name: None,
-        alias_symbol_id: None,
-        children,
+        let symbol_id = if node.node.is_error {
+            adze_ir::SymbolId(0)
+        } else {
+            public_symbol_id_for_index(language, node.node.symbol_id.0)
+        };
+        let mut converted = crate::parser_v4::ParseNode {
+            symbol: symbol_id,
+            symbol_id,
+            start_byte: node.node.byte_range.start,
+            end_byte: node.node.byte_range.end,
+            field_name: None,
+            alias_symbol_id: None,
+            children,
+        };
+        if let Some((parent, siblings)) = frames.last_mut() {
+            let edge = &parent.children[siblings.len()];
+            converted.field_name = if edge.field_id == crate::subtree::FIELD_NONE {
+                None
+            } else {
+                field_name_for_child_edge(language, parse_table, edge.field_id)
+            };
+            siblings.push(converted);
+        } else {
+            return converted;
+        }
     }
 }
 
@@ -2559,48 +2576,56 @@ fn convert_parse_node_v4_to_pure(
         matches!(name, Some("ERROR"))
     };
 
-    // Recursively convert children
-    let children = node
-        .children
-        .iter()
-        .map(|child| convert_parse_node_v4_to_pure(child, lang, source))
-        .collect();
-
-    // Read symbol metadata from TSLanguage
-    // SAFETY: `symbol_metadata` is a static array of `symbol_count` entries.
-    // `node.symbol.0` is bounds-checked before dereferencing.
-    let (is_named, is_extra) = unsafe {
-        if !lang.symbol_metadata.is_null() && (node.symbol.0 as u32) < lang.symbol_count {
-            let metadata = *lang.symbol_metadata.add(node.symbol.0 as usize);
-            // Tree-sitter metadata encoding:
-            // Bit 0 (0x01): visible
-            // Bit 1 (0x02): named
-            // Bit 2 (0x04): extra
-            // Bit 3 (0x08): supertype
-            let is_named = (metadata & 0x02) != 0;
-            let is_extra = (metadata & 0x04) != 0;
-            (is_named, is_extra)
-        } else {
-            // Fallback if metadata unavailable
-            (true, false)
+    // Iteratively convert children, bottom-up.
+    let build_one = |node: &crate::parser_v4::ParseNode,
+                     children: Vec<crate::pure_parser::ParsedNode>| {
+        // Read symbol metadata from TSLanguage
+        // SAFETY: `symbol_metadata` is a static array of `symbol_count` entries.
+        // `node.symbol.0` is bounds-checked before dereferencing.
+        let (is_named, is_extra) = unsafe {
+            if !lang.symbol_metadata.is_null() && (node.symbol.0 as u32) < lang.symbol_count {
+                let metadata = *lang.symbol_metadata.add(node.symbol.0 as usize);
+                let is_named = (metadata & 0x02) != 0;
+                let is_extra = (metadata & 0x04) != 0;
+                (is_named, is_extra)
+            } else {
+                (true, false)
+            }
+        };
+        let is_empty_error_node =
+            node.symbol.0 == 0 && node.children.is_empty() && node.start_byte == node.end_byte;
+        crate::pure_parser::ParsedNode {
+            symbol: node.symbol.0,
+            children,
+            start_byte: node.start_byte,
+            end_byte: node.end_byte,
+            start_point: byte_to_point(source, node.start_byte),
+            end_point: byte_to_point(source, node.end_byte),
+            is_extra,
+            is_error: is_error_symbol(node.symbol.0) || is_empty_error_node,
+            is_missing: false,
+            is_named,
+            field_id: node.field_name.as_deref().and_then(resolve_field_id),
+            language: Some(lang as *const _),
         }
     };
-    let is_empty_error_node =
-        node.symbol.0 == 0 && node.children.is_empty() && node.start_byte == node.end_byte;
-
-    crate::pure_parser::ParsedNode {
-        symbol: node.symbol.0, // SymbolId.0 -> TSSymbol
-        children,
-        start_byte: node.start_byte,
-        end_byte: node.end_byte,
-        start_point: byte_to_point(source, node.start_byte),
-        end_point: byte_to_point(source, node.end_byte),
-        is_extra,
-        is_error: is_error_symbol(node.symbol.0) || is_empty_error_node,
-        is_missing: false,
-        is_named,
-        field_id: node.field_name.as_deref().and_then(resolve_field_id),
-        language: Some(lang as *const _),
+    let mut frames = vec![(node, Vec::with_capacity(node.children.len()))];
+    loop {
+        let (current, child_index) = {
+            let (current, children) = frames.last().expect("root frame exists");
+            (*current, children.len())
+        };
+        if let Some(child) = current.children.get(child_index) {
+            frames.push((child, Vec::with_capacity(child.children.len())));
+            continue;
+        }
+        let (current, children) = frames.pop().expect("completed frame exists");
+        let converted = build_one(current, children);
+        if let Some((_, siblings)) = frames.last_mut() {
+            siblings.push(converted);
+        } else {
+            return converted;
+        }
     }
 }
 
