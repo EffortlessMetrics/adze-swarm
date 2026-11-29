@@ -3,7 +3,7 @@
 Reference for the current adze command-line interface.
 
 > **Current support note:** `adze init`, `adze check`, `adze stats`, `adze build`,
-> `adze test`, and `adze doc` are implemented. Static `adze parse` emits
+> `adze test`, `adze doctor`, and `adze doc` are implemented. Static `adze parse` emits
 > document-backed tree, S-expression, DOT, and JSON representations from a Rust
 > grammar file. The CLI remains **Stabilizing**, and public JSON projections
 > remain **Experimental**; see [Support Tiers](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/status/SUPPORT_TIERS.md).
@@ -216,6 +216,35 @@ adze test --update
 ```
 
 Uses `cargo test` internally with `insta` snapshot testing.
+
+### `doctor`
+
+Diagnose project setup without changing anything. The doctor is local,
+offline, and read-only: it never builds your project, runs build scripts,
+contacts a registry, or modifies files. Every check leads with the next
+action you can take.
+
+**Usage:**
+```bash
+adze doctor [PATH] [--json]
+```
+
+**Arguments:**
+- `[PATH]` - Grammar project directory or its `Cargo.toml` (default: current directory)
+
+**Options:**
+- `--json` - Emit the versioned `adze.doctor.v1` JSON report instead of human text
+
+**Checks:** the selected project has a readable `Cargo.toml`; `rustc` and
+`cargo` run and report versions; the manifest depends on Adze and every
+path dependency exists; and a feature maps to `adze/pure-rust`. A check
+that could not run is reported as `unknown` or `not_run`, never as passed.
+Parser correctness and registry installation are not tested.
+
+**Exit status:** `0` when every check passes, `1` when a known blocker
+was found, and `2` when the report is incomplete or a probe errored.
+This doctor-specific taxonomy is the documented exception to the general
+exit-status note below.
 
 ### `doc`
 

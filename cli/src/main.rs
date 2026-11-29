@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use walkdir::WalkDir;
 
+mod doctor_report;
 mod grammar_analysis;
 mod runner_output;
 #[cfg(target_os = "linux")]
@@ -112,6 +113,16 @@ pub(crate) enum Commands {
 
     /// Show version information
     Version,
+
+    /// Diagnose project setup (read-only: toolchain, manifest, dependencies, features)
+    Doctor {
+        /// Path to the grammar project directory or its Cargo.toml (defaults to the current directory)
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Emit the versioned JSON report (adze.doctor.v1) instead of human text
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]
@@ -222,6 +233,12 @@ fn run_cli() -> Result<()> {
         Commands::Check { grammar } => check_grammar(&grammar)?,
         Commands::Stats { grammar } => show_stats(&grammar)?,
         Commands::Version => print_version(),
+        Commands::Doctor { path, json } => {
+            let exit_code = run_doctor(&path, json)?;
+            if exit_code != 0 {
+                std::process::exit(i32::from(exit_code));
+            }
+        }
     }
 
     Ok(())
@@ -1576,6 +1593,264 @@ fn toml_basic_string_literal(value: &str) -> String {
 
     escaped.push('"');
     escaped
+}
+
+/// Outcome of one bounded `--version` probe.
+enum VersionProbe {
+    Passed(String),
+    Missing(String),
+    Unknown(String),
+}
+
+/// Run `<program> --version` with a hard deadline; never through a shell and
+/// never longer than five seconds, so a hung shim cannot hang the doctor.
+fn probe_version(program: &str) -> VersionProbe {
+    let spawned = std::process::Command::new(program)
+        .arg("--version")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return VersionProbe::Missing(program.to_string());
+        }
+        Err(error) => return VersionProbe::Unknown(format!("{program}: {error}")),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let version = child
+                    .wait_with_output()
+                    .ok()
+                    .and_then(|output| String::from_utf8(output.stdout).ok())
+                    .and_then(|text| text.lines().next().map(str::trim).map(str::to_owned))
+                    .filter(|line| !line.is_empty());
+                return match version {
+                    Some(line) => VersionProbe::Passed(line),
+                    None => VersionProbe::Unknown(format!(
+                        "{program} --version produced no usable output"
+                    )),
+                };
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return VersionProbe::Unknown(format!(
+                    "{program} --version did not finish within 5 seconds"
+                ));
+            }
+            Err(error) => {
+                return VersionProbe::Unknown(format!("{program}: {error}"));
+            }
+        }
+    }
+}
+
+fn toolchain_finding() -> doctor_report::Finding {
+    use doctor_report::{Finding, Status};
+    let install = "Install Rust with rustup (https://rustup.rs), then re-run `adze doctor`.";
+    match (probe_version("rustc"), probe_version("cargo")) {
+        (VersionProbe::Passed(rustc), VersionProbe::Passed(cargo)) => Finding {
+            status: Status::Passed,
+            message: format!("{rustc}; {cargo}"),
+            next_action: None,
+        },
+        (VersionProbe::Missing(program), _) | (_, VersionProbe::Missing(program)) => Finding {
+            status: Status::Blocked,
+            message: format!("`{program}` was not found on PATH"),
+            next_action: Some(install.into()),
+        },
+        (VersionProbe::Unknown(detail), _) | (_, VersionProbe::Unknown(detail)) => Finding {
+            status: Status::Unknown,
+            message: detail,
+            next_action: Some(
+                "Run `rustc --version` and `cargo --version` yourself and fix any error they report, then re-run `adze doctor`.".into(),
+            ),
+        },
+    }
+}
+
+/// Extract the literal values of `path = "..."` entries from a manifest.
+fn manifest_path_deps(manifest: &str) -> Vec<String> {
+    let mut deps = Vec::new();
+    for part in manifest.split("path").skip(1) {
+        let Some(rest) = part.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            continue;
+        };
+        if let Some(end) = rest[1..].find(quote) {
+            deps.push(rest[1..1 + end].to_string());
+        }
+    }
+    deps
+}
+
+fn dependencies_finding(manifest_path: &Path, manifest: &str) -> doctor_report::Finding {
+    use doctor_report::{Finding, Status};
+    if !manifest.contains("adze") {
+        return Finding {
+            status: Status::Blocked,
+            message: "The selected manifest does not depend on adze or adze-tool".into(),
+            next_action: Some(
+                "Add the adze runtime and adze-tool build dependencies shown by `adze init`, then re-run `adze doctor`.".into(),
+            ),
+        };
+    }
+    let project_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let path_deps = manifest_path_deps(manifest);
+    let missing: Vec<&String> = path_deps
+        .iter()
+        .filter(|dep| !project_dir.join(dep.as_str()).exists())
+        .collect();
+    if let Some(first) = missing.first() {
+        return Finding {
+            status: Status::Blocked,
+            message: format!(
+                "{} path dependenc{} in the manifest do not exist (first: {first})",
+                missing.len(),
+                if missing.len() == 1 { "y" } else { "ies" }
+            ),
+            next_action: Some(
+                "Restore the missing path dependency or update its `path` in Cargo.toml, then re-run `adze doctor`. (Registry dependencies are not contacted.)".into(),
+            ),
+        };
+    }
+    Finding {
+        status: Status::Passed,
+        message:
+            "Manifest depends on adze and every path dependency exists (registry not contacted)"
+                .into(),
+        next_action: None,
+    }
+}
+
+fn features_finding(manifest: &str) -> doctor_report::Finding {
+    use doctor_report::{Finding, Status};
+    if manifest.contains("adze/pure-rust") {
+        Finding {
+            status: Status::Passed,
+            message: "A feature maps to `adze/pure-rust`, matching the starter project".into(),
+            next_action: None,
+        }
+    } else {
+        Finding {
+            status: Status::Unknown,
+            message: "No feature maps to `adze/pure-rust`; the pure-Rust parser may not be enabled".into(),
+            next_action: Some(
+                "Add `pure-rust = [\"adze/pure-rust\"]` under [features] (as `adze init` generates), or confirm your project enables it another way.".into(),
+            ),
+        }
+    }
+}
+
+fn record_doctor(
+    report: &mut doctor_report::DoctorReport,
+    id: doctor_report::CheckId,
+    finding: doctor_report::Finding,
+) -> Result<()> {
+    report
+        .record(id, finding)
+        .map_err(|message| anyhow::anyhow!(message))
+}
+
+/// Read-only `adze doctor`: same manifest resolution as `adze test`, bounded
+/// offline probes, no builds, no writes, and no environment dumps.
+fn run_doctor(path: &Path, json: bool) -> Result<u8> {
+    use doctor_report::{CheckId, DoctorReport, Finding, Status};
+
+    let requested = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+
+    let mut report = DoctorReport::default();
+    let manifest = resolve_project_manifest(&requested);
+    match &manifest {
+        Ok(manifest_path) => {
+            record_doctor(&mut report,
+                CheckId::Project,
+                Finding {
+                    status: Status::Passed,
+                    message: "Selected project has a Cargo.toml (path withheld; re-run with an explicit project path to change it)".into(),
+                    next_action: None,
+                },
+            )?;
+            match fs::read_to_string(manifest_path) {
+                Ok(text) => {
+                    record_doctor(
+                        &mut report,
+                        CheckId::Dependencies,
+                        dependencies_finding(manifest_path, &text),
+                    )?;
+                    record_doctor(&mut report, CheckId::Features, features_finding(&text))?;
+                }
+                Err(error) => {
+                    let blocked = |message: String| Finding {
+                        status: Status::Blocked,
+                        message,
+                        next_action: Some(
+                            "Make the selected Cargo.toml readable, then re-run `adze doctor`."
+                                .into(),
+                        ),
+                    };
+                    record_doctor(
+                        &mut report,
+                        CheckId::Dependencies,
+                        blocked(format!("Could not read the selected Cargo.toml: {error}")),
+                    )?;
+                    record_doctor(
+                        &mut report,
+                        CheckId::Features,
+                        blocked(
+                            "Features were not checked because the manifest is unreadable".into(),
+                        ),
+                    )?;
+                }
+            }
+        }
+        Err(_) => {
+            record_doctor(&mut report,
+                CheckId::Project,
+                Finding {
+                    status: Status::Blocked,
+                    message: "The selected path is not an Adze project directory or Cargo.toml"
+                        .into(),
+                    next_action: Some(
+                        "Run `adze doctor` inside an Adze project, pass a project directory or Cargo.toml path, or create one with `adze init <name>`.".into(),
+                    ),
+                },
+            )?;
+            let not_run = |what: &str| Finding {
+                status: Status::NotRun,
+                message: format!("{what} were not checked because no project was selected"),
+                next_action: Some(
+                    "Select a readable Adze project first, then re-run `adze doctor`.".into(),
+                ),
+            };
+            record_doctor(&mut report, CheckId::Dependencies, not_run("Dependencies"))?;
+            record_doctor(&mut report, CheckId::Features, not_run("Features"))?;
+        }
+    }
+    record_doctor(&mut report, CheckId::Toolchain, toolchain_finding())?;
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report.as_json()).context("render doctor JSON")?
+        );
+    } else {
+        print!("{}", report.render_text());
+    }
+    Ok(report.summary().exit_code())
 }
 
 /// Resolve the `Cargo.toml` for the project `adze test` was asked to test.
