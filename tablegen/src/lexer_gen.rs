@@ -36,6 +36,8 @@ enum CandidatePattern {
     ByteClassPlus(&'static [u8]),
     LineComment(u8),
     Whitespace,
+    /// Decimal number: `(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`.
+    DecimalNumber,
 }
 
 /// Generate a mode-aware lexer function for the grammar.
@@ -305,7 +307,8 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::CharClass(_)
                 | CandidatePattern::ByteClassPlus(_)
                 | CandidatePattern::LineComment(_)
-                | CandidatePattern::Whitespace => {}
+                | CandidatePattern::Whitespace
+                | CandidatePattern::DecimalNumber => {}
             }
         }
     }
@@ -408,12 +411,19 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 return Some(CandidatePattern::Literal(regex.as_bytes().to_vec()));
             }
             match regex.as_str() {
+                r"\n" => Some(CandidatePattern::Literal(vec![b'\n'])),
+                r"\r" => Some(CandidatePattern::Literal(vec![b'\r'])),
+                r"\t" => Some(CandidatePattern::Literal(vec![b'\t'])),
+                r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?" => Some(CandidatePattern::DecimalNumber),
                 r"\d+" | r"[0-9]+" => Some(CandidatePattern::DigitPlus),
                 r"\w+" => Some(CandidatePattern::WordPlus),
                 r"[a-z]" => Some(CandidatePattern::CharClass(b"abcdefghijklmnopqrstuvwxyz")),
                 r"[a-z]+" => Some(CandidatePattern::LowerPlus),
                 r"[-+*/]" => Some(CandidatePattern::CharClass(b"-+*/")),
-                r"\s" | r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
+                // `\s` is exactly one whitespace char; a run matcher would
+                // swallow a following newline+indent as one extra token.
+                r"\s" => Some(CandidatePattern::CharClass(b" \t\n\x0b\x0c\r")),
+                r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
                 r"#[^\r\n]*" => Some(CandidatePattern::LineComment(b'#')),
                 _ => None,
@@ -576,6 +586,48 @@ fn keyword_boundary_ok(input: &[u8], len: usize) -> bool {
     }
 }
 
+/// Decimal-number oracle for `(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`. Mirrors
+/// the generated `DecimalNumber` match expression; the two must agree.
+#[cfg(test)]
+fn decimal_match_len(input: &[u8]) -> Option<usize> {
+    let digit_at = |i: usize| input.get(i).is_some_and(u8::is_ascii_digit);
+    let mut len;
+    let mut int_digits = 0;
+    while digit_at(int_digits) {
+        int_digits += 1;
+    }
+    if int_digits > 0 {
+        len = int_digits;
+        if input.get(len) == Some(&b'.') {
+            len += 1;
+            while digit_at(len) {
+                len += 1;
+            }
+        }
+    } else if input.first() == Some(&b'.') && digit_at(1) {
+        len = 1;
+        while digit_at(len) {
+            len += 1;
+        }
+    } else {
+        return None;
+    }
+    if matches!(input.get(len), Some(b'e' | b'E')) {
+        let mut exp_len = len + 1;
+        if matches!(input.get(exp_len), Some(b'+' | b'-')) {
+            exp_len += 1;
+        }
+        let exp_start = exp_len;
+        while digit_at(exp_len) {
+            exp_len += 1;
+        }
+        if exp_len > exp_start {
+            len = exp_len;
+        }
+    }
+    Some(len)
+}
+
 fn build_lex_state_eligibility(parse_table: &ParseTable) -> BTreeMap<u16, BTreeSet<usize>> {
     let mut map: BTreeMap<u16, BTreeSet<usize>> = BTreeMap::new();
     for (state_idx, row) in parse_table.action_table.iter().enumerate() {
@@ -607,7 +659,8 @@ impl CandidatePattern {
             | CandidatePattern::UnicodeIdentifier
             | CandidatePattern::ByteClassPlus(_)
             | CandidatePattern::LineComment(_)
-            | CandidatePattern::Whitespace => usize::MAX,
+            | CandidatePattern::Whitespace
+            | CandidatePattern::DecimalNumber => usize::MAX,
             CandidatePattern::CharClass(_) => 1,
         }
     }
@@ -829,6 +882,51 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             }
             Some(len)
         },
+        // Mirror of `decimal_match_len`; the two must agree.
+        CandidatePattern::DecimalNumber => quote! {
+            let mut len: usize;
+            let int_digits = {
+                let mut n = 0usize;
+                while (lexer_byte_at_rel(lexer, n) as u8).is_ascii_digit() {
+                    n += 1;
+                }
+                n
+            };
+            if int_digits > 0 {
+                len = int_digits;
+                if lexer_byte_at_rel(lexer, len) == b'.' as u32 {
+                    len += 1;
+                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                        len += 1;
+                    }
+                }
+            } else if lexer_byte_at_rel(lexer, 0) == b'.' as u32
+                && (lexer_byte_at_rel(lexer, 1) as u8).is_ascii_digit()
+            {
+                len = 1;
+                while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                    len += 1;
+                }
+            } else {
+                return None;
+            }
+            let exp_mark = lexer_byte_at_rel(lexer, len);
+            if exp_mark == b'e' as u32 || exp_mark == b'E' as u32 {
+                let mut exp_len = len + 1;
+                let sign = lexer_byte_at_rel(lexer, exp_len);
+                if sign == b'+' as u32 || sign == b'-' as u32 {
+                    exp_len += 1;
+                }
+                let exp_start = exp_len;
+                while (lexer_byte_at_rel(lexer, exp_len) as u8).is_ascii_digit() {
+                    exp_len += 1;
+                }
+                if exp_len > exp_start {
+                    len = exp_len;
+                }
+            }
+            Some(len)
+        },
     }
 }
 
@@ -853,6 +951,7 @@ mod unicode_candidate_tests {
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::LineComment(_) => "LineComment",
             CandidatePattern::Whitespace => "Whitespace",
+            CandidatePattern::DecimalNumber => "DecimalNumber",
         }
     }
 
@@ -884,7 +983,7 @@ mod unicode_candidate_tests {
             (r"\w+", "WordPlus"),
             (r"[a-z]+", "LowerPlus"),
             (r"[-+*/]", "CharClass"),
-            (r"\s", "Whitespace"),
+            (r"\s", "CharClass"),
             (r"\s+", "Whitespace"),
             (r"\s*", "Whitespace"),
             (r"[ \t\r\n]+", "ByteClassPlus"),
@@ -912,6 +1011,35 @@ mod unicode_candidate_tests {
             pattern_to_candidate(&TokenPattern::String("if".to_string()), false),
             Some(CandidatePattern::Literal(_))
         ));
+    }
+
+    #[test]
+    fn escaped_char_and_decimal_spellings_have_candidates() {
+        for (spelling, byte) in [(r"\n", b'\n'), (r"\r", b'\r'), (r"\t", b'\t')] {
+            assert!(
+                matches!(regex_candidate(spelling), Some(CandidatePattern::Literal(ref b)) if b == &[byte]),
+                "{spelling} must lower to its single-byte literal"
+            );
+            assert!(
+                unsupported_pattern_reason(&TokenPattern::Regex(spelling.to_string()), false)
+                    .is_none()
+            );
+        }
+        assert!(matches!(
+            regex_candidate(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?"),
+            Some(CandidatePattern::DecimalNumber)
+        ));
+        assert_eq!(decimal_match_len(b"1"), Some(1));
+        assert_eq!(decimal_match_len(b"12.5 +"), Some(4));
+        assert_eq!(decimal_match_len(b".5"), Some(2));
+        assert_eq!(decimal_match_len(b"1."), Some(2));
+        assert_eq!(decimal_match_len(b"1e10"), Some(4));
+        assert_eq!(decimal_match_len(b"1.5e-3x"), Some(6));
+        // Exponent without digits is not consumed; bare dot is not a number.
+        assert_eq!(decimal_match_len(b"1e+"), Some(1));
+        assert_eq!(decimal_match_len(b"."), None);
+        assert_eq!(decimal_match_len(b"e5"), None);
+        assert_eq!(decimal_match_len(b""), None);
     }
 
     #[test]
