@@ -1,6 +1,6 @@
 # Now / Next / Later
 
-**Last updated:** 2026-07-19
+**Last updated:** 2026-11-29 (crates.io install-boundary receipts only; see below)
 **Status:** **0.10.0 campaign active; release remains unauthorized** —
 `adze-swarm` remains the operating repo for non-release research, proof, docs,
 CI, implementation, and release-candidate preparation, while public `adze`
@@ -255,15 +255,26 @@ Adze status and rolling execution plan. For recurring pain points, see [`docs/st
       were still absent from crates.io, and the dry run still printed explicit
       `crates-io` commands. The verifier dry run was refreshed again on
       2026-05-22 from `adze-swarm/main` at commit `e6aa7ea0` and printed the
-      same explicit `crates-io` command sequence. The active manifest is
-      complete with no ready
+      same explicit `crates-io` command sequence. Re-queried 2026-11-29
+      from `adze-swarm/main` at commit `d2791474`: `cargo info --registry
+      crates-io adze-cli` and `cargo info --registry crates-io adze-tool`
+      both still fail with `could not find ... in registry
+      https://github.com/rust-lang/crates.io-index` (exit 101), and
+      `cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin
+      adze --version 0.10.0 --locked --dry-run` still prints the same
+      explicit `crates-io` plan (exit 0; dry-run contacts no registry).
+      The active manifest is complete with no ready
       non-release work; the install receipt remains release-surface work
-      blocked on explicit authorization.
+      blocked on explicit authorization (#325 Option B: audit-only, no
+      public promotion or publish).
 - [x] Latest root README dependency-boundary receipt:
       `cargo info --registry crates-io adze` reports published `adze` 0.8.0,
       while `cargo info --registry crates-io adze-tool` reports no registry
       package; both were refreshed on 2026-05-21 from `adze-swarm/main` at
-      commit `0df9f420` and again at commit `ae317e42`. The root README install
+      commit `0df9f420` and again at commit `ae317e42`, and re-queried
+      2026-11-29 at commit `d2791474` with the same result (`adze` still
+      reports published 0.8.0; `adze-tool` still has no registry package).
+      The root README install
       block now explicitly says the dependency block is a release-surface
       dependency shape, not a crates.io install receipt for every co-release
       crate.
