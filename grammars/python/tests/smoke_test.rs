@@ -25,3 +25,32 @@ fn test_python_parse_rejects_error_recovery() {
     assert!(adze_python::parse("1 + 2").is_err());
     assert!(adze_python::parse("x = \n").is_err());
 }
+
+#[test]
+fn test_python_decimal_and_line_ending_forms() {
+    adze_python::register_scanner();
+    // End-to-end witness for the generated DecimalNumber lexer candidate and
+    // single-char `\s` lowering (CRLF, tab indent, multi-statement modules).
+    for source in [
+        "x = 1.5e-3\n",
+        "x = .5\n",
+        "x = 1.\n",
+        "x = 1e10\n",
+        "pass\r\n",
+        "x = 1\r\n",
+        "x = 1\ny = 2\n",
+        "def hello():\n\tpass\n",
+        "f(1, 2)\n",
+    ] {
+        let root = adze_python::parse(source)
+            .unwrap_or_else(|e| panic!("{source:?} must parse cleanly: {e}"));
+        assert_eq!(root.kind(), "Module", "{source:?} root must be Module");
+        assert!(!root.has_error(), "{source:?} must not contain error nodes");
+    }
+    for source in ["x = 1.5.5\n", "x = 1abc\n", "x = .\n", "x = 1e+\n"] {
+        assert!(
+            adze_python::parse(source).is_err(),
+            "{source:?} must reject"
+        );
+    }
+}

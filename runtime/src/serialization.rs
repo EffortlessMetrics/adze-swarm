@@ -1037,6 +1037,30 @@ mod tests {
         assert!(!rendered.contains("(field_"));
     }
 
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn sexpr_field_label_omitted_for_root_and_nested_children() {
+        // The entry-point node has no parent, so its own field_id is never
+        // emitted; labels belong to children at every depth.
+        let source = b"abcd";
+        let leaf = Node::builder(0, vec![], 0, 1).field_id(Some(9)).build();
+        let mid = Node::builder(5, vec![leaf], 0, 1).field_id(Some(3)).build();
+        let root = Node::builder(5, vec![mid], 0, 4).field_id(Some(7)).build();
+
+        let rendered = SExpressionSerializer::new(source).serialize_node(&root);
+        assert_eq!(
+            rendered,
+            "(Expression field_3: (Expression field_9: \"a\"))"
+        );
+        assert!(!rendered.contains("field_7"));
+
+        let positioned = SExpressionSerializer::new(source)
+            .with_positions()
+            .serialize_node(&root);
+        assert!(positioned.contains("field_3: (Expression"), "{positioned}");
+        assert!(!positioned.contains("(field_"), "{positioned}");
+    }
+
     #[test]
     fn test_serialized_node_construction() {
         let node = SerializedNode {
