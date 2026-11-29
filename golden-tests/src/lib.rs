@@ -69,12 +69,16 @@ mod tests {
             .set_language(adze_python::get_language())
             .map_err(|e| anyhow::anyhow!(e))?;
         let result = parser.parse_string(source);
-        if let Some(root) = result.root {
+        // A recovered root with error nodes is a parse failure, not a tree.
+        if let Some(root) = result.root
+            && result.errors.is_empty()
+            && !root.has_error()
+        {
             Ok(tree_to_sexp(&root, source))
         } else {
             let err = result
                 .errors
-                .get(0)
+                .first()
                 .map(|e| {
                     format!(
                         "pos {} expected {:?} found {}",
@@ -106,7 +110,7 @@ mod tests {
         } else {
             let err = result
                 .errors
-                .get(0)
+                .first()
                 .map(|e| {
                     format!(
                         "pos {} expected {:?} found {}",
@@ -157,7 +161,7 @@ mod tests {
                             if lexical_whitespace {
                                 continue;
                             }
-                            result.push_str(&node_to_sexp(&child, source, indent + 2));
+                            result.push_str(&node_to_sexp(child, source, indent + 2));
                             result.push('\n');
                         }
                     }
@@ -652,11 +656,12 @@ mod tests {
     #[test]
     #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
     fn golden_disposition_summary() {
-        let mut languages: Vec<&'static str> = Vec::new();
-        #[cfg(feature = "python-grammar")]
-        languages.push("python");
-        #[cfg(feature = "javascript-grammar")]
-        languages.push("javascript");
+        let languages: Vec<&'static str> = vec![
+            #[cfg(feature = "python-grammar")]
+            "python",
+            #[cfg(feature = "javascript-grammar")]
+            "javascript",
+        ];
 
         let mut compared = 0u32;
         let mut parse_failed = 0u32;
