@@ -552,34 +552,33 @@ impl<'a> QueryMatcher<'a> {
                         .is_some_and(|child| child.field_name() == Some(field_name.as_str()))
                 })
                 .collect();
-            if candidates.is_empty() {
-                if matches!(
-                    field_pattern.quantifier,
-                    Quantifier::Optional | Quantifier::Star
-                ) {
-                    continue;
-                }
-                return false; // Required field not found
-            }
-            let mut matched_index = None;
+            // `+`/`*` field patterns match every same-field child that
+            // satisfies the pattern (each consumed once, in child order);
+            // `One`/`Optional` match at most one. `One`/`+` require at
+            // least one match; `Optional`/`*` may be absent or unmatched.
+            let multi = matches!(
+                field_pattern.quantifier,
+                Quantifier::Plus | Quantifier::Star
+            );
+            let mut matched_count = 0usize;
             for candidate in candidates {
+                if !multi && matched_count == 1 {
+                    break;
+                }
                 let Some(field_node) = node.child(candidate) else {
                     continue;
                 };
                 let mut attempt = state.clone();
                 if self.match_node(field_pattern, field_node, &mut attempt) {
                     *state = attempt;
-                    matched_index = Some(candidate);
-                    break;
+                    consumed.push(candidate);
+                    matched_count += 1;
                 }
             }
-            match matched_index {
-                Some(candidate) => consumed.push(candidate),
-                None if matches!(
-                    field_pattern.quantifier,
-                    Quantifier::Optional | Quantifier::Star
-                ) => {}
-                None => return false,
+            if matched_count == 0
+                && matches!(field_pattern.quantifier, Quantifier::One | Quantifier::Plus)
+            {
+                return false; // Required field not found or not matching
             }
         }
 

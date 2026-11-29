@@ -234,6 +234,41 @@ fn fixtures() -> Vec<QueryFixture> {
             expected_capture_starts: vec![vec![0]],
         },
         QueryFixture {
+            id: "plus-field-matches-multiple-same-field-children",
+            query: "(root left: (identifier @id)+ (number @num))",
+            source: "foo bar 1",
+            tree: root(
+                vec![
+                    field_node(1, 0, 3, "left"),
+                    field_node(1, 4, 7, "left"),
+                    node(2, 8, 9),
+                ],
+                9,
+            ),
+            expected_capture_starts: vec![vec![0, 4, 8]],
+        },
+        QueryFixture {
+            id: "star-field-matches-multiple-same-field-children",
+            query: "(root left: (identifier @id)* (number @num))",
+            source: "foo bar 1",
+            tree: root(
+                vec![
+                    field_node(1, 0, 3, "left"),
+                    field_node(1, 4, 7, "left"),
+                    node(2, 8, 9),
+                ],
+                9,
+            ),
+            expected_capture_starts: vec![vec![0, 4, 8]],
+        },
+        QueryFixture {
+            id: "plus-field-absent-negative",
+            query: "(root left: (identifier @id)+ (number @num))",
+            source: "1",
+            tree: root(vec![node(2, 0, 1)], 1),
+            expected_capture_starts: Vec::new(),
+        },
+        QueryFixture {
             id: "required-field-absent-negative",
             query: "(root left: (identifier @id) (number @num))",
             source: "1",
