@@ -179,6 +179,7 @@ name = "adze-golden-tests"
 version = "0.1.0"
 dependencies = [
  "adze",
+ "adze-go",
  "adze-javascript",
  "adze-python",
  "adze-tool",

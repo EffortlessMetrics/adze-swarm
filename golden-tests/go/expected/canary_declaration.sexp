@@ -1,0 +1,23 @@
+(SourceFile
+  (PackageClause
+    "package"
+    (Identifier
+      "main"
+    )
+  )
+  (SourceFile_declarations_vec_contents
+    (Declaration
+      (Declaration_Variable
+        (VarDeclaration
+          "var"
+          (Identifier
+            "answer"
+          )
+          (Identifier
+            "int"
+          )
+        )
+      )
+    )
+  )
+)
