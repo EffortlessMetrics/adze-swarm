@@ -499,6 +499,257 @@ fn glr_dangling_else_parse_document_ast_and_json_agree() {
         "JSON ambiguity summaries should match native document facts"
     );
     assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
+    assert_dangling_else_ambiguity_json_matches_native(&document, &json);
+
+    // Clean-after-failure: a truncated input produces an error document,
+    // and parsing the clean source afterwards reproduces the same facts.
+    let failed = grammar::parse_document("if a then if b then other else")
+        .expect("truncated dangling-else should return a recovered document");
+    assert!(failed.tree().has_errors());
+    assert!(!failed.diagnostics().is_empty());
+    let reparsed =
+        grammar::parse_document(source).expect("clean re-parse after failure should succeed");
+    let reparsed_ast: Statement = reparsed
+        .ast()
+        .expect("re-parsed document AST should agree with parse()");
+    assert_eq!(reparsed_ast, selected);
+    assert_eq!(reparsed.ambiguities(), document.ambiguities());
+    assert_eq!(reparsed.to_json_value(), json);
+}
+
+/// Complete alternative identity for the dangling-else ambiguity: every
+/// serialized alternative field must equal the native summary, and the
+/// native facts themselves are pinned to independently expected values.
+/// The two alternatives share root, span, precedence, cost and node count,
+/// so they are distinguished structurally (nearest- versus outer-else) in
+/// `glr_ambiguity_parity_probe`; here `selected` must be the canonical
+/// index of that nearest-else alternative, not merely an in-range index.
+fn assert_dangling_else_ambiguity_json_matches_native(
+    document: &adze::document::AdzeDocument,
+    json: &Value,
+) {
+    assert_eq!(document.ambiguities().len(), 1);
+    let ambiguity = &document.ambiguities()[0];
+    assert_eq!(ambiguity.span, 0..36);
+    assert_eq!(
+        format!("{:?}", ambiguity.selection_reason),
+        "StableStructuralTieBreak"
+    );
+    assert_eq!(ambiguity.selected, Some(0));
+    assert_eq!(ambiguity.alternatives.len(), 2);
+
+    // `root_symbol` is the GLR table symbol of the alternative root, a
+    // different identity domain from the document node's grammar id; for
+    // this generated grammar both alternatives root at symbol 13.
+    for (position, alternative) in ambiguity.alternatives.iter().enumerate() {
+        assert_eq!(alternative.index, position);
+        assert_eq!(alternative.root_symbol.0, 13);
+        assert_eq!(alternative.span, 0..36);
+        assert_eq!(alternative.dynamic_precedence, 0);
+        assert!(!alternative.in_error);
+        assert_eq!(alternative.cost, 0);
+        assert_eq!(alternative.node_count, 15);
+    }
+
+    let json_ambiguity = &json["ambiguities"][0];
+    assert_eq!(json_ambiguity["span"]["start_byte"].as_u64(), Some(0));
+    assert_eq!(json_ambiguity["span"]["end_byte"].as_u64(), Some(36));
+    assert_eq!(
+        json_ambiguity["selection_reason"].as_str(),
+        Some("StableStructuralTieBreak")
+    );
+    assert_eq!(json_ambiguity["selected"].as_u64(), Some(0));
+    let json_alternatives = json_ambiguity["alternatives"]
+        .as_array()
+        .expect("ambiguity JSON should serialize alternatives");
+    assert_eq!(json_alternatives.len(), ambiguity.alternatives.len());
+    for (native, projected) in ambiguity.alternatives.iter().zip(json_alternatives) {
+        assert_eq!(projected["index"].as_u64(), Some(native.index as u64));
+        assert_eq!(
+            projected["root_symbol"].as_u64(),
+            Some(u64::from(native.root_symbol.0))
+        );
+        assert_eq!(
+            projected["span"]["start_byte"].as_u64(),
+            Some(native.span.start as u64)
+        );
+        assert_eq!(
+            projected["span"]["end_byte"].as_u64(),
+            Some(native.span.end as u64)
+        );
+        assert_eq!(
+            projected["dynamic_precedence"].as_i64(),
+            Some(i64::from(native.dynamic_precedence))
+        );
+        assert_eq!(projected["in_error"].as_bool(), Some(native.in_error));
+        assert_eq!(projected["cost"].as_u64(), Some(native.cost as u64));
+        assert_eq!(
+            projected["node_count"].as_u64(),
+            Some(native.node_count as u64)
+        );
+    }
+}
+
+/// Recursive selected-tree subset for generated GLR grammars: kind, grammar
+/// name, byte/point ranges, text, error/missing/has-error flags, child
+/// order and field names must agree at every node. (`is_named` is excluded:
+/// generated tables do not preserve that bit through the ts-compat adapter,
+/// as noted on `assert_glr_ts_compat_selected_tree_matches_document`.)
+fn assert_ts_node_matches_document_recursive(
+    document_node: AdzeNode<'_>,
+    ts_node: TsNode<'_>,
+    source: &[u8],
+) {
+    assert_eq!(ts_node.kind(), document_node.kind_name().unwrap_or(""));
+    assert_eq!(
+        ts_node.grammar_name(),
+        document_node.grammar_name().unwrap_or("")
+    );
+    assert_eq!(ts_node.byte_range(), document_node.byte_range());
+    assert_eq!(
+        ts_node.start_position().row,
+        document_node.point_range().start.row
+    );
+    assert_eq!(
+        ts_node.start_position().column,
+        document_node.point_range().start.column
+    );
+    assert_eq!(
+        ts_node.end_position().row,
+        document_node.point_range().end.row
+    );
+    assert_eq!(
+        ts_node.end_position().column,
+        document_node.point_range().end.column
+    );
+    assert_eq!(
+        ts_node
+            .utf8_text(source)
+            .expect("ts-compat text should be UTF-8"),
+        document_node
+            .utf8_text()
+            .expect("document text should be UTF-8")
+    );
+    assert_eq!(ts_node.is_error(), document_node.is_error());
+    assert_eq!(ts_node.is_missing(), document_node.is_missing());
+    assert_eq!(ts_node.has_error(), document_node.has_error());
+    assert_eq!(ts_node.child_count(), document_node.child_count());
+    for child_index in 0..document_node.child_count() {
+        assert_eq!(
+            ts_node.field_name_for_child(child_index),
+            document_node.field_name_for_child(child_index)
+        );
+        let document_child = document_node
+            .child(child_index)
+            .expect("document child should resolve");
+        let ts_child = ts_node
+            .child(child_index)
+            .expect("ts-compat child should resolve");
+        assert_ts_node_matches_document_recursive(document_child, ts_child, source);
+    }
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn glr_dangling_else_tree_sitter_projection_matches_document_recursively() {
+    use adze_example::dangling_else::grammar;
+
+    let lang = Arc::new(Language::from_ts_language(
+        "dangling_else",
+        grammar::language(),
+    ));
+    let source = "if a then if b then other else other";
+    let document = grammar::parse_document(source)
+        .expect("dangling-else parse_document should return the canonical document");
+    let ts_tree = Tree::from_document(Arc::clone(&lang), &document);
+
+    assert_glr_ts_compat_selected_tree_matches_document(&document, &ts_tree, source);
+    assert_ts_node_matches_document_recursive(
+        document.tree().root(),
+        ts_tree.root_node(),
+        source.as_bytes(),
+    );
+    assert_eq!(
+        ts_tree.root_node().to_sexp(),
+        "(source_file (Statement (if) (Expr (/[a-z]+/)) (then) (Statement (if) (Expr (/[a-z]+/)) (then) (Statement (\"other\")) (else) (Statement (\"other\")))))",
+        "ts-compat should project the nearest-else selected tree recursively"
+    );
+    assert_dangling_else_ambiguity_json_matches_native(&document, &document.to_json_value());
+}
+
+const DANGLING_ELSE_CHILD_ENV: &str = "ADZE_1031_DANGLING_ELSE_CHILD";
+
+fn dangling_else_projection_digest() -> String {
+    use adze_example::dangling_else::grammar::{self, Statement};
+
+    let source = "if a then if b then other else other";
+    let document = grammar::parse_document(source).expect("dangling-else document");
+    let ast: Statement = document.ast().expect("dangling-else AST");
+    let lang = Arc::new(Language::from_ts_language(
+        "dangling_else",
+        grammar::language(),
+    ));
+    let ts_tree = Tree::from_document(lang, &document);
+    format!(
+        "ast={ast:?}|json={}|sexp={}",
+        serde_json::to_string(&document.to_json_value()).expect("document JSON"),
+        ts_tree.root_node().to_sexp()
+    )
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn glr_dangling_else_projection_digest_child() {
+    let digest = dangling_else_projection_digest();
+    println!("DANGLING_ELSE_DIGEST={digest}");
+    assert!(
+        digest.contains("IfThenElse"),
+        "digest should record the nearest-else AST: {digest}"
+    );
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn glr_dangling_else_separate_processes_agree_on_projection() {
+    // No early return on `DANGLING_ELSE_CHILD_ENV`: the children below run
+    // only the digest test by exact name, so this test cannot recurse, and
+    // honouring the marker here would let an ambient environment variable
+    // turn the separate-process proof into a vacuous pass.
+    let expected = dangling_else_projection_digest();
+    let exe = std::env::current_exe().expect("test binary path should be available");
+    for run in 0..2 {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "glr_dangling_else_projection_digest_child",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(DANGLING_ELSE_CHILD_ENV, "1")
+            .output()
+            .expect("separate-process child should launch");
+        assert!(
+            output.status.success(),
+            "separate-process child {run} should pass: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("child stdout should be UTF-8");
+        // The harness may prefix the child's println with its own test line,
+        // so locate the marker as a substring and take the rest of that line.
+        let digest_start = stdout
+            .find("DANGLING_ELSE_DIGEST=")
+            .unwrap_or_else(|| panic!("child {run} should print a digest, got: {stdout}"))
+            + "DANGLING_ELSE_DIGEST=".len();
+        let digest = stdout[digest_start..]
+            .lines()
+            .next()
+            .expect("digest line should be present")
+            .trim();
+        assert_eq!(
+            digest, expected,
+            "separate process {run} should produce the identical dangling-else projection"
+        );
+    }
 }
 
 #[cfg(feature = "glr")]
