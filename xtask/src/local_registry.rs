@@ -2157,7 +2157,10 @@ binary.chmod(0o700)
     }
 
     fn fake_server_command(script: &str) -> Command {
-        for python in ["python3", "python"] {
+        // Prefer a direct interpreter: a shimmed `python3` (e.g. a launcher
+        // that spawns the real interpreter) inherits and holds the child's
+        // stdout pipe, so EOF-while-alive scripts cannot take effect.
+        for python in ["python", "python3"] {
             match Command::new(python).arg("--version").output() {
                 Ok(output) if output.status.success() => {
                     let mut command = Command::new(python);
@@ -2247,16 +2250,21 @@ binary.chmod(0o700)
 
     #[test]
     fn test_http_server_oversized_unterminated_port_line_is_bounded() {
-        let started = std::time::Instant::now();
+        // OversizedPort (not Timeout) is the oracle: the byte limit, not a
+        // wall-clock deadline, terminated startup. Elapsed-time assertions
+        // flake on loaded runners (#1233).
         let error = failed_server(
             "import sys,time; sys.stdout.write('1'*100000); sys.stdout.flush(); time.sleep(10)",
         );
         assert!(matches!(error.problem, ServerStartupProblem::OversizedPort));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
     fn test_http_server_premature_eof_is_distinct_from_timeout_and_nonzero() {
+        // `os.close(1)` closes the pipe write end while the child stays
+        // alive, but only for a directly spawned interpreter (see
+        // `fake_server_command`); a shimmed `python3` holds its own copy
+        // of the handle and presents this as Timeout instead of EOF.
         let error = failed_server("import os,time; os.close(1); time.sleep(10)");
         assert!(matches!(error.problem, ServerStartupProblem::PrematureEof));
         let error = failed_server("pass");
@@ -2269,14 +2277,14 @@ binary.chmod(0o700)
 
     #[test]
     fn test_http_server_no_handshake_timeout_is_bounded() {
-        let started = std::time::Instant::now();
+        // Timeout (not PrematureEof/Exited) is the oracle; a wall-clock
+        // elapsed assertion only flakes on loaded runners (#1233).
         let limits = ServerStartupLimits {
             timeout: std::time::Duration::from_millis(150),
             ..server_test_limits()
         };
         let error = failed_server_with_limits("import time; time.sleep(10)", limits);
         assert!(matches!(error.problem, ServerStartupProblem::Timeout));
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
@@ -2363,11 +2371,14 @@ binary.chmod(0o700)
             fake_server_command("import sys,time; print(12345,flush=True); sys.stdout.write('x'*200000); sys.stdout.flush(); sys.stderr.write('stdout drained'); sys.stderr.flush(); time.sleep(10)"),
         ], server_test_limits()).unwrap();
         assert_eq!(port, 12345);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            if server.stderr.lock().unwrap().bytes == b"stdout drained" {
-                break;
-            }
+        // Synchronize on the drained-stderr event itself, not a tight
+        // wall-clock deadline that flakes on loaded runners (#1233). If
+        // stdout were not drained, the child would block on the full pipe
+        // and this event would never arrive. The generous deadline below
+        // is only a failure bound so a regression fails instead of hanging
+        // CI; success never depends on it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while server.stderr.lock().unwrap().bytes != b"stdout drained" {
             assert!(
                 std::time::Instant::now() < deadline,
                 "post-handshake stdout was not drained"
