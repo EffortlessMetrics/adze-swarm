@@ -464,10 +464,10 @@ fn validate_counts(
         )));
     }
     match receipt.counts.executed.checked_add(receipt.counts.ignored) {
-        Some(accounted) if accounted <= receipt.counts.selected => {}
+        Some(accounted) if accounted == receipt.counts.selected => {}
         _ => {
             return Err(ProofError::InconsistentReceipt(format!(
-                "executed {} + ignored {} exceeds selected {}",
+                "executed {} + ignored {} does not account for selected {}",
                 receipt.counts.executed, receipt.counts.ignored, receipt.counts.selected
             )));
         }
@@ -499,6 +499,38 @@ fn validate_counts(
         return Err(ProofError::InconsistentReceipt(
             "receipt counts do not match raw output".into(),
         ));
+    }
+    // Bind names/identities, not just counts: every selected ID must appear
+    // as a per-test line and every executable as a `$ <exe>` run header in
+    // the retained output. A same-count relabel or binary swap otherwise
+    // validates against another test's passing log (stale-receipt hole).
+    for id in receipt.selected_test_ids.iter().collect::<BTreeSet<_>>() {
+        let prefix = format!("test {id} ...");
+        let in_raw = raw
+            .lines()
+            .filter(|l| l.trim_start().starts_with(&prefix))
+            .count();
+        let claimed = receipt
+            .selected_test_ids
+            .iter()
+            .filter(|t| t.as_str() == id.as_str())
+            .count();
+        if in_raw != claimed {
+            return Err(ProofError::InconsistentReceipt(format!(
+                "selected test {id} appears {in_raw} time(s) in raw output, receipt claims {claimed}"
+            )));
+        }
+    }
+    for exe in &receipt.executables {
+        if !raw
+            .lines()
+            .any(|l| l.starts_with("$ ") && l.contains(&exe.path))
+        {
+            return Err(ProofError::InconsistentReceipt(format!(
+                "executable {} has no run header in raw output",
+                exe.path
+            )));
+        }
     }
     if failed > 0 {
         return Err(ProofError::ChildFailed {
