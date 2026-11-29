@@ -188,6 +188,22 @@ fn test_parse_tree_truncated_subtraction_still_has_error_and_missing() {
 }
 
 #[test]
+fn test_parse_tree_empty_input_still_has_error_and_missing() {
+    let mut p = make_subtraction_parser();
+    let (root, errors) = p
+        .parse_tree_with_error_count("")
+        .expect("empty input should return a partial tree");
+    assert!(
+        errors >= 1,
+        "empty input must report an error, got {errors}"
+    );
+    assert!(
+        count_missing(&root) >= 1,
+        "empty input must contain a missing node: {root:?}"
+    );
+}
+
+#[test]
 fn test_parse_tree_simple() {
     let mut p = make_simple_parser();
     let result = p.parse_tree("a");
