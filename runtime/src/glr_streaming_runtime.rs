@@ -461,7 +461,15 @@ where
             // (unserializable state) skips the reset; the per-candidate
             // fallback already preserves legacy behavior.
             let clean_snapshot = external_scanner.snapshot().ok();
-            let outcome = {
+            let outcome = if clean_snapshot.is_some() {
+                // Per-branch threading (#931): driver clones snapshot on fork
+                // and commits post-scan state only to shifting branches.
+                driver.parse_streaming_with_branch_scanner(
+                    input,
+                    internal_lexer,
+                    Some(&mut external_scanner),
+                )
+            } else {
                 let external_lexer =
                     |scan_input: &str,
                      pos: usize,

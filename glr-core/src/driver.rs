@@ -70,6 +70,69 @@ pub enum GlrError {
     Other(String),
 }
 
+/// Bounded opaque scanner state carried by one GLR branch (#931).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ExternalScannerSnapshot(Vec<u8>);
+impl ExternalScannerSnapshot {
+    /// Wrap serialized scanner bytes as a branch snapshot.
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+    /// Empty (initial/reset) snapshot.
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+    /// Serialized bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+    /// Consume into bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+/// External scanner that can be threaded per GLR branch (#931).
+///
+/// Forking a stack clones its [`ExternalScannerSnapshot`]; scanning a branch
+/// restores that branch's snapshot first and the post-scan snapshot is stored
+/// back only on stacks that shift the scanned token. Rejected or merged-away
+/// branches drop their snapshots without mutating survivors.
+pub trait BranchExternalScanner {
+    /// Capture current state, or `None` when state cannot be snapshotted.
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot>;
+    /// Restore a branch snapshot; `false` when restoration failed.
+    fn restore(&mut self, snapshot: &ExternalScannerSnapshot) -> bool;
+    /// Scan at `pos` from the currently restored state.
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid: &[bool],
+        mode: crate::LexMode,
+    ) -> Option<crate::ts_lexer::NextToken>;
+}
+struct LegacyScanner<E>(E);
+impl<E> BranchExternalScanner for LegacyScanner<E>
+where
+    E: FnMut(&str, usize, &[bool], crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
+{
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        None
+    }
+    fn restore(&mut self, _s: &ExternalScannerSnapshot) -> bool {
+        false
+    }
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid: &[bool],
+        mode: crate::LexMode,
+    ) -> Option<crate::ts_lexer::NextToken> {
+        (self.0)(input, pos, valid, mode)
+    }
+}
+
 fn reduce_actions_for(actions: &[Action]) -> Vec<RuleId> {
     let mut reduce_rules = Vec::new();
     for action in actions {
@@ -109,6 +172,8 @@ struct ParseStack {
     pos: usize,        // Current byte position (end of last consumed token)
     /// Total recovery cost accumulated on this path.
     error_cost: u32,
+    /// Per-branch external scanner snapshot (#931); cloned on fork.
+    scanner_snapshot: Option<ExternalScannerSnapshot>,
 }
 
 impl ParseStack {
@@ -228,15 +293,70 @@ impl<'t> Driver<'t> {
     pub fn parse_streaming<L, E>(
         &mut self,
         input: &str,
-        mut internal_lexer: L,
-        mut external_scanner: Option<E>,
+        internal_lexer: L,
+        external_scanner: Option<E>,
     ) -> Result<Forest, GlrError>
     where
         L: FnMut(&str, usize, crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
         E: FnMut(&str, usize, &[bool], crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
     {
-        // Initialize state with starting stack
-        // Pre-size HashMap based on input length heuristic: roughly 1 node per 10 bytes
+        let mut legacy = external_scanner.map(LegacyScanner);
+        let dyn_scanner: Option<&mut dyn BranchExternalScanner> = match legacy.as_mut() {
+            Some(s) => Some(s as &mut dyn BranchExternalScanner),
+            None => None,
+        };
+        self.parse_streaming_inner(input, internal_lexer, dyn_scanner)
+    }
+
+    /// Parse with a branch-aware external scanner (#931): each stack carries
+    /// its own snapshot, fork clones it, and only shifting branches commit
+    /// the post-scan snapshot.
+    pub fn parse_streaming_with_branch_scanner<L, S>(
+        &mut self,
+        input: &str,
+        internal_lexer: L,
+        external_scanner: Option<&mut S>,
+    ) -> Result<Forest, GlrError>
+    where
+        L: FnMut(&str, usize, crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
+        S: BranchExternalScanner,
+    {
+        let dyn_scanner: Option<&mut dyn BranchExternalScanner> = match external_scanner {
+            Some(s) => Some(s as &mut dyn BranchExternalScanner),
+            None => None,
+        };
+        self.parse_streaming_inner(input, internal_lexer, dyn_scanner)
+    }
+
+    fn valid_external_for_top(&self, top: StateId) -> Vec<bool> {
+        let mut mask = vec![false; self.tables.external_token_count];
+        for ext_idx in 0..self.tables.external_token_count {
+            let sym = SymbolId((self.tables.token_count + ext_idx) as u16);
+            if !self.tables.actions(top, sym).is_empty() {
+                mask[ext_idx] = true;
+            }
+        }
+        mask
+    }
+
+    fn parse_streaming_inner<L>(
+        &mut self,
+        input: &str,
+        mut internal_lexer: L,
+        mut external_scanner: Option<&mut dyn BranchExternalScanner>,
+    ) -> Result<Forest, GlrError>
+    where
+        L: FnMut(&str, usize, crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
+    {
+        let branch_capable = external_scanner
+            .as_ref()
+            .map(|s| s.snapshot().is_some())
+            .unwrap_or(false);
+        let initial_snapshot = if branch_capable {
+            external_scanner.as_ref().and_then(|s| s.snapshot())
+        } else {
+            None
+        };
         let estimated_nodes = (input.len() / 10).max(64);
         let mut state = GlrState {
             stacks: vec![ParseStack {
@@ -244,6 +364,7 @@ impl<'t> Driver<'t> {
                 nodes: vec![],
                 pos: 0,
                 error_cost: 0,
+                scanner_snapshot: initial_snapshot.clone(),
             }],
             forest: ParseForest {
                 roots: vec![],
@@ -260,6 +381,10 @@ impl<'t> Driver<'t> {
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !state.stacks.is_empty() {
+            let mut branch_posts: std::collections::HashMap<
+                usize,
+                (crate::ts_lexer::NextToken, ExternalScannerSnapshot),
+            > = std::collections::HashMap::new();
             // If we're at EOF, use EOF token
             let lookahead = if pos >= input.len() {
                 crate::ts_lexer::NextToken {
@@ -282,7 +407,45 @@ impl<'t> Driver<'t> {
                 // Collect candidate tokens from all modes
                 let mut candidates = Vec::new();
 
-                for mode in modes {
+                if branch_capable {
+                    // Per-branch scan (#931): restore each stack's snapshot,
+                    // scan, capture post state for that stack only.
+                    for (idx, stk) in state.stacks.iter().enumerate() {
+                        let top = stk.top_state()?;
+                        let mode = self.tables.lex_mode(top);
+                        if let Some(token) = internal_lexer(input, pos, mode) {
+                            candidates.push((token, false));
+                        }
+                        if mode.external_lex_state == 0 {
+                            continue;
+                        }
+                        let valid = self.valid_external_for_top(top);
+                        if !valid.iter().any(|b| *b) {
+                            continue;
+                        }
+                        let Some(ext) = external_scanner.as_deref_mut() else {
+                            continue;
+                        };
+                        let Some(snap) = stk.scanner_snapshot.clone() else {
+                            continue;
+                        };
+                        if !ext.restore(&snap) {
+                            continue;
+                        }
+                        if let Some(token) = ext.scan(input, pos, &valid, mode) {
+                            if let Some(post) = ext.snapshot() {
+                                branch_posts.insert(idx, (token, post));
+                            }
+                            candidates.push((token, true));
+                        }
+                        // Restore initial for next branch is via its own snapshot above.
+                    }
+                }
+                for mode in if branch_capable {
+                    SmallVec::new()
+                } else {
+                    modes
+                } {
                     // Try internal lexer (it handles extras/whitespace internally via advance)
                     if let Some(token) = internal_lexer(input, pos, mode) {
                         candidates.push((token, false)); // false = internal
@@ -297,7 +460,7 @@ impl<'t> Driver<'t> {
 
                         // Only call external scanner if at least one symbol is valid
                         if valid_ext.iter().any(|&b| b)
-                            && let Some(token) = ext(input, pos, &valid_ext, mode)
+                            && let Some(token) = ext.scan(input, pos, &valid_ext, mode)
                         {
                             candidates.push((token, true)); // true = external
                         }
@@ -358,6 +521,23 @@ impl<'t> Driver<'t> {
                 inserts_at_pos = 0;
             }
 
+            // Commit post-scan snapshot only to branches whose scan produced
+            // the committed token; rejected branches drop theirs (#931).
+            if branch_capable {
+                for (idx, stk) in state.stacks.iter_mut().enumerate() {
+                    if let Some((tok, post)) = branch_posts.get(&idx)
+                        && *tok == lookahead
+                    {
+                        stk.scanner_snapshot = Some(post.clone());
+                    }
+                }
+                if let Some(ext) = external_scanner.as_deref_mut() {
+                    // Leave shared scanner at a committed branch state if any.
+                    if let Some(s) = state.stacks.iter().find_map(|s| s.scanner_snapshot.clone()) {
+                        let _ = ext.restore(&s);
+                    }
+                }
+            }
             // Process all stacks with this token
             let prev_stacks = std::mem::take(&mut state.stacks); // Take ownership to avoid clone
             // state.stacks is now empty, ready for filling with new_stacks
@@ -557,6 +737,7 @@ impl<'t> Driver<'t> {
                 nodes: vec![],
                 pos: 0,
                 error_cost: 0,
+                scanner_snapshot: None,
             }],
             forest: ParseForest {
                 roots: vec![],

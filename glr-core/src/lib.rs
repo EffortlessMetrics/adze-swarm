@@ -177,7 +177,7 @@ pub use version_info::{CompareResult, VersionInfo, compare_versions};
 
 // Public API exports
 /// The main GLR parser driver.
-pub use driver::Driver;
+pub use driver::{BranchExternalScanner, Driver, ExternalScannerSnapshot};
 /// Core parse forest types and views.
 pub use forest_view::{Forest, ForestView, Span};
 
