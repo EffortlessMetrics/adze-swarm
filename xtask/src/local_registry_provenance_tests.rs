@@ -81,12 +81,17 @@ fn archive_fixture() -> TempDir {
 }
 
 fn pack_fixture(parent: &Path, archive: &Path, members: &[&str]) {
+    // System `tar` on Windows mangles non-ASCII absolute path arguments
+    // (`λ` arrives as `?`), so redirect tar's stdout to a natively
+    // created file instead of passing the archive path as an argument.
+    let file = fs::File::create(archive).unwrap();
     let status = Command::new("tar")
-        .arg("-czf")
-        .arg(archive)
+        .arg("-cz")
         .arg("-C")
-        .arg(parent)
+        .arg(".")
         .args(members)
+        .current_dir(parent)
+        .stdout(std::process::Stdio::from(file))
         .status()
         .unwrap();
     assert!(status.success(), "tar fixture creation");

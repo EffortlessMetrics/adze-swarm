@@ -67,8 +67,8 @@ impl StarterInputs {
             fs::symlink_metadata(project)?.is_dir(),
             "expected an owned starter directory"
         );
-        let project = fs::canonicalize(project)?;
-        let root = fs::canonicalize(root)?;
+        let project = super::canonical_plain_path(project)?;
+        let root = super::canonical_plain_path(root)?;
         let directory = root.join("starter-inputs");
         fs::create_dir(&directory)
             .context("starter inputs directory must be new and exclusively owned")?;

@@ -30,6 +30,8 @@ use installed_image::InstalledImage;
 
 pub const REGISTRY_NAME: &str = "adze-local";
 
+pub(crate) use crate::local_release_command::canonical_plain_path;
+
 pub struct PublishedCrate {
     pub name: String,
     pub version: String,
@@ -436,9 +438,9 @@ impl IsolatedRegistry {
             .prefix("adze-local-starter-")
             .tempdir()
             .context("creating starter project parent directory")?;
-        let parent_path = fs::canonicalize(parent.path())
+        let parent_path = canonical_plain_path(parent.path())
             .with_context(|| format!("canonicalizing {}", parent.path().display()))?;
-        let workspace_root = fs::canonicalize(workspace_root)
+        let workspace_root = canonical_plain_path(workspace_root)
             .with_context(|| format!("canonicalizing {}", workspace_root.display()))?;
         if parent_path.starts_with(&workspace_root) {
             bail!("starter project parent must be outside the source workspace");
@@ -1012,7 +1014,7 @@ fn start_server_commands(
 }
 
 fn start_http_server(registry_root: &Path) -> Result<(HttpServer, u16)> {
-    let registry_root = fs::canonicalize(registry_root)
+    let registry_root = canonical_plain_path(registry_root)
         .with_context(|| format!("canonicalizing {}", registry_root.display()))?;
     // The root stays filesystem data. No display/lossy conversion or source
     // interpolation; current_dir preserves native platform path boundaries.
@@ -1130,8 +1132,8 @@ fn package_patch_config_args(
         let package_dir = manifest_path
             .parent()
             .with_context(|| format!("missing parent for {}", manifest_path.display()))?;
-        let package_dir = fs::canonicalize(package_dir)?;
-        let canonical_workspace = fs::canonicalize(workspace_root)?;
+        let package_dir = canonical_plain_path(package_dir)?;
+        let canonical_workspace = canonical_plain_path(workspace_root)?;
         let relative = package_dir
             .strip_prefix(&canonical_workspace)
             .with_context(|| {
@@ -1149,11 +1151,21 @@ fn package_patch_config_args(
 
 fn packaged_manifest_text(crate_path: &Path) -> Result<String> {
     let manifest_member = packaged_manifest_member(crate_path)?;
+    // System `tar` on Windows mangles non-ASCII characters in absolute path
+    // arguments (`λ` arrives as `?`); address the archive by basename from
+    // its own directory, which the process launcher passes natively.
+    let archive_name = crate_path
+        .file_name()
+        .context("packaged crate path has no file name")?;
+    let archive_dir = crate_path
+        .parent()
+        .context("packaged crate path has no parent")?;
     let output = Command::new("tar")
         .args(["-xOf"])
-        .arg(crate_path)
+        .arg(archive_name)
         .arg("--")
         .arg(&manifest_member)
+        .current_dir(archive_dir)
         .output()
         .context("extracting Cargo.toml from packaged crate via tar")?;
     if !output.status.success() {
@@ -1488,25 +1500,28 @@ fn repack_crate_with_manifest(
         .and_then(OsStr::to_str)
         .with_context(|| format!("missing crate root name for {}", crate_root.display()))?;
 
-    let repacked_path = crate_path.with_extension("crate.repacked");
+    // Build the repacked archive inside the (ASCII-named) extraction
+    // directory under a basename, then copy it natively onto the crate
+    // path: system `tar` on Windows mangles non-ASCII absolute arguments.
+    let repacked_path = extract_dir.path().join("repacked.crate");
     let status = Command::new("tar")
-        .args(["-czf"])
-        .arg(&repacked_path)
-        .arg("-C")
-        .arg(extract_dir.path())
-        .arg("--")
+        .args(["-czf", "repacked.crate", "-C", ".", "--"])
         .arg(crate_root_name)
+        .current_dir(extract_dir.path())
         .status()
         .with_context(|| format!("repacking {}", crate_path.display()))?;
     if !status.success() {
         bail!("failed to repack {}", crate_path.display());
     }
-    fs::rename(&repacked_path, crate_path).with_context(|| {
+    // A native copy (not rename) also works when the extraction tempdir
+    // and the crate path live on different volumes.
+    fs::copy(&repacked_path, crate_path).with_context(|| {
         format!(
             "replacing {} with registry-pinned package",
             crate_path.display()
         )
     })?;
+    fs::remove_file(&repacked_path)?;
     Ok(())
 }
 
@@ -1656,9 +1671,10 @@ fn validate_served_metadata(
         || package.version != version
         || package.id.is_empty()
         || metadata.workspace_members[0] != package.id
-        || fs::canonicalize(&package.manifest_path)? != fs::canonicalize(manifest)?
-        || fs::canonicalize(&metadata.workspace_root)?
-            != fs::canonicalize(manifest.parent().context("served manifest has no parent")?)?
+        || canonical_plain_path(Path::new(&package.manifest_path))?
+            != canonical_plain_path(manifest)?
+        || canonical_plain_path(Path::new(&metadata.workspace_root))?
+            != canonical_plain_path(manifest.parent().context("served manifest has no parent")?)?
     {
         bail!("served metadata root identity does not match the exact selected archive manifest");
     }

@@ -16,6 +16,36 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Canonicalize a path without retaining a Windows verbatim (`\\?\`) prefix.
+///
+/// External tools reached from this harness (Git, system `tar`, Cargo and
+/// Python child processes) do not reliably accept verbatim paths: Git for
+/// Windows rewrites `--output \\?\...` to `//?/...` and fails with exit 128,
+/// and system `tar` mangles non-ASCII characters in absolute arguments.
+/// Plain canonical paths remain absolute and fully resolved, so containment
+/// and identity comparisons keep their meaning. The plain spelling is used
+/// only when it resolves back to the same canonical location, which keeps
+/// names that plain Win32 parsing would normalize (trailing dots/spaces)
+/// on their verbatim spelling.
+pub(crate) fn canonical_plain_path(path: &Path) -> Result<PathBuf> {
+    let canonical = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let rendered = canonical.to_string_lossy().into_owned();
+        let plain_candidate = if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else if let Some(drive) = rendered.strip_prefix(r"\\?\") {
+            drive.to_string()
+        } else {
+            return Ok(canonical);
+        };
+        if fs::canonicalize(&plain_candidate).ok().as_deref() == Some(canonical.as_path()) {
+            return Ok(PathBuf::from(plain_candidate));
+        }
+    }
+    Ok(canonical)
+}
+
 #[derive(Clone)]
 pub(crate) enum EnvironmentChange {
     Set {
@@ -306,7 +336,7 @@ impl CommandJournal {
         }
         semver::Version::parse(&source.selected_version)
             .context("release command source binding requires an exact selected version")?;
-        let artifact_root = fs::canonicalize(artifact_root)
+        let artifact_root = canonical_plain_path(artifact_root)
             .context("canonicalizing retained release artifact root")?;
         let root = artifact_root.join("commands");
         fs::create_dir(&root).context("release command journal must be newly owned")?;
@@ -521,7 +551,7 @@ pub(crate) fn reconcile_observations<T>(
     {
         bail!("{journal_name} observations do not match the complete ordered plan");
     }
-    let commands = fs::canonicalize(root)?.join("commands");
+    let commands = canonical_plain_path(root)?.join("commands");
     // begin() owns a fresh namespace. Reconcile disk, not only the returned
     // handles: an orphan intent or an unrelated entry must not disappear.
     if !fs::symlink_metadata(&commands)?.is_dir() {

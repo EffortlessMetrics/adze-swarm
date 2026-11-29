@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use tempfile::TempDir;
 
 use super::{
+    canonical_plain_path,
     installed_image::{InstalledImage, receipt_path},
     sha256_hex_file,
 };
@@ -151,7 +152,8 @@ impl Provenance {
         version: &str,
         ordered_crates: &[String],
     ) -> Result<Self> {
-        let source_root = fs::canonicalize(source_root).context("canonicalizing source root")?;
+        let source_root =
+            canonical_plain_path(source_root).context("canonicalizing source root")?;
         let root = if let Some(requested) = artifacts_out {
             let absolute = if requested.is_absolute() {
                 requested.to_path_buf()
@@ -159,7 +161,7 @@ impl Provenance {
                 std::env::current_dir()?.join(requested)
             };
             let parent =
-                fs::canonicalize(absolute.parent().context("artifact path has no parent")?)
+                canonical_plain_path(absolute.parent().context("artifact path has no parent")?)
                     .context("artifact parent must already exist")?;
             let name = absolute
                 .file_name()
@@ -176,7 +178,7 @@ impl Provenance {
                 .prefix("adze-release-artifacts-")
                 .tempdir()
                 .context("creating persistent release artifact directory")?;
-            if fs::canonicalize(owned.path())?.starts_with(&source_root) {
+            if canonical_plain_path(owned.path())?.starts_with(&source_root) {
                 bail!("temporary release artifacts must be outside the source workspace");
             }
             owned.keep()
@@ -292,12 +294,17 @@ impl Provenance {
         let gitlinks = source_gitlinks(&self.source_root, &commit)?;
         self.stage("source_snapshot")?;
         let archive_path = self.root.join("source.tar");
+        // Never pass the archive path to Git: Git for Windows rewrites a
+        // verbatim `--output \\?\...` argument to `//?/...` and exits 128.
+        // Redirect Git's stdout to a natively created file instead.
+        let archive_file =
+            File::create(&archive_path).context("creating exported source archive")?;
         let status = Command::new("git")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args(["archive", "--format=tar", "--output"])
-            .arg(&archive_path)
+            .args(["archive", "--format=tar"])
             .arg(&commit)
             .current_dir(&self.source_root)
+            .stdout(Stdio::from(archive_file))
             .status()
             .context("exporting exact source commit")?;
         if !status.success() {
@@ -336,9 +343,9 @@ impl Provenance {
             .context("source not captured")?;
         source.gitlinks_outside_selected_packages = false;
         source.selected_package_roots.clear();
-        let snapshot = fs::canonicalize(snapshot)?;
+        let snapshot = canonical_plain_path(snapshot)?;
         for (name, root) in package_roots {
-            let root = fs::canonicalize(root)?;
+            let root = canonical_plain_path(root)?;
             let relative = root.strip_prefix(&snapshot).with_context(|| {
                 format!("selected package `{name}` is outside the source snapshot")
             })?;
@@ -648,7 +655,7 @@ fn git_text(root: &Path, args: &[&str]) -> Result<String> {
 
 fn clean_source_identity(root: &Path) -> Result<(String, String)> {
     let top = git_text(root, &["rev-parse", "--show-toplevel"])?;
-    if fs::canonicalize(top)? != fs::canonicalize(root)? {
+    if canonical_plain_path(Path::new(&top))? != canonical_plain_path(root)? {
         bail!("source root must be the Git working-tree root");
     }
     let status = git_output(
