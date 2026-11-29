@@ -914,7 +914,9 @@ impl SyntaxTree {
         &self,
         language: &LanguageMetadata,
     ) -> Result<(), ChildValidationError> {
-        if language.field_schema_availability == FieldSchemaAvailability::Unavailable {
+        // Child facts are only transported by the complete-IR schema;
+        // a generated sidecar or unavailable schema cannot prove a pass.
+        if language.field_schema_availability != FieldSchemaAvailability::CompleteIr {
             return Err(ChildValidationError::SchemaUnavailable);
         }
         for index in 0..self.nodes.len() {
@@ -923,10 +925,7 @@ impl SyntaxTree {
                 continue;
             };
             let owner = record.grammar_id();
-            let Some(facts) = language.child_semantics(owner) else {
-                continue;
-            };
-            let mut children = Vec::new();
+            let mut unfielded: Vec<(NodeId, SymbolId)> = Vec::new();
             for edge_index in record.edge_range().as_range() {
                 let Some(edge) = self.edges.get(edge_index) else {
                     continue;
@@ -938,7 +937,30 @@ impl SyntaxTree {
                 let Some(child_record) = self.node_record(child) else {
                     continue;
                 };
-                let actual = child_record.grammar_id();
+                unfielded.push((child, child_record.grammar_id()));
+            }
+            let Some(facts) = language.child_semantics(owner) else {
+                // Absence of facts means the known kind admits no unfielded
+                // children. Error/missing and unknown/helper owners carry
+                // no canonical grant to check against, so they are skipped.
+                if record.flags().is_error()
+                    || record.flags().is_missing()
+                    || language.symbol_name(owner).is_none()
+                {
+                    continue;
+                }
+                if let Some((child, actual)) = unfielded.first().copied() {
+                    return Err(ChildValidationError::ChildNotGranted {
+                        parent,
+                        child,
+                        owner,
+                        actual,
+                    });
+                }
+                continue;
+            };
+            let mut children = Vec::new();
+            for (child, actual) in unfielded {
                 let admitted = facts
                     .target_kinds
                     .iter()
@@ -3358,8 +3380,13 @@ mod tests {
                 field_name: None,
                 alias_symbol_id: None,
                 children: vec![ParseNode {
+                    symbol: SymbolId(11),
+                    symbol_id: SymbolId(11),
+                    start_byte: 0,
+                    end_byte: 1,
+                    field_name: None,
+                    alias_symbol_id: None,
                     children: vec![leaf(1, 0), leaf(1, 1)],
-                    ..item(0, leaf(1, 0))
                 }],
             },
             0,
@@ -3370,6 +3397,60 @@ mod tests {
         assert!(matches!(
             many.validate_children(),
             Err(ChildValidationError::TooManyChildren { owner, .. }) if owner == SymbolId(11)
+        ));
+    }
+
+    #[test]
+    fn test_validate_children_rejects_child_under_childless_owner() {
+        let grammar = child_schema_grammar();
+        let table = ParseTable::default();
+        // num (1) is a terminal leaf: it admits no children at all, so a
+        // spurious word child under it must not pass by absence of facts.
+        let item = ParseNode {
+            symbol: SymbolId(11),
+            symbol_id: SymbolId(11),
+            start_byte: 0,
+            end_byte: 1,
+            field_name: None,
+            alias_symbol_id: None,
+            children: vec![ParseNode {
+                symbol: SymbolId(1),
+                symbol_id: SymbolId(1),
+                start_byte: 0,
+                end_byte: 1,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![ParseNode {
+                    symbol: SymbolId(2),
+                    symbol_id: SymbolId(2),
+                    start_byte: 0,
+                    end_byte: 1,
+                    field_name: None,
+                    alias_symbol_id: None,
+                    children: Vec::new(),
+                }],
+            }],
+        };
+        let doc = AdzeDocument::from_parse_result(
+            "1",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 1,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![item],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert!(matches!(
+            doc.validate_children(),
+            Err(ChildValidationError::ChildNotGranted { owner, actual, .. })
+                if owner == SymbolId(1) && actual == SymbolId(2)
         ));
     }
 

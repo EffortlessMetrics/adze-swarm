@@ -113,25 +113,31 @@ fn validate_node(
     }
     for child in &node.children {
         if let PatternChild::Node(child) = child {
-            if let Some(facts) = children.get(&node.symbol) {
-                if !admitted(child.symbol, &leaf_ids(&facts.targets), query) {
-                    return Err(super::QueryError::InvalidChild {
-                        owner: symbol_name(grammar, node.symbol),
-                        child: symbol_name(grammar, child.symbol),
-                    });
+            // An unfielded child pattern matches a tree child regardless
+            // of whether that child also carries a field, so admission
+            // comes from the unfielded carriers or any field carrier.
+            let mut carriers: Vec<(bool, bool)> = Vec::new();
+            if let Some(facts) = children.get(&node.symbol)
+                && admitted(child.symbol, &leaf_ids(&facts.targets), query)
+            {
+                carriers.push((facts.multiple, facts.required));
+            }
+            if let Some(owner_fields) = fields.get(&node.symbol) {
+                for facts in owner_fields.values() {
+                    if admitted(child.symbol, &leaf_ids(&facts.targets), query) {
+                        carriers.push((facts.multiple, facts.required));
+                    }
                 }
-                check_quantifier(node.symbol, child, facts.multiple, facts.required, grammar)?;
-            } else if !matches!(child.quantifier, super::ast::Quantifier::One) {
-                return Err(super::QueryError::InvalidQuantifier {
+            }
+            if carriers.is_empty() {
+                return Err(super::QueryError::InvalidChild {
                     owner: symbol_name(grammar, node.symbol),
                     child: symbol_name(grammar, child.symbol),
-                    quantifier: match child.quantifier {
-                        super::ast::Quantifier::Optional => "?",
-                        super::ast::Quantifier::Plus => "+",
-                        _ => "*",
-                    },
                 });
             }
+            let multiple = carriers.iter().any(|carrier| carrier.0);
+            let required = carriers.iter().all(|carrier| carrier.1);
+            check_quantifier(node.symbol, child, multiple, required, grammar)?;
             validate_node(child, grammar, query)?;
         }
     }
@@ -464,6 +470,31 @@ mod tests {
         ));
         // Permissive compile remains available for legacy patterns.
         assert!(compile_query("(item (num)+)", &grammar).is_ok());
+    }
+
+    #[test]
+    fn test_validated_query_rejects_child_under_childless_owner() {
+        let grammar = consumer_grammar();
+        // num is a terminal leaf: it admits no child nodes at all.
+        assert!(matches!(
+            compile_query_validated("(num (binary))", &grammar),
+            Err(QueryError::InvalidChild { .. })
+        ));
+    }
+
+    #[test]
+    fn test_validated_query_child_pattern_admitted_through_field_carrier() {
+        let grammar = consumer_grammar();
+        // bag admits item only through its `items:` field repeat carrier;
+        // an unfielded child pattern still matches that child in a tree,
+        // so the carrier must admit and quantify it.
+        assert!(compile_query_validated("(bag (item)+)", &grammar).is_ok());
+        assert!(compile_query_validated("(bag (item))", &grammar).is_ok());
+        // A kind admitted by neither children nor any field is rejected.
+        assert!(matches!(
+            compile_query_validated("(bag (binary))", &grammar),
+            Err(QueryError::InvalidChild { .. })
+        ));
     }
 
     #[test]
