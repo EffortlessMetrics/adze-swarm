@@ -1,5 +1,6 @@
 // Query AST representation
 use adze_ir::SymbolId;
+use indexmap::IndexMap;
 use std::collections::HashMap;
 use thiserror::Error;
 
@@ -34,10 +35,16 @@ pub struct Pattern {
 pub struct PatternNode {
     /// Symbol ID (node type)
     pub symbol: SymbolId,
-    /// Child patterns
+    /// Child patterns, in written sequence order. Field assertions added
+    /// through [`PatternNode::add_field`] appear here as
+    /// [`PatternChild::Field`], interleaved with unfielded children exactly
+    /// as written, so sequence matching preserves field/child order.
     pub children: Vec<PatternChild>,
-    /// Field assertions
-    pub fields: HashMap<String, PatternNode>,
+    /// Field assertions in written (insertion) order, mirroring the
+    /// [`PatternChild::Field`] entries in `children`. Kept for field-only
+    /// lookups; matchers skip entries already sequenced in `children`.
+    /// Re-adding a field replaces its pattern but keeps its first position.
+    pub fields: IndexMap<String, PatternNode>,
     /// Capture name (if this node is captured)
     pub capture: Option<u32>,
     /// Whether this is a named node
@@ -52,6 +59,15 @@ pub enum PatternChild {
     Node(PatternNode),
     Token(String),
     Anchor,
+    /// A `name: (node)` field assertion in sequence position: it matches
+    /// only a child carrying that field name, at this point in the child
+    /// sequence, rather than anywhere among the node's children.
+    Field {
+        /// Required field name on the matched child.
+        name: String,
+        /// Pattern the field child must match.
+        node: Box<PatternNode>,
+    },
 }
 
 /// Quantifiers for pattern nodes
@@ -203,7 +219,7 @@ impl PatternNode {
         PatternNode {
             symbol,
             children: Vec::new(),
-            fields: HashMap::new(),
+            fields: IndexMap::new(),
             capture: None,
             is_named,
             quantifier: Quantifier::One,
@@ -227,9 +243,16 @@ impl PatternNode {
         self.children.push(child);
     }
 
-    /// Add a field assertion
+    /// Add a field assertion at the current sequence position: it is
+    /// mirrored in `fields` and sequenced in `children` as
+    /// [`PatternChild::Field`], interleaved with any unfielded children
+    /// added before or after it.
     pub fn add_field(&mut self, field_name: String, node: PatternNode) {
-        self.fields.insert(field_name, node);
+        self.fields.insert(field_name.clone(), node.clone());
+        self.children.push(PatternChild::Field {
+            name: field_name,
+            node: Box::new(node),
+        });
     }
 }
 

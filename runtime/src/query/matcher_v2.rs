@@ -539,8 +539,15 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
-        // Check field assertions
+        // Check field assertions that are not already sequenced as
+        // `PatternChild::Field` in `children`; sequenced fields are matched
+        // below in written child order, not as unordered assertions.
         for (field_name, field_pattern) in &pattern.fields {
+            if pattern.children.iter().any(
+                |child| matches!(child, PatternChild::Field { name, .. } if name == field_name),
+            ) {
+                continue;
+            }
             // Find child with this field name
             let field_node = (0..node.child_count())
                 .filter_map(|index| node.child(index))
@@ -681,6 +688,11 @@ impl<'a> QueryMatcher<'a> {
                             PatternChild::Node(n)
                                 if matches!(n.quantifier, Quantifier::Optional | Quantifier::Star)
                         )
+                        || matches!(
+                            p,
+                            PatternChild::Field { node, .. }
+                                if matches!(node.quantifier, Quantifier::Optional | Quantifier::Star)
+                        )
                 })
                 .then_some(state);
         }
@@ -700,68 +712,24 @@ impl<'a> QueryMatcher<'a> {
                     )
                 })
                 .flatten(),
-            PatternChild::Node(pattern_node) => match pattern_node.quantifier {
-                Quantifier::One => self.match_single_child_candidate(
-                    pattern_node,
-                    pattern_children,
-                    parent,
-                    (pattern_idx, node_idx),
-                    state,
-                    anchored_next,
-                ),
-                Quantifier::Optional => self
-                    .match_single_child_candidate(
-                        pattern_node,
-                        pattern_children,
-                        parent,
-                        (pattern_idx, node_idx),
-                        state.clone(),
-                        anchored_next,
-                    )
-                    .or_else(|| {
-                        self.match_child_sequence_from(
-                            pattern_children,
-                            parent,
-                            pattern_idx + 1,
-                            node_idx,
-                            state,
-                            anchored_next,
-                        )
-                    }),
-                Quantifier::Plus => self.match_repeated_child_candidates(
-                    pattern_node,
-                    pattern_children,
-                    parent,
-                    (pattern_idx, node_idx),
-                    state,
-                    RepeatSearch {
-                        min_count: 1,
-                        anchored_next,
-                    },
-                ),
-                Quantifier::Star => self
-                    .match_repeated_child_candidates(
-                        pattern_node,
-                        pattern_children,
-                        parent,
-                        (pattern_idx, node_idx),
-                        state.clone(),
-                        RepeatSearch {
-                            min_count: 0,
-                            anchored_next,
-                        },
-                    )
-                    .or_else(|| {
-                        self.match_child_sequence_from(
-                            pattern_children,
-                            parent,
-                            pattern_idx + 1,
-                            node_idx,
-                            state,
-                            anchored_next,
-                        )
-                    }),
-            },
+            PatternChild::Node(pattern_node) => self.match_sequenced_child(
+                pattern_node,
+                None,
+                pattern_children,
+                parent,
+                (pattern_idx, node_idx),
+                state,
+                anchored_next,
+            ),
+            PatternChild::Field { name, node } => self.match_sequenced_child(
+                node,
+                Some(name.as_str()),
+                pattern_children,
+                parent,
+                (pattern_idx, node_idx),
+                state,
+                anchored_next,
+            ),
             PatternChild::Token(token) => self.match_token_candidate(
                 token,
                 pattern_children,
@@ -825,9 +793,94 @@ impl<'a> QueryMatcher<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn match_sequenced_child<'s, V>(
+        &self,
+        pattern_node: &PatternNode,
+        field_name: Option<&str>,
+        pattern_children: &[PatternChild],
+        parent: V,
+        position: (usize, usize),
+        state: MatchState<V>,
+        anchored_next: bool,
+    ) -> Option<MatchState<V>>
+    where
+        V: ViewNode<'s>,
+    {
+        let (pattern_idx, node_idx) = position;
+        match pattern_node.quantifier {
+            Quantifier::One => self.match_single_child_candidate(
+                pattern_node,
+                field_name,
+                pattern_children,
+                parent,
+                position,
+                state,
+                anchored_next,
+            ),
+            Quantifier::Optional => self
+                .match_single_child_candidate(
+                    pattern_node,
+                    field_name,
+                    pattern_children,
+                    parent,
+                    position,
+                    state.clone(),
+                    anchored_next,
+                )
+                .or_else(|| {
+                    self.match_child_sequence_from(
+                        pattern_children,
+                        parent,
+                        pattern_idx + 1,
+                        node_idx,
+                        state,
+                        anchored_next,
+                    )
+                }),
+            Quantifier::Plus => self.match_repeated_child_candidates(
+                pattern_node,
+                field_name,
+                pattern_children,
+                parent,
+                position,
+                state,
+                RepeatSearch {
+                    min_count: 1,
+                    anchored_next,
+                },
+            ),
+            Quantifier::Star => self
+                .match_repeated_child_candidates(
+                    pattern_node,
+                    field_name,
+                    pattern_children,
+                    parent,
+                    position,
+                    state.clone(),
+                    RepeatSearch {
+                        min_count: 0,
+                        anchored_next,
+                    },
+                )
+                .or_else(|| {
+                    self.match_child_sequence_from(
+                        pattern_children,
+                        parent,
+                        pattern_idx + 1,
+                        node_idx,
+                        state,
+                        anchored_next,
+                    )
+                }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn match_single_child_candidate<'s, V>(
         &self,
         pattern_node: &PatternNode,
+        field_name: Option<&str>,
         pattern_children: &[PatternChild],
         parent: V,
         position: (usize, usize),
@@ -843,6 +896,9 @@ impl<'a> QueryMatcher<'a> {
             .into_iter()
             .filter_map(|candidate_idx| {
                 let child = parent.child(candidate_idx)?;
+                if field_name.is_some_and(|name| child.field_name() != Some(name)) {
+                    return None;
+                }
                 self.match_child_node_once(pattern_node, child, state.clone())
                     .and_then(|next_state| {
                         self.match_child_sequence_from(
@@ -858,9 +914,11 @@ impl<'a> QueryMatcher<'a> {
             .next()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn match_repeated_child_candidates<'s, V>(
         &self,
         pattern_node: &PatternNode,
+        field_name: Option<&str>,
         pattern_children: &[PatternChild],
         parent: V,
         position: (usize, usize),
@@ -877,6 +935,7 @@ impl<'a> QueryMatcher<'a> {
             .find_map(|candidate_idx| {
                 self.match_repeated_child_node(
                     pattern_node,
+                    field_name,
                     pattern_children,
                     parent,
                     (position.0, candidate_idx),
@@ -935,9 +994,11 @@ impl<'a> QueryMatcher<'a> {
         self.match_node(&single, node, &mut state).then_some(state)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn match_repeated_child_node<'s, V>(
         &self,
         pattern_node: &PatternNode,
+        field_name: Option<&str>,
         pattern_children: &[PatternChild],
         parent: V,
         position: (usize, usize),
@@ -956,6 +1017,9 @@ impl<'a> QueryMatcher<'a> {
             let Some(child) = parent.child(cursor) else {
                 break;
             };
+            if field_name.is_some_and(|name| child.field_name() != Some(name)) {
+                break;
+            }
             let Some(next_state) =
                 self.match_child_node_once(pattern_node, child, last_state.clone())
             else {
@@ -1648,6 +1712,99 @@ mod tests {
         let matches = matcher.matches(&root);
 
         assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn test_field_child_interleaving_order_is_enforced() {
+        // Pattern: unfielded identifier, then field `value`, then identifier.
+        // Tree has the field child before the identifiers, so the written
+        // sequence cannot match in child order.
+        let mut pattern = PatternNode::new(SymbolId(0), true);
+        pattern.add_child(PatternChild::Node(
+            PatternNode::new(SymbolId(1), true).with_capture(0),
+        ));
+        pattern.add_field(
+            "value".to_string(),
+            PatternNode::new(SymbolId(2), true).with_capture(0),
+        );
+        pattern.add_child(PatternChild::Node(
+            PatternNode::new(SymbolId(1), true).with_capture(0),
+        ));
+        let query = query_with_root(pattern);
+        let root = make_root(
+            vec![
+                make_field_node(2, 0, 1, "value"),
+                make_node(1, 2, 3),
+                make_node(1, 4, 5),
+            ],
+            5,
+        );
+        let metadata = test_symbol_metadata();
+        let matcher = QueryMatcher::new(&query, "1 a b", &metadata);
+        assert!(matcher.matches(&root).is_empty());
+    }
+
+    #[test]
+    fn test_field_child_interleaving_in_order_matches_in_sequence() {
+        let mut pattern = PatternNode::new(SymbolId(0), true);
+        pattern.add_child(PatternChild::Node(
+            PatternNode::new(SymbolId(1), true).with_capture(0),
+        ));
+        pattern.add_field(
+            "value".to_string(),
+            PatternNode::new(SymbolId(2), true).with_capture(0),
+        );
+        pattern.add_child(PatternChild::Node(
+            PatternNode::new(SymbolId(1), true).with_capture(0),
+        ));
+        let query = query_with_root(pattern);
+        let root = make_root(
+            vec![
+                make_node(1, 0, 1),
+                make_field_node(2, 2, 3, "value"),
+                make_node(1, 4, 5),
+            ],
+            5,
+        );
+        let metadata = test_symbol_metadata();
+        let matcher = QueryMatcher::new(&query, "a 1 b", &metadata);
+        let matches = matcher.matches(&root);
+        assert_eq!(matches.len(), 1);
+        let starts: Vec<usize> = matches[0]
+            .captures
+            .iter()
+            .map(|capture| capture.node.start_byte)
+            .collect();
+        assert_eq!(starts, [0, 2, 4]);
+    }
+
+    #[test]
+    fn test_optional_field_child_can_be_skipped_in_sequence() {
+        let mut pattern = PatternNode::new(SymbolId(0), true);
+        pattern.add_child(PatternChild::Node(
+            PatternNode::new(SymbolId(1), true).with_capture(0),
+        ));
+        pattern.add_field(
+            "value".to_string(),
+            PatternNode::new(SymbolId(2), true)
+                .with_capture(0)
+                .with_quantifier(Quantifier::Optional),
+        );
+        pattern.add_child(PatternChild::Node(
+            PatternNode::new(SymbolId(1), true).with_capture(0),
+        ));
+        let query = query_with_root(pattern);
+        let root = make_root(vec![make_node(1, 0, 1), make_node(1, 2, 3)], 3);
+        let metadata = test_symbol_metadata();
+        let matcher = QueryMatcher::new(&query, "a b", &metadata);
+        let matches = matcher.matches(&root);
+        assert_eq!(matches.len(), 1);
+        let starts: Vec<usize> = matches[0]
+            .captures
+            .iter()
+            .map(|capture| capture.node.start_byte)
+            .collect();
+        assert_eq!(starts, [0, 2]);
     }
 
     #[test]
