@@ -83,6 +83,21 @@ fn positive_real_selection_executes_and_receipt_binds_identity() {
 }
 
 #[test]
+fn nocapture_is_forwarded_and_does_not_change_selection() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact --nocapture"),
+        "nocapture.txt",
+    ))
+    .expect("--nocapture must be accepted as display-only");
+    assert_eq!(receipt.selected_test_ids, vec!["alpha::real_canary"]);
+    assert_eq!(receipt.counts.executed, 1);
+    assert_eq!(receipt.counts.passed, 1);
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    assert!(raw.contains("--nocapture"), "{raw}");
+    receipt.validate_against_output(&raw).unwrap();
+}
+
+#[test]
 fn test_retained_output_cannot_overwrite_existing_evidence() {
     let spec = spec(
         manifest_command("alpha::real_canary -- --exact"),
