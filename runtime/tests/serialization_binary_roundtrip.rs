@@ -185,6 +185,38 @@ fn binary_deserialize_decodes_deeply_nested_tree() {
 }
 
 #[test]
+fn binary_deserialize_rejects_invalid_byte_range() {
+    let format = BinaryFormat {
+        node_types: vec!["program".to_string()],
+        field_names: Vec::new(),
+        tree_data: encode_node(0, FLAG_NAMED, None, 10, 2, &[]),
+    };
+    assert_eq!(
+        format.deserialize().unwrap_err(),
+        BinaryDecodeError::InvalidByteRange { start: 10, end: 2 }
+    );
+}
+
+#[test]
+fn binary_deserialize_rejects_excessive_depth() {
+    // One level past the decoder cap: the payload must be rejected, not
+    // decoded into a tree whose recursive drop overflows the stack.
+    let mut data = encode_node(0, FLAG_NAMED, None, 0, 0, &[]);
+    for _ in 0..4096 {
+        data = encode_node(0, FLAG_NAMED, None, 0, 0, &[data]);
+    }
+    let format = BinaryFormat {
+        node_types: vec!["program".to_string()],
+        field_names: Vec::new(),
+        tree_data: data,
+    };
+    assert_eq!(
+        format.deserialize().unwrap_err(),
+        BinaryDecodeError::DepthLimitExceeded(4096)
+    );
+}
+
+#[test]
 fn binary_deserialize_rejects_trailing_bytes() {
     let mut format = sample_format();
     format.tree_data.push(0xFF);

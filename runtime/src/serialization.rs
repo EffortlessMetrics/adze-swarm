@@ -741,7 +741,27 @@ pub enum BinaryDecodeError {
     /// Bytes remained after the root node was decoded.
     #[error("binary tree data has {0} trailing byte(s) after the root node")]
     TrailingBytes(usize),
+    /// A node claimed a byte range whose end precedes its start.
+    #[error("binary node has invalid byte range {start}..{end}")]
+    InvalidByteRange {
+        /// Start byte offset of the node.
+        start: usize,
+        /// End byte offset of the node.
+        end: usize,
+    },
+    /// The tree nested deeper than the decoder allows.
+    #[error("binary tree nesting exceeds the maximum depth of {0}")]
+    DepthLimitExceeded(usize),
 }
+
+/// Maximum nesting depth accepted by [`BinaryFormat::deserialize`].
+///
+/// Decoding itself is iterative, but the decoded [`SerializedNode`] tree
+/// drops recursively, so an unbounded crafted payload could overflow the
+/// call stack when the returned tree is dropped. The cap keeps decode and
+/// drop within a stack budget verified well below the overflow point,
+/// while staying far above depths the recursive encoder can produce.
+const MAX_BINARY_TREE_DEPTH: usize = 4096;
 
 impl BinaryFormat {
     /// Decode this binary format back into a [`SerializedNode`] tree.
@@ -760,8 +780,10 @@ impl BinaryFormat {
     /// # Errors
     ///
     /// Returns [`BinaryDecodeError`] for empty, truncated, or trailing
-    /// data and for unknown node-type/field ids or flag bits. Decoding is
-    /// iterative, so nesting depth is bounded by heap, not the call stack.
+    /// data, for unknown node-type/field ids or flag bits, for a node byte
+    /// range whose end precedes its start, and for nesting deeper than
+    /// `MAX_BINARY_TREE_DEPTH`. Decoding is iterative, but the returned
+    /// tree drops recursively, so depth is capped rather than heap-bound.
     pub fn deserialize(&self) -> Result<SerializedNode, BinaryDecodeError> {
         if self.tree_data.is_empty() {
             return Err(BinaryDecodeError::EmptyInput);
@@ -792,6 +814,9 @@ impl BinaryFormat {
                 continue;
             }
             top.remaining -= 1;
+            if stack.len() >= MAX_BINARY_TREE_DEPTH {
+                return Err(BinaryDecodeError::DepthLimitExceeded(MAX_BINARY_TREE_DEPTH));
+            }
             let (node, child_count) = self.read_node_header(&mut reader)?;
             stack.push(Frame {
                 node,
@@ -827,6 +852,12 @@ impl BinaryFormat {
         };
         let start_byte = usize::try_from(reader.read_u32()?).unwrap_or(usize::MAX);
         let end_byte = usize::try_from(reader.read_u32()?).unwrap_or(usize::MAX);
+        if end_byte < start_byte {
+            return Err(BinaryDecodeError::InvalidByteRange {
+                start: start_byte,
+                end: end_byte,
+            });
+        }
         let child_count = usize::from(reader.read_u16()?);
         let node = SerializedNode {
             kind,
