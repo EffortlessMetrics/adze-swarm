@@ -409,17 +409,16 @@ mod tests {
         let _language = super::grammar::language();
     }
 
-    /// Whitespace is declared as an extra, so spacing around tokens must not
-    /// produce lexical errors and must not be absorbed into token spans
-    /// (span contract: the `;` token text stays `";"`, covered by the
-    /// golden canary `canary_expression.js` = `";\n"`).
-    fn parse_errors(source: &str) -> Vec<String> {
+    fn parse_outcome(source: &str) -> (bool, Vec<String>) {
         let mut parser = Parser::new();
         parser
             .set_language(super::grammar::language())
             .expect("failed to construct adze-javascript language");
         let result = parser.parse_bytes(source.as_bytes());
-        result.errors.iter().map(|e| format!("{e:?}")).collect()
+        (
+            result.root.is_some(),
+            result.errors.iter().map(|e| format!("{e:?}")).collect(),
+        )
     }
 
     /// Witness for the non-claim in this crate's README: declarations are
@@ -436,26 +435,34 @@ mod tests {
             "let x = 1;",
             "var a, b;",
         ] {
+            let (has_root, errors) = parse_outcome(source);
             assert!(
-                !parse_errors(source).is_empty(),
-                "non-claim witness: {source:?} is currently rejected; \
-                 if this now parses, update README.md and replace this witness \
-                 with positive declaration tests (including comma separation)"
+                !errors.is_empty() && !has_root,
+                "non-claim witness: {source:?} currently returns no root with \
+                 errors; if this now parses, update README.md and replace this \
+                 witness with positive declaration tests (including comma \
+                 separation)"
             );
         }
     }
 
     /// Witness: there is no assignment `Expression` variant, and
-    /// `x = 1;` is currently rejected through `pure_parser`.
+    /// `x = 1;` produces `ParseError`s through `pure_parser` (a bare
+    /// `Program` root may still be returned; no assignment is represented).
     #[test]
     fn test_assignment_not_claimed_witness() {
+        let (_has_root, errors) = parse_outcome("x = 1;");
         assert!(
-            !parse_errors("x = 1;").is_empty(),
-            "non-claim witness: `x = 1;` is currently rejected; \
-             if this now parses, update README.md and add positive tests"
+            !errors.is_empty(),
+            "non-claim witness: `x = 1;` currently produces parse errors; \
+             if this now parses cleanly, update README.md and add positive tests"
         );
     }
 
+    /// Whitespace is declared as an extra, so spacing around tokens must not
+    /// produce lexical errors and must not be absorbed into token spans
+    /// (span contract: the `;` token text stays `";"`, covered by the
+    /// golden canary `canary_expression.js` = `";\n"`).
     #[test]
     fn test_whitespace_variants_parse_without_errors() {
         for source in [";\n", "; ;", ";\n", "  ;  ", "; ;\n", ";;", "; ;;"] {

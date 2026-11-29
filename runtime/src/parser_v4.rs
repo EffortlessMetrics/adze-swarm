@@ -444,7 +444,8 @@ impl Parser {
     }
 
     /// Deterministic start symbol for a partial tree: explicit grammar
-    /// start, then the parse table's start, then the first rule's LHS.
+    /// start, then the parse table's start, then the grammar's start,
+    /// then the first rule's LHS.
     /// `SymbolId(0)` is EOF/ERROR and is never a valid root.
     fn partial_root_symbol(&self) -> Option<SymbolId> {
         if let Some(start) = self
