@@ -265,7 +265,10 @@ impl StaticLanguageGenerator {
                 let mut refs: Vec<serde_json::Value> = subtype_schema
                     .get(symbol_id)
                     .map(|targets| {
-                        targets.iter().map(&type_ref).collect::<Vec<serde_json::Value>>()
+                        targets
+                            .iter()
+                            .map(&type_ref)
+                            .collect::<Vec<serde_json::Value>>()
                     })
                     .unwrap_or_default()
                     .into_iter()
