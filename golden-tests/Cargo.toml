@@ -10,13 +10,15 @@ anyhow.workspace = true
 sha2 = "0.10"
 adze-python = { path = "../grammars/python", optional = true }
 adze-javascript = { path = "../grammars/javascript", optional = true }
+adze-go = { path = "../grammars/go", optional = true }
 adze = { path = "../runtime", optional = true }
 
 [features]
 default = []
 python-grammar = ["adze-python", "adze"]
 javascript-grammar = ["adze-javascript", "adze"]
-all-grammars = ["python-grammar", "javascript-grammar"]
+go-grammar = ["adze-go", "adze"]
+all-grammars = ["python-grammar", "javascript-grammar", "go-grammar"]
 
 [dev-dependencies]
 adze-tool = { path = "../tool" }

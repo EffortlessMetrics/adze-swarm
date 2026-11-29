@@ -16,6 +16,9 @@ golden-tests/
 ├── javascript/
 │   ├── fixtures/        # JavaScript source files to parse
 │   └── expected/        # Expected S-expressions and hashes
+├── go/
+│   ├── fixtures/        # Go source files to parse
+│   └── expected/        # Expected S-expressions and hashes
 ├── generate_references.sh  # Script to generate reference outputs
 └── src/lib.rs           # Test harness
 ```
@@ -84,6 +87,18 @@ minimal canary that must parse and match a checked-in S-expression + SHA-256.
 
 ```bash
 cargo test -p adze-golden-tests javascript_canary_expression_golden --features javascript-grammar -- --nocapture
+```
+
+The `go/fixtures/canary_declaration.go` fixture (`package main` plus
+`var answer int`) is validated by `go_canary_declaration_golden` in strict
+mode under `--features go-grammar`. It asserts the native root is
+`SourceFile` spanning the whole fixture with `PackageClause` and
+`VarDeclaration` nodes and no errors, then compares the checked-in
+S-expression + SHA-256. This is an Adze-generated baseline, not independent
+Tree-sitter parity and not a stability promotion for the bundled Go grammar.
+
+```bash
+cargo test -p adze-golden-tests go_canary_declaration_golden --features go-grammar -- --nocapture
 ```
 
 ### Language syntax projection and native provenance
