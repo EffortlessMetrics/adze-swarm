@@ -128,6 +128,7 @@ pub struct TsLexerHost<'a> {
     end_mark: usize,
     token_start: usize,
     end_marked: bool,
+    consumed_non_skipped: bool,
 }
 
 impl<'a> TsLexerHost<'a> {
@@ -168,13 +169,17 @@ impl<'a> TsLexerHost<'a> {
         if wrapper.host.pos < wrapper.host.input.len() {
             wrapper.host.pos += 1;
             if skip {
-                // Only leading skips (before any token byte) move the start.
-                if wrapper.host.end_mark <= wrapper.host.token_start {
+                // Only leading skips (before any token byte and before an
+                // explicit end) move the start.
+                if !wrapper.host.consumed_non_skipped && !wrapper.host.end_marked {
                     wrapper.host.token_start = wrapper.host.pos;
                     wrapper.host.end_mark = wrapper.host.pos;
                 }
-            } else if !wrapper.host.end_marked {
-                wrapper.host.end_mark = wrapper.host.pos;
+            } else {
+                wrapper.host.consumed_non_skipped = true;
+                if !wrapper.host.end_marked {
+                    wrapper.host.end_mark = wrapper.host.pos;
+                }
             }
         }
         wrapper.refresh_lookahead();
@@ -269,6 +274,7 @@ impl GrammarLexer {
                 end_mark: pos,
                 token_start: pos,
                 end_marked: false,
+                consumed_non_skipped: false,
             },
         };
         wrapper.refresh_lookahead();
@@ -285,6 +291,7 @@ impl GrammarLexer {
             let saved_end = wrapper.host.end_mark;
             let saved_start = wrapper.host.token_start;
             let saved_marked = wrapper.host.end_marked;
+            let saved_consumed = wrapper.host.consumed_non_skipped;
             let instance = lang
                 .external_scanner
                 .create
@@ -325,6 +332,7 @@ impl GrammarLexer {
             wrapper.host.end_mark = saved_end;
             wrapper.host.token_start = saved_start;
             wrapper.host.end_marked = saved_marked;
+            wrapper.host.consumed_non_skipped = saved_consumed;
             wrapper.lexer.result_symbol = 0;
             wrapper.refresh_lookahead();
         }
@@ -515,6 +523,19 @@ mod tests {
         (lexer.advance)(lexer, true);
         (lexer.advance)(lexer, false);
         (lexer.mark_end)(lexer);
+        lexer.result_symbol = 1;
+        true
+    }
+
+    extern "C" fn stub_scanner_scan_mark_advance_then_skip(
+        _scanner: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _valid_symbols: *const bool,
+    ) -> bool {
+        let lexer = unsafe { &mut *lexer };
+        (lexer.mark_end)(lexer);
+        (lexer.advance)(lexer, false);
+        (lexer.advance)(lexer, true);
         lexer.result_symbol = 1;
         true
     }
@@ -721,6 +742,34 @@ mod tests {
     }
 
     #[test]
+    fn external_scanner_skip_after_non_skipped_advance_preserves_marked_range() {
+        let _lock = SCANNER_TEST_LOCK.lock().unwrap();
+        let symbol_map = [40u16, 41u16];
+        let lang = external_test_language_with_scan(
+            &symbol_map,
+            Some(stub_scanner_scan_mark_advance_then_skip),
+        );
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let token = lexer
+            .next(
+                "a b",
+                0,
+                LexMode {
+                    lex_state: 0,
+                    external_lex_state: 1,
+                },
+                &[false, true],
+            )
+            .expect("valid external token must be accepted");
+        assert_eq!(token.kind, 41);
+        assert_eq!(
+            (token.start, token.end),
+            (0, 0),
+            "skip after a non-skipped advance must not move start or replace explicit end"
+        );
+    }
+
+    #[test]
     fn get_column_tracks_newlines_and_crlf() {
         let mut wrapper = TSLexerWrapper {
             lexer: TSLexer {
@@ -739,6 +788,7 @@ mod tests {
                 end_mark: 0,
                 token_start: 0,
                 end_marked: false,
+                consumed_non_skipped: false,
             },
         };
         assert_eq!(TsLexerHost::get_column(&mut wrapper.lexer as *mut _), 2);
@@ -767,6 +817,7 @@ mod tests {
                 end_mark: 0,
                 token_start: 0,
                 end_marked: false,
+                consumed_non_skipped: false,
             },
         };
         assert!(TsLexerHost::is_at_included_range_start(
