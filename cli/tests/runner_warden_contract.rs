@@ -210,6 +210,39 @@ fn test_terminal_frame_rejects_truncation_bad_checksum_and_wrong_nonce() {
     assert!(decode_terminal(&trailing, &[7u8; 16]).is_err());
 }
 
+#[test]
+fn test_pid_reuse_stale_identity_does_not_signal_current_occupant() {
+    // Race window: a PID captured before exit may name a different process
+    // after reuse. Signalling must bind to (pid, start_time) via pidfd, so a
+    // stale start_time (the previous incarnation) must never signal the
+    // process now occupying that PID, while the exact identity must.
+    let mut occupant = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = occupant.id() as i32;
+    let start = runner_warden::process_start_time(pid).expect("occupant start_time");
+    let stale = start.wrapping_add(1);
+    assert_eq!(
+        runner_warden::kill_verified_process(pid, stale),
+        runner_warden::VerifiedKill::IdentityMismatch,
+        "stale (pre-reuse) identity must not signal current occupant"
+    );
+    assert!(
+        occupant.try_wait().unwrap().is_none(),
+        "current occupant was killed through a stale PID identity"
+    );
+    assert_eq!(
+        runner_warden::kill_verified_process(pid, start),
+        runner_warden::VerifiedKill::Signalled
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if occupant.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "pidfd-signalled occupant lived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn fake_warden(temp: &tempfile::TempDir, script: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = temp.path().join("fake-warden.sh");

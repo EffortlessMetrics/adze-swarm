@@ -11,6 +11,20 @@
 //! missing, truncated, contradictory or non-exhausted evidence is an error,
 //! never a success and never a positive cache-cleanup receipt.
 //!
+//! PID-reuse hardening: a bare PID is never signalled. Every custody kill
+//! binds to a `(pid, start_time)` identity read from `/proc/<pid>/stat`,
+//! opens a `pidfd` for that incarnation, re-verifies the start time, and
+//! only then sends `SIGKILL` through `pidfd_send_signal`. A PID recycled
+//! between scan and kill therefore names a different start time, and a
+//! pidfd for a dead incarnation yields `ESRCH` instead of signalling the
+//! new occupant. There is no `kill(pid)`/`kill(-pgid)` fallback.
+//!
+//! Fallback (fail-closed): where `pidfd_open`/`pidfd_send_signal` is
+//! unavailable (`ENOSYS`/`EINVAL`, pre-5.3 kernel or seccomp), the warden
+//! marks custody degraded, never claims descendant exhaustion, and the
+//! parent returns an error (`NotExhausted`/`Failed`). It does not fall
+//! back to raw-PID signalling.
+//!
 //! This backend is not yet wired into the production static-runner capture
 //! path and does not enable cache admission. On non-Linux platforms the same
 //! entry points return [`WardenError::Unsupported`]; Windows keeps its own
@@ -395,33 +409,201 @@ fn decode_request(bytes: &[u8]) -> Result<RequestCodec, WardenError> {
     })
 }
 
+/// One process incarnation. `start_time` is field 22 of
+/// `/proc/<pid>/stat` (clock ticks since boot); `(pid, start_time)` is
+/// unique for the boot lifetime even when the PID number is recycled.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcIdentity {
+    pid: i32,
+    ppid: i32,
+    pgrp: i32,
+    start_time: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_proc_stat(pid: i32, stat: &str) -> Option<ProcIdentity> {
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // fields[0]=state(3), [1]=ppid(4), [2]=pgrp(5), [19]=starttime(22).
+    Some(ProcIdentity {
+        pid,
+        ppid: fields.get(1)?.parse().ok()?,
+        pgrp: fields.get(2)?.parse().ok()?,
+        start_time: fields.get(19)?.parse().ok()?,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn proc_identity(pid: i32) -> Option<ProcIdentity> {
+    parse_proc_stat(
+        pid,
+        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
+    )
+}
+
+/// Start time of the current occupant of `pid`, for identity binding.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_start_time(pid: i32) -> Option<u64> {
+    proc_identity(pid).map(|identity| identity.start_time)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VerifiedKill {
+    Signalled,
+    AlreadyGone,
+    IdentityMismatch,
+    Unsupported,
+    Failed,
+}
+
+#[cfg(target_os = "linux")]
+struct Pidfd(std::ffi::c_int);
+
+#[cfg(target_os = "linux")]
+impl Pidfd {
+    fn open(pid: i32) -> Result<Self, VerifiedKill> {
+        // SAFETY: scalar syscall; a negative return reports errno.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        if fd < 0 {
+            return Err(match io::Error::last_os_error().raw_os_error() {
+                Some(code) if code == libc::ENOSYS || code == libc::EINVAL => {
+                    VerifiedKill::Unsupported
+                }
+                Some(code) if code == libc::ESRCH => VerifiedKill::AlreadyGone,
+                _ => VerifiedKill::Failed,
+            });
+        }
+        Ok(Self(fd as std::ffi::c_int))
+    }
+
+    fn kill(&self) -> Result<(), VerifiedKill> {
+        // SAFETY: pidfd refers to the pinned incarnation; null info is valid.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.0,
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0u32,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        Err(match io::Error::last_os_error().raw_os_error() {
+            Some(code) if code == libc::ESRCH => VerifiedKill::AlreadyGone,
+            Some(code) if code == libc::ENOSYS || code == libc::EINVAL => VerifiedKill::Unsupported,
+            _ => VerifiedKill::Failed,
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Pidfd {
+    fn drop(&mut self) {
+        // SAFETY: this pidfd is owned exactly once.
+        unsafe { libc::close(self.0) };
+    }
+}
+
+/// Signal exactly the incarnation named by `(pid, expected_start_time)`.
+/// Never signals by bare PID: the identity is checked, a pidfd is opened
+/// for that incarnation, the identity is re-checked after the open (the
+/// PID may have been recycled in between), and only the pidfd is used.
+#[cfg(target_os = "linux")]
+pub(crate) fn kill_verified_process(pid: i32, expected_start_time: u64) -> VerifiedKill {
+    let Some(identity) = proc_identity(pid) else {
+        return VerifiedKill::AlreadyGone;
+    };
+    if identity.start_time != expected_start_time {
+        return VerifiedKill::IdentityMismatch;
+    }
+    let pidfd = match Pidfd::open(pid) {
+        Ok(pidfd) => pidfd,
+        Err(outcome) => return outcome,
+    };
+    match proc_identity(pid) {
+        Some(current) if current.start_time == expected_start_time => {}
+        Some(_) => return VerifiedKill::IdentityMismatch,
+        None => return VerifiedKill::AlreadyGone,
+    }
+    match pidfd.kill() {
+        Ok(()) => VerifiedKill::Signalled,
+        Err(outcome) => outcome,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn adopted_children(warden_pid: i32) -> Vec<i32> {
-    let mut children = Vec::new();
+    scan_identities(Some(warden_pid), None)
+        .into_iter()
+        .map(|identity| identity.pid)
+        .collect()
+}
+
+/// All custody targets: adopted children of the warden plus any process
+/// still in the leader's process group, each with its verified identity.
+#[cfg(target_os = "linux")]
+fn scan_identities(warden_pid: Option<i32>, leader_pgrp: Option<i32>) -> Vec<ProcIdentity> {
+    let mut targets = Vec::new();
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return children;
+        return targets;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|text| text.parse::<i32>().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|text| text.parse::<i32>().ok())
+        else {
             continue;
         };
-        if pid == warden_pid {
+        if Some(pid) == warden_pid {
             continue;
         }
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        let Some((_, rest)) = stat.rsplit_once(") ") else {
+        let Some(identity) = parse_proc_stat(pid, &stat) else {
             continue;
         };
-        let mut fields = rest.split_whitespace();
-        let _state = fields.next();
-        if fields.next().and_then(|ppid| ppid.parse::<i32>().ok()) == Some(warden_pid) {
-            children.push(pid);
+        let adopted = warden_pid == Some(identity.ppid);
+        let in_leader_group = leader_pgrp == Some(identity.pgrp);
+        if adopted || in_leader_group {
+            targets.push(identity);
         }
     }
-    children
+    targets
+}
+
+/// Kill every custody target through its verified pidfd identity.
+/// Returns `false` when pidfd custody is degraded (unavailable/failed),
+/// in which case callers must not claim exhaustion (fail-closed).
+#[cfg(target_os = "linux")]
+fn kill_custody_targets(warden_pid: i32, leader: Option<ProcIdentity>) -> bool {
+    let mut healthy = true;
+    let leader_pid = leader.map(|identity| identity.pid);
+    if let Some(leader) = leader {
+        match kill_verified_process(leader.pid, leader.start_time) {
+            VerifiedKill::Signalled
+            | VerifiedKill::AlreadyGone
+            | VerifiedKill::IdentityMismatch => {}
+            VerifiedKill::Unsupported | VerifiedKill::Failed => healthy = false,
+        }
+    }
+    for identity in scan_identities(Some(warden_pid), leader_pid) {
+        if Some(identity.pid) == leader_pid {
+            continue;
+        }
+        match kill_verified_process(identity.pid, identity.start_time) {
+            VerifiedKill::Signalled
+            | VerifiedKill::AlreadyGone
+            | VerifiedKill::IdentityMismatch => {}
+            VerifiedKill::Unsupported | VerifiedKill::Failed => healthy = false,
+        }
+    }
+    healthy
 }
 
 #[cfg(target_os = "linux")]
@@ -528,6 +710,16 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
         }
     };
     let leader_pid = leader.id() as i32;
+    let leader_identity = proc_identity(leader_pid);
+    // Fail closed when pidfd custody is unavailable for a live leader:
+    // report Failed (the leader still receives PDEATHSIG when this warden
+    // exits) rather than ever signalling by raw PID.
+    if let Some(identity) = leader_identity
+        && matches!(Pidfd::open(identity.pid), Err(VerifiedKill::Unsupported))
+    {
+        write_terminal(&mut terminal_file, &failed(TerminalKind::Failed, false))?;
+        return Ok(0);
+    }
     let warden_pid = unsafe { libc::getpid() };
     let started = Instant::now();
     let total_deadline = started.checked_add(codec.total_timeout);
@@ -537,6 +729,7 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
     let mut cleanup_deadline: Option<Instant> = None;
     let mut empty_since: Option<Instant> = None;
     let mut exhausted = false;
+    let mut custody_degraded = false;
     loop {
         // Reap every available child, including cloned children (__WALL).
         // The reap loop itself is the exhaustion probe: a second wait call
@@ -570,24 +763,26 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
             && total_deadline.is_some_and(|deadline| now >= deadline)
         {
             kind = TerminalKind::Deadline;
-            // SAFETY: leader_pid is our unreaped-or-live leader group.
-            unsafe { libc::kill(-leader_pid, libc::SIGKILL) };
+            if !kill_custody_targets(warden_pid, leader_identity) {
+                custody_degraded = true;
+            }
             cleanup_deadline = now.checked_add(codec.cleanup_timeout);
         }
         if leader_raw.is_some() && cleanup_deadline.is_none() {
-            // SAFETY: the leader's group identity is retained while any
-            // member lives; ESRCH on an empty group is expected.
-            unsafe { libc::kill(-leader_pid, libc::SIGKILL) };
+            if !kill_custody_targets(warden_pid, leader_identity) {
+                custody_degraded = true;
+            }
             cleanup_deadline = now.checked_add(codec.cleanup_timeout);
         }
         if leader_raw.is_some() || kind == TerminalKind::Deadline {
-            for child in adopted_children(warden_pid) {
-                if child != leader_pid {
-                    // SAFETY: child was verified as our adopted descendant.
-                    unsafe { libc::kill(child, libc::SIGKILL) };
-                }
+            if !kill_custody_targets(warden_pid, leader_identity) {
+                custody_degraded = true;
             }
-            if leader_raw.is_some() && reap_echild && adopted_children(warden_pid).is_empty() {
+            if leader_raw.is_some()
+                && !custody_degraded
+                && reap_echild
+                && adopted_children(warden_pid).is_empty()
+            {
                 let since = empty_since.get_or_insert(now);
                 if now.duration_since(*since) >= Duration::from_millis(25) {
                     exhausted = true;
@@ -609,10 +804,7 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
     // Best-effort final kill so a non-exhausted report never leaves our
     // adopted children running merely because the report is being written.
     if !exhausted {
-        unsafe { libc::kill(-leader_pid, libc::SIGKILL) };
-        for child in adopted_children(warden_pid) {
-            unsafe { libc::kill(child, libc::SIGKILL) };
-        }
+        let _ = kill_custody_targets(warden_pid, leader_identity);
     }
     let _ = leader.try_wait();
     let terminal = Terminal {
