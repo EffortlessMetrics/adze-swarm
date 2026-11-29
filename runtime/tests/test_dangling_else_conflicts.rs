@@ -193,8 +193,8 @@ fn verify_conflict_preservation_behavior() {
 
 #[cfg(all(feature = "pure-rust", feature = "glr"))]
 #[test]
-#[ignore = "#877: generated dangling_else lexer rejects keyword input; table-cell proof lives in glr_conflict_matrix until runtime selected-tree row is unblocked"]
 fn generated_dangling_else_selects_nearest_else_and_records_ambiguity() {
+    use adze::glr_parser::SelectionReason;
     use adze_example::dangling_else::grammar::{self, Statement};
 
     let input = "if a then if b then other else other";
@@ -224,17 +224,41 @@ fn generated_dangling_else_selects_nearest_else_and_records_ambiguity() {
         0..input.len(),
         "selected document tree should cover the full input"
     );
-    assert!(
-        !document.ambiguities().is_empty(),
-        "dangling-else document should record retained ambiguity alternatives"
+    assert_eq!(
+        document.ambiguities().len(),
+        1,
+        "dangling-else document should record exactly one ambiguity site"
     );
     let ambiguity = &document.ambiguities()[0];
+    assert_eq!(ambiguity.span, 0..input.len());
+    assert_eq!(
+        ambiguity.selection_reason,
+        SelectionReason::StableStructuralTieBreak
+    );
+    // Both retained alternatives cover the whole input with the same root,
+    // cost, precedence and node count; they differ only in tree structure
+    // (nearest-else versus outer-else attachment). That structural
+    // distinction, and the correspondence of `selected` to the nearest-else
+    // tree asserted above, is proved in `glr_ambiguity_parity_probe` and
+    // `projection_equivalence`; here the complete summary identity is pinned
+    // literally so an in-range index alone cannot satisfy this test.
     assert_eq!(ambiguity.alternatives.len(), 2);
-    let selected = ambiguity
-        .selected
-        .expect("dangling-else ambiguity should record the selected alternative");
-    assert!(
-        selected < ambiguity.alternatives.len(),
-        "selected ambiguity alternative should be in range"
+    for (position, alternative) in ambiguity.alternatives.iter().enumerate() {
+        assert_eq!(alternative.index, position);
+        assert_eq!(alternative.span, 0..input.len());
+        assert_eq!(alternative.dynamic_precedence, 0);
+        assert!(!alternative.in_error);
+        assert_eq!(alternative.cost, 0);
+        assert_eq!(alternative.node_count, 15);
+        assert_eq!(
+            alternative.root_symbol, ambiguity.alternatives[0].root_symbol,
+            "both alternatives share the Statement root symbol"
+        );
+    }
+    assert_eq!(
+        ambiguity.selected,
+        Some(0),
+        "canonical selected alternative should be the nearest-else tree \
+         asserted above, not merely an in-range index"
     );
 }
