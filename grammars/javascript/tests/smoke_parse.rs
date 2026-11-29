@@ -52,6 +52,45 @@ fn test_lexer_maximal_munch_and_string_boundaries() {
     assert_parses(r"let s = 'a\'b';");
 }
 
+/// Declarator witness for the byte-4 identifier rejection: in
+/// `let x = 1;` the identifier at byte 4 must be produced by the generated
+/// lexer (token 14 in the declarator lex state, alongside whitespace 34),
+/// matched as a `VariableDeclarator` id, and accepted by the parse table.
+/// A lexer that returns no token there surfaces as `found: 0` against
+/// `expected: [14, 34]`, and a recovered tree must not satisfy this test:
+/// the typed declarator id and its byte span are asserted exactly.
+#[test]
+fn test_declarator_identifier_at_byte_4_witness() {
+    let source = "let x = 1;";
+    assert_parses(source);
+
+    let document = adze_javascript::grammar::parse_document(source).expect("document should parse");
+    let program: adze_javascript::grammar::Program =
+        document.ast().expect("typed program should extract");
+    let adze_javascript::grammar::Statement::Variable(declaration) = &program.statements[0] else {
+        panic!("first statement must be a variable declaration");
+    };
+    assert_eq!(declaration.declarations.len(), 1);
+    assert_eq!(declaration.declarations[0].id.name, "x");
+
+    // The Identifier node covering the declarator id starts at byte 4.
+    let mut parser = adze::pure_parser::Parser::new();
+    parser
+        .set_language(adze_javascript::grammar::language())
+        .expect("failed to construct adze-javascript language");
+    let result = parser.parse_bytes(source.as_bytes());
+    let root = result.root.expect("parse root");
+    let mut stack = vec![&root];
+    let mut identifier_start = None;
+    while let Some(node) = stack.pop() {
+        if node.kind() == "Identifier" {
+            identifier_start = Some(node.start_byte());
+        }
+        stack.extend(node.children());
+    }
+    assert_eq!(identifier_start, Some(4));
+}
+
 #[test]
 fn test_unterminated_strings_do_not_parse_cleanly() {
     for source in ["let s = 'unterminated;", "let s = \"unterminated;"] {
