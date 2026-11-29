@@ -89,6 +89,8 @@ fn test_warden_preserves_bytes_and_natural_nonzero_status() {
     assert_eq!(output.stderr, b"err");
     assert!(output.terminal.descendants_exhausted);
     assert_eq!(output.terminal.kind, TerminalKind::Natural);
+    // A natural but non-clean leader exit is not a success receipt.
+    assert!(output.owned_cleanup_receipt().is_none());
 }
 
 #[test]
@@ -116,6 +118,11 @@ fn test_warden_exhausts_setsid_escapee_after_leader_exit() {
         "{:?}",
         output.terminal
     );
+    // Clean leader exit + exhausted escapee yields the positive receipt.
+    let receipt = output
+        .owned_cleanup_receipt()
+        .expect("clean exhausted custody must yield a receipt");
+    assert!(receipt.reaped_descendants() >= 1);
     assert_not_running(read_pid(&pid_file));
 }
 

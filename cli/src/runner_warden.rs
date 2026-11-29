@@ -25,9 +25,12 @@
 //! parent returns an error (`NotExhausted`/`Failed`). It does not fall
 //! back to raw-PID signalling.
 //!
-//! This backend is not yet wired into the production static-runner capture
-//! path and does not enable cache admission. On non-Linux platforms the same
-//! entry points return [`WardenError::Unsupported`]; Windows keeps its own
+//! This backend is wired into the production static-runner capture path
+//! only behind the explicit `ADZE_RUNNER_CUSTODY=warden` custody path in
+//! `run_static_parse_runner`; the default Linux path keeps
+//! `runner_process` custody and cache admission stays disabled. On
+//! non-Linux platforms the same entry points return
+//! [`WardenError::Unsupported`]; Windows keeps its own
 //! job-object custody in `runner_windows`.
 
 use std::ffi::OsString;
@@ -51,6 +54,24 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 #[cfg(target_os = "linux")]
 use std::time::Instant;
+
+/// Environment variable selecting the explicit warden custody path.
+pub(crate) const CUSTODY_ENV: &str = "ADZE_RUNNER_CUSTODY";
+/// Value of [`CUSTODY_ENV`] that selects warden custody.
+pub(crate) const CUSTODY_WARDEN: &str = "warden";
+
+/// Resolve the explicit custody path. Unset keeps the default custody;
+/// only `warden` selects this backend; any other value fails closed
+/// instead of silently falling back to weaker custody.
+pub(crate) fn custody_path(value: Option<&str>) -> Result<bool, WardenError> {
+    match value {
+        None => Ok(false),
+        Some(CUSTODY_WARDEN) => Ok(true),
+        Some(other) => Err(WardenError::Setup(format!(
+            "unknown {CUSTODY_ENV} custody path `{other}`"
+        ))),
+    }
+}
 
 /// First argument selecting warden mode in a fresh `adze` process.
 pub(crate) const WARDEN_MODE: &str = "__adze_warden_v1";
@@ -108,12 +129,65 @@ pub(crate) struct Terminal {
     pub(crate) reaped_descendants: u32,
 }
 
+/// Positive custody receipt for owned descendant cleanup.
+///
+/// Constructed only by the warden capture path when every custody fact
+/// holds at once; there is no other constructor. A deadline, a failed or
+/// spawn-failed terminal, missing EOF, a non-clean warden or leader exit,
+/// or unverified descendant exhaustion never yields a receipt, so callers
+/// must not treat those outcomes as a success/cleanup receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedCleanupReceipt {
+    nonce: [u8; 16],
+    reaped_descendants: u32,
+}
+
+impl OwnedCleanupReceipt {
+    /// Mint a receipt iff `terminal` is natural with a present leader
+    /// status, the terminal frame was followed by EOF (`frame_eof`), both
+    /// the warden and the leader exited cleanly, and descendants are
+    /// verified exhausted. Any other combination returns `None`.
+    pub(crate) fn from_custody(
+        terminal: &Terminal,
+        frame_eof: bool,
+        warden_clean: bool,
+        leader_clean: bool,
+    ) -> Option<Self> {
+        if terminal.kind != TerminalKind::Natural
+            || !terminal.descendants_exhausted
+            || terminal.leader_raw_status.is_none()
+            || !frame_eof
+            || !warden_clean
+            || !leader_clean
+        {
+            return None;
+        }
+        Some(Self {
+            nonce: terminal.nonce,
+            reaped_descendants: terminal.reaped_descendants,
+        })
+    }
+
+    pub(crate) fn reaped_descendants(&self) -> u32 {
+        self.reaped_descendants
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct WardenOutput {
     pub(crate) status: ExitStatus,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) terminal: Terminal,
+    pub(crate) receipt: Option<OwnedCleanupReceipt>,
+}
+
+impl WardenOutput {
+    /// Positive cleanup receipt, present only under the custody facts
+    /// documented on [`OwnedCleanupReceipt`].
+    pub(crate) fn owned_cleanup_receipt(&self) -> Option<&OwnedCleanupReceipt> {
+        self.receipt.as_ref()
+    }
 }
 
 #[derive(Debug)]
@@ -1096,11 +1170,22 @@ pub(crate) fn capture_with_warden(
             let raw = terminal
                 .leader_raw_status
                 .ok_or_else(|| invalid("natural terminal has no leader status"))?;
+            let status = ExitStatus::from_raw(raw);
+            // The terminal reader joined after read_to_end, so the frame
+            // was followed by EOF; the warden status above was verified
+            // clean before any reader was joined.
+            let receipt = OwnedCleanupReceipt::from_custody(
+                &terminal,
+                true,
+                warden_status.success(),
+                status.success(),
+            );
             Ok(WardenOutput {
-                status: ExitStatus::from_raw(raw),
+                status,
                 stdout,
                 stderr,
                 terminal,
+                receipt,
             })
         }
         TerminalKind::Deadline => Err(WardenError::Deadline {
@@ -1116,14 +1201,97 @@ pub(crate) fn capture_with_warden(
     }
 }
 
-/// Production entry point: the warden is this same executable. Not yet wired
-/// into the static-runner capture path; see the module boundary note.
+/// Production entry point: the warden is this same executable, wired into
+/// the static-runner capture path behind `ADZE_RUNNER_CUSTODY=warden`.
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
 pub(crate) fn capture(
     request: &WardenRequest,
     policy: WardenPolicy,
 ) -> Result<WardenOutput, WardenError> {
     let exe = std::env::current_exe().map_err(|error| WardenError::Setup(error.to_string()))?;
     capture_with_warden(request, policy, &exe)
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    fn terminal(kind: TerminalKind, exhausted: bool) -> Terminal {
+        Terminal {
+            kind,
+            nonce: [7u8; 16],
+            leader_raw_status: Some(0),
+            descendants_exhausted: exhausted,
+            reaped_descendants: 2,
+        }
+    }
+
+    #[test]
+    fn test_custody_path_only_explicit_warden_selects() {
+        assert!(!custody_path(None).unwrap());
+        assert!(custody_path(Some("warden")).unwrap());
+        assert!(custody_path(Some("process")).is_err());
+        assert!(custody_path(Some("")).is_err());
+    }
+
+    #[test]
+    fn test_receipt_positive_only_on_natural_eof_clean_exhausted() {
+        let receipt = OwnedCleanupReceipt::from_custody(
+            &terminal(TerminalKind::Natural, true),
+            true,
+            true,
+            true,
+        );
+        assert!(receipt.is_some());
+        assert_eq!(receipt.unwrap().reaped_descendants(), 2);
+    }
+
+    #[test]
+    fn test_receipt_negative_deadline_escapee_and_dirty_exits() {
+        assert!(
+            OwnedCleanupReceipt::from_custody(
+                &terminal(TerminalKind::Deadline, true),
+                true,
+                true,
+                true
+            )
+            .is_none()
+        );
+        assert!(
+            OwnedCleanupReceipt::from_custody(
+                &terminal(TerminalKind::Natural, false),
+                true,
+                true,
+                true
+            )
+            .is_none()
+        );
+        assert!(
+            OwnedCleanupReceipt::from_custody(
+                &terminal(TerminalKind::Natural, true),
+                false,
+                true,
+                true
+            )
+            .is_none()
+        );
+        assert!(
+            OwnedCleanupReceipt::from_custody(
+                &terminal(TerminalKind::Natural, true),
+                true,
+                false,
+                true
+            )
+            .is_none()
+        );
+        assert!(
+            OwnedCleanupReceipt::from_custody(
+                &terminal(TerminalKind::Natural, true),
+                true,
+                true,
+                false
+            )
+            .is_none()
+        );
+    }
 }

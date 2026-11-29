@@ -13,8 +13,8 @@ mod runner_output;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
-// Not yet wired into the static-runner capture path; cache admission stays
-// disabled until that integration is separately qualified (#1066).
+// Warden custody is Linux-only; on other platforms its entry points are
+// stubs, so the shared protocol/codec surface is dead there by design.
 #[allow(dead_code)]
 mod runner_warden;
 #[cfg(windows)]
@@ -1026,9 +1026,56 @@ fn run_static_parse_runner(
             // cwd; the explicit private version token follows the existing args.
             // Linux owns bounded group/pipe custody. Other non-Windows platforms
             // retain the existing path and are not qualified for those bounds.
+            // Behind the explicit ADZE_RUNNER_CUSTODY=warden path, Linux uses
+            // descendant-warden custody instead; a successful leader without
+            // a positive OwnedCleanupReceipt (terminal frame + EOF + clean
+            // warden/leader exit + descendant exhaustion) fails closed and
+            // is never admitted as a success. Deadline or non-exhausted
+            // custody already errors inside the warden capture.
             #[cfg(target_os = "linux")]
-            let output = runner_process::capture(&mut command, runner_process::CARGO_RUN_POLICY)
-                .with_context(|| format!("static runner process for {}", grammar.display()))?;
+            let output = if runner_warden::custody_path(
+                std::env::var(runner_warden::CUSTODY_ENV).ok().as_deref(),
+            )
+            .with_context(|| format!("static runner custody for {}", grammar.display()))?
+            {
+                let policy = runner_warden::WardenPolicy {
+                    stdout_bytes: runner_process::CARGO_RUN_POLICY.stdout_bytes,
+                    stderr_bytes: runner_process::CARGO_RUN_POLICY.stderr_bytes,
+                    total_timeout: runner_process::CARGO_RUN_POLICY.total_timeout,
+                    cleanup_timeout: runner_process::CARGO_RUN_POLICY.cleanup_timeout,
+                };
+                let request = runner_warden::WardenRequest {
+                    program: "cargo".into(),
+                    args: vec![
+                        "run".into(),
+                        "--quiet".into(),
+                        "--manifest-path".into(),
+                        runner.path().join("Cargo.toml").into_os_string(),
+                        "--".into(),
+                        input.clone().into_os_string(),
+                        output_format.into(),
+                        runner_protocol::request_token().into(),
+                    ],
+                    env: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+                    cwd: None,
+                };
+                let warden = runner_warden::capture(&request, policy)
+                    .with_context(|| format!("static runner process for {}", grammar.display()))?;
+                if warden.status.success() && warden.owned_cleanup_receipt().is_none() {
+                    anyhow::bail!(
+                        "static runner warden custody for {} produced no cleanup receipt",
+                        grammar.display()
+                    );
+                }
+                std::process::Output {
+                    status: warden.status,
+                    stdout: warden.stdout,
+                    stderr: warden.stderr,
+                }
+            } else {
+                runner_process::capture(&mut command, runner_process::CARGO_RUN_POLICY)
+                    .with_context(|| format!("static runner process for {}", grammar.display()))?
+            };
             #[cfg(not(target_os = "linux"))]
             let output = command.output()?;
             output
