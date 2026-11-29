@@ -617,11 +617,6 @@ impl<'a> SExpressionSerializer<'a> {
         } else {
             // Internal node
             result.push('(');
-
-            if let Some(field_id) = node.field_id {
-                result.push_str(&format!("field_{}: ", field_id));
-            }
-
             result.push_str(node.kind());
 
             if self.include_positions {
@@ -638,6 +633,9 @@ impl<'a> SExpressionSerializer<'a> {
             if cursor.goto_first_child() {
                 loop {
                     result.push(' ');
+                    if let Some(field_id) = cursor.node().field_id {
+                        result.push_str(&format!("field_{}: ", field_id));
+                    }
                     result.push_str(&self.serialize_node(cursor.node()));
 
                     if !cursor.goto_next_sibling() {
@@ -664,11 +662,6 @@ impl<'a> SExpressionSerializer<'a> {
         } else {
             // Internal node
             result.push('(');
-
-            if let Some(field_name) = node.field_name() {
-                result.push_str(&format!("{}: ", field_name));
-            }
-
             result.push_str(node.kind());
 
             if self.include_positions {
@@ -685,6 +678,9 @@ impl<'a> SExpressionSerializer<'a> {
             if cursor.goto_first_child() {
                 loop {
                     result.push(' ');
+                    if let Some(field_name) = cursor.field_name() {
+                        result.push_str(&format!("{}: ", field_name));
+                    }
                     result.push_str(&self.serialize_node(&cursor.node()));
 
                     if !cursor.goto_next_sibling() {
@@ -1017,6 +1013,28 @@ mod tests {
 
         assert_eq!(rendered, "\"\"");
         assert_eq!(parse_sexpr(&rendered).unwrap(), SExpr::atom(""));
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn sexpr_field_label_precedes_child_parens_not_inside() {
+        // Canonical tree-sitter form is `field: (Kind ...)`, as emitted by
+        // ts_compat::Node::write_sexp, not `(field: Kind ...)`.
+        let source = b"ab";
+        let inner_leaf = Node::builder(0, vec![], 0, 1).build();
+        let fielded_internal = Node::builder(5, vec![inner_leaf], 0, 1)
+            .field_id(Some(3))
+            .build();
+        let fielded_leaf = Node::builder(0, vec![], 1, 2).field_id(Some(4)).build();
+        let parent = Node::builder(5, vec![fielded_internal, fielded_leaf], 0, 2).build();
+
+        let rendered = SExpressionSerializer::new(source).serialize_node(&parent);
+
+        assert_eq!(
+            rendered,
+            "(Expression field_3: (Expression \"a\") field_4: \"b\")"
+        );
+        assert!(!rendered.contains("(field_"));
     }
 
     #[test]
