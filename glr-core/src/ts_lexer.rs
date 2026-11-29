@@ -128,7 +128,10 @@ pub struct TsLexerHost<'a> {
     end_mark: usize,
     token_start: usize,
     end_marked: bool,
+<<<<<<< HEAD
     consumed_non_skipped: bool,
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
 }
 
 impl<'a> TsLexerHost<'a> {
@@ -169,6 +172,7 @@ impl<'a> TsLexerHost<'a> {
         if wrapper.host.pos < wrapper.host.input.len() {
             wrapper.host.pos += 1;
             if skip {
+<<<<<<< HEAD
                 // Only leading skips (before any token byte and before an
                 // explicit end) move the start.
                 if !wrapper.host.consumed_non_skipped && !wrapper.host.end_marked {
@@ -180,6 +184,18 @@ impl<'a> TsLexerHost<'a> {
                 if !wrapper.host.end_marked {
                     wrapper.host.end_mark = wrapper.host.pos;
                 }
+=======
+                // Skipped bytes precede the token. Only a leading skip (no
+                // token byte yet, no explicit mark) moves the start — and
+                // must never move an explicitly marked end (zero-width
+                // tokens: mark_end at start, then skip-advance).
+                if !wrapper.host.end_marked && wrapper.host.end_mark <= wrapper.host.token_start {
+                    wrapper.host.token_start = wrapper.host.pos;
+                    wrapper.host.end_mark = wrapper.host.pos;
+                }
+            } else if !wrapper.host.end_marked {
+                wrapper.host.end_mark = wrapper.host.pos;
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
             }
         }
         wrapper.refresh_lookahead();
@@ -211,6 +227,30 @@ impl<'a> TsLexerHost<'a> {
         // Tree-sitter's `log` callback is variadic in C, but generated lexers typically
         // pass a plain C string literal. Ignore invalid UTF-8 to preserve behavior.
         let _ = unsafe { CStr::from_ptr(message) }.to_str();
+    }
+}
+
+/// Tree-sitter serialization buffer bound (`TREE_SITTER_SERIALIZATION_BUFFER_SIZE`).
+pub const MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES: usize = 1024;
+
+/// Bounded, clonable snapshot of external-scanner state (Experimental, #931).
+/// One snapshot per GLR branch: clone before fork, restore per branch, so
+/// state evolution on one branch cannot leak into another. This is the
+/// lexer-local slice only; the GLR driver does not yet thread snapshots
+/// per branch, so stateful scanners remain Experimental (Option A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalScannerSnapshot(Vec<u8>);
+
+impl ExternalScannerSnapshot {
+    /// Wrap serialized bytes; `None` if over the bounded size.
+    #[must_use]
+    pub fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+        (bytes.len() <= MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES).then_some(Self(bytes))
+    }
+    /// Serialized scanner state bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
 }
 
@@ -257,6 +297,36 @@ impl GrammarLexer {
         mode: LexMode,
         valid_symbols: &[bool],
     ) -> Option<NextToken> {
+        self.next_impl(input, pos, mode, valid_symbols, None)
+    }
+
+    /// Like [`Self::next`], but restores `snapshot` into the fresh scanner
+    /// before scanning and, on an accepted external token, writes back the
+    /// post-scan serialized state (bounded; cleared if the scanner cannot
+    /// serialize or exceeds the bound). Rejected scans leave `snapshot`
+    /// unchanged. Clone the snapshot per GLR branch before calling.
+    /// Experimental (#931 Option A retained): the GLR driver does not yet
+    /// thread per-branch snapshots, so this does not promote stateful
+    /// scanners beyond Experimental.
+    pub fn next_with_external_snapshot(
+        &self,
+        input: &str,
+        pos: usize,
+        mode: LexMode,
+        valid_symbols: &[bool],
+        snapshot: &mut Option<ExternalScannerSnapshot>,
+    ) -> Option<NextToken> {
+        self.next_impl(input, pos, mode, valid_symbols, Some(snapshot))
+    }
+
+    fn next_impl(
+        &self,
+        input: &str,
+        pos: usize,
+        mode: LexMode,
+        valid_symbols: &[bool],
+        snapshot: Option<&mut Option<ExternalScannerSnapshot>>,
+    ) -> Option<NextToken> {
         let mut wrapper = TSLexerWrapper {
             lexer: TSLexer {
                 lookahead: 0,
@@ -274,7 +344,10 @@ impl GrammarLexer {
                 end_mark: pos,
                 token_start: pos,
                 end_marked: false,
+<<<<<<< HEAD
                 consumed_non_skipped: false,
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
             },
         };
         wrapper.refresh_lookahead();
@@ -291,29 +364,69 @@ impl GrammarLexer {
             let saved_end = wrapper.host.end_mark;
             let saved_start = wrapper.host.token_start;
             let saved_marked = wrapper.host.end_marked;
+<<<<<<< HEAD
             let saved_consumed = wrapper.host.consumed_non_skipped;
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
             let instance = lang
                 .external_scanner
                 .create
                 .map_or(ptr::null_mut(), |create| create());
+            // Restore branch snapshot before scanning; if a snapshot was
+            // supplied but cannot be restored, do not scan statelessly.
+            let restored = match snapshot.as_deref() {
+                None => true,
+                Some(None) => true,
+                Some(Some(snap)) => match lang.external_scanner.deserialize {
+                    Some(deserialize) if !instance.is_null() => {
+                        deserialize(
+                            instance,
+                            snap.as_bytes().as_ptr().cast::<c_char>(),
+                            snap.as_bytes().len() as u32,
+                        );
+                        true
+                    }
+                    _ => false,
+                },
+            };
             // `scan` receives the same TSLexer pointer contract as `lex_fn`
             // plus the caller-owned `valid_symbols` slice for this call; the
             // field type is a safe `extern "C" fn` pointer, so no unsafe block
             // is needed (or allowed under `-D warnings`).
-            let scanned = scan(
-                instance,
-                ptr::addr_of_mut!(wrapper.lexer),
-                valid_symbols.as_ptr(),
-            );
+            let scanned = restored
+                && scan(
+                    instance,
+                    ptr::addr_of_mut!(wrapper.lexer),
+                    valid_symbols.as_ptr(),
+                );
+            let emitted = wrapper.lexer.result_symbol as usize;
+            let accepted = scanned
+                && wrapper.lexer.result_symbol != 0
+                && valid_symbols.get(emitted).copied().unwrap_or(false);
+            if accepted && let Some(slot) = snapshot {
+                *slot = match lang.external_scanner.serialize {
+                    Some(serialize) if !instance.is_null() => {
+                        let mut buf = [0 as c_char; MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES];
+                        let len = serialize(instance, buf.as_mut_ptr()) as usize;
+                        (len <= MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES).then(|| {
+                            ExternalScannerSnapshot(buf[..len].iter().map(|b| *b as u8).collect())
+                        })
+                    }
+                    _ => None,
+                };
+            }
             if let Some(destroy) = lang.external_scanner.destroy
                 && !instance.is_null()
             {
                 destroy(instance);
             }
+<<<<<<< HEAD
             let emitted = wrapper.lexer.result_symbol as usize;
             let accepted = scanned
                 && emitted < lang.external_token_count as usize
                 && valid_symbols.get(emitted).copied().unwrap_or(false);
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
             if accepted {
                 let kind = if lang.external_scanner.symbol_map.is_null() {
                     u32::from(wrapper.lexer.result_symbol)
@@ -332,7 +445,10 @@ impl GrammarLexer {
             wrapper.host.end_mark = saved_end;
             wrapper.host.token_start = saved_start;
             wrapper.host.end_marked = saved_marked;
+<<<<<<< HEAD
             wrapper.host.consumed_non_skipped = saved_consumed;
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
             wrapper.lexer.result_symbol = 0;
             wrapper.refresh_lookahead();
         }
@@ -483,6 +599,7 @@ mod tests {
         _valid_symbols: *const bool,
     ) -> bool {
         let lexer = unsafe { &mut *lexer };
+<<<<<<< HEAD
         (lexer.advance)(lexer, false);
         (lexer.mark_end)(lexer);
         lexer.result_symbol = 1;
@@ -509,15 +626,49 @@ mod tests {
         let lexer = unsafe { &mut *lexer };
         (lexer.advance)(lexer, false);
         (lexer.mark_end)(lexer);
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
         (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
         lexer.result_symbol = 1;
         true
     }
 
+<<<<<<< HEAD
     extern "C" fn stub_scanner_scan_skip_then_token(
         _scanner: *mut std::ffi::c_void,
         lexer: *mut TSLexer,
         _valid_symbols: *const bool,
+=======
+    extern "C" fn stub_scan_zero_width_mark_then_skip(
+        _s: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _v: *const bool,
+    ) -> bool {
+        let lexer = unsafe { &mut *lexer };
+        (lexer.mark_end)(lexer);
+        (lexer.advance)(lexer, true);
+        lexer.result_symbol = 1;
+        true
+    }
+    extern "C" fn stub_scan_mark_then_advance(
+        _s: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _v: *const bool,
+    ) -> bool {
+        let lexer = unsafe { &mut *lexer };
+        (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
+        (lexer.advance)(lexer, false);
+        (lexer.advance)(lexer, true);
+        lexer.result_symbol = 1;
+        true
+    }
+    extern "C" fn stub_scan_skip_then_token(
+        _s: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _v: *const bool,
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
     ) -> bool {
         let lexer = unsafe { &mut *lexer };
         (lexer.advance)(lexer, true);
@@ -526,6 +677,7 @@ mod tests {
         lexer.result_symbol = 1;
         true
     }
+<<<<<<< HEAD
 
     extern "C" fn stub_scanner_scan_mark_advance_then_skip(
         _scanner: *mut std::ffi::c_void,
@@ -546,6 +698,14 @@ mod tests {
     ) -> TSLanguage {
         let mut lang = external_test_language(symbol_map);
         lang.external_scanner.scan = scan;
+=======
+    fn external_test_language_with_scan(
+        symbol_map: &[u16],
+        scan: extern "C" fn(*mut std::ffi::c_void, *mut TSLexer, *const bool) -> bool,
+    ) -> TSLanguage {
+        let mut lang = external_test_language(symbol_map);
+        lang.external_scanner.scan = Some(scan);
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
         lang
     }
 
@@ -640,11 +800,18 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn external_scanner_token_index_zero_accepted_when_valid() {
         let _lock = SCANNER_TEST_LOCK.lock().unwrap();
         let symbol_map = [40u16, 41u16];
         let lang =
             external_test_language_with_scan(&symbol_map, Some(stub_scanner_scan_index_zero));
+=======
+    fn external_zero_width_mark_end_not_moved_by_skip_advance() {
+        let symbol_map = [40u16, 41u16];
+        let lang =
+            external_test_language_with_scan(&symbol_map, stub_scan_zero_width_mark_then_skip);
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
         let lexer = unsafe { GrammarLexer::new(&lang) };
         let token = lexer
             .next(
@@ -652,16 +819,48 @@ mod tests {
                 0,
                 LexMode {
                     lex_state: 0,
+<<<<<<< HEAD
                     external_lex_state: 1,
                 },
                 &[true, false],
             )
             .expect("external index 0 must be accepted when valid");
         assert_eq!(token.kind, 40);
+=======
+                    external_lex_state: 0b10,
+                },
+                &[false, true],
+            )
+            .expect("zero-width token");
+        assert_eq!(
+            (token.start, token.end),
+            (0, 0),
+            "explicit mark_end must stay at start after skip advance"
+        );
+    }
+
+    #[test]
+    fn external_mark_end_not_moved_by_later_advances() {
+        let symbol_map = [40u16, 41u16];
+        let lang = external_test_language_with_scan(&symbol_map, stub_scan_mark_then_advance);
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let token = lexer
+            .next(
+                "ab",
+                0,
+                LexMode {
+                    lex_state: 0,
+                    external_lex_state: 0b10,
+                },
+                &[false, true],
+            )
+            .expect("marked token");
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
         assert_eq!((token.start, token.end), (0, 1));
     }
 
     #[test]
+<<<<<<< HEAD
     fn external_scanner_undersized_valid_symbols_skips_scanner() {
         let _lock = SCANNER_TEST_LOCK.lock().unwrap();
         let symbol_map = [40u16, 41u16];
@@ -695,6 +894,11 @@ mod tests {
             &symbol_map,
             Some(stub_scanner_scan_mark_then_lookahead),
         );
+=======
+    fn external_leading_skip_moves_token_start_not_end() {
+        let symbol_map = [40u16, 41u16];
+        let lang = external_test_language_with_scan(&symbol_map, stub_scan_skip_then_token);
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
         let lexer = unsafe { GrammarLexer::new(&lang) };
         let token = lexer
             .next(
@@ -702,6 +906,7 @@ mod tests {
                 0,
                 LexMode {
                     lex_state: 0,
+<<<<<<< HEAD
                     external_lex_state: 1,
                 },
                 &[false, true],
@@ -767,6 +972,97 @@ mod tests {
             (0, 0),
             "skip after a non-skipped advance must not move start or replace explicit end"
         );
+=======
+                    external_lex_state: 0b10,
+                },
+                &[false, true],
+            )
+            .expect("skip-then-token");
+        assert_eq!((token.start, token.end), (1, 2));
+    }
+
+    extern "C" fn stub_stateful_create() -> *mut std::ffi::c_void {
+        Box::into_raw(Box::new(0u8)).cast::<std::ffi::c_void>()
+    }
+    extern "C" fn stub_stateful_destroy(s: *mut std::ffi::c_void) {
+        if !s.is_null() {
+            drop(unsafe { Box::from_raw(s.cast::<u8>()) });
+        }
+    }
+    extern "C" fn stub_stateful_scan(
+        s: *mut std::ffi::c_void,
+        lexer: *mut TSLexer,
+        _v: *const bool,
+    ) -> bool {
+        let counter = unsafe { &mut *s.cast::<u8>() };
+        *counter += 1;
+        let lexer = unsafe { &mut *lexer };
+        (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
+        lexer.result_symbol = 1;
+        true
+    }
+    extern "C" fn stub_stateful_serialize(s: *mut std::ffi::c_void, buf: *mut c_char) -> u32 {
+        unsafe {
+            *buf = *s.cast::<u8>() as c_char;
+        }
+        1
+    }
+    extern "C" fn stub_stateful_deserialize(
+        s: *mut std::ffi::c_void,
+        buf: *const c_char,
+        len: u32,
+    ) {
+        if len >= 1 {
+            unsafe {
+                *s.cast::<u8>() = *buf as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn external_snapshot_restores_and_branches_do_not_leak() {
+        assert!(
+            ExternalScannerSnapshot::from_bytes(vec![0; MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES + 1])
+                .is_none()
+        );
+        let symbol_map = [40u16, 41u16];
+        let mut lang = external_test_language_with_scan(&symbol_map, stub_stateful_scan);
+        lang.external_scanner.create = Some(stub_stateful_create);
+        lang.external_scanner.destroy = Some(stub_stateful_destroy);
+        lang.external_scanner.serialize = Some(stub_stateful_serialize);
+        lang.external_scanner.deserialize = Some(stub_stateful_deserialize);
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 0b10,
+        };
+        let mut branch = None;
+        lexer
+            .next_with_external_snapshot("ab", 0, mode, &[false, true], &mut branch)
+            .expect("first");
+        assert_eq!(branch.as_ref().map(|s| s.as_bytes()), Some(&[1u8][..]));
+        // Fork: clone snapshot for a second branch; both evolve from [1] to [2].
+        let mut branch_b = branch.clone();
+        lexer
+            .next_with_external_snapshot("ab", 0, mode, &[false, true], &mut branch)
+            .expect("branch a");
+        lexer
+            .next_with_external_snapshot("ab", 0, mode, &[false, true], &mut branch_b)
+            .expect("branch b");
+        assert_eq!(branch.as_ref().map(|s| s.as_bytes()), Some(&[2u8][..]));
+        assert_eq!(
+            branch_b.as_ref().map(|s| s.as_bytes()),
+            Some(&[2u8][..]),
+            "branch B must not see branch A's second increment as [3]"
+        );
+        // Fresh next() without snapshot remains stateless.
+        let mut fresh = None;
+        lexer
+            .next_with_external_snapshot("ab", 0, mode, &[false, true], &mut fresh)
+            .expect("fresh");
+        assert_eq!(fresh.as_ref().map(|s| s.as_bytes()), Some(&[1u8][..]));
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
     }
 
     #[test]
@@ -788,7 +1084,10 @@ mod tests {
                 end_mark: 0,
                 token_start: 0,
                 end_marked: false,
+<<<<<<< HEAD
                 consumed_non_skipped: false,
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
             },
         };
         assert_eq!(TsLexerHost::get_column(&mut wrapper.lexer as *mut _), 2);
@@ -817,7 +1116,10 @@ mod tests {
                 end_mark: 0,
                 token_start: 0,
                 end_marked: false,
+<<<<<<< HEAD
                 consumed_non_skipped: false,
+=======
+>>>>>>> 3d9bffd4 (fix(glr-core): preserve explicit mark_end and add scanner snapshot slice)
             },
         };
         assert!(TsLexerHost::is_at_included_range_start(
