@@ -235,6 +235,26 @@ No GLR toolkit slice may move to a stronger support tier without:
 - CI or manual lane mapping;
 - user-facing docs or examples when the claim is public-facing.
 
+## Normative requirements
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "selected-tree-deterministic"
+generation = 1
+status = "accepted"
+statement = "When a document exists, the selected tree is stable for the same grammar, source, parse options, and generated tables; Tree-sitter-compatible output exposes that selected tree."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "projections-not-separate-parsers"
+generation = 1
+status = "accepted"
+statement = "CLI and JSON output serialize document-backed projections with explicit schema families and do not define independent parse semantics."
+claim_class = "projection_behavior"
+```
+
 ## Non-Goals
 
 - No runtime behavior change in this spec.

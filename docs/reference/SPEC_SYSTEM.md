@@ -60,6 +60,29 @@ Until #918's structural slice format lands, carry equivalent scope, requirements
 and seam information in PR prose. Do not wait for the entire governance migration
 to begin an otherwise specified, independently testable product repair.
 
+## Normative requirement blocks (#917 slice)
+
+Selected specs carry one fenced `toml cargo-allow-requirements` block
+(`schema_version = "1.0"`, `[[requirement]]` with `id`, `generation`,
+`status`, `statement`, `claim_class`). The qualified ID is
+`ADZE-SPEC-NNNN/<id>` from the containing spec. Blocks hold no branch, PR,
+worker, session, queue, progress, or CI fields, and accepted status is
+normative only — never implementation, evidence, support, or release state.
+Support-tier truth stays in `docs/status/SUPPORT_TIERS.md`.
+
+Proof (interim xtask parity check, stacked conceptually on the #916
+current-v2 bootstrap in PR #1312; the external cargo-allow tool is not
+invoked or claimed here):
+
+```bash
+cargo run -q -p xtask -- check-requirements --mode blocking
+cargo run -q -p xtask -- check-doc-artifacts --mode blocking
+```
+
+The checker enforces legacy-ledger parity (the containing spec is registered
+in `policy/doc-artifacts.toml`), qualified-ID uniqueness, and the schema
+above. Legacy checkers remain enforced; #920 owns retirement.
+
 ## Legacy migration boundary
 
 `.adze/goals/active.toml`, its archives, older active-goal references and checkers

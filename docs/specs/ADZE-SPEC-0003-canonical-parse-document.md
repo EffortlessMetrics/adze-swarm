@@ -89,6 +89,26 @@ metadata, and summary ambiguity data when available. Typed CST wrappers, typed
 AST lowering, Tree-sitter views, JSON serialization, query indexes, and full
 forest data should be lazy where possible.
 
+## Normative requirements
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "canonical-parse-product"
+generation = 1
+status = "accepted"
+statement = "All native and compatibility views derive from AdzeDocument, the canonical parse product owning the selected tree, source snapshot, diagnostics, metadata, and projection inputs."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "syntax-errors-produce-document"
+generation = 1
+status = "accepted"
+statement = "Syntax errors, recovery, missing nodes, and ambiguity usually produce a document with diagnostics; infrastructure failures are reported separately from document outcomes."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No stable cross-document node identity guarantee.

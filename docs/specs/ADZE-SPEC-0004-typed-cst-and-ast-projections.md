@@ -71,6 +71,26 @@ AST-to-CST links are not always one-to-one. Provenance should support exact node
 composite nodes, span-only, synthetic, and ambiguity-selection cases without
 forcing user AST structs to store node IDs.
 
+## Normative requirements
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "typed-cst-view-over-document"
+generation = 1
+status = "accepted"
+statement = "Typed CST wrappers are borrowed handles over AdzeDocument node IDs; they do not own a second tree and do not reparse source."
+claim_class = "projection_behavior"
+
+[[requirement]]
+id = "recovery-aware-field-accessors"
+generation = 1
+status = "accepted"
+statement = "Generated field accessors use document edge field metadata and are recovery-aware, returning optional or iterator results when recovered syntax may omit grammar fields."
+claim_class = "extraction_behavior"
+```
+
 ## Non-Goals
 
 - No visitor, rewriter, or typed query API in the first stable slice.
