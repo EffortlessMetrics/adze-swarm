@@ -36,6 +36,15 @@ enum CandidatePattern {
     ByteClassPlus(&'static [u8]),
     LineComment(u8),
     Whitespace,
+    /// Identifier whose start/continue classes also admit `$`
+    /// (`[a-zA-Z_$][a-zA-Z0-9_$]*`, e.g. JavaScript identifiers).
+    DollarIdentifier,
+    /// Decimal number with optional fraction and exponent
+    /// (`(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`).
+    DecimalNumber,
+    /// Single- or double-quoted string with backslash escapes; the byte is
+    /// the quote character (`'([^'\\]|\\.)*'` / `"([^"\\]|\\.)*"`).
+    QuotedString(u8),
 }
 
 /// Generate a mode-aware lexer function for the grammar.
@@ -305,6 +314,9 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::CharClass(_)
                 | CandidatePattern::ByteClassPlus(_)
                 | CandidatePattern::LineComment(_)
+                | CandidatePattern::DollarIdentifier
+                | CandidatePattern::DecimalNumber
+                | CandidatePattern::QuotedString(_)
                 | CandidatePattern::Whitespace => {}
             }
         }
@@ -416,6 +428,16 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 r"\s" | r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
                 r"#[^\r\n]*" => Some(CandidatePattern::LineComment(b'#')),
+                r"[a-zA-Z_$][a-zA-Z0-9_$]*" => Some(CandidatePattern::DollarIdentifier),
+                r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?" | r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?" => {
+                    Some(CandidatePattern::DecimalNumber)
+                }
+                r"'([^'\\]|\\.)*'" | r"'([^'\]|\.)*'" => {
+                    Some(CandidatePattern::QuotedString(b'\''))
+                }
+                r#""([^"\\]|\\.)*""# | r#""([^"\]|\.)*""# => {
+                    Some(CandidatePattern::QuotedString(b'"'))
+                }
                 _ => None,
             }
         }
@@ -607,6 +629,9 @@ impl CandidatePattern {
             | CandidatePattern::UnicodeIdentifier
             | CandidatePattern::ByteClassPlus(_)
             | CandidatePattern::LineComment(_)
+            | CandidatePattern::DollarIdentifier
+            | CandidatePattern::DecimalNumber
+            | CandidatePattern::QuotedString(_)
             | CandidatePattern::Whitespace => usize::MAX,
             CandidatePattern::CharClass(_) => 1,
         }
@@ -819,6 +844,87 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                 Some(len)
             }
         }
+        CandidatePattern::DollarIdentifier => quote! {
+            let first = lexer_byte_at_rel(lexer, 0) as u8;
+            if !(first.is_ascii_alphabetic() || first == b'_' || first == b'$') {
+                return None;
+            }
+            let mut len = 1usize;
+            loop {
+                let byte = lexer_byte_at_rel(lexer, len) as u8;
+                if !(byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$') {
+                    break;
+                }
+                len += 1;
+            }
+            Some(len)
+        },
+        CandidatePattern::DecimalNumber => quote! {
+            let first = lexer_byte_at_rel(lexer, 0) as u8;
+            let mut len = 0usize;
+            if first.is_ascii_digit() {
+                while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                    len += 1;
+                }
+                if lexer_byte_at_rel(lexer, len) == b'.' as u32 {
+                    len += 1;
+                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                        len += 1;
+                    }
+                }
+            } else if first == b'.' {
+                if !(lexer_byte_at_rel(lexer, 1) as u8).is_ascii_digit() {
+                    return None;
+                }
+                len = 1;
+                while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                    len += 1;
+                }
+            } else {
+                return None;
+            }
+            let exp_marker = lexer_byte_at_rel(lexer, len) as u8;
+            if exp_marker == b'e' || exp_marker == b'E' {
+                let mut exp_len = len + 1;
+                let sign = lexer_byte_at_rel(lexer, exp_len) as u8;
+                if sign == b'+' || sign == b'-' {
+                    exp_len += 1;
+                }
+                if (lexer_byte_at_rel(lexer, exp_len) as u8).is_ascii_digit() {
+                    while (lexer_byte_at_rel(lexer, exp_len) as u8).is_ascii_digit() {
+                        exp_len += 1;
+                    }
+                    len = exp_len;
+                }
+            }
+            Some(len)
+        },
+        CandidatePattern::QuotedString(quote_byte) => {
+            let quote = *quote_byte as u32;
+            quote! {
+                if lexer_byte_at_rel(lexer, 0) != #quote {
+                    return None;
+                }
+                let mut len = 1usize;
+                loop {
+                    let byte = lexer_byte_at_rel(lexer, len);
+                    if byte == 0 {
+                        return None;
+                    }
+                    if byte == 92u32 {
+                        if lexer_byte_at_rel(lexer, len + 1) == 0 {
+                            return None;
+                        }
+                        len += 2;
+                        continue;
+                    }
+                    if byte == #quote {
+                        return Some(len + 1);
+                    }
+                    len += 1;
+                }
+            }
+        }
         CandidatePattern::Whitespace => quote! {
             if !(lexer_byte_at_rel(lexer, 0) as u8).is_ascii_whitespace() {
                 return None;
@@ -853,7 +959,41 @@ mod unicode_candidate_tests {
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::LineComment(_) => "LineComment",
             CandidatePattern::Whitespace => "Whitespace",
+            CandidatePattern::DollarIdentifier => "DollarIdentifier",
+            CandidatePattern::DecimalNumber => "DecimalNumber",
+            CandidatePattern::QuotedString(_) => "QuotedString",
         }
+    }
+
+    #[test]
+    fn javascript_token_spellings_have_candidates() {
+        let cases = [
+            (r"[a-zA-Z_$][a-zA-Z0-9_$]*", "DollarIdentifier"),
+            (r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", "DecimalNumber"),
+            (r"'([^'\\]|\\.)*'", "QuotedString"),
+            (r#""([^"\\]|\\.)*""#, "QuotedString"),
+        ];
+        for (spelling, expected) in cases {
+            let candidate = regex_candidate(spelling);
+            assert_eq!(
+                candidate.as_ref().map(discriminant_name),
+                Some(expected),
+                "{spelling} must have a lexer candidate"
+            );
+            assert!(
+                unsupported_pattern_reason(&TokenPattern::Regex(spelling.to_string()), false)
+                    .is_none(),
+                "{spelling} must not be reported unsupported"
+            );
+        }
+        // Generated matchers must contain the distinguishing checks.
+        let ident = generate_match_expr(&CandidatePattern::DollarIdentifier).to_string();
+        assert!(ident.contains("36u8") || ident.contains("b'$'") || ident.contains("$"));
+        let quoted = generate_match_expr(&CandidatePattern::QuotedString(b'\'')).to_string();
+        assert!(
+            quoted.contains("92u32"),
+            "quoted matcher must handle escapes: {quoted}"
+        );
     }
 
     #[test]
