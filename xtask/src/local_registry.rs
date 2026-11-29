@@ -5,7 +5,7 @@
 //! workspace path dependencies.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,10 @@ mod starter;
 #[path = "local_registry_starter_inputs.rs"]
 mod starter_inputs;
 
+use crate::local_release_command::{
+    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, RecordedObservation,
+    ReleaseCommand,
+};
 use installed_image::InstalledImage;
 
 pub const REGISTRY_NAME: &str = "adze-local";
@@ -359,6 +363,29 @@ impl IsolatedRegistry {
         self.install_cli_with_command(cli_crate, bin, version, Command::new(cargo))
     }
 
+    /// Journal for one operation under its own provenance namespace.
+    /// Without provenance there is no retained source binding, so the
+    /// caller keeps the distinctly unqualified direct path.
+    fn command_journal(&self, namespace: &str) -> Result<Option<(PathBuf, CommandJournal)>> {
+        let Some(provenance) = &self.provenance else {
+            return Ok(None);
+        };
+        let source = provenance.command_source()?;
+        let artifact_root = provenance.root().join(namespace);
+        fs::create_dir(&artifact_root)
+            .with_context(|| format!("creating {namespace} command journal root"))?;
+        let journal = CommandJournal::create(
+            &artifact_root,
+            source,
+            JournalLimits {
+                commands: 1,
+                request_bytes: 256 * 1024,
+                completion_bytes: 64 * 1024,
+            },
+        )?;
+        Ok(Some((artifact_root, journal)))
+    }
+
     fn install_cli_with_command(
         &mut self,
         cli_crate: &str,
@@ -385,8 +412,11 @@ impl IsolatedRegistry {
             .prefix("adze-local-install-root-")
             .tempdir()
             .context("creating temporary cargo install root")?;
-        let status = command
-            .args([
+        // One request authority: these exact program/argv/cwd/environment
+        // values are journaled (when provenance exists) and executed.
+        let mut arguments: Vec<OsString> = command.get_args().map(OsStr::to_owned).collect();
+        arguments.extend(
+            [
                 "install",
                 "--locked",
                 "--registry",
@@ -397,14 +427,70 @@ impl IsolatedRegistry {
                 "--version",
                 version,
                 "--root",
-            ])
-            .arg(install_root.path())
-            .env("CARGO_HOME", self.cargo_home.path())
-            .env("CARGO_TARGET_DIR", self.target_dir.path())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .with_context(|| format!("installing `{cli_crate}` from {REGISTRY_NAME}"))?;
+            ]
+            .iter()
+            .map(OsString::from),
+        );
+        arguments.push(install_root.path().as_os_str().to_owned());
+        let mut environment: Vec<EnvironmentChange> = command
+            .get_envs()
+            .map(|(name, value)| match value {
+                Some(value) => EnvironmentChange::Set {
+                    name: name.to_owned(),
+                    value: value.to_owned(),
+                    record_value: true,
+                },
+                None => EnvironmentChange::Remove(name.to_owned()),
+            })
+            .collect();
+        environment.extend([
+            EnvironmentChange::Set {
+                name: "CARGO_HOME".into(),
+                value: self.cargo_home.path().as_os_str().to_owned(),
+                record_value: true,
+            },
+            EnvironmentChange::Set {
+                name: "CARGO_TARGET_DIR".into(),
+                value: self.target_dir.path().as_os_str().to_owned(),
+                record_value: true,
+            },
+        ]);
+        let cwd = match command.get_current_dir() {
+            Some(cwd) => cwd.to_path_buf(),
+            None => std::env::current_dir().context("binding install command cwd")?,
+        };
+        let journal = self.command_journal("install")?;
+        let status = match journal {
+            Some((artifact_root, mut journal)) => {
+                let request = ReleaseCommand::new(
+                    "cargo-install-cli".into(),
+                    command.get_program().to_owned(),
+                    arguments,
+                    cwd,
+                    environment,
+                    release_policy(),
+                )?;
+                let pending = journal.begin(request)?;
+                let observed = crate::local_release_command::execute_pending(pending)
+                    .with_context(|| format!("installing `{cli_crate}` from {REGISTRY_NAME}"))?;
+                let status = observed
+                    .natural_status()
+                    .context("install observation has no natural status")?;
+                reconcile_single(&artifact_root, "install", &observed)?;
+                status
+            }
+            None => {
+                let appended = arguments.len() - command.get_args().len();
+                command
+                    .args(&arguments[arguments.len() - appended..])
+                    .env("CARGO_HOME", self.cargo_home.path())
+                    .env("CARGO_TARGET_DIR", self.target_dir.path())
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .status()
+                    .with_context(|| format!("installing `{cli_crate}` from {REGISTRY_NAME}"))?
+            }
+        };
         if !status.success() {
             bail!("cargo install `{cli_crate}` from {REGISTRY_NAME} failed with status {status}");
         }
@@ -448,14 +534,44 @@ impl IsolatedRegistry {
             .verify_image()
             .context("checking installed CLI image before init")?;
         let adze_binary = install.binary_path();
-        let status = Command::new(adze_binary)
-            .args(["init", project_name, "--output"])
-            .arg(&parent_path)
-            .env("CARGO_HOME", self.cargo_home.path())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .with_context(|| format!("running `{}` init", adze_binary.display()))?;
+        let journal = self.command_journal("init")?;
+        let status = match journal {
+            Some((artifact_root, mut journal)) => {
+                let request = ReleaseCommand::new(
+                    "installed-cli-init".into(),
+                    adze_binary.as_os_str().to_owned(),
+                    vec![
+                        OsString::from("init"),
+                        OsString::from(project_name),
+                        OsString::from("--output"),
+                        parent_path.as_os_str().to_owned(),
+                    ],
+                    parent_path.clone(),
+                    vec![EnvironmentChange::Set {
+                        name: "CARGO_HOME".into(),
+                        value: self.cargo_home.path().as_os_str().to_owned(),
+                        record_value: true,
+                    }],
+                    release_policy(),
+                )?;
+                let pending = journal.begin(request)?;
+                let observed = crate::local_release_command::execute_pending(pending)
+                    .with_context(|| format!("running `{}` init", adze_binary.display()))?;
+                let status = observed
+                    .natural_status()
+                    .context("init observation has no natural status")?;
+                reconcile_single(&artifact_root, "init", &observed)?;
+                status
+            }
+            None => Command::new(adze_binary)
+                .args(["init", project_name, "--output"])
+                .arg(&parent_path)
+                .env("CARGO_HOME", self.cargo_home.path())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .with_context(|| format!("running `{}` init", adze_binary.display()))?,
+        };
         if !status.success() {
             bail!(
                 "`{}` init {project_name} failed with status {status}",
@@ -537,6 +653,31 @@ impl StarterProject {
             registry.target_dir.path(),
         )
     }
+}
+
+fn release_policy() -> CapturePolicy {
+    CapturePolicy {
+        stdout_bytes: 16 * 1024 * 1024,
+        stderr_bytes: 16 * 1024 * 1024,
+        total_millis: 3_600_000,
+        drain_millis: 5_000,
+        cleanup_millis: 5_000,
+    }
+}
+
+fn reconcile_single(
+    artifact_root: &Path,
+    journal_name: &str,
+    observed: &RecordedObservation,
+) -> Result<()> {
+    crate::local_release_command::reconcile_observations(
+        artifact_root,
+        journal_name,
+        &[observed.request().name()],
+        std::slice::from_ref(observed),
+        |obs| Ok(obs.request().name().to_owned()),
+    )?;
+    Ok(())
 }
 
 fn installed_binary_path(root: &Path, bin_name: &str) -> PathBuf {
@@ -2154,6 +2295,146 @@ binary.chmod(0o700)
             false
         );
         assert!(!evidence_root.join("starter-inputs").exists());
+    }
+
+    #[cfg(unix)]
+    fn provenance_registry(workspace: &Path, evidence_root: &Path) -> IsolatedRegistry {
+        fs::write(workspace.join("source.txt"), b"committed source").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "source.txt"][..],
+            &["commit", "-qm", "source fixture"][..],
+        ] {
+            let output = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Image fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(workspace)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        }
+        let mut provenance = provenance::Provenance::create(
+            workspace,
+            Some(evidence_root),
+            "0.10.0",
+            &["adze-cli".into()],
+        )
+        .unwrap();
+        provenance.snapshot().unwrap();
+        let mut registry = IsolatedRegistry::new().unwrap();
+        registry.provenance = Some(provenance);
+        registry.published.push(PublishedCrate {
+            name: "adze-cli".into(),
+            version: "0.10.0".into(),
+            checksum: "fixture".into(),
+        });
+        registry
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_install_is_journaled_with_exact_request_and_status() {
+        let workspace = tempfile::tempdir().unwrap();
+        let evidence = tempfile::tempdir().unwrap();
+        let evidence_root = evidence.path().join("retained");
+        let mut registry = provenance_registry(workspace.path(), &evidence_root);
+        let installer = fake_server_command(
+            r#"import pathlib, sys
+binary = pathlib.Path(sys.argv[-1]) / 'bin' / ('adze.exe' if sys.platform == 'win32' else 'adze')
+binary.parent.mkdir()
+binary.write_text('installed fixture')
+"#,
+        );
+        let install = registry
+            .install_cli_with_command("adze-cli", "adze", "0.10.0", installer)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(install.binary_path()).unwrap(),
+            "installed fixture"
+        );
+        let entry = evidence_root.join("install/commands/00000001");
+        let intent: Value =
+            serde_json::from_slice(&fs::read(entry.join("intent.json")).unwrap()).unwrap();
+        let completion: Value =
+            serde_json::from_slice(&fs::read(entry.join("completion.json")).unwrap()).unwrap();
+        assert_eq!(intent["request"]["name"], "cargo-install-cli");
+        assert_eq!(intent["package_first_qualified"], false);
+        assert_eq!(completion["package_first_qualified"], false);
+        assert_eq!(
+            completion["custody_evidence"],
+            "unknown_pending_backend_report"
+        );
+        assert_eq!(completion["natural_status"]["code"], 0, "{completion}");
+        let recorded_args: Vec<String> = intent["request"]["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|arg| arg["display"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            recorded_args
+                .windows(2)
+                .any(|pair| pair == ["install", "--locked"]),
+            "{recorded_args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_init_is_journaled_with_exact_request_and_status() {
+        let workspace = tempfile::tempdir().unwrap();
+        let evidence = tempfile::tempdir().unwrap();
+        let evidence_root = evidence.path().join("retained");
+        let (mut registry, install) =
+            fixture_installed_image_journey(workspace.path(), &evidence_root, false);
+        registry
+            .init_starter_project(&install, workspace.path(), "calc")
+            .unwrap();
+        let entry = evidence_root.join("init/commands/00000001");
+        let intent: Value =
+            serde_json::from_slice(&fs::read(entry.join("intent.json")).unwrap()).unwrap();
+        let completion: Value =
+            serde_json::from_slice(&fs::read(entry.join("completion.json")).unwrap()).unwrap();
+        assert_eq!(intent["request"]["name"], "installed-cli-init");
+        assert_eq!(intent["package_first_qualified"], false);
+        assert_eq!(completion["package_first_qualified"], false);
+        assert_eq!(
+            completion["custody_evidence"],
+            "unknown_pending_backend_report"
+        );
+        assert_eq!(completion["natural_status"]["code"], 0, "{completion}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_journaled_install_retains_natural_exit23() {
+        let workspace = tempfile::tempdir().unwrap();
+        let evidence = tempfile::tempdir().unwrap();
+        let evidence_root = evidence.path().join("retained");
+        let mut registry = provenance_registry(workspace.path(), &evidence_root);
+        let error = registry
+            .install_cli_with_command(
+                "adze-cli",
+                "adze",
+                "0.10.0",
+                fake_server_command("import sys; sys.exit(23)"),
+            )
+            .err()
+            .expect("exit 23 installer must fail");
+        assert!(error.to_string().contains("23"), "{error:#}");
+        let completion: Value = serde_json::from_slice(
+            &fs::read(evidence_root.join("install/commands/00000001/completion.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(completion["natural_status"]["code"], 23, "{completion}");
+        assert_eq!(completion["package_first_qualified"], false);
     }
 
     fn fake_server_command(script: &str) -> Command {
