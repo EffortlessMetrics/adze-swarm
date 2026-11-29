@@ -341,6 +341,7 @@ fn test_generation_and_run_tokens_cannot_clear_replacements() {
     assert_eq!(namespace.run_mut(new_token, false).unwrap().len(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_old_store_handles_refuse_a_replacement_store() {
     let parent = tempfile::tempdir().unwrap();
@@ -350,6 +351,9 @@ fn test_old_store_handles_refuse_a_replacement_store() {
     let moved = parent.path().join("administratively isolated old store");
     // Deliberately violate the administrative quiescence rule to exercise a
     // surviving stale handle. The old namespace object stays anchored open.
+    // Renaming a directory with open handles is a Unix premise; Windows
+    // refuses it (Access is denied), so Windows uses the file-level
+    // isolation scenario below instead.
     std::fs::rename(&old.0.root, &moved).unwrap();
     let replacement = open_test_store(parent.path(), 1, 1024);
     assert_ne!(old.0.identity, replacement.0.identity);
@@ -368,6 +372,54 @@ fn test_old_store_handles_refuse_a_replacement_store() {
         Some(b"literal manifest".to_vec())
     );
     assert!(moved.join(old_token.directory()).is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn test_old_store_handles_refuse_a_replacement_store() {
+    let parent = tempfile::tempdir().unwrap();
+    let old = open_test_store(parent.path(), 1, 1024);
+    let mut writer = old.reserve(&key(1), 64).unwrap();
+    let old_token = writer.token;
+    let root = old.0.root.clone();
+    // Windows-native replacement: a directory containing open handles
+    // cannot be renamed, so isolate the old store file by file. The
+    // anchored namespace file is renamed as a unit (its open handle
+    // follows it, preserving the old identity), the record and slot
+    // coordination files are moved out, and the emptied root is removed
+    // before a fresh store is created at the same parent.
+    let moved_anchor = parent.path().join("isolated namespace.lock");
+    std::fs::rename(root.join(NAMESPACE_FILE), &moved_anchor).unwrap();
+    std::fs::rename(
+        root.join(RECORD_FILE),
+        parent.path().join("isolated namespace.json"),
+    )
+    .unwrap();
+    std::fs::rename(
+        root.join("slot-0.lock"),
+        parent.path().join("isolated slot-0.lock"),
+    )
+    .unwrap();
+    std::fs::remove_dir(root.join(old_token.directory())).unwrap();
+    std::fs::remove_dir(&root).unwrap();
+    let replacement = open_test_store(parent.path(), 1, 1024);
+    assert_ne!(old.0.identity, replacement.0.identity);
+    let new_token = publish(&replacement, 1);
+    assert_ne!(old_token.directory(), new_token.directory());
+    let before = record(&replacement);
+    assert!(
+        writer
+            .write(Artifact::BuildLog, b"must not reach replacement")
+            .is_err()
+    );
+    assert!(writer.abort().is_err());
+    assert_eq!(record(&replacement), before);
+    assert_eq!(
+        replacement.inspect(&key(1)).unwrap(),
+        Some(b"literal manifest".to_vec())
+    );
+    assert!(moved_anchor.is_file());
+    assert!(!root.join(old_token.directory()).exists());
 }
 
 #[test]
