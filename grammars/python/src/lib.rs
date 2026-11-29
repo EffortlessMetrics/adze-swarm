@@ -222,6 +222,9 @@ pub mod grammar {
         #[adze::repeat(non_empty = true)]
         #[adze::delimited(#[adze::leaf(text = ";")] ())]
         pub statements: Vec<SimpleStmt>,
+        // CPython `simple_stmt` permits one trailing `;` before NEWLINE.
+        #[adze::leaf(text = ";")]
+        pub _trailing_semicolon: Option<()>,
         #[adze::leaf(pattern = r"\n")]
         _newline: String,
     }
