@@ -97,6 +97,19 @@ fn test_retained_output_cannot_overwrite_existing_evidence() {
 }
 
 #[test]
+fn nocapture_display_flag_does_not_block_execution() {
+    // Ledger rows end in `-- --nocapture`; it is display-only and must not
+    // be rejected as an unsupported selection flag (#1058).
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact --nocapture"),
+        "nocapture.txt",
+    ))
+    .expect("real canary must execute with --nocapture");
+    assert_eq!(receipt.selected_test_ids, vec!["alpha::real_canary"]);
+    assert_eq!(receipt.counts.passed, 1);
+}
+
+#[test]
 fn helper_function_resembling_test_is_not_selected() {
     let err = run_executed_proof(&spec(
         manifest_command("test_helper_lookalike -- --exact"),

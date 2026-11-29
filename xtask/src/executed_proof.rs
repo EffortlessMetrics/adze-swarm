@@ -199,6 +199,10 @@ fn parse(command: &str) -> Result<Parsed, ProofError> {
                 for rest in it.by_ref() {
                     if rest == "--exact" {
                         p.exact = true;
+                    } else if rest == "--nocapture" {
+                        // Display-only: it neither selects nor suppresses a
+                        // test, and direct executable runs already retain
+                        // full output. Ledger rows carry it (#1058).
                     } else {
                         // Harness flags affect selection/output; never drop one.
                         return Err(ProofError::UnsupportedFlag(rest.clone()));
