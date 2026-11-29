@@ -21,7 +21,22 @@ pub fn parse(source: &str) -> Result<adze::pure_parser::ParsedNode, Box<dyn std:
     let mut parser = Parser::new();
     parser.set_language(language)?;
     let result = parser.parse_string(source);
-    result.root.ok_or_else(|| "Parsing failed".into())
+    let root = result.root.ok_or_else(|| "Parsing failed".to_string())?;
+    // A recovered root can still contain error nodes; never report those as Ok.
+    if !result.errors.is_empty() || root.has_error() {
+        let detail = result
+            .errors
+            .first()
+            .map(|e| {
+                format!(
+                    " at byte {} (expected {:?}, found {})",
+                    e.position, e.expected, e.found
+                )
+            })
+            .unwrap_or_default();
+        return Err(format!("Parsing failed{detail}").into());
+    }
+    Ok(root)
 }
 
 // Function to register the scanner - call this from build.rs or when loading the grammar
@@ -188,12 +203,12 @@ pub mod grammar {
         _open: (),
         // Allow optional whitespace to prevent empty rule
         #[adze::leaf(pattern = r"\s*")]
-        _ws1: (),
+        _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub params: Vec<Parameter>,
         #[adze::leaf(pattern = r"\s*")]
-        _ws2: (),
+        _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
     }
@@ -228,12 +243,12 @@ pub mod grammar {
         #[adze::leaf(text = "(")]
         _open: (),
         #[adze::leaf(pattern = r"\s*")]
-        _ws1: (),
+        _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub bases: Vec<Expression>,
         #[adze::leaf(pattern = r"\s*")]
-        _ws2: (),
+        _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
     }
@@ -437,12 +452,12 @@ pub mod grammar {
         #[adze::leaf(text = "(")]
         _open: (),
         #[adze::leaf(pattern = r"\s*")]
-        _ws1: (),
+        _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub args: Vec<Expression>,
         #[adze::leaf(pattern = r"\s*")]
-        _ws2: (),
+        _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
     }
@@ -542,12 +557,12 @@ pub mod grammar {
         #[adze::leaf(text = "[")]
         _open: (),
         #[adze::leaf(pattern = r"\s*")]
-        _ws1: (),
+        _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub elements: Vec<Expression>,
         #[adze::leaf(pattern = r"\s*")]
-        _ws2: (),
+        _ws2: Option<()>,
         #[adze::leaf(text = "]")]
         _close: (),
     }
@@ -557,12 +572,12 @@ pub mod grammar {
         #[adze::leaf(text = "(")]
         _open: (),
         #[adze::leaf(pattern = r"\s*")]
-        _ws1: (),
+        _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub elements: Vec<Expression>,
         #[adze::leaf(pattern = r"\s*")]
-        _ws2: (),
+        _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
     }
@@ -572,12 +587,12 @@ pub mod grammar {
         #[adze::leaf(text = "{")]
         _open: (),
         #[adze::leaf(pattern = r"\s*")]
-        _ws1: (),
+        _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub items: Vec<DictItem>,
         #[adze::leaf(pattern = r"\s*")]
-        _ws2: (),
+        _ws2: Option<()>,
         #[adze::leaf(text = "}")]
         _close: (),
     }
