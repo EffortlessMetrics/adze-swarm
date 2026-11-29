@@ -446,6 +446,7 @@ impl Parser {
     fn partial_error_tree(
         node_stack: &mut Vec<ParseNode>,
         lookahead: SymbolId,
+        eof_symbol: SymbolId,
         current_position: usize,
         input_len: usize,
     ) -> ParseNode {
@@ -454,7 +455,7 @@ impl Parser {
             return Self::synthetic_missing_node(current_position);
         };
 
-        if had_partial_context && lookahead.0 == 0 && current_position >= input_len {
+        if had_partial_context && lookahead == eof_symbol && current_position >= input_len {
             node.end_byte = node.end_byte.max(current_position);
             node.children
                 .push(Self::synthetic_missing_node(current_position));
@@ -545,7 +546,7 @@ impl Parser {
             let token = if current_position >= input_bytes.len() {
                 // We're at EOF
                 LexerToken {
-                    symbol: SymbolId(0), // EOF symbol
+                    symbol: self.parse_table.eof_symbol,
                     text: vec![],
                     start: current_position,
                     end: current_position,
@@ -727,6 +728,7 @@ impl Parser {
                     let error_node = Self::partial_error_tree(
                         &mut node_stack,
                         lookahead,
+                        self.parse_table.eof_symbol,
                         current_position,
                         input_bytes.len(),
                     );
@@ -741,6 +743,7 @@ impl Parser {
                     let recovery_node = Self::partial_error_tree(
                         &mut node_stack,
                         lookahead,
+                        self.parse_table.eof_symbol,
                         current_position,
                         input_bytes.len(),
                     );
@@ -764,6 +767,7 @@ impl Parser {
                     let error_node = Self::partial_error_tree(
                         &mut node_stack,
                         lookahead,
+                        self.parse_table.eof_symbol,
                         current_position,
                         input_bytes.len(),
                     );

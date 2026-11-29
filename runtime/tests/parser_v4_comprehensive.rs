@@ -61,6 +61,25 @@ fn make_parser_with_single_fork_conflict_cell() -> Parser {
     Parser::new(grammar, pt, "single_fork_conflict".to_string())
 }
 
+fn make_subtraction_parser() -> Parser {
+    let mut grammar = GrammarBuilder::new("subtraction")
+        .token("num", "[0-9]+")
+        .token("minus", "-")
+        .rule("expr", vec!["num"])
+        .rule("expr", vec!["expr", "minus", "num"])
+        .start("expr")
+        .build();
+    grammar.normalize();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).expect("ff");
+    let pt = build_lr1_automaton(&grammar, &ff).expect("lr1");
+    Parser::new(grammar, pt, "subtraction".to_string())
+}
+
+fn count_missing(node: &ParseNode) -> usize {
+    let own = usize::from(node.symbol == SymbolId(0) && node.children.is_empty());
+    own + node.children.iter().map(count_missing).sum::<usize>()
+}
+
 // ── 1. Parser construction ──────────────────────────────────────
 
 #[test]
@@ -131,6 +150,42 @@ fn test_with_arena_capacity() {
 }
 
 // ── 4. parse_tree ───────────────────────────────────────────────
+
+#[test]
+fn test_parse_tree_complete_subtraction_has_no_error_or_missing() {
+    for input in ["1", "1-2", "1-2-3"] {
+        let mut p = make_subtraction_parser();
+        let (root, errors) = p
+            .parse_tree_with_error_count(input)
+            .unwrap_or_else(|e| panic!("complete input {input:?} should parse: {e}"));
+        assert_eq!(errors, 0, "complete input {input:?} must not error");
+        assert_eq!(
+            count_missing(&root),
+            0,
+            "complete input {input:?} must not contain a missing node: {root:?}"
+        );
+        assert_eq!(root.start_byte, 0);
+        assert_eq!(root.end_byte, input.len());
+    }
+}
+
+#[test]
+fn test_parse_tree_truncated_subtraction_still_has_error_and_missing() {
+    for input in ["1-", "1-2-"] {
+        let mut p = make_subtraction_parser();
+        let (root, errors) = p.parse_tree_with_error_count(input).unwrap_or_else(|e| {
+            panic!("truncated input {input:?} should return a partial tree: {e}")
+        });
+        assert!(
+            errors >= 1,
+            "truncated input {input:?} must report an error, got {errors}"
+        );
+        assert!(
+            count_missing(&root) >= 1,
+            "truncated input {input:?} must contain a missing node: {root:?}"
+        );
+    }
+}
 
 #[test]
 fn test_parse_tree_simple() {
