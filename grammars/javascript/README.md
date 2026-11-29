@@ -21,7 +21,8 @@ Advisory/stabilizing fixture grammar (see `grammars/README.md` and
   declarations are rejected before any separator question arises:
   `let x = 1, y = 2;` and `let x = 1;` return no root and a `ParseError`
   at byte 4 (the declarator identifier, expected token ids `[14, 34]`,
-  found `0`), and `x = 1;` is likewise rejected. A separator/assignment
+  found `0`); `x = 1;` likewise produces `ParseError`s and represents no
+  assignment (a bare `Program` root may still be returned). A separator/assignment
   grammar edit plus regeneration was tried and did not change this, so
   the blocking defect sits below this grammar (generated scanner/parser
   seam), not in the separator. Fixing it is prerequisite to any

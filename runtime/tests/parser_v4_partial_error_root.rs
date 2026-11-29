@@ -153,6 +153,29 @@ fn truncated_single_token_root_is_start() {
 }
 
 #[test]
+fn truncated_deep_stack_root_is_start_in_order() {
+    let (mut p, start, _) = arithmetic();
+    let (root, errors) = p.parse_tree_with_error_count("1-2-").expect("partial tree");
+    assert!(errors >= 1);
+    assert_eq!(root.symbol, start, "sig={}", signature(&root));
+    assert_eq!((root.start_byte, root.end_byte), (0, 4));
+    let spans: Vec<(usize, usize)> = root
+        .children
+        .iter()
+        .map(|c| (c.start_byte, c.end_byte))
+        .collect();
+    assert!(
+        spans.windows(2).all(|w| w[0].0 <= w[1].0),
+        "partial nodes preserved in stack order: {spans:?} sig={}",
+        signature(&root)
+    );
+    let mut missing = Vec::new();
+    missing_nodes(&root, &mut missing);
+    assert_eq!(missing.len(), 1);
+    assert_eq!((missing[0].start_byte, missing[0].end_byte), (4, 4));
+}
+
+#[test]
 fn truncated_root_is_deterministic() {
     let (mut p1, _, _) = arithmetic();
     let (mut p2, _, _) = arithmetic();
