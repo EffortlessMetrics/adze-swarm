@@ -178,6 +178,18 @@ fn test_warden_leaves_unrelated_child_running() {
 }
 
 #[test]
+fn test_warden_leader_does_not_inherit_terminal_fd() {
+    // Warden terminal FD is 4 in the warden process; if it leaks, the
+    // leader can hold or write the custody pipe. It must be close-on-exec.
+    let output = capture(
+        shell_request("if [ -e /proc/self/fd/4 ]; then printf leaked; else printf clean; fi"),
+        policy(),
+    )
+    .unwrap();
+    assert_eq!(output.stdout, b"clean");
+}
+
+#[test]
 fn test_terminal_frame_rejects_truncation_bad_checksum_and_wrong_nonce() {
     let terminal = Terminal {
         kind: TerminalKind::Natural,

@@ -286,9 +286,11 @@ impl GrammarLexer {
 
     /// Like [`Self::next`], but restores `snapshot` into the fresh scanner
     /// before scanning and, on an accepted external token, writes back the
-    /// post-scan serialized state (bounded; cleared if the scanner cannot
-    /// serialize or exceeds the bound). Rejected scans leave `snapshot`
-    /// unchanged. Clone the snapshot per GLR branch before calling.
+    /// post-scan serialized state (bounded). If a stateful scanner (one with
+    /// `deserialize`) cannot serialize within the bound, the call fails
+    /// closed: it returns `None` and leaves `snapshot` unchanged rather than
+    /// emitting a token whose state would be lost. Rejected scans also leave
+    /// `snapshot` unchanged. Clone the snapshot per GLR branch before calling.
     /// Experimental (#931 Option A retained): the GLR driver does not yet
     /// thread per-branch snapshots, so this does not promote stateful
     /// scanners beyond Experimental.
@@ -381,22 +383,37 @@ impl GrammarLexer {
             let accepted = scanned
                 && emitted < lang.external_token_count as usize
                 && valid_symbols.get(emitted).copied().unwrap_or(false);
+            // Fail closed when snapshot threading was requested and this
+            // accepted scan's state cannot be captured: emitting the token
+            // with a cleared snapshot would scan statelessly next call. A
+            // scanner with no `deserialize` is stateless; clearing is correct.
+            let mut snapshot_failed = false;
             if accepted && let Some(slot) = snapshot {
-                *slot = match lang.external_scanner.serialize {
+                match lang.external_scanner.serialize {
                     Some(serialize) if !instance.is_null() => {
                         let mut buf = [0 as c_char; MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES];
                         let len = serialize(instance, buf.as_mut_ptr()) as usize;
-                        (len <= MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES).then(|| {
-                            ExternalScannerSnapshot(buf[..len].iter().map(|b| *b as u8).collect())
-                        })
+                        if len <= MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES {
+                            *slot = Some(ExternalScannerSnapshot(
+                                buf[..len].iter().map(|b| *b as u8).collect(),
+                            ));
+                        } else {
+                            snapshot_failed = true;
+                        }
                     }
-                    _ => None,
-                };
+                    _ if lang.external_scanner.deserialize.is_some() => {
+                        snapshot_failed = true;
+                    }
+                    _ => *slot = None,
+                }
             }
             if let Some(destroy) = lang.external_scanner.destroy
                 && !instance.is_null()
             {
                 destroy(instance);
+            }
+            if snapshot_failed {
+                return None;
             }
             if accepted {
                 let kind = if lang.external_scanner.symbol_map.is_null() {
@@ -1032,4 +1049,33 @@ mod tests {
         assert_eq!(fresh.as_ref().map(|s| s.as_bytes()), Some(&[1u8][..]));
     }
 
+    extern "C" fn stub_serialize_oversize(_s: *mut std::ffi::c_void, _buf: *mut c_char) -> u32 {
+        (MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES + 1) as u32
+    }
+
+    #[test]
+    fn external_snapshot_unserializable_accepted_scan_fails_closed() {
+        let symbol_map = [40u16, 41u16];
+        let mut lang = external_test_language_with_scan(&symbol_map, Some(stub_stateful_scan));
+        lang.external_scanner.create = Some(stub_stateful_create);
+        lang.external_scanner.destroy = Some(stub_stateful_destroy);
+        lang.external_scanner.serialize = Some(stub_serialize_oversize);
+        lang.external_scanner.deserialize = Some(stub_stateful_deserialize);
+        let lexer = unsafe { GrammarLexer::new(&lang) };
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 1,
+        };
+        let mut branch = ExternalScannerSnapshot::from_bytes(vec![9u8]);
+        let token = lexer.next_with_external_snapshot("ab", 0, mode, &[false, true], &mut branch);
+        assert!(
+            token.is_none(),
+            "unserializable state must not emit a token whose state is lost: {token:?}"
+        );
+        assert_eq!(
+            branch.as_ref().map(|s| s.as_bytes()),
+            Some(&[9u8][..]),
+            "snapshot must be unchanged on serialization failure"
+        );
+    }
 }

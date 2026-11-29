@@ -198,7 +198,7 @@ pub(crate) fn decode_terminal(
     if checksum(&bytes[..68]) != u32::from_le_bytes(bytes[68..72].try_into().expect("checksum")) {
         return Err(invalid("terminal frame checksum mismatch"));
     }
-    if bytes[52..68].iter().any(|byte| *byte != 0) {
+    if bytes[48..68].iter().any(|byte| *byte != 0) {
         return Err(invalid("terminal frame reserved bytes are nonzero"));
     }
     let nonce: [u8; 16] = bytes[16..32].try_into().expect("nonce");
@@ -456,6 +456,16 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
     let codec = decode_request(&bytes)?;
     // SAFETY: terminal_fd was inherited exactly as declared and is owned here.
     let mut terminal_file = unsafe { std::fs::File::from_raw_fd(terminal_fd) };
+    // The leader must not inherit the terminal write end: it could hold the
+    // custody pipe open past exhaustion or inject bytes into it. The warden
+    // itself never execs after this point, so close-on-exec costs nothing.
+    // SAFETY: fcntl only sets descriptor flags on our owned terminal FD.
+    if unsafe { libc::fcntl(terminal_fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(WardenError::Setup(format!(
+            "cannot set terminal fd close-on-exec: {}",
+            io::Error::last_os_error()
+        )));
+    }
     let write_terminal = |terminal_file: &mut std::fs::File, terminal: &Terminal| {
         terminal_file
             .write_all(&encode_terminal(terminal))
