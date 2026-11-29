@@ -1688,6 +1688,20 @@ fn test_grammar(path: &Path, update: bool) -> Result<()> {
 fn generate_docs(grammar: &Path, output: Option<PathBuf>) -> Result<()> {
     println!("{} Generating documentation...", "📚".blue());
 
+    // Validate before any write so invalid or non-grammar input exits
+    // nonzero and an existing output file is preserved untouched.
+    analyze_grammar_file(grammar, false)?;
+
+    if let Some(output_path) = &output
+        && output_path.exists()
+        && fs::canonicalize(output_path).ok() == fs::canonicalize(grammar).ok()
+    {
+        anyhow::bail!(
+            "refusing to write documentation to {}: it is the grammar file itself, which was preserved",
+            output_path.display()
+        );
+    }
+
     let content = fs::read_to_string(grammar)?;
 
     // Simple doc generation - extract doc comments
