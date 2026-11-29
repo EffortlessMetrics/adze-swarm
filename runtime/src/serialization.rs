@@ -711,6 +711,188 @@ pub struct BinaryFormat {
     pub tree_data: Vec<u8>,
 }
 
+/// Error returned when a [`BinaryFormat`] payload cannot be decoded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BinaryDecodeError {
+    /// The tree data is empty, so there is no root node to decode.
+    #[error("binary tree data is empty")]
+    EmptyInput,
+    /// The tree data ended before a complete node could be read.
+    #[error(
+        "binary tree data is truncated at byte {offset}: needed {needed} byte(s), {remaining} remaining"
+    )]
+    Truncated {
+        /// Byte offset at which reading failed.
+        offset: usize,
+        /// Number of bytes required for the field being read.
+        needed: usize,
+        /// Number of bytes remaining at `offset`.
+        remaining: usize,
+    },
+    /// A node referenced a type id absent from `node_types`.
+    #[error("unknown binary node type id {0}")]
+    UnknownNodeType(u16),
+    /// A node referenced a field id absent from `field_names`.
+    #[error("unknown binary field name id {0}")]
+    UnknownFieldName(u16),
+    /// A node carried flag bits the encoder never writes.
+    #[error("unknown binary node flags 0x{0:02x}")]
+    UnknownFlags(u8),
+    /// Bytes remained after the root node was decoded.
+    #[error("binary tree data has {0} trailing byte(s) after the root node")]
+    TrailingBytes(usize),
+}
+
+impl BinaryFormat {
+    /// Decode this binary format back into a [`SerializedNode`] tree.
+    ///
+    /// This is the inverse of [`BinarySerializer::serialize_tree`] for every
+    /// field the binary layout stores: node kind, named/error/missing flags,
+    /// field name, byte range, and children. Row/column positions and leaf
+    /// text are not stored in the layout, so decoded nodes report
+    /// `(0, 0)` positions and `text: None` rather than fabricated values.
+    ///
+    /// Under the pure-Rust backend the encoder writes the raw language
+    /// field id (and never populates `field_names`), so decoded field names
+    /// use the same `field_<id>` placeholder as [`TreeSerializer`]; under
+    /// the tree-sitter backends the id indexes `field_names`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BinaryDecodeError`] for empty, truncated, or trailing
+    /// data and for unknown node-type/field ids or flag bits. Decoding is
+    /// iterative, so nesting depth is bounded by heap, not the call stack.
+    pub fn deserialize(&self) -> Result<SerializedNode, BinaryDecodeError> {
+        if self.tree_data.is_empty() {
+            return Err(BinaryDecodeError::EmptyInput);
+        }
+        let mut reader = BinaryReader {
+            data: &self.tree_data,
+            offset: 0,
+        };
+        // Each frame owns a node whose children are still being read;
+        // `remaining` counts children not yet started.
+        struct Frame {
+            node: SerializedNode,
+            remaining: usize,
+        }
+        let (root, root_children) = self.read_node_header(&mut reader)?;
+        let mut stack = vec![Frame {
+            node: root,
+            remaining: root_children,
+        }];
+        let root = loop {
+            let top = stack.last_mut().expect("stack holds the root frame");
+            if top.remaining == 0 {
+                let completed = stack.pop().expect("frame exists").node;
+                match stack.last_mut() {
+                    Some(parent) => parent.node.children.push(completed),
+                    None => break completed,
+                }
+                continue;
+            }
+            top.remaining -= 1;
+            let (node, child_count) = self.read_node_header(&mut reader)?;
+            stack.push(Frame {
+                node,
+                remaining: child_count,
+            });
+        };
+        let trailing = self.tree_data.len() - reader.offset;
+        if trailing > 0 {
+            return Err(BinaryDecodeError::TrailingBytes(trailing));
+        }
+        Ok(root)
+    }
+
+    fn read_node_header(
+        &self,
+        reader: &mut BinaryReader<'_>,
+    ) -> Result<(SerializedNode, usize), BinaryDecodeError> {
+        let type_id = reader.read_u16()?;
+        let kind = self
+            .node_types
+            .get(usize::from(type_id))
+            .ok_or(BinaryDecodeError::UnknownNodeType(type_id))?
+            .clone();
+        let flags = reader.read_u8()?;
+        if flags & !0x0F != 0 {
+            return Err(BinaryDecodeError::UnknownFlags(flags));
+        }
+        let field_name = if flags & 0x08 != 0 {
+            let field_id = reader.read_u16()?;
+            Some(self.decode_field_name(field_id)?)
+        } else {
+            None
+        };
+        let start_byte = usize::try_from(reader.read_u32()?).unwrap_or(usize::MAX);
+        let end_byte = usize::try_from(reader.read_u32()?).unwrap_or(usize::MAX);
+        let child_count = usize::from(reader.read_u16()?);
+        let node = SerializedNode {
+            kind,
+            is_named: flags & 0x01 != 0,
+            field_name,
+            start_position: (0, 0),
+            end_position: (0, 0),
+            start_byte,
+            end_byte,
+            text: None,
+            children: Vec::new(),
+            is_error: flags & 0x02 != 0,
+            is_missing: flags & 0x04 != 0,
+        };
+        Ok((node, child_count))
+    }
+
+    #[cfg(feature = "pure-rust")]
+    fn decode_field_name(&self, field_id: u16) -> Result<String, BinaryDecodeError> {
+        Ok(format!("field_{field_id}"))
+    }
+
+    #[cfg(not(feature = "pure-rust"))]
+    fn decode_field_name(&self, field_id: u16) -> Result<String, BinaryDecodeError> {
+        self.field_names
+            .get(usize::from(field_id))
+            .cloned()
+            .ok_or(BinaryDecodeError::UnknownFieldName(field_id))
+    }
+}
+
+struct BinaryReader<'a> {
+    data: &'a [u8],
+    offset: usize,
+}
+
+impl BinaryReader<'_> {
+    fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], BinaryDecodeError> {
+        let remaining = self.data.len() - self.offset;
+        if remaining < N {
+            return Err(BinaryDecodeError::Truncated {
+                offset: self.offset,
+                needed: N,
+                remaining,
+            });
+        }
+        let bytes: [u8; N] = self.data[self.offset..self.offset + N]
+            .try_into()
+            .expect("slice length matches the const generic length");
+        self.offset += N;
+        Ok(bytes)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, BinaryDecodeError> {
+        Ok(self.read_bytes::<1>()?[0])
+    }
+
+    fn read_u16(&mut self) -> Result<u16, BinaryDecodeError> {
+        Ok(u16::from_le_bytes(self.read_bytes::<2>()?))
+    }
+
+    fn read_u32(&mut self) -> Result<u32, BinaryDecodeError> {
+        Ok(u32::from_le_bytes(self.read_bytes::<4>()?))
+    }
+}
+
 /// Binary serializer for compact storage
 #[allow(dead_code)]
 pub struct BinarySerializer {
