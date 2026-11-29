@@ -97,9 +97,28 @@ command changed, so validator pin counts are unchanged. Merged #1261
 (d4fe7e24) has since landed the pin sync to package-wide 39 and kept every
 package-wide row quarantined; these annotations record enumeration only and
 do not lift that quarantine. The executed runner
-(xtask/src/executed_proof.rs) additionally accepts only --exact after --, so
-these -- --nocapture forms remain runner-unexecuted; runner unification stays
-with its owner lane.
+(xtask/src/executed_proof.rs) now accepts --exact and the display-only
+--nocapture after -- (forwarded to the child; it cannot change selection),
+so ledger rows in those forms are runner-executable. Execution remains
+batch-scoped: see the executed addendum below; unexecuted rows stay
+quarantined.
+
+Executed addendum (#1058 Gate A2, Batch 1): the executed suite (xtask test
+package_wide_executed, test_batch1_package_wide_rows_execute_with_nonzero_counts)
+runs ledger rows 5-7 (0-based indices 5..8) through `run_executed_proof` at
+the candidate under test - built by Cargo, selected on compiled executables,
+executed directly, receipt re-validated against retained raw output. On
+2026-11-29 (Windows, this worktree's HEAD) the observed counts were:
+adze-glr-core `conflict` selected=567 executed=567 passed=567; adze-glr-core
+`ambiguity` selected=17 executed=17 passed=17; adze-tablegen
+`typed_cst_generator` selected=5 executed=5 passed=5 (all failed=0,
+ignored=0). These are this run's observations, not a tier promotion, and
+the static validator pin (package-wide 39) is unchanged: every package-wide
+row remains quarantined in the static screen. The two `adze` Batch 1 rows
+(`glr_`, `parse_error`) and all later batches remain unexecuted here;
+executing the `adze` rows package-wide builds every `adze` test target and
+exhausted local disk (`no space on device`) before selection, so they need
+a scoped-build runner or a larger build volume.
 
 ## How to use this file
 

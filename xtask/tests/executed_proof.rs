@@ -83,6 +83,46 @@ fn positive_real_selection_executes_and_receipt_binds_identity() {
 }
 
 #[test]
+fn nocapture_is_forwarded_and_does_not_change_selection() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact --nocapture"),
+        "nocapture.txt",
+    ))
+    .expect("--nocapture must be accepted as display-only");
+    assert_eq!(receipt.selected_test_ids, vec!["alpha::real_canary"]);
+    assert_eq!(receipt.counts.executed, 1);
+    assert_eq!(receipt.counts.passed, 1);
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    assert!(raw.contains("--nocapture"), "{raw}");
+    receipt.validate_against_output(&raw).unwrap();
+}
+
+#[test]
+fn nocapture_before_separator_is_rejected_not_dropped() {
+    // `--nocapture` is only a harness passthrough after `--`; in Cargo
+    // position it must be rejected, never silently ignored.
+    let err = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary --nocapture"),
+        "nocapture-misplaced.txt",
+    ))
+    .expect_err("misplaced --nocapture must be rejected");
+    assert!(matches!(err, ProofError::UnsupportedFlag(_)), "{err}");
+}
+
+#[test]
+fn nocapture_does_not_smuggle_other_harness_flags() {
+    let err = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --nocapture --show-output"),
+        "nocapture-smuggle.txt",
+    ))
+    .expect_err("unknown harness flag after --nocapture must be rejected");
+    assert!(
+        matches!(&err, ProofError::UnsupportedFlag(flag) if flag == "--show-output"),
+        "{err}"
+    );
+}
+
+#[test]
 fn test_retained_output_cannot_overwrite_existing_evidence() {
     let spec = spec(
         manifest_command("alpha::real_canary -- --exact"),
