@@ -187,8 +187,25 @@ fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
 ///
 /// `visiting` guards against helper cycles: re-entering a helper being
 /// resolved falls back to opaque rather than recursing forever.
+/// Memoized transparent-rule resolutions for one top-level resolution.
+/// Keyed by (symbol, anonymous-exclusion mode). An entry is stored only
+/// when its computation took no cycle fallback, so cached results never
+/// retain a fallback target borrowed from an enclosing `visiting` stack.
+/// This keeps nested hidden-rule expansion linear instead of exponential.
+#[derive(Default)]
+struct ResolveCache {
+    entries: HashMap<(SymbolId, bool), TargetSet>,
+    cycle_fallbacks: usize,
+}
+
 fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolId>) -> TargetSet {
-    resolve_symbol_inner(grammar, symbol, visiting, false)
+    resolve_symbol_inner(
+        grammar,
+        symbol,
+        visiting,
+        false,
+        &mut ResolveCache::default(),
+    )
 }
 
 /// Like [`resolve_symbol`], but anonymous tokens are excluded before
@@ -199,7 +216,13 @@ fn resolve_child_symbol(
     symbol: &Symbol,
     visiting: &mut Vec<SymbolId>,
 ) -> TargetSet {
-    resolve_symbol_inner(grammar, symbol, visiting, true)
+    resolve_symbol_inner(
+        grammar,
+        symbol,
+        visiting,
+        true,
+        &mut ResolveCache::default(),
+    )
 }
 
 fn resolve_symbol_inner(
@@ -207,16 +230,19 @@ fn resolve_symbol_inner(
     symbol: &Symbol,
     visiting: &mut Vec<SymbolId>,
     exclude_anonymous: bool,
+    cache: &mut ResolveCache,
 ) -> TargetSet {
     match symbol {
         Symbol::Epsilon => TargetSet::empty_optional(),
         Symbol::Optional(inner) => {
-            let mut inner_set = resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous);
+            let mut inner_set =
+                resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous, cache);
             inner_set.optional = true;
             inner_set
         }
         Symbol::Repeat(inner) => {
-            let mut inner_set = resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous);
+            let mut inner_set =
+                resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous, cache);
             if inner_set.targets.is_empty() {
                 return TargetSet::empty_optional();
             }
@@ -225,7 +251,8 @@ fn resolve_symbol_inner(
             inner_set
         }
         Symbol::RepeatOne(inner) => {
-            let mut inner_set = resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous);
+            let mut inner_set =
+                resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous, cache);
             if inner_set.targets.is_empty() {
                 return TargetSet::empty_optional();
             }
@@ -246,6 +273,7 @@ fn resolve_symbol_inner(
                     choice,
                     visiting,
                     exclude_anonymous,
+                    cache,
                 ));
             }
             if !any_branch {
@@ -266,7 +294,7 @@ fn resolve_symbol_inner(
             let mut presentable = 0usize;
             for member in seq {
                 let cardinality =
-                    resolve_symbol_inner(grammar, member, visiting, exclude_anonymous);
+                    resolve_symbol_inner(grammar, member, visiting, exclude_anonymous, cache);
                 // Epsilon members contribute no child; they do not make a
                 // sequence multiple nor affect its target set.
                 if cardinality.targets.is_empty() {
@@ -299,12 +327,13 @@ fn resolve_symbol_inner(
         Symbol::NonTerminal(id) => {
             if let Some(origin) = grammar.optional_origins.get(id) {
                 if visiting.contains(id) {
+                    cache.cycle_fallbacks += 1;
                     return TargetSet::leaf(symbol);
                 }
                 visiting.push(*id);
                 let present = origin.present.clone();
                 let mut resolved =
-                    resolve_symbol_inner(grammar, &present, visiting, exclude_anonymous);
+                    resolve_symbol_inner(grammar, &present, visiting, exclude_anonymous, cache);
                 visiting.pop();
                 resolved.optional = true;
                 return resolved;
@@ -315,6 +344,12 @@ fn resolve_symbol_inner(
             // with a recognized helper shape, or explicitly hidden (`_`-prefixed)
             // rules with one. Named language rules keep their node identity:
             // the runtime tree really contains that node.
+            // Declared supertypes keep their identity even when hidden:
+            // their node type is emitted, so references to them are not
+            // dangling and must not be expanded away.
+            if grammar.supertypes.contains(id) {
+                return TargetSet::leaf(symbol);
+            }
             let transparent = match grammar.rule_names.get(id) {
                 None => true,
                 Some(name) => name.starts_with('_'),
@@ -323,9 +358,14 @@ fn resolve_symbol_inner(
                 return TargetSet::leaf(symbol);
             }
             if visiting.contains(id) {
+                cache.cycle_fallbacks += 1;
                 return TargetSet::leaf(symbol);
             }
-            match aux_shape(grammar, *id) {
+            if let Some(cached) = cache.entries.get(&(*id, exclude_anonymous)) {
+                return cached.clone();
+            }
+            let fallbacks_before = cache.cycle_fallbacks;
+            let resolved = match aux_shape(grammar, *id) {
                 AuxShape::Opaque => {
                     // Hidden rules never create a node, so a multi-symbol
                     // or single-symbol hidden rule must be expanded through
@@ -352,6 +392,7 @@ fn resolve_symbol_inner(
                             &Symbol::Sequence(rhs.clone()),
                             visiting,
                             exclude_anonymous,
+                            cache,
                         ));
                     }
                     visiting.pop();
@@ -360,7 +401,7 @@ fn resolve_symbol_inner(
                 AuxShape::Repeat { inner } => {
                     visiting.push(*id);
                     let mut resolved =
-                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous);
+                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous, cache);
                     visiting.pop();
                     if resolved.targets.is_empty() {
                         return TargetSet::empty_optional();
@@ -372,7 +413,7 @@ fn resolve_symbol_inner(
                 AuxShape::RepeatOne { inner } => {
                     visiting.push(*id);
                     let mut resolved =
-                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous);
+                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous, cache);
                     visiting.pop();
                     if resolved.targets.is_empty() {
                         return TargetSet::empty_optional();
@@ -396,12 +437,19 @@ fn resolve_symbol_inner(
                             member,
                             visiting,
                             exclude_anonymous,
+                            cache,
                         ));
                     }
                     visiting.pop();
                     combined
                 }
+            };
+            if cache.cycle_fallbacks == fallbacks_before {
+                cache
+                    .entries
+                    .insert((*id, exclude_anonymous), resolved.clone());
             }
+            resolved
         }
     }
 }
@@ -1129,5 +1177,92 @@ mod tests {
             .map(|t| t["type"].as_str().unwrap())
             .collect();
         assert_eq!(subtype_types, vec!["item", "other"]);
+    }
+
+    #[test]
+    fn test_declared_hidden_supertype_reference_is_preserved() {
+        use crate::node_types::NodeTypesGenerator;
+
+        let mut grammar = Grammar::new("supertype-ref".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".to_string())),
+        );
+        for (id, name) in [(22u16, "item"), (24, "_expression"), (25, "holder")] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        grammar.fields.insert(FieldId(1), "value".to_string());
+        let mut pid = 0u16;
+        let nt = |id: u16| Symbol::NonTerminal(SymbolId(id));
+        add_rule(&mut grammar, &mut pid, 22, vec![term(1)], vec![]);
+        // Declared hidden supertype: _expression -> item
+        add_rule(&mut grammar, &mut pid, 24, vec![nt(22)], vec![]);
+        grammar.supertypes.push(SymbolId(24));
+        // holder -> value:_expression (reference must be preserved, not expanded)
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            25,
+            vec![nt(24)],
+            vec![(FieldId(1), 0)],
+        );
+
+        let fields = field_semantics_for_grammar(&grammar);
+        assert_eq!(field(&fields, 25, "value").targets, vec![nt(24)]);
+        let subtypes = subtype_semantics_for_grammar(&grammar);
+        assert_eq!(subtypes.get(&SymbolId(24)), Some(&vec![nt(22)]));
+
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        let by_type: std::collections::HashMap<&str, &serde_json::Value> = parsed
+            .iter()
+            .map(|n| (n["type"].as_str().unwrap_or(""), n))
+            .collect();
+        assert_eq!(
+            by_type["holder"]["fields"]["value"]["types"][0]["type"], "_expression",
+            "field must reference the declared supertype: {json}"
+        );
+        assert!(by_type.contains_key("_expression"));
+    }
+
+    #[test]
+    fn test_deeply_nested_hidden_expansion_completes() {
+        // _g{k} -> _g{k-1} _g{k-1} | item, _g0 -> item, node -> _g25.
+        // Without memoized resolution this visits the base helper 2^25
+        // times; with caching it is linear in the number of helpers.
+        let mut grammar = Grammar::new("nested-hidden".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".to_string())),
+        );
+        grammar.rule_names.insert(SymbolId(22), "item".to_string());
+        grammar.rule_names.insert(SymbolId(20), "node".to_string());
+        let mut pid = 0u16;
+        let nt = |id: u16| Symbol::NonTerminal(SymbolId(id));
+        add_rule(&mut grammar, &mut pid, 22, vec![term(1)], vec![]);
+        // Helper ids 100..=125 (_g0..=_g25).
+        for k in 0..=25u16 {
+            let id = 100 + k;
+            grammar.rule_names.insert(SymbolId(id), format!("_g{k}"));
+            if k == 0 {
+                add_rule(&mut grammar, &mut pid, id, vec![nt(22)], vec![]);
+            } else {
+                add_rule(
+                    &mut grammar,
+                    &mut pid,
+                    id,
+                    vec![nt(id - 1), nt(id - 1)],
+                    vec![],
+                );
+                add_rule(&mut grammar, &mut pid, id, vec![nt(22)], vec![]);
+            }
+        }
+        add_rule(&mut grammar, &mut pid, 20, vec![nt(125)], vec![]);
+        let children = child_semantics_for_grammar(&grammar);
+        let node_children = children
+            .get(&SymbolId(20))
+            .expect("node must have expanded children");
+        assert_eq!(node_children.targets, vec![nt(22)]);
+        assert!(node_children.multiple);
     }
 }
