@@ -84,6 +84,8 @@ pub(super) fn node_to_document_json(node: AdzeNode<'_>) -> serde_json::Value {
         "grammar_id": identity.grammar_id().0,
         "alias_symbol_id": identity.alias_symbol_id().map(|symbol_id| symbol_id.0),
         "has_alias": identity.has_alias(),
+        "visible_is_named": identity.visible_is_named(),
+        "grammar_is_named": identity.grammar_is_named(),
         "range": {
             "start_byte": node.start_byte(),
             "end_byte": node.end_byte(),
