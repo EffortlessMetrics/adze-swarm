@@ -381,6 +381,57 @@ fn corpus_replay_all_routes_clean_with_counts() {
                     seed.name
                 );
             }
+            // Exact per-seed oracle for every persisted seed, not only the
+            // valid ones: a regression that starts accepting a malformed,
+            // NUL-bearing, multibyte, or EOF-partial seed (or that starts
+            // rejecting a valid one, or reports a clean document for one)
+            // must fail here instead of passing as an unexamined count.
+            // Lexer counts are the recorded tokenization of each seed
+            // (invalid spans contribute no tokens; seed 05's leading
+            // multibyte char yields zero tokens before the invalid span).
+            let prefix = &seed.name[..3];
+            let (want_lex, want_parse_ok, want_doc_clean) = match prefix {
+                "01_" => (Some(5), true, true),
+                "02_" => (Some(0), false, false),
+                "03_" => (Some(0), false, false),
+                "04_" => (Some(3), false, false),
+                "05_" => (Some(0), false, false),
+                "06_" => (Some(3), false, false),
+                "07_" => (Some(5), true, true),
+                "08_" => (Some(3), false, false),
+                "09_" => (Some(2), false, false),
+                "10_" => (Some(3), true, false),
+                "12_" => (Some(9), true, false),
+                _ => (None, false, false),
+            };
+            match route.as_str() {
+                "lexer" => {
+                    if let Some(want) = want_lex {
+                        assert_eq!(
+                            outcome,
+                            Outcome::LexTokens(want),
+                            "lexer token count for {}",
+                            seed.name
+                        );
+                    }
+                }
+                "parser" => assert_eq!(
+                    matches!(outcome, Outcome::ParseOk),
+                    want_parse_ok,
+                    "parser outcome for {}: {outcome:?}",
+                    seed.name
+                ),
+                "document" => match &outcome {
+                    Outcome::DocOk { errors, .. } => assert_eq!(
+                        *errors == 0,
+                        want_doc_clean,
+                        "document cleanliness for {}: {outcome:?}",
+                        seed.name
+                    ),
+                    other => panic!("document route for {}: {other:?}", seed.name),
+                },
+                _ => {}
+            }
         }
     }
     assert!(
@@ -436,10 +487,21 @@ fn seed_persistence_and_failure_replay_from_receipt() {
             );
         }
     }
-    // Tamper detection: changing one byte changes identity, so old receipt line must not match.
+    // Tamper detection: changing one byte changes identity, so no line of
+    // the old receipt may validate the tampered seed.
     let mut tampered = malformed.clone();
     tampered.bytes.push(b'1');
     assert_ne!(tampered.id(), malformed.id());
+    assert!(
+        persisted.lines().all(|l| !l.starts_with(&tampered.id())),
+        "receipt for the original seed must not match the tampered identity"
+    );
+    assert!(
+        !recorded.contains(
+            &receipt_line(&tampered, "parser", &Outcome::ParseErr(String::new())).as_str()
+        ),
+        "a receipt line minted under the tampered identity must not already exist"
+    );
     // Empty corpus is non-qualifying, not a clean pass.
     let empty = tempfile::tempdir().unwrap();
     assert_eq!(load_corpus(empty.path()), Err(LoadError::EmptyCorpus));
