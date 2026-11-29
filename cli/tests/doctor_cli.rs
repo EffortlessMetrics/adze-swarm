@@ -108,6 +108,28 @@ fn test_doctor_without_lockfile_is_incomplete_and_creates_nothing() {
 }
 
 #[test]
+fn test_doctor_workspace_member_uses_workspace_root_lockfile() {
+    let root = tempfile::tempdir().expect("workspace root");
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\n",
+    )
+    .expect("workspace manifest");
+    fs::write(root.path().join("Cargo.lock"), "# lock\n").expect("workspace lock");
+    let member = root.path().join("member");
+    fs::create_dir(&member).expect("member dir");
+    write_project(&member, false);
+    let (json, output) = doctor_json(&member);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(check(&json, "dependencies")["status"], "passed");
+    assert!(!member.join("Cargo.lock").exists());
+}
+
+#[test]
 fn test_doctor_selected_target_wins_over_caller_cwd_and_text_agrees() {
     let caller = tempfile::tempdir().expect("caller");
     let target = tempfile::tempdir().expect("target");

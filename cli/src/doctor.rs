@@ -170,8 +170,18 @@ pub(crate) fn build_report(requested: &Path) -> DoctorReport {
     }
     let text = manifest_text.as_deref().unwrap_or("");
     let dir: &Path = project_dir.as_deref().unwrap_or_else(|| Path::new("."));
-    let lock_ok =
-        fs::metadata(dir.join("Cargo.lock")).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    let lock_present = |d: &Path| {
+        fs::metadata(d.join("Cargo.lock")).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    };
+    // Cargo places the lockfile at the workspace root, so for workspace
+    // members look in ancestor directories whose manifest declares a
+    // `[workspace]`.
+    let lock_ok = dir.ancestors().enumerate().any(|(depth, d)| {
+        lock_present(d)
+            && (depth == 0
+                || fs::read_to_string(d.join("Cargo.toml"))
+                    .is_ok_and(|manifest| has_section(&manifest, "[workspace")))
+    });
     let _ = report.record(CheckId::Dependencies, if lock_ok {
         finding(Status::Passed, "Cargo.lock is present; registry and dependency resolution were not contacted".into(), None)
     } else if has_section(text, "[dependencies") || has_section(text, "[dev-dependencies") || has_section(text, "[build-dependencies") {
