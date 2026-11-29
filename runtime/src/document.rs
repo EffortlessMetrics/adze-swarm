@@ -941,6 +941,11 @@ impl SyntaxTree {
             let Some(record) = self.node_record(parent) else {
                 continue;
             };
+            // Error/missing parents are recovery placeholders; their edge
+            // lists are not grammar productions, so no child fact applies.
+            if record.flags().is_error() || record.flags().is_missing() {
+                continue;
+            }
             let owner = record.grammar_id();
             let mut unfielded: Vec<(NodeId, SymbolId)> = Vec::new();
             for edge_index in record.edge_range().as_range() {
@@ -960,6 +965,14 @@ impl SyntaxTree {
                     .symbol(child_record.grammar_id())
                     .is_some_and(|kind| kind.is_extra())
                 {
+                    continue;
+                }
+                // Error nodes are recovery artifacts, not RHS children:
+                // their synthetic kind carries no child grant and they do
+                // not count toward `required`/`multiple`, just as extras
+                // do not. Their subtrees are visited as their own parents
+                // below and skipped by the error-parent rule there.
+                if child_record.flags().is_error() {
                     continue;
                 }
                 unfielded.push((child, child_record.grammar_id()));

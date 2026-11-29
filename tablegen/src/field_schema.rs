@@ -507,10 +507,14 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
 /// Deterministic subtype targets for each declared supertype.
 ///
 /// Each alternative of a supertype rule contributes its resolved leaf
-/// targets; a supertype never lists itself. Supertypes with no resolved
-/// target are omitted.
+/// targets; a supertype never lists itself. The result is the transitive
+/// closure: when an alternative is itself a declared supertype, that
+/// supertype's targets are included as well (keeping the intermediate
+/// supertype), so a leaf reached through nested supertypes is a subtype
+/// of every ancestor. Expansion is cycle-safe. Supertypes with no
+/// resolved target are omitted.
 pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Vec<Symbol>> {
-    let mut per_supertype = BTreeMap::new();
+    let mut direct: BTreeMap<SymbolId, Vec<Symbol>> = BTreeMap::new();
     for supertype in &grammar.supertypes {
         let Some(rules) = grammar.rules.get(supertype) else {
             continue;
@@ -527,6 +531,30 @@ pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Ve
                         targets.push(target);
                     }
                 }
+            }
+        }
+        if !targets.is_empty() {
+            direct.insert(*supertype, targets);
+        }
+    }
+    let mut per_supertype = BTreeMap::new();
+    for supertype in direct.keys() {
+        let mut targets: Vec<Symbol> = Vec::new();
+        let mut expanded: Vec<SymbolId> = Vec::new();
+        let mut stack: Vec<Symbol> = direct[supertype].clone();
+        while let Some(target) = stack.pop() {
+            if matches!(&target, Symbol::NonTerminal(id) if id == supertype)
+                || targets.contains(&target)
+            {
+                continue;
+            }
+            targets.push(target.clone());
+            if let Symbol::NonTerminal(id) = &target
+                && direct.contains_key(id)
+                && !expanded.contains(id)
+            {
+                expanded.push(*id);
+                stack.extend(direct[id].iter().cloned());
             }
         }
         targets.sort_by_key(target_sort_key);

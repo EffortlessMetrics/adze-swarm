@@ -737,3 +737,61 @@ fn find_document_node<'doc>(
 
     None
 }
+
+#[test]
+fn validate_children_skips_error_nodes_in_recovered_documents() {
+    use adze::document::ChildValidationError;
+    use adze_example::arithmetic::grammar as arithmetic;
+    use adze_example::typed_ast_contract::grammar as typed;
+
+    // Error nodes are recovery artifacts with a synthetic kind, not RHS
+    // children: recovered documents whose real children are granted must
+    // validate, and failed documents must name the genuinely missing
+    // required child instead of the synthetic error kind.
+    for src in ["1 +", "1 2", "- 1"] {
+        let doc = arithmetic::parse_document(src).unwrap();
+        assert_eq!(
+            doc.validate_children(),
+            Ok(()),
+            "recovered arithmetic {src:?} should not blame error nodes"
+        );
+    }
+    for src in ["1++2", "1 + (2"] {
+        let doc = typed::parse_document(src).unwrap();
+        assert_eq!(
+            doc.validate_children(),
+            Ok(()),
+            "recovered typed {src:?} should not blame error nodes"
+        );
+    }
+    let failed = arithmetic::parse_document("1 -").unwrap();
+    assert!(
+        matches!(
+            failed.validate_children(),
+            Err(ChildValidationError::MissingRequiredChild { .. })
+        ),
+        "failed document should report the missing child, got {:?}",
+        failed.validate_children()
+    );
+    assert!(
+        !matches!(
+            failed.validate_children(),
+            Err(ChildValidationError::ChildNotGranted { .. })
+        ),
+        "synthetic error kind must never be reported as an ungranted child"
+    );
+}
+
+#[test]
+fn to_json_string_matches_value_rendering_on_unicode_documents() {
+    use adze_example::typed_ast_contract::grammar as typed;
+
+    for src in ["1+\u{1f600}", "1 + \u{3bb}", "  1", "1 + 2 "] {
+        let doc = typed::parse_document(src).unwrap();
+        assert_eq!(
+            doc.to_json_string(),
+            serde_json::to_string(&doc.to_json_value()).unwrap(),
+            "iterative rendering must match value rendering for {src:?}"
+        );
+    }
+}
