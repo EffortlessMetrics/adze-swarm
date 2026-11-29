@@ -341,6 +341,11 @@ fn test_generation_and_run_tokens_cannot_clear_replacements() {
     assert_eq!(namespace.run_mut(new_token, false).unwrap().len(), 1);
 }
 
+// The rename premise is Unix-only: Windows refuses to rename a directory
+// whose namespace files are anchored open (PermissionDenied), so the
+// administrative-isolation scenario below cannot be staged there. The
+// Windows-native replacement scenario follows in the cfg(windows) twin.
+#[cfg(unix)]
 #[test]
 fn test_old_store_handles_refuse_a_replacement_store() {
     let parent = tempfile::tempdir().unwrap();
@@ -368,6 +373,46 @@ fn test_old_store_handles_refuse_a_replacement_store() {
         Some(b"literal manifest".to_vec())
     );
     assert!(moved.join(old_token.directory()).is_dir());
+}
+
+// Windows-native twin of the Unix rename-isolation scenario above: the open
+// store root cannot be renamed away while its namespace stays anchored, so
+// an administrator provisions the replacement store at a sibling root. The
+// invariant under test is unchanged — stale handles anchored to the old
+// store must never write into, or be confused with, the replacement store.
+#[cfg(windows)]
+#[test]
+fn test_old_store_handles_refuse_a_replacement_store() {
+    let parent = tempfile::tempdir().unwrap();
+    let old = open_test_store(parent.path(), 1, 1024);
+    let mut writer = old.reserve(&key(1), 64).unwrap();
+    let old_token = writer.token;
+    // Document the platform premise: renaming the anchored root is refused.
+    let moved = parent.path().join("administratively isolated old store");
+    assert_eq!(
+        std::fs::rename(&old.0.root, &moved).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(!moved.exists());
+    // Provision the replacement at a sibling root, as Windows requires.
+    let replacement_root = parent.path().join("replacement store");
+    std::fs::create_dir(&replacement_root).unwrap();
+    let replacement = open_test_store(&replacement_root, 1, 1024);
+    assert_ne!(old.0.identity, replacement.0.identity);
+    let new_token = publish(&replacement, 1);
+    assert_ne!(old_token.directory(), new_token.directory());
+    let before = record(&replacement);
+    // The stale handle stays anchored to the old store root.
+    assert!(old.0.root.join(old_token.directory()).is_dir());
+    // Whatever the stale handle does in its own anchored store, the
+    // replacement store's record and published entry stay untouched.
+    let _ = writer.write(Artifact::BuildLog, b"must not reach replacement");
+    let _ = writer.abort();
+    assert_eq!(record(&replacement), before);
+    assert_eq!(
+        replacement.inspect(&key(1)).unwrap(),
+        Some(b"literal manifest".to_vec())
+    );
 }
 
 #[test]
