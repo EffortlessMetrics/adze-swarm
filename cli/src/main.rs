@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use walkdir::WalkDir;
 
+mod doctor;
+mod doctor_report;
 mod grammar_analysis;
 mod runner_output;
 #[cfg(target_os = "linux")]
@@ -112,6 +114,22 @@ pub(crate) enum Commands {
 
     /// Show version information
     Version,
+
+    /// Run read-only setup diagnostics for a project (never builds, installs, or writes files)
+    Doctor {
+        /// Path to the project directory or its Cargo.toml (defaults to the current directory)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: DoctorOutputFormat,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub(crate) enum DoctorOutputFormat {
+    Text,
+    Json,
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]
@@ -222,6 +240,13 @@ fn run_cli() -> Result<()> {
         Commands::Check { grammar } => check_grammar(&grammar)?,
         Commands::Stats { grammar } => show_stats(&grammar)?,
         Commands::Version => print_version(),
+        Commands::Doctor { path, format } => {
+            let format = match format {
+                DoctorOutputFormat::Text => doctor::DoctorFormat::Text,
+                DoctorOutputFormat::Json => doctor::DoctorFormat::Json,
+            };
+            std::process::exit(i32::from(doctor::run_doctor(&path, format)));
+        }
     }
 
     Ok(())
