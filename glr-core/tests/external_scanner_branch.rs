@@ -240,4 +240,11 @@ fn two_branches_diverge_scanner_state_without_leakage() {
         "branch B divergence missing: {:?}",
         scanner.log
     );
+    // The shared scanner must be left at a surviving branch's post-scan
+    // state (10 or 20), not a rejected branch's pre-scan state (1).
+    assert!(
+        matches!(scanner.state, 10 | 20),
+        "shared scanner left at non-surviving state {}",
+        scanner.state
+    );
 }

@@ -521,6 +521,17 @@ impl<'t> Driver<'t> {
                 inserts_at_pos = 0;
             }
 
+            // Save pre-scan snapshots so a token no stack shifts (recovery
+            // re-lexes at this position) does not commit scanner advance.
+            let pre_commit_snapshots: Vec<Option<ExternalScannerSnapshot>> = if branch_capable {
+                state
+                    .stacks
+                    .iter()
+                    .map(|stk| stk.scanner_snapshot.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             // Commit post-scan snapshot only to branches whose scan produced
             // the committed token; rejected branches drop theirs (#931).
             if branch_capable {
@@ -632,8 +643,14 @@ impl<'t> Driver<'t> {
 
             // If no stack had any real action, try recovery
             if !has_any_real_action && new_stacks.is_empty() {
-                // Restore previous stacks for recovery
-                state.stacks = prev_stacks;
+                // Restore previous stacks for recovery, with pre-scan
+                // snapshots: the lookahead was not shifted by any stack, so
+                // its speculative scanner advance must not be committed.
+                let mut restored = prev_stacks;
+                for (stk, snap) in restored.iter_mut().zip(pre_commit_snapshots.iter()) {
+                    stk.scanner_snapshot = snap.clone();
+                }
+                state.stacks = restored;
 
                 // Try insertion first, but cap insertions per position
                 if inserts_at_pos < Self::MAX_INSERTS_PER_POS
@@ -675,6 +692,17 @@ impl<'t> Driver<'t> {
                     )));
                 }
                 state.stacks = new_stacks;
+                // Leave the shared scanner at a surviving frontier state,
+                // not a rejected/dead branch's snapshot.
+                if branch_capable
+                    && let Some(ext) = external_scanner.as_deref_mut()
+                    && let Some(s) = state
+                        .stacks
+                        .iter()
+                        .find_map(|stk| stk.scanner_snapshot.clone())
+                {
+                    let _ = ext.restore(&s);
+                }
                 inserts_at_pos = 0; // Reset counter on successful real token
             }
 
@@ -1189,13 +1217,15 @@ impl<'t> Driver<'t> {
 
         let mut shift_preserves = Vec::new();
         let mut saturated = Vec::new();
-        let mut seen_tops = HashSet::<(u16, usize)>::new();
+        // Scanner snapshot is branch-distinguishing state (#931): stacks
+        // with the same top/node but divergent snapshots must not be merged.
+        let mut seen_tops = HashSet::<(u16, usize, Option<ExternalScannerSnapshot>)>::new();
         let mut worklist = VecDeque::new();
 
         for stk in stacks {
             let top = stk.top_state()?.0;
             let top_node = stk.nodes.last().copied().unwrap_or(usize::MAX);
-            if seen_tops.insert((top, top_node)) {
+            if seen_tops.insert((top, top_node, stk.scanner_snapshot.clone())) {
                 worklist.push_back(stk);
             }
         }
@@ -1224,7 +1254,7 @@ impl<'t> Driver<'t> {
                 let reduced = self.reduce_once(state, stk.clone(), rid)?;
                 let new_top = reduced.top_state()?.0;
                 let top_node = reduced.nodes.last().copied().unwrap_or(usize::MAX);
-                if seen_tops.insert((new_top, top_node)) {
+                if seen_tops.insert((new_top, top_node, reduced.scanner_snapshot.clone())) {
                     worklist.push_back(reduced);
                     any_reduction_applied = true;
                 } else {
