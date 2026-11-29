@@ -226,17 +226,38 @@ fn declared_features(package_dir: &Path) -> Vec<String> {
     features
 }
 
-/// Only `#[test]`-attributed functions are collected: plain helpers and
-/// fixtures never count (#1058). `mod` lines neither arm nor disarm, so an
-/// attribute above a module item applies to the functions inside it.
-fn collect_test_fn_names(source: &str, names: &mut Vec<String>) {
-    fn push(rest: &str, names: &mut Vec<String>) {
+fn declared_mod_name(t: &str) -> Option<String> {
+    let mut rest = t;
+    if let Some(inner) = rest.strip_prefix("pub") {
+        let inner = inner.trim_start();
+        if let Some(paren) = inner.strip_prefix('(') {
+            rest = &inner[paren.find(')')? + 1..];
+        } else {
+            rest = inner;
+        }
+    }
+    let rest = rest.trim_start().strip_prefix("mod ")?;
+    let name: String = rest
+        .chars()
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Only `#[test]`-attributed functions are collected, qualified by the
+/// module path that declares them: plain helpers never count, and a leaf
+/// under `left` does not satisfy `right::leaf` (#1058). `prefix` is the
+/// file-derived module path; inline `mod` blocks extend it by brace depth.
+fn collect_test_fn_names(source: &str, names: &mut Vec<String>, prefix: &[String]) {
+    fn push(rest: &str, names: &mut Vec<String>, path: &[String]) {
         let name: String = rest
             .chars()
             .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
             .collect();
         if !name.is_empty() {
-            names.push(name);
+            let mut qualified = path.to_vec();
+            qualified.push(name);
+            names.push(qualified.join("::"));
         }
     }
     fn is_test_attr(t: &str) -> bool {
@@ -244,26 +265,30 @@ fn collect_test_fn_names(source: &str, names: &mut Vec<String>) {
         inner == "test" || inner.starts_with("test(") || inner.ends_with("::test")
     }
     let mut armed = false;
+    let mut inline_mods: Vec<(String, usize)> = Vec::new();
+    let mut brace_depth = 0usize;
     for line in source.lines() {
         let t = line.trim();
+        let mut path: Vec<String> = prefix.to_vec();
+        path.extend(inline_mods.iter().map(|(name, _)| name.clone()));
         if t.starts_with("#[") {
             if is_test_attr(t) {
                 if let Some(idx) = t.find("fn ") {
-                    push(&t[idx + 3..], names);
+                    push(&t[idx + 3..], names, &path);
                 } else {
                     armed = true;
                 }
             }
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix("fn ") {
+        } else if let Some(rest) = t
+            .strip_prefix("fn ")
+            .or_else(|| t.strip_prefix("pub fn "))
+            .or_else(|| t.strip_prefix("pub(crate) fn "))
+        {
             if armed {
-                push(rest, names);
+                push(rest, names, &path);
             }
             armed = false;
-            continue;
-        }
-        if t.starts_with('}')
+        } else if t.starts_with('}')
             || [
                 "mod ", "struct ", "enum ", "union ", "impl", "trait ", "type ", "const ",
                 "static ", "use ", "extern ", "macro", "pub ",
@@ -273,95 +298,88 @@ fn collect_test_fn_names(source: &str, names: &mut Vec<String>) {
         {
             armed = false;
         }
-    }
-}
-
-/// Declared `mod <name>` items in one source blob. Single-line and
-/// self-contained, so concatenating files before scanning is safe.
-fn collect_mod_names(source: &str, mods: &mut BTreeSet<String>) {
-    for line in source.lines() {
-        let mut t = line.trim();
-        if let Some(rest) = t.strip_prefix("pub") {
-            t = rest.trim_start();
-            if let Some(inner) = t.strip_prefix('(') {
-                match inner.find(')') {
-                    Some(end) => t = inner[end + 1..].trim_start(),
-                    None => continue,
-                }
-            }
+        if let Some(name) = declared_mod_name(t)
+            && t.contains('{')
+        {
+            inline_mods.push((name, brace_depth + 1));
         }
-        if let Some(rest) = t.strip_prefix("mod ") {
-            let name: String = rest
-                .chars()
-                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
-                .collect();
-            if !name.is_empty() {
-                mods.insert(name);
-            }
-        }
+        let opens = t.matches('{').count();
+        let closes = t.matches('}').count();
+        brace_depth = brace_depth.saturating_add(opens).saturating_sub(closes);
+        // Pop mods whose block closed: an entry opened at depth d is live
+        // only while current depth >= d (prefix entries are not tracked here).
+        inline_mods.retain(|(_, depth)| brace_depth >= *depth);
     }
 }
 
 fn test_fn_names_in(dir: &Path) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&path) else {
-            continue;
+    fn walk(dir: &Path, prefix: &[String], names: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
         };
         for entry in entries.flatten() {
-            let entry_path = entry.path();
-            if entry_path.is_dir() {
-                stack.push(entry_path);
-            } else if entry_path.extension().is_some_and(|ext| ext == "rs")
-                && let Ok(source) = std::fs::read_to_string(&entry_path)
+            let path = entry.path();
+            if path.is_dir() {
+                let mut next = prefix.to_vec();
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    next.push(name.to_string());
+                }
+                walk(&path, &next, names);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && let Ok(source) = std::fs::read_to_string(&path)
             {
-                collect_test_fn_names(&source, &mut names);
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let mut file_prefix = prefix.to_vec();
+                if !matches!(stem, "mod" | "lib" | "main") && !stem.is_empty() {
+                    // Files under a directory already named by `prefix` for
+                    // src roots (lib.rs) keep no extra segment; module files do.
+                    if prefix.last().map(String::as_str) != Some(stem) {
+                        file_prefix.push(stem.to_string());
+                    }
+                }
+                // src/lib.rs and tests/<target>.rs roots are collected by
+                // callers with an empty prefix; directory walks here treat a
+                // lone root file in `dir` itself as unqualified.
+                if path.parent() == Some(dir) && prefix.is_empty() {
+                    file_prefix.clear();
+                }
+                collect_test_fn_names(&source, names, &file_prefix);
             }
         }
     }
+    let mut names = Vec::new();
+    walk(dir, &[], &mut names);
     names
 }
 
 /// Whether a Cargo test filter selects at least one known test.
-/// Non-exact filters match substrings of the full test path. `--exact`
-/// filters match the full path: a bare name must equal a `#[test]` function,
-/// and a multi-segment path additionally requires every leading segment to
-/// be a declared module. Leaf reduction is rejected: `wrong::real_test` never
-/// matches `real_test` or `mod real_test` (#1058).
-fn filter_matches(filter: &str, exact: bool, fn_names: &[String], mods: &BTreeSet<String>) -> bool {
+/// Non-exact filters match substrings of the full qualified path.
+/// `--exact` multi-segment filters must equal a qualified test path, or
+/// end with it on a segment boundary (allowing a leading crate segment):
+/// the leaf is bound to its declaring module, so `right::left_only`
+/// never matches `left::left_only` (#1058). Bare exact names match a leaf.
+fn filter_matches(filter: &str, exact: bool, fn_names: &[String]) -> bool {
     if exact {
-        match filter.rsplit_once("::") {
-            None => fn_names.iter().any(|name| name == filter),
-            Some((path, leaf)) => {
-                fn_names.iter().any(|name| name == leaf)
-                    && path.split("::").all(|seg| mods.contains(seg))
-            }
+        if filter.contains("::") {
+            fn_names.iter().any(|name| {
+                name == filter
+                    || filter.ends_with(&format!("::{name}"))
+                    || name.ends_with(&format!("::{filter}"))
+            })
+        } else {
+            fn_names
+                .iter()
+                .any(|name| name.rsplit("::").next() == Some(filter))
         }
     } else {
         let leaf = filter.rsplit("::").next().unwrap_or(filter);
-        fn_names.iter().any(|name| name.contains(leaf))
-            || (filter.contains("::") && filter.split("::").all(|seg| mods.contains(seg)))
-    }
-}
-
-fn collect_source_text(dir: &Path, out: &mut String) {
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            if entry_path.is_dir() {
-                stack.push(entry_path);
-            } else if entry_path.extension().is_some_and(|ext| ext == "rs")
-                && let Ok(source) = std::fs::read_to_string(&entry_path)
-            {
-                out.push_str(&source);
-                out.push('\n');
-            }
-        }
+        fn_names.iter().any(|name| {
+            name.contains(filter)
+                || name
+                    .rsplit("::")
+                    .next()
+                    .is_some_and(|leaf_name| leaf_name.contains(leaf))
+        })
     }
 }
 
@@ -569,18 +587,13 @@ fn validate_command(root: &Path, command: &str) -> Result<(), String> {
         // Test names live in the target root file plus its same-stem
         // module directory (tests/<target>/**), when present.
         let mut names = Vec::new();
-        collect_test_fn_names(&source, &mut names);
-        let mut mods = BTreeSet::new();
-        collect_mod_names(&source, &mut mods);
+        collect_test_fn_names(&source, &mut names, &[]);
         let module_dir = target_file.with_extension("");
         if module_dir.is_dir() {
             names.extend(test_fn_names_in(&module_dir));
-            let mut extra = String::new();
-            collect_source_text(&module_dir, &mut extra);
-            collect_mod_names(&extra, &mut mods);
         }
         if let Some(filter) = parsed.filters.first() {
-            if !filter_matches(filter, parsed.exact, &names, &mods) {
+            if !filter_matches(filter, parsed.exact, &names) {
                 return Err(format!(
                     "filter {filter} selects no test in target {target}"
                 ));
@@ -594,11 +607,7 @@ fn validate_command(root: &Path, command: &str) -> Result<(), String> {
         let src_dir = package_dir.join("src");
         if let Some(filter) = parsed.filters.first() {
             let names = test_fn_names_in(&src_dir);
-            let mut all_source = String::new();
-            collect_source_text(&src_dir, &mut all_source);
-            let mut mods = BTreeSet::new();
-            collect_mod_names(&all_source, &mut mods);
-            if !filter_matches(filter, parsed.exact, &names, &mods) {
+            if !filter_matches(filter, parsed.exact, &names) {
                 return Err(format!("filter {filter} selects no lib test"));
             }
         } else {
@@ -885,6 +894,39 @@ fn test_validator_rejects_helpers_and_wrong_module_paths() {
         &format!("{manifest} inner::nested_real_test -- --exact"),
     )
     .expect("correct full module path must be selected");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_validator_rejects_cross_module_exact_path() {
+    // `left_only` exists under `left` and module `right` exists, but
+    // `right::left_only` is not a test: exact paths bind leaf to its module.
+    let root = fixture_tree(
+        "cross-module",
+        "",
+        &[(
+            "tests/picked.rs",
+            "mod left {\n\
+                 #[test]\n\
+                 fn left_only() {}\n\
+             }\n\
+             mod right {\n\
+                 #[test]\n\
+                 fn right_only() {}\n\
+             }\n",
+        )],
+    );
+    let manifest = "cargo test --manifest-path Cargo.toml --test picked";
+    validate_command(&root, &format!("{manifest} left::left_only -- --exact"))
+        .expect("left::left_only must be selected");
+    validate_command(&root, &format!("{manifest} right::right_only -- --exact"))
+        .expect("right::right_only must be selected");
+    let error = validate_command(&root, &format!("{manifest} right::left_only -- --exact"))
+        .expect_err("right::left_only must be rejected");
+    assert!(error.contains("selects no test"), "{error}");
+    let error = validate_command(&root, &format!("{manifest} left::right_only -- --exact"))
+        .expect_err("left::right_only must be rejected");
+    assert!(error.contains("selects no test"), "{error}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
