@@ -44,6 +44,8 @@ fn test_inline_suite_represented_in_generated_language() {
         "InlineSuite_statements_vec_contents",
         "InlineSuite_statements_vec_delimiter",
         "InlineSuite__newline",
+        // CPython allows one trailing `;` (`def f(): pass;`).
+        "InlineSuite__trailing_semicolon",
         "BlockSuite__newline",
     ] {
         assert!(
@@ -66,6 +68,8 @@ fn test_inline_suite_represented_in_generated_language() {
 #[test]
 #[ignore = "non-claim: end-to-end Python parsing blocked by GH-74 (EOF/parser_v4 conflict); enable when GH-74 fixed"]
 fn test_inline_suite_parses_end_to_end() {
+    let trailing = adze_python::parse("def hello(): pass;\n").expect("parse trailing-semicolon suite");
+    assert!(!trailing.has_error());
     let node = adze_python::parse("def hello(): pass\n").expect("parse inline suite");
     assert!(!node.has_error());
     let indented = adze_python::parse("def hello():\n    pass\n").expect("parse indented suite");
