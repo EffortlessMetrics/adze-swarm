@@ -312,7 +312,7 @@ fn candidate_hasher(spec: &RunnerSpec<'_>) -> Option<Sha256> {
     let grammar_abs = spec.grammar.canonicalize().ok()?;
     let grammar_base = grammar_abs.parent()?.to_path_buf();
     let mut closure = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = ClosureSeen::default();
     let mut budget = MAX_CLOSURE_BYTES;
     if let Err(skip) = collect_closure(
         &grammar_abs,
@@ -359,13 +359,21 @@ fn finish_candidate_key(mut hasher: Sha256, toolchain: &str) -> String {
     hex_digest(hasher.finalize())
 }
 
+/// Parsed Rust sources and raw-hashed files are tracked separately so a
+/// raw hash never blocks parsing the same file for module declarations.
+#[derive(Default)]
+struct ClosureSeen {
+    parsed: HashSet<PathBuf>,
+    raw: HashSet<PathBuf>,
+}
+
 /// Collect one grammar file plus every reachable sibling module/include.
 fn collect_closure(
     file: &Path,
     root_base: &Path,
     module_dir: &Path,
     closure: &mut Vec<(String, Vec<u8>)>,
-    seen: &mut HashSet<PathBuf>,
+    seen: &mut ClosureSeen,
     depth: u8,
     budget: &mut u64,
 ) -> Result<(), CacheSkip> {
@@ -381,7 +389,7 @@ fn collect_closure(
             file.display()
         ))
     })?;
-    if !seen.insert(canonical.clone()) {
+    if !seen.parsed.insert(canonical.clone()) {
         return Ok(());
     }
     let bytes = runner_cache_io::read_regular(&canonical, *budget).map_err(|error| {
@@ -489,7 +497,7 @@ fn scan_includes(
     base_dir: &Path,
     root_base: &Path,
     closure: &mut Vec<(String, Vec<u8>)>,
-    seen: &mut HashSet<PathBuf>,
+    seen: &mut ClosureSeen,
     budget: &mut u64,
 ) -> Result<(), CacheSkip> {
     #[derive(Default)]
@@ -498,24 +506,39 @@ fn scan_includes(
         rust_source: bool,
         dynamic: bool,
     }
+    fn tokens_mention_include(tokens: &str) -> bool {
+        // Token text is only used fail-closed: a word-boundary match for an
+        // include builtin inside an unparsed macro body refuses the candidate.
+        tokens
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .any(|word| matches!(word, "include" | "include_str" | "include_bytes"))
+    }
     impl<'ast> syn::visit::Visit<'ast> for Includes {
         fn visit_macro(&mut self, node: &'ast syn::Macro) {
-            if let Some(segment) = node.path.segments.last() {
-                match segment.ident.to_string().as_str() {
-                    "include" => self.rust_source = true,
-                    "include_str" | "include_bytes" => {
-                        // A qualified lookalike is not established as a raw-data builtin.
-                        if node.path.is_ident("include_str") || node.path.is_ident("include_bytes")
-                        {
-                            match node.parse_body::<syn::LitStr>() {
-                                Ok(literal) => self.literals.push(literal.value()),
-                                Err(_) => self.dynamic = true,
-                            }
-                        } else {
-                            self.dynamic = true;
+            let last = node
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident.to_string());
+            match last.as_deref() {
+                Some("include") => self.rust_source = true,
+                Some("include_str" | "include_bytes") => {
+                    // A qualified lookalike is not established as a raw-data builtin.
+                    if node.path.is_ident("include_str") || node.path.is_ident("include_bytes") {
+                        match node.parse_body::<syn::LitStr>() {
+                            Ok(literal) => self.literals.push(literal.value()),
+                            Err(_) => self.dynamic = true,
                         }
+                    } else {
+                        self.dynamic = true;
                     }
-                    _ => {}
+                }
+                _ => {
+                    // syn does not descend into other macro bodies; an include
+                    // nested there still reaches rustc, so refuse the candidate.
+                    if tokens_mention_include(&node.tokens.to_string()) {
+                        self.dynamic = true;
+                    }
                 }
             }
             syn::visit::visit_macro(self, node);
@@ -537,7 +560,10 @@ fn scan_includes(
         let canonical = target
             .canonicalize()
             .map_err(|error| CacheSkip(error.to_string()))?;
-        if !seen.insert(canonical.clone()) {
+        // Raw hashing must not block Rust traversal: a file first hashed via
+        // include_bytes! is still parsed when reached as a module. Only skip
+        // when its bytes are already in the closure (parsed or raw-hashed).
+        if seen.parsed.contains(&canonical) || !seen.raw.insert(canonical.clone()) {
             continue;
         }
         if closure.len() >= MAX_CLOSURE_FILES {
@@ -728,6 +754,10 @@ pub(crate) fn build_and_publish(
     process: &ProcessRunner,
 ) -> anyhow::Result<CachedBuild> {
     let store = open_store(config)?;
+    // A caller reaches here only after validation missed or refused the
+    // existing entry for this key; retire that idle published entry so the
+    // same key can be reserved instead of failing Busy("entry key").
+    store.retire_published(key).context(CacheStorageFailure)?;
     let mut reservation = store
         .reserve(key, runner_cache_store::ENTRY_ALLOWANCE)
         .context(CacheStorageFailure)?;
@@ -775,7 +805,7 @@ pub(crate) fn build_and_publish(
         let built = cargo_executable(&output.stdout)
             .ok_or_else(|| anyhow::anyhow!("Cargo did not report one runner executable"))?;
         // A diagnostic endpoint comparison remains a refusal check, never an
-        // immutable-input or A→B→A proof. The complete envelope is still gated.
+        // immutable-input or Aâ†’Bâ†’A proof. The complete envelope is still gated.
         if grammar_candidate_key(spec, process)?.as_deref() != Some(key) {
             anyhow::bail!("runner candidate changed during compilation");
         }
@@ -1093,6 +1123,42 @@ mod tests {
     }
 
     #[test]
+    fn raw_hashed_module_is_still_parsed_for_its_children() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let grammar = write_grammar(temp.path(), "grammar.rs", "mod a; mod b;");
+        write_grammar(
+            temp.path(),
+            "a.rs",
+            "const B: &[u8] = include_bytes!(\"b.rs\");",
+        );
+        write_grammar(temp.path(), "b.rs", "mod child;");
+        std::fs::create_dir(temp.path().join("b")).expect("module dir");
+        let child = write_grammar(&temp.path().join("b"), "child.rs", "const V: u8 = 1;");
+        let before = candidate_key(&test_spec(&grammar, "grammar")).expect("key");
+        std::fs::write(&child, "const V: u8 = 2;").expect("edit child");
+        assert_ne!(
+            before,
+            candidate_key(&test_spec(&grammar, "grammar")).expect("key")
+        );
+    }
+
+    #[test]
+    fn include_nested_in_another_macro_refuses_candidate() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for source in [
+            "const X: &str = concat!(include_str!(\"data.txt\"));",
+            "const X: &[u8] = [include_bytes!(\"data.bin\")][0];",
+        ] {
+            let grammar = write_grammar(temp.path(), "grammar.rs", source);
+            assert!(
+                candidate_key(&test_spec(&grammar, "grammar")).is_none(),
+                "nested include must refuse: {source}"
+            );
+            std::fs::remove_file(&grammar).expect("clean grammar");
+        }
+    }
+
+    #[test]
     fn test_rust_include_refuses_candidate_independent_of_qualification() {
         let temp = tempfile::tempdir().expect("tempdir");
         for (name, reason) in [
@@ -1112,7 +1178,7 @@ mod tests {
             let source = syn::parse_file(&format!("const X: () = {name}!(\"fixture.txt\");"))
                 .expect("parse fixture");
             let mut closure = Vec::new();
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = super::ClosureSeen::default();
             let mut budget = 64;
             let err = super::scan_includes(
                 &source,
@@ -1125,7 +1191,7 @@ mod tests {
             .expect_err("candidate must refuse before reading the include");
             assert_eq!(err.0, reason, "{name}");
             assert!(closure.is_empty());
-            assert!(seen.is_empty());
+            assert!(seen.raw.is_empty());
             assert_eq!(budget, 64);
         }
     }

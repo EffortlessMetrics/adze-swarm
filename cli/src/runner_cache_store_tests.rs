@@ -131,6 +131,26 @@ fn test_partial_artifacts_are_invisible_and_same_key_is_nonblocking() {
 }
 
 #[test]
+fn test_retire_published_allows_same_key_reserve_and_preserves_active() {
+    let root = tempfile::tempdir().unwrap();
+    let store = open_test_store(root.path(), 2, 1024);
+    publish(&store, 1);
+    publish(&store, 2);
+    let active = store.acquire(&key(2)).unwrap().unwrap();
+    assert!(
+        !store.retire_published(&key(2)).unwrap(),
+        "active entry preserved"
+    );
+    assert!(store.retire_published(&key(1)).unwrap());
+    assert!(store.acquire(&key(1)).unwrap().is_none());
+    // The retired key can be reserved again instead of Busy("entry key").
+    let replacement = store.reserve(&key(1), 64).unwrap();
+    replacement.abort().unwrap();
+    active.cancel().unwrap();
+    assert!(store.retire_published(&key(2)).unwrap());
+}
+
+#[test]
 fn test_owned_copy_preserves_literal_bytes_and_refuses_replacement() {
     let root = tempfile::tempdir().unwrap();
     let store = open_test_store(root.path(), 2, 1024);

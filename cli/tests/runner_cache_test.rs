@@ -292,11 +292,13 @@ fn test_unsupported_closure_falls_back_to_fresh_build() {
 // Retain the requested zero-Cargo oracle as explicitly pending acceptance.
 // Passing fallback tests do not satisfy this obligation.
 fn corrupt_every_entry_manifest(cache_dir: &Path) -> usize {
+    // Published manifests live at owned-store-v1/entry-*/manifest.json.
+    let store_dir = cache_dir.join("owned-store-v1");
     let mut corrupted = 0;
-    for entry in std::fs::read_dir(cache_dir)
-        .expect("read cache dir")
-        .flatten()
-    {
+    let Ok(entries) = std::fs::read_dir(&store_dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
         let manifest = entry.path().join("manifest.json");
         if manifest.is_file() {
             std::fs::write(&manifest, "definitely not a manifest").expect("corrupt manifest");

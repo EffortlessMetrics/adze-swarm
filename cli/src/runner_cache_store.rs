@@ -741,6 +741,16 @@ impl Store {
         Err(StoreError::Capacity)
     }
 
+    /// Retire the published entry for `key` only when it has no runs.
+    /// Returns whether an entry was retired; active entries are preserved.
+    pub(crate) fn retire_published(&self, key: &str) -> Result<bool> {
+        if !valid_key(key) {
+            return Err(invalid("invalid entry key"));
+        }
+        let mut namespace = self.namespace()?;
+        namespace.retire_key(key)
+    }
+
     pub(crate) fn acquire(&self, key: &str) -> Result<Option<UnstartedLease>> {
         if !valid_key(key) {
             return Err(invalid("invalid entry key"));
@@ -905,13 +915,23 @@ impl NamespaceGuard {
     }
 
     fn retire_one(&mut self) -> Result<bool> {
+        self.retire_matching(None)
+    }
+
+    fn retire_key(&mut self, key: &str) -> Result<bool> {
+        self.retire_matching(Some(key))
+    }
+
+    fn retire_matching(&mut self, matching: Option<&str>) -> Result<bool> {
         let mut eligible: Vec<_> = self
             .state
             .slots
             .iter()
             .enumerate()
             .filter_map(|(index, slot)| match &slot.entry {
-                Some(Entry::Published { token, runs, .. }) if runs.is_empty() => {
+                Some(Entry::Published {
+                    token, key, runs, ..
+                }) if runs.is_empty() && matching.is_none_or(|wanted| wanted == key.as_str()) => {
                     Some((token.id, index))
                 }
                 _ => None,
