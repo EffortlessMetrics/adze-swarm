@@ -156,7 +156,10 @@ fn spec_id_from_path(rel: &str) -> Option<String> {
     let stem = rel.rsplit('/').next()?.strip_suffix(".md")?;
     let mut parts = stem.split('-');
     let id = format!("{}-{}-{}", parts.next()?, parts.next()?, parts.next()?);
-    if id.starts_with("ADZE-SPEC-") && parts.next().is_some() {
+    let number = id.strip_prefix("ADZE-SPEC-")?;
+    // `ADZE-SPEC-NNNN` with exactly four digits; a `-<slug>` suffix is
+    // optional, so both `ADZE-SPEC-0003.md` and `ADZE-SPEC-0003-x.md` qualify.
+    if number.len() == 4 && number.bytes().all(|b| b.is_ascii_digit()) {
         Some(id)
     } else {
         None
@@ -200,7 +203,8 @@ fn is_mutable_key(key: &str) -> bool {
         return true;
     }
     const STEMS: &[&str] = &[
-        "branch", "head", "worktree", "worker", "session", "queue", "progress", "reviewer",
+        "branch", "head", "worktree", "worker", "session", "queue", "progress", "reviewer", "pr",
+        "pull", "sha", "commit", "ci",
     ];
     normalized.split(['_', '-']).any(|t| STEMS.contains(&t))
 }
@@ -443,6 +447,39 @@ mod tests {
             errs.iter().any(|e| e.contains("non-accepted spec")),
             "{errs:?}"
         );
+    }
+
+    #[test]
+    fn test_spec_id_requires_four_digits_and_allows_bare_filename() {
+        assert_eq!(
+            spec_id_from_path("docs/specs/ADZE-SPEC-0003.md").as_deref(),
+            Some("ADZE-SPEC-0003")
+        );
+        assert_eq!(spec_id_from_path(REL).as_deref(), Some("ADZE-SPEC-0003"));
+        assert_eq!(spec_id_from_path("docs/specs/ADZE-SPEC-foo-x.md"), None);
+        assert_eq!(spec_id_from_path("docs/specs/ADZE-SPEC-003-x.md"), None);
+        assert_eq!(spec_id_from_path("docs/specs/ADZE-SPEC-00033-x.md"), None);
+        let (reqs, errs) = validate_document(
+            "docs/specs/ADZE-SPEC-0003.md",
+            &valid().replace(REL, "ADZE-SPEC-0003.md"),
+            Some(&ledger("accepted")),
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(reqs[0].qualified_id, "ADZE-SPEC-0003/canonical-document");
+    }
+
+    #[test]
+    fn test_mutable_pr_and_commit_keys_rejected() {
+        for key in ["pr_number", "commit_sha", "pull_request", "ci"] {
+            let bad = doc(&format!(
+                "schema_version = \"1.0\"\n[[requirement]]\nid = \"x\"\ngeneration = 1\nstatus = \"proposed\"\nstatement = \"S.\"\nclaim_class = \"runtime_behavior\"\n{key} = \"v\""
+            ));
+            let (_, errs) = validate_document(REL, &bad, Some(&ledger("accepted")));
+            assert!(
+                errs.iter().any(|e| e.contains("mutable")),
+                "{key}: {errs:?}"
+            );
+        }
     }
 
     #[test]
