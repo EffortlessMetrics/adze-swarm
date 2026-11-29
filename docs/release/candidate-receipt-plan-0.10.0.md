@@ -51,7 +51,7 @@ no broader platform claim (#1137 contract).
 | B4 | Canonical generated/runtime schema, one query impl, ts-compat equivalence | `cargo test --locked -p adze --features "pure-rust,serialization" --test adze_document_json -- --nocapture`; golden: `./scripts/ci-product.sh --dry-run` then advisory run | Linux |
 | B5 | Grammar/diagnostics/GLR/compat boundaries, fallible extraction | `cargo test --locked -p adze-glr-core --features serialization --doc`; `cargo test --locked -p adze --features pure-rust --test typed_ast_contract -- --nocapture` | Linux+Win |
 | B6 | No-panic scope, reliability, per-profile API, downstream compat | `cargo run -q -p xtask -- policy-report`; `cargo run -q -p xtask -- check-no-panic-family --mode advisory`; `cargo test --locked -p downstream-demo -- --nocapture; cargo run -p downstream-demo --quiet` | Linux |
-| B7 | Developer journeys + compiled recipes | `cargo test --locked -p adze-cli readme_arithmetic_quickstart_builds_and_runs getting_started_quickstart_builds_parses_and_reports_diagnostics book_quickstart_builds_parses_and_reports_diagnostics -- --nocapture` (exact names as in SUPPORT_TIERS) | Linux+Win |
+| B7 | Developer journeys + compiled recipes | `cargo test --locked -p adze-cli -- readme_arithmetic_quickstart_builds_and_runs getting_started_quickstart_builds_parses_and_reports_diagnostics book_quickstart_builds_parses_and_reports_diagnostics --exact --nocapture` (exact names as in SUPPORT_TIERS) | Linux+Win |
 
 Any row whose owner issue (#1261/#1267 validator, #1270 journal wiring,
 #1187/#1066 custody, #880, #869, #915–#920) is still open at freeze stays
