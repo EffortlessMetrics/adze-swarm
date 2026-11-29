@@ -849,13 +849,17 @@ fn fields_absent_when_empty() {
 // -- Children are optional --
 
 #[test]
-fn children_absent_when_not_applicable() {
+fn children_present_for_simple_rule() {
+    // Canonical children emission (Gate B): a simple rule with a child
+    // reports `children` instead of omitting it.
     let nodes = generate_parsed(&minimal_grammar());
     let expr = find_by_type(&nodes, "expr").unwrap();
-    let children = expr.get("children");
+    let children = expr.get("children").expect("children must be present");
     assert!(
-        children.is_none() || children.unwrap().is_null(),
-        "children should be absent or null for simple rules"
+        children["types"]
+            .as_array()
+            .is_some_and(|types| !types.is_empty()),
+        "children must list the child kind: {children}"
     );
 }
 

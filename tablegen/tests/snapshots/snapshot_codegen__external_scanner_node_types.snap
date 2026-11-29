@@ -1,6 +1,5 @@
 ---
 source: tablegen/tests/snapshot_codegen.rs
-assertion_line: 940
 expression: json
 ---
 [
@@ -8,9 +7,18 @@ expression: json
     "type": "block",
     "named": true,
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
-      "types": []
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "unknown",
+          "named": false
+        }
+      ]
     }
   },
   {

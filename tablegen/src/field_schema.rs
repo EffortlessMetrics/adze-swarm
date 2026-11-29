@@ -431,6 +431,112 @@ pub fn field_semantics_for_grammar(
     per_owner
 }
 
+/// Canonical non-field child semantics for every owner.
+///
+/// Children are RHS positions not bound to a field (including positions
+/// bound through an optional-field origin). Cardinality composes like
+/// field semantics: required only when every alternative provides a
+/// non-optional child, multiple when any alternative can yield more than
+/// one child (a repeat carrier or several child positions). Owners with
+/// no observable child are omitted.
+pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, FieldSemantics> {
+    let mut per_owner = BTreeMap::new();
+    for (lhs, rules) in &grammar.rules {
+        let is_helper = !grammar.rule_names.contains_key(lhs)
+            && !matches!(aux_shape(grammar, *lhs), AuxShape::Opaque);
+        if is_helper || grammar.optional_origins.contains_key(lhs) {
+            continue;
+        }
+        let mut facts = OwnerFieldFacts::default();
+        let mut present = 0usize;
+        for (alternative, rule) in rules.iter().enumerate() {
+            let mut field_positions: Vec<usize> = rule.fields.iter().map(|(_, pos)| *pos).collect();
+            for origin in &grammar.optional_field_origins {
+                if origin.source_rule.owner == *lhs
+                    && origin.source_rule.alternative == alternative
+                    && rule.rhs.get(origin.lowered_rhs_position)
+                        == Some(&Symbol::NonTerminal(origin.helper))
+                    && !field_positions.contains(&origin.lowered_rhs_position)
+                {
+                    field_positions.push(origin.lowered_rhs_position);
+                }
+            }
+            let mut cards = Vec::new();
+            for (position, symbol) in rule.rhs.iter().enumerate() {
+                if field_positions.contains(&position) {
+                    continue;
+                }
+                let mut visiting = Vec::new();
+                let resolved = resolve_symbol(grammar, symbol, &mut visiting);
+                if !resolved.targets.is_empty() {
+                    cards.push(resolved);
+                }
+            }
+            if cards.is_empty() {
+                continue;
+            }
+            present += 1;
+            facts.optional |= cards.iter().all(|card| card.optional);
+            if cards.len() > 1 || cards.iter().any(|card| card.multiple) {
+                facts.multiple = true;
+            }
+            for card in &cards {
+                for target in &card.targets {
+                    if !facts.targets.contains(target) {
+                        facts.targets.push(target.clone());
+                    }
+                }
+            }
+        }
+        if facts.targets.is_empty() {
+            continue;
+        }
+        facts.targets.sort_by_key(target_sort_key);
+        per_owner.insert(
+            *lhs,
+            FieldSemantics {
+                required: present == rules.len() && !facts.optional,
+                multiple: facts.multiple,
+                targets: facts.targets,
+            },
+        );
+    }
+    per_owner
+}
+
+/// Deterministic subtype targets for each declared supertype.
+///
+/// Each alternative of a supertype rule contributes its resolved leaf
+/// targets; a supertype never lists itself. Supertypes with no resolved
+/// target are omitted.
+pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Vec<Symbol>> {
+    let mut per_supertype = BTreeMap::new();
+    for supertype in &grammar.supertypes {
+        let Some(rules) = grammar.rules.get(supertype) else {
+            continue;
+        };
+        let mut targets: Vec<Symbol> = Vec::new();
+        for rule in rules {
+            for symbol in &rule.rhs {
+                let mut visiting = Vec::new();
+                let resolved = resolve_symbol(grammar, symbol, &mut visiting);
+                for target in resolved.targets {
+                    if !matches!(&target, Symbol::NonTerminal(id) if id == supertype)
+                        && !targets.contains(&target)
+                    {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+        targets.sort_by_key(target_sort_key);
+        if !targets.is_empty() {
+            per_supertype.insert(*supertype, targets);
+        }
+    }
+    per_supertype
+}
+
 /// Deterministic ordering for leaf target symbols.
 fn target_sort_key(symbol: &Symbol) -> (u8, u16) {
     match symbol {

@@ -386,13 +386,17 @@ fn subtypes_absent_when_not_applicable() {
 }
 
 #[test]
-fn children_absent_when_not_applicable() {
+fn children_present_for_rule_with_child() {
+    // Canonical children emission (Gate B): a rule with an RHS child now
+    // reports it instead of omitting `children`.
     let nodes = gen_parsed(&single_rule_grammar());
     let root = find_node(&nodes, "root").expect("root node");
-    assert!(
-        root.get("children").is_none(),
-        "'children' should be absent"
-    );
+    let children = root
+        .get("children")
+        .expect("'children' must be present for a rule with a child");
+    assert_eq!(children["multiple"], false);
+    assert_eq!(children["required"], true);
+    assert_eq!(children["types"][0]["type"], "x");
 }
 
 // ===========================================================================

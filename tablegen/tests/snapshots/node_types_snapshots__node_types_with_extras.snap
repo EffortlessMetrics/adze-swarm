@@ -5,6 +5,16 @@ expression: output
 [
   {
     "type": "expr",
-    "named": true
+    "named": true,
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "num",
+          "named": true
+        }
+      ]
+    }
   }
 ]

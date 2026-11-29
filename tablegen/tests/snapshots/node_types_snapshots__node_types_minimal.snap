@@ -5,7 +5,17 @@ expression: output
 [
   {
     "type": "start",
-    "named": true
+    "named": true,
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "x",
+          "named": false
+        }
+      ]
+    }
   },
   {
     "type": "x",

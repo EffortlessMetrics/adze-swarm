@@ -416,17 +416,16 @@ fn single_field_grammar() {
 // ===========================================================================
 
 #[test]
-fn children_key_absent_when_not_applicable() {
+fn children_key_present_for_rule_with_child() {
+    // Canonical children emission (Gate B).
     let g = GrammarBuilder::new("nochild")
         .token("X", r"x")
         .rule("leaf", vec!["X"])
         .build();
     let arr = gen_parsed(&g);
     let leaf = find_node(&arr, "leaf").unwrap();
-    assert!(
-        leaf.get("children").is_none() || leaf["children"].is_null(),
-        "children should be absent"
-    );
+    let children = leaf.get("children").expect("children must be present");
+    assert_eq!(children["types"][0]["type"], "x");
 }
 
 // ===========================================================================

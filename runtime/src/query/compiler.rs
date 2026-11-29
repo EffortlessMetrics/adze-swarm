@@ -9,6 +9,135 @@ pub fn compile_query(source: &str, grammar: &Grammar) -> Result<Query, super::Qu
     parser.parse()
 }
 
+/// Compile a query and validate it against the canonical schema.
+///
+/// This is the node-types consumer for queries: field names must be
+/// granted to the owner, child/field target kinds must be admitted by the
+/// owner's `fields`/`children` (directly or through `subtypes`), and a
+/// `+`/`*`/`?` quantifier is accepted only where the corresponding field
+/// or child is a repeat/optional carrier (`multiple` / not `required`).
+/// The permissive [`compile_query`] remains for legacy grammars whose
+/// patterns predate canonical child facts.
+pub fn compile_query_validated(
+    source: &str,
+    grammar: &Grammar,
+) -> Result<Query, super::QueryError> {
+    let query = compile_query(source, grammar)?;
+    for pattern in &query.patterns {
+        validate_node(&pattern.root, grammar, &query)?;
+    }
+    Ok(query)
+}
+
+fn symbol_name(grammar: &Grammar, symbol: adze_ir::SymbolId) -> String {
+    grammar
+        .rule_names
+        .get(&symbol)
+        .cloned()
+        .or_else(|| grammar.tokens.get(&symbol).map(|token| token.name.clone()))
+        .unwrap_or_else(|| format!("symbol_{}", symbol.0))
+}
+
+fn leaf_ids(targets: &[adze_ir::Symbol]) -> Vec<adze_ir::SymbolId> {
+    targets
+        .iter()
+        .filter_map(|target| match target {
+            adze_ir::Symbol::Terminal(id)
+            | adze_ir::Symbol::NonTerminal(id)
+            | adze_ir::Symbol::External(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn admitted(candidate: adze_ir::SymbolId, targets: &[adze_ir::SymbolId], query: &Query) -> bool {
+    targets.iter().any(|target| {
+        candidate == *target
+            || query
+                .subtype_targets
+                .get(target)
+                .is_some_and(|subs| subs.contains(&candidate))
+            || query
+                .subtype_targets
+                .get(&candidate)
+                .is_some_and(|subs| subs.contains(target))
+    })
+}
+
+fn check_quantifier(
+    owner: adze_ir::SymbolId,
+    child: &super::ast::PatternNode,
+    multiple: bool,
+    required: bool,
+    grammar: &Grammar,
+) -> Result<(), super::QueryError> {
+    use super::ast::Quantifier;
+    let (quantifier, ok) = match child.quantifier {
+        Quantifier::One => return Ok(()),
+        Quantifier::Optional => ("?", !required),
+        Quantifier::Plus => ("+", multiple),
+        Quantifier::Star => ("*", multiple),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(super::QueryError::InvalidQuantifier {
+            owner: symbol_name(grammar, owner),
+            child: symbol_name(grammar, child.symbol),
+            quantifier,
+        })
+    }
+}
+
+fn validate_node(
+    node: &super::ast::PatternNode,
+    grammar: &Grammar,
+    query: &Query,
+) -> Result<(), super::QueryError> {
+    use super::ast::PatternChild;
+    let fields = adze_tablegen::field_schema::field_semantics_for_grammar(grammar);
+    let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar);
+    for (field_name, child) in &node.fields {
+        let facts = fields
+            .get(&node.symbol)
+            .and_then(|owner_fields| owner_fields.get(field_name))
+            .ok_or_else(|| super::QueryError::InvalidField(field_name.clone()))?;
+        if !admitted(child.symbol, &leaf_ids(&facts.targets), query) {
+            return Err(super::QueryError::InvalidChild {
+                owner: symbol_name(grammar, node.symbol),
+                child: symbol_name(grammar, child.symbol),
+            });
+        }
+        check_quantifier(node.symbol, child, facts.multiple, facts.required, grammar)?;
+        validate_node(child, grammar, query)?;
+    }
+    for child in &node.children {
+        if let PatternChild::Node(child) = child {
+            if let Some(facts) = children.get(&node.symbol) {
+                if !admitted(child.symbol, &leaf_ids(&facts.targets), query) {
+                    return Err(super::QueryError::InvalidChild {
+                        owner: symbol_name(grammar, node.symbol),
+                        child: symbol_name(grammar, child.symbol),
+                    });
+                }
+                check_quantifier(node.symbol, child, facts.multiple, facts.required, grammar)?;
+            } else if !matches!(child.quantifier, super::ast::Quantifier::One) {
+                return Err(super::QueryError::InvalidQuantifier {
+                    owner: symbol_name(grammar, node.symbol),
+                    child: symbol_name(grammar, child.symbol),
+                    quantifier: match child.quantifier {
+                        super::ast::Quantifier::Optional => "?",
+                        super::ast::Quantifier::Plus => "+",
+                        _ => "*",
+                    },
+                });
+            }
+            validate_node(child, grammar, query)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +360,138 @@ mod tests {
         let query = compile_query(r#"(identifier) @name (#match? @name "a|ab")"#, &grammar)
             .expect("valid full-string regex must compile");
         assert_eq!(query.patterns[0].predicates.len(), 1);
+    }
+
+    fn consumer_grammar() -> Grammar {
+        use adze_ir::{FieldId, ProductionId, Rule, Symbol, Token, TokenPattern};
+        let mut grammar = Grammar::new("consumer".to_string());
+        for (id, name) in [(1u16, "num"), (2, "word")] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: name.to_string(),
+                    pattern: TokenPattern::Regex("[a-z0-9]+".to_string()),
+                    fragile: false,
+                },
+            );
+        }
+        for (id, name) in [
+            (10u16, "list"),
+            (11, "item"),
+            (12, "expr"),
+            (13, "binary"),
+            (14, "leaf"),
+            (15, "bag"),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        grammar.fields.insert(FieldId(1), "items".to_string());
+        let mut pid = ProductionId(0);
+        let mut add =
+            |grammar: &mut Grammar, lhs: u16, rhs: Vec<Symbol>, fields: Vec<(FieldId, usize)>| {
+                grammar.add_rule(Rule {
+                    lhs: SymbolId(lhs),
+                    rhs,
+                    precedence: None,
+                    associativity: None,
+                    fields,
+                    production_id: pid,
+                });
+                pid = ProductionId(pid.0 + 1);
+            };
+        use Symbol::{NonTerminal as nt, Repeat, Terminal as term};
+        add(
+            &mut grammar,
+            10,
+            vec![Repeat(Box::new(nt(SymbolId(11))))],
+            vec![],
+        );
+        add(&mut grammar, 11, vec![term(SymbolId(1))], vec![]);
+        add(&mut grammar, 12, vec![nt(SymbolId(13))], vec![]);
+        add(&mut grammar, 12, vec![nt(SymbolId(14))], vec![]);
+        add(
+            &mut grammar,
+            13,
+            vec![nt(SymbolId(12)), nt(SymbolId(12))],
+            vec![],
+        );
+        add(&mut grammar, 14, vec![term(SymbolId(2))], vec![]);
+        // bag -> items: item* (field repeat carrier)
+        add(
+            &mut grammar,
+            15,
+            vec![Repeat(Box::new(nt(SymbolId(11))))],
+            vec![(FieldId(1), 0)],
+        );
+        grammar.supertypes.push(SymbolId(12));
+        grammar
+    }
+
+    #[test]
+    fn test_validated_query_accepts_repeat_carriers_and_subtypes() {
+        let grammar = consumer_grammar();
+        // Child repeat carrier: (item)+ under list.
+        assert!(compile_query_validated("(list (item)+)", &grammar).is_ok());
+        // Field repeat carrier: items: (item)* in bag.
+        assert!(compile_query_validated("(bag items: (item)*)", &grammar).is_ok());
+        // Subtype child: binary is an expr subtype, but expr admits only
+        // itself; a subtype pattern under binary is admitted via expr.
+        assert!(compile_query_validated("(binary (leaf) (binary))", &grammar).is_ok());
+        let query = compile_query_validated("(expr) @e", &grammar).unwrap();
+        assert_eq!(
+            query.subtype_targets.get(&SymbolId(12)),
+            Some(&vec![SymbolId(13), SymbolId(14)])
+        );
+    }
+
+    #[test]
+    fn test_validated_query_rejects_non_carrier_quantifier_and_wrong_child() {
+        let grammar = consumer_grammar();
+        // item's num child is singular: (num)+ has no repeat carrier.
+        assert!(matches!(
+            compile_query_validated("(item (num)+)", &grammar),
+            Err(QueryError::InvalidQuantifier { .. })
+        ));
+        // binary is not a child of list.
+        assert!(matches!(
+            compile_query_validated("(list (binary))", &grammar),
+            Err(QueryError::InvalidChild { .. })
+        ));
+        // Unknown field on list.
+        assert!(matches!(
+            compile_query_validated("(list items: (item))", &grammar),
+            Err(QueryError::InvalidField(_))
+        ));
+        // Permissive compile remains available for legacy patterns.
+        assert!(compile_query("(item (num)+)", &grammar).is_ok());
+    }
+
+    #[test]
+    fn test_supertype_pattern_matches_subtype_node() {
+        use crate::parser_v4::ParseNode;
+        use crate::query::matcher_v2::QueryMatcher;
+        let grammar = consumer_grammar();
+        let query = compile_query("(expr) @e", &grammar).unwrap();
+        let node = |symbol: u16, start: usize, end: usize, children: Vec<ParseNode>| ParseNode {
+            symbol: SymbolId(symbol),
+            symbol_id: SymbolId(symbol),
+            start_byte: start,
+            end_byte: end,
+            field_name: None,
+            alias_symbol_id: None,
+            children,
+        };
+        // binary(13) is a subtype of expr(12); leaf(14) is the other.
+        let root = node(
+            13,
+            0,
+            3,
+            vec![node(14, 0, 1, vec![]), node(14, 2, 3, vec![])],
+        );
+        let matcher = QueryMatcher::new(&query, "a b", &[]);
+        let matches = matcher.matches(&root);
+        // Root binary plus both leaf children match (expr).
+        assert_eq!(matches.len(), 3);
     }
 
     #[test]

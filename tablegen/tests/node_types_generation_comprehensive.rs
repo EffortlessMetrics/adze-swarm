@@ -407,15 +407,20 @@ fn test_node_without_fields_omits_fields_key() {
 }
 
 #[test]
-fn test_node_without_children_omits_children_key() {
+fn test_node_with_child_reports_children_key() {
+    // Canonical children emission (Gate B): `expression -> "+"` has one
+    // child, so `children` is present rather than omitted.
     let g = minimal_grammar();
     let ntg = NodeTypesGenerator::new(&g);
     let nodes = parse_node_types(&ntg.generate().unwrap());
     let expr = find_node(&nodes, "expression").unwrap();
-    assert!(
-        expr.get("children").is_none(),
-        "nodes without children should not have a 'children' key"
-    );
+    let children = expr
+        .get("children")
+        .expect("node with a child must report 'children'");
+    assert_eq!(children["required"], true);
+    assert_eq!(children["multiple"], false);
+    assert_eq!(children["types"][0]["type"], "+");
+    assert_eq!(children["types"][0]["named"], false);
 }
 
 #[test]

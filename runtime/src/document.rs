@@ -247,6 +247,12 @@ impl AdzeDocument {
         self.syntax.validate_fields(&self.language)
     }
 
+    /// Validate every unfielded child edge against canonical child facts
+    /// (node-types `children`, including repeat carriers).
+    pub fn validate_children(&self) -> Result<(), ChildValidationError> {
+        self.syntax.validate_children(&self.language)
+    }
+
     /// Return structured diagnostics recorded for this parse.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
         &self.diagnostics
@@ -897,6 +903,69 @@ impl SyntaxTree {
         }
         Ok(())
     }
+
+    /// Validate unfielded children against canonical child facts.
+    ///
+    /// Field-carrying edges are the field consumer's scope; every other
+    /// edge must name a kind admitted by the owner's `children` (directly
+    /// or as a subtype of an admitted supertype), respect the repeat
+    /// carrier (`multiple`), and satisfy `required`.
+    pub fn validate_children(
+        &self,
+        language: &LanguageMetadata,
+    ) -> Result<(), ChildValidationError> {
+        if language.field_schema_availability == FieldSchemaAvailability::Unavailable {
+            return Err(ChildValidationError::SchemaUnavailable);
+        }
+        for index in 0..self.nodes.len() {
+            let parent = NodeId::new(index);
+            let Some(record) = self.node_record(parent) else {
+                continue;
+            };
+            let owner = record.grammar_id();
+            let Some(facts) = language.child_semantics(owner) else {
+                continue;
+            };
+            let mut children = Vec::new();
+            for edge_index in record.edge_range().as_range() {
+                let Some(edge) = self.edges.get(edge_index) else {
+                    continue;
+                };
+                if edge.field_id.is_some() || edge.unresolved_field_name.is_some() {
+                    continue;
+                }
+                let child = edge.child_id;
+                let Some(child_record) = self.node_record(child) else {
+                    continue;
+                };
+                let actual = child_record.grammar_id();
+                let admitted = facts
+                    .target_kinds
+                    .iter()
+                    .any(|target| *target == actual || language.is_subtype_of(actual, *target));
+                if !admitted {
+                    return Err(ChildValidationError::ChildNotGranted {
+                        parent,
+                        child,
+                        owner,
+                        actual,
+                    });
+                }
+                children.push(child);
+            }
+            if facts.required && children.is_empty() {
+                return Err(ChildValidationError::MissingRequiredChild { parent, owner });
+            }
+            if !facts.multiple && children.len() > 1 {
+                return Err(ChildValidationError::TooManyChildren {
+                    parent,
+                    owner,
+                    children,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Contiguous edge range owned by one [`NodeRecord`].
@@ -1041,6 +1110,10 @@ pub struct LanguageMetadata {
     /// facts the table generator emits, keyed for direct lookup during
     /// native traversal and query validation instead of re-derivation.
     field_semantics: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>>,
+    /// Canonical non-field child facts per owner (node-types `children`).
+    child_semantics: BTreeMap<SymbolId, FieldSemantics>,
+    /// Resolved subtype target kinds per declared supertype.
+    subtypes: BTreeMap<SymbolId, Vec<SymbolId>>,
     field_schema_availability: FieldSchemaAvailability,
 }
 
@@ -1148,6 +1221,46 @@ pub enum FieldValidationError {
     },
 }
 
+/// Structured failure for child validation against canonical child facts.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ChildValidationError {
+    /// Canonical facts were not supplied.
+    #[error("canonical field schema unavailable for this language")]
+    SchemaUnavailable,
+    /// An unfielded child kind is not admitted by the owner's children.
+    #[error(
+        "node {parent:?} ({owner}) carries unfielded child {child:?} of kind {actual:?} not admitted by its children"
+    )]
+    ChildNotGranted {
+        /// Document-local parent node id.
+        parent: NodeId,
+        /// Document-local child node id.
+        child: NodeId,
+        /// Grammar symbol id of the owning parent node.
+        owner: SymbolId,
+        /// Actual grammar kind of the child.
+        actual: SymbolId,
+    },
+    /// A required child is absent.
+    #[error("node {parent:?} ({owner}) is missing a required child")]
+    MissingRequiredChild {
+        /// Document-local parent node id.
+        parent: NodeId,
+        /// Grammar symbol id of the owning parent node.
+        owner: SymbolId,
+    },
+    /// A non-multiple (non-repeat) child slot has several children.
+    #[error("node {parent:?} ({owner}) carries too many unfielded children")]
+    TooManyChildren {
+        /// Document-local parent node id.
+        parent: NodeId,
+        /// Grammar symbol id of the owning parent node.
+        owner: SymbolId,
+        /// Every actual unfielded child, in source order.
+        children: Vec<NodeId>,
+    },
+}
+
 impl LanguageMetadata {
     pub(crate) fn from_runtime(
         language_name: &str,
@@ -1214,10 +1327,13 @@ impl LanguageMetadata {
         // Canonical per-node field facts, resolved once per language through
         // the same schema the table generator consumes. Targets keep their
         // grammar identities; only leaf symbols are stored.
-        let (field_schema_availability, field_semantics) = match schema {
-            DocumentFieldSchema::Unavailable => {
-                (FieldSchemaAvailability::Unavailable, BTreeMap::new())
-            }
+        let (field_schema_availability, field_semantics, child_semantics, subtypes) = match schema {
+            DocumentFieldSchema::Unavailable => (
+                FieldSchemaAvailability::Unavailable,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
             DocumentFieldSchema::Generated(schema) => {
                 let mut facts: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> =
                     BTreeMap::new();
@@ -1237,6 +1353,11 @@ impl LanguageMetadata {
                         schema_revision: schema.schema_revision,
                     },
                     facts,
+                    // Generated field sidecars do not yet transport
+                    // children/subtypes; absence follows field availability
+                    // via the checked accessors, never a guessed grant.
+                    BTreeMap::new(),
+                    BTreeMap::new(),
                 )
             }
             DocumentFieldSchema::CompleteIr => {
@@ -1268,7 +1389,40 @@ impl LanguageMetadata {
                         (owner, semantics)
                     })
                     .collect();
-                (FieldSchemaAvailability::CompleteIr, facts)
+                let leaf_ids = |targets: &[adze_ir::Symbol]| -> Vec<SymbolId> {
+                    targets
+                        .iter()
+                        .filter_map(|target| match target {
+                            adze_ir::Symbol::Terminal(id)
+                            | adze_ir::Symbol::NonTerminal(id)
+                            | adze_ir::Symbol::External(id) => Some(*id),
+                            _ => None,
+                        })
+                        .collect()
+                };
+                let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar)
+                    .into_iter()
+                    .map(|(owner, fact)| {
+                        (
+                            owner,
+                            FieldSemantics {
+                                required: fact.required,
+                                multiple: fact.multiple,
+                                target_kinds: leaf_ids(&fact.targets),
+                            },
+                        )
+                    })
+                    .collect();
+                let subtypes = adze_tablegen::field_schema::subtype_semantics_for_grammar(grammar)
+                    .into_iter()
+                    .map(|(supertype, targets)| (supertype, leaf_ids(&targets)))
+                    .collect();
+                (
+                    FieldSchemaAvailability::CompleteIr,
+                    facts,
+                    children,
+                    subtypes,
+                )
             }
         };
 
@@ -1277,6 +1431,8 @@ impl LanguageMetadata {
             symbols,
             fields: parse_table.field_names.clone(),
             field_semantics,
+            child_semantics,
+            subtypes,
             field_schema_availability,
         }
     }
@@ -1361,6 +1517,35 @@ impl LanguageMetadata {
             return Err(FieldSchemaUnavailable);
         }
         Ok(self.field_semantics(owner, field_name))
+    }
+
+    /// Canonical child facts for an owner (node-types `children`).
+    pub fn child_semantics(&self, owner: SymbolId) -> Option<&FieldSemantics> {
+        self.child_semantics.get(&owner)
+    }
+
+    /// Child facts distinguishing unavailable schema from an absent grant.
+    pub fn checked_child_semantics(
+        &self,
+        owner: SymbolId,
+    ) -> Result<Option<&FieldSemantics>, FieldSchemaUnavailable> {
+        if self.field_schema_availability == FieldSchemaAvailability::Unavailable {
+            return Err(FieldSchemaUnavailable);
+        }
+        Ok(self.child_semantics(owner))
+    }
+
+    /// Resolved subtype target kinds for a declared supertype.
+    pub fn subtypes(&self, supertype: SymbolId) -> &[SymbolId] {
+        self.subtypes
+            .get(&supertype)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Whether `candidate` is `supertype` itself or one of its subtypes.
+    pub fn is_subtype_of(&self, candidate: SymbolId, supertype: SymbolId) -> bool {
+        candidate == supertype || self.subtypes(supertype).contains(&candidate)
     }
 
     /// Return whether any node kind in the schema is granted this field name.
@@ -2975,6 +3160,217 @@ mod tests {
                 "multiple must agree for owner {owner} field {field}"
             );
         }
+    }
+
+    fn child_schema_grammar() -> Grammar {
+        use adze_ir::{ProductionId, Rule, Token, TokenPattern};
+        let mut grammar = Grammar::new("child-schema-doc".to_string());
+        for (id, name, pattern) in [
+            (1u16, "num", TokenPattern::Regex(r"\d+".to_string())),
+            (2, "word", TokenPattern::Regex("[a-z]+".to_string())),
+            (3, "plus", TokenPattern::String("+".to_string())),
+        ] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: name.to_string(),
+                    pattern,
+                    fragile: false,
+                },
+            );
+        }
+        for (id, name) in [
+            (10u16, "list"),
+            (11, "item"),
+            (12, "expr"),
+            (13, "binary"),
+            (14, "leaf"),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        let mut pid = ProductionId(0);
+        let mut add = |grammar: &mut Grammar, lhs: u16, rhs: Vec<adze_ir::Symbol>| {
+            grammar.add_rule(Rule {
+                lhs: SymbolId(lhs),
+                rhs,
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: pid,
+            });
+            pid = ProductionId(pid.0 + 1);
+        };
+        use adze_ir::Symbol::{NonTerminal as nt, Repeat, Terminal as term};
+        // list -> item* (repeat carrier, unfielded children)
+        add(&mut grammar, 10, vec![Repeat(Box::new(nt(SymbolId(11))))]);
+        // item -> num
+        add(&mut grammar, 11, vec![term(SymbolId(1))]);
+        // expr (supertype) -> binary | leaf
+        add(&mut grammar, 12, vec![nt(SymbolId(13))]);
+        add(&mut grammar, 12, vec![nt(SymbolId(14))]);
+        // binary -> expr plus expr (three unfielded children)
+        add(
+            &mut grammar,
+            13,
+            vec![nt(SymbolId(12)), term(SymbolId(3)), nt(SymbolId(12))],
+        );
+        // leaf -> word
+        add(&mut grammar, 14, vec![term(SymbolId(2))]);
+        grammar.supertypes.push(SymbolId(12));
+        grammar.set_start_symbol(SymbolId(10));
+        grammar
+    }
+
+    #[test]
+    fn test_language_metadata_carries_child_and_subtype_facts() {
+        let grammar = child_schema_grammar();
+        let language =
+            LanguageMetadata::from_runtime("child-fixture", &grammar, &ParseTable::default());
+        let list = language
+            .child_semantics(SymbolId(10))
+            .expect("list must have child facts");
+        assert!(list.multiple, "repeat carrier admits several children");
+        assert!(!list.required, "zero repetitions admit absence");
+        assert_eq!(list.target_kinds, vec![SymbolId(11)]);
+        let item = language
+            .child_semantics(SymbolId(11))
+            .expect("item must have child facts");
+        assert!(item.required && !item.multiple);
+        assert_eq!(item.target_kinds, vec![SymbolId(1)]);
+        assert_eq!(
+            language.subtypes(SymbolId(12)),
+            &[SymbolId(13), SymbolId(14)]
+        );
+        assert!(language.is_subtype_of(SymbolId(13), SymbolId(12)));
+        assert!(!language.is_subtype_of(SymbolId(11), SymbolId(12)));
+    }
+
+    #[test]
+    fn test_child_and_subtype_facts_agree_with_node_types() {
+        let grammar = child_schema_grammar();
+        let language =
+            LanguageMetadata::from_runtime("child-fixture", &grammar, &ParseTable::default());
+        let json = adze_tablegen::NodeTypesGenerator::new(&grammar)
+            .generate()
+            .expect("node types generate");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        let entry = |name: &str| {
+            parsed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["type"] == name)
+                .unwrap_or_else(|| panic!("node-types must contain {name}"))
+                .clone()
+        };
+        let list_children = &entry("list")["children"];
+        assert_eq!(list_children["multiple"], serde_json::Value::Bool(true));
+        assert_eq!(list_children["required"], serde_json::Value::Bool(false));
+        assert_eq!(list_children["types"][0]["type"], "item");
+        let facts = language.child_semantics(SymbolId(10)).unwrap();
+        assert_eq!(facts.multiple, list_children["multiple"].as_bool().unwrap());
+        assert_eq!(facts.required, list_children["required"].as_bool().unwrap());
+        let expr_entry = entry("expr");
+        let subtype_names: Vec<&str> = expr_entry["subtypes"]
+            .as_array()
+            .expect("expr subtypes")
+            .iter()
+            .map(|sub| sub["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(subtype_names, vec!["binary", "leaf"]);
+        let document_names: Vec<&str> = language
+            .subtypes(SymbolId(12))
+            .iter()
+            .map(|id| language.symbol_name(*id).unwrap())
+            .collect();
+        assert_eq!(document_names, subtype_names);
+    }
+
+    #[test]
+    fn test_validate_children_repeat_carrier_and_wrong_kind() {
+        let grammar = child_schema_grammar();
+        let leaf = |symbol: u16, start: usize| ParseNode {
+            symbol: SymbolId(symbol),
+            symbol_id: SymbolId(symbol),
+            start_byte: start,
+            end_byte: start + 1,
+            field_name: None,
+            alias_symbol_id: None,
+            children: Vec::new(),
+        };
+        let item = |start: usize, child: ParseNode| ParseNode {
+            symbol: SymbolId(11),
+            symbol_id: SymbolId(11),
+            start_byte: start,
+            end_byte: start + 1,
+            field_name: None,
+            alias_symbol_id: None,
+            children: vec![child],
+        };
+        let table = ParseTable::default();
+        // Two items under the repeat carrier validate.
+        let ok = AdzeDocument::from_parse_result(
+            "12",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 2,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![item(0, leaf(1, 0)), item(1, leaf(1, 1))],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert_eq!(ok.validate_children(), Ok(()));
+        // A word under item (which admits only num) is not granted.
+        let bad = AdzeDocument::from_parse_result(
+            "ab",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 2,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![item(0, leaf(2, 0))],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert!(matches!(
+            bad.validate_children(),
+            Err(ChildValidationError::ChildNotGranted { actual, .. }) if actual == SymbolId(2)
+        ));
+        // Two num children under singular item exceed the non-repeat slot.
+        let many = AdzeDocument::from_parse_result(
+            "12",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 2,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![ParseNode {
+                    children: vec![leaf(1, 0), leaf(1, 1)],
+                    ..item(0, leaf(1, 0))
+                }],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert!(matches!(
+            many.validate_children(),
+            Err(ChildValidationError::TooManyChildren { owner, .. }) if owner == SymbolId(11)
+        ));
     }
 
     fn schema_leaf(symbol: u16, start: usize, end: usize, field: &str) -> ParseNode {
