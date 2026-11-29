@@ -603,6 +603,53 @@ fn test_document_status_clean_glr_parse_is_complete() {
     assert_eq!(document.outcome(), ParseOutcome::Complete);
 }
 
+#[test]
+fn parse_document_json_identity_named_flags_match_native_identity() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+    let document = grammar::parse_document("1+2")
+        .expect("generated parse_document helper should return an AdzeDocument");
+    let json = document.to_json_value();
+
+    // Walk native and JSON trees in lockstep: every node's JSON identity
+    // must carry the same visible/grammar named facts as NodeIdentity.
+    let mut native_stack = vec![document.tree().root()];
+    let mut json_stack = vec![&json["tree"]["root"]];
+    let mut saw_anonymous = false;
+    while let (Some(native), Some(json_node)) = (native_stack.pop(), json_stack.pop()) {
+        let identity = native.identity();
+        assert_eq!(
+            json_node["visible_is_named"].as_bool(),
+            Some(identity.visible_is_named()),
+            "JSON visible_is_named should match native identity for {:?}",
+            identity.visible_name()
+        );
+        assert_eq!(
+            json_node["grammar_is_named"].as_bool(),
+            Some(identity.grammar_is_named()),
+            "JSON grammar_is_named should match native identity for {:?}",
+            identity.grammar_name()
+        );
+        saw_anonymous |= !identity.visible_is_named();
+        let json_children = json_node["children"]
+            .as_array()
+            .expect("document JSON nodes should serialize child edges");
+        assert_eq!(json_children.len(), native.child_count());
+        for (index, edge) in json_children.iter().enumerate() {
+            native_stack.push(
+                native
+                    .child(index)
+                    .expect("native child should resolve for JSON edge"),
+            );
+            json_stack.push(&edge["node"]);
+        }
+    }
+    assert!(
+        saw_anonymous,
+        "fixture should include an anonymous node so the false case is exercised"
+    );
+}
+
 fn find_json_node<'a>(
     node: &'a Value,
     kind: &str,
