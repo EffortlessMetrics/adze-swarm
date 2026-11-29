@@ -147,6 +147,33 @@ fn python_my_new_test() -> Result<()> {
 4. **Detailed Diff**: On mismatch, saves actual output for debugging
 5. **CI Integration**: Tests run in CI to catch regressions
 
+## Parity scope and non-claims (2026-11 readback)
+
+Compared at runtime (`GOLDEN SUMMARY`): 2 of 7 fixtures —
+`python/empty.py` and `javascript/canary_expression.js`. The other five
+Python fixtures (`simple_program.py`, `deeply_nested.py`,
+`long_expression.py`, `unicode_identifiers.py`, `syntax_error.py`)
+currently fail to parse (`parse failed: pos 4/6/8 ... found 0`) and are
+soft-skipped by `run_golden_test`, so they compare nothing.
+
+- **Tree shape**: compared only via the Adze S-expression projection for
+  the two fixtures above. Adze kind names (`Program`,
+  `EmptyStatement`, ...) are generated names, not upstream Tree-sitter
+  kind names (`program`, `expression_statement`); kind-name parity with
+  upstream is not claimed.
+- **Ranges**: the S-expression/hash emits no byte or point ranges.
+  `javascript_canary_shape_and_ranges_witness` separately asserts
+  literal byte/point ranges for the `;\n` canary (root `0..2`
+  `(0,0)..(1,0)`, `;` `0..1` `(0,0)..(0,1)`, whitespace extra `1..2`
+  `(0,1)..(1,0)`). No range parity is claimed for any other fixture.
+- **Fields**: not compared anywhere in this crate. `ParsedNode` exposes
+  no `field_name_for_child`, so field-label parity with Tree-sitter is
+  an exact non-claim until that API exists on the golden path.
+- **Independent oracle**: no Tree-sitter CLI was available in the
+  readback environment; checked-in `.sexp`/`.sha256` files and
+  `UPDATE_GOLDEN=1` (Adze's own projection) are not independent
+  Tree-sitter references.
+
 ## Current Harness Gap
 
 The language S-expression path in `src/lib.rs` currently soft-skips parse failures (`run_golden_test` prints `Skipping ...` and returns `Ok(())`). The default JSON canary exists so `cargo test -p adze-golden-tests` still proves one user-visible parser artifact is stable while the runtime grammar harness is being completed.

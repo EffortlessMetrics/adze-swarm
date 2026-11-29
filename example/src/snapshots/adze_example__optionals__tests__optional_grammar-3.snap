@@ -2,14 +2,19 @@
 source: src/optionals.rs
 expression: "grammar::parse(\"1_\")"
 ---
-Err(
-    [
-        ParseError {
-            reason: UnexpectedToken(
-                "_2",
+Ok(
+    Language {
+        v: Some(
+            1,
+        ),
+        _s: (),
+        t: Spanned {
+            value: None,
+            span: (
+                2,
+                2,
             ),
-            start: 0,
-            end: 0,
         },
-    ],
+        _d: None,
+    },
 )

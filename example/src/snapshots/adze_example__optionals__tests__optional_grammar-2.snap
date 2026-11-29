@@ -1,16 +1,20 @@
 ---
 source: src/optionals.rs
-assertion_line: 32
 expression: "grammar::parse(\"_.\")"
 ---
-Err(
-    [
-        ParseError {
-            reason: UnexpectedToken(
-                ".",
+Ok(
+    Language {
+        v: None,
+        _s: (),
+        t: Spanned {
+            value: None,
+            span: (
+                1,
+                1,
             ),
-            start: 1,
-            end: 1,
         },
-    ],
+        _d: Some(
+            (),
+        ),
+    },
 )
