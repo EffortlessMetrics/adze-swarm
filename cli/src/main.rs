@@ -1621,10 +1621,19 @@ fn probe_version(program: &str) -> VersionProbe {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => {
-                let version = child
-                    .wait_with_output()
+                let Some(output) = child.wait_with_output().ok() else {
+                    return VersionProbe::Unknown(format!(
+                        "{program} --version output could not be collected"
+                    ));
+                };
+                if !output.status.success() {
+                    return VersionProbe::Unknown(format!(
+                        "{program} --version exited with {}",
+                        output.status
+                    ));
+                }
+                let version = String::from_utf8(output.stdout)
                     .ok()
-                    .and_then(|output| String::from_utf8(output.stdout).ok())
                     .and_then(|text| text.lines().next().map(str::trim).map(str::to_owned))
                     .filter(|line| !line.is_empty());
                 return match version {
@@ -1675,27 +1684,124 @@ fn toolchain_finding() -> doctor_report::Finding {
     }
 }
 
-/// Extract the literal values of `path = "..."` entries from a manifest.
-fn manifest_path_deps(manifest: &str) -> Vec<String> {
+/// Manifest lines with TOML comments removed (`#` inside quotes is kept).
+fn manifest_code_lines(manifest: &str) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    let mut section = String::new();
+    for raw in manifest.lines() {
+        let mut code = String::new();
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        for ch in raw.chars() {
+            if escaped {
+                code.push(ch);
+                escaped = false;
+            } else if quote == Some('"') && ch == '\\' {
+                code.push(ch);
+                escaped = true;
+            } else if quote.is_some() && ch == quote.unwrap() {
+                code.push(ch);
+                quote = None;
+            } else if quote.is_none() && (ch == '"' || ch == '\'') {
+                code.push(ch);
+                quote = Some(ch);
+            } else if quote.is_none() && ch == '#' {
+                break;
+            } else {
+                code.push(ch);
+            }
+        }
+        let trimmed = code.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed
+                .trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .to_string();
+        }
+        lines.push((section.clone(), code));
+    }
+    lines
+}
+
+fn is_dependencies_table(section: &str) -> bool {
+    let parts: Vec<&str> = section.split('.').map(str::trim).collect();
+    matches!(
+        parts.as_slice(),
+        ["dependencies"]
+            | ["build-dependencies"]
+            | ["dev-dependencies"]
+            | ["workspace", "dependencies"]
+    ) || (parts.first() == Some(&"target")
+        && matches!(parts.last(), Some(part) if matches!(*part, "dependencies" | "build-dependencies" | "dev-dependencies")))
+}
+
+fn dependency_entry_name(section: &str) -> Option<String> {
+    let parts: Vec<&str> = section.split('.').map(str::trim).collect();
+    let table = parts.iter().rposition(|part| {
+        matches!(
+            *part,
+            "dependencies" | "build-dependencies" | "dev-dependencies"
+        )
+    })?;
+    parts
+        .get(table + 1)
+        .map(|name| name.trim_matches(|c| c == '"' || c == '\'').to_string())
+}
+
+fn line_key(line: &str) -> String {
+    line.split('=')
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_string()
+}
+
+/// Extract `path = "..."` values only from dependency declarations, so
+/// `[[bin]] path`, `[lib] path`, and commented-out entries cannot block or
+/// clear the dependencies check.
+fn manifest_path_deps(lines: &[(String, String)]) -> Vec<String> {
     let mut deps = Vec::new();
-    for part in manifest.split("path").skip(1) {
-        let Some(rest) = part.trim_start().strip_prefix('=') else {
+    for (section, line) in lines {
+        if !is_dependencies_table(section) && dependency_entry_name(section).is_none() {
             continue;
-        };
-        let rest = rest.trim_start();
-        let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
-            continue;
-        };
-        if let Some(end) = rest[1..].find(quote) {
-            deps.push(rest[1..1 + end].to_string());
+        }
+        let bytes = line.as_bytes();
+        let mut start = 0;
+        while let Some(found) = line[start..].find("path") {
+            let at = start + found;
+            let before_ok = at == 0
+                || !matches!(bytes[at - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-');
+            let rest = line[at + 4..].trim_start();
+            if before_ok && rest.starts_with('=') {
+                let rest = rest[1..].trim_start();
+                if let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'')
+                    && let Some(end) = rest[1..].find(quote)
+                {
+                    deps.push(rest[1..1 + end].to_string());
+                }
+            }
+            start = at + 4;
         }
     }
     deps
 }
 
+fn has_adze_dependency(lines: &[(String, String)]) -> bool {
+    lines.iter().any(|(section, line)| {
+        dependency_entry_name(section).is_some_and(|name| name == "adze" || name == "adze-tool")
+            || (is_dependencies_table(section)
+                && matches!(line_key(line).as_str(), "adze" | "adze-tool"))
+    })
+}
+
 fn dependencies_finding(manifest_path: &Path, manifest: &str) -> doctor_report::Finding {
     use doctor_report::{Finding, Status};
-    if !manifest.contains("adze") {
+    let lines = manifest_code_lines(manifest);
+    if !has_adze_dependency(&lines) {
         return Finding {
             status: Status::Blocked,
             message: "The selected manifest does not depend on adze or adze-tool".into(),
@@ -1705,7 +1811,7 @@ fn dependencies_finding(manifest_path: &Path, manifest: &str) -> doctor_report::
         };
     }
     let project_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let path_deps = manifest_path_deps(manifest);
+    let path_deps = manifest_path_deps(&lines);
     let missing: Vec<&String> = path_deps
         .iter()
         .filter(|dep| !project_dir.join(dep.as_str()).exists())
@@ -1734,7 +1840,10 @@ fn dependencies_finding(manifest_path: &Path, manifest: &str) -> doctor_report::
 
 fn features_finding(manifest: &str) -> doctor_report::Finding {
     use doctor_report::{Finding, Status};
-    if manifest.contains("adze/pure-rust") {
+    let maps_pure_rust = manifest_code_lines(manifest)
+        .iter()
+        .any(|(section, line)| section.trim() == "features" && line.contains("adze/pure-rust"));
+    if maps_pure_rust {
         Finding {
             status: Status::Passed,
             message: "A feature maps to `adze/pure-rust`, matching the starter project".into(),
