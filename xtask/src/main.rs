@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use xshell::Shell;
 
+mod api_snapshot;
 mod badges;
 mod baseline;
 mod bench;
@@ -412,6 +413,21 @@ enum Commands {
         /// Receipt JSON file(s) to attach (repeatable).
         #[arg(long = "receipt")]
         receipts: Vec<std::path::PathBuf>,
+    },
+    /// Generate or check a machine-readable `adze` public-API snapshot (#1072).
+    ///
+    /// Without `--check`, writes the snapshot for `--profile`.
+    /// With `--check`, regenerates and fails on any diff vs the baseline.
+    ApiSnapshot {
+        /// Feature profile: default|native-glr|serialization|ts-compat|tree-sitter-standard|tree-sitter-c2rust.
+        #[arg(long, default_value = "default")]
+        profile: String,
+        /// Snapshot/baseline path (default: docs/status/api-snapshot/adze-<profile>.json).
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+        /// Diff mode: fail on unintentional public-API change.
+        #[arg(long)]
+        check: bool,
     },
     /// Compute the CI plan for the current PR (LEM + lane selection).
     ///
@@ -958,6 +974,19 @@ fn run_cli() -> Result<()> {
                 check,
                 receipts,
             })?;
+        }
+        Commands::ApiSnapshot {
+            profile,
+            output,
+            check,
+        } => {
+            let root = policy::workspace_root()?;
+            api_snapshot::run(
+                &root,
+                api_snapshot::Profile::parse(&profile)?,
+                output,
+                check,
+            )?;
         }
         Commands::CiPlan {
             base,
