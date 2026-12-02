@@ -251,9 +251,11 @@ for the covered recovery cases.
 
 ### Can I build for WebAssembly?
 
-The checkout has an advisory compile check for the WASM demo:
+The checkout has an advisory compile check for the WASM demo. From the
+repository root, install the target once for the checkout's toolchain, then run:
 
 ```sh
+rustup target add wasm32-unknown-unknown
 cargo check --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown
 ```
 
