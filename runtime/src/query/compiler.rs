@@ -275,6 +275,26 @@ mod tests {
     }
 
     #[test]
+    fn test_query_field_is_sequenced_between_unfielded_children() {
+        let grammar = create_test_grammar();
+        let query = compile_query(
+            "(statement (identifier) value: (expression) (number))",
+            &grammar,
+        )
+        .unwrap();
+        let root = &query.patterns[0].root;
+        assert_eq!(root.children.len(), 3);
+        assert!(matches!(root.children[0], PatternChild::Node(_)));
+        assert!(matches!(
+            &root.children[1],
+            PatternChild::Field { name, .. } if name == "value"
+        ));
+        assert!(matches!(root.children[2], PatternChild::Node(_)));
+        let field_names: Vec<&str> = root.fields.keys().map(String::as_str).collect();
+        assert_eq!(field_names, ["value"]);
+    }
+
+    #[test]
     fn test_query_with_predicate() {
         let grammar = create_test_grammar();
         let query_str = r#"
