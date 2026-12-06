@@ -123,6 +123,11 @@ case "$1" in
     # core/doctest negative selection is dispatched below.
     for arg in "$@"; do
       if [[ "$arg" == support_tier_proof_commands ]]; then
+        for validator_arg in "$@"; do
+          if [[ "$validator_arg" == --list ]]; then
+            exec "$ADZE_GUARD_ROOT/validator" --list
+          fi
+        done
         exec "$ADZE_GUARD_ROOT/validator"
       fi
     done
