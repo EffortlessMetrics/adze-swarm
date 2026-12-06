@@ -36,6 +36,35 @@ pub fn parse(source: &str) -> Result<adze::pure_parser::ParsedNode, Box<dyn std:
             .unwrap_or_default();
         return Err(format!("Parsing failed{detail}").into());
     }
+    // `_newline` is `Option` only so a final statement may end at EOF.
+    // Without this check the parser splits glued tokens into separate
+    // statements (`x = 1.5.5` -> `x = 1.5` + `.5`), which Python rejects:
+    // every simple statement except the last in source order must carry
+    // its newline terminator.
+    let mut simple_statements: Vec<&adze::pure_parser::ParsedNode> = Vec::new();
+    let mut pending = vec![&root];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "SimpleStatement" {
+            simple_statements.push(node);
+        }
+        pending.extend(node.children().iter().rev());
+    }
+    simple_statements.sort_by_key(|node| node.start_byte());
+    if let Some((_, rest)) = simple_statements.split_last() {
+        for statement in rest {
+            let has_newline = statement
+                .children()
+                .iter()
+                .any(|child| child.utf8_text(source.as_bytes()) == Ok("\n"));
+            if !has_newline {
+                return Err(format!(
+                    "Parsing failed at byte {} (statement missing newline terminator)",
+                    statement.start_byte()
+                )
+                .into());
+            }
+        }
+    }
     Ok(root)
 }
 

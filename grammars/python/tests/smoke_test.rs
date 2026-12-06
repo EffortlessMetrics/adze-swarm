@@ -64,7 +64,16 @@ fn test_python_decimal_and_line_ending_forms() {
         assert_eq!(root.kind(), "Module", "{source:?} root must be Module");
         assert!(!root.has_error(), "{source:?} must not contain error nodes");
     }
-    for source in ["x = 1.5.5\n", "x = 1abc\n", "x = .\n", "x = 1e+\n"] {
+    for source in [
+        "x = 1.5.5\n",
+        "x = 1abc\n",
+        "x = .\n",
+        "x = 1e+\n",
+        // Glued statements without a newline separator are not two
+        // statements; only the final statement may omit its newline (EOF).
+        "pass pass\n",
+        "x = 1 y = 2\n",
+    ] {
         assert!(
             adze_python::parse(source).is_err(),
             "{source:?} must reject"

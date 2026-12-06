@@ -270,6 +270,9 @@ pub fn generate_lexer_with_table(
 
         // SAFETY: Called by the GLR runtime which guarantees `state_ptr` is a valid
         // `*mut TsLexer` for the duration of the call.
+        // Candidate matchers run in an immediately-called closure so their
+        // `return None` exits only the matcher, not `lexer_fn`.
+        #[allow(clippy::redundant_closure_call)]
         unsafe extern "C" fn lexer_fn(
             state_ptr: *mut ::std::ffi::c_void,
             lex_mode: adze::pure_parser::TSLexState,
@@ -320,10 +323,8 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::DollarIdentifier
                 | CandidatePattern::DecimalNumber
                 | CandidatePattern::QuotedString(_)
-                | CandidatePattern::Whitespace => {}
-                CandidatePattern::Whitespace
-                | CandidatePattern::WhitespaceSingle
-                | CandidatePattern::DecimalNumber => {}
+                | CandidatePattern::Whitespace
+                | CandidatePattern::WhitespaceSingle => {}
             }
         }
     }
@@ -442,9 +443,7 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
                 r"#[^\r\n]*" => Some(CandidatePattern::LineComment(b'#')),
                 r"[a-zA-Z_$][a-zA-Z0-9_$]*" => Some(CandidatePattern::DollarIdentifier),
-                r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?" | r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?" => {
-                    Some(CandidatePattern::DecimalNumber)
-                }
+                r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?" => Some(CandidatePattern::DecimalNumber),
                 r"'([^'\\]|\\.)*'" | r"'([^'\]|\.)*'" => {
                     Some(CandidatePattern::QuotedString(b'\''))
                 }
@@ -650,6 +649,19 @@ fn decimal_match_len(input: &[u8]) -> Option<usize> {
             len = exp_len;
         }
     }
+    // A number may not be glued to a following number or identifier:
+    // `1.5.5` would otherwise lex as `1.5` + `.5` and `1abc` as `1` + `abc`,
+    // letting a parser split them into separate statements. A `.` followed
+    // by a non-digit (member access, `1.5.toString`) stays allowed.
+    match input.get(len) {
+        Some(b'.') if digit_at(len + 1) => return None,
+        Some(&next)
+            if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 =>
+        {
+            return None;
+        }
+        _ => {}
+    }
     Some(len)
 }
 
@@ -688,8 +700,6 @@ impl CandidatePattern {
             | CandidatePattern::DecimalNumber
             | CandidatePattern::QuotedString(_)
             | CandidatePattern::Whitespace => usize::MAX,
-            CandidatePattern::CharClass(_) => 1,
-            CandidatePattern::Whitespace | CandidatePattern::DecimalNumber => usize::MAX,
             CandidatePattern::CharClass(_) | CandidatePattern::WhitespaceSingle => 1,
         }
     }
@@ -954,6 +964,17 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                     len = exp_len;
                 }
             }
+            // Mirror of `decimal_match_len` boundary: fail closed when a
+            // number is glued to a following number/identifier (`1.5.5`,
+            // `1abc`); `.` + non-digit (member access) stays allowed.
+            let next = lexer_byte_at_rel(lexer, len) as u8;
+            if next == b'.' {
+                if (lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
+                    return None;
+                }
+            } else if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 {
+                return None;
+            }
             Some(len)
         },
         CandidatePattern::QuotedString(quote_byte) => {
@@ -1001,51 +1022,6 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             } else {
                 None
             }
-        },
-        // Mirror of `decimal_match_len`; the two must agree.
-        CandidatePattern::DecimalNumber => quote! {
-            let mut len: usize;
-            let int_digits = {
-                let mut n = 0usize;
-                while (lexer_byte_at_rel(lexer, n) as u8).is_ascii_digit() {
-                    n += 1;
-                }
-                n
-            };
-            if int_digits > 0 {
-                len = int_digits;
-                if lexer_byte_at_rel(lexer, len) == b'.' as u32 {
-                    len += 1;
-                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
-                        len += 1;
-                    }
-                }
-            } else if lexer_byte_at_rel(lexer, 0) == b'.' as u32
-                && (lexer_byte_at_rel(lexer, 1) as u8).is_ascii_digit()
-            {
-                len = 1;
-                while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
-                    len += 1;
-                }
-            } else {
-                return None;
-            }
-            let exp_mark = lexer_byte_at_rel(lexer, len);
-            if exp_mark == b'e' as u32 || exp_mark == b'E' as u32 {
-                let mut exp_len = len + 1;
-                let sign = lexer_byte_at_rel(lexer, exp_len);
-                if sign == b'+' as u32 || sign == b'-' as u32 {
-                    exp_len += 1;
-                }
-                let exp_start = exp_len;
-                while (lexer_byte_at_rel(lexer, exp_len) as u8).is_ascii_digit() {
-                    exp_len += 1;
-                }
-                if exp_len > exp_start {
-                    len = exp_len;
-                }
-            }
-            Some(len)
         },
     }
 }
@@ -1188,9 +1164,18 @@ mod unicode_candidate_tests {
         assert_eq!(decimal_match_len(b".5"), Some(2));
         assert_eq!(decimal_match_len(b"1."), Some(2));
         assert_eq!(decimal_match_len(b"1e10"), Some(4));
-        assert_eq!(decimal_match_len(b"1.5e-3x"), Some(6));
-        // Exponent without digits is not consumed; bare dot is not a number.
-        assert_eq!(decimal_match_len(b"1e+"), Some(1));
+        assert_eq!(decimal_match_len(b"1.5e-3x"), None);
+        // Exponent without digits leaves `e` glued to the number, so the
+        // whole match fails closed; bare dot is not a number.
+        assert_eq!(decimal_match_len(b"1e+"), None);
+        // Glued numbers/identifiers fail closed instead of splitting into
+        // two tokens a parser could read as separate statements.
+        assert_eq!(decimal_match_len(b"1.5.5"), None);
+        assert_eq!(decimal_match_len(b"1abc"), None);
+        assert_eq!(decimal_match_len(b".5x"), None);
+        // Member access after a number is not a glued number.
+        assert_eq!(decimal_match_len(b"1.5.toString"), Some(3));
+        assert_eq!(decimal_match_len(b"1..toString"), Some(2));
         assert_eq!(decimal_match_len(b"."), None);
         assert_eq!(decimal_match_len(b"e5"), None);
         assert_eq!(decimal_match_len(b""), None);
