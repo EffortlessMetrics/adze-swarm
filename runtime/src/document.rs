@@ -1015,6 +1015,15 @@ impl SyntaxTree {
                 {
                     continue;
                 }
+                // Anonymous tokens (e.g. "-") are not named children:
+                // canonical child facts are named-only, so they carry no
+                // child grant and do not count toward required/multiple.
+                if language
+                    .symbol(child_record.grammar_id())
+                    .is_some_and(|kind| !kind.is_named())
+                {
+                    continue;
+                }
                 // Error nodes are recovery artifacts, not RHS children:
                 // their synthetic kind carries no child grant and they do
                 // not count toward `required`/`multiple`, just as extras
@@ -1418,7 +1427,10 @@ impl LanguageMetadata {
                         symbol_id: *symbol_id,
                         name: token.name.clone(),
                         is_visible: !token.name.starts_with('_'),
-                        is_named: false,
+                        // Match generated symbol metadata: regex tokens are
+                        // named, string-literal tokens are anonymous.
+                        is_named: matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
+                            && !token.name.starts_with('_'),
                         is_supertype: grammar.supertypes.contains(symbol_id),
                         is_terminal: true,
                         is_extra: grammar.extras.contains(symbol_id),
