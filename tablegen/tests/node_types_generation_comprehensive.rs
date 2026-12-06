@@ -408,19 +408,18 @@ fn test_node_without_fields_omits_fields_key() {
 
 #[test]
 fn test_node_with_child_reports_children_key() {
-    // Canonical children emission (Gate B): `expression -> "+"` has one
-    // child, so `children` is present rather than omitted.
+    // Canonical children emission (Gate B): `children` lists named,
+    // unfielded child kinds only. `expression -> "+"` has only an
+    // anonymous token child, so no `children` key is emitted; the token
+    // appears as a top-level {"named":false} entry instead.
     let g = minimal_grammar();
     let ntg = NodeTypesGenerator::new(&g);
     let nodes = parse_node_types(&ntg.generate().unwrap());
     let expr = find_node(&nodes, "expression").unwrap();
-    let children = expr
-        .get("children")
-        .expect("node with a child must report 'children'");
-    assert_eq!(children["required"], true);
-    assert_eq!(children["multiple"], false);
-    assert_eq!(children["types"][0]["type"], "+");
-    assert_eq!(children["types"][0]["named"], false);
+    assert!(
+        expr.get("children").is_none(),
+        "anonymous-only child must not emit 'children': {expr}"
+    );
 }
 
 #[test]
