@@ -46,6 +46,12 @@ if argv[0] == "clippy":
 if argv[0] != "test":
     raise SystemExit(99)
 if validator:
+    if "--list" in argv:
+        listed = int(summary.split(" passed", 1)[0].rsplit(" ", 1)[-1])
+        for index in range(listed):
+            sys.stdout.write(f"validator_regression_{index}: test\n")
+        sys.stdout.write(f"\n{listed} tests, 0 benchmarks\n")
+        raise SystemExit(0)
     if case == "zero":
         summary = summary.replace("15 passed", "0 passed")
     elif case == "ignored":
@@ -131,6 +137,7 @@ class SupportedQualificationControls(unittest.TestCase):
         self.assertEqual(calls, [
             ["clippy", *CORE, "--all-targets", "--", "-D", "warnings"],
             ["clippy", "--locked", "-p", "xtask", "--lib", "--test", TARGET, "--", "-D", "warnings"],
+            ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--list"],
             ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--nocapture"],
             ["test", *CORE, "--lib", "--tests", "--bins", "--", "--test-threads=2", "--quiet"],
             ["test", "-p", "adze-glr-core", "--features", "serialization", "--doc", "--", "--test-threads=2", "--quiet"],
@@ -142,17 +149,17 @@ class SupportedQualificationControls(unittest.TestCase):
         result, calls = self.run_case("child_nonzero")
         self.assertEqual(result.returncode, 37, result.stdout.decode(errors="replace"))
         self.assertEqual(calls[-1], ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--nocapture"])
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
 
     def test_validator_empty_ignored_missing_malformed_truncated_and_failed_refuse(self):
         for case in ("zero", "ignored", "missing", "malformed", "truncated", "failed"):
             with self.subTest(case=case):
                 result, calls = self.run_case(case)
                 self.assertNotEqual(result.returncode, 0, result.stdout.decode(errors="replace"))
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(len(calls), 4)
                 self.assertIn(TARGET, calls[-1])
 
-    def test_validator_requires_one_complete_fifteen_method_suite(self):
+    def test_validator_requires_one_complete_listed_suite(self):
         for case in (
             "partially_ignored", "too_few", "too_many", "ignored_extra",
             "measured_extra", "filtered_extra", "duplicate", "split",
@@ -160,7 +167,7 @@ class SupportedQualificationControls(unittest.TestCase):
             with self.subTest(case=case):
                 result, calls = self.run_case(case)
                 self.assertEqual(result.returncode, 1, result.stdout.decode(errors="replace"))
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(len(calls), 4)
                 self.assertIn(TARGET, calls[-1])
 
     def test_strict_validator_lint_failure_stops_before_execution(self):
@@ -176,7 +183,7 @@ class SupportedQualificationControls(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_original_core_and_doctest_failures_still_propagate(self):
-        for case, status, count in (("core_lint", 29, 1), ("core_failure", 41, 4), ("doc_failure", 43, 5)):
+        for case, status, count in (("core_lint", 29, 1), ("core_failure", 41, 5), ("doc_failure", 43, 6)):
             with self.subTest(case=case):
                 result, calls = self.run_case(case)
                 self.assertEqual(result.returncode, status, result.stdout.decode(errors="replace"))
