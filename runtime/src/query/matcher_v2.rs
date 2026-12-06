@@ -925,6 +925,7 @@ impl<'a> QueryMatcher<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn match_single_child_candidate<'s, V>(
         &self,
         pattern_node: &PatternNode,
