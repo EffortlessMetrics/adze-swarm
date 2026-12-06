@@ -528,6 +528,94 @@ fn glr_streaming_lex_modes_parse_document_ast_and_json_agree() {
     assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
 }
 
+/// #898/#870: real generated streaming-GLR EOF recovery must agree across
+/// native outcome/diagnostics, JSON, ts-compat, and the typed-AST guard.
+/// Independently expected facts for `Expr -> Expr "+" Expr | Number` on
+/// `"7 +"`: `parse()` fails at EOF expecting `number`; the document is
+/// Recovered (not Complete/Failed), carries one diagnostic at 3..3, and
+/// extraction rejects before any counted converter runs.
+#[cfg(feature = "glr")]
+#[test]
+fn glr_streaming_recovered_eof_projections_agree() {
+    use adze_example::native_failure_facts_1030::NATIVE_FAILURE_FACTS_1030_CALLS;
+    use adze_example::native_failure_facts_1030::grammar::{self, Expr};
+    use std::sync::atomic::Ordering;
+
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    NATIVE_FAILURE_FACTS_1030_CALLS.store(0, Ordering::SeqCst);
+
+    let source = "7 +";
+    let parse_errors = grammar::parse(source).expect_err("truncated streaming input must fail");
+    assert_eq!(parse_errors.len(), 1);
+    assert_eq!(parse_errors[0].byte_span(), 3..3);
+    assert_eq!(parse_errors[0].expected, vec!["number".to_string()]);
+
+    let document = grammar::parse_document(source).expect("document keeps recovery facts");
+    assert_eq!(document.outcome(), adze::document::ParseOutcome::Recovered);
+    assert_eq!(document.metadata().error_count, 1);
+    assert!(document.tree().has_errors());
+    assert!(document.tree().root().has_error());
+    assert_eq!(document.diagnostics().len(), 1);
+    let diagnostic = &document.diagnostics()[0];
+    assert_eq!(diagnostic.byte_span(), 3..3);
+    assert_eq!(diagnostic.expected, vec!["number".to_string()]);
+    assert_eq!(
+        diagnostic.byte_span(),
+        parse_errors[0].byte_span(),
+        "document and parse() must agree on the EOF failure span"
+    );
+    // A missing/error node at EOF is the native recovery fact behind the outcome.
+    let mut missing_at_eof = false;
+    for index in 0..document.tree().node_count() {
+        let node = document
+            .tree()
+            .node(adze::document::NodeId::new(index))
+            .expect("node id from node_count must resolve");
+        if node.is_missing() && node.byte_range() == (3..3) {
+            missing_at_eof = true;
+            assert!(
+                node.is_error(),
+                "missing EOF node must also be error: {node:?}"
+            );
+        }
+    }
+    assert!(
+        missing_at_eof,
+        "recovered tree must retain a missing node at EOF"
+    );
+
+    let ast_errors = document
+        .ast::<Expr>()
+        .expect_err("recovered document must reject typed extraction");
+    assert_eq!(ast_errors[0].byte_span(), parse_errors[0].byte_span());
+    assert_eq!(
+        NATIVE_FAILURE_FACTS_1030_CALLS.load(Ordering::SeqCst),
+        0,
+        "recovered extraction must reject before any converter runs"
+    );
+
+    let json = document.to_json_value();
+    assert_eq!(json["metadata"]["outcome"].as_str(), Some("recovered"));
+    assert_eq!(json["metadata"]["error_count"].as_u64(), Some(1));
+    assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
+    assert!(
+        json["ambiguities"].as_array().is_some_and(Vec::is_empty),
+        "recovered EOF document must not claim ambiguities"
+    );
+
+    let lang = Arc::new(Language::from_ts_language(
+        "native_failure_facts_1030",
+        grammar::language(),
+    ));
+    let ts_tree = Tree::from_document(Arc::clone(&lang), &document);
+    assert_ts_node_matches_document(
+        document.tree().root(),
+        ts_tree.root_node(),
+        source.as_bytes(),
+    );
+}
+
 #[cfg(feature = "glr")]
 #[test]
 fn glr_ambiguous_expr_tree_sitter_projection_matches_document() {
