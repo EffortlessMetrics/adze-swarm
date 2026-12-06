@@ -38,7 +38,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/required-test-output.sh"
 # Passing these regressions does not prove the ledger commands were executed.
 python3 scripts/test_support_tier_qualification.py
 cargo clippy --locked -p xtask --lib --test support_tier_proof_commands -- -D warnings
-python3 scripts/run-required-test.py --label "support-tier validator regressions (static screen only)" --expected-tests 19 -- \
+# Derive the exact count from the selected target's own enumeration, not a
+# pinned global total: a merge group that adds tests to this target (from
+# another PR) grows the enumeration and the expectation together, while an
+# ignored/filtered/missing test in the selected suite is still refused.
+validator_test_list="$(cargo test --locked -p xtask --test support_tier_proof_commands -- --list)"
+validator_expected_tests="$(printf '%s\n' "$validator_test_list" | awk '/: test$/ { count++ } END { print count + 0 }')"
+if [[ "$validator_expected_tests" -eq 0 ]]; then
+  printf 'support-tier validator regressions enumerated no tests; refusing vacuous pass.\n' >&2
+  exit 1
+fi
+python3 scripts/run-required-test.py --label "support-tier validator regressions (static screen only)" --expected-tests "$validator_expected_tests" -- \
   cargo test --locked -p xtask --test support_tier_proof_commands -- --nocapture
 
 set +e
