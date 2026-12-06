@@ -754,6 +754,16 @@ pub fn field_semantics_for_grammar(
             }
             let hoisted_names: Vec<String> = hoisted.keys().cloned().collect();
             for (field_name, set) in hoisted {
+                // A hoisted field already bound directly in this
+                // alternative is the same occurrence seen through the
+                // hidden rule, not a second binding: counting it again
+                // would falsely mark the field multiple (and disagree
+                // with the generated projection, which records one
+                // occurrence). The direct resolution already resolves
+                // through the helper to the same targets.
+                if per_rule.contains_key(&field_name) {
+                    continue;
+                }
                 per_rule.entry(field_name).or_default().push(set);
             }
             for (field_name, cards) in per_rule {
