@@ -1,11 +1,12 @@
 //! Journal the existing starter Cargo captures. This uses the existing
 //! synchronous capture behavior: no deadline, retention-in-flight or process
-//! custody claim is implied. Install and init need the shared #1066 adapter.
+//! custody claim is implied.
 
 use std::ffi::{OsStr, OsString};
 #[cfg(test)]
 use std::fs;
 use std::path::Path;
+#[cfg(test)]
 use std::process::Command;
 
 #[cfg(windows)]
@@ -15,8 +16,8 @@ use anyhow::{Context, Result};
 use super::CapturedCommand;
 use super::starter_inputs::StarterInputs;
 use crate::local_release_command::{
-    CapturePolicy, CommandJournal, CommandObservation, EnvironmentChange, JournalLimits,
-    RecordedObservation, ReleaseCommand,
+    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, RecordedObservation,
+    ReleaseCommand,
 };
 
 const PLAN: [(&str, &[&str]); 3] = [
@@ -176,41 +177,7 @@ fn run_commands(
 
 fn capture(journal: &mut CommandJournal, request: ReleaseCommand) -> Result<RecordedObservation> {
     let pending = journal.begin(request)?;
-    let request = pending.request();
-    let mut command = Command::new(request.program());
-    command.args(request.arguments()).current_dir(request.cwd());
-    for change in request.environment() {
-        match change {
-            EnvironmentChange::Set { name, value, .. } => {
-                command.env(name, value);
-            }
-            EnvironmentChange::Remove(name) => {
-                command.env_remove(name);
-            }
-        }
-    }
-    match command.output() {
-        Ok(output) => {
-            let status = output.status;
-            pending
-                .complete(CommandObservation::natural(
-                    status,
-                    output.stdout,
-                    output.stderr,
-                ))
-                .with_context(|| format!("retaining starter process observation ({status})"))
-        }
-        Err(error) => {
-            let cause = anyhow::Error::new(error)
-                .context(format!("capturing starter command {}", request.name()));
-            pending.complete(CommandObservation::failed(
-                cause,
-                None,
-                Vec::new(),
-                Vec::new(),
-            ))
-        }
-    }
+    crate::local_release_command::execute_pending(pending)
 }
 
 fn project_plan(root: &Path, observations: &[RecordedObservation]) -> Result<Vec<CapturedCommand>> {

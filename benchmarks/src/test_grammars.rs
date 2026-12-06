@@ -51,6 +51,7 @@ pub fn load_arithmetic_grammar() -> (Grammar, ParseTable) {
         wrapper_token_relations: IndexMap::new(),
         optional_origins: IndexMap::new(),
         optional_field_origins: Vec::new(),
+        repeat_field_origins: Vec::new(),
     };
 
     // Add tokens

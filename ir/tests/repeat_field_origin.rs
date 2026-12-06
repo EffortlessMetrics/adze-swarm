@@ -229,6 +229,74 @@ fn test_nested_composite_items_inside_repeat_are_producer_recorded() {
 }
 
 #[test]
+fn test_repeat_origins_are_retained_on_grammar_and_survive_round_trip() {
+    let mut plain = fixture();
+    plain.try_normalize().unwrap();
+    assert_eq!(plain.repeat_field_origins.len(), 1);
+    let site = &plain.repeat_field_origins[0];
+    assert_eq!(site.helper(), SymbolId(1011));
+    assert_eq!(site.item(), &named(11));
+    // A second normalization records no new sites but must not erase the
+    // retained producer record (unlike the out-of-band return above).
+    assert!(
+        plain
+            .try_normalize_with_repeat_field_origins()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(plain.repeat_field_origins.len(), 1);
+    let serialized = serde_json::to_string(&plain).unwrap();
+    let roundtrip: Grammar = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(roundtrip.repeat_field_origins, plain.repeat_field_origins);
+    // Map-based legacy input without the slot retains rules and no origins.
+    let mut legacy = serde_json::to_value(&plain).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("repeat_field_origins");
+    let legacy: Grammar = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy.rules, plain.rules);
+    assert!(legacy.repeat_field_origins.is_empty());
+}
+
+#[test]
+fn test_retained_origins_survive_later_normalization_with_new_repeat_site() {
+    let mut g = fixture();
+    g.try_normalize().unwrap();
+    assert_eq!(g.repeat_field_origins.len(), 1);
+    let first_helper = g.repeat_field_origins[0].helper();
+    // Add a second fielded repeat owner after the first normalization and
+    // normalize again: the previously retained record must not be replaced
+    // by only the newly recorded site.
+    g.fields.insert(FieldId(2), "more".into());
+    add(
+        &mut g,
+        20,
+        vec![repeat(named(11))],
+        vec![(FieldId(2), 0)],
+        5,
+    );
+    let new_sites = g.try_normalize_with_repeat_field_origins().unwrap();
+    assert_eq!(new_sites.len(), 1);
+    assert_eq!(
+        g.repeat_field_origins.len(),
+        2,
+        "retained origins must accumulate, not be overwritten: {:?}",
+        g.repeat_field_origins
+    );
+    assert!(
+        g.repeat_field_origins
+            .iter()
+            .any(|site| site.helper() == first_helper && site.field() == FieldId(1))
+    );
+    assert!(
+        g.repeat_field_origins
+            .iter()
+            .any(|site| site.field() == FieldId(2))
+    );
+}
+
+#[test]
 fn test_failed_normalization_leaks_neither_mutated_rules_nor_partial_origins() {
     use adze_ir::{AliasSequence, GrammarError};
     let mut g = fixture();

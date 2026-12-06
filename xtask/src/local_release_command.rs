@@ -1,7 +1,7 @@
 //! Request-owned command evidence for the local release harness (#1065).
 //!
-//! The starter Cargo observations use this journal; install and init still await
-//! the shared process backend. Individual records do not prove process custody
+//! Starter, install and init observations use this journal through
+//! `execute_pending`. Individual records do not prove process custody
 //! or whole-journey qualification.
 
 use std::ffi::{OsStr, OsString};
@@ -613,6 +613,48 @@ impl RetainedArtifact {
             );
         }
         Ok(())
+    }
+}
+
+/// Execute exactly the journaled request and retain its raw observation.
+/// This synchronous capture proves no deadline enforcement or descendant
+/// custody; completion records those as unknown.
+#[allow(dead_code)] // The data-only contract harness includes this file directly.
+pub(crate) fn execute_pending(pending: PendingCommand) -> Result<RecordedObservation> {
+    let request = pending.request();
+    let mut command = std::process::Command::new(request.program());
+    command.args(request.arguments()).current_dir(request.cwd());
+    for change in request.environment() {
+        match change {
+            EnvironmentChange::Set { name, value, .. } => {
+                command.env(name, value);
+            }
+            EnvironmentChange::Remove(name) => {
+                command.env_remove(name);
+            }
+        }
+    }
+    match command.output() {
+        Ok(output) => {
+            let status = output.status;
+            pending
+                .complete(CommandObservation::natural(
+                    status,
+                    output.stdout,
+                    output.stderr,
+                ))
+                .with_context(|| format!("retaining release command observation ({status})"))
+        }
+        Err(error) => {
+            let cause = anyhow::Error::new(error)
+                .context(format!("capturing release command {}", request.name()));
+            pending.complete(CommandObservation::failed(
+                cause,
+                None,
+                Vec::new(),
+                Vec::new(),
+            ))
+        }
     }
 }
 

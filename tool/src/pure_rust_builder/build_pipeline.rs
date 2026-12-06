@@ -176,8 +176,19 @@ impl BuildPipeline {
                         }
                         None => quote::quote!(None),
                     };
+                    let repeat = match field.repeat {
+                        Some(repeat) => {
+                            let helper = repeat.helper.0;
+                            let recursive = repeat.recursive_alternative;
+                            let empty = repeat.empty_alternative;
+                            quote::quote!(Some(::adze::generated_schema::GeneratedRepeatCarrier {
+                                helper: #helper, recursive_alternative: #recursive, empty_alternative: #empty,
+                            }))
+                        }
+                        None => quote::quote!(None),
+                    };
                     quote::quote!(::adze::generated_schema::GeneratedFieldOccurrence {
-                        name: #name, position: #position, target: #target, optional: #optional,
+                        name: #name, position: #position, target: #target, optional: #optional, repeat: #repeat,
                     })
                 });
                 quote::quote!(::adze::generated_schema::GeneratedOwnerProjection {
