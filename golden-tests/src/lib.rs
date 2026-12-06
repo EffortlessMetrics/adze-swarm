@@ -70,7 +70,11 @@ mod tests {
             .set_language(adze_python::get_language())
             .map_err(|e| anyhow::anyhow!(e))?;
         let result = parser.parse_string(source);
-        if let Some(root) = result.root {
+        // A recovered root with error nodes is a parse failure, not a tree.
+        if let Some(root) = result.root
+            && result.errors.is_empty()
+            && !root.has_error()
+        {
             Ok(tree_to_sexp(&root, source))
         } else {
             let err = result
