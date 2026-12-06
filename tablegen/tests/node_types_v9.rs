@@ -1377,15 +1377,33 @@ fn subtypes_field_absent_for_non_supertype() {
 }
 
 #[test]
-fn children_field_present_for_rule_with_child() {
-    // Canonical children emission (Gate B).
+fn children_field_present_for_rule_with_named_child() {
+    // Canonical children emission (Gate B): children list named,
+    // unfielded child kinds only, so a regex (named) token child
+    // must be described.
+    let g = GrammarBuilder::new("named_child")
+        .token("IDENT", r"[a-z]+")
+        .rule("start", vec!["IDENT"])
+        .build();
+    let nodes = parse_json(&g);
+    let start = find_node(&nodes, "start").expect("start node");
+    let children = start.get("children").expect("children must be present");
+    assert_eq!(children["types"][0]["type"], "IDENT");
+    assert_eq!(children["types"][0]["named"], true);
+}
+
+#[test]
+fn children_field_absent_for_anonymous_only_child() {
+    // `start -> "x"` has only an anonymous token child, so no
+    // `children` key is emitted.
     let g = GrammarBuilder::new("noch")
         .token("x", "x")
         .rule("start", vec!["x"])
         .build();
     let nodes = parse_json(&g);
-    if let Some(start) = find_node(&nodes, "start") {
-        let children = start.get("children").expect("children must be present");
-        assert_eq!(children["types"][0]["type"], "x");
-    }
+    let start = find_node(&nodes, "start").expect("start node");
+    assert!(
+        start.get("children").is_none(),
+        "anonymous-only child must not emit 'children': {start}"
+    );
 }

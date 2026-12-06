@@ -416,16 +416,35 @@ fn single_field_grammar() {
 // ===========================================================================
 
 #[test]
-fn children_key_present_for_rule_with_child() {
-    // Canonical children emission (Gate B).
+fn children_key_present_for_rule_with_named_child() {
+    // Canonical children emission (Gate B): children list named,
+    // unfielded child kinds only, so a regex (named) token child
+    // must be described.
+    let g = GrammarBuilder::new("named_child")
+        .token("IDENT", r"[a-z]+")
+        .rule("leaf", vec!["IDENT"])
+        .build();
+    let arr = gen_parsed(&g);
+    let leaf = find_node(&arr, "leaf").unwrap();
+    let children = leaf.get("children").expect("children must be present");
+    assert_eq!(children["types"][0]["type"], "IDENT");
+    assert_eq!(children["types"][0]["named"], true);
+}
+
+#[test]
+fn children_key_absent_for_anonymous_only_child() {
+    // `leaf -> X` where X is the string token "x": anonymous tokens
+    // appear as top-level {"named":false} entries, never in children.
     let g = GrammarBuilder::new("nochild")
         .token("X", r"x")
         .rule("leaf", vec!["X"])
         .build();
     let arr = gen_parsed(&g);
     let leaf = find_node(&arr, "leaf").unwrap();
-    let children = leaf.get("children").expect("children must be present");
-    assert_eq!(children["types"][0]["type"], "x");
+    assert!(
+        leaf.get("children").is_none(),
+        "anonymous-only child must not emit 'children': {leaf}"
+    );
 }
 
 // ===========================================================================
