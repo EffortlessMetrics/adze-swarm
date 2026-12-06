@@ -291,7 +291,8 @@ jobs:
           raise SystemExit(status)
           PY
 
-      - name: Reproduce Linux signal legacy-load regression
+      - id: linux_signal_regression
+        name: Reproduce Linux signal legacy-load regression
         shell: bash
         env:
           EXPECTED_SHA: ${{ github.sha }}
@@ -342,7 +343,8 @@ jobs:
           run_contract 'actual generated child argv rejection' cargo test --locked -p adze-cli --bin adze generated_runner_argv_tests::test_generated_runner_protocol_args_precede_input_io -- --exact --nocapture
 
       # #1065 exercises small archive/metadata controls, not a full release install.
-      - name: Qualify local release archive provenance controls
+      - id: linux_lock_assumption
+        name: Qualify local release archive provenance controls
         shell: bash
         run: |
           set -euo pipefail
@@ -378,7 +380,7 @@ jobs:
         run: scripts/ci-product-stable.sh
 
       - name: Retain Linux signal regression receipt
-        if: always()
+        if: always() && steps.linux_signal_regression.outcome != 'skipped'
         uses: actions/upload-artifact@v7.0.0
         with:
           name: linux-signal-regression-${{ github.run_id }}-${{ github.run_attempt }}
@@ -386,7 +388,7 @@ jobs:
           if-no-files-found: error
 
       - name: Retain Linux Cargo lock assumption artifacts
-        if: always()
+        if: always() && steps.linux_lock_assumption.outcome != 'skipped'
         uses: actions/upload-artifact@v7.0.0
         with:
           name: cargo-lock-assumption-linux-${{ github.run_id }}-${{ github.run_attempt }}
@@ -530,11 +532,12 @@ jobs:
       - name: Qualify Windows starter receipt export without clobber
         run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask local_release_receipt::tests::test_receipt_export_on_colliding_paths_preserves_retained_evidence -- --exact --nocapture
 
-      - name: Qualify Windows actual Cargo lock and offline install assumptions
+      - id: windows_lock_assumption
+        name: Qualify Windows actual Cargo lock and offline install assumptions
         run: python scripts/run-required-test.py --label "Windows Cargo lock and offline install assumptions" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install -- --exact --nocapture
 
       - name: Retain Windows Cargo lock assumption artifacts
-        if: always()
+        if: always() && steps.windows_lock_assumption.outcome != 'skipped'
         uses: actions/upload-artifact@v7.0.0
         with:
           name: cargo-lock-assumption-windows-${{ github.run_id }}-${{ github.run_attempt }}

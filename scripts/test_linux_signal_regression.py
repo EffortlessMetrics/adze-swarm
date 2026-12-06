@@ -249,7 +249,12 @@ class WorkflowControls(unittest.TestCase):
         self.assertLess(block.index("Prepare locked native dependencies online"), block.index(red))
         self.assertLess(block.index(red), block.index(green))
         self.assertIn("EXPECTED_SHA: ${{ github.sha }}", block)
-        self.assertIn("      - name: Retain Linux signal regression receipt\n        if: always()", block)
+        self.assertIn("      - id: linux_signal_regression\n", block)
+        self.assertIn(
+            "      - name: Retain Linux signal regression receipt\n"
+            "        if: always() && steps.linux_signal_regression.outcome != 'skipped'",
+            block,
+        )
         self.assertIn("uses: actions/upload-artifact@v7.0.0", block)
         self.assertIn("if-no-files-found: error", block)
         self.assertNotIn("continue-on-error", block)
