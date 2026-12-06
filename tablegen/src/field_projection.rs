@@ -370,6 +370,11 @@ mod tests {
     }
     fn repeat_fixture() -> Grammar {
         let mut grammar = Grammar::new("repeat_projection".into());
+        // The repeat item is a named user rule (as `GrammarBuilder::rule`
+        // registers it): unnamed rules are transparent hidden helpers
+        // whose leaves the field schema expands, so an unnamed item
+        // would not be a leaf projection target.
+        grammar.rule_names.insert(SymbolId(11), "item".into());
         grammar.fields.insert(FieldId(1), "items".into());
         grammar.add_rule(Rule {
             lhs: SymbolId(10),

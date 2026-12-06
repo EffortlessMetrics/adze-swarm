@@ -849,18 +849,18 @@ fn fields_absent_when_empty() {
 // -- Children are optional --
 
 #[test]
-fn children_present_for_simple_rule() {
-    // Canonical children emission (Gate B): a simple rule with a child
-    // reports `children` instead of omitting it.
+fn children_reported_for_named_unfielded_child() {
+    // Canonical children emission: `expr -> NUMBER` has one named,
+    // unfielded, mandatory child, so `children` must describe it.
     let nodes = generate_parsed(&minimal_grammar());
     let expr = find_by_type(&nodes, "expr").unwrap();
-    let children = expr.get("children").expect("children must be present");
-    assert!(
-        children["types"]
-            .as_array()
-            .is_some_and(|types| !types.is_empty()),
-        "children must list the child kind: {children}"
-    );
+    let children = expr.get("children").expect("children must be emitted");
+    assert_eq!(children["required"], true);
+    assert_eq!(children["multiple"], false);
+    let types = children["types"].as_array().expect("children types");
+    assert_eq!(types.len(), 1);
+    assert_eq!(types[0]["type"].as_str(), Some("NUMBER"));
+    assert_eq!(types[0]["named"], true);
 }
 
 // -- Subtypes are optional --
