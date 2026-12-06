@@ -11,10 +11,6 @@ expression: json
       "required": true,
       "types": [
         {
-          "type": "+",
-          "named": false
-        },
-        {
           "type": "expression",
           "named": true
         },

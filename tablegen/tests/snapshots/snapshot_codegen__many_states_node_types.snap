@@ -5,59 +5,19 @@ expression: json
 [
   {
     "type": "nt_a",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "a",
-          "named": false
-        }
-      ]
-    }
+    "named": true
   },
   {
     "type": "nt_b",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "b",
-          "named": false
-        }
-      ]
-    }
+    "named": true
   },
   {
     "type": "nt_c",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "c",
-          "named": false
-        }
-      ]
-    }
+    "named": true
   },
   {
     "type": "nt_d",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "d",
-          "named": false
-        }
-      ]
-    }
+    "named": true
   },
   {
     "type": "start",
