@@ -375,39 +375,87 @@ impl AdzeDocument {
     /// stable `adze-json` contract.
     #[cfg(feature = "serialization")]
     pub fn to_json_value(&self) -> serde_json::Value {
-        serde_json::json!({
-            "schema": ADZE_DOCUMENT_JSON_SCHEMA,
-            "source": {
-                "byte_len": self.source_bytes().len(),
-            },
-            "language": {
-                "name": self.language().name(),
-            },
-            "metadata": {
-                "outcome": self.outcome().as_str(),
-                "error_count": self.metadata().error_count,
-                "incremental_requested": self.metadata().incremental_requested,
-                "incremental_used": self.metadata().incremental_used,
-                "fallback_reason": self
-                    .metadata()
-                    .fallback_reason
-                    .as_ref()
-                    .map(IncrementalFallbackReason::as_str),
-            },
-            "diagnostics": self
-                .diagnostics()
-                .iter()
-                .map(diagnostic_to_json)
-                .collect::<Vec<_>>(),
-            "ambiguities": self
-                .ambiguities()
-                .iter()
-                .map(ambiguity_to_json)
-                .collect::<Vec<_>>(),
-            "tree": {
-                "root": node_to_document_json(self.tree().root()),
-            },
-        })
+        // Move the built child values into their parents instead of
+        // interpolating them through `json!`, which re-serializes by
+        // reference and would deep-clone the whole tree a second time.
+        // Key insertion order matches the former `json!` literal exactly.
+        let mut source_object = serde_json::Map::new();
+        source_object.insert(
+            "byte_len".to_string(),
+            serde_json::Value::from(self.source_bytes().len()),
+        );
+        let mut language_object = serde_json::Map::new();
+        language_object.insert(
+            "name".to_string(),
+            serde_json::Value::String(self.language().name().to_string()),
+        );
+        let mut metadata_object = serde_json::Map::new();
+        metadata_object.insert(
+            "outcome".to_string(),
+            serde_json::Value::String(self.outcome().as_str().to_string()),
+        );
+        metadata_object.insert(
+            "error_count".to_string(),
+            serde_json::Value::from(self.metadata().error_count),
+        );
+        metadata_object.insert(
+            "incremental_requested".to_string(),
+            serde_json::Value::from(self.metadata().incremental_requested),
+        );
+        metadata_object.insert(
+            "incremental_used".to_string(),
+            serde_json::Value::from(self.metadata().incremental_used),
+        );
+        metadata_object.insert(
+            "fallback_reason".to_string(),
+            self.metadata()
+                .fallback_reason
+                .as_ref()
+                .map(|reason| serde_json::Value::String(reason.as_str().to_string()))
+                .unwrap_or(serde_json::Value::Null),
+        );
+        let mut tree_object = serde_json::Map::new();
+        tree_object.insert(
+            "root".to_string(),
+            node_to_document_json(self.tree().root()),
+        );
+        let mut document_object = serde_json::Map::new();
+        document_object.insert(
+            "schema".to_string(),
+            serde_json::Value::String(ADZE_DOCUMENT_JSON_SCHEMA.to_string()),
+        );
+        document_object.insert(
+            "source".to_string(),
+            serde_json::Value::Object(source_object),
+        );
+        document_object.insert(
+            "language".to_string(),
+            serde_json::Value::Object(language_object),
+        );
+        document_object.insert(
+            "metadata".to_string(),
+            serde_json::Value::Object(metadata_object),
+        );
+        document_object.insert(
+            "diagnostics".to_string(),
+            serde_json::Value::Array(
+                self.diagnostics()
+                    .iter()
+                    .map(diagnostic_to_json)
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        document_object.insert(
+            "ambiguities".to_string(),
+            serde_json::Value::Array(
+                self.ambiguities()
+                    .iter()
+                    .map(ambiguity_to_json)
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        document_object.insert("tree".to_string(), serde_json::Value::Object(tree_object));
+        serde_json::Value::Object(document_object)
     }
 
     /// Return diagnostics directly related to a document-local node id.
