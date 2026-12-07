@@ -523,8 +523,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The xtask binary also contains unrelated tests, so filtered-out tests are expected.
           $passed = @($starterOutput | Where-Object { $_ -cmatch '^test local_registry::starter::tests::[a-z0-9_]+ \.\.\. ok$' })
-          if ($passed.Count -ne 17 -or $passed -cnotcontains 'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok') {
-            throw "Expected 17 named Windows starter passes, including the native high-bit status control; saw $($passed.Count)."
+          if ($passed.Count -ne 19 -or $passed -cnotcontains 'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok') {
+            throw "Expected 19 named Windows starter passes, including the native high-bit status control and both whole-run receipt controls; saw $($passed.Count)."
           }
 
       - name: Qualify Windows starter receipt export without clobber

@@ -738,8 +738,12 @@ if mode == "extra_summary": print(summary)
             commands[8],
         )
         self.assertIn(commands[8] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
-        self.assertIn("$passed.Count -ne 17 -or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok'", block)
+        self.assertIn("$passed.Count -ne 19 -or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' "
+                      "-or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
+                      "-or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
         self.assertEqual(
             'run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
