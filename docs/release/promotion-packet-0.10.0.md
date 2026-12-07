@@ -13,12 +13,12 @@ Machine-readable twin: `promotion-packet-0.10.0.json` (generated from the same t
 | Field | Value |
 |---|---|
 | Version | 0.10.0 |
-| Selected candidate commit | `d3c04f57f93f3c1616643e41c6e8ac2b1587f702` |
-| Selected candidate tree | `0e9d8ebfe5b4982da94cf2c93e323769da901306` |
-| Packet commit | `d3c04f57f93f3c1616643e41c6e8ac2b1587f702` |
+| Selected candidate commit | `b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd` |
+| Selected candidate tree | `3dad1ead7461dff6bcecc1130edbc4b31d83eaa2` |
+| Packet commit | `b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd` |
 | Public target commit | `6263c6a80046d13fb98e3ad319dfe726f32f1010` |
 | Public target tree | `565e5ea130a18cb3afcd2bbc03156de228cb8cba` |
-| Cargo.lock SHA-256 | `c317afb7ce090516cbb2e72d478d9711a48ef78b60a7b3e0b34a3517465b0a97` |
+| Cargo.lock SHA-256 | `7ecec53ba37c7d26bddb80aba4f9c2cd028273a25d9ae7a8fdc485031ea8f0c1` |
 | Roadmap counts | uncomputed |
 
 ## Release graph
@@ -55,6 +55,6 @@ No receipts attached.
 Packet commit above records the generation base (HEAD at generation time) as provenance only. `--check` compares all generated fields and files byte-wise except the Packet commit line in this Markdown and the corresponding JSON field; every other difference is a failure.
 
 ```bash
-cargo run -q -p xtask -- promotion-packet --source d3c04f57f93f3c1616643e41c6e8ac2b1587f702 --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 --version 0.10.0 --output docs/release
-cargo run -q -p xtask -- promotion-packet --source d3c04f57f93f3c1616643e41c6e8ac2b1587f702 --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 --version 0.10.0 --check
+cargo run -q -p xtask -- promotion-packet --source b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 --version 0.10.0 --output docs/release
+cargo run -q -p xtask -- promotion-packet --source b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 --version 0.10.0 --check
 ```
