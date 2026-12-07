@@ -405,10 +405,17 @@ class WorkflowWiring(unittest.TestCase):
         )
         for platform, block in (("linux", linux), ("windows", windows)):
             with self.subTest(platform=platform):
+                producer_id = f"{platform}_lock_assumption"
+                self.assertIn(f"      - id: {producer_id}\n", block)
                 marker = f"      - name: Retain {platform.title()} Cargo lock assumption artifacts\n"
                 self.assertEqual(1, block.count(marker))
                 upload = block.split(marker, 1)[1].split("\n      - ", 1)[0]
-                self.assertIn("if: always()", upload)
+                # Retain only when the producing test actually ran: a skipped
+                # producer (earlier step failure) must not fail with no files,
+                # while a ran producer keeps if-no-files-found: error below.
+                self.assertIn(
+                    f"if: always() && steps.{producer_id}.outcome != 'skipped'", upload
+                )
                 self.assertIn("uses: actions/upload-artifact@v7.0.0", upload)
                 self.assertIn("path: ${{ runner.temp }}/adze-lock-fixture-*", upload)
                 self.assertIn("include-hidden-files: true", upload)
