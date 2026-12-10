@@ -33,7 +33,7 @@ mod alpha {
     fn ignored_canary() {}
 
     #[test]
-    fn failing_canary() { panic!("fixture failure"); }
+    fn failing_canary() { println!("test result: fixture diagnostic"); panic!("fixture failure"); }
 
     #[cfg(feature = "special")]
     #[test]
@@ -205,7 +205,12 @@ fn failing_child_is_not_hidden_by_successful_wrapper() {
         "failing.txt",
     ))
     .expect_err("failing child must fail proof");
-    assert!(matches!(err, ProofError::ChildFailed { .. }), "{err}");
+    assert!(
+        matches!(err, ProofError::ChildFailed { code: Some(code), .. } if code != 0),
+        "{err}"
+    );
+    let retained = std::fs::read_to_string(fixture().join("target/failing.txt")).unwrap();
+    assert!(retained.contains("test result: fixture diagnostic"));
 
     // A receipt claiming exit 0 while raw output records a failure is
     // rejected on re-validation (the wrapper-success case).
@@ -473,7 +478,7 @@ fn listed_ignore_intent_is_checked_in_each_run_mode() {
     .unwrap();
     std::fs::write(
         root.join("src/lib.rs"),
-        "#[test] fn active() {}\n#[test] #[ignore] fn deferred() {}\n",
+        "#[test] fn active() {}\n#[test] #[ignore = \"waiting ... for fixture\"] fn deferred() {}\n",
     )
     .unwrap();
 
@@ -516,6 +521,11 @@ fn listed_ignore_intent_is_checked_in_each_run_mode() {
         legacy.runs.as_mut().unwrap()[0].listed_ignored_ids = None;
         legacy.validate_against_output(legacy_raw).unwrap();
 
+        let mut aggregate_only = legacy.clone();
+        aggregate_only.runs = None;
+        aggregate_only.validate_against_output(legacy_raw).unwrap();
+        assert!(aggregate_only.validate_ignore_intent(legacy_raw).is_err());
+
         if include_ignored {
             // Including ignored tests requires both selected IDs to execute.
             let changed = legacy_raw
@@ -551,4 +561,71 @@ fn listed_ignore_intent_is_checked_in_each_run_mode() {
             "{err}"
         );
     }
+}
+
+#[test]
+fn recorded_filter_and_terminal_order_are_checked() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact"),
+        "filter-order.txt",
+    ))
+    .unwrap();
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    for exact in [false, true] {
+        let mut other = receipt.clone();
+        let id = other
+            .command_argv
+            .iter_mut()
+            .find(|arg| arg.as_str() == "alpha::real_canary")
+            .unwrap();
+        *id = if exact { "real_canary" } else { "absent" }.into();
+        if !exact {
+            other
+                .command_argv
+                .retain(|arg| arg != "--exact" && arg != "--");
+        }
+        let err = other.validate_against_output(&raw).unwrap_err();
+        assert!(
+            err.to_string().contains("disagrees with recorded filter"),
+            "{err}"
+        );
+    }
+    let outcome = "test alpha::real_canary ... ok\n";
+    let changed = raw.replacen(outcome, "", 1) + outcome;
+    assert_eq!(changed.len(), raw.len());
+    let mut reordered = receipt.clone();
+    reordered.raw_output_sha256 = format!("{:x}", Sha256::digest(changed.as_bytes()));
+    let err = reordered.validate_against_output(&changed).unwrap_err();
+    assert!(
+        err.to_string().contains("follows terminal summary"),
+        "{err}"
+    );
+
+    let split_duplicate = raw.clone() + "test alpha::real_canary ... progress\nok\n";
+    let mut duplicate = receipt.clone();
+    duplicate.raw_output_sha256 = format!("{:x}", Sha256::digest(split_duplicate.as_bytes()));
+    duplicate.runs.as_mut().unwrap()[0].output_bytes = split_duplicate.len();
+    let err = duplicate
+        .validate_against_output(&split_duplicate)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("follows terminal summary"),
+        "{err}"
+    );
+
+    let mut contradictory_exit = receipt.clone();
+    contradictory_exit.terminal_status = "exit:Some(1)".into();
+    let err = contradictory_exit
+        .validate_against_output(&raw)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("terminal_status disagrees"),
+        "{err}"
+    );
+
+    let trailing = raw + "ordinary trailing stderr\n";
+    let mut valid = receipt;
+    valid.raw_output_sha256 = format!("{:x}", Sha256::digest(trailing.as_bytes()));
+    valid.runs.as_mut().unwrap()[0].output_bytes = trailing.len();
+    valid.validate_against_output(&trailing).unwrap();
 }

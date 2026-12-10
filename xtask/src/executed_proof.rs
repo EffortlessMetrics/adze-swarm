@@ -190,6 +190,16 @@ struct Parsed {
     nocapture: bool,
 }
 
+impl Parsed {
+    fn selects(&self, name: &str) -> bool {
+        match self.filter.as_deref() {
+            None => true,
+            Some(filter) if self.exact => name == filter,
+            Some(filter) => name.contains(filter),
+        }
+    }
+}
+
 fn tokenize(command: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
@@ -541,7 +551,17 @@ fn validate_executable_runs(
     mut raw: &str,
     require_listing: bool,
 ) -> Result<(), ProofError> {
-    let args = harness_args(&parse(&receipt.command_argv)?, receipt.include_ignored).join(" ");
+    let parsed = parse(&receipt.command_argv)?;
+    if receipt
+        .selected_test_ids
+        .iter()
+        .any(|id| !parsed.selects(id))
+    {
+        return Err(ProofError::InconsistentReceipt(
+            "selected test ID disagrees with recorded filter".into(),
+        ));
+    }
+    let args = harness_args(&parsed, receipt.include_ignored).join(" ");
     let legacy_run;
     let runs = match &receipt.runs {
         Some(runs) if runs.len() == receipt.executables.len() => runs.as_slice(),
@@ -606,11 +626,19 @@ fn validate_executable_runs(
         let mut observed = Vec::new();
         let mut observed_ignored = BTreeSet::new();
         let (mut passed, mut failed, mut ignored) = (0, 0, 0);
+        let mut saw_summary = false;
         for line in body.lines() {
+            if line.starts_with("test result:") {
+                saw_summary = true;
+                continue;
+            }
             if let Some((id, status)) = line
                 .strip_prefix("test ")
-                .and_then(|s| s.rsplit_once(" ... "))
+                .and_then(|s| s.split_once(" ... "))
             {
+                if saw_summary {
+                    return Err(invalid("test outcome follows terminal summary"));
+                }
                 match status {
                     "ok" => passed += 1,
                     "FAILED" => failed += 1,
@@ -769,6 +797,11 @@ fn validate_counts(
         }
         return Err(ProofError::ZeroSelection("executed 0".into()));
     }
+    if receipt.terminal_status != format!("exit:{:?}", receipt.child_exit_code) {
+        return Err(ProofError::InconsistentReceipt(
+            "terminal_status disagrees with child_exit_code".into(),
+        ));
+    }
     if receipt.child_exit_code != Some(0) {
         return Err(ProofError::ChildFailed {
             code: receipt.child_exit_code,
@@ -870,12 +903,7 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         let (tests, listing) = list_tests(exe)?;
         ignored_listings.insert(exe.clone(), listing);
         for test in tests {
-            let matched = match &parsed.filter {
-                None => true,
-                Some(f) if parsed.exact => &test.name == f,
-                Some(f) => test.name.contains(f.as_str()),
-            };
-            if matched {
+            if parsed.selects(&test.name) {
                 selected.push((exe.clone(), test));
             }
         }
@@ -940,6 +968,12 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             ProofError::Io(format!("writing {}: {err}", spec.raw_output_path.display()))
         })?;
 
+    if child_code != Some(0) {
+        return Err(ProofError::ChildFailed {
+            code: child_code,
+            detail: format!("raw output retained at {}", spec.raw_output_path.display()),
+        });
+    }
     let rows = parse_result_rows(&raw)?;
     let (passed, failed, ignored) = total_counts(&rows)?;
     let (_, toolchain_out) =
@@ -985,7 +1019,7 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         raw_output_sha256: raw_output_digest(&raw),
         include_ignored: spec.include_ignored,
     };
-    if child_code != Some(0) || failed > 0 {
+    if failed > 0 {
         return Err(ProofError::ChildFailed {
             code: child_code,
             detail: format!(
