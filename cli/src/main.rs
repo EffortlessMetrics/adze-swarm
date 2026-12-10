@@ -1769,7 +1769,8 @@ fn generate_docs(grammar: &Path, output: Option<PathBuf>) -> Result<()> {
     let mut docs = String::from("# Grammar Documentation\n\n");
 
     for line in content.lines() {
-        if line.trim().starts_with("///") {
+        let line = line.trim_start();
+        if line.starts_with("///") {
             docs.push_str(line.trim_start_matches("///").trim());
             docs.push('\n');
         }

@@ -1003,11 +1003,19 @@ fn test_doc_refuses_to_overwrite_grammar_file_itself() {
 fn test_doc_valid_grammar_writes_doc_comments() {
     let temp = tempfile::tempdir().expect("tempdir");
     let grammar = temp.path().join("grammar.rs");
-    std::fs::write(
-        &grammar,
-        "/// Number grammar\n#[adze::grammar(\"num\")]\npub mod grammar {\n    #[adze::language]\n    pub struct Program {\n        #[adze::leaf(pattern = r\"\\d+\", text = true)]\n        pub number: String,\n    }\n}\n",
-    )
-    .expect("write grammar");
+    let source = r#"/// Parcel grammar.
+#[adze::grammar("parcel")]
+pub mod grammar {
+    /// A parcel identifier.
+    #[adze::language]
+    pub struct Parcel {
+        /// Printed tracking number.
+        #[adze::leaf(pattern = r"\d+", text = true)]
+        pub number: String,
+    }
+}
+"#;
+    std::fs::write(&grammar, source).expect("write grammar");
     let output = temp.path().join("docs.md");
 
     let mut cmd = cargo_bin_cmd!("adze");
@@ -1019,8 +1027,10 @@ fn test_doc_valid_grammar_writes_doc_comments() {
         .success()
         .stdout(predicate::str::contains("Documentation written"));
     let docs = std::fs::read_to_string(&output).expect("read docs");
-    assert!(docs.contains("# Grammar Documentation"), "{docs}");
-    assert!(docs.contains("Number grammar"), "{docs}");
+    assert_eq!(
+        docs,
+        "# Grammar Documentation\n\nParcel grammar.\nA parcel identifier.\nPrinted tracking number.\n"
+    );
 }
 
 #[test]
