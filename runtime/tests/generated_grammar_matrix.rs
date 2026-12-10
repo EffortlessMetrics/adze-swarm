@@ -151,3 +151,36 @@ fn test_parse_and_document_when_clean_input_ast_agrees() {
         .expect("document should extract the same typed AST");
     assert_eq!(from_document, parsed);
 }
+
+#[test]
+fn test_prec_right_power_exact_shape() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    use adze_example::right_associative_power::grammar::{Expr, language, parse, parse_document};
+
+    assert_eq!(
+        engine_dispatch_for_language(language()),
+        EngineDispatch::DeterministicLr
+    );
+
+    let source = "2^3^4";
+    let expected = Expr::Pow(
+        Box::new(Expr::Number(2)),
+        (),
+        Box::new(Expr::Pow(
+            Box::new(Expr::Number(3)),
+            (),
+            Box::new(Expr::Number(4)),
+        )),
+    );
+    assert_eq!(parse(source).expect("power chain parses"), expected);
+    let document = parse_document(source).expect("power chain document parses");
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    assert_eq!(
+        document.ast::<Expr>().expect("power AST extracts"),
+        expected
+    );
+}
