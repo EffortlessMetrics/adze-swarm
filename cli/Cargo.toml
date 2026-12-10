@@ -35,6 +35,7 @@ log = "0.4"
 walkdir = "2.5"
 notify = "8"
 tempfile.workspace = true
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 libloading = { version = "0.8", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

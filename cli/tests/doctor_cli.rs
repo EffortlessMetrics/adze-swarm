@@ -149,3 +149,40 @@ fn test_doctor_selected_target_wins_over_caller_cwd_and_text_agrees() {
     assert!(direct.status.success());
     assert_eq!(check(&json, "project")["status"], "passed");
 }
+
+#[test]
+fn test_doctor_malformed_manifest_requires_manual_repair() {
+    let root = tempfile::tempdir().expect("project root");
+    let project = root.path().join("project Ω");
+    fs::create_dir(&project).expect("project");
+    write_project(&project, true);
+    fs::write(
+        project.join("build.rs"),
+        r#"fn main() { std::fs::write("build-ran", b"ran").unwrap(); }"#,
+    )
+    .expect("build sentinel");
+    let manifest = project.join("Cargo.toml");
+    let valid = fs::read_to_string(&manifest).expect("valid manifest");
+    fs::write(&manifest, format!("{valid}broken = [\n")).expect("break manifest");
+    let before = snapshot(&project);
+    let (json, output) = doctor_json(&manifest);
+    assert_eq!(output.status.code(), Some(1));
+    let row = check(&json, "project");
+    assert_eq!(row["status"], "blocked");
+    let action = row["next_action"].as_str().expect("repair guidance");
+    assert!(
+        action.contains("TOML") && action.contains("rerun"),
+        "{action}"
+    );
+    for id in ["dependencies", "features"] {
+        assert_eq!(check(&json, id)["status"], "not_run");
+    }
+    assert_eq!(snapshot(&project), before);
+
+    fs::write(&manifest, valid).expect("repair manifest");
+    let repaired = snapshot(&project);
+    let (json, output) = doctor_json(&manifest);
+    assert!(output.status.success());
+    assert_eq!(json["summary"], "checks_passed");
+    assert_eq!(snapshot(&project), repaired);
+}
