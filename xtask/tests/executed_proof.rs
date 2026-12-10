@@ -265,6 +265,36 @@ fn failing_child_is_not_hidden_by_successful_wrapper() {
 }
 
 #[test]
+fn terminal_result_requires_consistent_status_and_complete_numeric_counts() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact"),
+        "strict-terminal.txt",
+    ))
+    .unwrap();
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    for (from, to, diagnostic) in [
+        (
+            "test result: ok.",
+            "test result: FAILED.",
+            "terminal status disagrees",
+        ),
+        ("0 failed; ", "", "malformed terminal test result"),
+        ("0 ignored;", "x ignored;", "malformed terminal test result"),
+    ] {
+        let changed = raw.replacen(from, to, 1);
+        assert_ne!(changed, raw);
+        let mut control = receipt.clone();
+        control.raw_output_sha256 = format!("{:x}", Sha256::digest(changed.as_bytes()));
+        control.runs.as_mut().unwrap()[0].output_bytes = changed.len();
+        let err = control.validate_against_output(&changed).unwrap_err();
+        assert!(
+            matches!(err, ProofError::InconsistentReceipt(ref s) if s.contains(diagnostic)),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn bin_flag_is_rejected_even_when_lib_test_would_pass() {
     // Probe regression: `--bin` used to be silently dropped, so a command
     // Cargo would have scoped to a binary was "proven" as a lib test.

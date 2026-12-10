@@ -91,6 +91,13 @@ pub struct ExecutableIdentity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutableRun {
+    pub selected_test_ids: Vec<String>,
+    /// Bytes written by the runner for this invocation, including its header.
+    pub output_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProofReceipt {
     pub command_argv: Vec<String>,
     pub source_tree: String,
@@ -98,6 +105,9 @@ pub struct ProofReceipt {
     pub profile: Option<String>,
     pub features: Vec<String>,
     pub executables: Vec<ExecutableIdentity>,
+    /// In execution order, paired with `executables`.
+    #[serde(default)]
+    pub runs: Option<Vec<ExecutableRun>>,
     pub selected_test_ids: Vec<String>,
     pub counts: Counts,
     pub child_exit_code: Option<i32>,
@@ -121,7 +131,7 @@ impl ProofReceipt {
         }
         validate_counts(
             self,
-            &parse_result_rows(raw_output),
+            &parse_result_rows(raw_output)?,
             raw_output,
             self.executables.len(),
         )
@@ -186,10 +196,9 @@ fn tokenize(command: &str) -> Vec<String> {
     tokens
 }
 
-fn parse(command: &str) -> Result<Parsed, ProofError> {
-    let tokens = tokenize(command);
+fn parse(tokens: &[String]) -> Result<Parsed, ProofError> {
     if tokens.len() < 2 || tokens[0] != "cargo" || tokens[1] != "test" {
-        return Err(ProofError::Malformed(command.to_string()));
+        return Err(ProofError::Malformed(tokens.join(" ")));
     }
     let mut p = Parsed::default();
     let mut filters = Vec::new();
@@ -419,33 +428,180 @@ fn list_tests(exe: &Path) -> Result<Vec<ListedTest>, ProofError> {
         .collect())
 }
 
-fn parse_result_rows(raw: &str) -> Vec<Counts> {
-    let mut rows = Vec::new();
-    for line in raw.lines() {
-        let Some(rest) = line.trim().strip_prefix("test result:") else {
-            continue;
-        };
-        // Parts look like "ok. 1 passed" / "0 failed" / "1 ignored".
-        let num_before = |key: &str| -> usize {
-            for part in rest.replace('.', " ").split(';') {
-                let part = part.trim();
-                if let Some(v) = part.strip_suffix(key)
-                    && let Some(n) = v.split_whitespace().last()
-                {
-                    return n.parse().unwrap_or(0);
-                }
-            }
-            0
-        };
-        rows.push(Counts {
-            selected: 0,
-            passed: num_before("passed"),
-            failed: num_before("failed"),
-            ignored: num_before("ignored"),
-            executed: num_before("passed") + num_before("failed"),
-        });
+fn parse_result_rows(raw: &str) -> Result<Vec<Counts>, ProofError> {
+    raw.lines()
+        .filter_map(|line| line.strip_prefix("test result:"))
+        .map(parse_result_row)
+        .collect()
+}
+
+fn parse_result_row(row: &str) -> Result<Counts, ProofError> {
+    let invalid = || ProofError::InconsistentReceipt("malformed terminal test result".into());
+    let (status, fields) = row.trim_start().split_once(". ").ok_or_else(invalid)?;
+    let mut fields = fields.split("; ");
+    let mut counter = |label: &str| -> Result<usize, ProofError> {
+        let digits = fields
+            .next()
+            .and_then(|field| field.strip_suffix(label))
+            .ok_or_else(invalid)?;
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        digits.parse().map_err(|_| invalid())
+    };
+    let passed = counter(" passed")?;
+    let failed = counter(" failed")?;
+    let ignored = counter(" ignored")?;
+    let measured = counter(" measured")?;
+    counter(" filtered out")?;
+    if let Some(timing) = fields.next() {
+        let duration = timing
+            .strip_prefix("finished in ")
+            .and_then(|s| s.strip_suffix('s'))
+            .ok_or_else(invalid)?;
+        let mut parts = duration.split('.');
+        if !parts
+            .by_ref()
+            .take(2)
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            || parts.next().is_some()
+            || fields.next().is_some()
+        {
+            return Err(invalid());
+        }
     }
-    rows
+    if measured != 0 {
+        return Err(ProofError::UnsupportedHarness(
+            "measured benchmarks in test result".into(),
+        ));
+    }
+    if status != (if failed == 0 { "ok" } else { "FAILED" }) {
+        return Err(ProofError::InconsistentReceipt(
+            "terminal status disagrees with failed count".into(),
+        ));
+    }
+    Ok(Counts {
+        selected: 0,
+        passed,
+        failed,
+        ignored,
+        executed: passed.checked_add(failed).ok_or_else(invalid)?,
+    })
+}
+
+fn total_counts(rows: &[Counts]) -> Result<(usize, usize, usize), ProofError> {
+    rows.iter()
+        .try_fold((0usize, 0usize, 0usize), |(p, f, i), row| {
+            Some((
+                p.checked_add(row.passed)?,
+                f.checked_add(row.failed)?,
+                i.checked_add(row.ignored)?,
+            ))
+        })
+        .ok_or_else(|| ProofError::InconsistentReceipt("terminal count overflow".into()))
+}
+
+fn harness_args(parsed: &Parsed, include_ignored: bool) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(f) = &parsed.filter {
+        args.push(f.clone());
+    }
+    if parsed.exact {
+        args.push("--exact".into());
+    }
+    if parsed.nocapture {
+        args.push("--nocapture".into());
+    }
+    if include_ignored {
+        args.push("--include-ignored".into());
+    }
+    args
+}
+
+fn validate_executable_runs(receipt: &ProofReceipt, mut raw: &str) -> Result<(), ProofError> {
+    let args = harness_args(&parse(&receipt.command_argv)?, receipt.include_ignored).join(" ");
+    let legacy_run;
+    let runs = match &receipt.runs {
+        Some(runs) if runs.len() == receipt.executables.len() => runs.as_slice(),
+        None if receipt.executables.len() == 1 => {
+            legacy_run = ExecutableRun {
+                selected_test_ids: receipt.selected_test_ids.clone(),
+                output_bytes: raw.len(),
+            };
+            std::slice::from_ref(&legacy_run)
+        }
+        None => {
+            return Err(ProofError::InconsistentReceipt(
+                "missing executable run inventory: legacy receipt records aggregate selection only; regenerate for per-target proof".into(),
+            ));
+        }
+        Some(_) => {
+            return Err(ProofError::InconsistentReceipt(
+                "executable run inventory length mismatch".into(),
+            ));
+        }
+    };
+    let mut per_executable: Vec<_> = runs.iter().flat_map(|run| &run.selected_test_ids).collect();
+    let mut aggregate: Vec<_> = receipt.selected_test_ids.iter().collect();
+    per_executable.sort_unstable();
+    aggregate.sort_unstable();
+    if per_executable != aggregate {
+        return Err(ProofError::InconsistentReceipt(
+            "executable selections disagree with receipt inventory".into(),
+        ));
+    }
+    let mut paths = BTreeSet::new();
+    for (exe, run) in receipt.executables.iter().zip(runs) {
+        let invalid = |why: &str| ProofError::InconsistentReceipt(format!("{}: {why}", exe.path));
+        if !paths.insert(&exe.path) || run.selected_test_ids.is_empty() {
+            return Err(invalid("duplicate executable or empty selection"));
+        }
+        let (section, remainder) = raw
+            .split_at_checked(run.output_bytes)
+            .ok_or_else(|| invalid("invalid executable output length"))?;
+        raw = remainder;
+        let header = format!("$ {} {args}\n", exe.path);
+        let body = section
+            .strip_prefix(&header)
+            .ok_or_else(|| invalid("run header mismatch"))?;
+        let mut observed = Vec::new();
+        let (mut passed, mut failed, mut ignored) = (0, 0, 0);
+        for line in body.lines() {
+            if let Some((id, status)) = line
+                .strip_prefix("test ")
+                .and_then(|s| s.rsplit_once(" ... "))
+            {
+                match status {
+                    "ok" => passed += 1,
+                    "FAILED" => failed += 1,
+                    s if s == "ignored" || s.starts_with("ignored, ") => ignored += 1,
+                    _ => continue,
+                }
+                observed.push(id);
+            }
+        }
+        let mut expected: Vec<_> = run.selected_test_ids.iter().map(String::as_str).collect();
+        observed.sort_unstable();
+        expected.sort_unstable();
+        if observed != expected {
+            return Err(invalid(
+                "test IDs disagree with this executable's selection",
+            ));
+        }
+        let rows = parse_result_rows(body)?;
+        if !matches!(rows.as_slice(), [row] if (row.passed, row.failed, row.ignored) == (passed, failed, ignored))
+        {
+            return Err(invalid(
+                "terminal counts disagree with this executable's outcomes",
+            ));
+        }
+    }
+    if !raw.is_empty() {
+        return Err(ProofError::InconsistentReceipt(
+            "unassigned executable output".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_counts(
@@ -492,9 +648,7 @@ fn validate_counts(
             rows.len()
         )));
     }
-    let (passed, failed, ignored) = rows.iter().fold((0, 0, 0), |(p, f, i), r| {
-        (p + r.passed, f + r.failed, i + r.ignored)
-    });
+    let (passed, failed, ignored) = total_counts(rows)?;
     if passed != receipt.counts.passed
         || failed != receipt.counts.failed
         || ignored != receipt.counts.ignored
@@ -503,44 +657,13 @@ fn validate_counts(
             "receipt counts do not match raw output".into(),
         ));
     }
-    // Bind names/identities, not just counts: every selected ID must appear
-    // as a per-test line and every executable as a `$ <exe>` run header in
-    // the retained output. A same-count relabel or binary swap otherwise
-    // validates against another test's passing log (stale-receipt hole).
-    for id in receipt.selected_test_ids.iter().collect::<BTreeSet<_>>() {
-        let prefix = format!("test {id} ...");
-        let in_raw = raw
-            .lines()
-            .filter(|l| l.trim_start().starts_with(&prefix))
-            .count();
-        let claimed = receipt
-            .selected_test_ids
-            .iter()
-            .filter(|t| t.as_str() == id.as_str())
-            .count();
-        if in_raw != claimed {
-            return Err(ProofError::InconsistentReceipt(format!(
-                "selected test {id} appears {in_raw} time(s) in raw output, receipt claims {claimed}"
-            )));
-        }
-    }
-    for exe in &receipt.executables {
-        if !raw
-            .lines()
-            .any(|l| l.starts_with("$ ") && l.contains(&exe.path))
-        {
-            return Err(ProofError::InconsistentReceipt(format!(
-                "executable {} has no run header in raw output",
-                exe.path
-            )));
-        }
-    }
     if failed > 0 {
         return Err(ProofError::ChildFailed {
             code: receipt.child_exit_code,
             detail: format!("{failed} failed in raw output"),
         });
     }
+    validate_executable_runs(receipt, raw)?;
     if receipt.counts.executed == 0 {
         if receipt.counts.ignored > 0 && !receipt.include_ignored {
             return Err(ProofError::IgnoredOnly("receipt".into()));
@@ -557,7 +680,8 @@ fn validate_counts(
 }
 
 pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> {
-    let parsed = parse(&spec.command)?;
+    let command_argv = tokenize(&spec.command);
+    let parsed = parse(&command_argv)?;
     // Feature validation applies to -p and --manifest-path alike (#1058).
     let (_manifest, declared) = cargo_metadata(&spec.root, &parsed)?;
     for feature in &parsed.features {
@@ -673,22 +797,20 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
     let used_exes: BTreeSet<PathBuf> = selected.iter().map(|(e, _)| e.clone()).collect();
     let mut raw = String::new();
     let mut child_code = Some(0);
+    let args = harness_args(&parsed, spec.include_ignored);
+    let mut runs = Vec::new();
     for exe in &used_exes {
-        let mut args: Vec<String> = Vec::new();
-        if let Some(f) = &parsed.filter {
-            args.push(f.clone());
-        }
-        if parsed.exact {
-            args.push("--exact".into());
-        }
-        if parsed.nocapture {
-            args.push("--nocapture".into());
-        }
-        if spec.include_ignored {
-            args.push("--include-ignored".into());
-        }
+        let start = raw.len();
         let (code, text) = run_capture(&exe.display().to_string(), &args, &spec.root)?;
         raw.push_str(&format!("$ {} {}\n{text}", exe.display(), args.join(" ")));
+        runs.push(ExecutableRun {
+            selected_test_ids: selected
+                .iter()
+                .filter(|(path, _)| path == exe)
+                .map(|(_, test)| test.name.clone())
+                .collect(),
+            output_bytes: raw.len() - start,
+        });
         if code != Some(0) {
             child_code = code;
         }
@@ -707,10 +829,8 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             ProofError::Io(format!("writing {}: {err}", spec.raw_output_path.display()))
         })?;
 
-    let rows = parse_result_rows(&raw);
-    let (passed, failed, ignored) = rows.iter().fold((0, 0, 0), |(p, f, i), r| {
-        (p + r.passed, f + r.failed, i + r.ignored)
-    });
+    let rows = parse_result_rows(&raw)?;
+    let (passed, failed, ignored) = total_counts(&rows)?;
     let (_, toolchain_out) =
         run_capture("rustc", &["--version".into()], &spec.root).unwrap_or((None, String::new()));
     let (_, head_out) = run_capture("git", &["rev-parse".into(), "HEAD".into()], &spec.root)
@@ -731,16 +851,19 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         .filter(|id| used_exes.iter().any(|e| e.display().to_string() == id.path))
         .collect();
     let receipt = ProofReceipt {
-        command_argv: tokenize(&spec.command),
+        command_argv,
         source_tree,
         toolchain: toolchain_out.trim().to_string(),
         profile: parsed.profile.clone(),
         features: parsed.features.clone(),
         executables: used_identities,
+        runs: Some(runs),
         selected_test_ids: selected.iter().map(|(_, t)| t.name.clone()).collect(),
         counts: Counts {
             selected: selected.len(),
-            executed: passed + failed,
+            executed: passed
+                .checked_add(failed)
+                .ok_or_else(|| ProofError::InconsistentReceipt("terminal count overflow".into()))?,
             passed,
             failed,
             ignored,
