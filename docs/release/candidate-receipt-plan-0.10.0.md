@@ -98,6 +98,15 @@ cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 `
   --artifacts-out (Join-Path $evidenceParent "adze-release-evidence")
 ```
 
+Run the Windows lock-assumption fixture separately. It checks Cargo's lock
+and offline install behavior, not the full Adze package journey:
+
+```powershell
+python scripts/run-required-test.py --label "Windows Cargo lock and offline install assumptions" `
+  -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask `
+  local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install -- --exact --nocapture
+```
+
 Use a new temp parent for each execution so both output paths are new and
 earlier results stay intact. Success requires the receipt JSON, installed
 binary identity, and a successful starter parse. A dry run does not
