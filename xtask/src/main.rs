@@ -604,6 +604,9 @@ enum ProofAction {
     },
     /// Re-check a saved attempt, not the outcome of a newer run.
     Validate {
+        /// Require a pre-run inventory of selected ignored IDs for each executable.
+        #[arg(long)]
+        require_ignore_intent: bool,
         /// Receipt JSON path.
         #[arg(long)]
         receipt: Option<std::path::PathBuf>,
@@ -995,12 +998,24 @@ fn run_cli() -> Result<()> {
                     proof::run_stable_canary(&out, ledger.as_deref(), command.as_deref())?;
                 println!("proof receipt: {}", written.display());
             }
-            ProofAction::Validate { receipt, ledger } => {
+            ProofAction::Validate {
+                receipt,
+                ledger,
+                require_ignore_intent,
+            } => {
                 let path = receipt
                     .or(ledger)
                     .ok_or_else(|| anyhow::anyhow!("--receipt (or --ledger) is required"))?;
-                proof::validate_receipt_file(&path)?;
-                println!("proof receipt valid: {}", path.display());
+                if require_ignore_intent {
+                    proof::validate_receipt_with_mode(&path, true)?;
+                    println!(
+                        "proof receipt valid with listed ignore intent: {}",
+                        path.display()
+                    );
+                } else {
+                    proof::validate_receipt_file(&path)?;
+                    println!("proof receipt valid: {}", path.display());
+                }
             }
         },
         Commands::PromotionPacket {

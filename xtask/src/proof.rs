@@ -138,7 +138,7 @@ pub fn run_command(
         .with_context(|| format!("staging receipt in {}", receipt_parent.display()))?;
     serde_json::to_writer_pretty(staged.as_file_mut(), &receipt)
         .context("serializing proof receipt")?;
-    validate_receipt_file(staged.path())?;
+    validate_receipt_with_mode(staged.path(), true)?;
     staged.persist_noclobber(&receipt_out).map_err(|err| {
         if err.error.kind() == ErrorKind::AlreadyExists {
             occupied_destination(&receipt_out, receipt_option)
@@ -176,6 +176,10 @@ pub fn read_receipt(path: &Path) -> Result<ProofReceipt> {
 /// `raw_output_ref` as stored, falling back to `<receipt-dir>/raw-output.log`
 /// so a relocated out dir still validates.
 pub fn validate_receipt_file(path: &Path) -> Result<()> {
+    validate_receipt_with_mode(path, false)
+}
+
+pub fn validate_receipt_with_mode(path: &Path, require_ignore_intent: bool) -> Result<()> {
     let receipt = read_receipt(path)?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let stored = PathBuf::from(&receipt.raw_output_ref);
@@ -186,7 +190,10 @@ pub fn validate_receipt_file(path: &Path) -> Result<()> {
     };
     let raw = std::fs::read_to_string(&raw_path)
         .with_context(|| format!("reading raw output {}", raw_path.display()))?;
-    receipt
-        .validate_against_output(&raw)
-        .map_err(|e| anyhow::anyhow!("receipt {} invalid: {e}", path.display()))
+    let result = if require_ignore_intent {
+        receipt.validate_ignore_intent(&raw)
+    } else {
+        receipt.validate_against_output(&raw)
+    };
+    result.map_err(|e| anyhow::anyhow!("receipt {} invalid: {e}", path.display()))
 }

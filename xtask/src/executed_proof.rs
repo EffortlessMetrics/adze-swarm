@@ -27,7 +27,7 @@
 use crate::cargo_flags;
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,6 +92,10 @@ pub struct ExecutableIdentity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutableRun {
+    /// Selected IDs enumerated with libtest's --ignored --list before execution.
+    /// An absent inventory denotes a historical receipt with unknown ignore intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_ignored_ids: Option<Vec<String>>,
     pub selected_test_ids: Vec<String>,
     /// Bytes written by the runner for this invocation, including its header.
     pub output_bytes: usize,
@@ -124,6 +128,16 @@ impl ProofReceipt {
     /// The digest detects substituted logs; it is not a signature or a
     /// substitute for checking the candidate's source and build identity.
     pub fn validate_against_output(&self, raw_output: &str) -> Result<(), ProofError> {
+        self.validate_output(raw_output, false)
+    }
+
+    /// Require the retained pre-run ignored listing and selected ignored IDs
+    /// for every executable, including an empty listing where applicable.
+    pub fn validate_ignore_intent(&self, raw_output: &str) -> Result<(), ProofError> {
+        self.validate_output(raw_output, true)
+    }
+
+    fn validate_output(&self, raw_output: &str, require_listing: bool) -> Result<(), ProofError> {
         if self.raw_output_sha256 != raw_output_digest(raw_output) {
             return Err(ProofError::InconsistentReceipt(
                 "raw output SHA-256 mismatch".into(),
@@ -133,7 +147,7 @@ impl ProofReceipt {
             self,
             &parse_result_rows(raw_output)?,
             raw_output,
-            self.executables.len(),
+            require_listing,
         )
     }
 
@@ -141,6 +155,7 @@ impl ProofReceipt {
     /// executables/command) must not be relabeled for another.
     pub fn matches_identity(&self, other: &ProofReceipt) -> bool {
         self.command_argv == other.command_argv
+            && self.include_ignored == other.include_ignored
             && self.source_tree == other.source_tree
             && self.toolchain == other.toolchain
             && self.profile == other.profile
@@ -395,8 +410,8 @@ pub struct ListedTest {
     pub ignored: bool,
 }
 
-fn list_tests(exe: &Path) -> Result<Vec<ListedTest>, ProofError> {
-    let list = |extra: &[&str]| -> Result<Vec<String>, ProofError> {
+fn list_tests(exe: &Path) -> Result<(Vec<ListedTest>, String), ProofError> {
+    let list = |extra: &[&str]| -> Result<(Vec<String>, String), ProofError> {
         let mut args: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
         args.push("--list".into());
         let (code, text) = run_capture(&exe.display().to_string(), &args, Path::new("."))?;
@@ -415,17 +430,20 @@ fn list_tests(exe: &Path) -> Result<Vec<ListedTest>, ProofError> {
                 exe.display()
             )));
         }
-        Ok(names)
+        Ok((names, text))
     };
-    let all = list(&[])?;
-    let ignored: BTreeSet<String> = list(&["--ignored"])?.into_iter().collect();
-    Ok(all
-        .into_iter()
-        .map(|name| ListedTest {
-            ignored: ignored.contains(&name),
-            name,
-        })
-        .collect())
+    let (all, _) = list(&[])?;
+    let (ignored, transcript) = list(&["--ignored"])?;
+    let ignored: BTreeSet<_> = ignored.into_iter().collect();
+    Ok((
+        all.into_iter()
+            .map(|name| ListedTest {
+                ignored: ignored.contains(&name),
+                name,
+            })
+            .collect(),
+        transcript,
+    ))
 }
 
 fn parse_result_rows(raw: &str) -> Result<Vec<Counts>, ProofError> {
@@ -518,13 +536,18 @@ fn harness_args(parsed: &Parsed, include_ignored: bool) -> Vec<String> {
     args
 }
 
-fn validate_executable_runs(receipt: &ProofReceipt, mut raw: &str) -> Result<(), ProofError> {
+fn validate_executable_runs(
+    receipt: &ProofReceipt,
+    mut raw: &str,
+    require_listing: bool,
+) -> Result<(), ProofError> {
     let args = harness_args(&parse(&receipt.command_argv)?, receipt.include_ignored).join(" ");
     let legacy_run;
     let runs = match &receipt.runs {
         Some(runs) if runs.len() == receipt.executables.len() => runs.as_slice(),
         None if receipt.executables.len() == 1 => {
             legacy_run = ExecutableRun {
+                listed_ignored_ids: None,
                 selected_test_ids: receipt.selected_test_ids.clone(),
                 output_bytes: raw.len(),
             };
@@ -561,10 +584,27 @@ fn validate_executable_runs(receipt: &ProofReceipt, mut raw: &str) -> Result<(),
             .ok_or_else(|| invalid("invalid executable output length"))?;
         raw = remainder;
         let header = format!("$ {} {args}\n", exe.path);
-        let body = section
-            .strip_prefix(&header)
-            .ok_or_else(|| invalid("run header mismatch"))?;
+        let listing_header = format!("$ {} --ignored --list\n", exe.path);
+        let (listing, body) = if let Some(remainder) = section.strip_prefix(&listing_header) {
+            let (listing, body) = remainder
+                .split_once(&header)
+                .ok_or_else(|| invalid("run header mismatch"))?;
+            (Some(listing), body)
+        } else {
+            (
+                None,
+                section
+                    .strip_prefix(&header)
+                    .ok_or_else(|| invalid("run header mismatch"))?,
+            )
+        };
+        if require_listing && (listing.is_none() || run.listed_ignored_ids.is_none()) {
+            return Err(invalid(
+                "legacy receipt lacks retained ignore inventory; regenerate for ignore-intent proof",
+            ));
+        }
         let mut observed = Vec::new();
+        let mut observed_ignored = BTreeSet::new();
         let (mut passed, mut failed, mut ignored) = (0, 0, 0);
         for line in body.lines() {
             if let Some((id, status)) = line
@@ -574,7 +614,10 @@ fn validate_executable_runs(receipt: &ProofReceipt, mut raw: &str) -> Result<(),
                 match status {
                     "ok" => passed += 1,
                     "FAILED" => failed += 1,
-                    s if s == "ignored" || s.starts_with("ignored, ") => ignored += 1,
+                    s if s == "ignored" || s.starts_with("ignored, ") => {
+                        ignored += 1;
+                        observed_ignored.insert(id);
+                    }
                     _ => continue,
                 }
                 observed.push(id);
@@ -587,6 +630,61 @@ fn validate_executable_runs(receipt: &ProofReceipt, mut raw: &str) -> Result<(),
             return Err(invalid(
                 "test IDs disagree with this executable's selection",
             ));
+        }
+        if receipt.include_ignored && ignored != 0 {
+            return Err(invalid("--include-ignored run reported ignored outcomes"));
+        }
+        let selected_from_listing = if let Some(text) = listing {
+            let mut lines = text.lines().filter(|line| !line.is_empty()).rev();
+            let summary = lines
+                .next()
+                .ok_or_else(|| invalid("missing ignored listing summary"))?;
+            let mut names = BTreeSet::new();
+            for line in lines {
+                let id = line
+                    .strip_suffix(": test")
+                    .ok_or_else(|| invalid("malformed ignored listing"))?;
+                if id.is_empty() || !names.insert(id) {
+                    return Err(invalid("empty or duplicate ignored listing ID"));
+                }
+            }
+            let noun = if names.len() == 1 { "test" } else { "tests" };
+            if summary != format!("{} {noun}, 0 benchmarks", names.len()) {
+                return Err(invalid("inconsistent ignored listing summary"));
+            }
+            names.retain(|id| expected.binary_search(id).is_ok());
+            if !receipt.include_ignored && names != observed_ignored {
+                return Err(invalid("ignored outcomes disagree with retained listing"));
+            }
+            Some(names)
+        } else {
+            None
+        };
+        if let Some(listed) = &run.listed_ignored_ids {
+            let listed_set: BTreeSet<_> = listed.iter().map(String::as_str).collect();
+            if listed_set.len() != listed.len()
+                || listed_set
+                    .iter()
+                    .any(|id| expected.binary_search(id).is_err())
+            {
+                return Err(invalid("invalid listed ignored IDs for selected tests"));
+            }
+            if selected_from_listing
+                .as_ref()
+                .is_some_and(|names| names != &listed_set)
+            {
+                return Err(invalid("listed ignored IDs disagree with retained listing"));
+            }
+            let expected_ignored = if receipt.include_ignored {
+                BTreeSet::new()
+            } else {
+                listed_set
+            };
+            if observed_ignored != expected_ignored {
+                return Err(invalid(
+                    "ignored outcomes disagree with listed ignore intent and run mode",
+                ));
+            }
         }
         let rows = parse_result_rows(body)?;
         if !matches!(rows.as_slice(), [row] if (row.passed, row.failed, row.ignored) == (passed, failed, ignored))
@@ -608,7 +706,7 @@ fn validate_counts(
     receipt: &ProofReceipt,
     rows: &[Counts],
     raw: &str,
-    expected_rows: usize,
+    require_listing: bool,
 ) -> Result<(), ProofError> {
     if receipt.counts.selected == 0 {
         return Err(ProofError::ZeroSelection("receipt".into()));
@@ -642,6 +740,7 @@ fn validate_counts(
             "missing/truncated terminal test result".into(),
         ));
     }
+    let expected_rows = receipt.executables.len();
     if rows.len() != expected_rows {
         return Err(ProofError::InconsistentReceipt(format!(
             "expected {expected_rows} terminal result rows, found {} (duplicate/inconsistent rows)",
@@ -663,7 +762,7 @@ fn validate_counts(
             detail: format!("{failed} failed in raw output"),
         });
     }
-    validate_executable_runs(receipt, raw)?;
+    validate_executable_runs(receipt, raw, require_listing)?;
     if receipt.counts.executed == 0 {
         if receipt.counts.ignored > 0 && !receipt.include_ignored {
             return Err(ProofError::IgnoredOnly("receipt".into()));
@@ -760,6 +859,7 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
     // Enumerate with the harness's own listing and apply libtest rules.
     let mut selected: Vec<(PathBuf, ListedTest)> = Vec::new();
     let mut identities = Vec::new();
+    let mut ignored_listings = BTreeMap::new();
     for exe in &executables {
         let (digest, len) = fnv_digest(exe)?;
         identities.push(ExecutableIdentity {
@@ -767,7 +867,9 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             digest,
             len,
         });
-        for test in list_tests(exe)? {
+        let (tests, listing) = list_tests(exe)?;
+        ignored_listings.insert(exe.clone(), listing);
+        for test in tests {
             let matched = match &parsed.filter {
                 None => true,
                 Some(f) if parsed.exact => &test.name == f,
@@ -801,9 +903,18 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
     let mut runs = Vec::new();
     for exe in &used_exes {
         let start = raw.len();
+        raw.push_str(&format!("$ {} --ignored --list\n", exe.display()));
+        raw.push_str(&ignored_listings[exe]);
         let (code, text) = run_capture(&exe.display().to_string(), &args, &spec.root)?;
         raw.push_str(&format!("$ {} {}\n{text}", exe.display(), args.join(" ")));
         runs.push(ExecutableRun {
+            listed_ignored_ids: Some(
+                selected
+                    .iter()
+                    .filter(|(path, test)| path == exe && test.ignored)
+                    .map(|(_, test)| test.name.clone())
+                    .collect(),
+            ),
             selected_test_ids: selected
                 .iter()
                 .filter(|(path, _)| path == exe)
@@ -883,6 +994,6 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             ),
         });
     }
-    receipt.validate_against_output(&raw)?;
+    receipt.validate_ignore_intent(&raw)?;
     Ok(receipt)
 }

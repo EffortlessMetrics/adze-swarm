@@ -460,3 +460,95 @@ fn missing_target_produces_explicit_non_success() {
         "deleted/missing target must not succeed: {result:?}"
     );
 }
+
+#[test]
+fn listed_ignore_intent_is_checked_in_each_run_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='intent'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "#[test] fn active() {}\n#[test] #[ignore] fn deferred() {}\n",
+    )
+    .unwrap();
+
+    for include_ignored in [false, true] {
+        let receipt = run_executed_proof(&ProofSpec {
+            root: root.into(),
+            command: "cargo test -p intent --lib".into(),
+            raw_output_path: root.join(format!("run-{include_ignored}.log")),
+            include_ignored,
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+        let run = &receipt.runs.as_ref().unwrap()[0];
+        assert_eq!(run.listed_ignored_ids.as_ref().unwrap(), &["deferred"]);
+        assert_eq!(receipt.counts.selected, 2);
+        assert_eq!(receipt.counts.passed, if include_ignored { 2 } else { 1 });
+        receipt.validate_ignore_intent(&raw).unwrap();
+
+        let mut control = receipt.clone();
+        control.runs.as_mut().unwrap()[0].listed_ignored_ids = Some(vec!["active".into()]);
+        let err = control.validate_ignore_intent(&raw).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("listed ignored IDs disagree with retained listing"),
+            "{err}"
+        );
+
+        // Generate the historical run-only format using the exact same captured execution.
+        let (_, legacy_raw) = raw.split_once("0 benchmarks\n").unwrap();
+        let mut legacy = receipt.clone();
+        legacy.raw_output_sha256 = format!("{:x}", Sha256::digest(legacy_raw.as_bytes()));
+        legacy.runs.as_mut().unwrap()[0].output_bytes = legacy_raw.len();
+        legacy.validate_against_output(legacy_raw).unwrap();
+        let err = legacy.validate_ignore_intent(legacy_raw).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("regenerate for ignore-intent proof"),
+            "{err}"
+        );
+        legacy.runs.as_mut().unwrap()[0].listed_ignored_ids = None;
+        legacy.validate_against_output(legacy_raw).unwrap();
+
+        if include_ignored {
+            // Including ignored tests requires both selected IDs to execute.
+            let changed = legacy_raw
+                .replace("test deferred ... ok", "test deferred ... ignored")
+                .replace(
+                    "2 passed; 0 failed; 0 ignored",
+                    "1 passed; 0 failed; 1 ignored",
+                );
+            legacy.raw_output_sha256 = format!("{:x}", Sha256::digest(changed.as_bytes()));
+            legacy.runs.as_mut().unwrap()[0].output_bytes = changed.len();
+            legacy.counts.passed = 1;
+            legacy.counts.executed = 1;
+            legacy.counts.ignored = 1;
+            let err = legacy.validate_against_output(&changed).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("--include-ignored run reported ignored outcomes"),
+                "{err}"
+            );
+        }
+
+        let mut legacy = serde_json::to_value(&receipt).unwrap();
+        legacy["runs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("listed_ignored_ids");
+        let legacy: xtask::executed_proof::ProofReceipt = serde_json::from_value(legacy).unwrap();
+        legacy.validate_against_output(&raw).unwrap();
+        let err = legacy.validate_ignore_intent(&raw).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("regenerate for ignore-intent proof"),
+            "{err}"
+        );
+    }
+}
