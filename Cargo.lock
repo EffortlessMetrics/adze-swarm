@@ -3501,6 +3501,7 @@ dependencies = [
  "console",
  "glob",
  "globset",
+ "libc",
  "proc-macro2",
  "quote",
  "semver 1.0.28",

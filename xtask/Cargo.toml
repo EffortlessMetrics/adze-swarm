@@ -26,3 +26,6 @@ quote = { workspace = true }
 toml = "0.8"
 globset = "0.4"
 semver = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
