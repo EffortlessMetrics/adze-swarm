@@ -76,8 +76,10 @@ relabeled as gate proof.
 cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 --dry-run
 just verify-local-release-install 0.10.0
 # actual isolated local-registry receipt (hosted workflow_dispatch: .github/workflows/local-release-receipt.yml):
+# Use a temporary parent outside this checkout; /tmp is the Unix example.
+evidence_parent=$(mktemp -d /tmp/adze-release.XXXXXXXX) || exit 1
 cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 \
-  --receipt-out target/local-release-receipt.json --artifacts-out target/adze-release-evidence
+  --receipt-out target/local-release-receipt.json --artifacts-out "$evidence_parent/adze-release-evidence"
 # actual Cargo-lock fixture already wired in product-proof:
 python3 scripts/run-required-test.py --label "Cargo lock and offline install assumptions" -- \
   cargo test --locked -p xtask --bin xtask \
