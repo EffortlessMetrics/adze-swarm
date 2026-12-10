@@ -62,15 +62,23 @@ left empty, so it is not yet an authoritative total map; giving it that
 contract is tracked in
 [#980](https://github.com/EffortlessMetrics/adze-swarm/issues/980).
 
-### Positional metadata (known defect)
+### Positional fields and aliases
 
-**Current:** `Sequence` flattening changes the arity of a production, and
-positional metadata such as `Rule.fields` is copied unchanged.
+When `try_normalize` flattens a sequence, it tracks which output positions
+came from each input position. For example, `[Sequence(a, b), c]` becomes
+`[a, b, c]`. A field on `c` moves from index 1 to index 2. An alias on
+the same child moves with it. The alias vector for the parent production
+changes from `[None, Some("c")]` to `[None, None, Some("c")]`.
 
-**Known defect:** a field that designated the child after a flattened
-sequence silently designates a different child afterwards. Tracked in
-[#981](https://github.com/EffortlessMetrics/adze-swarm/issues/981); an
-origin-map repair is in review but not yet landed.
+Metadata on the sequence itself has different behavior. A field on
+`Sequence(a, b)` applies to both expanded children. An alias on that
+sequence would need a single target, so `try_normalize` returns
+`GrammarError::AliasOnExpandedSequence` and leaves the grammar unchanged.
+
+The [field tests](../../ir/tests/normalize_field_origins_981.rs) and
+[alias and field tests](../../ir/tests/compiler_integrity_1059_981.rs)
+check these cases in normalized IR. Downstream field and alias behavior
+is tracked in [#981](https://github.com/EffortlessMetrics/adze-swarm/issues/981).
 
 ## API Usage
 
@@ -133,8 +141,5 @@ set-computation problems.
 ## Compatibility Notes
 
 - Grammars with only simple symbols are unchanged by normalization.
-- No identical-behavior guarantee is proved beyond the tested rewrites
-  above; in particular the helper-ID collision and positional-metadata
-  defects mean normalized output must not be assumed collision-free until
-  [#978](https://github.com/EffortlessMetrics/adze-swarm/issues/978) and
-  [#981](https://github.com/EffortlessMetrics/adze-swarm/issues/981) land.
+- The positional metadata tests above inspect normalized IR. Equivalence of
+  generated parsers requires separate evidence.
