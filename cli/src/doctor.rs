@@ -118,23 +118,25 @@ pub(crate) fn build_report(requested: &Path) -> DoctorReport {
         Err(_) => (None, None),
     };
 
-    let project_ok = manifest.is_ok() && manifest_text.is_some();
-    let _ = report.record(
-        CheckId::Project,
-        if project_ok {
-            finding(
-                Status::Passed,
-                "Selected project manifest Cargo.toml is readable".into(),
-                None,
-            )
-        } else {
-            finding(
-                Status::Blocked,
-                "Selected path does not resolve to a readable Cargo.toml".into(),
-                Some("Pass a project directory or its Cargo.toml to `adze doctor --path`".into()),
-            )
-        },
-    );
+    let project = match manifest_text.as_deref() {
+        None => finding(
+            Status::Blocked,
+            "Selected path does not resolve to a readable Cargo.toml".into(),
+            Some("Pass a project directory or its Cargo.toml to `adze doctor --path`".into()),
+        ),
+        Some(text) if toml::from_str::<toml::Table>(text).is_err() => finding(
+            Status::Blocked,
+            "Selected Cargo.toml contains invalid TOML".into(),
+            Some("Fix the TOML syntax in the selected Cargo.toml, then rerun `adze doctor`".into()),
+        ),
+        Some(_) => finding(
+            Status::Passed,
+            "Selected project manifest Cargo.toml is readable and parses as TOML".into(),
+            None,
+        ),
+    };
+    let project_ok = project.status == Status::Passed;
+    let _ = report.record(CheckId::Project, project);
 
     match (probe_version("rustc"), probe_version("cargo")) {
         (Ok(rustc), Ok(cargo)) => {
@@ -155,7 +157,7 @@ pub(crate) fn build_report(requested: &Path) -> DoctorReport {
             finding(
                 Status::NotRun,
                 "Dependency check was not run because the project check did not pass".into(),
-                Some("Fix the project selection, then rerun `adze doctor`".into()),
+                Some("Resolve the project check above, then rerun `adze doctor`".into()),
             ),
         );
         let _ = report.record(
@@ -163,7 +165,7 @@ pub(crate) fn build_report(requested: &Path) -> DoctorReport {
             finding(
                 Status::NotRun,
                 "Feature check was not run because the project check did not pass".into(),
-                Some("Fix the project selection, then rerun `adze doctor`".into()),
+                Some("Resolve the project check above, then rerun `adze doctor`".into()),
             ),
         );
         return report;
