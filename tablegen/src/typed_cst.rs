@@ -18,6 +18,7 @@ pub struct TypedCstGenerator<'a> {
 
 #[derive(Clone, Debug)]
 struct WrapperSpec {
+    declared_external: bool,
     ident: Ident,
     kind_name: String,
 }
@@ -185,6 +186,7 @@ impl<'a> TypedCstGenerator<'a> {
             specs.insert(
                 *symbol_id,
                 WrapperSpec {
+                    declared_external: false,
                     ident: unique_type_ident(name, "SyntaxNode", *symbol_id, &mut used_idents),
                     kind_name: name.clone(),
                 },
@@ -207,6 +209,7 @@ impl<'a> TypedCstGenerator<'a> {
             specs.insert(
                 *symbol_id,
                 WrapperSpec {
+                    declared_external: false,
                     ident: unique_type_ident(
                         &format!("{}_token", token.name),
                         "Token",
@@ -216,6 +219,39 @@ impl<'a> TypedCstGenerator<'a> {
                     kind_name,
                 },
             );
+        }
+
+        // External tokens can be declared without an entry in the ordinary
+        // token table. Retain the ones needed by typed field accessors.
+        let external_targets: BTreeSet<_> = schema
+            .values()
+            .flat_map(|fields| fields.values())
+            .flat_map(|field| &field.targets)
+            .filter_map(|symbol| match symbol {
+                Symbol::External(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let mut externals: Vec<_> = self
+            .grammar
+            .externals
+            .iter()
+            .filter(|external| external_targets.contains(&external.symbol_id))
+            .collect();
+        externals.sort_by_key(|external| external.symbol_id);
+        for external in externals {
+            specs
+                .entry(external.symbol_id)
+                .or_insert_with(|| WrapperSpec {
+                    declared_external: true,
+                    ident: unique_type_ident(
+                        &format!("{}_token", external.name),
+                        "Token",
+                        external.symbol_id,
+                        &mut used_idents,
+                    ),
+                    kind_name: external.name.clone(),
+                });
         }
 
         specs
@@ -229,88 +265,99 @@ impl<'a> TypedCstGenerator<'a> {
         let mut by_wrapper: BTreeMap<String, Vec<FieldAccessor>> = BTreeMap::new();
         let mut used_method_names: BTreeSet<(String, String)> = BTreeSet::new();
 
+        let mut additions = Vec::new();
         for (owner, fields) in schema {
             let Some(owner_spec) = specs.get(owner) else {
                 continue;
             };
             let owner_name = owner_spec.ident.to_string();
             for (field_name, semantics) in fields {
-                // Map every admitted target kind to its wrapper. Targets
-                // without a wrapper keep the historical skip behavior.
-                let mut targets: Vec<(Ident, String, SymbolId)> = Vec::new();
-                for target in &semantics.targets {
-                    let (Some(target_ident), Some(kind_name)) = (
-                        symbol_wrapper_ident(target, specs),
-                        wrapper_kind_name(target, specs),
-                    ) else {
-                        continue;
+                let targets: Vec<_> = semantics
+                    .targets
+                    .iter()
+                    .filter_map(|symbol| {
+                        let id = match symbol {
+                            Symbol::Terminal(id)
+                            | Symbol::NonTerminal(id)
+                            | Symbol::External(id) => *id,
+                            _ => return None,
+                        };
+                        Some((id, specs.get(&id)?))
+                    })
+                    .collect();
+                let previous_count = targets
+                    .iter()
+                    .filter(|(_, spec)| !spec.declared_external)
+                    .count();
+                for &(target_id, spec) in &targets {
+                    let accessor = |method_ident| FieldAccessor {
+                        method_ident,
+                        field_name: field_name.clone(),
+                        target_ident: spec.ident.clone(),
+                        target_id,
+                        multiple: semantics.multiple,
                     };
-                    let id = match target {
-                        Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
-                            *id
-                        }
-                        _ => continue,
-                    };
-                    targets.push((target_ident, kind_name, id));
-                }
-                if targets.is_empty() {
-                    continue;
-                }
-                if targets.len() == 1 {
-                    // Single admitted kind keeps the historical method name.
-                    let (target_ident, _, target_id) =
-                        targets.into_iter().next().expect("one target");
-                    let method_ident = unique_method_name(
-                        &owner_name,
-                        &method_ident(field_name, "field").to_string(),
-                        &mut used_method_names,
-                    );
-                    by_wrapper
-                        .entry(owner_name.clone())
-                        .or_default()
-                        .push(FieldAccessor {
-                            method_ident,
-                            field_name: field_name.clone(),
-                            target_ident,
-                            target_id,
-                            multiple: semantics.multiple,
-                        });
-                    continue;
-                }
-                // Multiple admitted kinds: one accessor per kind so every
-                // alternative is reachable without a first-type shortcut.
-                for (target_ident, kind_name, target_id) in targets {
-                    let method_ident = unique_method_name(
-                        &owner_name,
-                        &method_ident(&format!("{field_name}_{kind_name}"), "field").to_string(),
-                        &mut used_method_names,
-                    );
-                    by_wrapper
-                        .entry(owner_name.clone())
-                        .or_default()
-                        .push(FieldAccessor {
-                            method_ident,
-                            field_name: field_name.clone(),
-                            target_ident,
-                            target_id,
-                            multiple: semantics.multiple,
-                        });
+                    let qualified = format!("{field_name}_{}", spec.kind_name);
+                    if !spec.declared_external {
+                        let name = if previous_count == 1 {
+                            field_name
+                        } else {
+                            &qualified
+                        };
+                        let method = unique_method_name(
+                            &owner_name,
+                            &snake_case_ident(name, "field"),
+                            &mut used_method_names,
+                        );
+                        by_wrapper
+                            .entry(owner_name.clone())
+                            .or_default()
+                            .push(accessor(method));
+                    }
+                    if spec.declared_external || (previous_count == 1 && targets.len() > 1) {
+                        let name = if targets.len() == 1 {
+                            field_name
+                        } else {
+                            &qualified
+                        };
+                        additions.push((owner_name.clone(), accessor(method_ident(name, "field"))));
+                    }
                 }
             }
         }
 
+        // Allocate additions last so a new kind-qualified name cannot rename an
+        // existing accessor on this owner, including after sanitization.
+        for (owner, mut accessor) in additions {
+            let base = accessor.method_ident.to_string();
+            if reserved_for_new_accessor(&base) {
+                used_method_names.insert((owner.clone(), base.clone()));
+            }
+            accessor.method_ident = unique_method_name(&owner, &base, &mut used_method_names);
+            by_wrapper.entry(owner).or_default().push(accessor);
+        }
         by_wrapper
     }
 }
 
-/// Display name used for a target kind, matching the wrapper cast check.
-fn wrapper_kind_name(symbol: &Symbol, specs: &BTreeMap<SymbolId, WrapperSpec>) -> Option<String> {
-    match symbol {
-        Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
-            specs.get(id).map(|spec| spec.kind_name.clone())
-        }
-        _ => None,
-    }
+/// Preserve method-call resolution on existing handles. Only newly emitted
+/// accessors use this reservation; historical names have already been allocated.
+fn reserved_for_new_accessor(name: &str) -> bool {
+    matches!(
+        name,
+        // Inherent methods, derived traits and standard blanket implementations.
+        "cast" | "try_cast" | "clone" | "clone_from" | "fmt" | "to_owned" | "clone_into"
+        | "borrow" | "borrow_mut" | "from" | "into" | "try_from" | "try_into" | "type_id"
+        // SyntaxNode methods (runtime/src/document.rs).
+        | "document" | "node_id" | "node" | "kind_name" | "byte_range" | "point_range"
+        | "text" | "child" | "child_edge" | "edge_by_field_name" | "child_by_field_name"
+        | "parent_id" | "parent" | "child_count" | "child_index" | "next_sibling"
+        | "prev_sibling" | "is_error" | "is_missing" | "has_error" | "ast"
+        // Strict and reserved Rust 2024 keywords beyond the legacy sanitizer.
+        | "abstract" | "async" | "await" | "become" | "box" | "do" | "dyn" | "final"
+        | "gen" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized"
+        | "virtual" | "yield"
+    )
 }
 
 /// Claim a method name for one wrapper, disambiguating sanitization
@@ -349,23 +396,6 @@ fn schema_field_terminals(
         }
     }
     terminals
-}
-
-fn symbol_wrapper_ident(symbol: &Symbol, specs: &BTreeMap<SymbolId, WrapperSpec>) -> Option<Ident> {
-    // Inputs are canonical schema targets, which are leaves by contract:
-    // helper wrappers are resolved away before they reach this mapping, so
-    // composite shapes (and the old first-choice shortcut) have no mapping.
-    match symbol {
-        Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
-            specs.get(id).map(|spec| spec.ident.clone())
-        }
-        Symbol::Optional(_)
-        | Symbol::Repeat(_)
-        | Symbol::RepeatOne(_)
-        | Symbol::Choice(_)
-        | Symbol::Sequence(_)
-        | Symbol::Epsilon => None,
-    }
 }
 
 fn unique_type_ident(
@@ -786,6 +816,43 @@ mod tests {
             !generated.contains("pub fn value("),
             "no bare first-type accessor may remain for a multi-target field"
         );
+    }
+
+    #[test]
+    fn test_typed_cst_keeps_declared_external_field_targets() {
+        let mut grammar = repeat_grammar();
+        let indent = SymbolId(4);
+        grammar.externals.push(adze_ir::ExternalToken {
+            name: "indent".into(),
+            symbol_id: indent,
+        });
+        let list_rule = &mut grammar.rules.get_mut(&SymbolId(2)).unwrap()[0];
+        list_rule.rhs.push(Symbol::External(indent));
+        list_rule.fields.push((FieldId(0), 1));
+
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn items (& self) -> Vec < NumberToken"));
+        assert!(generated.contains("pub fn items_number (& self) -> Vec < NumberToken"));
+        assert!(generated.contains("pub fn items_indent (& self) -> Vec < IndentToken"));
+        assert!(generated.contains("node_has_kind (document , id , 4u16)"));
+    }
+
+    #[test]
+    fn new_external_accessor_respects_existing_field_names() {
+        let mut grammar = repeat_grammar();
+        let indent = SymbolId(4);
+        grammar.externals.push(adze_ir::ExternalToken {
+            name: "indent".into(),
+            symbol_id: indent,
+        });
+        grammar.fields.insert(FieldId(1), "items_indent".into());
+        let rule = &mut grammar.rules.get_mut(&SymbolId(2)).unwrap()[0];
+        rule.rhs
+            .extend([Symbol::External(indent), Symbol::Terminal(SymbolId(1))]);
+        rule.fields.extend([(FieldId(0), 1), (FieldId(1), 2)]);
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn items_indent (& self) -> Option < NumberToken"));
+        assert!(generated.contains("pub fn items_indent_1 (& self) -> Vec < IndentToken"));
     }
 
     fn duplicate_punctuation_token_grammar() -> Grammar {
