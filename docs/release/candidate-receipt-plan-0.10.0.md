@@ -37,7 +37,7 @@ no broader platform claim (#1137 contract).
 | A2 | Selected proof nonzero, terminal outcomes (#995/#998/#1058) | `cargo test --locked -p xtask --test executed_proof --test support_tier_proof_commands -- --nocapture` then `python3 scripts/test_support_tier_qualification.py` | Linux+Win | `run-required-test.py` labels with passed>0 |
 | A3 | Ordinary init/build/test, file preservation (#997/#1073/#874) | `just ci-supported` (=`./scripts/ci-supported.sh`); `cargo test --locked -p adze-cli --test cli_test -- --nocapture` | Linux+Win | ci-supported log: fmt+clippy `-D warnings`+7-crate tests+GLR doctests |
 | A4 | Invalid input, no prefix parse, one-time fallible conversion | `cargo test --locked -p adze --features pure-rust --test typed_ast_contract -- --nocapture` | Linux+Win | exact-test names/counts |
-| A5 | Package-first first-hour, no checkout leakage | §4 install journey | Linux+Win | `target/local-release-receipt.json` + artifacts dir |
+| A5 | Package-first first-hour, no checkout leakage | §4 install journey | Linux+Win | `receipt.json` + `adze-release-evidence` in the per-run temp directory |
 | A6 | Ambiguity/projection rows, independent semantics | `cargo test --locked -p adze-glr-core --test ambiguity_detection_comprehensive test_precedence_resolves_add_mul -- --exact --nocapture` + stable canaries `scripts/ci-product-stable.sh` | Linux | ci-product-stable log (dry-run first: `--dry-run`) |
 | A7 | Source/version/platform receipts support advertised claims | `python3 scripts/test_evaluate_required_result.py; cargo test --locked -p adze-cli readme_stable_claims_are_in_stable_product_lane -- --exact --nocapture` | Linux | SUPPORT_TIERS.md row↔command mapping, no stale rows |
 
@@ -79,16 +79,29 @@ just verify-local-release-install 0.10.0
 # Use a temporary parent outside this checkout; /tmp is the Unix example.
 evidence_parent=$(mktemp -d /tmp/adze-release.XXXXXXXX) || exit 1
 cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 \
-  --receipt-out target/local-release-receipt.json --artifacts-out "$evidence_parent/adze-release-evidence"
+  --receipt-out "$evidence_parent/receipt.json" \
+  --artifacts-out "$evidence_parent/adze-release-evidence"
 # actual Cargo-lock fixture already wired in product-proof:
 python3 scripts/run-required-test.py --label "Cargo lock and offline install assumptions" -- \
   cargo test --locked -p xtask --bin xtask \
   local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install -- --exact --nocapture
 ```
 
-Windows: same commands in PowerShell with `python` not `python3`, target
-`x86_64-pc-windows-msvc`. Success requires receipt JSON + installed-binary
-identity + starter parse; `--dry-run` alone is not an install claim (#1255).
+On Windows, use PowerShell on a native `x86_64-pc-windows-msvc` toolchain.
+The system temp directory must be outside the checkout.
+
+```powershell
+$evidenceParent = Join-Path ([System.IO.Path]::GetTempPath()) ("adze-release." + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $evidenceParent -ErrorAction Stop | Out-Null
+cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 `
+  --receipt-out (Join-Path $evidenceParent "receipt.json") `
+  --artifacts-out (Join-Path $evidenceParent "adze-release-evidence")
+```
+
+Use a new temp parent for each execution so both output paths are new and
+earlier results stay intact. Success requires the receipt JSON, installed
+binary identity, and a successful starter parse. A dry run does not
+exercise installation (#1255).
 
 ## 5. Performance (C2, #869 — fixed runner only)
 
