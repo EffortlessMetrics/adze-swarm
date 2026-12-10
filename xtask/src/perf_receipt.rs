@@ -207,9 +207,13 @@ fn print_product_smoke() {
         println!("  evidence: {}", receipt.evidence);
     }
     println!();
-    println!("manifest (#869 product paths):");
+    println!("measurement plan (#869 product paths):");
     for case in MANIFEST {
-        println!("- {}: {}", case.surface, case.status);
+        if case.status == "measured" {
+            println!("- {}: planned with --run ({})", case.surface, case.fixture);
+        } else {
+            println!("- {}: {}", case.surface, case.status);
+        }
     }
     println!();
     println!("run measured receipt:");
