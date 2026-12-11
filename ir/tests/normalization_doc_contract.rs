@@ -12,13 +12,16 @@ fn normalization_doc() -> String {
         .join("symbol-normalization.md");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
 fn doc_does_not_claim_fallible_normalize_or_mutating_compute() {
     let doc = normalization_doc();
     assert!(
-        !doc.contains("normalize()?"),
+        !doc.contains(".normalize()?"),
         "normalize() returns Vec<Rule>, not a Result"
     );
     assert!(
@@ -28,33 +31,53 @@ fn doc_does_not_claim_fallible_normalize_or_mutating_compute() {
 }
 
 #[test]
-fn doc_does_not_claim_unique_production_ids_or_aux_rule_names() {
+fn doc_explains_helper_allocation_and_production_identity() {
     let doc = normalization_doc();
-    assert!(
-        !doc.contains("unique `ProductionId`"),
-        "auxiliary rules currently share ProductionId(0)"
-    );
-    assert!(
-        !doc.contains("get generated rule names"),
-        "normalization does not add _aux entries to rule_names"
-    );
-    assert!(
-        !doc.contains("Generated parser behavior is identical"),
-        "no identical-behavior guarantee is proved"
-    );
+    for claim in [
+        "reserves `SymbolId(0)` for EOF",
+        "lowest free nonzero ID",
+        "Helper symbols do not receive entries in `Grammar::rule_names`",
+        "Each helper alternative gets a fresh `ProductionId`",
+        "Rules with compatible field and alias metadata may share a production slot",
+        "builder calls `refresh_production_ids()`",
+        "Normalization rebuilds the same map after expansion",
+        "`Sequence` flattens inline without allocating a helper",
+    ] {
+        assert!(
+            doc.contains(claim),
+            "missing normalization contract: {claim}"
+        );
+    }
+    for stale in [
+        "max_rule_lhs + 1000",
+        "every helper rule is created with `ProductionId(0)`",
+        "with equivalent accepted language",
+        "Generated parser behavior is identical",
+        "get generated rule names",
+    ] {
+        assert!(
+            !doc.contains(stale),
+            "superseded normalization claim: {stale}"
+        );
+    }
 }
 
 #[test]
-fn doc_states_exact_signatures_and_identity_model() {
+fn doc_states_exact_signatures_and_error_behavior() {
     let doc = normalization_doc();
-    for needle in [
-        "normalize(&mut self) -> Vec<Rule>",
+    for claim in [
+        "`try_normalize(&mut self) -> Result<Vec<Rule>, GrammarError>`",
+        "`Grammar::normalize(&mut self) -> Vec<Rule>`",
+        "panics if it returns an error",
+        "`AliasOnExpandedSequence`",
         "compute(&Grammar)",
         "compute_normalized(&mut Grammar)",
-        "ProductionId(0)",
-        "RuleId",
+        "Equivalence of generated parsers requires separate evidence",
     ] {
-        assert!(doc.contains(needle), "doc must state {needle}");
+        assert!(
+            doc.contains(claim),
+            "missing API or evidence boundary: {claim}"
+        );
     }
 }
 
