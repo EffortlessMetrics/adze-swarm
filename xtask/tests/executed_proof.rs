@@ -638,6 +638,79 @@ fn recorded_filter_and_terminal_order_are_checked() {
 }
 
 #[test]
+fn progress_and_legacy_startup_diagnostics_are_not_outcomes() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact"),
+        "progress-control.txt",
+    ))
+    .unwrap();
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    let outcome = "test alpha::real_canary ... ok";
+    let progress = "test alpha::real_canary has been running for over 60 seconds";
+    let (_, record) = raw.split_once("@process ").unwrap();
+    let header = format!("@process {}", record.lines().next().unwrap());
+    let startup = raw.replace(&header, "@process ordinary startup diagnostic");
+    let cases = [
+        (
+            true,
+            raw.replace(outcome, &format!("{progress}\n{outcome}")),
+            true,
+        ),
+        (true, raw.replace(outcome, progress), false),
+        (
+            true,
+            raw.replace(outcome, &format!("{outcome}\n{progress}")),
+            false,
+        ),
+        (true, format!("{raw}{progress}\n"), false),
+        (
+            true,
+            raw.replace(
+                outcome,
+                &format!("{}\n{outcome}", progress.replace("real_canary", "absent")),
+            ),
+            false,
+        ),
+        (
+            true,
+            raw.replace(
+                outcome,
+                &format!(
+                    "{}\n{outcome}",
+                    progress.replace("60 seconds", "61 seconds")
+                ),
+            ),
+            false,
+        ),
+        (false, startup.clone(), true),
+        (true, startup, false),
+        (
+            true,
+            raw.replace(&header, "ordinary startup diagnostic"),
+            false,
+        ),
+    ];
+    for (framed, text, valid) in cases {
+        let mut saved = serde_json::to_value(&receipt).unwrap();
+        if !framed {
+            saved
+                .as_object_mut()
+                .unwrap()
+                .remove("separate_process_streams");
+        }
+        let mut saved: xtask::executed_proof::ProofReceipt = serde_json::from_value(saved).unwrap();
+        saved.raw_output_sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+        saved.runs.as_mut().unwrap()[0].output_bytes = text.len();
+        for result in [
+            saved.validate_against_output(&text),
+            saved.validate_ignore_intent(&text),
+        ] {
+            assert_eq!(result.is_ok(), valid, "{result:?}\n{text}");
+        }
+    }
+}
+
+#[test]
 fn proof_cli_separates_process_streams_and_refuses_mixed_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -664,7 +737,7 @@ use std::io::Write;
     for threads in ["1", "2"] {
         for (name, flag, env_on, success, diagnostic) in [
             ("two_", false, false, true, ""),
-            ("two_", true, false, false, "parallel diagnostic"),
+            ("two_", true, false, threads == "2", "parallel diagnostic"),
             ("progress", false, false, true, ""),
             ("status_word", false, false, true, ""),
             ("progress", true, false, false, "progress "),
@@ -684,8 +757,8 @@ use std::io::Write;
                 "test diagnostic ... progress",
             ),
             ("raw_err", false, false, true, "test pretend ... ok"),
-            ("raw_out", false, false, false, "direct diagnostic"),
-            ("subprocess", false, false, false, "rustc "),
+            ("raw_out", false, false, threads == "2", "direct diagnostic"),
+            ("subprocess", false, false, threads == "2", "rustc "),
             ("exits", true, false, false, "stderr before exit"),
             ("binary", false, false, false, ""),
         ] {
@@ -749,7 +822,9 @@ use std::io::Write;
                         .unwrap()
                         .success()
                 );
-                if !diagnostic.is_empty() {
+                if matches!(name, "two_" | "raw_out" | "subprocess") {
+                    assert!(stdout.contains(diagnostic));
+                } else if !diagnostic.is_empty() {
                     assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
                     assert!(!stdout.contains(diagnostic));
                 }

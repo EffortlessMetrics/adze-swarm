@@ -109,8 +109,10 @@ code and stderr in a single JSON metadata line followed by stdout. An
 abnormal termination without an exit code retains the OS status description.
 Non-UTF-8 stderr or stdout is preserved as bytes. Only complete libtest
 stdout records can support a passing receipt. Diagnostics on stderr are
-allowed, including lines that resemble outcomes. Mixed or split stdout
-is retained for diagnosis and cannot support a receipt. This can happen
+allowed, including lines that resemble outcomes. Standalone diagnostic text
+on stdout contributes no outcome. Libtest’s 60-second notice for a selected,
+unfinished test also contributes no outcome. Split or ambiguous status records
+are retained for diagnosis and cannot support a receipt. This can happen
 even with normal capture when tests or subprocesses write directly to stdout.
 Historical combined logs retain their existing validation rules.
 

@@ -667,7 +667,11 @@ fn validate_executable_runs(
                 "legacy receipt lacks retained ignore inventory; regenerate for ignore-intent proof",
             ));
         }
-        let (separate, body) = if let Some(record) = body.strip_prefix(PROCESS_PREFIX) {
+        let separate = receipt.separate_process_streams;
+        let body = if separate {
+            let record = body
+                .strip_prefix(PROCESS_PREFIX)
+                .ok_or_else(|| invalid("missing process record"))?;
             let (json, stdout) = record
                 .split_once('\n')
                 .ok_or_else(|| invalid("missing process stdout"))?;
@@ -684,11 +688,9 @@ fn validate_executable_runs(
             if process.non_utf8_stdout.is_some() {
                 return Err(invalid("unsupported non-UTF-8 libtest stdout"));
             }
-            (true, stdout)
-        } else if receipt.separate_process_streams {
-            return Err(invalid("missing process record"));
+            stdout
         } else {
-            (false, body)
+            body
         };
         let mut observed = Vec::new();
         let mut observed_ignored = BTreeSet::new();
@@ -706,8 +708,8 @@ fn validate_executable_runs(
             )
         };
         for line in body.lines() {
-            if separate && running_line.is_none() && !line.is_empty() {
-                if !line.starts_with("running ") {
+            if separate && line.starts_with("running ") {
+                if running_line.is_some() || saw_summary {
                     return Err(mixed());
                 }
                 running_line = Some(line);
@@ -717,12 +719,29 @@ fn validate_executable_runs(
                 saw_summary = true;
                 continue;
             }
+            if separate
+                && let Some(id) = line
+                    .strip_prefix("test ")
+                    .and_then(|rest| rest.strip_suffix(" has been running for over 60 seconds"))
+            {
+                if running_line.is_none()
+                    || saw_summary
+                    || observed.contains(&id)
+                    || !run.selected_test_ids.iter().any(|selected| selected == id)
+                {
+                    return Err(invalid("unexpected libtest progress record"));
+                }
+                continue;
+            }
             if let Some((id, status)) = line
                 .strip_prefix("test ")
                 .and_then(|s| s.split_once(" ... "))
             {
                 if saw_summary {
                     return Err(invalid("test outcome follows terminal summary"));
+                }
+                if separate && running_line.is_none() {
+                    return Err(mixed());
                 }
                 match status {
                     "ok" => passed += 1,
@@ -735,7 +754,12 @@ fn validate_executable_runs(
                     _ => continue,
                 }
                 observed.push(id);
-            } else if separate && !line.is_empty() {
+            } else if separate
+                && (line.starts_with("test ")
+                    || line.contains(" ... ")
+                    || matches!(line, "ok" | "ignored" | "FAILED")
+                    || line.starts_with("ignored, "))
+            {
                 return Err(mixed());
             }
         }
