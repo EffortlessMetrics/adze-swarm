@@ -10,7 +10,7 @@ use xtask::executed_proof::{ProofError, ProofSpec, run_executed_proof};
 fn fixture() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("adze-executed-proof-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("adze executed proof-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
@@ -57,7 +57,7 @@ fn spec(command: String, out_name: &str) -> ProofSpec {
 
 fn manifest_command(tail: &str) -> String {
     format!(
-        "cargo test --manifest-path {} {tail}",
+        r#"cargo test --manifest-path "{}" {tail}"#,
         fixture().join("Cargo.toml").display()
     )
 }
@@ -726,7 +726,10 @@ fn progress_and_legacy_startup_diagnostics_are_not_outcomes() {
 
 #[test]
 fn proof_cli_keeps_uncaptured_diagnostics_separate_from_named_outcomes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("proof streams ")
+        .tempdir()
+        .unwrap();
     let root = dir.path();
     std::fs::create_dir(root.join("src")).unwrap();
     let manifest = root.join("Cargo.toml");
@@ -800,7 +803,7 @@ use std::io::Write;
         ] {
             let out = root.join(format!("{threads}-{name}-{flag}-{env_on}"));
             let mut requested = format!(
-                "cargo test --manifest-path {} --lib {name}",
+                r#"cargo test --manifest-path "{}" --lib {name}"#,
                 manifest.display()
             );
             if !matches!(name, "group_" | "two_" | "amb_") || flag {

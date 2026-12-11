@@ -12,7 +12,7 @@ use xtask::proof::{RAW_FILE_NAME, RECEIPT_FILE_NAME, STABLE_CANARY_COMMAND, run_
 fn fixture() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("adze-proof-receipt-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("adze proof receipt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
@@ -47,7 +47,7 @@ mod alpha {
 
 fn command(tail: &str) -> String {
     format!(
-        "cargo test --manifest-path {} {tail}",
+        r#"cargo test --manifest-path "{}" {tail}"#,
         fixture().join("Cargo.toml").display()
     )
 }

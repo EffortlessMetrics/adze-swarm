@@ -110,9 +110,9 @@ abnormal termination without an exit code retains the OS status description.
 Non-UTF-8 stderr or stdout is preserved as bytes. For uncaptured runs the
 runner adds libtest’s `--logfile` to the executable invocation and retains
 the file contents in the process record. Named outcomes come from that file.
-For each selected test that will stay ignored, the runner first selects that
-ID alone with the default ignore policy and records its complete logfile
-entry. The test body stays skipped. This frames multiline ignore reasons,
+Uncaptured mode costs one extra harness process per selected test that will
+stay ignored. Each such process selects that ID alone with the default ignore
+policy and records its complete logfile entry. The test body stays skipped. This frames multiline ignore reasons,
 including lines that look like another test result. If two isolated entries
 match the same position, validation refuses the receipt.
 Both console streams can contain diagnostic text, including split lines or
@@ -122,7 +122,8 @@ one supported logfile record for each selection. Libtest on Rust 1.95
 supports this deprecated option. A harness that cannot supply the log
 cannot produce an uncaptured receipt.
 
-With capture enabled, proof still requires complete stdout outcome records.
+Capture remains the default. With capture enabled, proof requires complete
+stdout outcome records.
 Direct or subprocess writes can split those records and prevent a receipt.
 Historical receipts use their recorded format. Revalidation checks consistency
 of retained local evidence.
