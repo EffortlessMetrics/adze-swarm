@@ -871,9 +871,6 @@ fn validate_executable_runs(
                     .strip_prefix("test ")
                     .and_then(|s| s.split_once(" ... "))
                 {
-                    if saw_summary {
-                        return Err(invalid("test outcome follows terminal summary"));
-                    }
                     if separate && running_line.is_none() {
                         return Err(mixed());
                     }
@@ -886,6 +883,9 @@ fn validate_executable_runs(
                         }
                         _ if separate => return Err(mixed()),
                         _ => continue,
+                    }
+                    if saw_summary {
+                        return Err(invalid("test outcome follows terminal summary"));
                     }
                     observed.push(id);
                 } else if separate

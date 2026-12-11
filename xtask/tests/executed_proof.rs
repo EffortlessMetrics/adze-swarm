@@ -535,10 +535,30 @@ fn listed_ignore_intent_is_checked_in_each_run_mode() {
         legacy.runs.as_mut().unwrap()[0].listed_ignored_ids = None;
         legacy.validate_against_output(legacy_raw).unwrap();
 
-        let mut aggregate_only = legacy.clone();
-        aggregate_only.runs = None;
-        aggregate_only.validate_against_output(legacy_raw).unwrap();
-        assert!(aggregate_only.validate_ignore_intent(legacy_raw).is_err());
+        // The original single-target writer had neither inventory field nor
+        // process metadata, and retained only the command and combined output.
+        let historical_raw = legacy_raw
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("@process "))
+            .collect::<String>();
+        let mut historical = serde_json::to_value(&legacy).unwrap();
+        let fields = historical.as_object_mut().unwrap();
+        fields.remove("runs");
+        fields.remove("separate_process_streams");
+        fields.insert(
+            "raw_output_sha256".into(),
+            format!("{:x}", Sha256::digest(historical_raw.as_bytes())).into(),
+        );
+        let historical: xtask::executed_proof::ProofReceipt =
+            serde_json::from_value(historical).unwrap();
+        historical.validate_against_output(&historical_raw).unwrap();
+        assert!(
+            historical
+                .validate_ignore_intent(&historical_raw)
+                .unwrap_err()
+                .to_string()
+                .contains("regenerate for ignore-intent proof")
+        );
 
         if include_ignored {
             // Including ignored tests requires both selected IDs to execute.
@@ -623,7 +643,7 @@ fn recorded_filter_and_terminal_order_are_checked() {
         .validate_against_output(&split_duplicate)
         .unwrap_err();
     assert!(
-        err.to_string().contains("follows terminal summary"),
+        err.to_string().contains("unsupported mixed libtest stdout"),
         "{err}"
     );
 
@@ -643,12 +663,27 @@ fn recorded_filter_and_terminal_order_are_checked() {
         .filter(|line| !line.starts_with("@process "))
         .collect::<Vec<_>>()
         .join("\n")
-        + "\nordinary trailing stderr\n";
+        + "\nordinary trailing stderr\ntest diagnostic ... progress\n";
     let mut valid = receipt;
     valid.separate_process_streams = false;
     valid.raw_output_sha256 = format!("{:x}", Sha256::digest(trailing.as_bytes()));
     valid.runs.as_mut().unwrap()[0].output_bytes = trailing.len();
     valid.validate_against_output(&trailing).unwrap();
+    valid.validate_ignore_intent(&trailing).unwrap();
+    let late = trailing.replacen(outcome, "", 1) + outcome;
+    valid.raw_output_sha256 = format!("{:x}", Sha256::digest(late.as_bytes()));
+    for result in [
+        valid.validate_against_output(&late),
+        valid.validate_ignore_intent(&late),
+        reordered.validate_ignore_intent(&changed),
+    ] {
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("follows terminal summary")
+        );
+    }
 }
 
 #[test]
