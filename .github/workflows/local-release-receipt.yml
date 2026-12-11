@@ -3,8 +3,18 @@ name: Local Release Receipt
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: Native host for this receipt
+        type: choice
+        options: [linux, windows]
+        default: linux
+        required: true
+      candidate_sha:
+        description: Full reviewed commit SHA (required for Windows; Linux defaults to the dispatch commit)
+        type: string
+        required: false
       version:
-        description: Exact workspace version to publish into the local registry (matches Cargo.toml; publication itself stays under #325)
+        description: Exact workspace version to install from the isolated local registry
         required: true
         default: "0.10.0"
       dry_run:
@@ -17,34 +27,157 @@ permissions:
   contents: read
 
 concurrency:
-  group: local-release-receipt-${{ github.ref }}
+  group: local-release-receipt-${{ github.ref }}-${{ inputs.platform }}
   cancel-in-progress: false
 
 jobs:
   local-release-receipt:
     name: Isolated local-registry package-first receipt
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-2022' || 'ubuntu-latest' }}
     timeout-minutes: 60
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
     steps:
+      - name: Select immutable checkout
+        id: candidate
+        shell: python
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          import os
+          import re
+
+          platform = os.environ["PLATFORM"]
+          if (platform, os.environ["RUNNER_OS"]) not in {("linux", "Linux"), ("windows", "Windows")}:
+              raise SystemExit("Unknown platform or unexpected runner OS")
+          sha = os.environ["CANDIDATE_SHA"]
+          if not sha and platform == "linux":
+              sha = os.environ["GITHUB_SHA"]
+          if not re.fullmatch("[0-9a-f]{40}", sha):
+              raise SystemExit("Supply the reviewed candidate's full lowercase commit SHA")
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", os.environ["RELEASE_VERSION"]):
+              raise SystemExit("Supply the exact release version")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"sha={sha}", file=output)
+
       - uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ steps.candidate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify candidate checkout
+        shell: python
+        env:
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          import os
+          import subprocess
+
+          def rev(spec):
+              return subprocess.check_output(["git", "rev-parse", "--verify", spec], text=True).strip()
+
+          actual = rev("HEAD")
+          print(f"workflow_ref={os.environ['GITHUB_WORKFLOW_REF']} workflow_sha={os.environ['GITHUB_WORKFLOW_SHA']}")
+          print(f"checkout_sha={actual} tree={rev('HEAD^{tree}')} graph={rev('HEAD:policy/release-graph.toml')}")
+          if actual != os.environ["EXPECTED_SHA"]:
+              raise SystemExit("Checkout differs from the selected candidate")
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
 
+      - name: Verify native Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rust = & rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rust
+          if ($rust -cnotcontains 'host: x86_64-pc-windows-msvc' -or $rust -cnotcontains 'release: 1.95.0') {
+            throw 'Expected Rust 1.95.0 on native x86_64-pc-windows-msvc'
+          }
+          $windows = Get-CimInstance -ClassName Win32_OperatingSystem
+          Write-Output "windows_version=$($windows.Version) windows_build=$($windows.BuildNumber)"
+          Write-Output "ImageOS=$env:ImageOS ImageVersion=$env:ImageVersion"
+          $lockHash = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash
+          Write-Output "lock_sha256=$($lockHash.ToLowerInvariant())"
+          cargo -Vv
+
       - name: Run local-registry receipt (dry-run)
         if: inputs.dry_run
-        run: cargo run -q -p xtask -- verify-local-release-install --version "${{ inputs.version }}" --dry-run
+        shell: pwsh
+        run: cargo run --locked -q -p xtask -- verify-local-release-install --version "$env:RELEASE_VERSION" --dry-run
+
+      - name: Allocate external receipt paths
+        if: ${{ !inputs.dry_run }}
+        id: evidence
+        shell: python
+        run: |
+          import os
+          import tempfile
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+          if temp.is_relative_to(Path(os.environ["GITHUB_WORKSPACE"]).resolve()):
+              raise SystemExit("Runner temp must be outside the checkout")
+          parent = Path(tempfile.mkdtemp(prefix="adze-release-", dir=temp))
+          # Keep the existing Linux artifact layout. Windows retains the export alongside the evidence.
+          upload = parent if os.environ["RUNNER_OS"] == "Windows" else parent / "adze-release-evidence"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"parent={parent}", file=output)
+              print(f"upload={upload}", file=output)
 
       - name: Run local-registry receipt
         if: ${{ !inputs.dry_run }}
-        run: cargo run -q -p xtask -- verify-local-release-install --version "${{ inputs.version }}" --receipt-out target/local-release-receipt.json --artifacts-out "${{ runner.temp }}/adze-release-evidence"
+        shell: pwsh
+        env:
+          EVIDENCE_PARENT: ${{ steps.evidence.outputs.parent }}
+        run: |
+          cargo run --locked -q -p xtask -- verify-local-release-install --version "$env:RELEASE_VERSION" `
+            --receipt-out (Join-Path $env:EVIDENCE_PARENT 'receipt.json') `
+            --artifacts-out (Join-Path $env:EVIDENCE_PARENT 'adze-release-evidence')
+          exit $LASTEXITCODE
+
+      - name: Check exported receipt against the retained candidate observation
+        id: verify_receipt
+        if: ${{ !inputs.dry_run }}
+        shell: python
+        env:
+          EVIDENCE_PARENT: ${{ steps.evidence.outputs.parent }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          parent = Path(os.environ["EVIDENCE_PARENT"])
+          export = (parent / "receipt.json").read_bytes()
+          if export != (parent / "adze-release-evidence" / "journey-observations.json").read_bytes():
+              raise SystemExit("Export differs from the retained journey observation")
+          receipt = json.loads(export)
+          if (receipt["source_commit"], receipt["version"]) != (os.environ["EXPECTED_SHA"], os.environ["RELEASE_VERSION"]):
+              raise SystemExit("Receipt source/version differs from the selected candidate")
+          if os.environ["RUNNER_OS"] == "Windows" and receipt["target"] != "x86_64-pc-windows-msvc":
+              raise SystemExit("Receipt target differs from the native Windows host")
+          if not isinstance(receipt["package_first_qualified"], bool):
+              raise SystemExit("Receipt qualification flag must be a boolean")
+          print(f"receipt target={receipt['target']} package_first_qualified={receipt['package_first_qualified']}")
 
       - name: Upload receipt artifact
-        if: ${{ always() && !inputs.dry_run }}
+        if: ${{ always() && !inputs.dry_run && steps.evidence.outcome == 'success' }}
         uses: actions/upload-artifact@v7.0.0
         with:
-          name: local-release-receipt-${{ inputs.version }}
-          path: ${{ runner.temp }}/adze-release-evidence
+          name: local-release-receipt-${{ inputs.version }}${{ runner.os == 'Windows' && format('-windows-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+          path: ${{ steps.evidence.outputs.upload }}
+          include-hidden-files: true
           if-no-files-found: error
+
+      - name: Upload Linux receipt export
+        if: ${{ always() && runner.os == 'Linux' && !inputs.dry_run && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: local-release-receipt-${{ inputs.version }}-linux-export-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.evidence.outputs.parent }}/receipt.json
+          if-no-files-found: ${{ steps.verify_receipt.outcome == 'success' && 'error' || 'ignore' }}
