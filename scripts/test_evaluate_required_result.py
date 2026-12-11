@@ -125,6 +125,20 @@ class FailRows(unittest.TestCase):
                 self.assertEqual(1, rust(EVENT_NAME="pull_request", PR_ADMISSION_RESULT=bad))
                 self.assertEqual(1, product(EVENT_NAME="pull_request", PR_CANARY_RESULT=bad))
 
+    def test_dispatch_requires_the_selected_self_hosted_lane_to_succeed(self) -> None:
+        for target in ("cpx42", "cx43", "cx33"):
+            route = {
+                "EVENT_NAME": "workflow_dispatch",
+                "DETECT_REASON": "event:workflow_dispatch",
+                "TARGET": target,
+                "TARGET_REASON": f"{target}_idle",
+                "FALLBACK_ALLOWED": "false",
+                "GITHUB_RESULT": "skipped",
+            }
+            for result, expected in (("success", 0), ("failure", 1), ("skipped", 1), ("cancelled", 1)):
+                with self.subTest(target=target, result=result):
+                    self.assertEqual(expected, rust(**route, **{f"{target.upper()}_RESULT": result}))
+
     def test_selected_job_fails(self) -> None:
         self.assertEqual(1, rust(GITHUB_RESULT="failure"))
         self.assertEqual(1, rust(SUPPORTED_RESULT="failure"))
