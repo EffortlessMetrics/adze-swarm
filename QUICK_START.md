@@ -7,8 +7,9 @@ not a published package.
 
 ## Step 1: Create the project
 
-From the checkout root, choose an unused project name (`calc` below). The
-checkout pins Rust 1.95.0.
+Run these commands from the root of the
+[adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm), which
+pins Rust 1.95.0. Choose an unused project name (`calc` below).
 
 ```bash
 cargo run -p adze-cli -- init calc

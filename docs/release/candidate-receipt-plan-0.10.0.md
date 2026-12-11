@@ -151,22 +151,39 @@ receipts to the named tests above and retain that failure text.
 
 ## 6. Packet regeneration (after all receipts, same $C)
 
+Keep the raw evidence from §2–§5. To attach a result, write a JSON object in
+the packet's [`Receipt` format](../../xtask/src/promotion_packet.rs). Supply
+`name`, the executed `command`, numeric `exit_code`, `executed_counts`
+(for example, counts keyed by `passed`, `failed` and `ignored`), the exact
+`source_commit` (`$C`), the run's RFC 3339 `timestamp_utc`, and `artifact`.
+`kind` is optional. Record the actual counts. An accepted test receipt has
+exit code zero, at least one executed test and zero failures.
+
+`artifact` identifies the underlying evidence, such as a ci-supported log or
+the install verifier's §4 JSON. Use a tracked checkout-relative artifact path
+or a durable CI run/job URL. The file passed to `--receipt` is the packet
+receipt itself. Commit it alongside the packet under
+`docs/release/receipts/<source-commit>/` so a fresh checkout can read it.
+Use paths without spaces or shell metacharacters because the generator prints
+each argument verbatim in the regeneration commands.
+
+From the checkout root, list the actual receipt paths once, in order. This
+Bash example assumes a receipt for the typed extraction test.
+
 ```bash
+receipt_args=(--receipt "docs/release/receipts/$C/typed-extraction.json")
 cargo run -q -p xtask -- generate-release-graph
 just check-release-graph
 cargo run -q -p xtask -- promotion-packet --source $C \
   --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 \
-  --version 0.10.0 --output docs/release
+  --version 0.10.0 --output docs/release "${receipt_args[@]}"
 cargo run -q -p xtask -- promotion-packet --source $C \
   --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 \
-  --version 0.10.0 --check        # byte-compare except Packet-commit line/field
-git diff --stat docs/release/     # expect only packet .md/.json + this plan's receipt appendix
+  --version 0.10.0 --check "${receipt_args[@]}"
+git status --short -- docs/release/
 ```
 
-Current packet at authoring selects `d3c04f57` (packet commit = same) —
-regenerating at $C=d2791474 or later supersedes it; never hand-edit
-`promotion-packet-0.10.0.{md,json}`. Attach receipts (§2–§5 artifacts)
-before `--check`; packet with `No receipts attached` cannot satisfy C1/C2.
+A packet with no receipts attached cannot satisfy C1/C2.
 
 ## 7. Landing sequence (parent executes, #1028)
 
@@ -179,8 +196,13 @@ relaxation, no public promotion/tag/publish in this plan (#325 audit-only).
 
 ## 8. Focused proof for this docs slice
 
+From the checkout root, run the `--check` command in the committed packet's
+[Regeneration section](promotion-packet-0.10.0.md#regeneration). It includes
+the swarm source, public target and any receipt arguments used for that packet.
+The check rereads those receipt files and compares the regenerated Markdown
+and JSON as text. It normalizes CRLF/LF line endings and masks lines
+containing the packet-generation commit marker before comparison.
+
 ```bash
-cargo run -q -p xtask -- promotion-packet --source d3c04f57f93f3c1616643e41c6e8ac2b1587f702 \
-  --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 --version 0.10.0 --check
 ./scripts/fmt-workspace.sh --check   # docs-only: expect no Rust fmt delta
 ```
