@@ -112,6 +112,20 @@ earlier results stay intact. Success requires the receipt JSON, installed
 binary identity, and a successful starter parse. A dry run does not
 exercise installation (#1255).
 
+For a hosted run, select **Local Release Receipt** in Actions. The workflow
+must exist on the default branch. The selected dispatch branch supplies the
+workflow definition and must include the platform selector. Choose `windows`,
+enter the full reviewed commit ID in `candidate_sha`, and select version
+`0.10.0`. Linux is the default and uses the dispatch commit when this field
+is empty. Supply the same `candidate_sha` for both platform receipts. The log
+records the workflow revision and the actual candidate checkout separately.
+
+A Windows real run retains `receipt.json` alongside `adze-release-evidence/`
+in `local-release-receipt-0.10.0-windows-<run-id>-<attempt>`. Inspect the
+harness qualification fields and retained evidence. A failed run uploads available partial
+files, and failures before evidence creation remain in the job log. Selecting
+`dry_run` prints the plan and produces no receipt artifact.
+
 ## 5. Performance (C2, #869 — fixed runner only)
 
 ```bash
