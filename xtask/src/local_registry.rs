@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+#[path = "local_registry_install_lock.rs"]
+mod install_lock;
 #[path = "local_registry_installed_image.rs"]
 mod installed_image;
 #[path = "local_registry_provenance.rs"]
@@ -197,6 +199,7 @@ impl IsolatedRegistry {
         &mut self,
         ordered_crates: &[String],
         selected_version: &str,
+        cli_crate: &str,
     ) -> Result<()> {
         let snapshot = self
             .provenance
@@ -230,7 +233,7 @@ impl IsolatedRegistry {
             .check_package_roots(&snapshot, &package_roots)?;
         fs::create_dir_all(&self.index_dir)?;
         fs::create_dir_all(&self.crate_dir)?;
-        let mut staged = Vec::new();
+        let index_url = self.activate_http_registry()?;
         for crate_name in ordered_crates {
             self.evidence_stage(&format!("archive:{crate_name}:cargo_package"))?;
             let package = metadata
@@ -250,8 +253,8 @@ impl IsolatedRegistry {
                 .provenance
                 .as_mut()
                 .expect("checked provenance")
-                .prepare_archive(crate_name, &package.version, &crate_path, |copy| {
-                    inject_registry_deps_into_crate(copy, &expected_versions)?;
+                .prepare_archive(crate_name, &package.version, &crate_path, (crate_name == cli_crate).then_some(index_url.as_str()), |copy, lock| {
+                    inject_registry_deps_into_crate(copy, &expected_versions, lock)?;
                     let manifest = packaged_manifest_text(copy)?;
                     let violations = manifest_isolation_violations(&manifest, &expected_versions);
                     if !violations.is_empty() {
@@ -262,14 +265,8 @@ impl IsolatedRegistry {
                     }
                     Ok(())
                 })?;
-            staged.push((crate_name.clone(), package.version.clone(), prepared));
-        }
-        self.provenance
-            .as_mut()
-            .expect("checked provenance")
-            .verify_source(&snapshot)?;
-        let index_url = self.activate_http_registry()?;
-        for (name, version, prepared) in staged {
+            let name = crate_name.clone();
+            let version = package.version.clone();
             self.evidence_stage(&format!("archive:{name}:served_metadata"))?;
             prepared.verify_extraction()?;
             let output = served_metadata_output(
@@ -326,10 +323,9 @@ impl IsolatedRegistry {
             // Own the exact extraction through metadata validation and index emission.
             drop(prepared.extracted);
         }
-        self.provenance
-            .as_mut()
-            .expect("checked provenance")
-            .archives_prepared()
+        let provenance = self.provenance.as_mut().expect("checked provenance");
+        provenance.verify_source(&snapshot)?;
+        provenance.archives_prepared()
     }
 
     fn activate_http_registry(&mut self) -> Result<String> {
@@ -413,6 +409,15 @@ impl IsolatedRegistry {
         fs::rename(
             staging.path(),
             self._root.path().join("install-registry/verified"),
+        )?;
+        evidence.stage("verify_served_cli_lock")?;
+        install_lock::verify_before_install(
+            evidence.root(),
+            &self._root.path().join("install-registry/verified"),
+            cli_crate,
+            version,
+            &index_url,
+            &self.published,
         )?;
         self.cargo_home = home;
         evidence.record_install_index(&index_url)?;
@@ -1547,14 +1552,15 @@ fn dependency_registry_and_version(spec: &toml::Value) -> (Option<&str>, Option<
 fn inject_registry_deps_into_crate(
     crate_path: &Path,
     expected_versions: &BTreeMap<String, String>,
+    lock: Option<&str>,
 ) -> Result<()> {
     let manifest_member = packaged_manifest_member(crate_path)?;
     let manifest = packaged_manifest_text(crate_path)?;
     let updated = inject_registry_into_manifest(&manifest, expected_versions)?;
-    if updated == manifest {
+    if updated == manifest && lock.is_none() {
         return Ok(());
     }
-    repack_crate_with_manifest(crate_path, &manifest_member, &updated)
+    repack_crate_with_manifest(crate_path, &manifest_member, &updated, lock)
 }
 
 fn inject_registry_into_manifest(
@@ -1666,6 +1672,7 @@ fn repack_crate_with_manifest(
     crate_path: &Path,
     manifest_member: &str,
     manifest: &str,
+    lock: Option<&str>,
 ) -> Result<()> {
     let extract_dir = tempfile::Builder::new()
         .prefix("adze-local-crate-repack-")
@@ -1688,6 +1695,9 @@ fn repack_crate_with_manifest(
     let crate_root = manifest_path
         .parent()
         .with_context(|| format!("missing crate root for {}", manifest_path.display()))?;
+    if let Some(lock) = lock {
+        fs::write(crate_root.join("Cargo.lock"), lock)?;
+    }
     let crate_root_name = crate_root
         .file_name()
         .and_then(OsStr::to_str)
@@ -3350,7 +3360,7 @@ adze = "0.10.0"
                 .unwrap()
                 .success()
         );
-        inject_registry_deps_into_crate(&archive, &expected).unwrap();
+        inject_registry_deps_into_crate(&archive, &expected, None).unwrap();
         let packaged = packaged_manifest_text(&archive).unwrap();
         assert_eq!(packaged, pinned);
         assert!(manifest_isolation_violations(&packaged, &expected).is_empty());

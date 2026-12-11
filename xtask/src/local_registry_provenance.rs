@@ -111,6 +111,8 @@ struct Receipt {
     /// Set after the verified registry view and fresh install home are ready.
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_install_index: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    install_lock_artifacts: Vec<Artifact>,
     source: Option<Source>,
     archives: Vec<Archive>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +208,7 @@ impl Provenance {
                 ordered_crates: ordered_crates.to_vec(),
                 archive_preparation_complete: false,
                 verified_install_index: None,
+                install_lock_artifacts: Vec::new(),
                 source: None,
                 archives: Vec::new(),
                 installed_image_observation: None,
@@ -395,7 +398,8 @@ impl Provenance {
         name: &str,
         version: &str,
         packaged: &Path,
-        transform: impl FnOnce(&Path) -> Result<()>,
+        install_index: Option<&str>,
+        transform: impl FnOnce(&Path, Option<&str>) -> Result<()>,
     ) -> Result<PreparedArchive> {
         let archive_root = format!("{name}-{version}");
         single_component(&archive_root)?;
@@ -442,11 +446,48 @@ impl Provenance {
             .join(version)
             .join("download");
         copy_new(&original, &download)?;
-        transform(&download)?;
+        let lock = if let Some(index) = install_index {
+            let finalized = self.receipt.archives[..slot]
+                .iter()
+                .map(|a| {
+                    anyhow::ensure!(
+                        a.state == "indexed_from_served_manifest" && a.version == version,
+                        "dependency archive not finalized: {}",
+                        a.name
+                    );
+                    Ok((
+                        a.name.clone(),
+                        a.served
+                            .as_ref()
+                            .context("missing finalized archive")?
+                            .sha256
+                            .clone(),
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            Some(super::install_lock::prepare(
+                &fs::read_to_string(before_root.join("Cargo.lock"))
+                    .context("reading original install root Cargo.lock")?,
+                name,
+                version,
+                index,
+                &self.receipt.ordered_crates,
+                &finalized,
+            )?)
+        } else {
+            None
+        };
+        transform(&download, lock.as_ref().map(|l| l.contents.as_str()))?;
         let extracted = extract_archive(&download, &archive_root)?;
         let served_root = extracted.path().join(&archive_root);
         let after_files = file_inventory(&served_root)?;
-        let changes = manifest_only_changes(&before_files, &after_files)?;
+        if let Some(lock) = &lock {
+            anyhow::ensure!(
+                fs::read(served_root.join("Cargo.lock"))? == lock.contents.as_bytes(),
+                "served CLI archive lacks the exact prepared lock"
+            );
+        }
+        let changes = approved_changes(&before_files, &after_files, lock.is_some())?;
         let served_members = self.write_json(
             &format!("metadata/{archive_root}/served-files.json"),
             &after_files,
@@ -459,6 +500,10 @@ impl Provenance {
         let served = self.artifact(&download)?;
         let checksum = served.sha256.clone();
         let record = &mut self.receipt.archives[slot];
+        if lock.is_some() {
+            record.transformation = "exact-version registry manifest and install-root lock prepared from finalized dependency archives";
+            record.lock_claim = "prepared served lock bytes verified against finalized dependency archive identities";
+        }
         record.served_members = Some(served_members);
         record.served_manifest = Some(served_manifest);
         record.served = Some(served);
@@ -513,6 +558,13 @@ impl Provenance {
                     bail!("preserved source artifact changed: {}", recorded.path);
                 }
             }
+        }
+        for recorded in &self.receipt.install_lock_artifacts {
+            anyhow::ensure!(
+                self.artifact(&self.root.join(&recorded.path))? == *recorded,
+                "preserved install lock evidence changed: {}",
+                recorded.path
+            );
         }
         for archive in &self.receipt.archives {
             for recorded in [
@@ -609,6 +661,18 @@ impl Provenance {
     }
 
     pub(super) fn record_install_index(&mut self, url: &str) -> Result<()> {
+        self.receipt.install_lock_artifacts = [
+            "original.Cargo.lock",
+            "served.Cargo.lock",
+            "request.json",
+            "metadata.json",
+            "stderr.log",
+            "status.json",
+            "verified.json",
+        ]
+        .iter()
+        .map(|name| self.artifact(&self.root.join("install-lock").join(name)))
+        .collect::<Result<_>>()?;
         self.receipt.verified_install_index = Some(url.to_owned());
         self.stage("cargo_install_unqualified")
     }
@@ -933,9 +997,18 @@ fn extract_archive(archive: &Path, expected_root: &str) -> Result<TempDir> {
     Ok(extracted)
 }
 
+#[cfg(test)]
 fn manifest_only_changes(
     before: &BTreeMap<String, FileIdentity>,
     after: &BTreeMap<String, FileIdentity>,
+) -> Result<Vec<MemberChange>> {
+    approved_changes(before, after, false)
+}
+
+fn approved_changes(
+    before: &BTreeMap<String, FileIdentity>,
+    after: &BTreeMap<String, FileIdentity>,
+    prepared_lock: bool,
 ) -> Result<Vec<MemberChange>> {
     if before.keys().ne(after.keys()) {
         bail!("local-registry transformation added or removed archive members");
@@ -944,14 +1017,19 @@ fn manifest_only_changes(
     for (member, previous) in before {
         let current = &after[member];
         if current != previous {
-            if member != "Cargo.toml" || previous.unix_mode != current.unix_mode {
+            let lock = prepared_lock && member == "Cargo.lock";
+            if (!lock && member != "Cargo.toml") || previous.unix_mode != current.unix_mode {
                 bail!("local-registry transformation changed unapproved member `{member}`");
             }
             changes.push(MemberChange {
                 member: member.clone(),
                 before_sha256: previous.sha256.clone(),
                 after_sha256: current.sha256.clone(),
-                reason: "existing local-registry exact-version manifest rewrite",
+                reason: if lock {
+                    "prepared install-root registry source and checksums"
+                } else {
+                    "existing local-registry exact-version manifest rewrite"
+                },
             });
         }
     }

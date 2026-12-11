@@ -88,7 +88,7 @@ fn execute(
     let export = receipt_out
         .map(|path| local_release_receipt::export_path(registry.evidence_root()?, path))
         .transpose()?;
-    registry.publish_release_graph(&plan.ordered_crates, &plan.version)?;
+    registry.publish_release_graph(&plan.ordered_crates, &plan.version, &plan.cli_crate)?;
 
     println!();
     println!(

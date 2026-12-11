@@ -361,7 +361,8 @@ fn test_provenance_original_and_served_archives_survive_success_and_owner_drop()
             "fixture",
             "1.0.0",
             &fixture.path().join("input.crate"),
-            |path| inject_registry_deps_into_crate(path, &expected()),
+            None,
+            |path, lock| inject_registry_deps_into_crate(path, &expected(), lock),
         )
         .unwrap();
     let record = &evidence.receipt.archives[0];
@@ -417,7 +418,8 @@ fn test_provenance_unapproved_changes_fail_and_keep_partial_evidence() {
             "fixture",
             "1.0.0",
             &fixture.path().join("input.crate"),
-            |path| {
+            None,
+            |path, _| {
                 let root = fixture.path().join("fixture-1.0.0");
                 match mutation {
                     "source" => fs::write(root.join("src/lib.rs"), "changed source")?,
@@ -465,7 +467,8 @@ fn test_provenance_replaced_original_served_manifest_and_index_are_rejected() {
             "fixture",
             "1.0.0",
             &fixture.path().join("input.crate"),
-            |path| inject_registry_deps_into_crate(path, &expected()),
+            None,
+            |path, lock| inject_registry_deps_into_crate(path, &expected(), lock),
         )
         .unwrap();
     let index = evidence.root().join("registry/index/fixture");
@@ -720,8 +723,8 @@ fn test_provenance_native_cargo_package_removed_dev_edge_is_absent_from_served_i
         .path()
         .join("package/fixture-1.0.0.crate");
     let prepared = evidence
-        .prepare_archive("fixture", "1.0.0", &archive, |path| {
-            inject_registry_deps_into_crate(path, &BTreeMap::new())
+        .prepare_archive("fixture", "1.0.0", &archive, None, |path, lock| {
+            inject_registry_deps_into_crate(path, &BTreeMap::new(), lock)
         })
         .unwrap();
     let output = served_metadata_output(
@@ -853,12 +856,30 @@ fn prepare_install_fixture(
     let snapshot = evidence.snapshot().unwrap();
     evidence.verify_source(&snapshot).unwrap();
     let fixture = archive_fixture();
+    let root = fixture.path().join("fixture-1.0.0");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='1.0.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"fixture\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    pack_fixture(
+        fixture.path(),
+        &fixture.path().join("input.crate"),
+        &["fixture-1.0.0"],
+    );
+
     let prepared = evidence
         .prepare_archive(
             "fixture",
             "1.0.0",
             &fixture.path().join("input.crate"),
-            |_| Ok(()),
+            None,
+            |_, _| Ok(()),
         )
         .unwrap();
     let index = sparse_index_file(&evidence.root.join("registry/index"), "fixture");
