@@ -9,7 +9,7 @@
 //! cfg-disabled, and ignored-only selections are rejected; a failing child
 //! cannot be hidden behind a successful wrapper because this runner spawns
 //! the test executable directly and checks both its exit status and the
-//! parsed `test result:` rows.
+//! retained harness outcomes.
 
 // Shared `cargo test` flag table (#1058 unification). The accept set for
 // the supported selectors in `parse` is read from `crate::cargo_flags`, the
@@ -92,6 +92,9 @@ pub struct ExecutableIdentity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutableRun {
+    /// Actual private libtest outcome file used for this invocation, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logfile: Option<String>,
     /// Selected IDs enumerated with libtest's --ignored --list before execution.
     /// An absent inventory denotes a historical receipt with unknown ignore intent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,12 +148,22 @@ impl ProofReceipt {
                 "raw output SHA-256 mismatch".into(),
             ));
         }
-        validate_counts(
-            self,
-            &parse_result_rows(raw_output)?,
-            raw_output,
-            require_listing,
-        )
+        if let Some(runs) = self
+            .runs
+            .as_ref()
+            .filter(|runs| runs.iter().any(|run| run.logfile.is_some()))
+        {
+            if !self.separate_process_streams || runs.iter().any(|run| run.logfile.is_none()) {
+                return Err(ProofError::InconsistentReceipt(
+                    "inconsistent libtest logfile format".into(),
+                ));
+            }
+            let rows = validate_executable_runs(self, raw_output, require_listing)?;
+            validate_counts(self, &rows)
+        } else {
+            validate_counts(self, &parse_result_rows(raw_output)?)?;
+            validate_executable_runs(self, raw_output, require_listing).map(|_| ())
+        }
     }
 
     /// Proof for one identity (source/toolchain/profile/features/
@@ -404,6 +417,8 @@ struct ProcessRecord {
     abnormal_status: Option<String>,
     stderr: Diagnostic,
     #[serde(skip_serializing_if = "Option::is_none")]
+    outcome_log: Option<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     non_utf8_stdout: Option<Vec<u8>>,
 }
 
@@ -590,11 +605,37 @@ fn harness_args(parsed: &Parsed, include_ignored: bool) -> Vec<String> {
     args
 }
 
+// Stable libtest writes these records directly to --logfile, independently
+// of stdout/stderr. Bound the grammar to ordinary single-token test IDs.
+fn logfile_outcomes(log: &str) -> Result<Vec<(&str, bool)>, ProofError> {
+    let invalid = || ProofError::InconsistentReceipt("malformed libtest outcome log".into());
+    let rows = log.strip_suffix('\n').ok_or_else(invalid)?;
+    rows.lines()
+        .map(|line| {
+            let (id, ignored) = if let Some(id) = line.strip_prefix("ok ") {
+                (id, false)
+            } else if let Some(id) = line.strip_prefix("ignored ") {
+                (id, true)
+            } else if let Some(rest) = line.strip_prefix("ignored: ") {
+                let (_, id) = rest.rsplit_once(' ').ok_or_else(invalid)?;
+                (id, true)
+            } else {
+                return Err(invalid());
+            };
+            if id.is_empty() || id.chars().any(char::is_whitespace) {
+                return Err(invalid());
+            }
+            Ok((id, ignored))
+        })
+        .collect()
+}
+
 fn validate_executable_runs(
     receipt: &ProofReceipt,
     mut raw: &str,
     require_listing: bool,
-) -> Result<(), ProofError> {
+) -> Result<Vec<Counts>, ProofError> {
+    let mut totals = Vec::new();
     let parsed = parse(&receipt.command_argv)?;
     if receipt
         .selected_test_ids
@@ -605,12 +646,12 @@ fn validate_executable_runs(
             "selected test ID disagrees with recorded filter".into(),
         ));
     }
-    let args = harness_args(&parsed, receipt.include_ignored).join(" ");
     let legacy_run;
     let runs = match &receipt.runs {
         Some(runs) if runs.len() == receipt.executables.len() => runs.as_slice(),
         None if receipt.executables.len() == 1 => {
             legacy_run = ExecutableRun {
+                logfile: None,
                 listed_ignored_ids: None,
                 selected_test_ids: receipt.selected_test_ids.clone(),
                 output_bytes: raw.len(),
@@ -647,7 +688,11 @@ fn validate_executable_runs(
             .split_at_checked(run.output_bytes)
             .ok_or_else(|| invalid("invalid executable output length"))?;
         raw = remainder;
-        let header = format!("$ {} {args}\n", exe.path);
+        let mut actual_args = harness_args(&parsed, receipt.include_ignored);
+        if let Some(path) = &run.logfile {
+            actual_args.extend(["--logfile".into(), path.clone()]);
+        }
+        let header = format!("$ {} {}\n", exe.path, actual_args.join(" "));
         let listing_header = format!("$ {} --ignored --list\n", exe.path);
         let (listing, body) = if let Some(remainder) = section.strip_prefix(&listing_header) {
             let (listing, body) = remainder
@@ -662,12 +707,17 @@ fn validate_executable_runs(
                     .ok_or_else(|| invalid("run header mismatch"))?,
             )
         };
+        if run.logfile.is_some() && (listing.is_none() || run.listed_ignored_ids.is_none()) {
+            return Err(invalid("missing ignore inventory for libtest logfile"));
+        }
         if require_listing && (listing.is_none() || run.listed_ignored_ids.is_none()) {
             return Err(invalid(
                 "legacy receipt lacks retained ignore inventory; regenerate for ignore-intent proof",
             ));
         }
         let separate = receipt.separate_process_streams;
+        let process: ProcessRecord;
+        let mut log = None;
         let body = if separate {
             let record = body
                 .strip_prefix(PROCESS_PREFIX)
@@ -675,8 +725,7 @@ fn validate_executable_runs(
             let (json, stdout) = record
                 .split_once('\n')
                 .ok_or_else(|| invalid("missing process stdout"))?;
-            let process: ProcessRecord =
-                serde_json::from_str(json).map_err(|_| invalid("invalid process record"))?;
+            process = serde_json::from_str(json).map_err(|_| invalid("invalid process record"))?;
             if process.exit_code != Some(0)
                 || process.abnormal_status.is_some()
                 || process.exit_code != receipt.child_exit_code
@@ -685,7 +734,12 @@ fn validate_executable_runs(
                     "recorded process exit disagrees with successful receipt",
                 ));
             }
-            if process.non_utf8_stdout.is_some() {
+            match (&run.logfile, &process.outcome_log) {
+                (Some(_), Some(Diagnostic::Text(text))) => log = Some(text.as_str()),
+                (None, None) => {}
+                _ => return Err(invalid("missing or invalid libtest outcome log")),
+            }
+            if log.is_none() && process.non_utf8_stdout.is_some() {
                 return Err(invalid("unsupported non-UTF-8 libtest stdout"));
             }
             stdout
@@ -707,69 +761,83 @@ fn validate_executable_runs(
                 "unsupported mixed libtest stdout; see retained output, direct diagnostics to stderr or run with capture",
             )
         };
-        for line in body.lines() {
-            if separate && line.starts_with("running ") {
-                if running_line.is_some() || saw_summary {
-                    return Err(mixed());
-                }
-                running_line = Some(line);
-                continue;
-            }
-            if line.starts_with("test result:") {
-                saw_summary = true;
-                continue;
-            }
-            if let Some((id, status)) = line
-                .strip_prefix("test ")
-                .and_then(|s| s.split_once(" ... "))
-            {
-                if saw_summary {
-                    return Err(invalid("test outcome follows terminal summary"));
-                }
-                if separate && running_line.is_none() {
-                    return Err(mixed());
-                }
-                match status {
-                    "ok" => passed += 1,
-                    "FAILED" => failed += 1,
-                    s if s == "ignored" || s.starts_with("ignored, ") => {
-                        ignored += 1;
-                        observed_ignored.insert(id);
-                    }
-                    _ if separate => return Err(mixed()),
-                    _ => continue,
-                }
+        if let Some(log) = log {
+            for (id, is_ignored) in logfile_outcomes(log)? {
                 observed.push(id);
-            } else if separate
-                && let Some(id) = line
-                    .strip_prefix("test ")
-                    .and_then(|rest| rest.strip_suffix(" has been running for over 60 seconds"))
-            {
-                if running_line.is_none()
-                    || saw_summary
-                    || observed.contains(&id)
-                    || !run.selected_test_ids.iter().any(|selected| selected == id)
-                {
-                    return Err(invalid("unexpected libtest progress record"));
+                if is_ignored {
+                    ignored += 1;
+                    observed_ignored.insert(id);
+                } else {
+                    passed += 1;
                 }
-            } else if separate
-                && (line.starts_with("test ")
-                    || line.contains(" ... ")
-                    || matches!(line, "ok" | "ignored" | "FAILED")
-                    || line.starts_with("ignored, "))
-            {
-                return Err(mixed());
+            }
+        } else {
+            for line in body.lines() {
+                if separate && line.starts_with("running ") {
+                    if running_line.is_some() || saw_summary {
+                        return Err(mixed());
+                    }
+                    running_line = Some(line);
+                    continue;
+                }
+                if line.starts_with("test result:") {
+                    saw_summary = true;
+                    continue;
+                }
+                if let Some((id, status)) = line
+                    .strip_prefix("test ")
+                    .and_then(|s| s.split_once(" ... "))
+                {
+                    if saw_summary {
+                        return Err(invalid("test outcome follows terminal summary"));
+                    }
+                    if separate && running_line.is_none() {
+                        return Err(mixed());
+                    }
+                    match status {
+                        "ok" => passed += 1,
+                        "FAILED" => failed += 1,
+                        s if s == "ignored" || s.starts_with("ignored, ") => {
+                            ignored += 1;
+                            observed_ignored.insert(id);
+                        }
+                        _ if separate => return Err(mixed()),
+                        _ => continue,
+                    }
+                    observed.push(id);
+                } else if separate
+                    && let Some(id) = line
+                        .strip_prefix("test ")
+                        .and_then(|rest| rest.strip_suffix(" has been running for over 60 seconds"))
+                {
+                    if running_line.is_none()
+                        || saw_summary
+                        || observed.contains(&id)
+                        || !run.selected_test_ids.iter().any(|selected| selected == id)
+                    {
+                        return Err(invalid("unexpected libtest progress record"));
+                    }
+                } else if separate
+                    && (line.starts_with("test ")
+                        || line.contains(" ... ")
+                        || matches!(line, "ok" | "ignored" | "FAILED")
+                        || line.starts_with("ignored, "))
+                {
+                    return Err(mixed());
+                }
             }
         }
         let mut expected: Vec<_> = run.selected_test_ids.iter().map(String::as_str).collect();
         observed.sort_unstable();
         expected.sort_unstable();
-        if observed != expected {
+        if observed != expected
+            || (log.is_some() && observed.windows(2).any(|pair| pair[0] == pair[1]))
+        {
             return Err(invalid(
                 "test IDs disagree with this executable's selection",
             ));
         }
-        if separate && running_line != Some(running.as_str()) {
+        if log.is_none() && separate && running_line != Some(running.as_str()) {
             return Err(mixed());
         }
         if receipt.include_ignored && ignored != 0 {
@@ -827,6 +895,16 @@ fn validate_executable_runs(
                 ));
             }
         }
+        if log.is_some() {
+            totals.push(Counts {
+                selected: count,
+                executed: passed,
+                passed,
+                failed,
+                ignored,
+            });
+            continue;
+        }
         let rows = parse_result_rows(body)?;
         if !matches!(rows.as_slice(), [row] if (row.passed, row.failed, row.ignored) == (passed, failed, ignored))
         {
@@ -840,15 +918,10 @@ fn validate_executable_runs(
             "unassigned executable output".into(),
         ));
     }
-    Ok(())
+    Ok(totals)
 }
 
-fn validate_counts(
-    receipt: &ProofReceipt,
-    rows: &[Counts],
-    raw: &str,
-    require_listing: bool,
-) -> Result<(), ProofError> {
+fn validate_counts(receipt: &ProofReceipt, rows: &[Counts]) -> Result<(), ProofError> {
     if receipt.counts.selected == 0 {
         return Err(ProofError::ZeroSelection("receipt".into()));
     }
@@ -876,7 +949,7 @@ fn validate_counts(
             receipt.counts.executed, receipt.counts.passed, receipt.counts.failed
         )));
     }
-    if rows.is_empty() || !raw.contains("test result:") {
+    if rows.is_empty() {
         return Err(ProofError::InconsistentReceipt(
             "missing/truncated terminal test result".into(),
         ));
@@ -903,7 +976,6 @@ fn validate_counts(
             detail: format!("{failed} failed in raw output"),
         });
     }
-    validate_executable_runs(receipt, raw, require_listing)?;
     if receipt.counts.executed == 0 {
         if receipt.counts.ignored > 0 && !receipt.include_ignored {
             return Err(ProofError::IgnoredOnly("receipt".into()));
@@ -1041,13 +1113,50 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
     let mut raw = String::new();
     let mut child_code = Some(0);
     let mut binary_stdout = false;
+    let uncaptured =
+        parsed.nocapture || std::env::var_os("RUST_TEST_NOCAPTURE").is_some_and(|v| v != "0");
+    let mut logged_rows = Vec::new();
+    let mut log_read_error = None;
     let args = harness_args(&parsed, spec.include_ignored);
     let mut runs = Vec::new();
     for exe in &used_exes {
         let start = raw.len();
         raw.push_str(&format!("$ {} --ignored --list\n", exe.display()));
         raw.push_str(&ignored_listings[exe]);
-        let output = capture(&exe.display().to_string(), &args, &spec.root)?;
+        let mut actual_args = args.clone();
+        let logfile = if uncaptured {
+            let file =
+                tempfile::NamedTempFile::new().map_err(|err| ProofError::Io(err.to_string()))?;
+            actual_args.extend(["--logfile".into(), file.path().display().to_string()]);
+            Some(file)
+        } else {
+            None
+        };
+        let output = capture(&exe.display().to_string(), &actual_args, &spec.root)?;
+        let outcome_log = logfile
+            .as_ref()
+            .and_then(|file| match std::fs::read(file.path()) {
+                Ok(bytes) => Some(Diagnostic::from(bytes)),
+                Err(err) => {
+                    log_read_error = Some(err);
+                    None
+                }
+            });
+        if let Some(Diagnostic::Text(text)) = &outcome_log {
+            // Propagate invalid logs only after retaining the attempt's streams.
+            logged_rows.push(logfile_outcomes(text).map(|rows| {
+                let selected = rows.len();
+                let ignored = rows.iter().filter(|(_, ignored)| *ignored).count();
+                let passed = selected - ignored;
+                Counts {
+                    selected,
+                    passed,
+                    failed: 0,
+                    ignored,
+                    executed: passed,
+                }
+            }));
+        }
         let code = output.status.code();
         let (stdout, non_utf8_stdout) = match String::from_utf8(output.stdout) {
             Ok(text) => (text, None),
@@ -1058,15 +1167,17 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             exit_code: code,
             abnormal_status: code.is_none().then(|| output.status.to_string()),
             stderr: output.stderr.into(),
+            outcome_log,
             non_utf8_stdout,
         };
         let json = serde_json::to_string(&record).map_err(|err| ProofError::Io(err.to_string()))?;
         raw.push_str(&format!(
             "$ {} {}\n{PROCESS_PREFIX}{json}\n{stdout}",
             exe.display(),
-            args.join(" ")
+            actual_args.join(" ")
         ));
         runs.push(ExecutableRun {
+            logfile: logfile.map(|file| file.path().display().to_string()),
             listed_ignored_ids: Some(
                 selected
                     .iter()
@@ -1105,13 +1216,23 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             detail: format!("raw output retained at {}", spec.raw_output_path.display()),
         });
     }
-    if binary_stdout {
+    if let Some(err) = log_read_error {
+        return Err(ProofError::Io(format!(
+            "reading libtest logfile: {err}; raw output retained at {}",
+            spec.raw_output_path.display()
+        )));
+    }
+    if !uncaptured && binary_stdout {
         return Err(ProofError::UnsupportedHarness(format!(
             "non-UTF-8 libtest stdout retained at {}",
             spec.raw_output_path.display()
         )));
     }
-    let rows = parse_result_rows(&raw)?;
+    let rows = if uncaptured {
+        logged_rows.into_iter().collect::<Result<_, _>>()?
+    } else {
+        parse_result_rows(&raw)?
+    };
     let (passed, failed, ignored) = total_counts(&rows)?;
     let (_, toolchain_out) =
         run_capture("rustc", &["--version".into()], &spec.root).unwrap_or((None, String::new()));

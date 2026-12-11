@@ -598,8 +598,8 @@ enum ProofAction {
         /// Unused receipt JSON path (defaults to <out>/proof-receipt.json).
         #[arg(long)]
         ledger: Option<std::path::PathBuf>,
-        /// Override the exercised `cargo test ...` command. Standalone diagnostics are allowed.
-        /// Split or ambiguous outcome lines prevent a receipt.
+        /// Override the exercised `cargo test ...` command. Uncaptured runs retain diagnostics and use libtest --logfile for named outcomes.
+        /// Captured runs require complete libtest stdout outcomes.
         #[arg(long)]
         command: Option<String>,
     },

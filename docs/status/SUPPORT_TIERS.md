@@ -107,14 +107,20 @@ Executed proof forwards the requested harness arguments and inherits
 `RUST_TEST_NOCAPTURE`. Each new raw run section stores the process exit
 code and stderr in a single JSON metadata line followed by stdout. An
 abnormal termination without an exit code retains the OS status description.
-Non-UTF-8 stderr or stdout is preserved as bytes. Only complete libtest
-stdout records can support a passing receipt. Diagnostics on stderr are
-allowed, including lines that resemble outcomes. Standalone diagnostic text
-on stdout contributes no outcome. Libtest’s 60-second notice for a selected,
-unfinished test also contributes no outcome. Split or ambiguous status records
-are retained for diagnosis and cannot support a receipt. This can happen
-even with normal capture when tests or subprocesses write directly to stdout.
-Historical combined logs retain their existing validation rules.
+Non-UTF-8 stderr or stdout is preserved as bytes. For uncaptured runs the
+runner adds libtest’s `--logfile` to the executable invocation and retains
+the file contents in the process record. Named outcomes come from that file.
+Both console streams can contain diagnostic text, including split lines or
+text resembling harness results. Validation checks the child exit status,
+the selected names and the listed ignore intent. A successful receipt needs
+one supported logfile record for each selection. Libtest on Rust 1.95
+supports this deprecated option. A harness that cannot supply the log
+cannot produce an uncaptured receipt.
+
+With capture enabled, proof still requires complete stdout outcome records.
+Direct or subprocess writes can split those records and prevent a receipt.
+Historical receipts use their recorded format. Revalidation checks consistency
+of retained local evidence.
 
 Executed addendum (#1058 Gate A2, Batch 1): the executed suite (xtask test
 package_wide_executed, test_batch1_package_wide_rows_execute_with_nonzero_counts)

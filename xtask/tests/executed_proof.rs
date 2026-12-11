@@ -483,6 +483,20 @@ fn listed_ignore_intent_is_checked_in_each_run_mode() {
     .unwrap();
 
     for include_ignored in [false, true] {
+        let uncaptured = run_executed_proof(&ProofSpec {
+            root: root.into(),
+            command: "cargo test -p intent --lib -- --nocapture".into(),
+            raw_output_path: root.join(format!("uncaptured-{include_ignored}.log")),
+            include_ignored,
+        })
+        .unwrap();
+        assert_eq!(
+            uncaptured.counts.passed,
+            if include_ignored { 2 } else { 1 }
+        );
+        uncaptured
+            .validate_ignore_intent(&std::fs::read_to_string(&uncaptured.raw_output_ref).unwrap())
+            .unwrap();
         let receipt = run_executed_proof(&ProofSpec {
             root: root.into(),
             command: "cargo test -p intent --lib".into(),
@@ -711,7 +725,7 @@ fn progress_and_legacy_startup_diagnostics_are_not_outcomes() {
 }
 
 #[test]
-fn proof_cli_separates_process_streams_and_refuses_mixed_stdout() {
+fn proof_cli_keeps_uncaptured_diagnostics_separate_from_named_outcomes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir(root.join("src")).unwrap();
@@ -731,17 +745,21 @@ use std::io::Write;
 #[test] fn raw_err() { writeln!(std::io::stderr(), "test pretend ... ok").unwrap(); }
 #[test] fn raw_out() { writeln!(std::io::stdout(), "direct diagnostic").unwrap(); }
 #[test] fn subprocess() { assert!(std::process::Command::new("rustc").arg("--version").status().unwrap().success()); }
+#[test] fn decoy() { println!("test decoy ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out"); }
+#[test] fn failing_decoy() { println!("test failing_decoy ... ok"); panic!("actual failure"); }
+#[test] fn group_active() { print!("ignored"); }
+#[test] #[ignore="multi word reason"] fn group_ignored() {}
 #[test] fn exits() { println!("before exit"); eprintln!("stderr before exit"); std::process::exit(7); }
 #[test] fn binary() { std::io::stdout().write_all(&[255]).unwrap(); }
 "#).unwrap();
     for threads in ["1", "2"] {
         for (name, flag, env_on, success, diagnostic) in [
             ("two_", false, false, true, ""),
-            ("two_", true, false, threads == "2", "parallel diagnostic"),
+            ("two_", true, false, true, "parallel diagnostic"),
             ("progress", false, false, true, ""),
             ("status_word", false, false, true, ""),
-            ("progress", true, false, false, "progress "),
-            ("status_word", false, true, false, "ignored"),
+            ("progress", true, false, true, "progress "),
+            ("status_word", false, true, true, "ignored"),
             (
                 "err_print",
                 true,
@@ -759,6 +777,18 @@ use std::io::Write;
             ("raw_err", false, false, true, "test pretend ... ok"),
             ("raw_out", false, false, threads == "2", "direct diagnostic"),
             ("subprocess", false, false, threads == "2", "rustc "),
+            ("decoy", true, false, true, "test decoy ... FAILED"),
+            (
+                "failing_decoy",
+                true,
+                false,
+                false,
+                "test failing_decoy ... ok",
+            ),
+            ("group_", true, false, true, ""),
+            ("raw_out", true, false, true, "direct diagnostic"),
+            ("subprocess", true, false, true, "rustc "),
+            ("binary", true, false, true, ""),
             ("exits", true, false, false, "stderr before exit"),
             ("binary", false, false, false, ""),
         ] {
@@ -767,10 +797,10 @@ use std::io::Write;
                 "cargo test --manifest-path {} --lib {name}",
                 manifest.display()
             );
-            if name != "two_" || flag {
+            if !matches!(name, "group_" | "two_") || flag {
                 requested.push_str(" --");
             }
-            if name != "two_" {
+            if !matches!(name, "group_" | "two_") {
                 requested.push_str(" --exact");
             }
             if flag {
@@ -795,12 +825,52 @@ use std::io::Write;
             let (_, record) = raw.split_once("\n@process ").unwrap();
             let (record, stdout) = record.split_once('\n').unwrap();
             let record: serde_json::Value = serde_json::from_str(record).unwrap();
-            assert_eq!(record["exit_code"], if name == "exits" { 7 } else { 0 });
+            assert_eq!(
+                record["exit_code"],
+                match name {
+                    "exits" => 7,
+                    "failing_decoy" => 101,
+                    _ => 0,
+                }
+            );
             let receipt = out.join("proof-receipt.json");
             assert_eq!(receipt.exists(), success);
             if success {
                 let saved = xtask::proof::read_receipt(&receipt).unwrap();
                 assert_eq!(saved.counts.passed, if name == "two_" { 2 } else { 1 });
+                if name == "group_" {
+                    assert_eq!(saved.counts.ignored, 1);
+                    let mut missing_inventory = saved.clone();
+                    missing_inventory.runs.as_mut().unwrap()[0].listed_ignored_ids = None;
+                    assert!(missing_inventory.validate_against_output(&raw).is_err());
+                    let log = record["outcome_log"].as_str().unwrap();
+                    for replacement in [
+                        "",
+                        "ok group_active\n",
+                        "ok group_active\nok group_active\n",
+                        "ok group_ignored\nignored group_active\n",
+                        "failed group_active\nignored group_ignored\n",
+                        "ok group_active\nignored missing\n",
+                    ] {
+                        let edited = raw.replacen(
+                            &serde_json::to_string(log).unwrap(),
+                            &serde_json::to_string(replacement).unwrap(),
+                            1,
+                        );
+                        let mut control = saved.clone();
+                        control.runs.as_mut().unwrap()[0].output_bytes = edited.len();
+                        control.raw_output_sha256 =
+                            format!("{:x}", Sha256::digest(edited.as_bytes()));
+                        assert!(
+                            control.validate_against_output(&edited).is_err(),
+                            "{replacement}"
+                        );
+                        assert!(
+                            control.validate_ignore_intent(&edited).is_err(),
+                            "{replacement}"
+                        );
+                    }
+                }
                 if name == "raw_err" {
                     let edited = raw.replace("\"exit_code\":0", "\"exit_code\":7");
                     let mut contradictory = saved.clone();
@@ -822,12 +892,18 @@ use std::io::Write;
                         .unwrap()
                         .success()
                 );
-                if matches!(name, "two_" | "raw_out" | "subprocess") {
+                if matches!(
+                    name,
+                    "two_" | "raw_out" | "subprocess" | "status_word" | "progress" | "decoy"
+                ) {
                     assert!(stdout.contains(diagnostic));
                 } else if !diagnostic.is_empty() {
                     assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
                     assert!(!stdout.contains(diagnostic));
                 }
+            } else if name == "failing_decoy" {
+                assert!(stdout.contains(diagnostic));
+                assert_eq!(record["outcome_log"], "failed failing_decoy\n");
             } else if name == "exits" {
                 assert!(err.contains("exit Some(7)") && stdout.contains("before exit"));
                 assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
