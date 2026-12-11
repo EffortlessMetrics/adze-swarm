@@ -719,20 +719,6 @@ fn validate_executable_runs(
                 saw_summary = true;
                 continue;
             }
-            if separate
-                && let Some(id) = line
-                    .strip_prefix("test ")
-                    .and_then(|rest| rest.strip_suffix(" has been running for over 60 seconds"))
-            {
-                if running_line.is_none()
-                    || saw_summary
-                    || observed.contains(&id)
-                    || !run.selected_test_ids.iter().any(|selected| selected == id)
-                {
-                    return Err(invalid("unexpected libtest progress record"));
-                }
-                continue;
-            }
             if let Some((id, status)) = line
                 .strip_prefix("test ")
                 .and_then(|s| s.split_once(" ... "))
@@ -754,6 +740,18 @@ fn validate_executable_runs(
                     _ => continue,
                 }
                 observed.push(id);
+            } else if separate
+                && let Some(id) = line
+                    .strip_prefix("test ")
+                    .and_then(|rest| rest.strip_suffix(" has been running for over 60 seconds"))
+            {
+                if running_line.is_none()
+                    || saw_summary
+                    || observed.contains(&id)
+                    || !run.selected_test_ids.iter().any(|selected| selected == id)
+                {
+                    return Err(invalid("unexpected libtest progress record"));
+                }
             } else if separate
                 && (line.starts_with("test ")
                     || line.contains(" ... ")

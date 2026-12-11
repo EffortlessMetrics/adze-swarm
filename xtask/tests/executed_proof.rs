@@ -478,7 +478,7 @@ fn listed_ignore_intent_is_checked_in_each_run_mode() {
     .unwrap();
     std::fs::write(
         root.join("src/lib.rs"),
-        "#[test] fn active() {}\n#[test] #[ignore = \"waiting ... for fixture\"] fn deferred() {}\n",
+        "#[test] fn active() {}\n#[test] #[ignore = \"waiting ... fixture has been running for over 60 seconds\"] fn deferred() {}\n",
     )
     .unwrap();
 
