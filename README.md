@@ -7,7 +7,8 @@ returns values of the types you defined.
 
 ## Try the starter
 
-Run these commands from the root of an Adze checkout, which pins Rust 1.95.0.
+Run these commands from the root of the
+[adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm), which pins Rust 1.95.0.
 Use a project name other than `calc` if that directory is already in use.
 
 ```bash

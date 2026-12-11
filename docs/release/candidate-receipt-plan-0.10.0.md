@@ -141,10 +141,9 @@ cargo run -q -p xtask -- promotion-packet --source $C \
 git diff --stat docs/release/     # expect only packet .md/.json + this plan's receipt appendix
 ```
 
-Current packet at authoring selects `d3c04f57` (packet commit = same) —
-regenerating at $C=d2791474 or later supersedes it; never hand-edit
-`promotion-packet-0.10.0.{md,json}`. Attach receipts (§2–§5 artifacts)
-before `--check`; packet with `No receipts attached` cannot satisfy C1/C2.
+Generate both packet files with the command above. For each receipt from
+§2–§5, pass the same `--receipt <file>` to generation and verification.
+A packet with no receipts attached cannot satisfy C1/C2.
 
 ## 7. Landing sequence (parent executes, #1028)
 
@@ -157,8 +156,12 @@ relaxation, no public promotion/tag/publish in this plan (#325 audit-only).
 
 ## 8. Focused proof for this docs slice
 
+From the checkout root, run the `--check` command in the committed packet's
+[Regeneration section](promotion-packet-0.10.0.md#regeneration). It includes
+the swarm source, public target and any receipt arguments used for that packet.
+The check compares the committed Markdown and JSON, ignoring only the field
+that records the commit where the packet was generated.
+
 ```bash
-cargo run -q -p xtask -- promotion-packet --source d3c04f57f93f3c1616643e41c6e8ac2b1587f702 \
-  --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 --version 0.10.0 --check
 ./scripts/fmt-workspace.sh --check   # docs-only: expect no Rust fmt delta
 ```
