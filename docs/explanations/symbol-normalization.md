@@ -123,11 +123,14 @@ cargo test -p adze-ir --test normalization_doc_contract
 
 ## Error Handling
 
-`Grammar::normalize(&mut self) -> Vec<Rule>` cannot fail by signature.
-The one failure mode today is the helper-ID overflow described above,
-which panics (debug) or wraps (release) instead of returning an error;
-[#978](https://github.com/EffortlessMetrics/adze-swarm/issues/978) tracks
-making that a typed error. `FirstFollowSets::compute(&Grammar)` and
+`Grammar::try_normalize` returns a `GrammarError` and leaves the grammar
+unchanged on failure. For example, it returns `SymbolSpaceExhausted` when
+a helper needs a symbol ID and none is free, or `AliasOnExpandedSequence`
+when an alias targets a sequence that expands to two children. The legacy
+`Grammar::normalize(&mut self) -> Vec<Rule>` calls `try_normalize` and
+panics if it returns an error.
+
+`FirstFollowSets::compute(&Grammar)` and
 `compute_normalized(&mut Grammar)` return typed `GLRError`s for
 set-computation problems.
 
