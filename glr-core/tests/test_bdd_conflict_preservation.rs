@@ -43,22 +43,22 @@ fn scenario_1_detect_shift_reduce_conflicts() {
     // THEN shift/reduce conflicts are detected in the parse table
     let analysis = analyze_conflicts(&parse_table);
 
-    println!("\n=== Scenario 1: Conflict Detection ===");
-    println!("Total conflicts: {}", analysis.total_conflicts);
-    println!(
+    eprintln!("\n=== Scenario 1: Conflict Detection ===");
+    eprintln!("Total conflicts: {}", analysis.total_conflicts);
+    eprintln!(
         "Shift/reduce conflicts: {}",
         analysis.shift_reduce_conflicts
     );
-    println!(
+    eprintln!(
         "Reduce/reduce conflicts: {}",
         analysis.reduce_reduce_conflicts
     );
 
     // AND the conflicts are reported with state and symbol information
     for (state, sym, actions) in &analysis.conflict_details {
-        println!("\nConflict in state {}, symbol {}:", state, sym);
+        eprintln!("\nConflict in state {}, symbol {}:", state, sym);
         for (i, action) in actions.iter().enumerate() {
-            println!("  [{}] {:?}", i, action);
+            eprintln!("  [{}] {:?}", i, action);
         }
     }
 
