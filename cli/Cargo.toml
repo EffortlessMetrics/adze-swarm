@@ -13,7 +13,7 @@ readme = "README.md"
 publish = true
 keywords = ["parsing", "codegen", "grammar", "cli"]
 categories = ["command-line-utilities", "development-tools"]
-include = ["Cargo.toml", "LICENSE*", "README*", "src/**", "tests/**"]
+include = ["Cargo.toml", "LICENSE*", "README*", "src/**", "tests/**", "!tests/readme_quickstart.rs"]
 
 [[bin]]
 name = "adze"
