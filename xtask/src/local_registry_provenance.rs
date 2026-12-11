@@ -110,6 +110,11 @@ struct Receipt {
     release_graph_authority: &'static str,
     ordered_crates: Vec<String>,
     archive_preparation_complete: bool,
+    /// Set after the verified registry view and fresh install home are ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_install_index: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    install_lock_artifacts: Vec<Artifact>,
     source: Option<Source>,
     archives: Vec<Archive>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,6 +209,8 @@ impl Provenance {
                 release_graph_authority: crate::release_graph::ARTIFACT_PATH,
                 ordered_crates: ordered_crates.to_vec(),
                 archive_preparation_complete: false,
+                verified_install_index: None,
+                install_lock_artifacts: Vec::new(),
                 source: None,
                 archives: Vec::new(),
                 installed_image_observation: None,
@@ -395,7 +402,8 @@ impl Provenance {
         name: &str,
         version: &str,
         packaged: &Path,
-        transform: impl FnOnce(&Path) -> Result<()>,
+        install_index: Option<&str>,
+        transform: impl FnOnce(&Path, Option<&str>) -> Result<()>,
     ) -> Result<PreparedArchive> {
         let archive_root = format!("{name}-{version}");
         single_component(&archive_root)?;
@@ -442,11 +450,48 @@ impl Provenance {
             .join(version)
             .join("download");
         copy_new(&original, &download)?;
-        transform(&download)?;
+        let lock = if let Some(index) = install_index {
+            let finalized = self.receipt.archives[..slot]
+                .iter()
+                .map(|a| {
+                    anyhow::ensure!(
+                        a.state == "indexed_from_served_manifest" && a.version == version,
+                        "dependency archive not finalized: {}",
+                        a.name
+                    );
+                    Ok((
+                        a.name.clone(),
+                        a.served
+                            .as_ref()
+                            .context("missing finalized archive")?
+                            .sha256
+                            .clone(),
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            Some(super::install_lock::prepare(
+                &fs::read_to_string(before_root.join("Cargo.lock"))
+                    .context("reading original install root Cargo.lock")?,
+                name,
+                version,
+                index,
+                &self.receipt.ordered_crates,
+                &finalized,
+            )?)
+        } else {
+            None
+        };
+        transform(&download, lock.as_ref().map(|l| l.contents.as_str()))?;
         let extracted = extract_archive(&download, &archive_root)?;
         let served_root = extracted.path().join(&archive_root);
         let after_files = file_inventory(&served_root)?;
-        let changes = manifest_only_changes(&before_files, &after_files)?;
+        if let Some(lock) = &lock {
+            anyhow::ensure!(
+                fs::read(served_root.join("Cargo.lock"))? == lock.contents.as_bytes(),
+                "served CLI archive lacks the exact prepared lock"
+            );
+        }
+        let changes = approved_changes(&before_files, &after_files, lock.is_some())?;
         let served_members = self.write_json(
             &format!("metadata/{archive_root}/served-files.json"),
             &after_files,
@@ -459,6 +504,10 @@ impl Provenance {
         let served = self.artifact(&download)?;
         let checksum = served.sha256.clone();
         let record = &mut self.receipt.archives[slot];
+        if lock.is_some() {
+            record.transformation = "exact-version registry manifest and install-root lock prepared from finalized dependency archives";
+            record.lock_claim = "prepared served lock bytes verified against finalized dependency archive identities";
+        }
         record.served_members = Some(served_members);
         record.served_manifest = Some(served_manifest);
         record.served = Some(served);
@@ -514,6 +563,13 @@ impl Provenance {
                 }
             }
         }
+        for recorded in &self.receipt.install_lock_artifacts {
+            anyhow::ensure!(
+                self.artifact(&self.root.join(&recorded.path))? == *recorded,
+                "preserved install lock evidence changed: {}",
+                recorded.path
+            );
+        }
         for archive in &self.receipt.archives {
             for recorded in [
                 &archive.original,
@@ -535,6 +591,116 @@ impl Provenance {
             }
         }
         Ok(())
+    }
+
+    /// Join the in-memory packaging receipt to canonical archive and index roles.
+    /// Install consumes private copies; the retained evidence remains independently checkable.
+    pub(super) fn stage_install_archives(
+        &self,
+        published: &[super::PublishedCrate],
+        site: &Path,
+    ) -> Result<()> {
+        let receipt = &self.receipt;
+        let names = &receipt.ordered_crates;
+        anyhow::ensure!(
+            receipt.archive_preparation_complete
+                && receipt
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.checked_after_packaging)
+                && !names.is_empty()
+                && names.len() == published.len()
+                && names.len() == receipt.archives.len(),
+            "incomplete install archive inventory"
+        );
+        for ((name, archive), package) in names.iter().zip(&receipt.archives).zip(published) {
+            let version = &receipt.selected_version;
+            anyhow::ensure!(
+                name == &archive.name
+                    && name == &package.name
+                    && version == &archive.version
+                    && version == &package.version
+                    && archive.state == "indexed_from_served_manifest",
+                "install archive identity disagrees for {name}"
+            );
+            single_component(name)?;
+            single_component(version)?;
+            anyhow::ensure!(name.is_ascii(), "invalid sparse-index name {name}");
+            let original_path = format!("original/{name}-{version}.crate");
+            let served_path = format!("registry/crates/{name}/{version}/download");
+            let index_path = super::sparse_index_file(Path::new("registry/index"), name);
+            self.required_install_artifact(archive.original.as_ref(), &original_path)?;
+            let served = self.required_install_artifact(archive.served.as_ref(), &served_path)?;
+            let index = self.required_install_artifact(
+                archive.sparse_index.as_ref(),
+                &path_text(&index_path)?,
+            )?;
+            for record in [served, index] {
+                let dest = site.join(Path::new(&record.path).strip_prefix("registry")?);
+                copy_new(&self.root.join(&record.path), &dest)?;
+                anyhow::ensure!(
+                    sha256_hex_file(&dest)? == record.sha256,
+                    "install copy changed: {}",
+                    record.path
+                );
+            }
+            let index_copy = site.join(index_path.strip_prefix("registry")?);
+            #[derive(serde::Deserialize)]
+            struct IndexIdentity {
+                name: String,
+                vers: String,
+                cksum: String,
+            }
+            let row: IndexIdentity = serde_json::from_reader(File::open(index_copy)?)
+                .with_context(|| format!("invalid sparse-index identity for {name}"))?;
+            anyhow::ensure!(
+                row.name == *name
+                    && row.vers == *version
+                    && row.cksum == served.sha256
+                    && package.checksum == served.sha256,
+                "sparse index or published checksum disagrees with served archive {name}-{version}"
+            );
+        }
+        self.verify_archive_artifacts()
+    }
+
+    pub(super) fn record_install_index(&mut self, url: &str) -> Result<()> {
+        self.receipt.install_lock_artifacts = [
+            "original.Cargo.lock",
+            "served.Cargo.lock",
+            "request.json",
+            "metadata.json",
+            "stderr.log",
+            "status.json",
+            "verified.json",
+        ]
+        .iter()
+        .map(|name| self.artifact(&self.root.join("install-lock").join(name)))
+        .collect::<Result<_>>()?;
+        self.receipt.verified_install_index = Some(url.to_owned());
+        self.stage("cargo_install_unqualified")
+    }
+
+    fn required_install_artifact<'a>(
+        &self,
+        record: Option<&'a Artifact>,
+        expected: &str,
+    ) -> Result<&'a Artifact> {
+        let record = record.with_context(|| format!("missing install artifact {expected}"))?;
+        anyhow::ensure!(
+            record.path == expected,
+            "wrong install artifact path for {expected}"
+        );
+        let path = self.root.join(expected);
+        anyhow::ensure!(
+            fs::symlink_metadata(&path)?.is_file(),
+            "expected regular file {expected}"
+        );
+        anyhow::ensure!(
+            self.artifact(&path)? == *record,
+            "install artifact changed: {expected}"
+        );
+        Ok(record)
     }
 
     pub(super) fn record_installed_image(
@@ -806,9 +972,18 @@ fn extract_archive(archive: &Path, expected_root: &str) -> Result<TempDir> {
     Ok(extracted)
 }
 
+#[cfg(test)]
 fn manifest_only_changes(
     before: &BTreeMap<String, FileIdentity>,
     after: &BTreeMap<String, FileIdentity>,
+) -> Result<Vec<MemberChange>> {
+    approved_changes(before, after, false)
+}
+
+fn approved_changes(
+    before: &BTreeMap<String, FileIdentity>,
+    after: &BTreeMap<String, FileIdentity>,
+    prepared_lock: bool,
 ) -> Result<Vec<MemberChange>> {
     if before.keys().ne(after.keys()) {
         bail!("local-registry transformation added or removed archive members");
@@ -817,14 +992,19 @@ fn manifest_only_changes(
     for (member, previous) in before {
         let current = &after[member];
         if current != previous {
-            if member != "Cargo.toml" || previous.unix_mode != current.unix_mode {
+            let lock = prepared_lock && member == "Cargo.lock";
+            if (!lock && member != "Cargo.toml") || previous.unix_mode != current.unix_mode {
                 bail!("local-registry transformation changed unapproved member `{member}`");
             }
             changes.push(MemberChange {
                 member: member.clone(),
                 before_sha256: previous.sha256.clone(),
                 after_sha256: current.sha256.clone(),
-                reason: "existing local-registry exact-version manifest rewrite",
+                reason: if lock {
+                    "prepared install-root registry source and checksums"
+                } else {
+                    "existing local-registry exact-version manifest rewrite"
+                },
             });
         }
     }

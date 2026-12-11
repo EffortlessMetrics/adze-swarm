@@ -24,6 +24,7 @@ syn = { workspace = true, features = ["visit"] }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 toml = "0.8"
+toml_edit = "0.22"
 globset = "0.4"
 semver = "1.0"
 
