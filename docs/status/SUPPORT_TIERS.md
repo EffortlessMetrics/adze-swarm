@@ -1,7 +1,7 @@
 # Support Tiers and Proof Surface
 
-**Last updated:** 2026-11-03
-**Update scope:** CLI dynamic-mode refusal command and claim plus the package-wide enumeration addendum (#1058); this date does not requalify the other proof rows.
+**Last updated:** 2026-12-11
+**Update scope:** Per-executable outcomes, retained ignore intent, and historical validation for executed-proof receipts (#1058). Other proof rows retain their previous qualification dates.
 **Source of truth for:** README feature claims, `docs/status/KNOWN_RED.md`, and CI expectations.
 
 For a release-readable summary of the most common product claims, see
@@ -125,7 +125,13 @@ cannot produce an uncaptured receipt.
 Capture remains the default. With capture enabled, proof requires complete
 stdout outcome records.
 Direct or subprocess writes can split those records and prevent a receipt.
-Historical receipts use their recorded format. Revalidation checks consistency
+Historical receipts use their recorded format. Run
+`cargo xtask proof validate --receipt <receipt.json> --require-ignore-intent`
+to require a retained pre-run ignored listing and selected ignored IDs for each
+executable. A historical receipt missing either must be regenerated with
+`cargo xtask proof run --command "<original cargo test command>" --out <fresh-dir>`
+for strict validation. A valid legacy single-target
+receipt can still pass default validation. Revalidation checks consistency
 of retained local evidence.
 
 Executed addendum (#1058 Gate A2, Batch 1): the executed suite (xtask test

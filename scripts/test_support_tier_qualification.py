@@ -37,7 +37,7 @@ argv = sys.argv[1:]
 with Path(os.environ["QUALIFICATION_CALLS"]).open("a", encoding="utf-8") as log:
     log.write(json.dumps(argv) + "\n")
 case = os.environ["QUALIFICATION_CASE"]
-validator = "support_tier_proof_commands" in argv
+validator = any(target in argv for target in ("support_tier_proof_commands", "executed_proof", "proof_receipts"))
 summary = os.environ["QUALIFICATION_SUMMARY"]
 if argv[0] == "clippy":
     if (validator and case == "validator_lint") or (not validator and case == "core_lint"):
@@ -130,6 +130,62 @@ class SupportedQualificationControls(unittest.TestCase):
             )
             recorded = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
             return result, recorded
+
+    def test_receipt_selector_manifest_docs_and_shallow_ranges(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+            def git(*args, cwd=repo):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                     "-c", "commit.gpgSign=false", *args], cwd=cwd, text=True,
+                ).strip()
+
+            git("init", "-q")
+            (repo / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/run-required-test.py", repo / "scripts")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            cargo = root / "cargo"
+            cargo.write_text(FAKE_CARGO, encoding="utf-8")
+            cargo.chmod(0o755)
+            event = root / "event.json"
+            calls = root / "calls.jsonl"
+            expected = [
+                ["test", "--locked", "-p", "xtask", "--test", target, "--", *action]
+                for target in ("executed_proof", "proof_receipts")
+                for action in (["--list"], ["--format", "pretty"])
+            ]
+
+            def check(checkout, base, selected):
+                calls.write_text("")
+                event.write_text(json.dumps({"merge_group": {
+                    "base_sha": base, "head_sha": git("rev-parse", "HEAD", cwd=checkout),
+                }}))
+                subprocess.run(
+                    ["bash", ROOT / "scripts/check-proof-receipt-targets.sh"], cwd=checkout,
+                    env={**os.environ, "GITHUB_EVENT_PATH": str(event),
+                         "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                         "QUALIFICATION_CALLS": str(calls), "QUALIFICATION_CASE": "success",
+                         "QUALIFICATION_SUMMARY": SUMMARY}, check=True, timeout=20,
+                )
+                self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
+                                 expected if selected else [])
+
+            for path in ("tool/Cargo.toml", "crates/common-type-ops-core/Cargo.toml", "tool/README.md"):
+                with self.subTest(path=path):
+                    base = git("rev-parse", "HEAD")
+                    file = repo / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text("fixture\n")
+                    git("add", path)
+                    git("commit", "-qm", path)
+                    check(repo, base, file.name == "Cargo.toml")
+            shallow = root / "shallow"
+            git("clone", "-q", "--depth=1", repo.as_uri(), str(shallow))
+            self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=shallow), "true")
+            check(shallow, base, True)
 
     def test_complete_target_runs_once_and_original_core_commands_survive(self):
         result, calls = self.run_case("success")

@@ -7,12 +7,13 @@ head=$(jq -er '.merge_group.head_sha' "$GITHUB_EVENT_PATH")
   { echo 'Invalid merge-group range or checkout.' >&2; exit 1; }
 # A shallow checkout may lack the event base. Only a proven, nonempty
 # ancestry range can establish that the relevant paths were unchanged.
+# Include every Cargo manifest so new or renamed path dependencies are covered.
 if [[ $base == "$head" ]] || ! git merge-base --is-ancestor "$base" "$head"; then
   echo 'Distinct base ancestry unverified; running both focused suites.' >&2
 elif git diff --quiet --no-renames "$base" "$head" -- \
-  Cargo.toml Cargo.lock .cargo rust-toolchain.toml justfile \
+  ':(glob)**/Cargo.toml' Cargo.lock .cargo rust-toolchain.toml justfile \
   .github/workflows/em-ci-routed-rust.yml \
-  xtask/src/{cargo_flags,executed_proof,proof,lib,main}.rs xtask/Cargo.toml \
+  xtask/src/{cargo_flags,executed_proof,proof,lib,main}.rs \
   xtask/tests/{executed_proof,proof_receipts}.rs \
   scripts/{ci-supported.sh,check-proof-receipt-targets.sh,run-required-test.py} \
   scripts/lib/required-test-output.sh; then
