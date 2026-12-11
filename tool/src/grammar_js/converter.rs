@@ -46,7 +46,7 @@ pub struct GrammarJsConverter {
     next_production_id: usize,
     next_field_id: usize,
     fields: IndexMap<FieldId, String>,
-    capacity_error: Option<String>,
+    capacity_error: Option<anyhow::Error>,
 }
 
 impl GrammarJsConverter {
@@ -71,7 +71,7 @@ impl GrammarJsConverter {
             }
             _ => {
                 self.capacity_error.get_or_insert_with(|| {
-                    format!(
+                    anyhow::anyhow!(
                         "symbol ID space exhausted during grammar.js conversion: {} symbols exceed the SymbolId(u16) domain",
                         self.next_symbol_id
                     )
@@ -89,10 +89,11 @@ impl GrammarJsConverter {
             }
             Err(_) => {
                 self.capacity_error.get_or_insert_with(|| {
-                    format!(
-                        "production ID space exhausted during grammar.js conversion: {} productions exceed the ProductionId(u16) domain",
-                        self.next_production_id
-                    )
+                    anyhow::Error::new(adze_ir::GrammarError::ProductionSpaceExhausted)
+                        .context(format!(
+                            "production ID space exhausted during grammar.js conversion: requested ID {} exceeds maximum {}",
+                            self.next_production_id, u16::MAX
+                        ))
                 });
                 ProductionId(0)
             }
@@ -107,7 +108,7 @@ impl GrammarJsConverter {
             }
             Err(_) => {
                 self.capacity_error.get_or_insert_with(|| {
-                    format!(
+                    anyhow::anyhow!(
                         "field ID space exhausted during grammar.js conversion: {} fields exceed the FieldId(u16) domain",
                         self.next_field_id
                     )
@@ -117,9 +118,9 @@ impl GrammarJsConverter {
         }
     }
 
-    fn check_capacity(&self) -> Result<()> {
-        match &self.capacity_error {
-            Some(message) => anyhow::bail!("{message}"),
+    fn check_capacity(&mut self) -> Result<()> {
+        match self.capacity_error.take() {
+            Some(error) => Err(error),
             None => Ok(()),
         }
     }
@@ -849,7 +850,7 @@ impl GrammarJsConverter {
             Ok(value) => RuleId(value),
             Err(_) => {
                 self.capacity_error.get_or_insert_with(|| {
-                    format!(
+                    anyhow::anyhow!(
                         "rule ID space exhausted during grammar.js conversion: {total_rules} rules exceed the RuleId(u16) domain"
                     )
                 });
@@ -934,6 +935,29 @@ fn is_generated_tuple_field_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_convert_production_limit_returns_typed_error() {
+        let mut source = GrammarJs::new("production_boundary".to_string());
+        source.rules.insert("root".to_string(), JsRule::Blank);
+
+        let mut converter = GrammarJsConverter::new(source.clone());
+        converter.next_production_id = usize::from(u16::MAX);
+        let grammar = converter.convert().expect("last production ID fits");
+        let rule = grammar.rules.values().flatten().next().expect("root rule");
+        assert_eq!(rule.production_id, ProductionId(u16::MAX));
+
+        let mut converter = GrammarJsConverter::new(source);
+        converter.next_production_id = usize::from(u16::MAX) + 1;
+        let err = converter.convert().expect_err("production ID exceeds u16");
+        assert!(
+            matches!(
+                err.downcast_ref::<adze_ir::GrammarError>(),
+                Some(adze_ir::GrammarError::ProductionSpaceExhausted)
+            ),
+            "{err:#}"
+        );
+    }
 
     #[test]
     fn converter_symbol_exhaustion_returns_typed_error_not_panic() {
