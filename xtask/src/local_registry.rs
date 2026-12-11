@@ -530,6 +530,8 @@ impl IsolatedRegistry {
             bail!("starter project parent must be outside the source workspace");
         }
 
+        let parent_path = crate::local_release_command::plain_canonical_path(parent_path);
+
         install
             .verify_image()
             .context("checking installed CLI image before init")?;
@@ -1326,11 +1328,17 @@ fn package_patch_config_args(
 
 fn packaged_manifest_text(crate_path: &Path) -> Result<String> {
     let manifest_member = packaged_manifest_member(crate_path)?;
-    let output = Command::new("tar")
-        .args(["-xOf"])
-        .arg(crate_path)
-        .arg("--")
-        .arg(&manifest_member)
+    // Pass the package basename to tar and let the native launcher resolve
+    // its directory. A bare archive name already resolves in the inherited cwd.
+    let name = crate_path
+        .file_name()
+        .context("packaged crate has no file name")?;
+    let mut tar = Command::new("tar");
+    tar.args(["-xOf"]).arg(name).arg("--").arg(&manifest_member);
+    if let Some(parent) = crate_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tar.current_dir(parent);
+    }
+    let output = tar
         .output()
         .context("extracting Cargo.toml from packaged crate via tar")?;
     if !output.status.success() {
@@ -1666,12 +1674,13 @@ fn repack_crate_with_manifest(
         .with_context(|| format!("missing crate root name for {}", crate_root.display()))?;
 
     let repacked_path = crate_path.with_extension("crate.repacked");
+    // Keep the staged output beside the destination for same-volume replacement.
+    let repacked = File::create(&repacked_path)
+        .with_context(|| format!("creating {}", repacked_path.display()))?;
     let status = Command::new("tar")
-        .args(["-czf"])
-        .arg(&repacked_path)
-        .arg("-C")
-        .arg(extract_dir.path())
-        .arg("--")
+        .current_dir(extract_dir.path())
+        .stdout(repacked)
+        .args(["-czf", "-", "--"])
         .arg(crate_root_name)
         .status()
         .with_context(|| format!("repacking {}", crate_path.display()))?;
@@ -3340,10 +3349,9 @@ adze = "0.10.0"
         let archive = root.join("consumer.crate");
         assert!(
             Command::new("tar")
-                .arg("-czf")
-                .arg(&archive)
-                .arg("-C")
-                .arg(root)
+                .args(["-czf", "-"])
+                .stdout(File::create(&archive).unwrap())
+                .current_dir(root)
                 .arg("isolation-consumer-0.1.0")
                 .status()
                 .unwrap()
@@ -3353,6 +3361,30 @@ adze = "0.10.0"
         let packaged = packaged_manifest_text(&archive).unwrap();
         assert_eq!(packaged, pinned);
         assert!(manifest_isolation_violations(&packaged, &expected).is_empty());
+    }
+
+    #[test]
+    fn test_packaged_manifest_text_accepts_bare_relative_crate_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let member = "bare-fixture-0.1.0";
+        let root = fixture.path().join(member);
+        fs::create_dir(&root).unwrap();
+        let manifest = "[package]\nname='bare-fixture'\nversion='0.1.0'\n";
+        fs::write(root.join("Cargo.toml"), manifest).unwrap();
+
+        let archive = tempfile::Builder::new()
+            .suffix(".crate")
+            .tempfile_in(".")
+            .unwrap();
+        let status = Command::new("tar")
+            .args(["-czf", "-", "--", member])
+            .current_dir(fixture.path())
+            .stdout(archive.reopen().unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let bare = Path::new(archive.path().file_name().unwrap());
+        assert_eq!(packaged_manifest_text(bare).unwrap(), manifest);
     }
 
     #[test]

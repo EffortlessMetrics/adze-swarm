@@ -116,10 +116,9 @@ fn pack_fixture(parent: &Path, archive: &Path, members: &[&str]) {
         }
     }
     let status = Command::new("tar")
-        .arg("-czf")
-        .arg(archive)
-        .arg("-C")
-        .arg(parent)
+        .args(["-czf", "-", "--"])
+        .stdout(fs::File::create(archive).unwrap())
+        .current_dir(parent)
         .args(members)
         .status()
         .unwrap();

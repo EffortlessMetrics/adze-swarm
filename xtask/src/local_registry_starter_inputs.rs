@@ -67,8 +67,9 @@ impl StarterInputs {
             fs::symlink_metadata(project)?.is_dir(),
             "expected an owned starter directory"
         );
-        let project = fs::canonicalize(project)?;
-        let root = fs::canonicalize(root)?;
+        let project =
+            crate::local_release_command::plain_canonical_path(fs::canonicalize(project)?);
+        let root = crate::local_release_command::plain_canonical_path(fs::canonicalize(root)?);
         let directory = root.join("starter-inputs");
         fs::create_dir(&directory)
             .context("starter inputs directory must be new and exclusively owned")?;
