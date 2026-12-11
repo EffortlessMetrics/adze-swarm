@@ -486,6 +486,7 @@ impl IsolatedRegistry {
                 bin,
                 "--version",
                 version,
+                "--message-format=json",
                 "--root",
             ]
             .iter()
@@ -2080,7 +2081,7 @@ mod tests {
         let mut command = fake_server_command(
             r#"import os, pathlib, sys
 args = sys.argv[1:]
-assert args[:-1] == ['install', '--locked', '--registry', 'adze-local', 'adze-cli', '--bin', 'adze fixture', '--version', '0.10.0', '--root'], args
+assert args[:-1] == ['install', '--locked', '--registry', 'adze-local', 'adze-cli', '--bin', 'adze fixture', '--version', '0.10.0', '--message-format=json', '--root'], args
 assert os.environ['CARGO_HOME'] == os.environ['EXPECTED_CARGO_HOME']
 assert os.environ['CARGO_TARGET_DIR'] == os.environ['EXPECTED_TARGET_DIR']
 binary = pathlib.Path(args[-1]) / 'bin' / ('adze fixture.exe' if os.name == 'nt' else 'adze fixture')
