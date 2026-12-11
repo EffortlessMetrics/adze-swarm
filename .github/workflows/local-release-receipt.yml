@@ -141,6 +141,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Check exported receipt against the retained candidate observation
+        id: verify_receipt
         if: ${{ !inputs.dry_run }}
         shell: python
         env:
@@ -172,3 +173,11 @@ jobs:
           path: ${{ steps.evidence.outputs.upload }}
           include-hidden-files: true
           if-no-files-found: error
+
+      - name: Upload Linux receipt export
+        if: ${{ always() && runner.os == 'Linux' && !inputs.dry_run && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: local-release-receipt-${{ inputs.version }}-linux-export-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.evidence.outputs.parent }}/receipt.json
+          if-no-files-found: ${{ steps.verify_receipt.outcome == 'success' && 'error' || 'ignore' }}

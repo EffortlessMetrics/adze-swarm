@@ -120,11 +120,19 @@ enter the full reviewed commit ID in `candidate_sha`, and select version
 is empty. Supply the same `candidate_sha` for both platform receipts. The log
 records the workflow revision and the actual candidate checkout separately.
 
-A Windows real run retains `receipt.json` alongside `adze-release-evidence/`
-in `local-release-receipt-0.10.0-windows-<run-id>-<attempt>`. Inspect the
-harness qualification fields and retained evidence. A failed run uploads available partial
-files, and failures before evidence creation remain in the job log. Selecting
-`dry_run` prints the plan and produces no receipt artifact.
+Download these artifacts from the same real run and attempt:
+
+| Platform | Artifact | Paths inside the downloaded ZIP |
+| --- | --- | --- |
+| Linux | `local-release-receipt-0.10.0` | `journey-observations.json` and the remaining evidence at the root |
+| Linux | `local-release-receipt-0.10.0-linux-export-<run-id>-<attempt>` | `receipt.json` at the root |
+| Windows | `local-release-receipt-0.10.0-windows-<run-id>-<attempt>` | `receipt.json` and `adze-release-evidence/journey-observations.json`, alongside the other files under `adze-release-evidence/` |
+
+On success, the exported receipt and retained journey observation match byte for
+byte. Inspect the qualification fields in that receipt. On failure, inspect the
+job log and any files the harness wrote. A failure before export leaves the
+Linux export artifact absent. A dry run prints the plan and produces no receipt
+artifact.
 
 ## 5. Performance (C2, #869 — fixed runner only)
 
