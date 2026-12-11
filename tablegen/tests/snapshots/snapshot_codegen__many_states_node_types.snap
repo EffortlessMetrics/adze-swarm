@@ -1,52 +1,48 @@
 ---
 source: tablegen/tests/snapshot_codegen.rs
-assertion_line: 977
 expression: json
 ---
 [
   {
     "type": "nt_a",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": []
-    }
+    "named": true
   },
   {
     "type": "nt_b",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": []
-    }
+    "named": true
   },
   {
     "type": "nt_c",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": []
-    }
+    "named": true
   },
   {
     "type": "nt_d",
-    "named": true,
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": []
-    }
+    "named": true
   },
   {
     "type": "start",
     "named": true,
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
-      "types": []
+      "types": [
+        {
+          "type": "nt_a",
+          "named": true
+        },
+        {
+          "type": "nt_b",
+          "named": true
+        },
+        {
+          "type": "nt_c",
+          "named": true
+        },
+        {
+          "type": "nt_d",
+          "named": true
+        }
+      ]
     }
   }
 ]

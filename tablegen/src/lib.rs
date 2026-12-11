@@ -144,6 +144,38 @@ impl StaticLanguageGenerator {
     pub fn generate_node_types(&self) -> String {
         use serde_json::json;
 
+        // Canonical children/subtypes (including repeat carriers) are
+        // consumed from the same field schema as node-types generation;
+        // the legacy stub emitted empty type lists for both.
+        let child_schema = crate::field_schema::child_semantics_for_grammar(&self.grammar);
+        let subtype_schema = crate::field_schema::subtype_semantics_for_grammar(&self.grammar);
+        let type_ref = |symbol: &adze_ir::Symbol| -> serde_json::Value {
+            match symbol {
+                adze_ir::Symbol::Terminal(id) => match self.grammar.tokens.get(id) {
+                    Some(token) => match &token.pattern {
+                        adze_ir::TokenPattern::String(text) => {
+                            json!({"type": text, "named": false})
+                        }
+                        adze_ir::TokenPattern::Regex(_) => {
+                            json!({"type": token.name, "named": true})
+                        }
+                    },
+                    None => json!({"type": "unknown", "named": false}),
+                },
+                adze_ir::Symbol::NonTerminal(id) => {
+                    let name = self
+                        .grammar
+                        .rule_names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("rule_{}", id.0));
+                    json!({"type": name, "named": true})
+                }
+                adze_ir::Symbol::External(_) => json!({"type": "external", "named": true}),
+                _ => json!({"type": "unknown", "named": false}),
+            }
+        };
+
         let mut types = Vec::new();
 
         // Generate node types for non-terminal rules
@@ -167,7 +199,6 @@ impl StaticLanguageGenerator {
 
             // Collect fields from all rules for this symbol
             let mut all_fields = serde_json::Map::new();
-            let mut has_children = false;
 
             for rule in rules {
                 // Add fields if this rule has any
@@ -183,11 +214,6 @@ impl StaticLanguageGenerator {
                         );
                     }
                 }
-
-                // Check if rule has children
-                if !rule.rhs.is_empty() {
-                    has_children = true;
-                }
             }
 
             // Add fields if any
@@ -195,19 +221,64 @@ impl StaticLanguageGenerator {
                 node_type["fields"] = json!(all_fields);
             }
 
-            // Add children if any rule has RHS
-            if has_children {
-                let mut children = serde_json::Map::new();
-                children.insert("multiple".to_string(), json!(false));
-                children.insert("required".to_string(), json!(true));
-                // TODO: Add proper child types based on rule.rhs
-                children.insert("types".to_string(), json!([]));
-                node_type["children"] = json!(children);
+            // Add children only when the canonical schema admits a
+            // named type: an empty `types` list is not a valid
+            // node-types `children` entry, so anonymous-only owners
+            // (absent from the schema, or filtered to no types) emit
+            // no `children` key at all.
+            if let Some(semantics) = child_schema.get(symbol_id) {
+                let mut child_types: Vec<serde_json::Value> = semantics
+                    .targets
+                    .iter()
+                    .map(&type_ref)
+                    .filter(|kind| {
+                        !kind["type"]
+                            .as_str()
+                            .is_some_and(|name| name.starts_with('_'))
+                    })
+                    .collect();
+                child_types.sort_by(|a, b| {
+                    a["type"]
+                        .as_str()
+                        .cmp(&b["type"].as_str())
+                        .then(a["named"].as_bool().cmp(&b["named"].as_bool()))
+                });
+                child_types.dedup();
+                if !child_types.is_empty() {
+                    node_type["children"] = json!({
+                        "multiple": semantics.multiple,
+                        "required": semantics.required,
+                        "types": child_types,
+                    });
+                }
             }
 
-            // Check if this is a supertype
+            // Subtypes from the canonical schema for declared supertypes.
             if self.grammar.supertypes.contains(symbol_id) {
-                node_type["subtypes"] = json!([]);
+                let mut refs: Vec<serde_json::Value> = subtype_schema
+                    .get(symbol_id)
+                    .map(|targets| {
+                        targets
+                            .iter()
+                            .map(&type_ref)
+                            .collect::<Vec<serde_json::Value>>()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|kind| {
+                        !kind["type"]
+                            .as_str()
+                            .is_some_and(|name| name.starts_with('_'))
+                    })
+                    .collect();
+                refs.sort_by(|a, b| {
+                    a["type"]
+                        .as_str()
+                        .cmp(&b["type"].as_str())
+                        .then(a["named"].as_bool().cmp(&b["named"].as_bool()))
+                });
+                refs.dedup();
+                node_type["subtypes"] = json!(refs);
             }
 
             types.push(node_type);
@@ -354,6 +425,53 @@ mod tests {
 
         // Should be valid JSON
         assert!(serde_json::from_str::<serde_json::Value>(&node_types).is_ok());
+    }
+
+    #[test]
+    fn test_node_types_anonymous_only_rule_has_no_children_key() {
+        // `nt_a -> "a"` has only an anonymous child: it must emit no
+        // `children` key, never `children` with an empty `types` list.
+        let mut grammar = Grammar::new("anon".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            Token {
+                name: "a".to_string(),
+                pattern: TokenPattern::String("a".to_string()),
+                fragile: false,
+            },
+        );
+        grammar.rules.insert(
+            SymbolId(7),
+            vec![Rule {
+                lhs: SymbolId(7),
+                rhs: vec![Symbol::Terminal(SymbolId(1))],
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(0),
+            }],
+        );
+        grammar.rule_names.insert(SymbolId(7), "nt_a".to_string());
+        grammar.rules.insert(
+            SymbolId(6),
+            vec![Rule {
+                lhs: SymbolId(6),
+                rhs: vec![Symbol::NonTerminal(SymbolId(7))],
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(1),
+            }],
+        );
+        grammar.rule_names.insert(SymbolId(6), "root".to_string());
+        let parse_table = crate::empty_table!(states: 1, terms: 0, nonterms: 0);
+        let generator = StaticLanguageGenerator::new(grammar, parse_table);
+        let parsed: Vec<serde_json::Value> =
+            serde_json::from_str(&generator.generate_node_types()).unwrap();
+        let nt_a = parsed.iter().find(|n| n["type"] == "nt_a").unwrap();
+        assert!(nt_a.get("children").is_none(), "got {nt_a}");
+        let root = parsed.iter().find(|n| n["type"] == "root").unwrap();
+        assert_eq!(root["children"]["types"][0]["type"], "nt_a");
     }
 
     #[test]

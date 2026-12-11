@@ -95,10 +95,11 @@ empty production-file denominator. `no-panic-propose` applies these same
 integrity checks before writing its proposal, including with `--baseline`.
 Proposals require individual review and never update the allowlist.
 
-Directory traversal errors are not yet included in the failed-file report.
-The integrity checks cover files the walker selected; they do not prove that
-every unreadable directory was visited. Completing that coverage remains part
-of the scanner work in #867.
+Directory traversal errors (an unreadable directory, a missing scan root, a
+filesystem loop) are included in the failed-file report as
+`traversal_error: ...` and fail scan integrity in every mode, like unreadable
+or unparseable selected files. A scan whose walker could not visit part of
+the selected tree therefore cannot report a successful complete scan.
 
 Production prefixes come from published packages marked `production_use` in
 `policy/package-boundary.toml`. Counts classify files: conventional test,

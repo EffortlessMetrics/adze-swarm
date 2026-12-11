@@ -1,7 +1,7 @@
 //! Request-owned command evidence for the local release harness (#1065).
 //!
-//! The starter Cargo observations use this journal; install and init still await
-//! the shared process backend. Individual records do not prove process custody
+//! Starter, install and init observations use this journal through
+//! `execute_pending`. Individual records do not prove process custody
 //! or whole-journey qualification.
 
 use std::ffi::{OsStr, OsString};
@@ -16,34 +16,31 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-/// Canonicalize a path without retaining a Windows verbatim (`\\?\`) prefix.
+/// Strip a Windows verbatim prefix from a canonicalized path when the
+/// plain spelling resolves to the same location.
 ///
-/// External tools reached from this harness (Git, system `tar`, Cargo and
-/// Python child processes) do not reliably accept verbatim paths: Git for
-/// Windows rewrites `--output \\?\...` to `//?/...` and fails with exit 128,
-/// and system `tar` mangles non-ASCII characters in absolute arguments.
-/// Plain canonical paths remain absolute and fully resolved, so containment
-/// and identity comparisons keep their meaning. The plain spelling is used
-/// only when it resolves back to the same canonical location, which keeps
-/// names that plain Win32 parsing would normalize (trailing dots/spaces)
-/// on their verbatim spelling.
-pub(crate) fn canonical_plain_path(path: &Path) -> Result<PathBuf> {
-    let canonical = fs::canonicalize(path)?;
+/// `fs::canonicalize` on Windows returns `\\?\C:\...` (or
+/// `\\?\UNC\server\share\...`). External tools such as Git for Windows
+/// translate that spelling when passed a path argument. Verbatim paths can
+/// preserve names plain Win32 parsing normalizes (trailing dots/spaces),
+/// so strip only when the plain form canonicalizes back to the same path.
+pub(crate) fn plain_canonical_path(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        let rendered = canonical.to_string_lossy().into_owned();
-        let plain_candidate = if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
+        let rendered = path.to_string_lossy();
+        let plain = if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
             format!(r"\\{unc}")
         } else if let Some(drive) = rendered.strip_prefix(r"\\?\") {
             drive.to_string()
         } else {
-            return Ok(canonical);
+            return path;
         };
-        if fs::canonicalize(&plain_candidate).ok().as_deref() == Some(canonical.as_path()) {
-            return Ok(PathBuf::from(plain_candidate));
+        let candidate = PathBuf::from(&plain);
+        if fs::canonicalize(&candidate).ok().as_deref() == Some(path.as_path()) {
+            return candidate;
         }
     }
-    Ok(canonical)
+    path
 }
 
 #[derive(Clone)]
@@ -336,8 +333,10 @@ impl CommandJournal {
         }
         semver::Version::parse(&source.selected_version)
             .context("release command source binding requires an exact selected version")?;
-        let artifact_root = canonical_plain_path(artifact_root)
-            .context("canonicalizing retained release artifact root")?;
+        let artifact_root = plain_canonical_path(
+            fs::canonicalize(artifact_root)
+                .context("canonicalizing retained release artifact root")?,
+        );
         let root = artifact_root.join("commands");
         fs::create_dir(&root).context("release command journal must be newly owned")?;
         Ok(Self {
@@ -503,6 +502,7 @@ struct CompletionRecord {
 pub(crate) struct RecordedObservation {
     request: ReleaseCommand,
     completion_path: PathBuf,
+    intent_sha256: String,
     natural_status: Option<ExitStatus>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -515,6 +515,9 @@ impl RecordedObservation {
     }
     pub(crate) fn completion_path(&self) -> &Path {
         &self.completion_path
+    }
+    pub(crate) fn intent_sha256(&self) -> &str {
+        &self.intent_sha256
     }
     pub(crate) fn natural_status(&self) -> Option<ExitStatus> {
         self.natural_status
@@ -551,7 +554,7 @@ pub(crate) fn reconcile_observations<T>(
     {
         bail!("{journal_name} observations do not match the complete ordered plan");
     }
-    let commands = canonical_plain_path(root)?.join("commands");
+    let commands = plain_canonical_path(fs::canonicalize(root)?).join("commands");
     // begin() owns a fresh namespace. Reconcile disk, not only the returned
     // handles: an orphan intent or an unrelated entry must not disappear.
     if !fs::symlink_metadata(&commands)?.is_dir() {
@@ -603,6 +606,140 @@ pub(crate) fn reconcile_observations<T>(
         .collect()
 }
 
+#[derive(Debug, Serialize)]
+struct ChannelDigest {
+    bytes: usize,
+    sha256: String,
+    utf8: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct WholeRunOperation {
+    name: String,
+    intent_sha256: String,
+    completion_sha256: String,
+    exit_code: Option<i32>,
+    success: bool,
+    stdout: ChannelDigest,
+    stderr: ChannelDigest,
+}
+
+#[derive(Debug, Serialize)]
+struct WholeRunReceipt {
+    schema_version: u32,
+    kind: &'static str,
+    state: &'static str,
+    operation_count: usize,
+    operations: Vec<WholeRunOperation>,
+    whole_run_sha256: String,
+    launch_evidence: &'static str,
+    custody_evidence: &'static str,
+    package_first_qualified: bool,
+}
+
+fn channel_digest(raw: &[u8]) -> ChannelDigest {
+    ChannelDigest {
+        bytes: raw.len(),
+        sha256: sha256(raw),
+        utf8: std::str::from_utf8(raw).is_ok(),
+    }
+}
+
+fn build_whole_run_receipt(
+    root: &Path,
+    journal_name: &str,
+    ordered_names: &[&str],
+    observations: &[RecordedObservation],
+) -> Result<WholeRunReceipt> {
+    if ordered_names.is_empty() {
+        bail!("{journal_name} whole-run receipt requires a nonempty ordered plan");
+    }
+    let operations =
+        reconcile_observations(root, journal_name, ordered_names, observations, |obs| {
+            let status = obs.natural_status().with_context(|| {
+                format!(
+                    "{journal_name} command {} has no natural status; whole-run receipt refused",
+                    obs.request().name()
+                )
+            })?;
+            let completion = fs::read(obs.completion_path()).with_context(|| {
+                format!(
+                    "reading completion for whole-run receipt {}",
+                    obs.completion_path().display()
+                )
+            })?;
+            Ok(WholeRunOperation {
+                name: obs.request().name().to_owned(),
+                intent_sha256: obs.intent_sha256().to_owned(),
+                completion_sha256: sha256(&completion),
+                exit_code: status.code(),
+                success: status.success(),
+                stdout: channel_digest(obs.stdout()),
+                stderr: channel_digest(obs.stderr()),
+            })
+        })?;
+    let mut whole = String::new();
+    for op in &operations {
+        whole.push_str(&format!(
+            "{}\n{}\n{}\n{}\n{}\n{:?}\n",
+            op.name,
+            op.intent_sha256,
+            op.completion_sha256,
+            op.stdout.sha256,
+            op.stderr.sha256,
+            op.exit_code
+        ));
+    }
+    Ok(WholeRunReceipt {
+        schema_version: 1,
+        kind: "local-release-whole-run",
+        state: "reconciled",
+        operation_count: operations.len(),
+        whole_run_sha256: sha256(whole.as_bytes()),
+        operations,
+        launch_evidence: "unknown_pending_backend_report",
+        custody_evidence: "unknown_pending_backend_report",
+        package_first_qualified: false,
+    })
+}
+
+/// Cross-operation receipt binding every reconciled operation's intent,
+/// completion and raw (possibly non-UTF8) channels. Written once; a second
+/// write or any tampered retained channel refuses verification.
+pub(crate) fn write_whole_run_receipt(
+    root: &Path,
+    journal_name: &str,
+    ordered_names: &[&str],
+    observations: &[RecordedObservation],
+) -> Result<PathBuf> {
+    let receipt = build_whole_run_receipt(root, journal_name, ordered_names, observations)?;
+    let limit = 65_536 + receipt.operations.len() * 8192;
+    let raw = json_bytes(&receipt, limit)?;
+    let path = root.join("whole-run-receipt.json");
+    write_atomic_new(&path, &raw)?;
+    Ok(path)
+}
+
+pub(crate) fn verify_whole_run_receipt(
+    root: &Path,
+    journal_name: &str,
+    ordered_names: &[&str],
+    observations: &[RecordedObservation],
+) -> Result<()> {
+    let expected = build_whole_run_receipt(root, journal_name, ordered_names, observations)?;
+    let path = root.join("whole-run-receipt.json");
+    let actual: serde_json::Value = serde_json::from_slice(
+        &fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
+    )
+    .with_context(|| format!("parsing {}", path.display()))?;
+    if actual
+        != serde_json::to_value(&expected).context("serializing expected whole-run receipt")?
+    {
+        bail!("{journal_name} whole-run receipt does not match reconciled operations");
+    }
+    Ok(())
+}
+
 struct RetainedArtifact {
     path: PathBuf,
     bytes: usize,
@@ -646,6 +783,48 @@ impl RetainedArtifact {
     }
 }
 
+/// Execute exactly the journaled request and retain its raw observation.
+/// This synchronous capture proves no deadline enforcement or descendant
+/// custody; completion records those as unknown.
+#[allow(dead_code)] // The data-only contract harness includes this file directly.
+pub(crate) fn execute_pending(pending: PendingCommand) -> Result<RecordedObservation> {
+    let request = pending.request();
+    let mut command = std::process::Command::new(request.program());
+    command.args(request.arguments()).current_dir(request.cwd());
+    for change in request.environment() {
+        match change {
+            EnvironmentChange::Set { name, value, .. } => {
+                command.env(name, value);
+            }
+            EnvironmentChange::Remove(name) => {
+                command.env_remove(name);
+            }
+        }
+    }
+    match command.output() {
+        Ok(output) => {
+            let status = output.status;
+            pending
+                .complete(CommandObservation::natural(
+                    status,
+                    output.stdout,
+                    output.stderr,
+                ))
+                .with_context(|| format!("retaining release command observation ({status})"))
+        }
+        Err(error) => {
+            let cause = anyhow::Error::new(error)
+                .context(format!("capturing release command {}", request.name()));
+            pending.complete(CommandObservation::failed(
+                cause,
+                None,
+                Vec::new(),
+                Vec::new(),
+            ))
+        }
+    }
+}
+
 impl PendingCommand {
     pub(crate) fn request(&self) -> &ReleaseCommand {
         &self.request
@@ -670,6 +849,7 @@ impl PendingCommand {
         Ok(RecordedObservation {
             request: self.request,
             completion_path: self.directory.join("completion.json"),
+            intent_sha256: self.intent_sha256.clone(),
             natural_status: observation.natural_status,
             stdout: observation.stdout,
             stderr: observation.stderr,

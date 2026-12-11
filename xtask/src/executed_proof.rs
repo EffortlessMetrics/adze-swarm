@@ -21,9 +21,9 @@
 // of its rejections without being named here. The `--flag=value` forms and
 // the post-`--` handling stay runner-local: the runner accepts the `=`
 // forms of the supported value flags (which the validator conservatively
-// rejects) and rejects every post-`--` passthrough but `--exact` (the
-// validator screens `--exact`/`--nocapture` and quarantines the rest) —
-// both divergences resolve in favor of current runner semantics.
+// rejects). Post-`--`, both accept only `--exact` and the display-only
+// `--nocapture` (forwarded to the child; it cannot change selection) and
+// reject every other harness passthrough.
 use crate::cargo_flags;
 
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,7 @@ impl std::fmt::Display for ProofError {
             Self::UnsupportedHarness(m) => write!(f, "unsupported test harness: {m}"),
             Self::UnsupportedFlag(m) => write!(
                 f,
-                "unsupported cargo test flag: {m} (supported: {}; harness: --exact after `--`)",
+                "unsupported cargo test flag: {m} (supported: {}; harness: --exact/--nocapture after `--`)",
                 cargo_flags::SUPPORTED_SUMMARY
             ),
             Self::ZeroSelection(m) => write!(f, "zero tests selected: {m}"),
@@ -162,6 +162,7 @@ struct Parsed {
     doc: bool,
     filter: Option<String>,
     exact: bool,
+    nocapture: bool,
 }
 
 fn tokenize(command: &str) -> Vec<String> {
@@ -199,6 +200,8 @@ fn parse(command: &str) -> Result<Parsed, ProofError> {
                 for rest in it.by_ref() {
                     if rest == "--exact" {
                         p.exact = true;
+                    } else if rest == "--nocapture" {
+                        p.nocapture = true;
                     } else {
                         // Harness flags affect selection/output; never drop one.
                         return Err(ProofError::UnsupportedFlag(rest.clone()));
@@ -464,10 +467,10 @@ fn validate_counts(
         )));
     }
     match receipt.counts.executed.checked_add(receipt.counts.ignored) {
-        Some(accounted) if accounted <= receipt.counts.selected => {}
+        Some(accounted) if accounted == receipt.counts.selected => {}
         _ => {
             return Err(ProofError::InconsistentReceipt(format!(
-                "executed {} + ignored {} exceeds selected {}",
+                "executed {} + ignored {} does not account for selected {}",
                 receipt.counts.executed, receipt.counts.ignored, receipt.counts.selected
             )));
         }
@@ -499,6 +502,38 @@ fn validate_counts(
         return Err(ProofError::InconsistentReceipt(
             "receipt counts do not match raw output".into(),
         ));
+    }
+    // Bind names/identities, not just counts: every selected ID must appear
+    // as a per-test line and every executable as a `$ <exe>` run header in
+    // the retained output. A same-count relabel or binary swap otherwise
+    // validates against another test's passing log (stale-receipt hole).
+    for id in receipt.selected_test_ids.iter().collect::<BTreeSet<_>>() {
+        let prefix = format!("test {id} ...");
+        let in_raw = raw
+            .lines()
+            .filter(|l| l.trim_start().starts_with(&prefix))
+            .count();
+        let claimed = receipt
+            .selected_test_ids
+            .iter()
+            .filter(|t| t.as_str() == id.as_str())
+            .count();
+        if in_raw != claimed {
+            return Err(ProofError::InconsistentReceipt(format!(
+                "selected test {id} appears {in_raw} time(s) in raw output, receipt claims {claimed}"
+            )));
+        }
+    }
+    for exe in &receipt.executables {
+        if !raw
+            .lines()
+            .any(|l| l.starts_with("$ ") && l.contains(&exe.path))
+        {
+            return Err(ProofError::InconsistentReceipt(format!(
+                "executable {} has no run header in raw output",
+                exe.path
+            )));
+        }
     }
     if failed > 0 {
         return Err(ProofError::ChildFailed {
@@ -645,6 +680,9 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         }
         if parsed.exact {
             args.push("--exact".into());
+        }
+        if parsed.nocapture {
+            args.push("--nocapture".into());
         }
         if spec.include_ignored {
             args.push("--include-ignored".into());

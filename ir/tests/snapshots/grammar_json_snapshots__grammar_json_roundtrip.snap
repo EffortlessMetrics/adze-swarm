@@ -61,5 +61,6 @@ expression: json2
   "document_start_symbol": null,
   "wrapper_token_relations": {},
   "optional_origins": {},
-  "optional_field_origins": []
+  "optional_field_origins": [],
+  "repeat_field_origins": []
 }

@@ -1,0 +1,164 @@
+# 0.10.0 Candidate Receipt Plan (exact, frozen-commit)
+
+> Docs slice only. This plan does **not** select a candidate, authorize
+> promotion/publication, or claim any gate passes. #1125 = Full #853;
+> #325 Option B = audit-only (no public mutation/publish). All 20
+> Gate A/B/C checkboxes in #853 are unproved at gate scope until executed
+> on the frozen candidate below (see gate-evidence-map lane).
+
+## 1. Freeze (do once, record verbatim)
+
+```bash
+# Linux bash / Windows Git-Bash or PowerShell equivalent for git lines
+git fetch origin
+C=$(git rev-parse origin/main)          # freeze candidate; example at plan authoring: d2791474733d8202fe74e2aee01c6a4903371f20
+T=$(git rev-parse "$C^{tree}")          # example: e56e1dd85e00a906389ca89e68f936fa8064f88d
+git worktree add --detach ../adze-candidate-$C $C
+cd ../adze-candidate-$C
+git status --porcelain                  # must be empty
+rustc --version; cargo --version        # must be 1.95.0 (rust-toolchain.toml)
+sha256sum Cargo.lock                    # Windows: (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLower()
+```
+
+Receipt header for every artifact: `C, T, OS/arch, rustc, command, exit,
+selected/executed/ignored counts`. Zero selected, ignored-only, or a count
+of `test result:` lines is not proof (AGENTS.md). Retain failures; do not
+re-run a gate on a different commit and merge receipts.
+
+Platforms: Linux = `ubuntu-latest` (hosted) + fixed runner (§5);
+Windows = `windows-2022 / x86_64-pc-windows-msvc / Rust 1.95` only —
+no broader platform claim (#1137 contract).
+
+## 2. Gate A — useful candidate and working delivery (7 rows)
+
+| # | Gate row (#853) | Exact command at $C | Platform | Evidence artifact |
+|---|---|---|---|---|
+| A1 | Cheap H admission + actual-G qualification/landing, negative/refusal | PR on $C: required contexts `Rust Small Result`, `Product Proof Result`; `python3 scripts/evaluate-required-result.py` (via workflows) | Linux hosted | H/G/M SHAs + both result job IDs/URLs in PR landing comment |
+| A2 | Selected proof nonzero, terminal outcomes (#995/#998/#1058) | `cargo test --locked -p xtask --test executed_proof --test support_tier_proof_commands -- --nocapture` then `python3 scripts/test_support_tier_qualification.py` | Linux+Win | `run-required-test.py` labels with passed>0 |
+| A3 | Ordinary init/build/test, file preservation (#997/#1073/#874) | `just ci-supported` (=`./scripts/ci-supported.sh`); `cargo test --locked -p adze-cli --test cli_test -- --nocapture` | Linux+Win | ci-supported log: fmt+clippy `-D warnings`+7-crate tests+GLR doctests |
+| A4 | Invalid input, no prefix parse, one-time fallible conversion | `cargo test --locked -p adze --features pure-rust --test typed_ast_contract -- --nocapture` | Linux+Win | exact-test names/counts |
+| A5 | Package-first first-hour, no checkout leakage | §4 install journey | Linux+Win | `receipt.json` + `adze-release-evidence` in the per-run temp directory |
+| A6 | Ambiguity/projection rows, independent semantics | `cargo test --locked -p adze-glr-core --test ambiguity_detection_comprehensive test_precedence_resolves_add_mul -- --exact --nocapture` + stable canaries `scripts/ci-product-stable.sh` | Linux | ci-product-stable log (dry-run first: `--dry-run`) |
+| A7 | Source/version/platform receipts support advertised claims | `python3 scripts/test_evaluate_required_result.py; cargo test --locked -p adze-cli readme_stable_claims_are_in_stable_product_lane -- --exact --nocapture` | Linux | SUPPORT_TIERS.md row↔command mapping, no stale rows |
+
+## 3. Gate B — full architecture freeze (7 rows)
+
+| # | Gate row | Exact command at $C | Platform |
+|---|---|---|---|
+| B1 | One deterministic + one streaming owner, central selection | `cargo test --locked -p adze --lib --tests --bins -- --nocapture` (in ci-supported) + owner-named focused tests recorded per owner issue | Linux+Win |
+| B2 | Compiler semantics/identities/normalization/origins/emission | `cargo test --locked -p adze-ir -p adze-common -p adze-glr-core --lib --tests -- --nocapture` | Linux+Win |
+| B3 | One canonical flat document, bounded clone/drop, adapters | `cargo test --locked -p adze --features "pure-rust,serialization,glr" --test adze_document_json -- --nocapture` | Linux+Win |
+| B4 | Canonical generated/runtime schema, one query impl, ts-compat equivalence | `cargo test --locked -p adze --features "pure-rust,serialization" --test adze_document_json -- --nocapture`; golden: `./scripts/ci-product.sh --dry-run` then advisory run | Linux |
+| B5 | Grammar/diagnostics/GLR/compat boundaries, fallible extraction | `cargo test --locked -p adze-glr-core --features serialization --doc`; `cargo test --locked -p adze --features pure-rust --test typed_ast_contract -- --nocapture` | Linux+Win |
+| B6 | No-panic scope, reliability, per-profile API, downstream compat | `cargo run -q -p xtask -- policy-report`; `cargo run -q -p xtask -- check-no-panic-family --mode advisory`; `cargo test --locked -p downstream-demo -- --nocapture; cargo run -p downstream-demo --quiet` | Linux |
+| B7 | Developer journeys + compiled recipes | `cargo test --locked -p adze-cli -- readme_arithmetic_quickstart_builds_and_runs getting_started_quickstart_builds_parses_and_reports_diagnostics book_quickstart_builds_parses_and_reports_diagnostics --exact --nocapture` (exact names as in SUPPORT_TIERS) | Linux+Win |
+
+Any row whose owner issue (#1261/#1267 validator, #1270 journal wiring,
+#1187/#1066 custody, #880, #869, #915–#920) is still open at freeze stays
+`UNPROVED` in the receipt — command output for a sub-scope must not be
+relabeled as gate proof.
+
+## 4. Gate C — freeze handoff (6 rows) + install
+
+| # | Gate row | Exact command at $C | Platform |
+|---|---|---|---|
+| C1 | Release graph + source/archive/install/binary provenance | `just check-release-graph; just check-publishable; just check-publish-stance; just publish-order` | Linux |
+| C2 | Linux/Windows package-first receipts + fixed-runner perf | §4 + §5 | Linux+Win+fixed |
+| C3 | Honest CLI protocol/cache, bounded dynamic-loading claim | `cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test runner_windows_process_contract --test runner_windows_output_contract --test runner_windows_protocol_contract -- --nocapture` (Win); Linux equivalents in product-proof.yml stable lane | Linux+Win |
+| C4 | Current-v2 requirements/slice graph, retire obsolete after parity | `cargo run -q -p xtask -- policy-report` + governance owner checks from #915–#920 (named in receipt; not inferred) | Linux |
+| C5 | Docs/support/known-gap reconciliation, read-only public handoff | `just pre-docs` (`STRICT_DOCS=1 .githooks/pre-commit`); diff `docs/status/KNOWN_RED.md`,`SUPPORT_TIERS.md` vs A7 output | Linux |
+| C6 | Separate maintainer release decision | No command. Record #325 decision link; absent = packet stays evidence-only | — |
+
+### Install journey (A5/C1/C2, both OS)
+
+```bash
+# plan only (nonzero-safe, no registry mutation):
+cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 --dry-run
+just verify-local-release-install 0.10.0
+# actual isolated local-registry receipt (hosted workflow_dispatch: .github/workflows/local-release-receipt.yml):
+# Use a temporary parent outside this checkout; /tmp is the Unix example.
+evidence_parent=$(mktemp -d /tmp/adze-release.XXXXXXXX) || exit 1
+cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 \
+  --receipt-out "$evidence_parent/receipt.json" \
+  --artifacts-out "$evidence_parent/adze-release-evidence"
+# actual Cargo-lock fixture already wired in product-proof:
+python3 scripts/run-required-test.py --label "Cargo lock and offline install assumptions" -- \
+  cargo test --locked -p xtask --bin xtask \
+  local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install -- --exact --nocapture
+```
+
+On Windows, use PowerShell on a native `x86_64-pc-windows-msvc` toolchain.
+The system temp directory must be outside the checkout.
+
+```powershell
+$evidenceParent = Join-Path ([System.IO.Path]::GetTempPath()) ("adze-release." + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $evidenceParent -ErrorAction Stop | Out-Null
+cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 `
+  --receipt-out (Join-Path $evidenceParent "receipt.json") `
+  --artifacts-out (Join-Path $evidenceParent "adze-release-evidence")
+```
+
+Run the Windows lock-assumption fixture separately. It checks Cargo's lock
+and offline install behavior, not the full Adze package journey:
+
+```powershell
+python scripts/run-required-test.py --label "Windows Cargo lock and offline install assumptions" `
+  -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask `
+  local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install -- --exact --nocapture
+```
+
+Use a new temp parent for each execution so both output paths are new and
+earlier results stay intact. Success requires the receipt JSON, installed
+binary identity, and a successful starter parse. A dry run does not
+exercise installation (#1255).
+
+## 5. Performance (C2, #869 — fixed runner only)
+
+```bash
+# Fixed runner = self-hosted criterion-smoke runner; never compare across machines.
+cargo bench -p adze-benchmarks --no-run
+cargo bench -p adze-benchmarks --bench glr_performance_real -- --save-baseline candidate-$C
+cargo bench -p adze-benchmarks --bench glr_performance_real -- --baseline candidate-$C
+# record: runner label, C/T, target/criterion/** estimates.json hashes, sample counts
+```
+
+Hosted `ubuntu-latest` bench numbers are smoke only, not Gate C evidence.
+Pre-existing note: full `cargo test -p xtask` has 6 `local_registry`
+failures on untouched base (proof-runner-1058 lane) — scope perf/install
+receipts to the named tests above and retain that failure text.
+
+## 6. Packet regeneration (after all receipts, same $C)
+
+```bash
+cargo run -q -p xtask -- generate-release-graph
+just check-release-graph
+cargo run -q -p xtask -- promotion-packet --source $C \
+  --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 \
+  --version 0.10.0 --output docs/release
+cargo run -q -p xtask -- promotion-packet --source $C \
+  --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 \
+  --version 0.10.0 --check        # byte-compare except Packet-commit line/field
+git diff --stat docs/release/     # expect only packet .md/.json + this plan's receipt appendix
+```
+
+Current packet at authoring selects `d3c04f57` (packet commit = same) —
+regenerating at $C=d2791474 or later supersedes it; never hand-edit
+`promotion-packet-0.10.0.{md,json}`. Attach receipts (§2–§5 artifacts)
+before `--check`; packet with `No receipts attached` cannot satisfy C1/C2.
+
+## 7. Landing sequence (parent executes, #1028)
+
+`focused proof (§2–§6) → review/repair → exact H=$C → conditional landing
+authorization → cheap admission (Rust Small/Product Proof Result) →
+actual G qualified once → protected M → cheap acceptance readback`.
+H, test-merge subject, G, M are distinct identities; changed head or new
+finding invalidates eligibility. No synthetic statuses, no protection
+relaxation, no public promotion/tag/publish in this plan (#325 audit-only).
+
+## 8. Focused proof for this docs slice
+
+```bash
+cargo run -q -p xtask -- promotion-packet --source d3c04f57f93f3c1616643e41c6e8ac2b1587f702 \
+  --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 --version 0.10.0 --check
+./scripts/fmt-workspace.sh --check   # docs-only: expect no Rust fmt delta
+```

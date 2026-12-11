@@ -603,6 +603,271 @@ fn test_document_status_clean_glr_parse_is_complete() {
     assert_eq!(document.outcome(), ParseOutcome::Complete);
 }
 
+#[test]
+fn parse_document_json_identity_named_flags_match_native_identity() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+    let document = grammar::parse_document("1+2")
+        .expect("generated parse_document helper should return an AdzeDocument");
+    let json = document.to_json_value();
+
+    // Walk native and JSON trees in lockstep: every node's JSON identity
+    // must carry the same visible/grammar named facts as NodeIdentity.
+    let mut native_stack = vec![document.tree().root()];
+    let mut json_stack = vec![&json["tree"]["root"]];
+    let mut saw_anonymous = false;
+    while let (Some(native), Some(json_node)) = (native_stack.pop(), json_stack.pop()) {
+        let identity = native.identity();
+        assert_eq!(
+            json_node["visible_is_named"].as_bool(),
+            Some(identity.visible_is_named()),
+            "JSON visible_is_named should match native identity for {:?}",
+            identity.visible_name()
+        );
+        assert_eq!(
+            json_node["grammar_is_named"].as_bool(),
+            Some(identity.grammar_is_named()),
+            "JSON grammar_is_named should match native identity for {:?}",
+            identity.grammar_name()
+        );
+        saw_anonymous |= !identity.visible_is_named();
+        let json_children = json_node["children"]
+            .as_array()
+            .expect("document JSON nodes should serialize child edges");
+        assert_eq!(json_children.len(), native.child_count());
+        for (index, edge) in json_children.iter().enumerate() {
+            native_stack.push(
+                native
+                    .child(index)
+                    .expect("native child should resolve for JSON edge"),
+            );
+            json_stack.push(&edge["node"]);
+        }
+    }
+    assert!(
+        saw_anonymous,
+        "fixture should include an anonymous node so the false case is exercised"
+    );
+}
+
+#[test]
+#[cfg(feature = "ts-compat")]
+fn parse_document_json_emits_alias_visible_kind_distinct_from_grammar_kind() {
+    use adze::parser_v4::Parser as CoreParser;
+
+    let lang = arithmetic_with_expression_child_alias("binary_expression");
+    let expression_symbol = symbol_named(&lang, "expression");
+    let alias_symbol = symbol_named(&lang, "binary_expression");
+    let mut parser = CoreParser::new(lang.grammar.clone(), lang.table.clone(), lang.name.clone());
+
+    let document = parser
+        .parse_document("1-2")
+        .expect("document parse should succeed");
+    let json = document.to_json_value();
+
+    let root = &json["tree"]["root"];
+    assert_eq!(root["kind"].as_str(), Some("source_file"));
+    assert_eq!(root["has_alias"].as_bool(), Some(false));
+
+    let edges = root["children"]
+        .as_array()
+        .expect("root should serialize child edges");
+    assert_eq!(edges.len(), 1, "root should have one child edge: {root}");
+    let aliased = &edges[0]["node"];
+    assert_eq!(
+        aliased["kind"].as_str(),
+        Some("binary_expression"),
+        "JSON kind must be the alias-visible name, not the grammar name"
+    );
+    assert_eq!(
+        aliased["kind_id"].as_u64(),
+        Some(u64::from(alias_symbol.0)),
+        "JSON kind_id must be the alias symbol id"
+    );
+    assert_eq!(
+        aliased["grammar_kind"].as_str(),
+        Some("expression"),
+        "JSON grammar_kind must retain the raw grammar name"
+    );
+    assert_eq!(
+        aliased["grammar_id"].as_u64(),
+        Some(u64::from(expression_symbol.0)),
+        "JSON grammar_id must retain the raw grammar symbol id"
+    );
+    assert_eq!(
+        aliased["alias_symbol_id"].as_u64(),
+        Some(u64::from(alias_symbol.0))
+    );
+    assert_eq!(aliased["has_alias"].as_bool(), Some(true));
+
+    // The JSON identity must agree with the native document identity.
+    let native = document
+        .tree()
+        .root()
+        .child(0)
+        .expect("native root should expose the aliased child");
+    let identity = native.identity();
+    assert_eq!(identity.visible_name(), Some("binary_expression"));
+    assert_eq!(identity.grammar_name(), Some("expression"));
+    assert_eq!(
+        aliased["kind"].as_str(),
+        identity.visible_name(),
+        "JSON kind must match native visible identity"
+    );
+    assert_eq!(
+        aliased["grammar_kind"].as_str(),
+        identity.grammar_name(),
+        "JSON grammar_kind must match native grammar identity"
+    );
+}
+
+#[cfg(feature = "ts-compat")]
+fn symbol_named(lang: &adze::ts_compat::Language, name: &str) -> adze::adze_ir::SymbolId {
+    let index = lang
+        .table
+        .symbol_metadata
+        .iter()
+        .position(|metadata| metadata.name == name)
+        .unwrap_or_else(|| panic!("arithmetic fixture should expose '{name}' symbol metadata"));
+    lang.table.symbol_metadata[index].symbol_id
+}
+
+#[cfg(feature = "ts-compat")]
+fn arithmetic_with_expression_child_alias(
+    alias_name: &str,
+) -> std::sync::Arc<adze::ts_compat::Language> {
+    use adze::{adze_glr_core::SymbolMetadata, adze_ir::SymbolId};
+
+    let mut lang = (*adze_example::ts_langs::arithmetic()).clone();
+    let source_file = symbol_named(&lang, "source_file");
+    let alias_symbol = SymbolId(lang.table.symbol_metadata.len() as u16);
+
+    lang.table.symbol_metadata.push(SymbolMetadata {
+        name: alias_name.to_string(),
+        is_visible: true,
+        is_named: true,
+        is_supertype: false,
+        is_terminal: false,
+        is_extra: false,
+        is_fragile: false,
+        symbol_id: alias_symbol,
+    });
+    lang.table.symbol_count = lang
+        .table
+        .symbol_count
+        .max(lang.table.symbol_metadata.len());
+    lang.table
+        .index_to_symbol
+        .resize(lang.table.symbol_metadata.len(), SymbolId(0));
+    lang.table.index_to_symbol[alias_symbol.0 as usize] = alias_symbol;
+
+    let source_file_rule = lang
+        .table
+        .rules
+        .iter()
+        .position(|rule| rule.lhs == source_file && rule.rhs_len == 1)
+        .expect("arithmetic fixture should reduce source_file from expression");
+    lang.table
+        .alias_sequences
+        .resize_with(source_file_rule + 1, Vec::new);
+    lang.table.alias_sequences[source_file_rule] = vec![Some(alias_symbol)];
+
+    std::sync::Arc::new(lang)
+}
+
+#[test]
+fn to_json_string_matches_value_rendering_on_shallow_documents() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar as fielded;
+    use adze_example::typed_ast_contract::grammar as typed;
+
+    // Byte-equality oracle: the iterative renderer must match the
+    // established `serde_json::to_string(&to_json_value())` bytes exactly.
+    let fielded_doc = fielded::parse_document("1+2").expect("fielded shallow document");
+    assert_eq!(
+        fielded_doc.to_json_string(),
+        serde_json::to_string(&fielded_doc.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve shallow byte output"
+    );
+    let diagnostic_doc =
+        typed::parse_document("1 + \u{03bb}").expect("diagnostic shallow document");
+    assert_eq!(
+        diagnostic_doc.to_json_string(),
+        serde_json::to_string(&diagnostic_doc.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve diagnostics and shallow byte output"
+    );
+    let typed_doc = typed::parse_document("1+2+3").expect("typed shallow document");
+    assert_eq!(
+        typed_doc.to_json_string(),
+        serde_json::to_string(&typed_doc.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve nested shallow byte output"
+    );
+}
+
+#[test]
+#[cfg(feature = "glr")]
+fn to_json_string_matches_value_rendering_on_ambiguous_document() {
+    use adze_example::ambiguous_expr::grammar;
+
+    let document = grammar::parse_document("1 + 2 + 3").expect("ambiguous shallow document");
+    assert_eq!(
+        document.to_json_string(),
+        serde_json::to_string(&document.to_json_value()).expect("shallow value rendering"),
+        "iterative rendering must preserve ambiguity summaries and shallow byte output"
+    );
+}
+
+#[test]
+fn to_json_string_renders_3000_term_document_without_recursion() {
+    use adze_example::typed_ast_contract::grammar;
+
+    // 3000 left-associated terms nest thousands of levels deep. Building,
+    // rendering, or dropping a `serde_json::Value` for this document
+    // overflows the stack (witnessed as STATUS_STACK_OVERFLOW on the old
+    // `to_string(&to_json_value())` path); `to_json_string` must not.
+    let source = vec!["1"; 3000].join("+");
+    let document = grammar::parse_document(&source).expect("deep document should parse");
+
+    let mut node_count = 0usize;
+    let mut stack = vec![document.tree().root()];
+    while let Some(node) = stack.pop() {
+        node_count += 1;
+        for edge in node.child_edges() {
+            if let Some(child) = edge.child() {
+                stack.push(child);
+            }
+        }
+    }
+    assert!(
+        node_count > 3000,
+        "deep witness should contain many nodes: {node_count}"
+    );
+
+    let rendered = document.to_json_string();
+    assert!(
+        rendered.starts_with("{\"schema\":\"adze.document.v1\",\"source\":{\"byte_len\":"),
+        "deep rendering should start with the document envelope: {:.80}",
+        rendered
+    );
+    assert_eq!(
+        rendered.matches("\"children\":[").count(),
+        node_count,
+        "every node should render exactly one children array"
+    );
+    assert_eq!(
+        rendered.matches("\"text\":\"1\"").count(),
+        3000,
+        "every one of the 3000 terms should render as a leaf"
+    );
+    assert!(
+        rendered.ends_with("}}"),
+        "deep rendering should close the document envelope"
+    );
+    assert!(
+        rendered.len() > source.len() * 10,
+        "deep rendering should be complete"
+    );
+}
+
 fn find_json_node<'a>(
     node: &'a Value,
     kind: &str,
@@ -643,4 +908,62 @@ fn find_document_node<'doc>(
     }
 
     None
+}
+
+#[test]
+fn validate_children_skips_error_nodes_in_recovered_documents() {
+    use adze::document::ChildValidationError;
+    use adze_example::arithmetic::grammar as arithmetic;
+    use adze_example::typed_ast_contract::grammar as typed;
+
+    // Error nodes are recovery artifacts with a synthetic kind, not RHS
+    // children: recovered documents whose real children are granted must
+    // validate, and failed documents must name the genuinely missing
+    // required child instead of the synthetic error kind.
+    for src in ["1 +", "1 2", "- 1"] {
+        let doc = arithmetic::parse_document(src).unwrap();
+        assert_eq!(
+            doc.validate_children(),
+            Ok(()),
+            "recovered arithmetic {src:?} should not blame error nodes"
+        );
+    }
+    for src in ["1++2", "1 + (2"] {
+        let doc = typed::parse_document(src).unwrap();
+        assert_eq!(
+            doc.validate_children(),
+            Ok(()),
+            "recovered typed {src:?} should not blame error nodes"
+        );
+    }
+    let failed = arithmetic::parse_document("1 -").unwrap();
+    assert!(
+        matches!(
+            failed.validate_children(),
+            Err(ChildValidationError::MissingRequiredChild { .. })
+        ),
+        "failed document should report the missing child, got {:?}",
+        failed.validate_children()
+    );
+    assert!(
+        !matches!(
+            failed.validate_children(),
+            Err(ChildValidationError::ChildNotGranted { .. })
+        ),
+        "synthetic error kind must never be reported as an ungranted child"
+    );
+}
+
+#[test]
+fn to_json_string_matches_value_rendering_on_unicode_documents() {
+    use adze_example::typed_ast_contract::grammar as typed;
+
+    for src in ["1+\u{1f600}", "1 + \u{3bb}", "  1", "1 + 2 "] {
+        let doc = typed::parse_document(src).unwrap();
+        assert_eq!(
+            doc.to_json_string(),
+            serde_json::to_string(&doc.to_json_value()).unwrap(),
+            "iterative rendering must match value rendering for {src:?}"
+        );
+    }
 }

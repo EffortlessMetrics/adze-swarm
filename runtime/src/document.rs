@@ -23,11 +23,14 @@ mod typed_conversion;
 use changed_ranges::conservative_changed_ranges;
 use diagnostics::{attach_related_nodes, build_diagnostics, source_line};
 #[cfg(feature = "serialization")]
-use json_projection::{ambiguity_to_json, diagnostic_to_json, node_to_document_json};
+use json_projection::{
+    ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
+};
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
-#[cfg(feature = "ts-compat")]
 pub(crate) use source_position::SourceLineIndex;
+#[cfg(test)]
+pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
 use tree_builder::{build_flat_tree, insert_symbol};
 use typed_ast::TypedAstExtractionTarget;
@@ -246,6 +249,12 @@ impl AdzeDocument {
         self.syntax.validate_fields(&self.language)
     }
 
+    /// Validate every unfielded child edge against canonical child facts
+    /// (node-types `children`, including repeat carriers).
+    pub fn validate_children(&self) -> Result<(), ChildValidationError> {
+        self.syntax.validate_children(&self.language)
+    }
+
     /// Return structured diagnostics recorded for this parse.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
         &self.diagnostics
@@ -368,39 +377,102 @@ impl AdzeDocument {
     /// stable `adze-json` contract.
     #[cfg(feature = "serialization")]
     pub fn to_json_value(&self) -> serde_json::Value {
-        serde_json::json!({
-            "schema": ADZE_DOCUMENT_JSON_SCHEMA,
-            "source": {
-                "byte_len": self.source_bytes().len(),
-            },
-            "language": {
-                "name": self.language().name(),
-            },
-            "metadata": {
-                "outcome": self.outcome().as_str(),
-                "error_count": self.metadata().error_count,
-                "incremental_requested": self.metadata().incremental_requested,
-                "incremental_used": self.metadata().incremental_used,
-                "fallback_reason": self
-                    .metadata()
-                    .fallback_reason
-                    .as_ref()
-                    .map(IncrementalFallbackReason::as_str),
-            },
-            "diagnostics": self
-                .diagnostics()
-                .iter()
-                .map(diagnostic_to_json)
-                .collect::<Vec<_>>(),
-            "ambiguities": self
-                .ambiguities()
-                .iter()
-                .map(ambiguity_to_json)
-                .collect::<Vec<_>>(),
-            "tree": {
-                "root": node_to_document_json(self.tree().root()),
-            },
-        })
+        // Move the built child values into their parents instead of
+        // interpolating them through `json!`, which re-serializes by
+        // reference and would deep-clone the whole tree a second time.
+        // Key insertion order matches the former `json!` literal exactly.
+        let mut source_object = serde_json::Map::new();
+        source_object.insert(
+            "byte_len".to_string(),
+            serde_json::Value::from(self.source_bytes().len()),
+        );
+        let mut language_object = serde_json::Map::new();
+        language_object.insert(
+            "name".to_string(),
+            serde_json::Value::String(self.language().name().to_string()),
+        );
+        let mut metadata_object = serde_json::Map::new();
+        metadata_object.insert(
+            "outcome".to_string(),
+            serde_json::Value::String(self.outcome().as_str().to_string()),
+        );
+        metadata_object.insert(
+            "error_count".to_string(),
+            serde_json::Value::from(self.metadata().error_count),
+        );
+        metadata_object.insert(
+            "incremental_requested".to_string(),
+            serde_json::Value::from(self.metadata().incremental_requested),
+        );
+        metadata_object.insert(
+            "incremental_used".to_string(),
+            serde_json::Value::from(self.metadata().incremental_used),
+        );
+        metadata_object.insert(
+            "fallback_reason".to_string(),
+            self.metadata()
+                .fallback_reason
+                .as_ref()
+                .map(|reason| serde_json::Value::String(reason.as_str().to_string()))
+                .unwrap_or(serde_json::Value::Null),
+        );
+        let mut tree_object = serde_json::Map::new();
+        tree_object.insert(
+            "root".to_string(),
+            node_to_document_json(self.tree().root()),
+        );
+        let mut document_object = serde_json::Map::new();
+        document_object.insert(
+            "schema".to_string(),
+            serde_json::Value::String(ADZE_DOCUMENT_JSON_SCHEMA.to_string()),
+        );
+        document_object.insert(
+            "source".to_string(),
+            serde_json::Value::Object(source_object),
+        );
+        document_object.insert(
+            "language".to_string(),
+            serde_json::Value::Object(language_object),
+        );
+        document_object.insert(
+            "metadata".to_string(),
+            serde_json::Value::Object(metadata_object),
+        );
+        document_object.insert(
+            "diagnostics".to_string(),
+            serde_json::Value::Array(
+                self.diagnostics()
+                    .iter()
+                    .map(diagnostic_to_json)
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        document_object.insert(
+            "ambiguities".to_string(),
+            serde_json::Value::Array(
+                self.ambiguities()
+                    .iter()
+                    .map(ambiguity_to_json)
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        document_object.insert("tree".to_string(), serde_json::Value::Object(tree_object));
+        serde_json::Value::Object(document_object)
+    }
+
+    /// Render this document as a compact JSON string without building a
+    /// deep `serde_json::Value`.
+    ///
+    /// The output is byte-identical to
+    /// `serde_json::to_string(&self.to_json_value())` for documents whose
+    /// `Value` projection can be built and rendered safely. Unlike that
+    /// composition, this method walks the tree with an explicit heap stack,
+    /// so deeply nested documents (whose `Value` build, serialization, or
+    /// drop would overflow the call stack) render successfully. Prefer this
+    /// method over `to_json_value` when only the rendered string is needed.
+    #[cfg(feature = "serialization")]
+    pub fn to_json_string(&self) -> String {
+        document_to_json_string(self)
     }
 
     /// Return diagnostics directly related to a document-local node id.
@@ -896,6 +968,118 @@ impl SyntaxTree {
         }
         Ok(())
     }
+
+    /// Validate unfielded children against canonical child facts.
+    ///
+    /// Field-carrying edges are the field consumer's scope; every other
+    /// edge must name a kind admitted by the owner's `children` (directly
+    /// or as a subtype of an admitted supertype), respect the repeat
+    /// carrier (`multiple`), and satisfy `required`. Generated sidecars
+    /// and CompleteIR both transport these facts; only an unavailable
+    /// schema fails closed.
+    pub fn validate_children(
+        &self,
+        language: &LanguageMetadata,
+    ) -> Result<(), ChildValidationError> {
+        if language.field_schema_availability == FieldSchemaAvailability::Unavailable {
+            return Err(ChildValidationError::SchemaUnavailable);
+        }
+        for index in 0..self.nodes.len() {
+            let parent = NodeId::new(index);
+            let Some(record) = self.node_record(parent) else {
+                continue;
+            };
+            // Error/missing parents are recovery placeholders; their edge
+            // lists are not grammar productions, so no child fact applies.
+            if record.flags().is_error() || record.flags().is_missing() {
+                continue;
+            }
+            let owner = record.grammar_id();
+            let mut unfielded: Vec<(NodeId, SymbolId)> = Vec::new();
+            for edge_index in record.edge_range().as_range() {
+                let Some(edge) = self.edges.get(edge_index) else {
+                    continue;
+                };
+                if edge.field_id.is_some() || edge.unresolved_field_name.is_some() {
+                    continue;
+                }
+                let child = edge.child_id;
+                let Some(child_record) = self.node_record(child) else {
+                    continue;
+                };
+                // Extras (e.g. whitespace) are not RHS children; they ride
+                // along as unfielded edges but carry no child grant.
+                if language
+                    .symbol(child_record.grammar_id())
+                    .is_some_and(|kind| kind.is_extra())
+                {
+                    continue;
+                }
+                // Anonymous tokens (e.g. "-") are not named children:
+                // canonical child facts are named-only, so they carry no
+                // child grant and do not count toward required/multiple.
+                if language
+                    .symbol(child_record.grammar_id())
+                    .is_some_and(|kind| !kind.is_named())
+                {
+                    continue;
+                }
+                // Error nodes are recovery artifacts, not RHS children:
+                // their synthetic kind carries no child grant and they do
+                // not count toward `required`/`multiple`, just as extras
+                // do not. Their subtrees are visited as their own parents
+                // below and skipped by the error-parent rule there.
+                if child_record.flags().is_error() {
+                    continue;
+                }
+                unfielded.push((child, child_record.grammar_id()));
+            }
+            let Some(facts) = language.child_semantics(owner) else {
+                if record.flags().is_error()
+                    || record.flags().is_missing()
+                    || language.symbol_name(owner).is_none()
+                {
+                    continue;
+                }
+                if let Some((child, actual)) = unfielded.first().copied() {
+                    return Err(ChildValidationError::ChildNotGranted {
+                        parent,
+                        child,
+                        owner,
+                        actual,
+                    });
+                }
+                continue;
+            };
+            let mut children = Vec::new();
+            for (child, actual) in unfielded {
+                let admitted = facts
+                    .target_kinds
+                    .iter()
+                    .any(|target| *target == actual || language.is_subtype_of(actual, *target));
+                if !admitted {
+                    return Err(ChildValidationError::ChildNotGranted {
+                        parent,
+                        child,
+                        owner,
+                        actual,
+                    });
+                }
+                children.push(child);
+            }
+            if facts.required && children.is_empty() {
+                return Err(ChildValidationError::MissingRequiredChild { parent, owner });
+            }
+            if !facts.multiple && children.len() > 1 {
+                return Err(ChildValidationError::TooManyChildren {
+                    parent,
+                    owner,
+                    children,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Contiguous edge range owned by one [`NodeRecord`].
@@ -1040,6 +1224,10 @@ pub struct LanguageMetadata {
     /// facts the table generator emits, keyed for direct lookup during
     /// native traversal and query validation instead of re-derivation.
     field_semantics: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>>,
+    /// Canonical non-field child facts per owner (node-types `children`).
+    child_semantics: BTreeMap<SymbolId, FieldSemantics>,
+    /// Resolved subtype target kinds per declared supertype.
+    subtypes: BTreeMap<SymbolId, Vec<SymbolId>>,
     field_schema_availability: FieldSchemaAvailability,
 }
 
@@ -1147,6 +1335,46 @@ pub enum FieldValidationError {
     },
 }
 
+/// Structured failure for child validation against canonical child facts.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ChildValidationError {
+    /// Canonical facts were not supplied.
+    #[error("canonical field schema unavailable for this language")]
+    SchemaUnavailable,
+    /// An unfielded child kind is not admitted by the owner's children.
+    #[error(
+        "node {parent:?} ({owner}) carries unfielded child {child:?} of kind {actual:?} not admitted by its children"
+    )]
+    ChildNotGranted {
+        /// Document-local parent node id.
+        parent: NodeId,
+        /// Document-local child node id.
+        child: NodeId,
+        /// Grammar symbol id of the owning parent node.
+        owner: SymbolId,
+        /// Actual grammar kind of the child.
+        actual: SymbolId,
+    },
+    /// A required child is absent.
+    #[error("node {parent:?} ({owner}) is missing a required child")]
+    MissingRequiredChild {
+        /// Document-local parent node id.
+        parent: NodeId,
+        /// Grammar symbol id of the owning parent node.
+        owner: SymbolId,
+    },
+    /// A non-multiple (non-repeat) child slot has several children.
+    #[error("node {parent:?} ({owner}) carries too many unfielded children")]
+    TooManyChildren {
+        /// Document-local parent node id.
+        parent: NodeId,
+        /// Grammar symbol id of the owning parent node.
+        owner: SymbolId,
+        /// Every actual unfielded child, in source order.
+        children: Vec<NodeId>,
+    },
+}
+
 impl LanguageMetadata {
     pub(crate) fn from_runtime(
         language_name: &str,
@@ -1199,7 +1427,10 @@ impl LanguageMetadata {
                         symbol_id: *symbol_id,
                         name: token.name.clone(),
                         is_visible: !token.name.starts_with('_'),
-                        is_named: false,
+                        // Match generated symbol metadata: regex tokens are
+                        // named, string-literal tokens are anonymous.
+                        is_named: matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
+                            && !token.name.starts_with('_'),
                         is_supertype: grammar.supertypes.contains(symbol_id),
                         is_terminal: true,
                         is_extra: grammar.extras.contains(symbol_id),
@@ -1213,10 +1444,24 @@ impl LanguageMetadata {
         // Canonical per-node field facts, resolved once per language through
         // the same schema the table generator consumes. Targets keep their
         // grammar identities; only leaf symbols are stored.
-        let (field_schema_availability, field_semantics) = match schema {
-            DocumentFieldSchema::Unavailable => {
-                (FieldSchemaAvailability::Unavailable, BTreeMap::new())
-            }
+        let leaf_ids = |targets: &[adze_ir::Symbol]| -> Vec<SymbolId> {
+            targets
+                .iter()
+                .filter_map(|target| match target {
+                    adze_ir::Symbol::Terminal(id)
+                    | adze_ir::Symbol::NonTerminal(id)
+                    | adze_ir::Symbol::External(id) => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (field_schema_availability, field_semantics, child_semantics, subtypes) = match schema {
+            DocumentFieldSchema::Unavailable => (
+                FieldSchemaAvailability::Unavailable,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
             DocumentFieldSchema::Generated(schema) => {
                 let mut facts: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> =
                     BTreeMap::new();
@@ -1230,12 +1475,38 @@ impl LanguageMetadata {
                         },
                     );
                 }
+                let children = schema
+                    .children
+                    .iter()
+                    .map(|fact| {
+                        (
+                            SymbolId(fact.owner),
+                            FieldSemantics {
+                                required: fact.required,
+                                multiple: fact.multiple,
+                                target_kinds: fact.targets.iter().copied().map(SymbolId).collect(),
+                            },
+                        )
+                    })
+                    .collect();
+                let subtypes = schema
+                    .subtypes
+                    .iter()
+                    .map(|fact| {
+                        (
+                            SymbolId(fact.supertype),
+                            fact.targets.iter().copied().map(SymbolId).collect(),
+                        )
+                    })
+                    .collect();
                 (
                     FieldSchemaAvailability::Generated {
                         format_version: schema.format_version,
                         schema_revision: schema.schema_revision,
                     },
                     facts,
+                    children,
+                    subtypes,
                 )
             }
             DocumentFieldSchema::CompleteIr => {
@@ -1267,7 +1538,31 @@ impl LanguageMetadata {
                         (owner, semantics)
                     })
                     .collect();
-                (FieldSchemaAvailability::CompleteIr, facts)
+                // CompleteIR oracle: same tablegen authority the generated
+                // sidecar transports, computed here from the full grammar.
+                let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar)
+                    .into_iter()
+                    .map(|(owner, fact)| {
+                        (
+                            owner,
+                            FieldSemantics {
+                                required: fact.required,
+                                multiple: fact.multiple,
+                                target_kinds: leaf_ids(&fact.targets),
+                            },
+                        )
+                    })
+                    .collect();
+                let subtypes = adze_tablegen::field_schema::subtype_semantics_for_grammar(grammar)
+                    .into_iter()
+                    .map(|(supertype, targets)| (supertype, leaf_ids(&targets)))
+                    .collect();
+                (
+                    FieldSchemaAvailability::CompleteIr,
+                    facts,
+                    children,
+                    subtypes,
+                )
             }
         };
 
@@ -1276,6 +1571,8 @@ impl LanguageMetadata {
             symbols,
             fields: parse_table.field_names.clone(),
             field_semantics,
+            child_semantics,
+            subtypes,
             field_schema_availability,
         }
     }
@@ -1360,6 +1657,35 @@ impl LanguageMetadata {
             return Err(FieldSchemaUnavailable);
         }
         Ok(self.field_semantics(owner, field_name))
+    }
+
+    /// Canonical child facts for an owner (node-types `children`).
+    pub fn child_semantics(&self, owner: SymbolId) -> Option<&FieldSemantics> {
+        self.child_semantics.get(&owner)
+    }
+
+    /// Child facts distinguishing unavailable schema from an absent grant.
+    pub fn checked_child_semantics(
+        &self,
+        owner: SymbolId,
+    ) -> Result<Option<&FieldSemantics>, FieldSchemaUnavailable> {
+        if self.field_schema_availability == FieldSchemaAvailability::Unavailable {
+            return Err(FieldSchemaUnavailable);
+        }
+        Ok(self.child_semantics(owner))
+    }
+
+    /// Resolved subtype target kinds for a declared supertype.
+    pub fn subtypes(&self, supertype: SymbolId) -> &[SymbolId] {
+        self.subtypes
+            .get(&supertype)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Whether `candidate` is `supertype` itself or one of its subtypes.
+    pub fn is_subtype_of(&self, candidate: SymbolId, supertype: SymbolId) -> bool {
+        candidate == supertype || self.subtypes(supertype).contains(&candidate)
     }
 
     /// Return whether any node kind in the schema is granted this field name.
@@ -2286,6 +2612,80 @@ mod tests {
     }
 
     #[test]
+    fn test_nested_composite_repeat_projection_is_explicit_incomplete() {
+        // Rev4 fail-closed oracle: Choice/Optional/Repeat inside Repeat are
+        // producer-recorded, but no projection revision on this base admits
+        // them. The owner must report explicit Incomplete, never a silent
+        // empty field, Ok, or facts-only Unavailable.
+        use crate::document::field_projection::FieldProjectionError;
+        use adze_ir::{FieldId, ProductionId, Rule, Symbol};
+        let mut grammar = Grammar::new("nested-repeat".to_string());
+        grammar.fields.insert(FieldId(1), "xs".to_string());
+        grammar.rule_names.insert(SymbolId(10), "doc".to_string());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![Symbol::Repeat(Box::new(Symbol::Choice(vec![
+                Symbol::Terminal(SymbolId(1)),
+                Symbol::Terminal(SymbolId(2)),
+            ])))],
+            fields: vec![(FieldId(1), 0)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        });
+        let sites = grammar.try_normalize_with_repeat_field_origins().unwrap();
+        assert_eq!(sites.len(), 1, "nested composite site is producer-recorded");
+        assert!(sites[0].is_nested_composite());
+        let helper = sites[0].helper();
+        let mut table = ParseTable::default();
+        table.symbol_metadata = vec![
+            symbol_metadata("ERROR", SymbolId(0), true),
+            symbol_metadata("a", SymbolId(1), false),
+            symbol_metadata("b", SymbolId(2), false),
+            symbol_metadata("doc", SymbolId(10), true),
+            symbol_metadata("repeat_helper", helper, true),
+        ];
+        table.symbol_count = table.symbol_metadata.len();
+        table.index_to_symbol = table
+            .symbol_metadata
+            .iter()
+            .map(|metadata| metadata.symbol_id)
+            .collect();
+        table.field_names = vec!["xs".to_string()];
+        let source = "a";
+        let node =
+            |symbol: SymbolId, start: usize, end: usize, children: Vec<ParseNode>| ParseNode {
+                symbol,
+                symbol_id: symbol,
+                start_byte: start,
+                end_byte: end,
+                field_name: None,
+                alias_symbol_id: None,
+                children,
+            };
+        let root = node(
+            SymbolId(10),
+            0,
+            1,
+            vec![node(helper, 0, 1, vec![node(SymbolId(1), 0, 1, vec![])])],
+        );
+        let document =
+            AdzeDocument::from_parse_result(source, root, 0, "nested-repeat", &grammar, &table);
+        let owner = (0..document.tree().node_count())
+            .map(NodeId::new)
+            .find(|id| document.tree().node(*id).unwrap().grammar_id() == SymbolId(10))
+            .unwrap();
+        assert_eq!(
+            document.validate_fields_strict_at(owner),
+            Err(FieldProjectionError::Incomplete { node: owner })
+        );
+        assert_eq!(
+            document.field_projection_view(owner, &["xs"]).unwrap_err(),
+            FieldProjectionError::Incomplete { node: owner }
+        );
+    }
+
+    #[test]
     fn reparse_fallback_metadata_records_full_reparse_fallback() {
         let (grammar, table) = fielded_language();
         let source_file = SymbolId(1);
@@ -2938,6 +3338,93 @@ mod tests {
     }
 
     #[test]
+    fn test_complete_ir_oracle_carries_child_and_subtype_facts() {
+        // CompleteIR oracle: child/subtype facts computed from the full
+        // grammar must match the authority the generated sidecar transports.
+        use adze_ir::{ProductionId, Rule, Token, TokenPattern};
+        let mut grammar = Grammar::new("child-oracle".to_string());
+        for (id, name, pattern) in [
+            (1u16, "num", TokenPattern::Regex(r"\d+".to_string())),
+            (2, "word", TokenPattern::Regex("[a-z]+".to_string())),
+            (3, "plus", TokenPattern::String("+".to_string())),
+        ] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: name.to_string(),
+                    pattern,
+                    fragile: false,
+                },
+            );
+        }
+        for (id, name) in [
+            (10u16, "list"),
+            (11, "item"),
+            (12, "expr"),
+            (13, "binary"),
+            (14, "leaf"),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        let mut pid = ProductionId(0);
+        let mut add = |grammar: &mut Grammar, lhs: u16, rhs: Vec<adze_ir::Symbol>| {
+            grammar.add_rule(Rule {
+                lhs: SymbolId(lhs),
+                rhs,
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: pid,
+            });
+            pid = ProductionId(pid.0 + 1);
+        };
+        use adze_ir::Symbol::{NonTerminal as nt, Repeat, Terminal as term};
+        add(&mut grammar, 10, vec![Repeat(Box::new(nt(SymbolId(11))))]);
+        add(&mut grammar, 11, vec![term(SymbolId(1))]);
+        add(&mut grammar, 12, vec![nt(SymbolId(13))]);
+        add(&mut grammar, 12, vec![nt(SymbolId(14))]);
+        add(
+            &mut grammar,
+            13,
+            vec![nt(SymbolId(12)), term(SymbolId(3)), nt(SymbolId(12))],
+        );
+        add(&mut grammar, 14, vec![term(SymbolId(2))]);
+        grammar.supertypes.push(SymbolId(12));
+        grammar.set_start_symbol(SymbolId(10));
+        let language =
+            LanguageMetadata::from_runtime("child-oracle", &grammar, &ParseTable::default());
+        assert_eq!(
+            language.field_schema_availability(),
+            FieldSchemaAvailability::CompleteIr
+        );
+        let list = language
+            .child_semantics(SymbolId(10))
+            .expect("list child facts");
+        assert!(list.multiple && !list.required);
+        assert_eq!(list.target_kinds, vec![SymbolId(11)]);
+        let item = language
+            .child_semantics(SymbolId(11))
+            .expect("item child facts");
+        assert!(item.required && !item.multiple);
+        assert_eq!(item.target_kinds, vec![SymbolId(1)]);
+        assert_eq!(
+            language.subtypes(SymbolId(12)),
+            &[SymbolId(13), SymbolId(14)]
+        );
+        assert!(language.is_subtype_of(SymbolId(13), SymbolId(12)));
+        assert!(!language.is_subtype_of(SymbolId(11), SymbolId(12)));
+        // Generated transport and CompleteIR must agree on the same authority.
+        let transported = adze_tablegen::field_schema::child_semantics_for_grammar(&grammar);
+        for (owner, fact) in &transported {
+            let actual = language.child_semantics(*owner).unwrap();
+            assert_eq!(
+                (actual.required, actual.multiple),
+                (fact.required, fact.multiple)
+            );
+        }
+    }
+
+    #[test]
     fn test_field_semantics_agree_with_node_types_facts() {
         // The same normalized grammar feeds both the table generator and
         // the document metadata; required/multiple must agree.
@@ -2974,6 +3461,276 @@ mod tests {
                 "multiple must agree for owner {owner} field {field}"
             );
         }
+    }
+
+    fn child_schema_grammar() -> Grammar {
+        use adze_ir::{ProductionId, Rule, Token, TokenPattern};
+        let mut grammar = Grammar::new("child-schema-doc".to_string());
+        for (id, name, pattern) in [
+            (1u16, "num", TokenPattern::Regex(r"\d+".to_string())),
+            (2, "word", TokenPattern::Regex("[a-z]+".to_string())),
+            (3, "plus", TokenPattern::String("+".to_string())),
+        ] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: name.to_string(),
+                    pattern,
+                    fragile: false,
+                },
+            );
+        }
+        for (id, name) in [
+            (10u16, "list"),
+            (11, "item"),
+            (12, "expr"),
+            (13, "binary"),
+            (14, "leaf"),
+        ] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        let mut pid = ProductionId(0);
+        let mut add = |grammar: &mut Grammar, lhs: u16, rhs: Vec<adze_ir::Symbol>| {
+            grammar.add_rule(Rule {
+                lhs: SymbolId(lhs),
+                rhs,
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: pid,
+            });
+            pid = ProductionId(pid.0 + 1);
+        };
+        use adze_ir::Symbol::{NonTerminal as nt, Repeat, Terminal as term};
+        // list -> item* (repeat carrier, unfielded children)
+        add(&mut grammar, 10, vec![Repeat(Box::new(nt(SymbolId(11))))]);
+        // item -> num
+        add(&mut grammar, 11, vec![term(SymbolId(1))]);
+        // expr (supertype) -> binary | leaf
+        add(&mut grammar, 12, vec![nt(SymbolId(13))]);
+        add(&mut grammar, 12, vec![nt(SymbolId(14))]);
+        // binary -> expr plus expr (three unfielded children)
+        add(
+            &mut grammar,
+            13,
+            vec![nt(SymbolId(12)), term(SymbolId(3)), nt(SymbolId(12))],
+        );
+        // leaf -> word
+        add(&mut grammar, 14, vec![term(SymbolId(2))]);
+        grammar.supertypes.push(SymbolId(12));
+        grammar.set_start_symbol(SymbolId(10));
+        grammar
+    }
+
+    #[test]
+    fn test_language_metadata_carries_child_and_subtype_facts() {
+        let grammar = child_schema_grammar();
+        let language =
+            LanguageMetadata::from_runtime("child-fixture", &grammar, &ParseTable::default());
+        let list = language
+            .child_semantics(SymbolId(10))
+            .expect("list must have child facts");
+        assert!(list.multiple, "repeat carrier admits several children");
+        assert!(!list.required, "zero repetitions admit absence");
+        assert_eq!(list.target_kinds, vec![SymbolId(11)]);
+        let item = language
+            .child_semantics(SymbolId(11))
+            .expect("item must have child facts");
+        assert!(item.required && !item.multiple);
+        assert_eq!(item.target_kinds, vec![SymbolId(1)]);
+        assert_eq!(
+            language.subtypes(SymbolId(12)),
+            &[SymbolId(13), SymbolId(14)]
+        );
+        assert!(language.is_subtype_of(SymbolId(13), SymbolId(12)));
+        assert!(!language.is_subtype_of(SymbolId(11), SymbolId(12)));
+    }
+
+    #[test]
+    fn test_child_and_subtype_facts_agree_with_node_types() {
+        let grammar = child_schema_grammar();
+        let language =
+            LanguageMetadata::from_runtime("child-fixture", &grammar, &ParseTable::default());
+        let json = adze_tablegen::NodeTypesGenerator::new(&grammar)
+            .generate()
+            .expect("node types generate");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        let entry = |name: &str| {
+            parsed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["type"] == name)
+                .unwrap_or_else(|| panic!("node-types must contain {name}"))
+                .clone()
+        };
+        let list_children = &entry("list")["children"];
+        assert_eq!(list_children["multiple"], serde_json::Value::Bool(true));
+        assert_eq!(list_children["required"], serde_json::Value::Bool(false));
+        assert_eq!(list_children["types"][0]["type"], "item");
+        let facts = language.child_semantics(SymbolId(10)).unwrap();
+        assert_eq!(facts.multiple, list_children["multiple"].as_bool().unwrap());
+        assert_eq!(facts.required, list_children["required"].as_bool().unwrap());
+        let expr_entry = entry("expr");
+        let subtype_names: Vec<&str> = expr_entry["subtypes"]
+            .as_array()
+            .expect("expr subtypes")
+            .iter()
+            .map(|sub| sub["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(subtype_names, vec!["binary", "leaf"]);
+        let document_names: Vec<&str> = language
+            .subtypes(SymbolId(12))
+            .iter()
+            .map(|id| language.symbol_name(*id).unwrap())
+            .collect();
+        assert_eq!(document_names, subtype_names);
+    }
+
+    #[test]
+    fn test_validate_children_repeat_carrier_and_wrong_kind() {
+        let grammar = child_schema_grammar();
+        let leaf = |symbol: u16, start: usize| ParseNode {
+            symbol: SymbolId(symbol),
+            symbol_id: SymbolId(symbol),
+            start_byte: start,
+            end_byte: start + 1,
+            field_name: None,
+            alias_symbol_id: None,
+            children: Vec::new(),
+        };
+        let item = |start: usize, child: ParseNode| ParseNode {
+            symbol: SymbolId(11),
+            symbol_id: SymbolId(11),
+            start_byte: start,
+            end_byte: start + 1,
+            field_name: None,
+            alias_symbol_id: None,
+            children: vec![child],
+        };
+        let table = ParseTable::default();
+        // Two items under the repeat carrier validate.
+        let ok = AdzeDocument::from_parse_result(
+            "12",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 2,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![item(0, leaf(1, 0)), item(1, leaf(1, 1))],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert_eq!(ok.validate_children(), Ok(()));
+        // A word under item (which admits only num) is not granted.
+        let bad = AdzeDocument::from_parse_result(
+            "ab",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 2,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![item(0, leaf(2, 0))],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert!(matches!(
+            bad.validate_children(),
+            Err(ChildValidationError::ChildNotGranted { actual, .. }) if actual == SymbolId(2)
+        ));
+        // Two num children under singular item exceed the non-repeat slot.
+        let many = AdzeDocument::from_parse_result(
+            "12",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 2,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![ParseNode {
+                    symbol: SymbolId(11),
+                    symbol_id: SymbolId(11),
+                    start_byte: 0,
+                    end_byte: 1,
+                    field_name: None,
+                    alias_symbol_id: None,
+                    children: vec![leaf(1, 0), leaf(1, 1)],
+                }],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert!(matches!(
+            many.validate_children(),
+            Err(ChildValidationError::TooManyChildren { owner, .. }) if owner == SymbolId(11)
+        ));
+    }
+
+    #[test]
+    fn test_validate_children_rejects_child_under_childless_owner() {
+        let grammar = child_schema_grammar();
+        let table = ParseTable::default();
+        // num (1) is a terminal leaf: it admits no children at all, so a
+        // spurious word child under it must not pass by absence of facts.
+        let item = ParseNode {
+            symbol: SymbolId(11),
+            symbol_id: SymbolId(11),
+            start_byte: 0,
+            end_byte: 1,
+            field_name: None,
+            alias_symbol_id: None,
+            children: vec![ParseNode {
+                symbol: SymbolId(1),
+                symbol_id: SymbolId(1),
+                start_byte: 0,
+                end_byte: 1,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![ParseNode {
+                    symbol: SymbolId(2),
+                    symbol_id: SymbolId(2),
+                    start_byte: 0,
+                    end_byte: 1,
+                    field_name: None,
+                    alias_symbol_id: None,
+                    children: Vec::new(),
+                }],
+            }],
+        };
+        let doc = AdzeDocument::from_parse_result(
+            "1",
+            ParseNode {
+                symbol: SymbolId(10),
+                symbol_id: SymbolId(10),
+                start_byte: 0,
+                end_byte: 1,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![item],
+            },
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert!(matches!(
+            doc.validate_children(),
+            Err(ChildValidationError::ChildNotGranted { owner, actual, .. })
+                if owner == SymbolId(1) && actual == SymbolId(2)
+        ));
     }
 
     fn schema_leaf(symbol: u16, start: usize, end: usize, field: &str) -> ParseNode {

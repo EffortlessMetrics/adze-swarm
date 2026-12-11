@@ -6,21 +6,19 @@
 //! # Experimental boundary (#931, Option A for 0.10)
 //!
 //! External scanners are **Experimental** and outside the mandatory Gate A
-//! internal-lexer/GLR contract. This adapter makes **no branch-state isolation
-//! claim**: one wrapper owns one mutable scanner instance, and the streaming
-//! driver evaluates speculative candidates through that shared instance, so
-//! sibling GLR branches can observe each other's mutations. The union
-//! valid-symbol mask validated here must not be conflated with branch-state
-//! correctness.
+//! internal-lexer/GLR contract. When serialize/deserialize hooks are paired,
+//! the driver threads branch-local snapshots (below); scanners without
+//! serializable state keep shared-instance behavior and make no isolation claim.
 //!
-//! Use [`GeneratedExternalStreamingScanner::snapshot`] and
-//! [`GeneratedExternalStreamingScanner::restore`] to save and roll back scanner
-//! state around speculative branch evaluation. Wiring one snapshot per GLR
-//! branch into the driver is deferred productization work tracked by #931.
+//! [`GeneratedExternalStreamingScanner`] implements
+//! [`adze_glr_core::driver::BranchExternalScanner`], so the streaming driver
+//! threads one snapshot per GLR branch: fork clones it, only shifting
+//! branches commit post-scan state, and rejected branches drop theirs (#931).
 
 #![cfg(all(feature = "glr", feature = "pure-rust", feature = "external_scanners"))]
 
 use adze_glr_core::LexMode;
+use adze_glr_core::driver::{BranchExternalScanner, ExternalScannerSnapshot};
 use adze_glr_core::ts_lexer::NextToken;
 use core::ffi::c_void;
 
@@ -229,6 +227,26 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
             deserialize(self.scanner_instance, buffer, snapshot.len() as u32);
         }
         Ok(())
+    }
+}
+
+impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        GeneratedExternalStreamingScanner::snapshot(self)
+            .ok()
+            .map(ExternalScannerSnapshot::new)
+    }
+    fn restore(&mut self, snapshot: &ExternalScannerSnapshot) -> bool {
+        GeneratedExternalStreamingScanner::restore(self, snapshot.as_bytes()).is_ok()
+    }
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid: &[bool],
+        mode: LexMode,
+    ) -> Option<NextToken> {
+        self.scan_at(input, pos, valid, mode).ok().flatten()
     }
 }
 
@@ -549,6 +567,32 @@ mod tests {
             counter_of(&scanner),
             0,
             "restore must roll back speculative branch state"
+        );
+    }
+
+    #[test]
+    fn test_branch_scanner_fork_clone_reject_leaves_other_unchanged() {
+        use adze_glr_core::driver::BranchExternalScanner as _;
+        let language = stateful_language();
+        let mut scanner = GeneratedExternalStreamingScanner::new(&language);
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 0b001,
+        };
+        BranchExternalScanner::scan(&mut scanner, "x", 0, &[true], mode).expect("token");
+        let fork = BranchExternalScanner::snapshot(&scanner).expect("snapshot");
+        let fork_clone = fork.clone();
+        BranchExternalScanner::scan(&mut scanner, "x", 0, &[true], mode).expect("token");
+        assert_eq!(counter_of(&scanner), 2);
+        // Rejecting the advanced branch by restoring the fork leaves fork intact.
+        assert!(BranchExternalScanner::restore(&mut scanner, &fork));
+        assert_eq!(counter_of(&scanner), 1);
+        assert_eq!(fork, fork_clone);
+        BranchExternalScanner::scan(&mut scanner, "x", 0, &[true], mode).expect("token");
+        assert_eq!(
+            counter_of(&scanner),
+            2,
+            "surviving branch resumes from its own snapshot"
         );
     }
 

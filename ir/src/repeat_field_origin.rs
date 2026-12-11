@@ -1,10 +1,20 @@
-//! Allocation-time coordinates for direct explicit-IR `field(Repeat(atom))` sites.
+//! Allocation-time coordinates for direct explicit-IR `field(Repeat(item))` sites.
+//! Items may be atoms or nested composites (`Choice`/`Optional`/`Repeat`/
+//! `RepeatOne` inside `Repeat`); composite items are recorded opaquely and
+//! imply no projection admission (see [`RepeatFieldOrigin::is_nested_composite`]).
+
+use std::collections::HashMap;
 
 use crate::{FieldId, SourceRuleId, Symbol, SymbolId};
+use serde::{Deserialize, Serialize};
 
 /// Read-only facts recorded by one normalization invocation. All IDs and slots
 /// are local to that invocation, not a grammar identity or a selected reduction.
-/// No runtime projection or serialization capability is implied.
+/// Normalization also retains these records on the grammar
+/// ([`Grammar::repeat_field_origins`](crate::Grammar)), mirroring the retained
+/// optional origins, so later compiler stages can consume the producer record
+/// instead of rediscovering the helper shape. No document occurrence is
+/// implied until a consumer validates the record against the helper rules.
 ///
 /// External callers can inspect a source coordinate but cannot change it:
 /// ```compile_fail
@@ -18,7 +28,7 @@ use crate::{FieldId, SourceRuleId, Symbol, SymbolId};
 ///     site.branch_for(grammar, adze_ir::RuleId(2), adze_ir::RuleId(0));
 /// }
 /// ```
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepeatFieldOrigin {
     pub(super) source_rule: SourceRuleId,
     pub(super) source_rhs_position: usize,
@@ -55,6 +65,18 @@ impl RepeatFieldOrigin {
     pub fn item(&self) -> &Symbol {
         &self.item
     }
+    /// Whether the item is a nested composite (`Choice`, `Optional`,
+    /// `Repeat`, `RepeatOne`, or `Sequence`) rather than an atom.
+    /// Producer-recorded composite items are not admitted to any
+    /// projection revision on this base; consumers must fail closed
+    /// (runtime: explicit `Incomplete`) instead of treating the repeat
+    /// helper as a leaf target.
+    pub fn is_nested_composite(&self) -> bool {
+        !matches!(
+            self.item,
+            Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_) | Symbol::Epsilon
+        )
+    }
     /// Local ordinal of the emitted recursive helper alternative.
     pub fn recursive_alternative(&self) -> usize {
         self.recursive_alternative
@@ -62,5 +84,75 @@ impl RepeatFieldOrigin {
     /// Local ordinal of the emitted zero-occurrence helper alternative.
     pub fn empty_alternative(&self) -> usize {
         self.empty_alternative
+    }
+    /// Remap retained identities after symbol renumbering; returns false when
+    /// the owner or helper has no replacement (the record must be dropped).
+    pub(crate) fn remap_symbols(
+        &mut self,
+        mapping: &std::collections::HashMap<SymbolId, SymbolId>,
+    ) -> bool {
+        let (Some(&owner), Some(&helper)) = (
+            mapping.get(&self.source_rule.owner),
+            mapping.get(&self.helper),
+        ) else {
+            return false;
+        };
+        self.source_rule.owner = owner;
+        self.helper = helper;
+        match &mut self.item {
+            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+                if let Some(&new) = mapping.get(id) {
+                    *id = new;
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+/// Remap caller-held repeat-field origins after symbol renumbering.
+///
+/// Mirrors [`crate::remap_compiler_identity`] for the stored optional
+/// origins: an origin is retained only when both its source owner and its
+/// allocated helper survive the renumbering, and its opaque item symbol is
+/// remapped recursively. Origins whose owner or helper has no mapped
+/// successor are dropped rather than left pointing at stale symbol IDs.
+pub fn remap_repeat_field_origins(
+    origins: &mut Vec<RepeatFieldOrigin>,
+    old_to_new: &HashMap<SymbolId, SymbolId>,
+) {
+    origins.retain_mut(|origin| {
+        let (Some(&owner), Some(&helper)) = (
+            old_to_new.get(&origin.source_rule.owner),
+            old_to_new.get(&origin.helper),
+        ) else {
+            return false;
+        };
+        // Every symbol inside the item must have a successor too: a
+        // partially mapped item would otherwise keep a stale pre-renumber
+        // ID that can collide with an unrelated new symbol.
+        if !item_symbols_mapped(&origin.item, old_to_new) {
+            return false;
+        }
+        origin.source_rule.owner = owner;
+        origin.helper = helper;
+        crate::compiler_identity::remap_origin_symbol(&mut origin.item, old_to_new);
+        true
+    });
+}
+
+fn item_symbols_mapped(symbol: &Symbol, old_to_new: &HashMap<SymbolId, SymbolId>) -> bool {
+    match symbol {
+        Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+            old_to_new.contains_key(id)
+        }
+        Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+            item_symbols_mapped(inner, old_to_new)
+        }
+        Symbol::Choice(symbols) | Symbol::Sequence(symbols) => {
+            symbols.iter().all(|s| item_symbols_mapped(s, old_to_new))
+        }
+        Symbol::Epsilon => true,
     }
 }

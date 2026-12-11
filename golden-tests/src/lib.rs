@@ -54,6 +54,7 @@ mod tests {
         match language {
             "python" => parse_python(source),
             "javascript" => parse_javascript(source),
+            "go" => parse_go(source),
             _ => anyhow::bail!("Unsupported language: {}", language),
         }
     }
@@ -69,12 +70,16 @@ mod tests {
             .set_language(adze_python::get_language())
             .map_err(|e| anyhow::anyhow!(e))?;
         let result = parser.parse_string(source);
-        if let Some(root) = result.root {
+        // A recovered root with error nodes is a parse failure, not a tree.
+        if let Some(root) = result.root
+            && result.errors.is_empty()
+            && !root.has_error()
+        {
             Ok(tree_to_sexp(&root, source))
         } else {
             let err = result
                 .errors
-                .get(0)
+                .first()
                 .map(|e| {
                     format!(
                         "pos {} expected {:?} found {}",
@@ -106,7 +111,7 @@ mod tests {
         } else {
             let err = result
                 .errors
-                .get(0)
+                .first()
                 .map(|e| {
                     format!(
                         "pos {} expected {:?} found {}",
@@ -123,9 +128,44 @@ mod tests {
         anyhow::bail!("JavaScript grammar feature not enabled")
     }
 
+    #[cfg(feature = "go-grammar")]
+    fn parse_go(source: &str) -> Result<String> {
+        use adze::pure_parser::Parser;
+
+        let mut parser = Parser::new();
+        parser
+            .set_language(adze_go::grammar::language())
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let result = parser.parse_string(source);
+        if let Some(root) = result.root {
+            Ok(tree_to_sexp(&root, source))
+        } else {
+            let err = result
+                .errors
+                .first()
+                .map(|e| {
+                    format!(
+                        "pos {} expected {:?} found {}",
+                        e.position, e.expected, e.found
+                    )
+                })
+                .unwrap_or_else(|| "unknown error".to_string());
+            anyhow::bail!("parse failed: {}", err)
+        }
+    }
+
+    #[cfg(not(feature = "go-grammar"))]
+    fn parse_go(_source: &str) -> Result<String> {
+        anyhow::bail!("Go grammar feature not enabled")
+    }
+
     // Syntax projection excludes only anonymous lexical whitespace extras.
     // Native nodes, diagnostic facts and all other syntax remain untouched.
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     fn tree_to_sexp(node: &adze::pure_parser::ParsedNode, source: &str) -> String {
         fn node_to_sexp(
             node: &adze::pure_parser::ParsedNode,
@@ -157,7 +197,7 @@ mod tests {
                             if lexical_whitespace {
                                 continue;
                             }
-                            result.push_str(&node_to_sexp(&child, source, indent + 2));
+                            result.push_str(&node_to_sexp(child, source, indent + 2));
                             result.push('\n');
                         }
                     }
@@ -174,7 +214,11 @@ mod tests {
         node_to_sexp(node, source, 0)
     }
 
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     fn escape_string(s: &str) -> String {
         s.chars()
             .flat_map(|c| match c {
@@ -399,7 +443,126 @@ mod tests {
         })
     }
 
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    /// Shape/range witness beyond the S-expression hash: `tree_to_sexp`
+    /// emits neither byte/point ranges nor field names, so a range drift
+    /// would pass the hash unchanged. Literal expectations below are
+    /// written from the fixture `";\n"`, not derived from parser output.
+    /// Field parity is a non-claim: `ParsedNode` exposes no
+    /// `field_name_for_child`, so no field label is compared here.
+    #[test]
+    #[cfg(feature = "javascript-grammar")]
+    fn javascript_canary_shape_and_ranges_witness() {
+        let mut parser = adze::pure_parser::Parser::new();
+        parser
+            .set_language(adze_javascript::grammar::language())
+            .unwrap();
+        let parsed = parser.parse_string(";\n");
+        assert!(parsed.errors.is_empty());
+        let root = parsed.root.unwrap();
+        type NodeFact = (String, bool, bool, usize, usize, (u32, u32), (u32, u32));
+        let mut flat: Vec<NodeFact> = Vec::new();
+        fn walk(node: &adze::pure_parser::ParsedNode, out: &mut Vec<NodeFact>) {
+            out.push((
+                node.kind().to_string(),
+                node.is_named(),
+                node.is_extra(),
+                node.start_byte(),
+                node.end_byte(),
+                (node.start_point().row, node.start_point().column),
+                (node.end_point().row, node.end_point().column),
+            ));
+            for child in node.children() {
+                walk(child, out);
+            }
+        }
+        walk(&root, &mut flat);
+        type ExpectedFact<'a> = (&'a str, bool, bool, usize, usize, (u32, u32), (u32, u32));
+        let expected: Vec<ExpectedFact<'_>> = vec![
+            ("Program", true, false, 0, 2, (0, 0), (1, 0)),
+            (
+                "Program_statements_vec_contents",
+                true,
+                false,
+                0,
+                2,
+                (0, 0),
+                (1, 0),
+            ),
+            ("Statement", true, false, 0, 2, (0, 0), (1, 0)),
+            ("Statement_Empty", true, false, 0, 2, (0, 0), (1, 0)),
+            ("EmptyStatement", true, false, 0, 2, (0, 0), (1, 0)),
+            (";", false, false, 0, 1, (0, 0), (0, 1)),
+            ("_/\\s/", false, true, 1, 2, (0, 1), (1, 0)),
+        ];
+        assert_eq!(flat.len(), expected.len(), "node count: {flat:?}");
+        for (actual, want) in flat.iter().zip(expected.iter()) {
+            assert_eq!(
+                (
+                    actual.0.as_str(),
+                    actual.1,
+                    actual.2,
+                    actual.3,
+                    actual.4,
+                    actual.5,
+                    actual.6
+                ),
+                *want
+            );
+        }
+        // Root range exactly covers the fixture including the extra.
+        assert_eq!(root.start_byte(), 0);
+        assert_eq!(root.end_byte(), 2);
+    }
+
+    // ===== Go golden tests =====
+
+    #[test]
+    #[cfg(feature = "go-grammar")]
+    fn go_canary_declaration_golden() -> Result<()> {
+        // Independent native facts for the exact fixture bytes: the bundled
+        // Go grammar (grammars/go STATUS previously listed this shape as a
+        // blocker) must parse `package main` + one var declaration cleanly.
+        let source = "package main\nvar answer int\n";
+        let mut parser = adze::pure_parser::Parser::new();
+        parser.set_language(adze_go::grammar::language()).unwrap();
+        let parsed = parser.parse_string(source);
+        assert!(
+            parsed.errors.is_empty(),
+            "go canary must parse without errors, got: {:?}",
+            parsed.errors
+        );
+        let root = parsed.root.expect("go canary must produce a root");
+        assert_eq!(root.kind(), "SourceFile");
+        assert_eq!(root.start_byte(), 0);
+        assert_eq!(root.end_byte(), source.len());
+        let kinds: Vec<&str> = {
+            let mut pending = vec![&root];
+            let mut out = Vec::new();
+            while let Some(node) = pending.pop() {
+                out.push(node.kind());
+                pending.extend(node.children());
+            }
+            out
+        };
+        assert!(
+            kinds.contains(&"PackageClause"),
+            "expected PackageClause in {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&"VarDeclaration"),
+            "expected VarDeclaration in {kinds:?}"
+        );
+        run_golden_test_strict(GoldenTest {
+            language: "go",
+            fixture_name: "canary_declaration.go",
+        })
+    }
+
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     fn projected_child(source: &str, child: adze::pure_parser::ParsedNode) -> String {
         let root =
             adze::pure_parser::ParsedNodeBuilder::new(5, vec![child], 0, source.len()).build();
@@ -407,7 +570,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     fn test_syntax_projection_omits_only_declared_anonymous_whitespace_extra_leaf() {
         use adze::pure_parser::ParsedNodeBuilder as Node;
         let whitespace = Node::new(6, vec![], 1, 2)
@@ -426,7 +593,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     fn test_syntax_projection_retains_semantic_whitespace_named_extras_and_comments() {
         use adze::pure_parser::ParsedNodeBuilder as Node;
         assert_eq!(
@@ -457,7 +628,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     fn test_syntax_projection_retains_errors_missing_empty_and_structural_extras() {
         use adze::pure_parser::ParsedNodeBuilder as Node;
         for child in [
@@ -650,13 +825,20 @@ mod tests {
     /// semantics. A fixture only genuinely compares when it both parses AND
     /// owns an expected file; parse failures return before any comparison.
     #[test]
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     fn golden_disposition_summary() {
-        let mut languages: Vec<&'static str> = Vec::new();
-        #[cfg(feature = "python-grammar")]
-        languages.push("python");
-        #[cfg(feature = "javascript-grammar")]
-        languages.push("javascript");
+        let languages: Vec<&'static str> = [
+            ("python", cfg!(feature = "python-grammar")),
+            ("javascript", cfg!(feature = "javascript-grammar")),
+            ("go", cfg!(feature = "go-grammar")),
+        ]
+        .into_iter()
+        .filter_map(|(name, enabled)| enabled.then_some(name))
+        .collect();
 
         let mut compared = 0u32;
         let mut parse_failed = 0u32;
@@ -664,6 +846,7 @@ mod tests {
         for language in languages {
             let (ext, dir) = match language {
                 "python" => ("py", "python/fixtures"),
+                "go" => ("go", "go/fixtures"),
                 _ => ("js", "javascript/fixtures"),
             };
             let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir);
@@ -713,6 +896,27 @@ mod tests {
     #[cfg(feature = "javascript-grammar")]
     fn javascript_empty_input_no_panic() {
         let _ = parse_with_adze("javascript", "");
+    }
+
+    #[test]
+    #[cfg(feature = "go-grammar")]
+    fn go_empty_input_no_panic() {
+        let _ = parse_with_adze("go", "");
+    }
+
+    #[test]
+    fn all_go_fixtures_readable() {
+        let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("go/fixtures");
+        let names: Vec<String> = fs::read_dir(&fixtures_dir)
+            .expect("Cannot read Go fixtures dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "go"))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|name| name == "canary_declaration.go"),
+            "Expected the canary_declaration.go fixture, found {names:?}"
+        );
     }
 
     /// Verify that parse_with_adze does not panic on large input
@@ -817,7 +1021,11 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(feature = "python-grammar", feature = "javascript-grammar"))]
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
     mod escape_tests {
         use super::escape_string;
 

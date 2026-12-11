@@ -30,6 +30,10 @@ cargo bench -p adze-benchmarks --bench parse_bench
 
 # Print the advisory product benchmark receipt command set.
 cargo run -q -p xtask -- perf-receipt --profile product-smoke
+
+# Measured advisory receipt (#869): oracle first, then timed parse /
+# parse_document / typed AST / JSON via perf_runner plus CLI starter spawn.
+cargo run -q -p xtask -- perf-receipt --profile product-smoke --run --output <receipt.json> --runner-class developer-workstation
 ```
 
 ## Product Smoke Receipt

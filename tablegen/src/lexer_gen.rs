@@ -36,6 +36,20 @@ enum CandidatePattern {
     ByteClassPlus(&'static [u8]),
     LineComment(u8),
     Whitespace,
+    /// Identifier whose start/continue classes also admit `$`
+    /// (`[a-zA-Z_$][a-zA-Z0-9_$]*`, e.g. JavaScript identifiers).
+    DollarIdentifier,
+    /// Decimal number with optional fraction and exponent
+    /// (`(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`).
+    /// Exactly one whitespace char (`\s`): unlike [`Whitespace`](Self::Whitespace),
+    /// never consumes a run, so a newline+indent stays separate tokens.
+    WhitespaceSingle,
+    DecimalNumber,
+    /// Single- or double-quoted string with backslash escapes; the byte is
+    /// the quote character (`'([^'\\]|\\.)*'` / `"([^"\\]|\\.)*"`).
+    /// Unterminated strings fail closed, and `\.` never escapes a newline
+    /// (regex `.` excludes `\n`).
+    QuotedString(u8),
 }
 
 /// Generate a mode-aware lexer function for the grammar.
@@ -258,6 +272,9 @@ pub fn generate_lexer_with_table(
 
         // SAFETY: Called by the GLR runtime which guarantees `state_ptr` is a valid
         // `*mut TsLexer` for the duration of the call.
+        // Candidate matchers run in an immediately-called closure so their
+        // `return None` exits only the matcher, not `lexer_fn`.
+        #[allow(clippy::redundant_closure_call)]
         unsafe extern "C" fn lexer_fn(
             state_ptr: *mut ::std::ffi::c_void,
             lex_mode: adze::pure_parser::TSLexState,
@@ -305,7 +322,11 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::CharClass(_)
                 | CandidatePattern::ByteClassPlus(_)
                 | CandidatePattern::LineComment(_)
-                | CandidatePattern::Whitespace => {}
+                | CandidatePattern::DollarIdentifier
+                | CandidatePattern::DecimalNumber
+                | CandidatePattern::QuotedString(_)
+                | CandidatePattern::Whitespace
+                | CandidatePattern::WhitespaceSingle => {}
             }
         }
     }
@@ -408,14 +429,29 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 return Some(CandidatePattern::Literal(regex.as_bytes().to_vec()));
             }
             match regex.as_str() {
+                r"\n" => Some(CandidatePattern::Literal(vec![b'\n'])),
+                r"\r" => Some(CandidatePattern::Literal(vec![b'\r'])),
+                r"\t" => Some(CandidatePattern::Literal(vec![b'\t'])),
+                r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?" => Some(CandidatePattern::DecimalNumber),
                 r"\d+" | r"[0-9]+" => Some(CandidatePattern::DigitPlus),
                 r"\w+" => Some(CandidatePattern::WordPlus),
                 r"[a-z]" => Some(CandidatePattern::CharClass(b"abcdefghijklmnopqrstuvwxyz")),
                 r"[a-z]+" => Some(CandidatePattern::LowerPlus),
                 r"[-+*/]" => Some(CandidatePattern::CharClass(b"-+*/")),
-                r"\s" | r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
+                // `\s` is exactly one whitespace char; a run matcher would
+                // swallow a following newline+indent as one extra token.
+                r"\s" => Some(CandidatePattern::WhitespaceSingle),
+                r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
                 r"#[^\r\n]*" => Some(CandidatePattern::LineComment(b'#')),
+                r"[a-zA-Z_$][a-zA-Z0-9_$]*" => Some(CandidatePattern::DollarIdentifier),
+                r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?" => Some(CandidatePattern::DecimalNumber),
+                r"'([^'\\]|\\.)*'" | r"'([^'\]|\.)*'" => {
+                    Some(CandidatePattern::QuotedString(b'\''))
+                }
+                r#""([^"\\]|\\.)*""# | r#""([^"\]|\.)*""# => {
+                    Some(CandidatePattern::QuotedString(b'"'))
+                }
                 _ => None,
             }
         }
@@ -576,6 +612,61 @@ fn keyword_boundary_ok(input: &[u8], len: usize) -> bool {
     }
 }
 
+/// Decimal-number oracle for `(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`. Mirrors
+/// the generated `DecimalNumber` match expression; the two must agree.
+#[cfg(test)]
+fn decimal_match_len(input: &[u8]) -> Option<usize> {
+    let digit_at = |i: usize| input.get(i).is_some_and(u8::is_ascii_digit);
+    let mut len;
+    let mut int_digits = 0;
+    while digit_at(int_digits) {
+        int_digits += 1;
+    }
+    if int_digits > 0 {
+        len = int_digits;
+        if input.get(len) == Some(&b'.') {
+            len += 1;
+            while digit_at(len) {
+                len += 1;
+            }
+        }
+    } else if input.first() == Some(&b'.') && digit_at(1) {
+        len = 1;
+        while digit_at(len) {
+            len += 1;
+        }
+    } else {
+        return None;
+    }
+    if matches!(input.get(len), Some(b'e' | b'E')) {
+        let mut exp_len = len + 1;
+        if matches!(input.get(exp_len), Some(b'+' | b'-')) {
+            exp_len += 1;
+        }
+        let exp_start = exp_len;
+        while digit_at(exp_len) {
+            exp_len += 1;
+        }
+        if exp_len > exp_start {
+            len = exp_len;
+        }
+    }
+    // A number may not be glued to a following number or identifier:
+    // `1.5.5` would otherwise lex as `1.5` + `.5` and `1abc` as `1` + `abc`,
+    // letting a parser split them into separate statements. A `.` followed
+    // by a non-digit (member access, `1.5.toString`) stays allowed.
+    match input.get(len) {
+        Some(b'.') if digit_at(len + 1) => return None,
+        Some(&next)
+            if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 =>
+        {
+            return None;
+        }
+        _ => {}
+    }
+    Some(len)
+}
+
 fn build_lex_state_eligibility(parse_table: &ParseTable) -> BTreeMap<u16, BTreeSet<usize>> {
     let mut map: BTreeMap<u16, BTreeSet<usize>> = BTreeMap::new();
     for (state_idx, row) in parse_table.action_table.iter().enumerate() {
@@ -607,8 +698,11 @@ impl CandidatePattern {
             | CandidatePattern::UnicodeIdentifier
             | CandidatePattern::ByteClassPlus(_)
             | CandidatePattern::LineComment(_)
+            | CandidatePattern::DollarIdentifier
+            | CandidatePattern::DecimalNumber
+            | CandidatePattern::QuotedString(_)
             | CandidatePattern::Whitespace => usize::MAX,
-            CandidatePattern::CharClass(_) => 1,
+            CandidatePattern::CharClass(_) | CandidatePattern::WhitespaceSingle => 1,
         }
     }
 }
@@ -819,6 +913,101 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                 Some(len)
             }
         }
+        CandidatePattern::DollarIdentifier => quote! {
+            let first = lexer_byte_at_rel(lexer, 0) as u8;
+            if !(first.is_ascii_alphabetic() || first == b'_' || first == b'$') {
+                return None;
+            }
+            let mut len = 1usize;
+            loop {
+                let byte = lexer_byte_at_rel(lexer, len) as u8;
+                if !(byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$') {
+                    break;
+                }
+                len += 1;
+            }
+            Some(len)
+        },
+        CandidatePattern::DecimalNumber => quote! {
+            let first = lexer_byte_at_rel(lexer, 0) as u8;
+            let mut len = 0usize;
+            if first.is_ascii_digit() {
+                while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                    len += 1;
+                }
+                if lexer_byte_at_rel(lexer, len) == b'.' as u32 {
+                    len += 1;
+                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                        len += 1;
+                    }
+                }
+            } else if first == b'.' {
+                if !(lexer_byte_at_rel(lexer, 1) as u8).is_ascii_digit() {
+                    return None;
+                }
+                len = 1;
+                while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                    len += 1;
+                }
+            } else {
+                return None;
+            }
+            let exp_marker = lexer_byte_at_rel(lexer, len) as u8;
+            if exp_marker == b'e' || exp_marker == b'E' {
+                let mut exp_len = len + 1;
+                let sign = lexer_byte_at_rel(lexer, exp_len) as u8;
+                if sign == b'+' || sign == b'-' {
+                    exp_len += 1;
+                }
+                if (lexer_byte_at_rel(lexer, exp_len) as u8).is_ascii_digit() {
+                    while (lexer_byte_at_rel(lexer, exp_len) as u8).is_ascii_digit() {
+                        exp_len += 1;
+                    }
+                    len = exp_len;
+                }
+            }
+            // Mirror of `decimal_match_len` boundary: fail closed when a
+            // number is glued to a following number/identifier (`1.5.5`,
+            // `1abc`); `.` + non-digit (member access) stays allowed.
+            let next = lexer_byte_at_rel(lexer, len) as u8;
+            if next == b'.' {
+                if (lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
+                    return None;
+                }
+            } else if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 {
+                return None;
+            }
+            Some(len)
+        },
+        // Mirror of `quoted_string_match_len`; the two must agree.
+        CandidatePattern::QuotedString(quote_byte) => {
+            let quote = *quote_byte as u32;
+            quote! {
+                if lexer_byte_at_rel(lexer, 0) != #quote {
+                    return None;
+                }
+                let mut len = 1usize;
+                loop {
+                    let byte = lexer_byte_at_rel(lexer, len);
+                    if byte == 0 {
+                        return None;
+                    }
+                    if byte == 92u32 {
+                        // `\.` requires a following byte and `.` excludes `\n`.
+                        let next = lexer_byte_at_rel(lexer, len + 1);
+                        if next == 0 || next == b'\n' as u32 {
+                            return None;
+                        }
+                        len += 2;
+                        continue;
+                    }
+                    if byte == #quote {
+                        return Some(len + 1);
+                    }
+                    len += 1;
+                }
+            }
+        }
         CandidatePattern::Whitespace => quote! {
             if !(lexer_byte_at_rel(lexer, 0) as u8).is_ascii_whitespace() {
                 return None;
@@ -829,6 +1018,39 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             }
             Some(len)
         },
+        // `\s` is one char (incl. vertical tab, which `is_ascii_whitespace`
+        // omits); a run matcher would swallow newline+indent as one token.
+        CandidatePattern::WhitespaceSingle => quote! {
+            let first = lexer_byte_at_rel(lexer, 0) as u8;
+            if first.is_ascii_whitespace() || first == 0x0b {
+                Some(1)
+            } else {
+                None
+            }
+        },
+    }
+}
+
+/// Quoted-string oracle for `'([^'\\]|\\.)*'` / `"([^"\\]|\\.)*"`.
+/// Mirrors the generated `QuotedString` match expression; the two must agree.
+/// An escaped char (`\\.`) is consumed as a pair, except a newline, which
+/// regex `.` excludes; unterminated input fails closed.
+#[cfg(test)]
+fn quoted_string_match_len(input: &[u8], quote: u8) -> Option<usize> {
+    if input.first() != Some(&quote) {
+        return None;
+    }
+    let mut len = 1;
+    loop {
+        match input.get(len) {
+            None => return None,
+            Some(&b) if b == quote => return Some(len + 1),
+            Some(b'\\') => match input.get(len + 1) {
+                Some(b'\n') | None => return None,
+                Some(_) => len += 2,
+            },
+            Some(_) => len += 1,
+        }
     }
 }
 
@@ -853,7 +1075,79 @@ mod unicode_candidate_tests {
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::LineComment(_) => "LineComment",
             CandidatePattern::Whitespace => "Whitespace",
+            CandidatePattern::DollarIdentifier => "DollarIdentifier",
+            CandidatePattern::WhitespaceSingle => "WhitespaceSingle",
+            CandidatePattern::DecimalNumber => "DecimalNumber",
+            CandidatePattern::QuotedString(_) => "QuotedString",
         }
+    }
+
+    #[test]
+    fn javascript_token_spellings_have_candidates() {
+        let cases = [
+            (r"[a-zA-Z_$][a-zA-Z0-9_$]*", "DollarIdentifier"),
+            (r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", "DecimalNumber"),
+            (r"'([^'\\]|\\.)*'", "QuotedString"),
+            (r#""([^"\\]|\\.)*""#, "QuotedString"),
+        ];
+        for (spelling, expected) in cases {
+            let candidate = regex_candidate(spelling);
+            assert_eq!(
+                candidate.as_ref().map(discriminant_name),
+                Some(expected),
+                "{spelling} must have a lexer candidate"
+            );
+            assert!(
+                unsupported_pattern_reason(&TokenPattern::Regex(spelling.to_string()), false)
+                    .is_none(),
+                "{spelling} must not be reported unsupported"
+            );
+        }
+        // Generated matchers must contain the distinguishing checks.
+        let ident = generate_match_expr(&CandidatePattern::DollarIdentifier).to_string();
+        assert!(ident.contains("36u8") || ident.contains("b'$'") || ident.contains("$"));
+        let quoted = generate_match_expr(&CandidatePattern::QuotedString(b'\'')).to_string();
+        assert!(
+            quoted.contains("92u32"),
+            "quoted matcher must handle escapes: {quoted}"
+        );
+    }
+
+    #[test]
+    fn quoted_string_spellings_have_candidates() {
+        assert!(matches!(
+            regex_candidate(r"'([^'\\]|\\.)*'"),
+            Some(CandidatePattern::QuotedString(b'\''))
+        ));
+        assert!(matches!(
+            regex_candidate(r#""([^"\\]|\\.)*""#),
+            Some(CandidatePattern::QuotedString(b'"'))
+        ));
+        for spelling in [r"'([^'\\]|\\.)*'", r#""([^"\\]|\\.)*""#] {
+            assert!(
+                unsupported_pattern_reason(&TokenPattern::Regex(spelling.to_string()), false)
+                    .is_none(),
+                "{spelling} must not be reported unsupported"
+            );
+        }
+        assert_eq!(quoted_string_match_len(b"\"hi\"", b'"'), Some(4));
+        assert_eq!(quoted_string_match_len(b"'hi'", b'\''), Some(4));
+        assert_eq!(quoted_string_match_len(b"\"\"", b'"'), Some(2));
+        assert_eq!(quoted_string_match_len(b"\"hi\" +", b'"'), Some(4));
+        assert_eq!(quoted_string_match_len(br#""a\"b""#, b'"'), Some(6));
+        assert_eq!(quoted_string_match_len(br"'a\'b'", b'\''), Some(6));
+        assert_eq!(quoted_string_match_len(b"\"it's\"", b'"'), Some(6));
+        // Bare newline is content (`[^"\\]` includes it); only `\.` excludes it.
+        assert_eq!(quoted_string_match_len(b"\"a\nb\"", b'"'), Some(5));
+        // Unterminated, escaped closing quote, wrong opener fail closed.
+        assert_eq!(quoted_string_match_len(b"\"hi", b'"'), None);
+        assert_eq!(quoted_string_match_len(br#""hi\"#, b'"'), None);
+        assert_eq!(quoted_string_match_len(b"x\"hi\"", b'"'), None);
+        assert_eq!(quoted_string_match_len(b"", b'"'), None);
+        // Review repair: `\.` must not escape a newline (regex `.` excludes `\n`);
+        // the prior matcher consumed `\<LF>` as an escape pair.
+        assert_eq!(quoted_string_match_len(b"\"a\\\nb\"", b'"'), None);
+        assert_eq!(quoted_string_match_len(b"'a\\\nb'", b'\''), None);
     }
 
     #[test]
@@ -884,7 +1178,7 @@ mod unicode_candidate_tests {
             (r"\w+", "WordPlus"),
             (r"[a-z]+", "LowerPlus"),
             (r"[-+*/]", "CharClass"),
-            (r"\s", "Whitespace"),
+            (r"\s", "WhitespaceSingle"),
             (r"\s+", "Whitespace"),
             (r"\s*", "Whitespace"),
             (r"[ \t\r\n]+", "ByteClassPlus"),
@@ -912,6 +1206,44 @@ mod unicode_candidate_tests {
             pattern_to_candidate(&TokenPattern::String("if".to_string()), false),
             Some(CandidatePattern::Literal(_))
         ));
+    }
+
+    #[test]
+    fn escaped_char_and_decimal_spellings_have_candidates() {
+        for (spelling, byte) in [(r"\n", b'\n'), (r"\r", b'\r'), (r"\t", b'\t')] {
+            assert!(
+                matches!(regex_candidate(spelling), Some(CandidatePattern::Literal(ref b)) if b == &[byte]),
+                "{spelling} must lower to its single-byte literal"
+            );
+            assert!(
+                unsupported_pattern_reason(&TokenPattern::Regex(spelling.to_string()), false)
+                    .is_none()
+            );
+        }
+        assert!(matches!(
+            regex_candidate(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?"),
+            Some(CandidatePattern::DecimalNumber)
+        ));
+        assert_eq!(decimal_match_len(b"1"), Some(1));
+        assert_eq!(decimal_match_len(b"12.5 +"), Some(4));
+        assert_eq!(decimal_match_len(b".5"), Some(2));
+        assert_eq!(decimal_match_len(b"1."), Some(2));
+        assert_eq!(decimal_match_len(b"1e10"), Some(4));
+        assert_eq!(decimal_match_len(b"1.5e-3x"), None);
+        // Exponent without digits leaves `e` glued to the number, so the
+        // whole match fails closed; bare dot is not a number.
+        assert_eq!(decimal_match_len(b"1e+"), None);
+        // Glued numbers/identifiers fail closed instead of splitting into
+        // two tokens a parser could read as separate statements.
+        assert_eq!(decimal_match_len(b"1.5.5"), None);
+        assert_eq!(decimal_match_len(b"1abc"), None);
+        assert_eq!(decimal_match_len(b".5x"), None);
+        // Member access after a number is not a glued number.
+        assert_eq!(decimal_match_len(b"1.5.toString"), Some(3));
+        assert_eq!(decimal_match_len(b"1..toString"), Some(2));
+        assert_eq!(decimal_match_len(b"."), None);
+        assert_eq!(decimal_match_len(b"e5"), None);
+        assert_eq!(decimal_match_len(b""), None);
     }
 
     #[test]

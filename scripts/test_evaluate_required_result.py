@@ -405,10 +405,17 @@ class WorkflowWiring(unittest.TestCase):
         )
         for platform, block in (("linux", linux), ("windows", windows)):
             with self.subTest(platform=platform):
+                producer_id = f"{platform}_lock_assumption"
+                self.assertIn(f"      - id: {producer_id}\n", block)
                 marker = f"      - name: Retain {platform.title()} Cargo lock assumption artifacts\n"
                 self.assertEqual(1, block.count(marker))
                 upload = block.split(marker, 1)[1].split("\n      - ", 1)[0]
-                self.assertIn("if: always()", upload)
+                # Retain only when the producing test actually ran: a skipped
+                # producer (earlier step failure) must not fail with no files,
+                # while a ran producer keeps if-no-files-found: error below.
+                self.assertIn(
+                    f"if: always() && steps.{producer_id}.outcome != 'skipped'", upload
+                )
                 self.assertIn("uses: actions/upload-artifact@v7.0.0", upload)
                 self.assertIn("path: ${{ runner.temp }}/adze-lock-fixture-*", upload)
                 self.assertIn("include-hidden-files: true", upload)
@@ -738,8 +745,12 @@ if mode == "extra_summary": print(summary)
             commands[8],
         )
         self.assertIn(commands[8] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
-        self.assertIn("$passed.Count -ne 17 -or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok'", block)
+        self.assertIn("$passed.Count -ne 19 -or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' "
+                      "-or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
+                      "-or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
         self.assertEqual(
             'run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "

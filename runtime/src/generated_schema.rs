@@ -29,6 +29,28 @@ pub struct GeneratedFieldFact {
     pub targets: &'static [u16],
 }
 
+/// A canonical non-field child fact for one owning node kind.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedChildFact {
+    /// Public grammar identity of the owning node kind.
+    pub owner: u16,
+    /// Whether every alternative requires an unfielded child.
+    pub required: bool,
+    /// Whether the owner admits multiple unfielded children (repeat carrier).
+    pub multiple: bool,
+    /// Canonical leaf targets, in public grammar identity space.
+    pub targets: &'static [u16],
+}
+
+/// Resolved subtype targets for one declared supertype.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedSubtypeFact {
+    /// Public grammar identity of the supertype.
+    pub supertype: u16,
+    /// Canonical subtype leaf targets, in public grammar identity space.
+    pub targets: &'static [u16],
+}
+
 /// Canonical field facts bound to one immutable generated native language.
 ///
 /// Constructed by generated Rust code, alongside the language and its tables.
@@ -47,6 +69,10 @@ pub struct GeneratedFieldSchemaV1 {
     pub field_names: &'static [&'static str],
     /// Canonical facts; never reconstructed from native production metadata.
     pub facts: &'static [GeneratedFieldFact],
+    /// Canonical non-field child facts per owner (node-types `children`).
+    pub children: &'static [GeneratedChildFact],
+    /// Resolved subtype targets per declared supertype.
+    pub subtypes: &'static [GeneratedSubtypeFact],
 }
 
 /// Native language and its co-generated canonical metadata.
@@ -86,6 +112,19 @@ pub enum GeneratedSchemaError {
         owner: u16,
         /// Canonical field name.
         field: &'static str,
+    },
+    /// A child fact references an unknown owner or target, is empty, or duplicates an owner.
+    #[error("invalid generated child fact for owner {owner}")]
+    InvalidChildFact {
+        /// Public owner identity.
+        owner: u16,
+    },
+    /// A subtype fact references an unknown supertype or target, is empty,
+    /// lists itself, or duplicates a supertype.
+    #[error("invalid generated subtype fact for supertype {supertype}")]
+    InvalidSubtypeFact {
+        /// Public supertype identity.
+        supertype: u16,
     },
 }
 
@@ -140,6 +179,42 @@ impl GeneratedLanguageDescriptor {
                 return Err(E::FieldNames);
             }
         }
+        let is_non_token = |id: u16| {
+            native_symbols
+                .iter()
+                .position(|candidate| *candidate == id)
+                .is_some_and(|column| column >= language.token_count as usize)
+        };
+        let targets_valid = |targets: &[u16]| {
+            !targets.is_empty()
+                && targets.iter().all(|target| public.contains(target))
+                && targets
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    == targets.len()
+        };
+        let mut seen_children = std::collections::BTreeSet::new();
+        for fact in schema.children {
+            if !is_non_token(fact.owner)
+                || !seen_children.insert(fact.owner)
+                || !targets_valid(fact.targets)
+            {
+                return Err(E::InvalidChildFact { owner: fact.owner });
+            }
+        }
+        let mut seen_subtypes = std::collections::BTreeSet::new();
+        for fact in schema.subtypes {
+            if !is_non_token(fact.supertype)
+                || !seen_subtypes.insert(fact.supertype)
+                || !targets_valid(fact.targets)
+                || fact.targets.contains(&fact.supertype)
+            {
+                return Err(E::InvalidSubtypeFact {
+                    supertype: fact.supertype,
+                });
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         for fact in schema.facts {
             let owner_column = native_symbols.iter().position(|id| *id == fact.owner);
@@ -175,6 +250,8 @@ pub struct GeneratedFieldOccurrence {
     pub target: u16,
     /// Explicit optional carrier transition, if present.
     pub optional: Option<GeneratedOptionalCarrier>,
+    /// Explicit repeat carrier transition, if present (revision 3 only).
+    pub repeat: Option<GeneratedRepeatCarrier>,
 }
 /// A producer-declared optional carrier with retained or unary-elided form.
 #[derive(Clone, Copy, Debug)]
@@ -184,6 +261,16 @@ pub struct GeneratedOptionalCarrier {
     /// Present syntax alternative ordinal (never ProductionId).
     pub present_alternative: usize,
     /// Empty syntax alternative ordinal (never ProductionId).
+    pub empty_alternative: usize,
+}
+/// A producer-declared recursive repeat carrier (revision 3).
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedRepeatCarrier {
+    /// Allocated helper grammar identity.
+    pub helper: u16,
+    /// Recursive syntax alternative ordinal (`helper item`).
+    pub recursive_alternative: usize,
+    /// Zero-occurrence syntax alternative ordinal.
     pub empty_alternative: usize,
 }
 /// First-slice program for an owner with exactly one source alternative.
@@ -203,7 +290,8 @@ pub struct GeneratedFieldProjectionV1 {
     pub format_version: u32,
     /// Projection semantics revision. Revision 1 retains positional optional
     /// interpretation; revision 2 additionally certifies direct FIELD observations
-    /// on admitted owners without optional transitions. Transport layout is unchanged.
+    /// on admitted owners without optional transitions; revision 3 adds repeat
+    /// carriers expanding to zero/one/several targets. Transport layout is unchanged.
     pub projection_revision: u32,
     /// Co-generated native language identity.
     pub language: &'static TSLanguage,
@@ -234,7 +322,7 @@ impl GeneratedLanguageDescriptorV2 {
             return Ok(());
         };
         if projection.format_version != 1
-            || !matches!(projection.projection_revision, 1 | 2)
+            || !matches!(projection.projection_revision, 1..=3)
             || projection.schema_revision != self.field_schema.schema_revision
             || !matches_language(projection.language, self.language)
         {
@@ -295,17 +383,24 @@ impl GeneratedLanguageDescriptorV2 {
                 let declared: std::collections::BTreeSet<_> =
                     fact.targets.iter().copied().collect();
                 fields.is_empty()
-                    || fact.required != fields.iter().any(|field| field.optional.is_none())
-                    || fact.multiple != (fields.len() > 1)
+                    || fact.required
+                        != fields
+                            .iter()
+                            .any(|field| field.optional.is_none() && field.repeat.is_none())
+                    || fact.multiple
+                        != (fields.len() > 1 || fields.iter().any(|field| field.repeat.is_some()))
                     || targets != declared
             }) {
                 return Err(GeneratedSchemaError::InvalidProjection);
             }
             let mut occurrences = std::collections::BTreeSet::new();
             for field in owner.fields {
-                let carrier = field
-                    .optional
-                    .map_or(field.target, |optional| optional.helper);
+                let carrier = match (field.optional, field.repeat) {
+                    (Some(optional), None) => optional.helper,
+                    (None, Some(repeat)) => repeat.helper,
+                    (None, None) => field.target,
+                    (Some(_), Some(_)) => return Err(GeneratedSchemaError::InvalidProjection),
+                };
                 if owner.rhs.get(field.position) != Some(&carrier)
                     || !occurrences.insert((field.position, field.name))
                     || !facts
@@ -318,6 +413,15 @@ impl GeneratedLanguageDescriptorV2 {
                             || widths.len() != 2
                             || widths.get(optional.present_alternative) != Some(&1)
                             || widths.get(optional.empty_alternative) != Some(&0)
+                    })
+                    || field.repeat.is_some_and(|repeat| {
+                        let widths = widths_for(repeat.helper);
+                        projection.projection_revision != 3
+                            || repeat.recursive_alternative == repeat.empty_alternative
+                            || repeat.helper == field.target
+                            || widths.len() != 2
+                            || widths.get(repeat.recursive_alternative) != Some(&2)
+                            || widths.get(repeat.empty_alternative) != Some(&0)
                     })
                 {
                     return Err(GeneratedSchemaError::InvalidProjection);

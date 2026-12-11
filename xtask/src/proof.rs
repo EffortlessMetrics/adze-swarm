@@ -21,7 +21,8 @@ use crate::executed_proof::{ProofReceipt, ProofSpec, run_executed_proof};
 /// Stable canary. The file-level cfg on `projection_equivalence` requires
 /// `pure-rust + ts-compat + serialization`; omitting `ts-compat` compiles to
 /// zero tests (the #1058 historical witness), so all three plus `glr` stay.
-/// No `--nocapture`: the runner rejects every harness flag but `--exact`.
+/// No `--nocapture` needed here: the runner accepts `--exact` and the
+/// display-only `--nocapture` after `--`, and rejects all other harness flags.
 pub const STABLE_CANARY_COMMAND: &str = r#"cargo test -p adze --features "pure-rust,glr,ts-compat,serialization" --test projection_equivalence glr_ambiguous_expr_parse_document_ast_and_json_agree -- --exact"#;
 /// Default receipt JSON file name inside the out dir.
 pub const RECEIPT_FILE_NAME: &str = "proof-receipt.json";

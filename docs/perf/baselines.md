@@ -66,6 +66,46 @@ summary throughput, diagnostics rendering throughput, stable memory use,
 incremental performance, and release-blocking thresholds until each surface has
 dedicated fixtures and support-tier proof.
 
+## Measured Receipt (`--run`, #869)
+
+```bash
+cargo run -q -p xtask -- perf-receipt --profile product-smoke --run \
+  --output docs/perf/receipts/<name>.json --runner-class developer-workstation
+# Repeat run with advisory comparison (10% noise threshold, never blocking):
+cargo run -q -p xtask -- perf-receipt --profile product-smoke --run \
+  --output <new>.json --runner-class developer-workstation --compare docs/perf/receipts/<name>.json
+```
+
+`--run` is correctness-first: it runs the arithmetic fixture oracle
+(`verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar`), then
+times `parse`, `parse_document`, typed AST and JSON projection through
+`benchmarks/src/bin/perf_runner.rs` (each fixture is re-validated — parse,
+document, zero diagnostics, typed AST, JSON schema+tree — before timing),
+then times the CLI starter as process spawn of the release `adze --version`
+(first spawn = cold, median of next 3 = warm; the build itself is not timed).
+The JSON receipt records commit, OS/arch/CPU, Rust/Cargo versions, profile,
+features, fixture bytes/SHA-256, warmup/iterations, per-case
+min/median/mean/max, the full #869 manifest (every product path measured or
+with an explicit deferred reason), comparison policy and limitations.
+
+Committed baseline: `docs/perf/receipts/0.10.0-product-smoke-windows-x86_64.json`
+(developer workstation, Windows x86_64, Rust 1.95.0, release). Limitations of
+that baseline: it is **not** the named fixed-runner 0.10.0 baseline — that
+remains deferred until a CX53/scheduled-release runner run is recorded; no
+peak/allocation data; CLI starter is `--version` spawn only (no grammar
+build, starter parse, cold Cargo cache or installed-package startup);
+deterministic arithmetic only (GLR, recovered-invalid, UTF-8/multiline, CST,
+query, diagnostics and tablegen surfaces are deferred in the manifest);
+deterministic and GLR paths must be reported separately when GLR is added.
+
+Observed finding in that baseline (verified with a second 1-iteration run):
+`json_projection` median is ~0.12s / ~3.1s / ~27.7s for the 244B / 1,096B /
+2,896B arithmetic fixtures while `parse` on the same fixtures is
+~0.0001–0.001s — JSON projection is superlinear on this grammar and dominates
+receipt wall time at the default 30 iterations. This is recorded as a
+baseline fact only; no tuning is done here (correctness first, no
+optimization without its own oracle and owner).
+
 ## Receipt Fields
 
 A comparable performance receipt should include:

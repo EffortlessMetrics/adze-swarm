@@ -127,6 +127,7 @@ impl<'a> QueryParser<'a> {
             capture_names: self.capture_names,
             property_settings,
             property_predicates,
+            subtype_targets: subtype_targets_for(self.grammar),
         })
     }
 
@@ -699,4 +700,25 @@ impl<'a> QueryParser<'a> {
             message: message.to_string(),
         }
     }
+}
+
+/// Resolved subtype targets per supertype, from the canonical schema.
+pub(crate) fn subtype_targets_for(
+    grammar: &Grammar,
+) -> std::collections::HashMap<SymbolId, Vec<SymbolId>> {
+    adze_tablegen::field_schema::subtype_semantics_for_grammar(grammar)
+        .into_iter()
+        .map(|(supertype, targets)| {
+            let ids = targets
+                .iter()
+                .filter_map(|target| match target {
+                    adze_ir::Symbol::Terminal(id)
+                    | adze_ir::Symbol::NonTerminal(id)
+                    | adze_ir::Symbol::External(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            (supertype, ids)
+        })
+        .collect()
 }

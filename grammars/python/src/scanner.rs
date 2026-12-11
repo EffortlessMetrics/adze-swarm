@@ -33,6 +33,7 @@ const _ERROR_RECOVERY_INDEX: usize = 8;
 #[derive(Debug, Clone)]
 pub struct PythonScanner {
     indent_stack: Vec<u16>,
+    pending_dedents: u16,
     inside_string: bool,
     string_delimiter: Option<StringDelimiter>,
 }
@@ -53,6 +54,7 @@ impl PythonScanner {
     pub fn new() -> Self {
         PythonScanner {
             indent_stack: vec![0], // Start with zero indentation
+            pending_dedents: 0,
             inside_string: false,
             string_delimiter: None,
         }
@@ -85,7 +87,33 @@ impl ExternalScanner for PythonScanner {
             // Otherwise, don't emit a NEWLINE just because we're at column 0
         }
 
+        // Emit one pending Dedent per call; the lexer may already have
+        // advanced past the line's leading whitespace on the first Dedent.
+        if self.pending_dedents > 0 {
+            if valid_symbols.get(DEDENT_INDEX) == Some(&true) {
+                self.pending_dedents -= 1;
+                if self.indent_stack.len() > 1 {
+                    self.indent_stack.pop();
+                }
+                lexer.mark_end();
+                return Some(ScanResult {
+                    symbol: TokenType::Dedent as u16,
+                    length: 0,
+                });
+            }
+            return None;
+        }
+
+        // At EOF, drain one open indentation level per call as a Dedent.
         if lexer.is_eof() {
+            if valid_symbols.get(DEDENT_INDEX) == Some(&true) && self.indent_stack.len() > 1 {
+                self.indent_stack.pop();
+                lexer.mark_end();
+                return Some(ScanResult {
+                    symbol: TokenType::Dedent as u16,
+                    length: 0,
+                });
+            }
             return None;
         }
 
@@ -289,19 +317,22 @@ impl ExternalScanner for PythonScanner {
                     if valid_symbols.get(DEDENT_INDEX) == Some(&true)
                         && indent_length < current_indent
                     {
-                        // Pop all indentation levels greater than the current line's indentation
-                        while let Some(&last_indent) = self.indent_stack.last() {
-                            if last_indent <= indent_length {
-                                break;
-                            }
+                        // Emit one Dedent per level; queue the rest so a
+                        // multi-level dedent is not collapsed into one token.
+                        let levels = self
+                            .indent_stack
+                            .iter()
+                            .filter(|&&level| level > indent_length)
+                            .count();
+                        if levels > 0 {
                             self.indent_stack.pop();
+                            self.pending_dedents = (levels - 1) as u16;
+                            lexer.mark_end();
+                            return Some(ScanResult {
+                                symbol: TokenType::Dedent as u16,
+                                length: 0, // Dedents don't consume characters
+                            });
                         }
-
-                        lexer.mark_end();
-                        return Some(ScanResult {
-                            symbol: TokenType::Dedent as u16,
-                            length: 0, // Dedents don't consume characters
-                        });
                     }
                 }
             }
@@ -326,9 +357,11 @@ impl ExternalScanner for PythonScanner {
             Some(StringDelimiter::TripleSingleQuote) => 3,
             Some(StringDelimiter::TripleDoubleQuote) => 4,
         });
+        buffer.extend_from_slice(&self.pending_dedents.to_le_bytes());
     }
 
     fn deserialize(&mut self, buffer: &[u8]) {
+        self.pending_dedents = 0;
         self.indent_stack.clear();
 
         if buffer.len() < 2 {
@@ -362,6 +395,12 @@ impl ExternalScanner for PythonScanner {
                 4 => Some(StringDelimiter::TripleDoubleQuote),
                 _ => None,
             };
+            offset += 1;
+        }
+
+        // Trailing pending-dedent count; absent in older buffers.
+        if offset + 2 <= buffer.len() {
+            self.pending_dedents = u16::from_le_bytes([buffer[offset], buffer[offset + 1]]);
         }
     }
 }

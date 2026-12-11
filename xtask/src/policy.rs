@@ -13,6 +13,7 @@ pub mod lint_policy;
 pub mod no_panic;
 pub mod package_boundary;
 pub mod report;
+pub mod spec_system;
 
 /// Simple mode for source-of-truth checks that only distinguish advisory
 /// reporting from blocking enforcement.

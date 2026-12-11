@@ -8,11 +8,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use walkdir::WalkDir;
 
+mod doctor;
+mod doctor_report;
 mod grammar_analysis;
 mod runner_output;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
+// Warden custody is Linux-only; on other platforms its entry points are
+// stubs, so the shared protocol/codec surface is dead there by design.
+#[allow(dead_code)]
+mod runner_warden;
 #[cfg(windows)]
 mod runner_windows;
 #[cfg(windows)]
@@ -112,6 +118,22 @@ pub(crate) enum Commands {
 
     /// Show version information
     Version,
+
+    /// Run read-only setup diagnostics for a project (never builds, installs, or writes files)
+    Doctor {
+        /// Path to the project directory or its Cargo.toml (defaults to the current directory)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: DoctorOutputFormat,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub(crate) enum DoctorOutputFormat {
+    Text,
+    Json,
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]
@@ -153,6 +175,16 @@ impl OutputFormat {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = runner_warden::bootstrap_if_requested() {
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("error: descendant warden failed: {error}");
+                std::process::exit(runner_warden::WARDEN_SETUP_EXIT);
+            }
+        }
+    }
     #[cfg(windows)]
     if let Some(result) = runner_windows::bootstrap_if_requested() {
         match result {
@@ -222,6 +254,13 @@ fn run_cli() -> Result<()> {
         Commands::Check { grammar } => check_grammar(&grammar)?,
         Commands::Stats { grammar } => show_stats(&grammar)?,
         Commands::Version => print_version(),
+        Commands::Doctor { path, format } => {
+            let format = match format {
+                DoctorOutputFormat::Text => doctor::DoctorFormat::Text,
+                DoctorOutputFormat::Json => doctor::DoctorFormat::Json,
+            };
+            std::process::exit(i32::from(doctor::run_doctor(&path, format)));
+        }
     }
 
     Ok(())
@@ -1012,9 +1051,56 @@ fn run_static_parse_runner(
             // cwd; the explicit private version token follows the existing args.
             // Linux owns bounded group/pipe custody. Other non-Windows platforms
             // retain the existing path and are not qualified for those bounds.
+            // Behind the explicit ADZE_RUNNER_CUSTODY=warden path, Linux uses
+            // descendant-warden custody instead; a successful leader without
+            // a positive OwnedCleanupReceipt (terminal frame + EOF + clean
+            // warden/leader exit + descendant exhaustion) fails closed and
+            // is never admitted as a success. Deadline or non-exhausted
+            // custody already errors inside the warden capture.
             #[cfg(target_os = "linux")]
-            let output = runner_process::capture(&mut command, runner_process::CARGO_RUN_POLICY)
-                .with_context(|| format!("static runner process for {}", grammar.display()))?;
+            let output = if runner_warden::custody_path(
+                std::env::var(runner_warden::CUSTODY_ENV).ok().as_deref(),
+            )
+            .with_context(|| format!("static runner custody for {}", grammar.display()))?
+            {
+                let policy = runner_warden::WardenPolicy {
+                    stdout_bytes: runner_process::CARGO_RUN_POLICY.stdout_bytes,
+                    stderr_bytes: runner_process::CARGO_RUN_POLICY.stderr_bytes,
+                    total_timeout: runner_process::CARGO_RUN_POLICY.total_timeout,
+                    cleanup_timeout: runner_process::CARGO_RUN_POLICY.cleanup_timeout,
+                };
+                let request = runner_warden::WardenRequest {
+                    program: "cargo".into(),
+                    args: vec![
+                        "run".into(),
+                        "--quiet".into(),
+                        "--manifest-path".into(),
+                        runner.path().join("Cargo.toml").into_os_string(),
+                        "--".into(),
+                        input.clone().into_os_string(),
+                        output_format.into(),
+                        runner_protocol::request_token().into(),
+                    ],
+                    env: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+                    cwd: None,
+                };
+                let warden = runner_warden::capture(&request, policy)
+                    .with_context(|| format!("static runner process for {}", grammar.display()))?;
+                if warden.status.success() && warden.owned_cleanup_receipt().is_none() {
+                    anyhow::bail!(
+                        "static runner warden custody for {} produced no cleanup receipt",
+                        grammar.display()
+                    );
+                }
+                std::process::Output {
+                    status: warden.status,
+                    stdout: warden.stdout,
+                    stderr: warden.stderr,
+                }
+            } else {
+                runner_process::capture(&mut command, runner_process::CARGO_RUN_POLICY)
+                    .with_context(|| format!("static runner process for {}", grammar.display()))?
+            };
             #[cfg(not(target_os = "linux"))]
             let output = command.output()?;
             output
@@ -1663,13 +1749,28 @@ fn test_grammar(path: &Path, update: bool) -> Result<()> {
 fn generate_docs(grammar: &Path, output: Option<PathBuf>) -> Result<()> {
     println!("{} Generating documentation...", "📚".blue());
 
+    // Validate before any write so invalid or non-grammar input exits
+    // nonzero and an existing output file is preserved untouched.
+    analyze_grammar_file(grammar, false)?;
+
+    if let Some(output_path) = &output
+        && output_path.exists()
+        && fs::canonicalize(output_path).ok() == fs::canonicalize(grammar).ok()
+    {
+        anyhow::bail!(
+            "refusing to write documentation to {}: it is the grammar file itself, which was preserved",
+            output_path.display()
+        );
+    }
+
     let content = fs::read_to_string(grammar)?;
 
     // Simple doc generation - extract doc comments
     let mut docs = String::from("# Grammar Documentation\n\n");
 
     for line in content.lines() {
-        if line.trim().starts_with("///") {
+        let line = line.trim_start();
+        if line.starts_with("///") {
             docs.push_str(line.trim_start_matches("///").trim());
             docs.push('\n');
         }

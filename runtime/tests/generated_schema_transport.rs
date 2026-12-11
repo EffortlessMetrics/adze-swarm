@@ -1,10 +1,12 @@
 //! Co-generated canonical facts, identity rejection, and ABI-only availability.
 #![cfg(feature = "pure-rust")]
 
-use adze::document::{FieldSchemaAvailability, FieldValidationError};
+use adze::document::{ChildValidationError, FieldSchemaAvailability, FieldValidationError};
 use adze::generated_schema::{
-    GeneratedFieldFact, GeneratedLanguageDescriptor, GeneratedSchemaError,
+    GeneratedChildFact, GeneratedFieldFact, GeneratedLanguageDescriptor, GeneratedSchemaError,
+    GeneratedSubtypeFact,
 };
+use adze_example::arithmetic::grammar as arithmetic;
 use adze_example::fielded_typed_cst_contract::grammar as pair;
 use adze_ir::SymbolId;
 
@@ -345,15 +347,170 @@ fn test_real_streaming_glr_success_and_error_documents_keep_generated_facts() {
 }
 
 #[test]
+fn test_generated_transport_carries_child_semantics_and_validates_children() {
+    // Arithmetic tuple variants carry unfielded children; the generated
+    // sidecar must transport those facts, not leave validate_children
+    // SchemaUnavailable (the CompleteIR oracle computes them from grammar).
+    let descriptor = &arithmetic::LANGUAGE_DESCRIPTOR;
+    assert_eq!(descriptor.validate(), Ok(()));
+    assert!(
+        !descriptor.field_schema.children.is_empty(),
+        "generated sidecar must carry child facts: {:?}",
+        descriptor.field_schema.children
+    );
+    let document = arithmetic::parse_document("1 - 2").unwrap();
+    assert_eq!(document.validate_children(), Ok(()));
+    assert_eq!(document.validate_fields(), Ok(()));
+    for fact in descriptor.field_schema.children {
+        let actual = document
+            .language()
+            .checked_child_semantics(SymbolId(fact.owner))
+            .unwrap()
+            .unwrap_or_else(|| panic!("generated child fact for owner {} transported", fact.owner));
+        assert_eq!(
+            actual.target_kinds,
+            fact.targets
+                .iter()
+                .copied()
+                .map(SymbolId)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            (actual.required, actual.multiple),
+            (fact.required, fact.multiple)
+        );
+    }
+    for fact in descriptor.field_schema.subtypes {
+        assert_eq!(
+            document.language().subtypes(SymbolId(fact.supertype)),
+            fact.targets
+                .iter()
+                .copied()
+                .map(SymbolId)
+                .collect::<Vec<_>>()
+        );
+        for target in fact.targets {
+            assert!(
+                document
+                    .language()
+                    .is_subtype_of(SymbolId(*target), SymbolId(fact.supertype))
+            );
+        }
+    }
+    // Pair has only fielded children: absent child grant is Ok(None), not unavailable.
+    let pair_doc = pair::parse_document("123+").unwrap();
+    assert_eq!(pair_doc.validate_children(), Ok(()));
+    assert_eq!(
+        pair_doc.language().checked_child_semantics(SymbolId(4)),
+        Ok(None)
+    );
+}
+
+#[test]
+fn test_abi_only_validate_children_is_schema_unavailable() {
+    let document =
+        adze::__private::parse_document("1 - 2", arithmetic::language, "arithmetic ABI only")
+            .unwrap();
+    assert_eq!(
+        document.validate_children(),
+        Err(ChildValidationError::SchemaUnavailable)
+    );
+    assert!(
+        document
+            .language()
+            .checked_child_semantics(SymbolId(1))
+            .is_err()
+    );
+}
+
+#[test]
+fn test_descriptor_rejects_invalid_child_and_subtype_facts() {
+    let invalid_children: &[&[GeneratedChildFact]] = &[
+        &[GeneratedChildFact {
+            owner: 999,
+            required: true,
+            multiple: false,
+            targets: &[5],
+        }],
+        &[GeneratedChildFact {
+            owner: 4,
+            required: true,
+            multiple: false,
+            targets: &[999],
+        }],
+        &[GeneratedChildFact {
+            owner: 4,
+            required: true,
+            multiple: false,
+            targets: &[],
+        }],
+        &[
+            GeneratedChildFact {
+                owner: 4,
+                required: true,
+                multiple: false,
+                targets: &[5],
+            },
+            GeneratedChildFact {
+                owner: 4,
+                required: false,
+                multiple: true,
+                targets: &[6],
+            },
+        ],
+    ];
+    for children in invalid_children {
+        let mut descriptor = pair::LANGUAGE_DESCRIPTOR;
+        descriptor.field_schema.children = children;
+        assert!(
+            matches!(
+                descriptor.validate(),
+                Err(GeneratedSchemaError::InvalidChildFact { .. })
+            ),
+            "children {children:?} must be rejected"
+        );
+    }
+    let invalid_subtypes: &[&[GeneratedSubtypeFact]] = &[
+        &[GeneratedSubtypeFact {
+            supertype: 999,
+            targets: &[5],
+        }],
+        &[GeneratedSubtypeFact {
+            supertype: 4,
+            targets: &[4],
+        }],
+        &[GeneratedSubtypeFact {
+            supertype: 4,
+            targets: &[999],
+        }],
+        &[GeneratedSubtypeFact {
+            supertype: 4,
+            targets: &[],
+        }],
+    ];
+    for subtypes in invalid_subtypes {
+        let mut descriptor = pair::LANGUAGE_DESCRIPTOR;
+        descriptor.field_schema.subtypes = subtypes;
+        assert!(
+            matches!(
+                descriptor.validate(),
+                Err(GeneratedSchemaError::InvalidSubtypeFact { .. })
+            ),
+            "subtypes {subtypes:?} must be rejected"
+        );
+    }
+}
+
+#[test]
 fn test_projection_revisions_preserve_legacy_positional_and_reject_unknown() {
     assert_eq!(
         pair::LANGUAGE_DESCRIPTOR_V2
             .field_projection
             .unwrap()
             .projection_revision,
-        2
+        3
     );
-    for revision in [1, 2] {
+    for revision in [1, 2, 3] {
         let mut descriptor = pair::LANGUAGE_DESCRIPTOR_V2;
         descriptor
             .field_projection
@@ -383,7 +540,7 @@ fn test_projection_revisions_preserve_legacy_positional_and_reject_unknown() {
         );
         assert_eq!(document.validate_fields_strict_at(owner), Ok(()));
     }
-    for revision in [0, 3, u32::MAX] {
+    for revision in [0, 4, u32::MAX] {
         let mut descriptor = pair::LANGUAGE_DESCRIPTOR_V2;
         descriptor
             .field_projection

@@ -1,5 +1,9 @@
 // JavaScript grammar for adze
 // Simplified version for v0.5.0-beta
+//
+// Non-claim: variable declarations and assignment are NOT claimed to parse
+// through `adze::pure_parser` today. See `README.md` in this crate and the
+// `*_not_claimed_witness` tests below, which pin the current rejection.
 
 #![allow(
     clippy::manual_non_exhaustive,
@@ -403,6 +407,56 @@ mod tests {
     fn test_simple_program() {
         // Grammar builds successfully - this test just ensures the grammar compiles
         let _language = super::grammar::language();
+    }
+
+    fn parse_outcome(source: &str) -> (bool, Vec<String>) {
+        let mut parser = Parser::new();
+        parser
+            .set_language(super::grammar::language())
+            .expect("failed to construct adze-javascript language");
+        let result = parser.parse_bytes(source.as_bytes());
+        (
+            result.root.is_some(),
+            result.errors.iter().map(|e| format!("{e:?}")).collect(),
+        )
+    }
+
+    /// Witness for the non-claim in this crate's README: declarations are
+    /// rejected today, including the valid comma-separated form, so a
+    /// separator-only grammar fix cannot be claimed as working. The
+    /// comma-less `let x = 12abc;` case (Number `12` + Identifier `abc`)
+    /// is included so it is never silently read as two declarators by a
+    /// future change without updating this witness.
+    #[test]
+    fn test_variable_declarations_not_claimed_witness() {
+        for source in [
+            "let x = 12abc;",
+            "let x = 1, y = 2;",
+            "let x = 1;",
+            "var a, b;",
+        ] {
+            let (has_root, errors) = parse_outcome(source);
+            assert!(
+                !errors.is_empty() && !has_root,
+                "non-claim witness: {source:?} currently returns no root with \
+                 errors; if this now parses, update README.md and replace this \
+                 witness with positive declaration tests (including comma \
+                 separation)"
+            );
+        }
+    }
+
+    /// Witness: there is no assignment `Expression` variant, and
+    /// `x = 1;` produces `ParseError`s through `pure_parser` (a bare
+    /// `Program` root may still be returned; no assignment is represented).
+    #[test]
+    fn test_assignment_not_claimed_witness() {
+        let (_has_root, errors) = parse_outcome("x = 1;");
+        assert!(
+            !errors.is_empty(),
+            "non-claim witness: `x = 1;` currently produces parse errors; \
+             if this now parses cleanly, update README.md and add positive tests"
+        );
     }
 
     /// Whitespace is declared as an extra, so spacing around tokens must not

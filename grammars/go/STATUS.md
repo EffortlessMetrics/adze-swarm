@@ -11,6 +11,11 @@ These tests prove the generated grammar can be constructed and can parse at leas
 
 ## What is not yet proven
 
-Known blocker: parsing `package main var answer int` currently reports declaration-position errors in the pure parser smoke test, so declaration parsing is not yet smoke-proven.
+Declaration parsing is now smoke-proven for the newline-separated form:
+`smoke_package_with_declaration_parses_successfully` parses
+`package main\nvar answer int` with zero errors, and the strict golden
+canary `go_canary_declaration_golden` in `golden-tests` pins its
+`SourceFile`/`PackageClause`/`VarDeclaration` shape. The older
+declaration-position blocker note no longer describes current `main`.
 
-This is still **not** a stability claim. The crate still needs resolution of the declaration parse blocker, typed extraction checks, broader fixture coverage (for example function declarations, blocks, calls, and returns), negative/error-case expectations, and compatibility checks before it can be treated as stable.
+This is still **not** a stability claim. The crate still needs typed extraction checks, broader fixture coverage (for example function declarations, blocks, calls, and returns), negative/error-case expectations, and compatibility checks before it can be treated as stable.
