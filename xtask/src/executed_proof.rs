@@ -418,6 +418,9 @@ struct ProcessRecord {
     stderr: Diagnostic,
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome_log: Option<Diagnostic>,
+    /// Stock libtest does not escape newlines in ignore reasons.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isolated_ignored_records: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     non_utf8_stdout: Option<Vec<u8>>,
 }
@@ -607,7 +610,7 @@ fn harness_args(parsed: &Parsed, include_ignored: bool) -> Vec<String> {
 
 // Stable libtest writes these records directly to --logfile, independently
 // of stdout/stderr. Bound the grammar to ordinary single-token test IDs.
-fn logfile_outcomes(log: &str) -> Result<Vec<(&str, bool)>, ProofError> {
+fn legacy_logfile_outcomes(log: &str) -> Result<Vec<(&str, bool)>, ProofError> {
     let invalid = || ProofError::InconsistentReceipt("malformed libtest outcome log".into());
     let rows = log.strip_suffix('\n').ok_or_else(invalid)?;
     rows.lines()
@@ -628,6 +631,73 @@ fn logfile_outcomes(log: &str) -> Result<Vec<(&str, bool)>, ProofError> {
             Ok((id, ignored))
         })
         .collect()
+}
+
+// Each probe selects exactly one already-listed ignored test with the default
+// ignore policy. Its body stays skipped; the entire logfile is one record.
+fn isolated_ignored_record(exe: &Path, id: &str, root: &Path) -> Result<String, ProofError> {
+    let file = tempfile::NamedTempFile::new().map_err(|err| ProofError::Io(err.to_string()))?;
+    let args = [
+        id.into(),
+        "--exact".into(),
+        "--logfile".into(),
+        file.path().display().to_string(),
+    ];
+    let out = capture(&exe.display().to_string(), &args, root)?;
+    if !out.status.success() {
+        return Err(ProofError::UnsupportedHarness(format!(
+            "{} --exact {id} ignore record: {}: {}",
+            exe.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    std::fs::read_to_string(file.path()).map_err(|err| ProofError::Io(err.to_string()))
+}
+
+fn logfile_outcomes<'a>(
+    mut log: &'a str,
+    isolated: Option<&'a BTreeMap<String, String>>,
+) -> Result<Vec<(&'a str, bool)>, ProofError> {
+    let Some(records) = isolated else {
+        return legacy_logfile_outcomes(log);
+    };
+    let invalid = || ProofError::InconsistentReceipt("malformed libtest outcome log".into());
+    for (id, record) in records {
+        if id.is_empty()
+            || id.chars().any(char::is_whitespace)
+            || !(record == &format!("ignored {id}\n")
+                || record
+                    .strip_prefix("ignored: ")
+                    .is_some_and(|reason_and_id| reason_and_id.ends_with(&format!(" {id}\n"))))
+        {
+            return Err(invalid());
+        }
+    }
+    let mut rows = Vec::new();
+    while !log.is_empty() {
+        if let Some(rest) = log.strip_prefix("ok ") {
+            let (id, rest) = rest.split_once('\n').ok_or_else(invalid)?;
+            if id.is_empty() || id.chars().any(char::is_whitespace) {
+                return Err(invalid());
+            }
+            rows.push((id, false));
+            log = rest;
+        } else {
+            let mut matching = records
+                .iter()
+                .filter(|(_, record)| log.starts_with(record.as_str()));
+            let (id, record) = matching.next().ok_or_else(invalid)?;
+            if matching.next().is_some() {
+                return Err(ProofError::InconsistentReceipt(
+                    "ambiguous isolated ignored records".into(),
+                ));
+            }
+            rows.push((id.as_str(), true));
+            log = &log[record.len()..];
+        }
+    }
+    Ok(rows)
 }
 
 fn validate_executable_runs(
@@ -718,6 +788,7 @@ fn validate_executable_runs(
         let separate = receipt.separate_process_streams;
         let process: ProcessRecord;
         let mut log = None;
+        let mut isolated = None;
         let body = if separate {
             let record = body
                 .strip_prefix(PROCESS_PREFIX)
@@ -733,6 +804,18 @@ fn validate_executable_runs(
                 return Err(invalid(
                     "recorded process exit disagrees with successful receipt",
                 ));
+            }
+            isolated = process.isolated_ignored_records.as_ref();
+            if let Some(records) = isolated {
+                let expected: BTreeSet<_> = run
+                    .listed_ignored_ids
+                    .iter()
+                    .flatten()
+                    .filter(|_| !receipt.include_ignored)
+                    .collect();
+                if run.logfile.is_none() || records.keys().collect::<BTreeSet<_>>() != expected {
+                    return Err(invalid("isolated ignore inventory mismatch"));
+                }
             }
             match (&run.logfile, &process.outcome_log) {
                 (Some(_), Some(Diagnostic::Text(text))) => log = Some(text.as_str()),
@@ -762,7 +845,7 @@ fn validate_executable_runs(
             )
         };
         if let Some(log) = log {
-            for (id, is_ignored) in logfile_outcomes(log)? {
+            for (id, is_ignored) in logfile_outcomes(log, isolated)? {
                 observed.push(id);
                 if is_ignored {
                     ignored += 1;
@@ -1132,6 +1215,19 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         } else {
             None
         };
+        let isolated = if uncaptured {
+            let mut records = BTreeMap::new();
+            for (_, test) in selected
+                .iter()
+                .filter(|(path, test)| path == exe && test.ignored && !spec.include_ignored)
+            {
+                let record = isolated_ignored_record(exe, &test.name, &spec.root)?;
+                records.insert(test.name.clone(), record);
+            }
+            Some(records)
+        } else {
+            None
+        };
         let output = capture(&exe.display().to_string(), &actual_args, &spec.root)?;
         let outcome_log = logfile
             .as_ref()
@@ -1144,7 +1240,7 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             });
         if let Some(Diagnostic::Text(text)) = &outcome_log {
             // Propagate invalid logs only after retaining the attempt's streams.
-            logged_rows.push(logfile_outcomes(text).map(|rows| {
+            logged_rows.push(logfile_outcomes(text, isolated.as_ref()).map(|rows| {
                 let selected = rows.len();
                 let ignored = rows.iter().filter(|(_, ignored)| *ignored).count();
                 let passed = selected - ignored;
@@ -1168,6 +1264,7 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             abnormal_status: code.is_none().then(|| output.status.to_string()),
             stderr: output.stderr.into(),
             outcome_log,
+            isolated_ignored_records: isolated,
             non_utf8_stdout,
         };
         let json = serde_json::to_string(&record).map_err(|err| ProofError::Io(err.to_string()))?;

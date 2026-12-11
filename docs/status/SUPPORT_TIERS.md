@@ -110,6 +110,11 @@ abnormal termination without an exit code retains the OS status description.
 Non-UTF-8 stderr or stdout is preserved as bytes. For uncaptured runs the
 runner adds libtest’s `--logfile` to the executable invocation and retains
 the file contents in the process record. Named outcomes come from that file.
+For each selected test that will stay ignored, the runner first selects that
+ID alone with the default ignore policy and records its complete logfile
+entry. The test body stays skipped. This frames multiline ignore reasons,
+including lines that look like another test result. If two isolated entries
+match the same position, validation refuses the receipt.
 Both console streams can contain diagnostic text, including split lines or
 text resembling harness results. Validation checks the child exit status,
 the selected names and the listed ignore intent. A successful receipt needs

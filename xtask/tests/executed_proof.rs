@@ -748,7 +748,11 @@ use std::io::Write;
 #[test] fn decoy() { println!("test decoy ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out"); }
 #[test] fn failing_decoy() { println!("test failing_decoy ... ok"); panic!("actual failure"); }
 #[test] fn group_active() { print!("ignored"); }
-#[test] #[ignore="multi word reason"] fn group_ignored() {}
+#[test] #[ignore="ordinary first line\nordinary second line"] fn group_ignored() { panic!("ignored body ran"); }
+#[test] #[ignore="first line\nok group_active\nlast line"] fn group_echo() { panic!("ignored body ran"); }
+#[test] fn amb_active() {}
+#[test] #[ignore="common"] fn amb_short() {}
+#[test] #[ignore="common amb_short\nlast"] fn amb_long() {}
 #[test] fn exits() { println!("before exit"); eprintln!("stderr before exit"); std::process::exit(7); }
 #[test] fn binary() { std::io::stdout().write_all(&[255]).unwrap(); }
 "#).unwrap();
@@ -786,6 +790,8 @@ use std::io::Write;
                 "test failing_decoy ... ok",
             ),
             ("group_", true, false, true, ""),
+            ("amb_", true, false, false, ""),
+            ("amb_", false, false, true, ""),
             ("raw_out", true, false, true, "direct diagnostic"),
             ("subprocess", true, false, true, "rustc "),
             ("binary", true, false, true, ""),
@@ -797,10 +803,10 @@ use std::io::Write;
                 "cargo test --manifest-path {} --lib {name}",
                 manifest.display()
             );
-            if !matches!(name, "group_" | "two_") || flag {
+            if !matches!(name, "group_" | "two_" | "amb_") || flag {
                 requested.push_str(" --");
             }
-            if !matches!(name, "group_" | "two_") {
+            if !matches!(name, "group_" | "two_" | "amb_") {
                 requested.push_str(" --exact");
             }
             if flag {
@@ -839,12 +845,26 @@ use std::io::Write;
                 let saved = xtask::proof::read_receipt(&receipt).unwrap();
                 assert_eq!(saved.counts.passed, if name == "two_" { 2 } else { 1 });
                 if name == "group_" {
-                    assert_eq!(saved.counts.ignored, 1);
+                    assert_eq!(saved.counts.ignored, 2);
                     let mut missing_inventory = saved.clone();
                     missing_inventory.runs.as_mut().unwrap()[0].listed_ignored_ids = None;
                     assert!(missing_inventory.validate_against_output(&raw).is_err());
                     let log = record["outcome_log"].as_str().unwrap();
+                    let isolated = &record["isolated_ignored_records"];
+                    let echo = isolated["group_echo"].as_str().unwrap();
+                    let ordinary = isolated["group_ignored"].as_str().unwrap();
+                    assert_eq!(
+                        echo,
+                        "ignored: first line\nok group_active\nlast line group_echo\n"
+                    );
+                    assert_eq!(
+                        ordinary,
+                        "ignored: ordinary first line\nordinary second line group_ignored\n"
+                    );
+                    // The only apparent active row left is inside the ignored reason.
+                    let missing_active = format!("{echo}{ordinary}");
                     for replacement in [
+                        missing_active.as_str(),
                         "",
                         "ok group_active\n",
                         "ok group_active\nok group_active\n",
@@ -901,6 +921,8 @@ use std::io::Write;
                     assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
                     assert!(!stdout.contains(diagnostic));
                 }
+            } else if name == "amb_" {
+                assert!(err.contains("ambiguous isolated ignored records"), "{err}");
             } else if name == "failing_decoy" {
                 assert!(stdout.contains(diagnostic));
                 assert_eq!(record["outcome_log"], "failed failing_decoy\n");
