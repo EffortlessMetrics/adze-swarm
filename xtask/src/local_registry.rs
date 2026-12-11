@@ -371,6 +371,17 @@ impl IsolatedRegistry {
         bin: &str,
         version: &str,
     ) -> Result<LocalCliInstall> {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
+        self.stage_and_install_cli(cli_crate, bin, version, Command::new(cargo))
+    }
+
+    fn stage_and_install_cli(
+        &mut self,
+        cli_crate: &str,
+        bin: &str,
+        version: &str,
+        mut command: Command,
+    ) -> Result<LocalCliInstall> {
         self.evidence_stage("install_archive_input_verification")?;
         let (_, port) = self
             .http_server
@@ -405,8 +416,6 @@ impl IsolatedRegistry {
         )?;
         self.cargo_home = home;
         evidence.record_install_index(&index_url)?;
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
-        let mut command = Command::new(cargo);
         command
             .current_dir(self.cargo_home.path())
             .arg("--config")
@@ -2499,7 +2508,7 @@ binary.write_text('installed fixture')
         assert_eq!(completion["package_first_qualified"], false);
     }
 
-    fn fake_server_command(script: &str) -> Command {
+    pub(super) fn fake_server_command(script: &str) -> Command {
         // Prefer a direct interpreter: a shimmed `python3` (e.g. a launcher
         // that spawns the real interpreter) inherits and holds the child's
         // stdout pipe, so EOF-while-alive scripts cannot take effect.

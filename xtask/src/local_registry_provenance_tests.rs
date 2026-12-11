@@ -847,11 +847,9 @@ fn test_provenance_late_harness_failure_remains_failed_after_registry_drop() {
 #[path = "local_registry_lock_fixture.rs"]
 mod lock_fixture;
 
-#[test]
-fn install_archive_inputs_require_complete_consistent_digest_identities() {
-    let source = source_fixture();
-    let artifacts = tempfile::tempdir().unwrap();
-    let mut evidence = new_evidence(source.path(), artifacts.path());
+fn prepare_install_fixture(
+    evidence: &mut Provenance,
+) -> (PreparedArchive, super::super::PublishedCrate) {
     let snapshot = evidence.snapshot().unwrap();
     evidence.verify_source(&snapshot).unwrap();
     let fixture = archive_fixture();
@@ -869,11 +867,23 @@ fn install_archive_inputs_require_complete_consistent_digest_identities() {
     fs::write(&index, valid.to_string()).unwrap();
     evidence.record_index(prepared.slot, &index).unwrap();
     evidence.archives_prepared().unwrap();
-    let published = [super::super::PublishedCrate {
+    let package = super::super::PublishedCrate {
         name: "fixture".into(),
         version: "1.0.0".into(),
         checksum: prepared.checksum.clone(),
-    }];
+    };
+    (prepared, package)
+}
+
+#[test]
+fn install_archive_inputs_require_complete_consistent_digest_identities() {
+    let source = source_fixture();
+    let artifacts = tempfile::tempdir().unwrap();
+    let mut evidence = new_evidence(source.path(), artifacts.path());
+    let (prepared, package) = prepare_install_fixture(&mut evidence);
+    let published = [package];
+    let index = sparse_index_file(&evidence.root.join("registry/index"), "fixture");
+    let valid: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
     let check = |p: &Provenance| {
         let site = tempfile::tempdir().unwrap();
         p.stage_install_archives(&published, site.path())
@@ -951,4 +961,82 @@ fn install_archive_inputs_require_complete_consistent_digest_identities() {
     );
     assert!(evidence.receipt.verified_install_index.is_none());
     assert!(!evidence.receipt.package_first_qualified);
+}
+
+#[test]
+fn staged_install_handoff_uses_fresh_home_and_verified_index() {
+    let source = source_fixture();
+    let artifacts = tempfile::tempdir().unwrap();
+    let root = artifacts.path().join("evidence");
+    let mut registry =
+        IsolatedRegistry::new_for_release(source.path(), Some(&root), "1.0.0", &["fixture".into()])
+            .unwrap();
+    let (archive, package) = prepare_install_fixture(registry.provenance.as_mut().unwrap());
+    registry.published.push(package);
+    let url = registry.activate_http_registry().unwrap();
+    let expected_url = format!(
+        "sparse+http://127.0.0.1:{}/verified/index/",
+        registry.http_server.as_ref().unwrap().1
+    );
+    assert_eq!(url, expected_url);
+    let old_home = registry.cargo_home.path().to_owned();
+    fs::write(old_home.join("warm-cache-marker"), b"old home").unwrap();
+    let launched = artifacts.path().join("launched.json");
+    let probe = || {
+        let mut command = super::super::tests::fake_server_command(
+            r#"import json, os, pathlib, sys
+marker = pathlib.Path(sys.argv[1])
+marker.write_text(json.dumps([os.getcwd(), os.environ['CARGO_HOME'], sys.argv[2:]]))
+assert not (pathlib.Path(os.environ['CARGO_HOME']) / 'registry').exists()
+binary = pathlib.Path(sys.argv[-1]) / 'bin' / ('fixture.exe' if os.name == 'nt' else 'fixture')
+binary.parent.mkdir()
+binary.write_bytes(b'fixture')
+"#,
+        );
+        command.arg(&launched);
+        command
+    };
+
+    let original = fs::read(&archive.download).unwrap();
+    fs::write(&archive.download, b"changed before staging").unwrap();
+    let err = registry
+        .stage_and_install_cli("fixture", "fixture", "1.0.0", probe())
+        .err()
+        .unwrap();
+    assert!(
+        err.to_string().contains("install artifact changed"),
+        "{err:#}"
+    );
+    assert!(!launched.exists());
+    assert!(!root.join("install").exists());
+
+    fs::write(&archive.download, original).unwrap();
+    let _install = registry
+        .stage_and_install_cli("fixture", "fixture", "1.0.0", probe())
+        .unwrap();
+    let (cwd, home, args): (PathBuf, PathBuf, Vec<String>) =
+        serde_json::from_slice(&fs::read(launched).unwrap()).unwrap();
+    let owned = registry.cargo_home.path().canonicalize().unwrap();
+    assert_eq!(cwd.canonicalize().unwrap(), owned);
+    assert_eq!(home.canonicalize().unwrap(), owned);
+    assert_eq!(
+        owned.parent().unwrap(),
+        registry._root.path().canonicalize().unwrap()
+    );
+    assert_ne!(home, old_home);
+    assert!(!home.join("warm-cache-marker").exists());
+    assert_eq!(
+        args[..6],
+        [
+            "--config",
+            &format!("registries.adze-local.index=\"{expected_url}\""),
+            "install",
+            "--locked",
+            "--registry",
+            "adze-local"
+        ]
+    );
+    let receipt: Value = serde_json::from_slice(&fs::read(root.join(RECEIPT)).unwrap()).unwrap();
+    assert_eq!(receipt["verified_install_index"], expected_url);
+    assert_eq!(receipt["package_first_qualified"], false);
 }
