@@ -112,11 +112,11 @@ fn test_classic_shift_reduce_conflict() -> Result<(), Box<dyn std::error::Error>
     let first_follow = FirstFollowSets::compute(&grammar)?;
     let parse_table = build_lr1_automaton(&grammar, &first_follow)?;
 
-    println!("\n=== Testing Classic Shift-Reduce Conflict (Dangling Else) ===");
-    println!("Grammar:");
-    println!("  S → if expr then S");
-    println!("  S → if expr then S else S");
-    println!("  S → stmt");
+    eprintln!("\n=== Testing Classic Shift-Reduce Conflict (Dangling Else) ===");
+    eprintln!("Grammar:");
+    eprintln!("  S → if expr then S");
+    eprintln!("  S → if expr then S else S");
+    eprintln!("  S → stmt");
 
     // Look for conflicts (multiple actions)
     let mut fork_count = 0;
@@ -125,14 +125,14 @@ fn test_classic_shift_reduce_conflict() -> Result<(), Box<dyn std::error::Error>
             let actions = &parse_table.action_table[state][sym];
             if actions.len() > 1 {
                 fork_count += 1;
-                println!(
+                eprintln!(
                     "\nFound conflict in state {}, symbol {}: {} actions",
                     state,
                     sym,
                     actions.len()
                 );
                 for (i, action) in actions.iter().enumerate() {
-                    println!("  [{}] {:?}", i, action);
+                    eprintln!("  [{}] {:?}", i, action);
                 }
             }
         }
@@ -237,11 +237,11 @@ fn test_expression_ambiguity() -> Result<(), Box<dyn std::error::Error>> {
     let first_follow = FirstFollowSets::compute(&grammar)?;
     let parse_table = build_lr1_automaton(&grammar, &first_follow)?;
 
-    println!("\n=== Testing Expression Ambiguity ===");
-    println!("Grammar (no precedence):");
-    println!("  E → E + E");
-    println!("  E → E * E");
-    println!("  E → num");
+    eprintln!("\n=== Testing Expression Ambiguity ===");
+    eprintln!("Grammar (no precedence):");
+    eprintln!("  E → E + E");
+    eprintln!("  E → E * E");
+    eprintln!("  E → num");
 
     // Count conflicts (multiple actions)
     let mut fork_count = 0;
@@ -253,7 +253,7 @@ fn test_expression_ambiguity() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    println!("Found {} Fork actions", fork_count);
+    eprintln!("Found {} Fork actions", fork_count);
 
     // Without precedence, expressions like "1 + 2 * 3" are ambiguous
     assert!(

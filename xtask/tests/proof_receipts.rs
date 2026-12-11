@@ -12,7 +12,7 @@ use xtask::proof::{RAW_FILE_NAME, RECEIPT_FILE_NAME, STABLE_CANARY_COMMAND, run_
 fn fixture() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("adze-proof-receipt-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("adze proof receipt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
@@ -47,7 +47,7 @@ mod alpha {
 
 fn command(tail: &str) -> String {
     format!(
-        "cargo test --manifest-path {} {tail}",
+        r#"cargo test --manifest-path "{}" {tail}"#,
         fixture().join("Cargo.toml").display()
     )
 }
@@ -79,6 +79,8 @@ fn writer_retains_rereadable_receipt_for_fixture_canary() {
     assert_eq!(receipt.counts.failed, 0);
     assert_eq!(receipt.child_exit_code, Some(0));
     xtask::proof::validate_receipt_file(&receipt_path).expect("disk receipt must validate");
+    let legacy = without_run_inventory(&receipt_path);
+    xtask::proof::validate_receipt_file(&legacy).expect("one executable owns the full selection");
 }
 
 #[test]
@@ -356,4 +358,74 @@ fn stable_canary_command_is_runner_supported() {
             "missing feature {feature}: {STABLE_CANARY_COMMAND}"
         );
     }
+}
+
+fn without_run_inventory(path: &std::path::Path) -> PathBuf {
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("runs").is_some());
+    let legacy = path.with_file_name("legacy-inventory.json");
+    std::fs::write(&legacy, serde_json::to_vec(&json).unwrap()).unwrap();
+    legacy
+}
+
+#[test]
+fn retained_test_selection_belongs_to_its_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("tests")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='pair'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    for target in ["left", "right"] {
+        std::fs::write(
+            root.join(format!("tests/{target}.rs")),
+            format!("#[test] fn {target}_canary() {{}}\n#[test] fn shared_canary() {{}}\n"),
+        )
+        .unwrap();
+    }
+    // One extra ignored test makes both the target selection sizes and outcomes distinct.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("tests/right.rs"))
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, b"#[test] #[ignore] fn ignored_canary() {}\n")
+        })
+        .unwrap();
+    let receipt_path = run_command(
+        root,
+        "cargo test -p pair canary",
+        &root.join("receipt"),
+        None,
+    );
+    let receipt_path = receipt_path.unwrap();
+    xtask::proof::validate_receipt_file(&receipt_path).unwrap();
+    let mut receipt = xtask::proof::read_receipt(&receipt_path).unwrap();
+    assert_eq!(receipt.executables.len(), 2);
+    assert_eq!(receipt.counts.passed, 4);
+    assert_eq!(receipt.counts.selected, 5);
+    assert_eq!(receipt.counts.ignored, 1);
+    let legacy = without_run_inventory(&receipt_path);
+    let err = xtask::proof::validate_receipt_file(&legacy).unwrap_err();
+    assert!(
+        err.to_string().contains("missing executable run inventory"),
+        "{err}"
+    );
+    let runs = receipt.runs.as_mut().unwrap();
+    let (first, rest) = runs.split_at_mut(1);
+    std::mem::swap(
+        &mut first[0].selected_test_ids,
+        &mut rest[0].selected_test_ids,
+    );
+    let other = root.join("different-association.json");
+    std::fs::write(&other, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let err = xtask::proof::validate_receipt_file(&other).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("test IDs disagree with this executable's selection"),
+        "{err}"
+    );
+    eprintln!("{err}");
 }

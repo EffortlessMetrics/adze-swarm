@@ -47,16 +47,16 @@ fn test_lr1_conflict_detection() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let first_follow = FirstFollowSets::compute(&grammar)?;
-    println!("\n=== First/Follow Sets ===");
+    eprintln!("\n=== First/Follow Sets ===");
     // Build parse table to get internal state info
     let parse_table = build_lr1_automaton(&grammar, &first_follow)?;
 
-    println!("\n=== Parse Table Analysis ===");
-    println!("Total states: {}", parse_table.state_count);
+    eprintln!("\n=== Parse Table Analysis ===");
+    eprintln!("Total states: {}", parse_table.state_count);
 
     // Analyze each state for conflicts
     for state_idx in 0..parse_table.state_count {
-        println!("\nState {}:", state_idx);
+        eprintln!("\nState {}:", state_idx);
         let mut has_conflict = false;
 
         // Check each symbol for multiple actions
@@ -65,9 +65,9 @@ fn test_lr1_conflict_detection() -> Result<(), Box<dyn std::error::Error>> {
             // Now action_table[state][symbol] is Vec<Action>
             if actions.len() > 1 {
                 has_conflict = true;
-                println!("  Symbol {}: {} actions", sym_idx, actions.len());
+                eprintln!("  Symbol {}: {} actions", sym_idx, actions.len());
                 for action in actions {
-                    println!("    - {:?}", action);
+                    eprintln!("    - {:?}", action);
                 }
             } else if !actions.is_empty() {
                 // Find symbol for this index
@@ -79,13 +79,13 @@ fn test_lr1_conflict_detection() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(sym) = symbol
                     && !matches!(actions[0], adze_glr_core::Action::Error)
                 {
-                    println!("  Symbol {} (idx {}): {:?}", sym.0, sym_idx, actions[0]);
+                    eprintln!("  Symbol {} (idx {}): {:?}", sym.0, sym_idx, actions[0]);
                 }
             }
         }
 
         if has_conflict {
-            println!("  *** CONFLICT FOUND ***");
+            eprintln!("  *** CONFLICT FOUND ***");
         }
     }
 

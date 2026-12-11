@@ -38,6 +38,7 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
 - `cargo clippy` (supported crates, `-D warnings`)
 - `cargo test` (supported crates: lib, tests, bins)
 - `adze-glr-core` doctests with `serialization` feature
+- On merge groups that change the receipt implementation, its test targets, or their shared build and routing inputs, Supported Proof enumerates and executes the complete `executed_proof` and `proof_receipts` targets once each. It also runs both if the checkout cannot establish a distinct ancestor for the merge-group base.
 
 This lane is intentionally bounded so it stays reliable and fast enough for day-to-day work.
 

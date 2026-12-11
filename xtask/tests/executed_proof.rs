@@ -10,7 +10,7 @@ use xtask::executed_proof::{ProofError, ProofSpec, run_executed_proof};
 fn fixture() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("adze-executed-proof-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("adze executed proof-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
@@ -33,7 +33,7 @@ mod alpha {
     fn ignored_canary() {}
 
     #[test]
-    fn failing_canary() { panic!("fixture failure"); }
+    fn failing_canary() { println!("test result: fixture diagnostic"); panic!("fixture failure"); }
 
     #[cfg(feature = "special")]
     #[test]
@@ -57,7 +57,7 @@ fn spec(command: String, out_name: &str) -> ProofSpec {
 
 fn manifest_command(tail: &str) -> String {
     format!(
-        "cargo test --manifest-path {} {tail}",
+        r#"cargo test --manifest-path "{}" {tail}"#,
         fixture().join("Cargo.toml").display()
     )
 }
@@ -205,7 +205,12 @@ fn failing_child_is_not_hidden_by_successful_wrapper() {
         "failing.txt",
     ))
     .expect_err("failing child must fail proof");
-    assert!(matches!(err, ProofError::ChildFailed { .. }), "{err}");
+    assert!(
+        matches!(err, ProofError::ChildFailed { code: Some(code), .. } if code != 0),
+        "{err}"
+    );
+    let retained = std::fs::read_to_string(fixture().join("target/failing.txt")).unwrap();
+    assert!(retained.contains("test result: fixture diagnostic"));
 
     // A receipt claiming exit 0 while raw output records a failure is
     // rejected on re-validation (the wrapper-success case).
@@ -262,6 +267,36 @@ fn failing_child_is_not_hidden_by_successful_wrapper() {
             if reason == "missing/truncated terminal test result"),
         "{err}"
     );
+}
+
+#[test]
+fn terminal_result_requires_consistent_status_and_complete_numeric_counts() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact"),
+        "strict-terminal.txt",
+    ))
+    .unwrap();
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    for (from, to, diagnostic) in [
+        (
+            "test result: ok.",
+            "test result: FAILED.",
+            "terminal status disagrees",
+        ),
+        ("0 failed; ", "", "malformed terminal test result"),
+        ("0 ignored;", "x ignored;", "malformed terminal test result"),
+    ] {
+        let changed = raw.replacen(from, to, 1);
+        assert_ne!(changed, raw);
+        let mut control = receipt.clone();
+        control.raw_output_sha256 = format!("{:x}", Sha256::digest(changed.as_bytes()));
+        control.runs.as_mut().unwrap()[0].output_bytes = changed.len();
+        let err = control.validate_against_output(&changed).unwrap_err();
+        assert!(
+            matches!(err, ProofError::InconsistentReceipt(ref s) if s.contains(diagnostic)),
+            "{err}"
+        );
+    }
 }
 
 #[test]
@@ -429,4 +464,521 @@ fn missing_target_produces_explicit_non_success() {
         result.is_err(),
         "deleted/missing target must not succeed: {result:?}"
     );
+}
+
+#[test]
+fn listed_ignore_intent_is_checked_in_each_run_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='intent'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "#[test] fn active() {}\n#[test] #[ignore = \"waiting ... fixture has been running for over 60 seconds\"] fn deferred() {}\n",
+    )
+    .unwrap();
+
+    for include_ignored in [false, true] {
+        let uncaptured = run_executed_proof(&ProofSpec {
+            root: root.into(),
+            command: "cargo test -p intent --lib -- --nocapture".into(),
+            raw_output_path: root.join(format!("uncaptured-{include_ignored}.log")),
+            include_ignored,
+        })
+        .unwrap();
+        assert_eq!(
+            uncaptured.counts.passed,
+            if include_ignored { 2 } else { 1 }
+        );
+        uncaptured
+            .validate_ignore_intent(&std::fs::read_to_string(&uncaptured.raw_output_ref).unwrap())
+            .unwrap();
+        let receipt = run_executed_proof(&ProofSpec {
+            root: root.into(),
+            command: "cargo test -p intent --lib".into(),
+            raw_output_path: root.join(format!("run-{include_ignored}.log")),
+            include_ignored,
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+        let run = &receipt.runs.as_ref().unwrap()[0];
+        assert_eq!(run.listed_ignored_ids.as_ref().unwrap(), &["deferred"]);
+        assert_eq!(receipt.counts.selected, 2);
+        assert_eq!(receipt.counts.passed, if include_ignored { 2 } else { 1 });
+        receipt.validate_ignore_intent(&raw).unwrap();
+
+        let mut control = receipt.clone();
+        control.runs.as_mut().unwrap()[0].listed_ignored_ids = Some(vec!["active".into()]);
+        let err = control.validate_ignore_intent(&raw).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("listed ignored IDs disagree with retained listing"),
+            "{err}"
+        );
+
+        // Generate the historical run-only format using the exact same captured execution.
+        let (_, legacy_raw) = raw.split_once("0 benchmarks\n").unwrap();
+        let mut legacy = receipt.clone();
+        legacy.raw_output_sha256 = format!("{:x}", Sha256::digest(legacy_raw.as_bytes()));
+        legacy.runs.as_mut().unwrap()[0].output_bytes = legacy_raw.len();
+        legacy.validate_against_output(legacy_raw).unwrap();
+        let err = legacy.validate_ignore_intent(legacy_raw).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("regenerate for ignore-intent proof"),
+            "{err}"
+        );
+        legacy.runs.as_mut().unwrap()[0].listed_ignored_ids = None;
+        legacy.validate_against_output(legacy_raw).unwrap();
+
+        // The original single-target writer had neither inventory field nor
+        // process metadata, and retained only the command and combined output.
+        let historical_raw = legacy_raw
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("@process "))
+            .collect::<String>();
+        let mut historical = serde_json::to_value(&legacy).unwrap();
+        let fields = historical.as_object_mut().unwrap();
+        fields.remove("runs");
+        fields.remove("separate_process_streams");
+        fields.insert(
+            "raw_output_sha256".into(),
+            format!("{:x}", Sha256::digest(historical_raw.as_bytes())).into(),
+        );
+        let historical: xtask::executed_proof::ProofReceipt =
+            serde_json::from_value(historical).unwrap();
+        historical.validate_against_output(&historical_raw).unwrap();
+        assert!(
+            historical
+                .validate_ignore_intent(&historical_raw)
+                .unwrap_err()
+                .to_string()
+                .contains("regenerate for ignore-intent proof")
+        );
+
+        if include_ignored {
+            // Including ignored tests requires both selected IDs to execute.
+            let changed = legacy_raw
+                .replace("test deferred ... ok", "test deferred ... ignored")
+                .replace(
+                    "2 passed; 0 failed; 0 ignored",
+                    "1 passed; 0 failed; 1 ignored",
+                );
+            legacy.raw_output_sha256 = format!("{:x}", Sha256::digest(changed.as_bytes()));
+            legacy.runs.as_mut().unwrap()[0].output_bytes = changed.len();
+            legacy.counts.passed = 1;
+            legacy.counts.executed = 1;
+            legacy.counts.ignored = 1;
+            let err = legacy.validate_against_output(&changed).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("--include-ignored run reported ignored outcomes"),
+                "{err}"
+            );
+        }
+
+        let mut legacy = serde_json::to_value(&receipt).unwrap();
+        legacy["runs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("listed_ignored_ids");
+        let legacy: xtask::executed_proof::ProofReceipt = serde_json::from_value(legacy).unwrap();
+        legacy.validate_against_output(&raw).unwrap();
+        let err = legacy.validate_ignore_intent(&raw).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("regenerate for ignore-intent proof"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn recorded_filter_and_terminal_order_are_checked() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact"),
+        "filter-order.txt",
+    ))
+    .unwrap();
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    for exact in [false, true] {
+        let mut other = receipt.clone();
+        let id = other
+            .command_argv
+            .iter_mut()
+            .find(|arg| arg.as_str() == "alpha::real_canary")
+            .unwrap();
+        *id = if exact { "real_canary" } else { "absent" }.into();
+        if !exact {
+            other
+                .command_argv
+                .retain(|arg| arg != "--exact" && arg != "--");
+        }
+        let err = other.validate_against_output(&raw).unwrap_err();
+        assert!(
+            err.to_string().contains("disagrees with recorded filter"),
+            "{err}"
+        );
+    }
+    let outcome = "test alpha::real_canary ... ok\n";
+    let changed = raw.replacen(outcome, "", 1) + outcome;
+    assert_eq!(changed.len(), raw.len());
+    let mut reordered = receipt.clone();
+    reordered.raw_output_sha256 = format!("{:x}", Sha256::digest(changed.as_bytes()));
+    let err = reordered.validate_against_output(&changed).unwrap_err();
+    assert!(
+        err.to_string().contains("follows terminal summary"),
+        "{err}"
+    );
+
+    let split_duplicate = raw.clone() + "test alpha::real_canary ... progress\nok\n";
+    let mut duplicate = receipt.clone();
+    duplicate.raw_output_sha256 = format!("{:x}", Sha256::digest(split_duplicate.as_bytes()));
+    duplicate.runs.as_mut().unwrap()[0].output_bytes = split_duplicate.len();
+    let err = duplicate
+        .validate_against_output(&split_duplicate)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("unsupported mixed libtest stdout"),
+        "{err}"
+    );
+
+    let mut contradictory_exit = receipt.clone();
+    contradictory_exit.terminal_status = "exit:Some(1)".into();
+    let err = contradictory_exit
+        .validate_against_output(&raw)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("terminal_status disagrees"),
+        "{err}"
+    );
+
+    // The old writer appended stderr after stdout. Keep historical readback.
+    let trailing = raw
+        .lines()
+        .filter(|line| !line.starts_with("@process "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\nordinary trailing stderr\ntest diagnostic ... progress\n";
+    let mut valid = receipt;
+    valid.separate_process_streams = false;
+    valid.raw_output_sha256 = format!("{:x}", Sha256::digest(trailing.as_bytes()));
+    valid.runs.as_mut().unwrap()[0].output_bytes = trailing.len();
+    valid.validate_against_output(&trailing).unwrap();
+    valid.validate_ignore_intent(&trailing).unwrap();
+    let late = trailing.replacen(outcome, "", 1) + outcome;
+    valid.raw_output_sha256 = format!("{:x}", Sha256::digest(late.as_bytes()));
+    for result in [
+        valid.validate_against_output(&late),
+        valid.validate_ignore_intent(&late),
+        reordered.validate_ignore_intent(&changed),
+    ] {
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("follows terminal summary")
+        );
+    }
+}
+
+#[test]
+fn progress_and_legacy_startup_diagnostics_are_not_outcomes() {
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::real_canary -- --exact"),
+        "progress-control.txt",
+    ))
+    .unwrap();
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    let outcome = "test alpha::real_canary ... ok";
+    let progress = "test alpha::real_canary has been running for over 60 seconds";
+    let (_, record) = raw.split_once("@process ").unwrap();
+    let header = format!("@process {}", record.lines().next().unwrap());
+    let startup = raw.replace(&header, "@process ordinary startup diagnostic");
+    let cases = [
+        (
+            true,
+            raw.replace(outcome, &format!("{progress}\n{outcome}")),
+            true,
+        ),
+        (true, raw.replace(outcome, progress), false),
+        (
+            true,
+            raw.replace(outcome, &format!("{outcome}\n{progress}")),
+            false,
+        ),
+        (true, format!("{raw}{progress}\n"), false),
+        (
+            true,
+            raw.replace(
+                outcome,
+                &format!("{}\n{outcome}", progress.replace("real_canary", "absent")),
+            ),
+            false,
+        ),
+        (
+            true,
+            raw.replace(
+                outcome,
+                &format!(
+                    "{}\n{outcome}",
+                    progress.replace("60 seconds", "61 seconds")
+                ),
+            ),
+            false,
+        ),
+        (false, startup.clone(), true),
+        (true, startup, false),
+        (
+            true,
+            raw.replace(&header, "ordinary startup diagnostic"),
+            false,
+        ),
+    ];
+    for (framed, text, valid) in cases {
+        let mut saved = serde_json::to_value(&receipt).unwrap();
+        if !framed {
+            saved
+                .as_object_mut()
+                .unwrap()
+                .remove("separate_process_streams");
+        }
+        let mut saved: xtask::executed_proof::ProofReceipt = serde_json::from_value(saved).unwrap();
+        saved.raw_output_sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+        saved.runs.as_mut().unwrap()[0].output_bytes = text.len();
+        for result in [
+            saved.validate_against_output(&text),
+            saved.validate_ignore_intent(&text),
+        ] {
+            assert_eq!(result.is_ok(), valid, "{result:?}\n{text}");
+        }
+    }
+}
+
+#[test]
+fn proof_cli_keeps_uncaptured_diagnostics_separate_from_named_outcomes() {
+    let dir = tempfile::Builder::new()
+        .prefix("proof streams ")
+        .tempdir()
+        .unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(
+        &manifest,
+        "[package]\nname='streams'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/lib.rs"), r#"
+use std::io::Write;
+#[test] fn progress() { print!("progress "); }
+#[test] fn two_first() { println!("parallel diagnostic"); }
+#[test] fn two_second() { println!("parallel diagnostic"); }
+#[test] fn status_word() { println!("ignored"); }
+#[test] fn err_print() { eprintln!("test diagnostic ... progress"); }
+#[test] fn raw_err() { writeln!(std::io::stderr(), "test pretend ... ok").unwrap(); }
+#[test] fn raw_out() { writeln!(std::io::stdout(), "direct diagnostic").unwrap(); }
+#[test] fn subprocess() { assert!(std::process::Command::new("rustc").arg("--version").status().unwrap().success()); }
+#[test] fn decoy() { println!("test decoy ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out"); }
+#[test] fn failing_decoy() { println!("test failing_decoy ... ok"); panic!("actual failure"); }
+#[test] fn group_active() { print!("ignored"); }
+#[test] #[ignore="ordinary first line\nordinary second line"] fn group_ignored() { panic!("ignored body ran"); }
+#[test] #[ignore="first line\nok group_active\nlast line"] fn group_echo() { panic!("ignored body ran"); }
+#[test] fn amb_active() {}
+#[test] #[ignore="common"] fn amb_short() {}
+#[test] #[ignore="common amb_short\nlast"] fn amb_long() {}
+#[test] fn exits() { println!("before exit"); eprintln!("stderr before exit"); std::process::exit(7); }
+#[test] fn binary() { std::io::stdout().write_all(&[255]).unwrap(); }
+"#).unwrap();
+    for threads in ["1", "2"] {
+        for (name, flag, env_on, success, diagnostic) in [
+            ("two_", false, false, true, ""),
+            ("two_", true, false, true, "parallel diagnostic"),
+            ("progress", false, false, true, ""),
+            ("status_word", false, false, true, ""),
+            ("progress", true, false, true, "progress "),
+            ("status_word", false, true, true, "ignored"),
+            (
+                "err_print",
+                true,
+                false,
+                true,
+                "test diagnostic ... progress",
+            ),
+            (
+                "err_print",
+                false,
+                true,
+                true,
+                "test diagnostic ... progress",
+            ),
+            ("raw_err", false, false, true, "test pretend ... ok"),
+            ("raw_out", false, false, threads == "2", "direct diagnostic"),
+            ("subprocess", false, false, threads == "2", "rustc "),
+            ("decoy", true, false, true, "test decoy ... FAILED"),
+            (
+                "failing_decoy",
+                true,
+                false,
+                false,
+                "test failing_decoy ... ok",
+            ),
+            ("group_", true, false, true, ""),
+            ("amb_", true, false, false, ""),
+            ("amb_", false, false, true, ""),
+            ("raw_out", true, false, true, "direct diagnostic"),
+            ("subprocess", true, false, true, "rustc "),
+            ("binary", true, false, true, ""),
+            ("exits", true, false, false, "stderr before exit"),
+            ("binary", false, false, false, ""),
+        ] {
+            let out = root.join(format!("{threads}-{name}-{flag}-{env_on}"));
+            let mut requested = format!(
+                r#"cargo test --manifest-path "{}" --lib {name}"#,
+                manifest.display()
+            );
+            if !matches!(name, "group_" | "two_" | "amb_") || flag {
+                requested.push_str(" --");
+            }
+            if !matches!(name, "group_" | "two_" | "amb_") {
+                requested.push_str(" --exact");
+            }
+            if flag {
+                requested.push_str(" --nocapture");
+            }
+            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"));
+            cmd.args(["proof", "run", "--command", &requested, "--out"])
+                .arg(&out)
+                .env("RUST_TEST_THREADS", threads)
+                .env_remove("RUST_TEST_NOCAPTURE");
+            if env_on {
+                cmd.env("RUST_TEST_NOCAPTURE", "1");
+            }
+            let result = cmd.output().unwrap();
+            let err = String::from_utf8_lossy(&result.stderr);
+            let raw = std::fs::read_to_string(out.join("raw-output.log")).unwrap();
+            assert_eq!(
+                result.status.success(),
+                success,
+                "{name} {threads}: {err}\n{raw}"
+            );
+            let (_, record) = raw.split_once("\n@process ").unwrap();
+            let (record, stdout) = record.split_once('\n').unwrap();
+            let record: serde_json::Value = serde_json::from_str(record).unwrap();
+            assert_eq!(
+                record["exit_code"],
+                match name {
+                    "exits" => 7,
+                    "failing_decoy" => 101,
+                    _ => 0,
+                }
+            );
+            let receipt = out.join("proof-receipt.json");
+            assert_eq!(receipt.exists(), success);
+            if success {
+                let saved = xtask::proof::read_receipt(&receipt).unwrap();
+                assert_eq!(saved.counts.passed, if name == "two_" { 2 } else { 1 });
+                if name == "group_" {
+                    assert_eq!(saved.counts.ignored, 2);
+                    let mut missing_inventory = saved.clone();
+                    missing_inventory.runs.as_mut().unwrap()[0].listed_ignored_ids = None;
+                    assert!(missing_inventory.validate_against_output(&raw).is_err());
+                    let log = record["outcome_log"].as_str().unwrap();
+                    let isolated = &record["isolated_ignored_records"];
+                    let echo = isolated["group_echo"].as_str().unwrap();
+                    let ordinary = isolated["group_ignored"].as_str().unwrap();
+                    assert_eq!(
+                        echo,
+                        "ignored: first line\nok group_active\nlast line group_echo\n"
+                    );
+                    assert_eq!(
+                        ordinary,
+                        "ignored: ordinary first line\nordinary second line group_ignored\n"
+                    );
+                    // The only apparent active row left is inside the ignored reason.
+                    let missing_active = format!("{echo}{ordinary}");
+                    for replacement in [
+                        missing_active.as_str(),
+                        "",
+                        "ok group_active\n",
+                        "ok group_active\nok group_active\n",
+                        "ok group_ignored\nignored group_active\n",
+                        "failed group_active\nignored group_ignored\n",
+                        "ok group_active\nignored missing\n",
+                    ] {
+                        let edited = raw.replacen(
+                            &serde_json::to_string(log).unwrap(),
+                            &serde_json::to_string(replacement).unwrap(),
+                            1,
+                        );
+                        let mut control = saved.clone();
+                        control.runs.as_mut().unwrap()[0].output_bytes = edited.len();
+                        control.raw_output_sha256 =
+                            format!("{:x}", Sha256::digest(edited.as_bytes()));
+                        assert!(
+                            control.validate_against_output(&edited).is_err(),
+                            "{replacement}"
+                        );
+                        assert!(
+                            control.validate_ignore_intent(&edited).is_err(),
+                            "{replacement}"
+                        );
+                    }
+                }
+                if name == "raw_err" {
+                    let edited = raw.replace("\"exit_code\":0", "\"exit_code\":7");
+                    let mut contradictory = saved.clone();
+                    contradictory.raw_output_sha256 =
+                        format!("{:x}", Sha256::digest(edited.as_bytes()));
+                    assert!(
+                        contradictory
+                            .validate_against_output(&edited)
+                            .unwrap_err()
+                            .to_string()
+                            .contains("recorded process exit")
+                    );
+                }
+                assert!(
+                    std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+                        .args(["proof", "validate", "--require-ignore-intent", "--receipt"])
+                        .arg(receipt)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                if matches!(
+                    name,
+                    "two_" | "raw_out" | "subprocess" | "status_word" | "progress" | "decoy"
+                ) {
+                    assert!(stdout.contains(diagnostic));
+                } else if !diagnostic.is_empty() {
+                    assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
+                    assert!(!stdout.contains(diagnostic));
+                }
+            } else if name == "amb_" {
+                assert!(err.contains("ambiguous isolated ignored records"), "{err}");
+            } else if name == "failing_decoy" {
+                assert!(stdout.contains(diagnostic));
+                assert_eq!(record["outcome_log"], "failed failing_decoy\n");
+            } else if name == "exits" {
+                assert!(err.contains("exit Some(7)") && stdout.contains("before exit"));
+                assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
+            } else if name == "binary" {
+                assert!(
+                    err.contains("non-UTF-8")
+                        && record["non_utf8_stdout"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&255.into())
+                );
+            } else {
+                assert!(err.contains("unsupported mixed libtest stdout"), "{err}");
+                assert!(stdout.contains(diagnostic), "{stdout}");
+            }
+        }
+    }
 }
