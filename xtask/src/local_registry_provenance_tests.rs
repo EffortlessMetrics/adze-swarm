@@ -846,3 +846,109 @@ fn test_provenance_late_harness_failure_remains_failed_after_registry_drop() {
 
 #[path = "local_registry_lock_fixture.rs"]
 mod lock_fixture;
+
+#[test]
+fn install_archive_inputs_require_complete_consistent_digest_identities() {
+    let source = source_fixture();
+    let artifacts = tempfile::tempdir().unwrap();
+    let mut evidence = new_evidence(source.path(), artifacts.path());
+    let snapshot = evidence.snapshot().unwrap();
+    evidence.verify_source(&snapshot).unwrap();
+    let fixture = archive_fixture();
+    let prepared = evidence
+        .prepare_archive(
+            "fixture",
+            "1.0.0",
+            &fixture.path().join("input.crate"),
+            |_| Ok(()),
+        )
+        .unwrap();
+    let index = sparse_index_file(&evidence.root.join("registry/index"), "fixture");
+    fs::create_dir_all(index.parent().unwrap()).unwrap();
+    let valid = json!({"name":"fixture", "vers":"1.0.0", "cksum":prepared.checksum});
+    fs::write(&index, valid.to_string()).unwrap();
+    evidence.record_index(prepared.slot, &index).unwrap();
+    evidence.archives_prepared().unwrap();
+    let published = [super::super::PublishedCrate {
+        name: "fixture".into(),
+        version: "1.0.0".into(),
+        checksum: prepared.checksum.clone(),
+    }];
+    let check = |p: &Provenance| {
+        let site = tempfile::tempdir().unwrap();
+        p.stage_install_archives(&published, site.path())
+    };
+    let site = tempfile::tempdir().unwrap();
+    evidence
+        .stage_install_archives(&published, site.path())
+        .unwrap();
+    let download = site.path().join("crates/fixture/1.0.0/download");
+    let expected = fs::read(&prepared.download).unwrap();
+    assert_eq!(fs::read(&download).unwrap(), expected);
+    fs::write(&prepared.download, "changed retained bytes").unwrap();
+    assert!(
+        check(&evidence)
+            .unwrap_err()
+            .to_string()
+            .contains("install artifact changed")
+    );
+    assert_eq!(fs::read(&download).unwrap(), expected);
+    fs::write(&prepared.download, expected).unwrap();
+
+    let original = evidence.receipt.archives[0].original.take();
+    assert!(
+        check(&evidence)
+            .unwrap_err()
+            .to_string()
+            .contains("missing install artifact original/")
+    );
+    evidence.receipt.archives[0].original = original;
+    let served = evidence.receipt.archives[0].served.take();
+    assert!(
+        check(&evidence)
+            .unwrap_err()
+            .to_string()
+            .contains("missing install artifact registry/crates/")
+    );
+    evidence.receipt.archives[0].served = served;
+    let index_record = evidence.receipt.archives[0].sparse_index.take();
+    assert!(
+        check(&evidence)
+            .unwrap_err()
+            .to_string()
+            .contains("missing install artifact registry/index/")
+    );
+    evidence.receipt.archives[0].sparse_index = index_record;
+    let guard = tempfile::tempdir().unwrap();
+    assert!(
+        evidence
+            .stage_install_archives(&[], guard.path())
+            .unwrap_err()
+            .to_string()
+            .contains("incomplete install archive inventory")
+    );
+
+    for (field, value) in [("name", "other"), ("vers", "2.0.0"), ("cksum", "wrong")] {
+        let mut row = valid.clone();
+        row[field] = json!(value);
+        fs::write(&index, row.to_string()).unwrap();
+        // The file digest is accurate; its assertion about the archive is false.
+        evidence.record_index(prepared.slot, &index).unwrap();
+        assert!(
+            check(&evidence)
+                .unwrap_err()
+                .to_string()
+                .contains("disagrees with served archive")
+        );
+    }
+    fs::write(&index, r#"{"name":"fixture","vers":"1.0.0"}"#).unwrap();
+    evidence.record_index(prepared.slot, &index).unwrap();
+    assert!(
+        check(&evidence)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid sparse-index identity")
+    );
+    assert!(evidence.receipt.verified_install_index.is_none());
+    assert!(!evidence.receipt.package_first_qualified);
+}

@@ -105,7 +105,6 @@ fn execute(
 
     println!();
     println!("install:");
-    registry.evidence_stage("cargo_install_unqualified")?;
     let install = registry.install_cli(&plan.cli_crate, &plan.cli_bin, &plan.version)?;
     println!("installed binary: {}", install.binary_path().display());
 

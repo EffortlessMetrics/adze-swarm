@@ -108,6 +108,9 @@ struct Receipt {
     release_graph_authority: &'static str,
     ordered_crates: Vec<String>,
     archive_preparation_complete: bool,
+    /// Set after the verified registry view and fresh install home are ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_install_index: Option<String>,
     source: Option<Source>,
     archives: Vec<Archive>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +205,7 @@ impl Provenance {
                 release_graph_authority: crate::release_graph::ARTIFACT_PATH,
                 ordered_crates: ordered_crates.to_vec(),
                 archive_preparation_complete: false,
+                verified_install_index: None,
                 source: None,
                 archives: Vec::new(),
                 installed_image_observation: None,
@@ -531,6 +535,104 @@ impl Provenance {
             }
         }
         Ok(())
+    }
+
+    /// Join the in-memory packaging receipt to canonical archive and index roles.
+    /// Install consumes private copies; the retained evidence remains independently checkable.
+    pub(super) fn stage_install_archives(
+        &self,
+        published: &[super::PublishedCrate],
+        site: &Path,
+    ) -> Result<()> {
+        let receipt = &self.receipt;
+        let names = &receipt.ordered_crates;
+        anyhow::ensure!(
+            receipt.archive_preparation_complete
+                && receipt
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.checked_after_packaging)
+                && !names.is_empty()
+                && names.len() == published.len()
+                && names.len() == receipt.archives.len(),
+            "incomplete install archive inventory"
+        );
+        for ((name, archive), package) in names.iter().zip(&receipt.archives).zip(published) {
+            let version = &receipt.selected_version;
+            anyhow::ensure!(
+                name == &archive.name
+                    && name == &package.name
+                    && version == &archive.version
+                    && version == &package.version
+                    && archive.state == "indexed_from_served_manifest",
+                "install archive identity disagrees for {name}"
+            );
+            single_component(name)?;
+            single_component(version)?;
+            anyhow::ensure!(name.is_ascii(), "invalid sparse-index name {name}");
+            let original_path = format!("original/{name}-{version}.crate");
+            let served_path = format!("registry/crates/{name}/{version}/download");
+            let index_path = super::sparse_index_file(Path::new("registry/index"), name);
+            self.required_install_artifact(archive.original.as_ref(), &original_path)?;
+            let served = self.required_install_artifact(archive.served.as_ref(), &served_path)?;
+            let index = self.required_install_artifact(
+                archive.sparse_index.as_ref(),
+                &path_text(&index_path)?,
+            )?;
+            for record in [served, index] {
+                let dest = site.join(Path::new(&record.path).strip_prefix("registry")?);
+                copy_new(&self.root.join(&record.path), &dest)?;
+                anyhow::ensure!(
+                    sha256_hex_file(&dest)? == record.sha256,
+                    "install copy changed: {}",
+                    record.path
+                );
+            }
+            let index_copy = site.join(index_path.strip_prefix("registry")?);
+            #[derive(serde::Deserialize)]
+            struct IndexIdentity {
+                name: String,
+                vers: String,
+                cksum: String,
+            }
+            let row: IndexIdentity = serde_json::from_reader(File::open(index_copy)?)
+                .with_context(|| format!("invalid sparse-index identity for {name}"))?;
+            anyhow::ensure!(
+                row.name == *name
+                    && row.vers == *version
+                    && row.cksum == served.sha256
+                    && package.checksum == served.sha256,
+                "sparse index or published checksum disagrees with served archive {name}-{version}"
+            );
+        }
+        self.verify_archive_artifacts()
+    }
+
+    pub(super) fn record_install_index(&mut self, url: &str) -> Result<()> {
+        self.receipt.verified_install_index = Some(url.to_owned());
+        self.stage("cargo_install_unqualified")
+    }
+
+    fn required_install_artifact<'a>(
+        &self,
+        record: Option<&'a Artifact>,
+        expected: &str,
+    ) -> Result<&'a Artifact> {
+        let record = record.with_context(|| format!("missing install artifact {expected}"))?;
+        anyhow::ensure!(
+            record.path == expected,
+            "wrong install artifact path for {expected}"
+        );
+        let path = self.root.join(expected);
+        anyhow::ensure!(
+            fs::symlink_metadata(&path)?.is_file(),
+            "expected regular file {expected}"
+        );
+        anyhow::ensure!(
+            self.artifact(&path)? == *record,
+            "install artifact changed: {expected}"
+        );
+        Ok(record)
     }
 
     pub(super) fn record_installed_image(

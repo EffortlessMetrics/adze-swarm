@@ -85,7 +85,7 @@ pub struct IsolatedRegistry {
     index_dir: PathBuf,
     crate_dir: PathBuf,
     published: Vec<PublishedCrate>,
-    http_server: Option<HttpServer>,
+    http_server: Option<(HttpServer, u16)>,
     provenance: Option<provenance::Provenance>,
 }
 
@@ -340,13 +340,28 @@ impl IsolatedRegistry {
             .index_dir
             .parent()
             .context("missing local registry root")?;
+        // Release metadata needs the registry URL before the index is complete.
+        // Only the verified install copies will ever be placed in this server root.
+        let install_site = self._root.path().join("install-registry");
+        let registry_root = if self.provenance.is_some() {
+            fs::create_dir_all(&install_site)?;
+            &install_site
+        } else {
+            registry_root
+        };
         let (child, port) = start_http_server(registry_root)?;
-        let index_url = format!("sparse+http://127.0.0.1:{port}/index/");
-        let dl_url = format!("http://127.0.0.1:{port}/crates/");
+        let prefix = if self.provenance.is_some() {
+            "/verified"
+        } else {
+            ""
+        };
+        let base = format!("http://127.0.0.1:{port}{prefix}");
+        let index_url = format!("sparse+{base}/index/");
+        let dl_url = format!("{base}/crates/");
         // Keep the guard local until all activation steps succeed. A config
         // write error must stop/reap this child and leave activation retryable.
         write_registry_config(&self.cargo_home, &index_url, &self.index_dir, &dl_url)?;
-        self.http_server = Some(child);
+        self.http_server = Some((child, port));
         Ok(index_url)
     }
 
@@ -356,11 +371,47 @@ impl IsolatedRegistry {
         bin: &str,
         version: &str,
     ) -> Result<LocalCliInstall> {
-        if let Some(provenance) = &self.provenance {
-            provenance.verify_archive_artifacts()?;
-        }
+        self.evidence_stage("install_archive_input_verification")?;
+        let (_, port) = self
+            .http_server
+            .as_ref()
+            .context("missing install registry")?;
+        let staging = tempfile::tempdir_in(self._root.path())?;
+        let evidence = self
+            .provenance
+            .as_mut()
+            .context("missing archive provenance")?;
+        evidence.stage_install_archives(&self.published, staging.path())?;
+
+        // Packaging used a different home. A warmed archive, extracted source or
+        // cached sparse entry must never satisfy this install's first fetch.
+        let home = tempfile::Builder::new()
+            .prefix("adze-install-home-")
+            .tempdir_in(self._root.path())?;
+        write_registry_credentials(&home)?;
+        let base = format!("http://127.0.0.1:{port}/verified");
+        let index_url = format!("sparse+{base}/index/");
+        let dl_url = format!("{base}/crates/");
+        anyhow::ensure!(
+            fs::read(self.index_dir.join("config.json"))?
+                == registry_config_json(&dl_url).as_bytes(),
+            "install registry download URL disagrees with the owned server"
+        );
+        write_registry_config(&home, &index_url, &staging.path().join("index"), &dl_url)?;
+        // No request can see a partially verified graph.
+        fs::rename(
+            staging.path(),
+            self._root.path().join("install-registry/verified"),
+        )?;
+        self.cargo_home = home;
+        evidence.record_install_index(&index_url)?;
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
-        self.install_cli_with_command(cli_crate, bin, version, Command::new(cargo))
+        let mut command = Command::new(cargo);
+        command
+            .current_dir(self.cargo_home.path())
+            .arg("--config")
+            .arg(format!("registries.{REGISTRY_NAME}.index=\"{index_url}\""));
+        self.install_cli_with_command(cli_crate, bin, version, command)
     }
 
     /// Journal for one operation under its own provenance namespace.
@@ -2768,7 +2819,7 @@ binary.write_text('installed fixture')
                 .http_server
                 .as_ref()
                 .expect("successful activation owns server");
-            let pid = server.child.id();
+            let pid = server.0.child.id();
             let port = index_url
                 .strip_prefix("sparse+http://127.0.0.1:")
                 .unwrap()
