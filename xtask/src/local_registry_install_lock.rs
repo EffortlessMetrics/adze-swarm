@@ -219,12 +219,42 @@ fn verify_graph(
     let root_id = graph["resolve"]["root"]
         .as_str()
         .context("missing locked resolution root")?;
-    let nodes = graph["resolve"]["nodes"]
+    ensure!(
+        graph["workspace_members"] == json!([root_id]),
+        "unexpected workspace in locked resolution"
+    );
+    let mut nodes = BTreeMap::new();
+    for node in graph["resolve"]["nodes"]
         .as_array()
         .context("missing resolution nodes")?
-        .iter()
-        .map(|n| n["id"].as_str().context("missing node ID"))
-        .collect::<Result<BTreeSet<_>>>()?;
+    {
+        let id = node["id"].as_str().context("missing node ID")?;
+        let deps = node["dependencies"]
+            .as_array()
+            .context("missing resolved dependencies")?
+            .iter()
+            .map(|d| d.as_str().context("missing dependency ID"))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            nodes.insert(id, deps).is_none(),
+            "duplicate resolution node {id}"
+        );
+    }
+    let mut reachable = BTreeSet::new();
+    let mut pending = vec![root_id];
+    while let Some(id) = pending.pop() {
+        if reachable.insert(id) {
+            pending.extend(
+                nodes
+                    .get(id)
+                    .with_context(|| format!("missing resolved node {id}"))?,
+            );
+        }
+    }
+    ensure!(
+        reachable.len() == nodes.len(),
+        "disconnected nodes in locked resolution"
+    );
     let mut selected = BTreeSet::new();
     let mut found_root = false;
     for p in graph["packages"]
@@ -234,15 +264,15 @@ fn verify_graph(
         let name = p["name"].as_str().context("missing resolved name")?;
         let id = p["id"].as_str().context("missing resolved package ID")?;
         ensure!(
-            nodes.contains(id),
-            "package {id} absent from locked resolution"
+            reachable.remove(id),
+            "package {id} duplicated or absent from locked resolution"
         );
         if id == root_id {
             ensure!(
                 !found_root
                     && name == root
                     && p["version"] == version
-                    && p["source"].is_null()
+                    && p.get("source") == Some(&Value::Null)
                     && fs::canonicalize(
                         p["manifest_path"]
                             .as_str()
@@ -267,7 +297,7 @@ fn verify_graph(
         }
     }
     ensure!(
-        found_root && selected.len() == expected.len(),
+        found_root && reachable.is_empty() && selected.len() == expected.len(),
         "locked resolution omits selected packages"
     );
     Ok(())
@@ -276,6 +306,37 @@ fn verify_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_resolution_requires_one_connected_node_per_package() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let graph = json!({"workspace_members":["root"], "resolve":{"root":"root","nodes":[
+            {"id":"root","dependencies":["dep"]},{"id":"dep","dependencies":[]}]},
+            "packages":[{"name":"cli","version":"1","id":"root","manifest_path":file.path(),"source":null},
+            {"name":"dep","version":"1","id":"dep","source":"registry"}]});
+        let names = vec!["cli".into(), "dep".into()];
+        let deps = BTreeMap::from([("dep".into(), "a".repeat(64))]);
+        let check = |g| verify_graph(g, file.path(), "cli", "1", "registry", &names, &deps);
+        check(&graph).unwrap();
+        let mut broken = graph.clone();
+        broken["resolve"]["nodes"][0]["dependencies"] = json!([]);
+        assert!(check(&broken).is_err());
+        let mut broken = graph.clone();
+        broken["resolve"]["nodes"][0]["dependencies"] = json!(["unknown"]);
+        assert!(check(&broken).is_err());
+        let mut broken = graph.clone();
+        broken["packages"].as_array_mut().unwrap().pop();
+        assert!(check(&broken).is_err());
+        let mut broken = graph.clone();
+        broken["packages"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("source");
+        assert!(check(&broken).is_err());
+        let mut broken = graph.clone();
+        broken["packages"][1]["source"] = json!("different-registry");
+        assert!(check(&broken).is_err());
+    }
 
     #[test]
     fn only_final_dependency_bindings_change() {
