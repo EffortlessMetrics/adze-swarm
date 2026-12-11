@@ -789,6 +789,34 @@ impl std::fmt::Display for ServerStartupProblem {
     }
 }
 
+#[derive(Default)]
+struct ServerShutdown {
+    status: Option<std::process::ExitStatus>,
+    kill_requested: bool,
+    cleanup_error: Option<String>,
+}
+
+impl ServerShutdown {
+    fn classify(&self, problem: ServerStartupProblem) -> ServerStartupProblem {
+        // EOF may arrive before the OS publishes the exit status.
+        let observed_failure = self.status.is_some_and(|status| {
+            let could_be_cleanup = self.kill_requested;
+            #[cfg(unix)]
+            let could_be_cleanup = {
+                use std::os::unix::process::ExitStatusExt;
+                // Child::kill sends SIGKILL. Any other termination is independent.
+                could_be_cleanup && status.signal() == Some(libc::SIGKILL)
+            };
+            !status.success() && !could_be_cleanup
+        });
+        if matches!(problem, ServerStartupProblem::PrematureEof) && observed_failure {
+            ServerStartupProblem::Exited
+        } else {
+            problem
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ServerStartupError {
     program: std::ffi::OsString,
@@ -875,23 +903,24 @@ impl HttpServer {
     }
 
     fn stop_and_reap(&mut self) -> (Option<std::process::ExitStatus>, Option<String>) {
+        let shutdown = self.shutdown();
+        (shutdown.status, shutdown.cleanup_error)
+    }
+
+    fn shutdown(&mut self) -> ServerShutdown {
         if self.stopped {
-            return (None, None);
+            return ServerShutdown::default();
         }
         let mut errors = Vec::new();
-        match self.child.try_wait() {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                if let Err(error) = self.child.kill() {
-                    errors.push(format!("kill: {error}"));
-                }
-            }
+        let kill_requested = match self.child.try_wait() {
+            Ok(status) => status.is_none(),
             Err(error) => {
                 errors.push(format!("try_wait: {error}"));
-                if let Err(error) = self.child.kill() {
-                    errors.push(format!("kill: {error}"));
-                }
+                true
             }
+        };
+        if kill_requested && let Err(error) = self.child.kill() {
+            errors.push(format!("kill: {error}"));
         }
         let status = match self.child.wait() {
             Ok(status) => Some(status),
@@ -914,7 +943,11 @@ impl HttpServer {
                 let _ = reader.join();
             }
         }
-        (status, (!errors.is_empty()).then(|| errors.join("; ")))
+        ServerShutdown {
+            status,
+            kill_requested,
+            cleanup_error: (!errors.is_empty()).then(|| errors.join("; ")),
+        }
     }
 
     fn startup_failure(
@@ -923,7 +956,7 @@ impl HttpServer {
         problem: ServerStartupProblem,
     ) -> anyhow::Error {
         let pid = self.child.id();
-        let (status, cleanup_error) = self.stop_and_reap();
+        let shutdown = self.shutdown();
         let stderr = self
             .stderr
             .lock()
@@ -932,10 +965,10 @@ impl HttpServer {
         ServerStartupError {
             program,
             pid,
-            problem,
-            status,
+            problem: shutdown.classify(problem),
+            status: shutdown.status,
             stderr,
-            cleanup_error,
+            cleanup_error: shutdown.cleanup_error,
         }
         .into()
     }
@@ -2510,6 +2543,33 @@ binary.write_text('installed fixture')
         }
         #[cfg(not(target_os = "linux"))]
         let _ = pid;
+    }
+
+    #[test]
+    fn test_http_server_eof_classification_uses_reaped_status() {
+        use ServerStartupProblem::{Exited, PrematureEof, Timeout};
+
+        let status = fake_server_command("import sys; sys.exit(73)")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        let mut shutdown = ServerShutdown {
+            status: Some(status),
+            ..Default::default()
+        };
+        assert!(matches!(shutdown.classify(PrematureEof), Exited));
+        assert!(matches!(shutdown.classify(Timeout), Timeout));
+
+        shutdown.kill_requested = true;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert!(matches!(shutdown.classify(PrematureEof), Exited));
+            shutdown.status = Some(std::process::ExitStatus::from_raw(libc::SIGTERM));
+            assert!(matches!(shutdown.classify(PrematureEof), Exited));
+            shutdown.status = Some(std::process::ExitStatus::from_raw(libc::SIGKILL));
+        }
+        assert!(matches!(shutdown.classify(PrematureEof), PrematureEof));
     }
 
     #[test]
