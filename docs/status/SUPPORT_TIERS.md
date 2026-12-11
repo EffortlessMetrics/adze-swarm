@@ -103,6 +103,17 @@ so ledger rows in those forms are runner-executable. Execution remains
 batch-scoped: see the executed addendum below; unexecuted rows stay
 quarantined.
 
+Executed proof forwards the requested harness arguments and inherits
+`RUST_TEST_NOCAPTURE`. Each new raw run section stores the process exit
+code and stderr in a single JSON metadata line followed by stdout. An
+abnormal termination without an exit code retains the OS status description.
+Non-UTF-8 stderr or stdout is preserved as bytes. Only complete libtest
+stdout records can support a passing receipt. Diagnostics on stderr are
+allowed, including lines that resemble outcomes. Mixed or split stdout
+is retained for diagnosis and cannot support a receipt. This can happen
+even with normal capture when tests or subprocesses write directly to stdout.
+Historical combined logs retain their existing validation rules.
+
 Executed addendum (#1058 Gate A2, Batch 1): the executed suite (xtask test
 package_wide_executed, test_batch1_package_wide_rows_execute_with_nonzero_counts)
 runs ledger rows 5-7 (0-based indices 5..8) through `run_executed_proof` at

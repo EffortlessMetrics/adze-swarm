@@ -116,6 +116,8 @@ pub struct ProofReceipt {
     pub counts: Counts,
     pub child_exit_code: Option<i32>,
     pub terminal_status: String,
+    #[serde(default)]
+    pub separate_process_streams: bool,
     pub raw_output_ref: String,
     /// SHA-256 of the exact retained log bytes, not just the terminal counts.
     pub raw_output_sha256: String,
@@ -355,15 +357,57 @@ fn run_capture(
     args: &[String],
     cwd: &Path,
 ) -> Result<(Option<i32>, String), ProofError> {
-    let out = Command::new(program)
+    let out = capture(program, args, cwd)?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let text = if out.status.success() {
+        stdout.into_owned()
+    } else {
+        format!(
+            "{}\nstdout:\n{stdout}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    Ok((out.status.code(), text))
+}
+
+fn capture(program: &str, args: &[String], cwd: &Path) -> Result<std::process::Output, ProofError> {
+    Command::new(program)
         .args(args)
         .current_dir(cwd)
         .output()
-        .map_err(|e| ProofError::Io(format!("spawn {program}: {e}")))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    Ok((out.status.code(), text))
+        .map_err(|e| ProofError::Io(format!("spawn {program}: {e}")))
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Diagnostic {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl From<Vec<u8>> for Diagnostic {
+    fn from(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::Text(text),
+            Err(err) => Self::Bytes(err.into_bytes()),
+        }
+    }
+}
+
+// A single JSON line frames diagnostic data so its contents cannot be
+// mistaken for libtest stdout. Preserve non-UTF-8 output even on failure.
+#[derive(Serialize, Deserialize)]
+struct ProcessRecord {
+    exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    abnormal_status: Option<String>,
+    stderr: Diagnostic,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    non_utf8_stdout: Option<Vec<u8>>,
+}
+
+const PROCESS_PREFIX: &str = "@process ";
 
 fn cargo_metadata(root: &Path, parsed: &Parsed) -> Result<(PathBuf, Vec<String>), ProofError> {
     let mut args = vec![
@@ -623,11 +667,52 @@ fn validate_executable_runs(
                 "legacy receipt lacks retained ignore inventory; regenerate for ignore-intent proof",
             ));
         }
+        let (separate, body) = if let Some(record) = body.strip_prefix(PROCESS_PREFIX) {
+            let (json, stdout) = record
+                .split_once('\n')
+                .ok_or_else(|| invalid("missing process stdout"))?;
+            let process: ProcessRecord =
+                serde_json::from_str(json).map_err(|_| invalid("invalid process record"))?;
+            if process.exit_code != Some(0)
+                || process.abnormal_status.is_some()
+                || process.exit_code != receipt.child_exit_code
+            {
+                return Err(invalid(
+                    "recorded process exit disagrees with successful receipt",
+                ));
+            }
+            if process.non_utf8_stdout.is_some() {
+                return Err(invalid("unsupported non-UTF-8 libtest stdout"));
+            }
+            (true, stdout)
+        } else if receipt.separate_process_streams {
+            return Err(invalid("missing process record"));
+        } else {
+            (false, body)
+        };
         let mut observed = Vec::new();
         let mut observed_ignored = BTreeSet::new();
         let (mut passed, mut failed, mut ignored) = (0, 0, 0);
         let mut saw_summary = false;
+        let mut running_line = None;
+        let count = run.selected_test_ids.len();
+        let running = format!(
+            "running {count} {}",
+            if count == 1 { "test" } else { "tests" }
+        );
+        let mixed = || {
+            invalid(
+                "unsupported mixed libtest stdout; see retained output, direct diagnostics to stderr or run with capture",
+            )
+        };
         for line in body.lines() {
+            if separate && running_line.is_none() && !line.is_empty() {
+                if !line.starts_with("running ") {
+                    return Err(mixed());
+                }
+                running_line = Some(line);
+                continue;
+            }
             if line.starts_with("test result:") {
                 saw_summary = true;
                 continue;
@@ -646,9 +731,12 @@ fn validate_executable_runs(
                         ignored += 1;
                         observed_ignored.insert(id);
                     }
+                    _ if separate => return Err(mixed()),
                     _ => continue,
                 }
                 observed.push(id);
+            } else if separate && !line.is_empty() {
+                return Err(mixed());
             }
         }
         let mut expected: Vec<_> = run.selected_test_ids.iter().map(String::as_str).collect();
@@ -658,6 +746,9 @@ fn validate_executable_runs(
             return Err(invalid(
                 "test IDs disagree with this executable's selection",
             ));
+        }
+        if separate && running_line != Some(running.as_str()) {
+            return Err(mixed());
         }
         if receipt.include_ignored && ignored != 0 {
             return Err(invalid("--include-ignored run reported ignored outcomes"));
@@ -927,14 +1018,32 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
     let used_exes: BTreeSet<PathBuf> = selected.iter().map(|(e, _)| e.clone()).collect();
     let mut raw = String::new();
     let mut child_code = Some(0);
+    let mut binary_stdout = false;
     let args = harness_args(&parsed, spec.include_ignored);
     let mut runs = Vec::new();
     for exe in &used_exes {
         let start = raw.len();
         raw.push_str(&format!("$ {} --ignored --list\n", exe.display()));
         raw.push_str(&ignored_listings[exe]);
-        let (code, text) = run_capture(&exe.display().to_string(), &args, &spec.root)?;
-        raw.push_str(&format!("$ {} {}\n{text}", exe.display(), args.join(" ")));
+        let output = capture(&exe.display().to_string(), &args, &spec.root)?;
+        let code = output.status.code();
+        let (stdout, non_utf8_stdout) = match String::from_utf8(output.stdout) {
+            Ok(text) => (text, None),
+            Err(err) => (String::new(), Some(err.into_bytes())),
+        };
+        binary_stdout |= non_utf8_stdout.is_some();
+        let record = ProcessRecord {
+            exit_code: code,
+            abnormal_status: code.is_none().then(|| output.status.to_string()),
+            stderr: output.stderr.into(),
+            non_utf8_stdout,
+        };
+        let json = serde_json::to_string(&record).map_err(|err| ProofError::Io(err.to_string()))?;
+        raw.push_str(&format!(
+            "$ {} {}\n{PROCESS_PREFIX}{json}\n{stdout}",
+            exe.display(),
+            args.join(" ")
+        ));
         runs.push(ExecutableRun {
             listed_ignored_ids: Some(
                 selected
@@ -973,6 +1082,12 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             code: child_code,
             detail: format!("raw output retained at {}", spec.raw_output_path.display()),
         });
+    }
+    if binary_stdout {
+        return Err(ProofError::UnsupportedHarness(format!(
+            "non-UTF-8 libtest stdout retained at {}",
+            spec.raw_output_path.display()
+        )));
     }
     let rows = parse_result_rows(&raw)?;
     let (passed, failed, ignored) = total_counts(&rows)?;
@@ -1015,6 +1130,7 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         },
         child_exit_code: child_code,
         terminal_status: format!("exit:{child_code:?}"),
+        separate_process_streams: true,
         raw_output_ref: spec.raw_output_path.display().to_string(),
         raw_output_sha256: raw_output_digest(&raw),
         include_ignored: spec.include_ignored,

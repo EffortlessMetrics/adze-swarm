@@ -623,9 +623,151 @@ fn recorded_filter_and_terminal_order_are_checked() {
         "{err}"
     );
 
-    let trailing = raw + "ordinary trailing stderr\n";
+    // The old writer appended stderr after stdout. Keep historical readback.
+    let trailing = raw
+        .lines()
+        .filter(|line| !line.starts_with("@process "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\nordinary trailing stderr\n";
     let mut valid = receipt;
+    valid.separate_process_streams = false;
     valid.raw_output_sha256 = format!("{:x}", Sha256::digest(trailing.as_bytes()));
     valid.runs.as_mut().unwrap()[0].output_bytes = trailing.len();
     valid.validate_against_output(&trailing).unwrap();
+}
+
+#[test]
+fn proof_cli_separates_process_streams_and_refuses_mixed_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(
+        &manifest,
+        "[package]\nname='streams'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/lib.rs"), r#"
+use std::io::Write;
+#[test] fn progress() { print!("progress "); }
+#[test] fn two_first() { println!("parallel diagnostic"); }
+#[test] fn two_second() { println!("parallel diagnostic"); }
+#[test] fn status_word() { println!("ignored"); }
+#[test] fn err_print() { eprintln!("test diagnostic ... progress"); }
+#[test] fn raw_err() { writeln!(std::io::stderr(), "test pretend ... ok").unwrap(); }
+#[test] fn raw_out() { writeln!(std::io::stdout(), "direct diagnostic").unwrap(); }
+#[test] fn subprocess() { assert!(std::process::Command::new("rustc").arg("--version").status().unwrap().success()); }
+#[test] fn exits() { println!("before exit"); eprintln!("stderr before exit"); std::process::exit(7); }
+#[test] fn binary() { std::io::stdout().write_all(&[255]).unwrap(); }
+"#).unwrap();
+    for threads in ["1", "2"] {
+        for (name, flag, env_on, success, diagnostic) in [
+            ("two_", false, false, true, ""),
+            ("two_", true, false, false, "parallel diagnostic"),
+            ("progress", false, false, true, ""),
+            ("status_word", false, false, true, ""),
+            ("progress", true, false, false, "progress "),
+            ("status_word", false, true, false, "ignored"),
+            (
+                "err_print",
+                true,
+                false,
+                true,
+                "test diagnostic ... progress",
+            ),
+            (
+                "err_print",
+                false,
+                true,
+                true,
+                "test diagnostic ... progress",
+            ),
+            ("raw_err", false, false, true, "test pretend ... ok"),
+            ("raw_out", false, false, false, "direct diagnostic"),
+            ("subprocess", false, false, false, "rustc "),
+            ("exits", true, false, false, "stderr before exit"),
+            ("binary", false, false, false, ""),
+        ] {
+            let out = root.join(format!("{threads}-{name}-{flag}-{env_on}"));
+            let mut requested = format!(
+                "cargo test --manifest-path {} --lib {name}",
+                manifest.display()
+            );
+            if name != "two_" || flag {
+                requested.push_str(" --");
+            }
+            if name != "two_" {
+                requested.push_str(" --exact");
+            }
+            if flag {
+                requested.push_str(" --nocapture");
+            }
+            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"));
+            cmd.args(["proof", "run", "--command", &requested, "--out"])
+                .arg(&out)
+                .env("RUST_TEST_THREADS", threads)
+                .env_remove("RUST_TEST_NOCAPTURE");
+            if env_on {
+                cmd.env("RUST_TEST_NOCAPTURE", "1");
+            }
+            let result = cmd.output().unwrap();
+            let err = String::from_utf8_lossy(&result.stderr);
+            let raw = std::fs::read_to_string(out.join("raw-output.log")).unwrap();
+            assert_eq!(
+                result.status.success(),
+                success,
+                "{name} {threads}: {err}\n{raw}"
+            );
+            let (_, record) = raw.split_once("\n@process ").unwrap();
+            let (record, stdout) = record.split_once('\n').unwrap();
+            let record: serde_json::Value = serde_json::from_str(record).unwrap();
+            assert_eq!(record["exit_code"], if name == "exits" { 7 } else { 0 });
+            let receipt = out.join("proof-receipt.json");
+            assert_eq!(receipt.exists(), success);
+            if success {
+                let saved = xtask::proof::read_receipt(&receipt).unwrap();
+                assert_eq!(saved.counts.passed, if name == "two_" { 2 } else { 1 });
+                if name == "raw_err" {
+                    let edited = raw.replace("\"exit_code\":0", "\"exit_code\":7");
+                    let mut contradictory = saved.clone();
+                    contradictory.raw_output_sha256 =
+                        format!("{:x}", Sha256::digest(edited.as_bytes()));
+                    assert!(
+                        contradictory
+                            .validate_against_output(&edited)
+                            .unwrap_err()
+                            .to_string()
+                            .contains("recorded process exit")
+                    );
+                }
+                assert!(
+                    std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+                        .args(["proof", "validate", "--require-ignore-intent", "--receipt"])
+                        .arg(receipt)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                if !diagnostic.is_empty() {
+                    assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
+                    assert!(!stdout.contains(diagnostic));
+                }
+            } else if name == "exits" {
+                assert!(err.contains("exit Some(7)") && stdout.contains("before exit"));
+                assert!(record["stderr"].as_str().unwrap().contains(diagnostic));
+            } else if name == "binary" {
+                assert!(
+                    err.contains("non-UTF-8")
+                        && record["non_utf8_stdout"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&255.into())
+                );
+            } else {
+                assert!(err.contains("unsupported mixed libtest stdout"), "{err}");
+                assert!(stdout.contains(diagnostic), "{stdout}");
+            }
+        }
+    }
 }

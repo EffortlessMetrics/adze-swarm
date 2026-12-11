@@ -598,7 +598,8 @@ enum ProofAction {
         /// Unused receipt JSON path (defaults to <out>/proof-receipt.json).
         #[arg(long)]
         ledger: Option<std::path::PathBuf>,
-        /// Override the exercised `cargo test ...` command.
+        /// Override the exercised `cargo test ...` command. Mixed libtest stdout is
+        /// retained for diagnosis and cannot produce a receipt. Send live diagnostics to stderr.
         #[arg(long)]
         command: Option<String>,
     },
