@@ -75,12 +75,14 @@ def load_policy() -> dict:
     policy = json.loads(bounded_read(POLICY_PATH, 64 << 10), object_pairs_hook=unique_object)
     require(policy["version"] == 1, "unsupported signal qualification identity version")
     require(set(policy["green_sources"]) == {MODULE, SIGNAL_TARGET, ORIGINAL_TARGET}, "unexpected reviewed source paths")
-    require(set(policy["green"]) == {"signal", "process"}, "unexpected green targets")
+    require(set(policy["green"]) == {"signal", "process", "warden"}, "unexpected green targets")
     require(set(LATE).issubset(policy["green"]["signal"]["passed"]), "late-signal methods absent from reviewed target")
     require(len(policy["green"]["signal"]["passed"]) == 8, "signal target must retain eight active controls")
     require(len(policy["green"]["process"]["passed"]) == 14, "process target must retain fourteen active controls")
+    require(len(policy["green"]["warden"]["passed"]) == 31, "warden target must retain thirty-one active controls")
     require(policy["green"]["signal"]["ignored"] == "fixture_signal_controller", "changed signal fixture owner")
     require(policy["green"]["process"]["ignored"] == "fixture_controller", "changed original fixture owner")
+    require(policy["green"]["warden"]["ignored"] is None, "warden target must run every control")
     return policy
 
 
@@ -146,11 +148,12 @@ def check_green(data: bytes, suite: str, policy: dict) -> None:
     text = decode_output(data)
     expected = policy["green"][suite]
     names = expected["passed"]
-    require(summary(text) == ("ok", (len(names), 0, 1, 0, 0)), f"{suite}: wrong complete green counts")
-    running(text, len(names) + 1)
+    expected_ignored = [] if expected["ignored"] is None else [expected["ignored"]]
+    require(summary(text) == ("ok", (len(names), 0, len(expected_ignored), 0, 0)), f"{suite}: wrong complete green counts")
+    running(text, len(names) + len(expected_ignored))
     passed, failed, ignored = registrations(text)
     require(set(passed) == set(names) and len(passed) == len(names) and not failed
-            and ignored == [expected["ignored"]], f"{suite}: wrong passed/ignored method identities")
+            and ignored == expected_ignored, f"{suite}: wrong passed/ignored method identities")
 
 
 def command(argv: list[str], cwd: Path) -> bytes:
@@ -311,7 +314,7 @@ def main() -> int:
     red.add_argument("--expected-sha", required=True)
     red.add_argument("--owned-root", required=True, type=Path)
     green = modes.add_parser("green")
-    green.add_argument("--suite", choices=("signal", "process"), required=True)
+    green.add_argument("--suite", choices=("signal", "process", "warden"), required=True)
     args = parser.parse_args()
     try:
         policy = load_policy()

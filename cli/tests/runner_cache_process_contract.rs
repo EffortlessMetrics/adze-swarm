@@ -1,0 +1,566 @@
+//! Native acquisition/publication controls for disabled cache groundwork.
+//!
+//! Cargo supplies the exact real CLI bootstrap. The tiny dependency-free Cargo
+//! package is an owned process fixture, not an Adze-generated grammar and not a
+//! warm-cache acceptance oracle. Existing generated parser canaries stay separate.
+#![cfg(any(target_os = "linux", windows))]
+
+#[path = "../src/runner_cache.rs"]
+mod runner_cache;
+#[path = "../src/runner_cache_io.rs"]
+mod runner_cache_io;
+#[path = "../src/runner_cache_store.rs"]
+mod runner_cache_store;
+#[path = "../src/runner_invocation.rs"]
+mod runner_invocation;
+#[cfg(target_os = "linux")]
+#[path = "../src/runner_process.rs"]
+mod runner_process;
+#[path = "../src/runner_protocol.rs"]
+mod runner_protocol;
+#[cfg(target_os = "linux")]
+#[path = "../src/runner_warden.rs"]
+#[allow(dead_code)] // Bootstrap is exercised by launching the actual CLI.
+mod runner_warden;
+#[cfg(windows)]
+#[path = "../src/runner_windows.rs"]
+mod runner_windows;
+#[cfg(windows)]
+#[path = "../src/runner_windows_handles.rs"]
+mod runner_windows_handles;
+#[cfg(windows)]
+#[path = "../src/runner_windows_request.rs"]
+mod runner_windows_request;
+
+use runner_invocation::{ProcessFailure, ProcessRunner, RunnerInvocation};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+const PAYLOAD: &str = "{\"schema\":\"adze.ambiguity.v1\",\"document_schema\":\"adze.document.v1\",\"language\":{\"name\":\"fixture\"},\"ambiguities\":[]}\n";
+
+// The fixed bytes below are a native process/transport fixture, never a claim
+// that a fake producer proves generated parser behavior.
+const FIXTURE_MAIN: &str = r##"use std::io::Write;
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.is_empty() {
+        println!("owned fixture");
+    } else if args[0] == "--failure" {
+        std::io::stdout().write_all(b"purported success bytes\n").unwrap();
+        eprintln!("Error: owned fixture failure");
+        std::process::exit(37);
+    } else {
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[0], "input space λ.txt");
+        assert_eq!(args[1], "ambiguity-json");
+        assert_eq!(args[2], "--adze-static-runner-protocol=2");
+        assert_eq!(std::env::var_os("ADZE_USE_PURE_RUST"), Some("1".into()));
+        let payload = "{\"schema\":\"adze.ambiguity.v1\",\"document_schema\":\"adze.document.v1\",\"language\":{\"name\":\"fixture\"},\"ambiguities\":[]}\n";
+        println!("{{\"protocol\":\"adze.static-runner\",\"version\":2,\"operation\":\"ambiguity-json\",\"terminal\":\"output\",\"payload_bytes\":{}}}", payload.len());
+        std::io::stdout().write_all(payload.as_bytes()).unwrap();
+        eprintln!("legitimate fixture stderr");
+    }
+}
+"##;
+
+fn save_error(directory: &Path, error: &anyhow::Error) {
+    let _ = std::fs::write(directory.join("last-error.txt"), format!("{error:#}\n"));
+    let channels = error
+        .downcast_ref::<runner_cache::CargoFailed>()
+        .map(|failed| (&failed.stdout, &failed.stderr));
+    #[cfg(target_os = "linux")]
+    let channels = channels.or_else(|| {
+        error
+            .downcast_ref::<runner_process::CaptureError>()
+            .map(|failed| (&failed.stdout, &failed.stderr))
+    });
+    #[cfg(windows)]
+    let channels = channels.or_else(|| {
+        error
+            .downcast_ref::<runner_windows::CaptureError>()
+            .map(|failed| (&failed.stdout, &failed.stderr))
+    });
+    if let Some((stdout, stderr)) = channels {
+        let _ = std::fs::write(directory.join("last-error.stdout"), stdout);
+        let _ = std::fs::write(directory.join("last-error.stderr"), stderr);
+    }
+}
+
+fn require<T>(result: anyhow::Result<T>, directory: &Path) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            save_error(directory, &error);
+            #[cfg(target_os = "linux")]
+            if let Some(signal) = error
+                .downcast_ref::<runner_process::CaptureError>()
+                .and_then(runner_process::CaptureError::cancellation)
+            {
+                eprintln!(
+                    "native cache control cancelled; fixture {}: {error:#}",
+                    directory.display()
+                );
+                runner_process::exit_after_cancellation(signal);
+            }
+            #[cfg(windows)]
+            if let Some(event) = error
+                .downcast_ref::<runner_windows::CaptureError>()
+                .and_then(runner_windows::CaptureError::cancellation)
+            {
+                eprintln!(
+                    "native cache control cancelled; fixture {}: {error:#}",
+                    directory.display()
+                );
+                std::process::exit(event.exit_code());
+            }
+            panic!(
+                "native cache control failed; fixture {}: {error:#}",
+                directory.display()
+            );
+        }
+    }
+}
+
+fn capture_fixture(
+    process: &ProcessRunner,
+    executable: &Path,
+    args: Vec<OsString>,
+    directory: &Path,
+) -> std::process::Output {
+    require(
+        process.capture(&RunnerInvocation {
+            program: executable.as_os_str().to_owned(),
+            args,
+            environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+        }),
+        directory,
+    )
+}
+
+fn native_contract(directory: &Path) {
+    let cli = PathBuf::from(env!("CARGO_BIN_EXE_adze"));
+    assert!(
+        cli.is_file(),
+        "Cargo's exact CLI artifact must exist: {}",
+        cli.display()
+    );
+    eprintln!("native cache bootstrap: {}", cli.display());
+    let process = ProcessRunner {
+        #[cfg(windows)]
+        bootstrap: cli,
+        #[cfg(target_os = "linux")]
+        warden: false,
+    };
+    #[cfg(windows)]
+    assert!(runner_windows::bootstrap_if_requested().is_none());
+
+    // Real compiler acquisition remains required. The pure path/content units
+    // deliberately do not claim to have launched rustc.
+    let fingerprint = require(runner_cache::rustc_fingerprint(&process), directory)
+        .expect("real rustc must supply a successful fingerprint");
+    assert!(
+        fingerprint
+            .lines()
+            .any(|line| line.starts_with("release: ") && line.len() > 9)
+    );
+    assert!(
+        fingerprint
+            .lines()
+            .any(|line| line.starts_with("host: ") && line.len() > 6)
+    );
+    assert_eq!(
+        require(runner_cache::rustc_fingerprint(&process), directory).as_deref(),
+        Some(fingerprint.as_str())
+    );
+    eprintln!("native cache fingerprint:\n{fingerprint}");
+    std::fs::write(directory.join("fingerprint.txt"), &fingerprint).unwrap();
+
+    let grammar = directory.join("grammar space λ.rs");
+    std::fs::write(&grammar, "").unwrap();
+    let spec = runner_cache::RunnerSpec {
+        grammar: &grammar,
+        module: "fixture",
+        cargo_toml: "[package]\nname = \"adze-cli-parse-runner\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n".into(),
+        build_rs: "fn main() {}".into(),
+        main_rs: FIXTURE_MAIN.into(),
+    };
+    let key = require(
+        runner_cache::grammar_candidate_key(&spec, &process),
+        directory,
+    )
+    .expect("real candidate identity");
+    let root = directory.join("cache");
+    std::fs::create_dir(&root).unwrap();
+    let config = runner_cache::CacheConfig {
+        root: root.clone(),
+        max_entries: 2,
+    };
+    let staging = runner_cache::claim_staging_dir(&root).expect("owned staging");
+    let built = require(
+        runner_cache::build_and_publish(&spec, &config, &key, &staging, &process),
+        directory,
+    );
+    let runner_cache::CachedBuild::Ready(lease) = built else {
+        panic!("expected owned fixture publication")
+    };
+    let active = lease.start().unwrap();
+    let executable = active.executable().unwrap();
+    assert_eq!(
+        executable
+            .extension()
+            .and_then(|extension| extension.to_str()),
+        if cfg!(windows) { Some("exe") } else { None }
+    );
+    let output = capture_fixture(&process, &executable, Vec::new(), directory);
+    assert!(
+        output.status.success(),
+        "owned executable failed: {output:?}"
+    );
+    assert_eq!(output.stdout, b"owned fixture\n");
+    let Err(completion) = runner_cache::finalize_execution(active, Ok(output), None) else {
+        panic!("generic successful Output fabricated empty-owner release")
+    };
+    assert!(
+        completion
+            .downcast_ref::<runner_cache_store::StoreError>()
+            .is_some()
+    );
+    let Err(completion) = runner_cache::finish_cached_build(Err(completion)) else {
+        panic!("successful fixture execution followed by finalization refusal became a fresh retry")
+    };
+    save_error(directory, &completion);
+    let inspected =
+        require(runner_cache::validate_entry(&config, &key), directory).expect("published fixture");
+    inspected.cancel().unwrap();
+    // Preserve the prior oracle: isolated publication never grants production
+    // lookup/build admission, even after a complete fixture entry exists.
+    assert!(runner_cache::lookup(&spec).is_none());
+    assert!(matches!(
+        require(runner_cache::build_cached(&spec, &process), directory),
+        runner_cache::CachedBuild::Unavailable
+    ));
+
+    assert_eq!(runner_protocol::PROTOCOL_NAME, "adze.static-runner");
+    assert_eq!(
+        runner_protocol::request_token(),
+        "--adze-static-runner-protocol=2"
+    );
+    let framed_lease = require(runner_cache::validate_entry(&config, &key), directory)
+        .expect("framed fixture lease")
+        .start()
+        .unwrap();
+    let framed_executable = framed_lease.executable().unwrap();
+    let mut framed = capture_fixture(
+        &process,
+        &framed_executable,
+        vec![
+            "input space λ.txt".into(),
+            "ambiguity-json".into(),
+            runner_protocol::request_token().into(),
+        ],
+        directory,
+    );
+    assert!(
+        framed.status.success(),
+        "framed native fixture failed: {framed:?}"
+    );
+    assert_eq!(framed.stderr, b"legitimate fixture stderr\n");
+    require(
+        runner_protocol::unframe(&mut framed.stdout, "ambiguity-json"),
+        directory,
+    );
+    assert_eq!(framed.stdout, PAYLOAD.as_bytes());
+    assert!(matches!(
+        framed_lease.finish(None),
+        Err(runner_cache_store::StoreError::OwnershipUnknown)
+    ));
+    let failed_lease = require(runner_cache::validate_entry(&config, &key), directory)
+        .expect("failure fixture lease")
+        .start()
+        .unwrap();
+    let failed_executable = failed_lease.executable().unwrap();
+    let failure = capture_fixture(
+        &process,
+        &failed_executable,
+        vec!["--failure".into()],
+        directory,
+    );
+    assert_eq!(failure.status.code(), Some(37));
+    assert_eq!(failure.stdout, b"purported success bytes\n");
+    assert_eq!(failure.stderr, b"Error: owned fixture failure\n");
+    assert!(matches!(
+        failed_lease.finish(None),
+        Err(runner_cache_store::StoreError::OwnershipUnknown)
+    ));
+
+    // NUL is a concrete OS/request setup refusal on both platforms. It must
+    // remain typed through caller context and cache fallback classification.
+    let error = process
+        .capture(&RunnerInvocation {
+            program: "refused\0program".into(),
+            args: Vec::new(),
+            environment: Vec::new(),
+        })
+        .expect_err("invalid program must refuse");
+    assert!(error.downcast_ref::<ProcessFailure>().is_some());
+    #[cfg(target_os = "linux")]
+    assert!(
+        error
+            .downcast_ref::<runner_process::CaptureError>()
+            .is_some()
+    );
+    #[cfg(windows)]
+    assert!(
+        error
+            .downcast_ref::<runner_windows::CaptureError>()
+            .is_some()
+    );
+    let Err(error) = runner_cache::finish_cached_build(Err(error.context("cache process caller")))
+    else {
+        panic!("actual process refusal was swallowed into fallback")
+    };
+    assert!(error.downcast_ref::<ProcessFailure>().is_some());
+    #[cfg(target_os = "linux")]
+    assert!(
+        error
+            .downcast_ref::<runner_process::CaptureError>()
+            .is_some()
+    );
+    #[cfg(windows)]
+    assert!(
+        error
+            .downcast_ref::<runner_windows::CaptureError>()
+            .is_some()
+    );
+    save_error(directory, &error);
+
+    // Actual Cargo failure remains distinct from framing and cache misses.
+    let bad_spec = runner_cache::RunnerSpec {
+        cargo_toml: "[package\n".into(),
+        ..spec
+    };
+    let bad_staging = runner_cache::claim_staging_dir(&root).expect("second owned staging");
+    let failed_key = "f".repeat(64);
+    assert_ne!(failed_key, key);
+    let outcome =
+        runner_cache::build_and_publish(&bad_spec, &config, &failed_key, &bad_staging, &process);
+    let Err(error) = runner_cache::finish_cached_build(outcome) else {
+        panic!("actual failed Cargo build became a miss or successful publication")
+    };
+    let failed = error
+        .downcast_ref::<runner_cache::CargoFailed>()
+        .expect("original Cargo failure");
+    assert!(!failed.status.success());
+    assert!(!failed.stderr.is_empty());
+    assert!(!bad_staging.join("entry").exists());
+    assert!(
+        require(
+            runner_cache::validate_entry(&config, &failed_key),
+            directory
+        )
+        .is_none()
+    );
+    std::fs::write(directory.join("failed-cargo.stdout"), &failed.stdout).unwrap();
+    std::fs::write(directory.join("failed-cargo.stderr"), &failed.stderr).unwrap();
+    eprintln!(
+        "native cache process/publication controls complete; production reuse remains disabled"
+    );
+}
+
+#[test]
+fn test_cache_process_custody_preserves_refusal_and_owned_publication() {
+    // One controller owns the only native captures in this target. The shared
+    // cache module's other unit tests use independent literal fingerprints.
+    let directory = tempfile::Builder::new()
+        .prefix("adze cache native λ ")
+        .tempdir()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        native_contract(directory.path())
+    }));
+    // The actual capture API has no qualified empty-owner receipt yet. Keep
+    // scratch and the three durable execution reservations even on semantic
+    // success; this is explicit test fixture retention, not product cleanup.
+    let retained = directory.keep();
+    if let Err(failure) = result {
+        eprintln!(
+            "retained failed native cache fixture: {}",
+            retained.display()
+        );
+        std::panic::resume_unwind(failure);
+    }
+    eprintln!(
+        "retained unqualified native cache ownership fixture: {}",
+        retained.display()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_fresh_runner_preserves_explicit_linux_warden_selection() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    // Exercise the real CLI parent and its pre-clap warden bootstrap. This
+    // fixture checks transport, inherited cwd and ordered argv, not parsing.
+    let root = tempfile::tempdir().unwrap();
+    let cargo = root.path().join("cargo");
+    let grammar = root.path().join("grammar.rs");
+    let input = root.path().join("input λ.txt");
+    std::fs::write(&grammar, "#[adze::grammar(\"fixture\")] mod grammar {}").unwrap();
+    std::fs::write(&input, "x").unwrap();
+    std::fs::write(
+        &cargo,
+        format!(
+            r#"#!/bin/sh
+set -eu
+test "$ADZE_USE_PURE_RUST" = 1
+test "$PWD" = "$ROOT"
+test "$#" = 8
+test "$1" = run
+test "$2" = --quiet
+test "$3" = --manifest-path
+test -f "$4"
+test "$5" = --
+test "$6" = "$ROOT/input λ.txt"
+test "$7" = ambiguity-json
+test "$8" = --adze-static-runner-protocol=2
+/bin/cat "/proc/$PPID/cmdline" > parent
+echo invoked >> called
+printf '%s\n%s' '{{"protocol":"adze.static-runner","version":2,"operation":"ambiguity-json","terminal":"output","payload_bytes":{}}}' '{PAYLOAD}'
+"#,
+            PAYLOAD.len()
+        ),
+    ).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut parse = Command::new(env!("CARGO_BIN_EXE_adze"));
+    parse
+        .current_dir(root.path())
+        .env("PATH", root.path())
+        .env("ROOT", root.path())
+        .arg("parse")
+        .arg(&grammar)
+        .arg(&input)
+        .args(["--output", "ambiguity-json"]);
+    let refused = parse
+        .env("ADZE_RUNNER_CUSTODY", "invalid")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("unknown ADZE_RUNNER_CUSTODY"),
+        "{refused:?}"
+    );
+    assert!(!root.path().join("called").exists());
+    let output = parse.env("ADZE_RUNNER_CUSTODY", "warden").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, PAYLOAD.as_bytes());
+    let parent = std::fs::read(root.path().join("parent")).unwrap();
+    let mode = parent.split(|byte| *byte == 0).nth(1).unwrap();
+    assert!(mode.starts_with(b"__adze_warden_"), "{mode:?}");
+    assert_eq!(
+        std::fs::read(root.path().join("called")).unwrap(),
+        b"invoked\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_warden_cancellation_reaps_detached_descendant_before_cli_signal_relay() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::fs;
+    use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+
+    struct ReapOnDrop(Child);
+    impl Drop for ReapOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    for (signal, raw) in [(Signal::INT, libc::SIGINT), (Signal::TERM, libc::SIGTERM)] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let cargo = root.join("cargo");
+        fs::write(root.join("input"), "x").unwrap();
+        fs::write(
+            root.join("grammar.rs"),
+            "#[adze::grammar(\"fixture\")] mod grammar {}",
+        )
+        .unwrap();
+        // Leave the leader's process group before notifying the test. Only
+        // the live subreaper can find and reap this detached descendant.
+        fs::write(
+            &cargo,
+            r#"#!/bin/sh
+set -eu
+printf '%s' "$4" > manifest
+printf '%s' "$$" > leader
+setsid sh -c 'echo $$ > detached; : > ready; exec sleep 20' &
+wait
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        // Select the fixture cargo first, leaving setsid, sh and sleep on the host PATH.
+        let mut paths = vec![root.to_path_buf()];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let mut cli = ReapOnDrop(
+            Command::new(env!("CARGO_BIN_EXE_adze"))
+                .current_dir(root)
+                .env("PATH", std::env::join_paths(paths).unwrap())
+                .env("TMPDIR", root)
+                .env("ADZE_RUNNER_CUSTODY", "warden")
+                .args(["parse", "grammar.rs", "input", "--output", "document-json"])
+                .stdout(fs::File::create(root.join("stdout")).unwrap())
+                .stderr(fs::File::create(root.join("stderr")).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        while !root.join("ready").exists() {
+            assert!(
+                Instant::now() < end && cli.0.try_wait().unwrap().is_none(),
+                "fixture did not start"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        kill_process(Pid::from_child(&cli.0), signal).unwrap();
+        let status = loop {
+            if let Some(status) = cli.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < end, "warden cancellation did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            status.signal() == Some(raw) || status.code() == Some(128 + raw),
+            "{status}"
+        );
+        for target in ["detached", "leader"] {
+            let pid: i32 = fs::read_to_string(root.join(target))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "{target} was not reaped"
+            );
+        }
+        let manifest = PathBuf::from(fs::read_to_string(root.join("manifest")).unwrap());
+        assert!(
+            !manifest.parent().unwrap().exists(),
+            "temporary runner survived cancellation"
+        );
+        assert!(fs::read(root.join("stdout")).unwrap().is_empty());
+        assert!(
+            fs::read_to_string(root.join("stderr"))
+                .unwrap()
+                .contains("cancellation")
+        );
+    }
+}

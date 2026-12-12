@@ -52,6 +52,42 @@
         "test_real_cli_sigterm_cleans_group_and_unwinds_runner_directory"
       ],
       "ignored": "fixture_controller"
+    },
+    "warden": {
+      "passed": [
+        "runner_warden::receipt_tests::test_read_error_survives_cleanup_timeout",
+        "runner_warden::receipt_tests::test_deadline_reports_unverified_cleanup_separately",
+        "runner_warden::receipt_tests::test_custody_path_only_explicit_warden_selects",
+        "runner_warden::receipt_tests::test_receipt_positive_only_on_natural_eof_clean_exhausted",
+        "runner_warden::receipt_tests::test_receipt_negative_deadline_escapee_and_dirty_exits",
+        "test_warden_preserves_bytes_and_natural_nonzero_status",
+        "test_warden_exhausts_setsid_escapee_after_leader_exit",
+        "test_warden_exhausts_double_forked_daemon_holding_stdout",
+        "test_warden_deadline_is_not_a_natural_success",
+        "test_warden_leaves_unrelated_child_running",
+        "test_warden_leader_does_not_inherit_terminal_fd",
+        "test_terminal_frame_rejects_truncation_bad_checksum_and_wrong_nonce",
+        "test_pid_reuse_stale_identity_does_not_signal_current_occupant",
+        "test_recycled_leader_pgrp_does_not_classify_unrelated_group_members",
+        "test_parent_returns_promptly_when_failed_warden_escapee_holds_stdout",
+        "test_parent_bounded_window_returns_despite_escapee_holding_stdout",
+        "test_parent_returns_promptly_when_clean_exit_warden_escapee_holds_stdout",
+        "test_real_cli_warden_bootstrap_rejects_missing_request_fd",
+        "test_observed_leader_spawn_preserves_os_error_and_source",
+        "test_observed_overflow_retains_raw_prefixes_and_natural_status",
+        "test_observed_deadline_preserves_channels_and_does_not_report_forced_status",
+        "test_observed_request_executes_ordered_environment_removals",
+        "test_post_warden_drain_bounds_wait_for_terminal_eof",
+        "test_observed_request_larger_than_a_pipe_reaches_the_real_bootstrap",
+        "test_spawn_terminal_keeps_unknown_errno_and_refuses_contradictory_status",
+        "test_both_capture_limits_stop_finite_writer_and_reap_descendant",
+        "test_requested_cancellation_before_and_after_launch_preserves_state",
+        "test_drain_deadline_runs_from_leader_reap_while_warden_is_alive",
+        "test_observed_limit_survives_helper_cleanup_timeout",
+        "test_observed_deadline_survives_helper_cleanup_timeout",
+        "test_observed_limit_survives_unsuccessful_warden_exit_after_stop"
+      ],
+      "ignored": null
     }
   },
   "lock_authority": "Exact actual checked commit G, read from its Git blob and verified byte-identical before/after; not the historical source packet lock."
