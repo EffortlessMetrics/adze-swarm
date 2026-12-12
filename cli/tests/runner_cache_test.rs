@@ -198,12 +198,18 @@ fn test_unresolved_build_identity_rebuilds_and_parses_fresh_input() {
         "fresh builds retain independently expected output"
     );
     assert_eq!(cargo_spawns(&count_file), 3);
-    parse_with_cache(&broken, &input_a, &cache_dir, &cargo)
-        .failure()
-        .stderr(predicate::str::contains("MissingRunnerType"));
-    assert_eq!(cargo_spawns(&count_file), 4);
-    let restored = parse_with_cache(&grammar, &input_a, &cache_dir, &cargo).success();
-    assert_eq!(&first, &restored.get_output().stdout);
+    // Run both CLI parents together. Each receives the same shared Cargo
+    // target and cache policy. Neither may execute the other's artifact.
+    std::thread::scope(|scope| {
+        let valid = scope.spawn(|| {
+            let parsed = parse_with_cache(&grammar, &input_a, &cache_dir, &cargo).success();
+            assert_eq!(&first, &parsed.get_output().stdout);
+        });
+        parse_with_cache(&broken, &input_a, &cache_dir, &cargo)
+            .failure()
+            .stderr(predicate::str::contains("MissingRunnerType"));
+        valid.join().unwrap();
+    });
     assert_eq!(cargo_spawns(&count_file), 5);
     assert!(
         !cache_dir.exists(),
