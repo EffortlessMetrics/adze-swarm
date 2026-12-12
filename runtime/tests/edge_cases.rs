@@ -697,19 +697,77 @@ fn trailing_operator_rejects() {
 }
 
 #[test]
-fn leading_operator_handled() {
-    // GLR parsers may accept or reject depending on error recovery; just don't panic.
+fn leading_operator_rejects_without_recovery() {
     let g = number_add_grammar();
     let mut parser = build_parser(&g);
-    let _ = parse_input(&mut parser, &g, "+1");
+    assert!(parse_input(&mut parser, &g, "+1").is_err());
+
+    parser.enable_error_recovery(Default::default());
+    parse_input(&mut parser, &g, "+1").unwrap();
+    assert!(parser.finish().unwrap().node.is_error);
 }
 
 #[test]
-fn double_operator_handled() {
-    // GLR parsers may accept or reject depending on error recovery; just don't panic.
+fn double_operator_rejects_without_recovery() {
     let g = number_add_grammar();
     let mut parser = build_parser(&g);
-    let _ = parse_input(&mut parser, &g, "1++2");
+    assert!(parse_input(&mut parser, &g, "1++2").is_err());
+    assert!(parser.finish_all_alternatives().is_err());
+    parse_input(&mut parser, &g, "1+2").unwrap();
+    assert_sum_tree(&parser.finish().unwrap(), 2, 3);
+}
+
+#[test]
+fn unmapped_lookahead_cannot_be_silently_skipped() {
+    let mut parser = build_parser(&number_add_grammar());
+    parser.process_token(SymbolId(1), "1", 0);
+    parser.process_token(SymbolId(u16::MAX), "?", 1);
+    parser.process_token(SymbolId(2), "+", 2);
+    parser.process_token(SymbolId(1), "2", 3);
+    parser.process_eof(4);
+    assert!(parser.finish().is_err());
+}
+
+#[test]
+fn reductions_use_rule_indices_even_when_productions_share_a_slot() {
+    let mut g = number_add_grammar();
+    for rule in g.rules.values_mut().flatten() {
+        rule.production_id = ProductionId(7);
+    }
+    let mut parser = build_parser(&g);
+    parse_input(&mut parser, &g, "1+2+3").unwrap();
+    assert_sum_tree(&parser.finish().unwrap(), 3, 5);
+}
+
+#[test]
+fn invalid_reductions_do_not_create_or_drop_children() {
+    use adze_glr_core::Action;
+    use adze_ir::RuleId;
+
+    let grammar = number_add_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let num = table.symbol_to_index[&SymbolId(1)];
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    let [Action::Shift(next)] = table.action_table[0][num].as_slice() else {
+        panic!("expected initial shift");
+    };
+    let state = usize::from(next.0);
+
+    // Reducing the three-child sum with a single terminal must fail.
+    let mut short = table.clone();
+    short.action_table[state][eof] = vec![Action::Reduce(RuleId(1))];
+    let mut parser = GLRParser::new(short, grammar.clone());
+    assert!(parse_input(&mut parser, &grammar, "1").is_err());
+
+    // A reduction without a GOTO must not restart at the pre-pop state
+    // and shift a second digit while forgetting the first one.
+    table.action_table[state][num] = vec![Action::Reduce(RuleId(0))];
+    table.goto_table[0].clear();
+    let mut parser = GLRParser::new(table, grammar);
+    parser.process_token(SymbolId(1), "1", 0);
+    parser.process_token(SymbolId(1), "2", 1);
+    assert_eq!(parser.stack_count(), 0);
 }
 
 #[test]
