@@ -160,6 +160,30 @@ fn leaf_token_kind(attrs: &[Attribute]) -> Option<String> {
         })
 }
 
+/// Only an inline alternative can be selected from the parent enum's
+/// children. Named wrappers have already been dispatched by node kind.
+/// Retain the legacy backend's existing fallback and spelling.
+fn shape_arity(variant: &Variant) -> Option<usize> {
+    if !cfg!(feature = "pure-rust") {
+        return Some(variant.fields.len());
+    }
+    if variant_has_explicit_wrapper(&variant.attrs) {
+        return None;
+    }
+    Some(
+        variant
+            .fields
+            .iter()
+            .filter(|field| {
+                !field
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path() == &syn::parse_quote!(adze::skip))
+            })
+            .count(),
+    )
+}
+
 fn attrs_have_try_transform(attrs: &[Attribute]) -> bool {
     // Callers run after `validate_leaf_attrs`, so a parse failure here is
     // unreachable in `expand_grammar`; keep the boolean probe total.
@@ -611,10 +635,8 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             Item::Enum(mut e) => {
                     let enum_name = &e.ident;
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
-                    for variant in &e.variants {
-                        *variant_arity_counts
-                            .entry(variant.fields.iter().count())
-                            .or_insert(0) += 1;
+                    for arity in e.variants.iter().filter_map(shape_arity) {
+                        *variant_arity_counts.entry(arity).or_insert(0) += 1;
                     }
 
                     let variant_detection_logic = e.variants.iter().map(|v| {
@@ -640,7 +662,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     }).collect::<Result<Vec<_>>>()?;
 
                     let unique_shape_variant_detection = e.variants.iter().filter_map(|v| {
-                        let arity = v.fields.iter().count();
+                        let arity = shape_arity(v)?;
                         let arity_is_unique = variant_arity_counts
                             .get(&arity)
                             .copied()
