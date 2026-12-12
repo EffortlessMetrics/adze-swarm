@@ -537,7 +537,7 @@ impl IsolatedRegistry {
                     release_policy(),
                 )?;
                 let pending = journal.begin(request)?;
-                let observed = crate::local_release_command::execute_pending(pending)
+                let observed = crate::local_release_capture::execute_pending(pending)
                     .with_context(|| format!("installing `{cli_crate}` from {REGISTRY_NAME}"))?;
                 let status = observed
                     .natural_status()
@@ -626,7 +626,7 @@ impl IsolatedRegistry {
                     release_policy(),
                 )?;
                 let pending = journal.begin(request)?;
-                let observed = crate::local_release_command::execute_pending(pending)
+                let observed = crate::local_release_capture::execute_pending(pending)
                     .with_context(|| format!("running `{}` init", adze_binary.display()))?;
                 let status = observed
                     .natural_status()
@@ -729,7 +729,7 @@ impl StarterProject {
 fn release_policy() -> CapturePolicy {
     CapturePolicy {
         stdout_bytes: 16 * 1024 * 1024,
-        stderr_bytes: 16 * 1024 * 1024,
+        stderr_bytes: crate::local_release_capture::stderr_limit(16 * 1024 * 1024),
         total_millis: 3_600_000,
         drain_millis: 5_000,
         cleanup_millis: 5_000,

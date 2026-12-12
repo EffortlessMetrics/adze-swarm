@@ -3504,6 +3504,7 @@ dependencies = [
  "libc",
  "proc-macro2",
  "quote",
+ "rustix",
  "semver 1.0.28",
  "serde",
  "serde_json",
@@ -3514,6 +3515,7 @@ dependencies = [
  "toml 0.8.23",
  "toml_edit",
  "walkdir",
+ "windows-sys 0.61.2",
  "xshell",
 ]
 

@@ -428,10 +428,11 @@ pub(crate) struct PendingCommand {
 }
 
 pub(crate) struct CommandObservation {
-    natural_status: Option<ExitStatus>,
+    pub(crate) natural_status: Option<ExitStatus>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     failure: Option<anyhow::Error>,
+    pub(crate) capture_enforcement_evidence: &'static str,
 }
 
 impl CommandObservation {
@@ -441,6 +442,7 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: None,
+            capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
 
@@ -455,6 +457,7 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: Some(error),
+            capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
 }
@@ -807,55 +810,13 @@ impl RetainedArtifact {
     }
 }
 
-/// Execute exactly the journaled request and retain its raw observation.
-/// This synchronous capture proves no deadline enforcement or descendant
-/// custody; completion records those as unknown.
-#[allow(dead_code)] // The data-only contract harness includes this file directly.
-pub(crate) fn execute_pending(pending: PendingCommand) -> Result<RecordedObservation> {
-    let request = pending.request();
-    let mut command = std::process::Command::new(request.program());
-    command.args(request.arguments()).current_dir(request.cwd());
-    for change in request.environment() {
-        match change {
-            EnvironmentChange::Set { name, value, .. } => {
-                command.env(name, value);
-            }
-            EnvironmentChange::Remove(name) => {
-                command.env_remove(name);
-            }
-        }
-    }
-    match command.output() {
-        Ok(output) => {
-            let status = output.status;
-            pending
-                .complete(CommandObservation::natural(
-                    status,
-                    output.stdout,
-                    output.stderr,
-                ))
-                .with_context(|| format!("retaining release command observation ({status})"))
-        }
-        Err(error) => {
-            let cause = anyhow::Error::new(error)
-                .context(format!("capturing release command {}", request.name()));
-            pending.complete(CommandObservation::failed(
-                cause,
-                None,
-                Vec::new(),
-                Vec::new(),
-            ))
-        }
-    }
-}
-
 impl PendingCommand {
     pub(crate) fn request(&self) -> &ReleaseCommand {
         &self.request
     }
 
-    /// No backend report exists in this independent seam. Even a natural zero
-    /// status therefore records unknown launch/custody/enforcement evidence.
+    /// Individual records are not a custody report. Even a natural zero
+    /// status cannot attest to complete descendant cleanup.
     pub(crate) fn complete(
         self,
         mut observation: CommandObservation,
@@ -930,7 +891,7 @@ impl PendingCommand {
             stderr,
             launch_evidence: "unknown_pending_backend_report",
             custody_evidence: "unknown_pending_backend_report",
-            capture_enforcement_evidence: "unknown_pending_backend_report",
+            capture_enforcement_evidence: observation.capture_enforcement_evidence,
             package_first_qualified: false,
         };
         let raw = json_bytes(&record, self.completion_limit)?;

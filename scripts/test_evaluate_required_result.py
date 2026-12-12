@@ -334,6 +334,7 @@ class WorkflowWiring(unittest.TestCase):
             "xtask/src/local_release_archive.py",
             "xtask/src/local_release_install.rs",
             "xtask/src/local_release_receipt.rs",
+            "xtask/src/local_release_capture.rs",
             "xtask/src/local_release_command.rs",
             "xtask/tests/local_release_command_contract.rs",
             "xtask/src/release_graph.rs",
@@ -367,6 +368,21 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("python3 scripts/test_local_release_archive.py", block)
         self.assertNotIn("verify-local-release-install", block)
         self.assertNotIn("continue-on-error", block)
+
+    def test_windows_runs_each_native_journal_capture_boundary(self) -> None:
+        block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
+        names = (
+            "test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
+            "test_capture_limits_each_pipe_before_the_writer_finishes",
+            "test_capture_deadline_interrupts_a_silent_writer",
+            "test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
+            "test_capture_keeps_both_the_limit_and_recording_failure",
+        )
+        self.assertIn("local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput", block)
+        for name in names:
+            self.assertEqual(1, block.count(f"'test local_registry::starter::tests::bounds::{name} ... ok'"))
+        self.assertIn("if (@($starterOutput | Where-Object { $_ -ceq $expected }).Count -ne 1)", block)
+        self.assertIn('throw "Expected exactly one Windows capture pass for $expected"', block)
 
     def test_release_command_journal_has_independent_native_target_selection(self) -> None:
         path = ".github/workflows/product-proof.yml"

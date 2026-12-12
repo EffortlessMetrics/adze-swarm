@@ -796,6 +796,181 @@ fn named(root: &Path, base: &ReleaseCommand, name: &str) -> ReleaseCommand {
     .unwrap()
 }
 
+#[cfg(any(target_os = "linux", windows))]
+mod bounds {
+    use super::*;
+
+    fn run_child(script: &str, total_millis: u64) -> (TempDir, Result<RecordedObservation>) {
+        let (root, mut journal) = fixture();
+        let request = child(root.path(), script, &[]);
+        let request = ReleaseCommand::new(
+            request.name().into(),
+            request.program().into(),
+            request.arguments().to_vec(),
+            request.cwd().into(),
+            request.environment().to_vec(),
+            CapturePolicy {
+                stdout_bytes: 4,
+                stderr_bytes: 3,
+                total_millis,
+                drain_millis: 250,
+                cleanup_millis: 2_000,
+            },
+        )
+        .unwrap();
+        let result = capture(&mut journal, request);
+        (root, result)
+    }
+
+    fn failure(root: &Path, result: Result<RecordedObservation>, reason: &str) -> Value {
+        let error = result
+            .err()
+            .expect("capture must fail even on a natural exit zero");
+        let record = json(&root.join("commands/00000001/completion.json"));
+        let diagnostic = record["observed_failure"]
+            .as_str()
+            .expect("recorded capture failure");
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        assert_eq!(record["package_first_qualified"], false);
+        assert!(!root.join("ran-to-end").exists());
+        record
+    }
+
+    #[test]
+    fn test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit() {
+        let (root, result) = run_child(
+            "import os,sys; os.write(1,bytes([0,255,1,2])); os.write(2,b'err'); sys.exit(23)",
+            10_000,
+        );
+        let obs = result.unwrap();
+        assert_eq!(obs.natural_status().unwrap().code(), Some(23));
+        assert_eq!(obs.stdout(), [0, 255, 1, 2]);
+        assert_eq!(obs.stderr(), b"err");
+        let record = json(&root.path().join("commands/00000001/completion.json"));
+        assert!(record["observed_failure"].is_null());
+        let backend = if cfg!(windows) {
+            "bounded_windows_job_capture"
+        } else {
+            "bounded_linux_process_group_capture"
+        };
+        assert_eq!(record["capture_enforcement_evidence"], backend);
+        assert_eq!(record["package_first_qualified"], false);
+    }
+
+    #[test]
+    fn test_capture_limits_each_pipe_before_the_writer_finishes() {
+        for (fd, channel, retained) in [(1, "stdout", 4), (2, "stderr", 3)] {
+            let (root, result) = run_child(
+                &format!(
+                    "import os,time; os.write({fd},bytes([255,0,1,2,3])); time.sleep(4); open('ran-to-end','w').close()"
+                ),
+                10_000,
+            );
+            let record = failure(root.path(), result, channel);
+            assert!(record["natural_status"].is_null());
+            assert_eq!(record[channel]["retained_bytes"], retained);
+            assert_eq!(
+                fs::read(root.path().join(format!("commands/00000001/{channel}.bin"))).unwrap(),
+                &([255, 0, 1, 2][..retained])
+            );
+        }
+    }
+
+    #[test]
+    fn test_capture_deadline_interrupts_a_silent_writer() {
+        let (root, result) = run_child(
+            "import os,time; os.write(1,b'ok'); time.sleep(6); open('ran-to-end','w').close()",
+            2_000,
+        );
+        let record = failure(root.path(), result, "deadline");
+        assert!(record["natural_status"].is_null());
+        assert_eq!(
+            fs::read(root.path().join("commands/00000001/stdout.bin")).unwrap(),
+            b"ok"
+        );
+    }
+
+    #[test]
+    fn test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe() {
+        let (root, result) = run_child(
+            r#"import subprocess, sys
+subprocess.Popen([sys.executable, '-c', "import time; time.sleep(5); open('ran-to-end','w').close()"], stdout=sys.stdout, stderr=sys.stderr)
+sys.exit(7)
+"#,
+            10_000,
+        );
+        let record = failure(root.path(), result, "drain");
+        assert_eq!(record["natural_status"]["code"], 7);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_capture_records_cancellation_before_relay() {
+        use std::os::unix::process::ExitStatusExt;
+        const HELPER: &str = "ADZE_RELEASE_CAPTURE_TEST_HELPER";
+        if let Some(parent) = rustix::process::getppid()
+            && std::env::var(HELPER)
+                .is_ok_and(|pid| pid == parent.as_raw_nonzero().get().to_string())
+        {
+            // Only signal this isolated libtest helper while it owns the
+            // cancellation handlers. The child is otherwise finite.
+            let (root, result) = run_child(
+                &format!(
+                    "import os, signal, time; assert os.getppid()=={}; os.kill(os.getppid(),signal.SIGTERM); time.sleep(4)",
+                    std::process::id()
+                ),
+                10_000,
+            );
+            let error = result.err().expect("cancellation must refuse the request");
+            let record = json(&root.path().join("commands/00000001/completion.json"));
+            assert!(
+                record["observed_failure"]
+                    .as_str()
+                    .unwrap()
+                    .contains("SIGTERM")
+            );
+            assert!(record["natural_status"].is_null());
+            root.close().unwrap();
+            crate::local_release_capture::relay_cancellation(&error);
+            panic!("the recorded cancellation was not relayed");
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "local_registry::starter::tests::bounds::test_capture_records_cancellation_before_relay", "--nocapture"])
+            .env(HELPER, std::process::id().to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.signal() == Some(libc::SIGTERM)
+                || output.status.code() == Some(128 + libc::SIGTERM),
+            "{output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("SIGTERM"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn test_capture_keeps_both_the_limit_and_recording_failure() {
+        let (root, result) = run_child(
+            "import os; open('commands/00000001/stderr.bin','wb').close(); os.write(1,b'12345')",
+            10_000,
+        );
+        let message = format!("{:#}", result.err().unwrap());
+        assert!(
+            message.contains("stdout") && message.contains("stderr.bin"),
+            "{message}"
+        );
+        assert!(
+            !root
+                .path()
+                .join("commands/00000001/completion.json")
+                .exists()
+        );
+    }
+}
+
 #[test]
 fn test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations() {
     use crate::local_release_command::{verify_whole_run_receipt, write_whole_run_receipt};
