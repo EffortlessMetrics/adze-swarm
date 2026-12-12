@@ -1,5 +1,6 @@
 # Adze Adoption Hardening Closeout
 
+Artifact ID: `plans/adze-adoption-hardening/closeout.md`
 Status: complete
 Owner: runtime/product
 Closed: 2026-05-30

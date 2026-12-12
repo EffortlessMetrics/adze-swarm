@@ -507,17 +507,25 @@ fn readme_stable_claims_are_in_stable_product_lane() {
         "README must keep the four Stable capabilities and their proof commands"
     );
 
+    let tiers = stable_support_proofs(support_tiers);
+    assert_eq!(
+        tiers.len(),
+        stable_rows.len(),
+        "Stable surface count drifted"
+    );
     for row in stable_rows {
-        assert!(
-            support_tiers_has_stable_surface_row(support_tiers, &row.surface),
-            "README Stable surface must map to a Stable row in docs/status/SUPPORT_TIERS.md:\n{}",
-            row.surface
-        );
-
+        let proof = tiers.get(row.surface.as_str()).unwrap_or_else(|| {
+            panic!("missing Stable row for {} in SUPPORT_TIERS.md", row.surface)
+        });
         for command in row.proof_commands {
             assert!(
-                support_tiers.contains(&command),
-                "README Stable proof command must be documented in docs/status/SUPPORT_TIERS.md:\n{command}"
+                proof
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .any(|item| item == command),
+                "missing proof in the Stable row for {}: {command}",
+                row.surface
             );
 
             if is_required_gate(&command) {
@@ -890,31 +898,37 @@ struct StableCapabilityRow {
     proof_commands: Vec<String>,
 }
 
-fn support_tiers_has_stable_surface_row(support_tiers: &str, readme_surface: &str) -> bool {
-    let normalized_readme_surface = stable_surface_lookup_key(readme_surface);
-
-    support_tiers.lines().any(|line| {
-        if !line.starts_with('|') || !line.contains("| **Stable") {
-            return false;
-        }
-
-        let columns: Vec<&str> = line.split('|').collect();
-        let Some(surface) = columns.get(1) else {
-            return false;
+fn stable_support_proofs(text: &str) -> std::collections::BTreeMap<&str, &str> {
+    let mut rows = std::collections::BTreeMap::new();
+    for line in text.lines().filter(|l| l.starts_with('|')) {
+        let mut cells = line.trim_matches('|').split('|').map(str::trim);
+        let Some(surface) = cells.next() else {
+            continue;
         };
-
-        stable_surface_lookup_key(surface.trim()) == normalized_readme_surface
-    })
+        if cells.next() != Some("Stable") {
+            continue;
+        }
+        let claim = cells.next().expect("claim column");
+        let proof = cells.next().expect("proof column");
+        assert!(!claim.is_empty() && !proof.is_empty(), "{line}");
+        assert!(
+            rows.insert(surface, proof).is_none(),
+            "duplicate Stable surface {surface}"
+        );
+    }
+    rows
 }
 
-fn stable_surface_lookup_key(surface: &str) -> String {
-    surface
-        .split(" (")
-        .next()
-        .unwrap_or(surface)
-        .trim()
-        .trim_matches('`')
-        .to_ascii_lowercase()
+#[test]
+fn stable_support_proofs_match_the_exact_tier_and_keep_surface_qualifiers() {
+    let map = stable_support_proofs(
+        "| Foo | Stabilizing | Stable | `wrong` |\n\
+         | Foo | Experimental | Test | **Stable** |\n\
+         | Foo (core) | Stable | Core only | `right` |",
+    );
+    assert_eq!(map.len(), 1);
+    assert_eq!(map["Foo (core)"], "`right`");
+    assert!(!map.contains_key("Foo"));
 }
 
 fn workflow_path_filter_contains(workflow: &str, path: &str) -> bool {

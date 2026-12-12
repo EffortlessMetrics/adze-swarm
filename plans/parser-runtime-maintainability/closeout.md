@@ -1,5 +1,6 @@
 # Parser Runtime Maintainability Hardening Closeout
 
+Artifact ID: `plans/parser-runtime-maintainability/closeout.md`
 Status: complete
 Owner: runtime/product
 Closed: 2026-05-21

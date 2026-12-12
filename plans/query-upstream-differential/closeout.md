@@ -1,5 +1,6 @@
 # Query Upstream Differential Closeout
 
+Artifact ID: `plans/query-upstream-differential/closeout.md`
 Status: complete
 Owner: runtime/query
 Closed: 2026-05-31

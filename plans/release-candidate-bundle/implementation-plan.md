@@ -1,5 +1,6 @@
 # Release Candidate Bundle Readiness Plan
 
+Artifact ID: `plans/release-candidate-bundle/implementation-plan.md`
 Status: complete
 Owner: release/product
 Created: 2026-05-29

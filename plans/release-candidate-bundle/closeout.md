@@ -1,5 +1,6 @@
 # Release Candidate Bundle Readiness Closeout
 
+Artifact ID: `plans/release-candidate-bundle/closeout.md`
 Status: complete
 Owner: release/product
 Closed: 2026-05-29

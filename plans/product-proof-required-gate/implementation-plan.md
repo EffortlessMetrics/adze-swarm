@@ -1,5 +1,6 @@
 # Product Proof required-gate burn-in plan
 
+Artifact ID: `plans/product-proof-required-gate/implementation-plan.md`
 Status: complete
 Owner: release/product
 Created: 2026-05-21

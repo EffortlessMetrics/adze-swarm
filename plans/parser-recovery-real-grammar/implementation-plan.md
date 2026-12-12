@@ -1,5 +1,6 @@
 # Parser Recovery Real-Grammar Coverage Plan
 
+Artifact ID: `plans/parser-recovery-real-grammar/implementation-plan.md`
 Status: complete
 Owner: runtime/diagnostics
 Created: 2026-05-20

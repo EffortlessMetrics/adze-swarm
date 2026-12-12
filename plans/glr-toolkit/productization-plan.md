@@ -1,5 +1,6 @@
 # GLR Toolkit Productization Plan
 
+Artifact ID: `plans/glr-toolkit/productization-plan.md`
 Status: complete
 Owner: runtime/product
 Created: 2026-05-17

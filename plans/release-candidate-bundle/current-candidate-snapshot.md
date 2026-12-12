@@ -1,5 +1,6 @@
 # Current Release Candidate Snapshot
 
+Artifact ID: `plans/release-candidate-bundle/current-candidate-snapshot.md`
 Status: current snapshot
 Owner: release/product
 Updated: 2026-05-29

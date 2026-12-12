@@ -1,5 +1,6 @@
 # Product Gap Burn-Down Plan
 
+Artifact ID: `plans/product-gap-burn-down/implementation-plan.md`
 Status: paused
 Owner: runtime/product
 Created: 2026-05-19

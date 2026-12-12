@@ -1,5 +1,6 @@
 # First-Use Starter Workspace Hardening Plan
 
+Artifact ID: `plans/first-use-starter-workspace/implementation-plan.md`
 Status: paused
 Owner: cli/product
 Created: 2026-06-05

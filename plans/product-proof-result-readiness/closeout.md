@@ -1,5 +1,6 @@
 # Product Proof Result Readiness Closeout
 
+Artifact ID: `plans/product-proof-result-readiness/closeout.md`
 Status: complete
 Owner: droid-factory
 Closed: 2026-05-21

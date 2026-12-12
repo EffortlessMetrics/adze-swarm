@@ -1,5 +1,6 @@
 # Parser Runtime Maintainability Hardening Plan
 
+Artifact ID: `plans/parser-runtime-maintainability/implementation-plan.md`
 Status: complete
 Owner: runtime/product
 Created: 2026-05-21

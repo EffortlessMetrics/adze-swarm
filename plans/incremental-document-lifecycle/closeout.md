@@ -1,5 +1,6 @@
 # Incremental Document Lifecycle Closeout
 
+Artifact ID: `plans/incremental-document-lifecycle/closeout.md`
 Status: complete
 Owner: runtime/incremental
 Created: 2026-05-22

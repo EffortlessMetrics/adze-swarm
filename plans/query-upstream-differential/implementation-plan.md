@@ -1,5 +1,6 @@
 # Query Upstream Differential Plan
 
+Artifact ID: `plans/query-upstream-differential/implementation-plan.md`
 Status: complete
 Owner: runtime/query
 Created: 2026-05-31

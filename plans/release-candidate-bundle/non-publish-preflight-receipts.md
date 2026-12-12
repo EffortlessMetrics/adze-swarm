@@ -1,5 +1,6 @@
 # Non-Publish Preflight Receipts
 
+Artifact ID: `plans/release-candidate-bundle/non-publish-preflight-receipts.md`
 Status: current receipt
 Owner: release/product
 Updated: 2026-05-29

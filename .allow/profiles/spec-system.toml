@@ -13,11 +13,16 @@ specs = "docs/specs"
 adrs = "docs/adr"
 plans = "plans"
 support_tiers = "docs/status/SUPPORT_TIERS.md"
-artifact_ledger = ".allow/artifacts/doc-artifacts.toml"
+artifact_ledger = ".allow/artifacts/cargo-allow.toml"
 
 [import_roots]
 owned = ".allow/imports"
-legacy_goals = ".adze/goals"
+
+[[import_roots.entries]]
+id = "legacy-adze-goals"
+path = ".adze/goals"
+ecosystem = "adze"
+role = "legacy"
 
 [requirements]
 ledger_required = true

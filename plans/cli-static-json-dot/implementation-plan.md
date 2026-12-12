@@ -1,5 +1,6 @@
 # CLI Static JSON And DOT Output Plan
 
+Artifact ID: `plans/cli-static-json-dot/implementation-plan.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

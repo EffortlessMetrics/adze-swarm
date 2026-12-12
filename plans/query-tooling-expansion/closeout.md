@@ -1,5 +1,6 @@
 # Query and Tooling Expansion Closeout
 
+Artifact ID: `plans/query-tooling-expansion/closeout.md`
 Status: complete
 Owner: runtime/tooling
 Closed: 2026-05-20

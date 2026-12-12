@@ -1,12 +1,12 @@
 schema_version = "1.0"
-owner = "docs/release"
-status = "advisory"
 
-# Ledger federation registry for current-v2 (#916). Advisory/shadow until
-# #919 promotes structural findings after parity; legacy xtask checks in
-# policy/ remain enforced until #920.
-
-[[ledger]]
+# The native Adze registry stays lossless during the #916 migration.
+# Only the derived view uses cargo-allow's one-link-per-kind dialect.
+[[ledgers]]
 id = "doc-artifacts"
-path = ".allow/artifacts/doc-artifacts.toml"
-profile = "spec-system"
+path = ".allow/artifacts/cargo-allow.toml"
+dialect = "cargo-allow-doc-artifacts"
+role = "canonical"
+lanes = ["spec-system"]
+mode = "advisory"
+priority = 20

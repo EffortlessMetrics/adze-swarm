@@ -1,5 +1,6 @@
 # Parser Recovery Real-Grammar Coverage Closeout
 
+Artifact ID: `plans/parser-recovery-real-grammar/closeout.md`
 Status: complete
 Owner: runtime/diagnostics
 Closed: 2026-05-20
