@@ -316,6 +316,11 @@ enum Commands {
     PolicyReport,
     /// Require an explicit package.publish value in every workspace manifest.
     CheckPublishStance,
+    /// Check manifest metadata, files and cargo package --list in release order.
+    CheckPublishable {
+        /// Limit the check to this release crate.
+        crate_name: Option<String>,
+    },
     /// Verify workspace packages against policy/package-boundary.toml.
     CheckPackageBoundary {
         /// Operating mode: advisory | blocking-allowlist | blocking-strict
@@ -338,6 +343,9 @@ enum Commands {
         /// Calculate the order from Cargo's publishable workspace members for comparison.
         #[arg(long)]
         from_workspace: bool,
+        /// Validate the order against Cargo and include versions and dependencies.
+        #[arg(long, conflicts_with = "from_workspace")]
+        describe: bool,
     },
     /// Prove the package-first starter flow from an isolated local registry.
     ///
@@ -901,8 +909,14 @@ fn run_cli() -> Result<()> {
         Commands::CheckReleaseGraph => {
             release_graph::run_check()?;
         }
-        Commands::PrintReleaseGraph { from_workspace } => {
-            release_graph::run_print(from_workspace)?;
+        Commands::CheckPublishable { crate_name } => {
+            release_graph::check_publishable(crate_name.as_deref())?
+        }
+        Commands::PrintReleaseGraph {
+            from_workspace,
+            describe,
+        } => {
+            release_graph::run_print(from_workspace, describe)?;
         }
         Commands::VerifyLocalReleaseInstall {
             version,

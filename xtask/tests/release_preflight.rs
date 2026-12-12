@@ -104,3 +104,86 @@ fn test_fixed_surface_never_syncs_empty_duplicate_or_partial_graphs() {
         }
     }
 }
+
+#[test]
+fn test_package_checks_use_the_selected_member_and_its_resolved_metadata() {
+    let root = tempfile::Builder::new()
+        .prefix("adze λ ")
+        .tempdir()
+        .unwrap();
+    let member = root.path().join("member");
+    fs::create_dir_all(member.join("src")).unwrap();
+    for file in ["src/lib.rs", "README.md", "LICENSE"] {
+        fs::write(member.join(file), "").unwrap();
+    }
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers=['member']\nresolver='2'\n[workspace.package]\nlicense='MIT'\n",
+    )
+    .unwrap();
+    fs::create_dir(root.path().join("policy")).unwrap();
+    let graph = root.path().join("policy/release-graph.toml");
+    let set_graph = |surface: &str| {
+        fs::write(&graph, format!(
+            "schema_version='1.0'\npolicy='release-graph'\nsource_ledger='policy/package-boundary.toml'\nselection='ledger-published'\ndependency_kinds=['normal', 'build']\nordered_crates=[{surface}]\n"
+        )).unwrap();
+    };
+    set_graph("'member'");
+    let manifest = |fields: &str| {
+        fs::write(
+            member.join("Cargo.toml"),
+            format!(
+                "[package]\nname='member'\nversion='0.1.0'\nedition='2024'\nlicense.workspace=true\nrepository='https://example.com/repo'\nreadme='README.md'\n{fields}\n"
+            ),
+        )
+        .unwrap();
+    };
+    let valid = "description='Works'\npublish=['crates.io']";
+    manifest(valid);
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let check = |args: &[&str], succeeds: bool, expected: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .current_dir(root.path())
+            .env("CARGO_NET_OFFLINE", "true")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), succeeds, "{args:?}: {result:?}");
+        let out = if succeeds {
+            &result.stdout
+        } else {
+            &result.stderr
+        };
+        assert!(
+            String::from_utf8_lossy(out).contains(expected),
+            "{args:?}: {result:?}"
+        );
+        if !succeeds {
+            assert!(result.stdout.is_empty(), "{args:?}: {result:?}");
+        }
+    };
+
+    let single = ["check-publishable", "member"];
+    let describe = ["print-release-graph", "--describe"];
+    check(&single, true, "member");
+    check(&describe, true, "member v0.1.0 (no workspace deps)");
+    check(&["check-publishable", "unknown"], false, "unknown");
+    manifest("description='Missing publish'\n[package.metadata]\npublish=true");
+    check(&single, false, "explicit package.publish");
+    manifest("publish=true\n[package.metadata]\ndescription='misplaced'");
+    check(&single, false, "description");
+    check(&describe, false, "description");
+    manifest("description='Private'\npublish=['private']");
+    check(&single, false, "crates.io");
+    manifest(valid);
+    set_graph("'absent', 'member'");
+    check(&describe, false, "release graph");
+    check(&["check-publishable"], false, "release graph");
+}

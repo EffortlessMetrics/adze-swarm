@@ -39,42 +39,18 @@ EOF
   esac
 done
 
-if ! command -v jq &>/dev/null; then
-  echo "error: jq is required but not found. Install with: apt install jq" >&2
-  exit 1
-fi
-
 cd "$ROOT_DIR"
 
-graph="$("${SCRIPT_DIR}/release-graph-crates.sh")"
-mapfile -t ORDERED <<<"$graph"
-metadata="$(cargo metadata --locked --no-deps --format-version 1)"
-
-# Keep the committed order. Check the resolved metadata before displaying
-# the plan or starting any dry runs, including missing and extra packages.
-rows="$(jq -er --arg graph "$graph" '
-  ($graph | split("\n")) as $order |
-  [.packages[] | select(.publish == null or .publish == true or
-    (.publish | type == "array" and index("crates.io") != null))] as $public |
-  if ($order | sort) != ($public | map(.name) | sort) then
-    error("Cargo publishable packages differ from the release graph")
-  else
-    INDEX($public[]; .name) as $by_name |
-    $order[] as $name | $by_name[$name] |
-    if any(.description, .license, .repository; . == null or . == "") then
-      error("missing description, license or repository for \($name)")
-    else
-      [.dependencies[]? | select(.kind != "dev" and (.optional | not))
-       | .name | select($by_name[.] != null)] | unique |
-      if any(.[]; . as $dep | ($order | index($dep)) >= ($order | index($name))) then
-        error("release graph puts \($name) before a dependency")
-      else
-        (if length == 0 then "no workspace deps" else "depends on: " + join(", ") end) as $deps |
-        "\($name) v\($by_name[$name].version) (\($deps))"
-      end
-    end
-  end
-' <<<"$metadata")"
+rows="$(cargo run --locked -q -p xtask -- print-release-graph --describe)"
+if [[ -z "$rows" ]]; then
+  echo "error: empty release graph" >&2
+  exit 1
+fi
+mapfile -t labels <<<"$rows"
+ORDERED=()
+for row in "${labels[@]}"; do
+  ORDERED+=("${row%% *}")
+done
 
 if [[ "$VALIDATE_ONLY" -eq 1 ]]; then
   echo "All ${#ORDERED[@]} crates have required metadata."
@@ -83,7 +59,6 @@ fi
 
 echo "=== crates.io publish order (${#ORDERED[@]} crates) ==="
 echo ""
-mapfile -t labels <<<"$rows"
 for i in "${!ORDERED[@]}"; do
   printf '%2d. %s\n' "$((i + 1))" "${labels[$i]}"
 done

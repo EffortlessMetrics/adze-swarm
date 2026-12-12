@@ -223,7 +223,7 @@ fn load_workspace_packages(root: &Path) -> Result<BTreeMap<String, WorkspacePack
             .parent()
             .with_context(|| format!("manifest has no parent for {}", package.name))?;
         let path = relative_path(root, manifest_dir)?;
-        let explicit_publish_declared = manifest_declares_explicit_publish(&package.manifest_path)?;
+        let explicit_publish_declared = explicit_publish(&package_table(&package.manifest_path)?);
         let cargo_publishable = cargo_metadata_publishable(package.publish.as_ref());
         packages.insert(
             package.name.clone(),
@@ -243,18 +243,23 @@ fn load_workspace_packages(root: &Path) -> Result<BTreeMap<String, WorkspacePack
     Ok(packages)
 }
 
-fn manifest_declares_explicit_publish(manifest_path: &Path) -> Result<bool> {
+pub(crate) fn package_table(manifest_path: &Path) -> Result<toml::Table> {
     let text = std::fs::read_to_string(manifest_path)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let doc: toml::Table =
         toml::from_str(&text).with_context(|| format!("parsing {}", manifest_path.display()))?;
-    Ok(doc
-        .get("package")
+    doc.get("package")
         .and_then(toml::Value::as_table)
-        .and_then(|package| package.get("publish"))
+        .cloned()
+        .with_context(|| format!("missing [package] in {}", manifest_path.display()))
+}
+
+pub(crate) fn explicit_publish(package: &toml::Table) -> bool {
+    package
+        .get("publish")
         // Both forms of workspace inheritance parse as a table. Cargo
         // metadata alone only exposes the resolved value.
-        .is_some_and(|value| value.is_bool() || value.is_array()))
+        .is_some_and(|value| value.is_bool() || value.is_array())
 }
 
 fn cargo_metadata_publishable(publish: Option<&Vec<String>>) -> bool {
