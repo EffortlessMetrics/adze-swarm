@@ -90,7 +90,8 @@ impl GrammarBuilder {
                 }
             };
             self.symbol_ids.insert(name.to_string(), id);
-            // Also update rule_names if it's not a token
+            // Preserve legacy lookups for token and reference names.
+            // Explicit rule declarations record their names separately.
             if !name.chars().all(|c| c.is_uppercase() || c == '_')
                 && name != "("
                 && name != ")"
@@ -111,6 +112,14 @@ impl GrammarBuilder {
             }
             id
         }
+    }
+
+    fn declare_nonterminal(&mut self, name: &str) -> SymbolId {
+        let id = self.get_or_create_symbol(name);
+        // A left-hand side is authoritative even when referenced earlier
+        // or spelled like a token (e.g. S -> A).
+        self.rule_names.entry(id).or_insert_with(|| name.to_owned());
+        id
     }
 
     fn alloc_production_id(&mut self) -> ProductionId {
@@ -178,7 +187,7 @@ impl GrammarBuilder {
     ///
     /// Multiple calls with the same left-hand side will add alternative productions
     pub fn rule(mut self, lhs: &str, rhs: Vec<&str>) -> Self {
-        let lhs_id = self.get_or_create_symbol(lhs);
+        let lhs_id = self.declare_nonterminal(lhs);
 
         let rhs_symbols: Vec<Symbol> = if rhs.is_empty() {
             vec![Symbol::Epsilon]
@@ -219,7 +228,7 @@ impl GrammarBuilder {
         prec: i16,
         assoc: Associativity,
     ) -> Self {
-        let lhs_id = self.get_or_create_symbol(lhs);
+        let lhs_id = self.declare_nonterminal(lhs);
 
         let rhs_symbols: Vec<Symbol> = rhs
             .iter()

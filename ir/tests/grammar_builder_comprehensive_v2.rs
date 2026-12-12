@@ -979,3 +979,22 @@ mod proptest_tests {
         }
     }
 }
+
+#[test]
+fn test_declared_rules_keep_uppercase_names_even_after_a_forward_reference() {
+    let g = GrammarBuilder::new("uppercase")
+        .token("WORD", "[a-z]+")
+        .rule("S", vec!["VALUE"])
+        .rule_with_precedence("VALUE", vec!["WORD"], 1, Associativity::Left)
+        .start("S")
+        .build();
+    let start = sym(&g, "S");
+    let value = sym(&g, "VALUE");
+    assert_eq!(g.start_symbol(), Some(start));
+    assert_eq!(g.rules[&start][0].rhs, [Symbol::NonTerminal(value)]);
+    assert_eq!(
+        g.rules[&value][0].rhs,
+        [Symbol::Terminal(_tok_id(&g, "WORD"))]
+    );
+    assert_eq!(g.find_symbol_by_name("WORD"), None);
+}
