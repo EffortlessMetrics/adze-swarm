@@ -76,3 +76,32 @@ fn parsed_nodes_resolve_kinds_through_tree_language_metadata() {
         );
     }
 }
+
+#[test]
+fn arithmetic_numbers_are_named_and_operators_are_anonymous() {
+    let lang = adze_example::ts_langs::arithmetic();
+    for (kind, named) in [("number", true), ("*", false), ("-", false)] {
+        let id = symbol_named(&lang, kind);
+        assert_eq!(lang.node_kind_is_named(id.0), named, "{kind}");
+        assert_eq!(lang.id_for_node_kind(kind, named), id.0);
+    }
+
+    let mut parser = Parser::new();
+    parser.set_language(lang).expect("arithmetic language");
+    for (source, op) in [("1*2", "*"), ("1-2", "-")] {
+        let tree = parser.parse(source, None).expect("parse arithmetic");
+        let expression = tree.root_node().child(0).expect("root expression");
+        assert_eq!(expression.child_count(), 3);
+        assert_eq!(expression.named_child_count(), 2);
+        let operator = expression.child(1).expect("infix operator");
+        assert_eq!(operator.kind(), op);
+        assert!(!operator.is_named());
+        for (index, text) in ["1", "2"].into_iter().enumerate() {
+            let operand = expression.named_child(index).expect("operand");
+            assert_eq!(operand.named_child_count(), 1);
+            let number = operand.named_child(0).expect("number token");
+            assert_eq!(number.kind(), "number");
+            assert_eq!(number.text(source.as_bytes()), text);
+        }
+    }
+}
