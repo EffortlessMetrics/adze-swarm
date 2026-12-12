@@ -1100,11 +1100,12 @@ fn test_eof_symbol_differs_from_start_symbol() {
 #[test]
 fn test_eof_is_beyond_terminal_boundary() {
     let t = make_table("eof_v9_term1", &[("a", "a")], &[("s", vec!["a"])], "s");
-    // EOF's raw ID is max_symbol + 1, beyond the terminal boundary
-    assert!(
-        !t.is_terminal(t.eof_symbol),
-        "EOF raw ID exceeds terminal_boundary; it is indexed at column 0 instead"
-    );
+    // The sentinel ID lies beyond the dense terminal range, but EOF
+    // occupies the first ACTION column and participates in lookahead.
+    assert!(usize::from(t.eof_symbol.0) >= t.terminal_boundary());
+    assert_eq!(t.symbol_to_index[&t.eof_symbol], 0);
+    assert_eq!(t.index_to_symbol[0], t.eof_symbol);
+    assert!(t.is_terminal(t.eof_symbol));
 }
 
 #[test]
