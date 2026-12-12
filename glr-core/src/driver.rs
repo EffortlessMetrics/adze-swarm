@@ -133,17 +133,32 @@ where
     }
 }
 
+/// Visit fork branches in table order. A plain action cell needs no
+/// allocation, and nested forks use an explicit stack instead of recursion.
+fn leaf_actions(actions: &[Action]) -> impl Iterator<Item = &Action> {
+    let mut current = actions.iter();
+    let mut parents = Vec::new();
+    std::iter::from_fn(move || {
+        loop {
+            match current.next() {
+                Some(Action::Fork(branches)) => {
+                if !current.as_slice().is_empty() {
+                    parents.push(current.clone());
+                    }
+                    current = branches.iter();
+                }
+                Some(action) => return Some(action),
+                None => current = parents.pop()?,
+            }
+        }
+    })
+}
+
 fn reduce_actions_for(actions: &[Action]) -> impl Iterator<Item = RuleId> + '_ {
-    actions
-        .iter()
-        .flat_map(|action| match action {
-            Action::Fork(xs) => xs.as_slice(),
-            other => std::slice::from_ref(other),
-        })
-        .filter_map(|action| match action {
-            Action::Reduce(rid) => Some(*rid),
-            _ => None,
-        })
+    leaf_actions(actions).filter_map(|action| match action {
+        Action::Reduce(rid) => Some(*rid),
+        _ => None,
+    })
 }
 
 /// GLR parser driver that executes the parsing algorithm
@@ -276,12 +291,10 @@ impl<'t> Driver<'t> {
                 continue;
             }
             let actionable = tops.iter().any(|top| {
-                self.tables.actions(*top, sym).iter().any(|action| {
-                    matches!(
-                        action,
-                        Action::Shift(_) | Action::Reduce(_) | Action::Accept | Action::Fork(_)
-                    )
-                })
+                self.tables
+                    .actions(*top, sym)
+                    .iter()
+                    .any(Action::uses_lookahead)
             });
             if actionable {
                 expected.push(sym);
@@ -602,28 +615,19 @@ impl<'t> Driver<'t> {
                 self.prepare_token_action_stacks(&mut state, prev_stacks.clone(), token_sym)?;
 
             for stk in phase2_stacks {
-                // Get actions and filter Recover if real actions exist
-                let top = stk.top_state()?;
-                let all_actions = self.tables.actions(top, token_sym);
-
-                // Check if we have any real actions without collecting into Vec
-                let has_real_action = all_actions
-                    .iter()
-                    .any(|a| !matches!(*a, Action::Recover | Action::Error));
-
-                if has_real_action {
-                    has_any_real_action = true;
-                }
-
-                // Then apply shifts/accepts
-                // Use iterator filtering to avoid intermediate Vec allocation
-                for action in all_actions.iter().filter(|a| {
-                    if has_real_action {
-                        !matches!(**a, Action::Recover | Action::Error)
-                    } else {
-                        true
+                // The reduction closure has already forked the reduced
+                // branches. Reapplying reductions here would duplicate them.
+                let actions = self.tables.actions(stk.top_state()?, token_sym);
+                #[cfg(feature = "perf_counters")]
+                for action in actions {
+                    if matches!(action, Action::Fork(_)) {
+                        perf::inc_forks(1);
                     }
-                }) {
+                }
+                for action in leaf_actions(actions) {
+                    if matches!(action, Action::Shift(_) | Action::Accept) {
+                        has_any_real_action = true;
+                    }
                     match *action {
                         Action::Shift(ns) => {
                             #[cfg(feature = "perf_counters")]
@@ -646,38 +650,6 @@ impl<'t> Driver<'t> {
                                 break;
                             }
                             return Ok(Self::wrap_forest(state.forest));
-                        }
-                        Action::Reduce(rid) => {
-                            #[cfg(feature = "perf_counters")]
-                            perf::inc_reductions(1);
-                            #[cfg(feature = "glr_telemetry")]
-                            if let Some(t) = self.telemetry {
-                                t.inc_reduce();
-                            }
-                            // Handle reduce+shift conflicts
-                            let s2 = self.reduce_once(&mut state, stk.clone(), rid)?;
-                            let mut s2_clone = s2.clone();
-                            self.reduce_closure(&mut state, &mut s2_clone, token_sym)?;
-                            // Try shift after reduce
-                            let s2_top = s2_clone.top_state()?;
-                            for a2 in self.tables.actions(s2_top, token_sym) {
-                                if let Action::Shift(ns) = *a2 {
-                                    let node_id = self.push_terminal(
-                                        &mut state,
-                                        token_sym,
-                                        (token_start, token_end),
-                                    );
-                                    let mut s3 = s2_clone.clone();
-                                    s3.states.push(ns);
-                                    s3.nodes.push(node_id);
-                                    s3.pos = token_end;
-                                    self.push_limited_stack(
-                                        &mut new_stacks,
-                                        s3,
-                                        "branching after a reduction",
-                                    )?;
-                                }
-                            }
                         }
                         _ => {}
                     }
@@ -866,24 +838,16 @@ impl<'t> Driver<'t> {
                 self.prepare_token_action_stacks(&mut state, prev_stacks.clone(), lookahead)?;
 
             for stk in phase2_stacks {
-                // Get actions and filter Recover if real actions exist
-                let top = stk.top_state()?;
-                let all_actions = self.tables.actions(top, lookahead);
-
-                // Check if we have any real actions without collecting into Vec
-                let has_real_action = all_actions
-                    .iter()
-                    .any(|a| !matches!(*a, Action::Recover | Action::Error));
-
-                // 3) Then apply shifts for this lookahead
-                // Use iterator filtering to avoid intermediate Vec allocation
-                for action in all_actions.iter().filter(|a| {
-                    if has_real_action {
-                        !matches!(**a, Action::Recover | Action::Error)
-                    } else {
-                        true
+                // The reduction closure has already forked the reduced
+                // branches. Reapplying reductions here would duplicate them.
+                let actions = self.tables.actions(stk.top_state()?, lookahead);
+                #[cfg(feature = "perf_counters")]
+                for action in actions {
+                    if matches!(action, Action::Fork(_)) {
+                        perf::inc_forks(1);
                     }
-                }) {
+                }
+                for action in leaf_actions(actions) {
                     match *action {
                         Action::Shift(ns) => {
                             #[cfg(feature = "perf_counters")]
@@ -916,90 +880,7 @@ impl<'t> Driver<'t> {
                             }
                             return Ok(Self::wrap_forest(state.forest));
                         }
-                        Action::Reduce(rid) => {
-                            #[cfg(feature = "perf_counters")]
-                            perf::inc_reductions(1);
-                            #[cfg(feature = "glr_telemetry")]
-                            if let Some(t) = self.telemetry {
-                                t.inc_reduce();
-                            }
-                            // If your table encodes reduce+shift conflicts, we still need to try the reduce path
-                            let s2 = self.reduce_once(&mut state, stk.clone(), rid)?;
-                            // After a single reduce, we can still be able to shift this lookahead
-                            let mut s2_clone = s2.clone();
-                            self.reduce_closure(&mut state, &mut s2_clone, lookahead)?;
-                            let s2_top = s2_clone.top_state()?;
-                            for a2 in self.tables.actions(s2_top, lookahead) {
-                                if let Action::Shift(ns) = *a2 {
-                                    let node_id = self.push_terminal(
-                                        &mut state,
-                                        lookahead,
-                                        (start as usize, end as usize),
-                                    );
-                                    let mut s3 = s2_clone.clone();
-                                    s3.states.push(ns);
-                                    s3.nodes.push(node_id);
-                                    s3.pos = end as usize; // Update position to token end
-                                    self.push_limited_stack(
-                                        &mut new_stacks,
-                                        s3,
-                                        "branching after a reduction",
-                                    )?;
-                                }
-                            }
-                        }
-                        Action::Error => { /* drop path */ }
-                        Action::Recover => {
-                            // Tree-sitter error recovery: insert a missing/error node
-                            // For now, treat as Error until we implement proper recovery
-                            // TODO: Insert ERROR node and continue parsing
-                        }
-                        Action::Fork(ref xs) => {
-                            #[cfg(feature = "perf_counters")]
-                            perf::inc_forks(1);
-                            // If your generator emits Fork, just treat as a set of actions
-                            for a in xs {
-                                if let Action::Shift(ns) = *a {
-                                    let node_id = self.push_terminal(
-                                        &mut state,
-                                        lookahead,
-                                        (start as usize, end as usize),
-                                    );
-                                    let mut s2 = stk.clone();
-                                    s2.states.push(ns);
-                                    s2.nodes.push(node_id);
-                                    s2.pos = end as usize; // Update position to token end
-                                    self.push_limited_stack(
-                                        &mut new_stacks,
-                                        s2,
-                                        "shifting a token",
-                                    )?;
-                                } else if let Action::Reduce(rid) = *a {
-                                    let mut s2 = self.reduce_once(&mut state, stk.clone(), rid)?;
-                                    self.reduce_closure(&mut state, &mut s2, lookahead)?;
-                                    // After closure, check if we can shift
-                                    let s2_top = s2.top_state()?;
-                                    for a2 in self.tables.actions(s2_top, lookahead) {
-                                        if let Action::Shift(ns) = *a2 {
-                                            let node_id = self.push_terminal(
-                                                &mut state,
-                                                lookahead,
-                                                (start as usize, end as usize),
-                                            );
-                                            let mut s3 = s2.clone();
-                                            s3.states.push(ns);
-                                            s3.nodes.push(node_id);
-                                            s3.pos = end as usize;
-                                            self.push_limited_stack(
-                                                &mut new_stacks,
-                                                s3,
-                                                "branching after a reduction",
-                                            )?;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        _ => {}
                     }
                 }
             }
@@ -1080,7 +961,7 @@ impl<'t> Driver<'t> {
                 }
 
                 let top_state = stk.states.last().expect("GLR stack must never be empty");
-                for action in self.tables.actions(*top_state, eof) {
+                for action in leaf_actions(self.tables.actions(*top_state, eof)) {
                     debug_trace!("DEBUG: EOF action: {:?}", action);
                     match *action {
                         Action::Accept => {
@@ -1122,7 +1003,7 @@ impl<'t> Driver<'t> {
 
                             // Try accept after reduce
                             let s2_top = s2.states.last().expect("GLR stack must never be empty");
-                            for a2 in self.tables.actions(*s2_top, eof) {
+                            for a2 in leaf_actions(self.tables.actions(*s2_top, eof)) {
                                 if let Action::Accept = *a2 {
                                     if let Some(&root_id) = s2.nodes.last()
                                         && let Some(root) =
@@ -1206,6 +1087,12 @@ impl<'t> Driver<'t> {
         mut stack: ParseStack,
         rid: RuleId,
     ) -> Result<ParseStack, GlrError> {
+        #[cfg(feature = "perf_counters")]
+        perf::inc_reductions(1);
+        #[cfg(feature = "glr_telemetry")]
+        if let Some(t) = self.telemetry {
+            t.inc_reduce();
+        }
         let (lhs, rhs_len) = self.tables.rule(rid);
         if rhs_len as usize > stack.nodes.len()
             || rhs_len as usize > stack.states.len().saturating_sub(1)
@@ -1326,7 +1213,7 @@ impl<'t> Driver<'t> {
     ) -> Result<Vec<ParseStack>, GlrError> {
         use std::collections::{HashSet, VecDeque};
 
-        let mut shift_preserves = Vec::new();
+        let mut preserved = Vec::new();
         let mut saturated = Vec::new();
         // Scanner snapshot is branch-distinguishing state (#931): stacks
         // with the same top/node but divergent snapshots must not be merged.
@@ -1344,17 +1231,16 @@ impl<'t> Driver<'t> {
         while let Some((stk, mut path)) = worklist.pop_front() {
             let top = stk.top_state()?;
             let pre_actions = self.tables.actions(top, lookahead);
-            let has_shift = pre_actions
-                .iter()
-                .any(|action| matches!(action, Action::Shift(_)));
+            let can_shift_or_accept = leaf_actions(pre_actions)
+                .any(|action| matches!(action, Action::Shift(_) | Action::Accept));
             let mut reduce_rules = reduce_actions_for(pre_actions).peekable();
 
-            if has_shift {
-                shift_preserves.push(stk.clone());
+            if can_shift_or_accept {
+                preserved.push(stk.clone());
             }
 
             if reduce_rules.peek().is_none() {
-                if !has_shift {
+                if !can_shift_or_accept {
                     saturated.push(stk);
                 }
                 continue;
@@ -1364,7 +1250,7 @@ impl<'t> Driver<'t> {
             let mut any_reduction_applied = false;
             for rid in reduce_rules {
                 Self::check_stack_capacity(
-                    worklist.len() + saturated.len() + shift_preserves.len(),
+                    worklist.len() + saturated.len() + preserved.len(),
                     "expanding reduction branches",
                 )?;
                 let reduced = self.reduce_once(state, stk.clone(), rid)?;
@@ -1378,13 +1264,13 @@ impl<'t> Driver<'t> {
                 }
             }
 
-            if !any_reduction_applied && !has_shift {
+            if !any_reduction_applied && !can_shift_or_accept {
                 saturated.push(stk);
             }
         }
 
         let mut phase2_stacks = saturated;
-        phase2_stacks.extend(shift_preserves);
+        phase2_stacks.extend(preserved);
         Ok(phase2_stacks)
     }
 
@@ -1435,20 +1321,6 @@ impl<'t> Driver<'t> {
         }
     }
 
-    fn reduce_closure(
-        &self,
-        st: &mut GlrState,
-        stack: &mut ParseStack,
-        lookahead: SymbolId,
-    ) -> Result<(), GlrError> {
-        let stacks = self.reduce_closure_stacks(st, vec![std::mem::take(stack)], lookahead)?;
-        *stack = stacks
-            .into_iter()
-            .next()
-            .expect("reduce_closure must retain at least one stack");
-        Ok(())
-    }
-
     /// Recovery beam width - keep stacks within best_cost + RECOVERY_BEAM
     pub const RECOVERY_BEAM: u32 = 3;
 
@@ -1467,7 +1339,8 @@ impl<'t> Driver<'t> {
                 }
                 let ready = self.prepare_token_action_stacks(state, vec![stack.clone()], symbol)?;
                 for candidate in ready {
-                    for action in self.tables.actions(candidate.top_state()?, symbol) {
+                    for action in leaf_actions(self.tables.actions(candidate.top_state()?, symbol))
+                    {
                         let Action::Shift(target) = action else {
                             continue;
                         };

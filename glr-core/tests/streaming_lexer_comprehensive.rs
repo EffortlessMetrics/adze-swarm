@@ -223,6 +223,34 @@ fn batch_insertion_preserves_the_unconsumed_token() {
 }
 
 #[test]
+fn forked_shifts_work_for_real_and_missing_tokens() {
+    let mut table = two_token_table();
+    for state in [0, 1] {
+        let cell = &mut table.action_table[state][state + 1];
+        *cell = vec![Action::Fork(vec![
+            Action::Error,
+            Action::Fork(cell.clone()),
+        ])];
+    }
+    let batch =
+        parse_tokens(&table, &[(1, 0, 1), (0, 1, 1)]).expect("insert the forked b before EOF");
+    let stream = parse_streaming_with(&table, "a", single_byte_lexer)
+        .expect("shift a and insert b via forks");
+    for forest in [batch, stream] {
+        let view = forest.view();
+        let [real, missing] = view.best_children(view.roots()[0]) else {
+            panic!("expected a real token and a missing one");
+        };
+        assert_eq!(view.kind(*real), 1);
+        assert!(!view.error_meta(*real).missing);
+        assert_eq!(view.span(*real).start..view.span(*real).end, 0..1);
+        assert_eq!(view.kind(*missing), 2);
+        assert!(view.error_meta(*missing).missing);
+        assert_eq!(view.span(*missing).start..view.span(*missing).end, 1..1);
+    }
+}
+
+#[test]
 fn batch_unexpected_token_keeps_the_original_position_and_expectations() {
     let result = parse_tokens(&two_token_table(), &[(1, 0, 1), (99, 1, 2)]);
     let Err(GlrError::UnexpectedToken(error)) = result else {
