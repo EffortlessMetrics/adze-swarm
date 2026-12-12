@@ -136,18 +136,65 @@ artifact.
 
 ## 5. Performance (C2, #869 — fixed runner only)
 
+This slice covers repeated generated `adze_example::arithmetic::grammar::parse`
+calls, including typed result construction and drop. The historical target name
+does not establish GLR conflict coverage. Exclude `fixture_loading_*` (embedded
+constants, no file I/O) and `validate_parse_result` (reads a precomputed
+`Result::is_ok()`, no traversal).
+
+Before any case runs, require the entire left-associated tree
+`1 - (2 * 3) - (4 * 5) - …`, including the order of both factors in every
+product, and the expected value. The checks run outside the timed loop.
+
+| Exact Criterion ID | File under `benchmarks/fixtures/arithmetic/` | Bytes | Products | Value |
+| --- | --- | ---: | ---: | ---: |
+| `arithmetic_parsing/parse/small` | `small.expr` | 244 | 25 | -22749 |
+| `arithmetic_parsing/parse/medium` | `medium.expr` | 1096 | 100 | -1363499 |
+| `arithmetic_parsing/parse/large` | `large.expr` | 2896 | 250 | -21021249 |
+
+Run this untimed check first at §1's clean checkout. Require exit zero and
+exactly the three IDs above, each with `Success`. A filter can select zero
+cases and still exit successfully. Retain the oracle output including SHA-256.
+
 ```bash
-# Fixed runner = self-hosted criterion-smoke runner; never compare across machines.
-cargo bench -p adze-benchmarks --no-run
-cargo bench -p adze-benchmarks --bench glr_performance_real -- --save-baseline candidate-$C
-cargo bench -p adze-benchmarks --bench glr_performance_real -- --baseline candidate-$C
-# record: runner label, C/T, target/criterion/** estimates.json hashes, sample counts
+filter='^arithmetic_parsing/parse/(small|medium|large)$'
+cargo test --locked -p adze-benchmarks --bench glr_performance_real -- --test "$filter"
 ```
 
-Hosted `ubuntu-latest` bench numbers are smoke only, not Gate C evidence.
-Pre-existing note: full `cargo test -p xtask` has 6 `local_registry`
-failures on untouched base (proof-runner-1058 lane) — scope perf/install
-receipts to the named tests above and retain that failure text.
+Only for an authorized measurement on one named fixed machine, in the same
+shell with the same candidate, toolchain and default features, run the following.
+The self-hosted `criterion-smoke` workflow only compiles benchmarks. Neither
+its label nor hosted smoke output qualifies a fixed runner.
+
+```bash
+: "${C:?Freeze the candidate first}" "${filter:?Run the untimed check first}"
+CRITERION_HOME=$(mktemp -d /tmp/adze-perf.XXXXXXXX) || exit 1
+export CRITERION_HOME
+cargo bench --locked -p adze-benchmarks --bench glr_performance_real -- \
+  "$filter" --save-baseline "candidate-$C" &&
+cargo bench --locked -p adze-benchmarks --bench glr_performance_real -- \
+  "$filter" --baseline "candidate-$C"
+```
+
+For each ID under `$CRITERION_HOME`, retain `candidate-$C/` (first run) and
+`new/` (replay) with `benchmark.json`, `sample.json`, `estimates.json` and
+their hashes. Reject missing cases or empty samples. Keep §1's header for
+each command plus runner ID/class, CPU, memory, kernel, Cargo, target,
+profile, features, fixture identity, warmup, sample and iteration counts,
+median, confidence interval and dispersion. Mark unavailable metrics
+`not measured`.
+
+Same-candidate replay measures repeatability only. Regression review requires
+a separately identified baseline on the same machine and matching workload,
+settings and toolchain. [Policy](../perf/baselines.md) remains advisory.
+C2 stays unproved by this slice. #869 still owns fixed-runner evidence for
+other fixtures and paths, including documents, projections, queries, diagnostics,
+ambiguity, table generation, ABI, and separate cold/warm CLI and build costs.
+This workload establishes no stable speed, memory, parity or incremental claim.
+
+Historical context only. The proof-runner-1058 lane reported six
+`local_registry` failures in full `cargo test -p xtask` on its untouched base.
+Retain that evidence separately from this candidate's scoped commands.
 
 ## 6. Packet regeneration (after all receipts, same $C)
 

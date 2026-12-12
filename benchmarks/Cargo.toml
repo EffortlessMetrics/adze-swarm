@@ -64,7 +64,6 @@ harness = false
 [dependencies]
 adze = { path = "../runtime", features = ["pure-rust", "serialization"] }
 adze-example = { path = "../example" }
-adze-python = { path = "../grammars/python" }
 adze-ir = { path = "../ir" }
 adze-glr-core = { path = "../glr-core", features = ["glr_telemetry"] }
 adze-tablegen = { path = "../tablegen" }

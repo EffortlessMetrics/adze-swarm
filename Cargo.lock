@@ -70,7 +70,6 @@ dependencies = [
  "adze-example",
  "adze-glr-core",
  "adze-ir",
- "adze-python",
  "adze-tablegen",
  "criterion",
  "indexmap",
