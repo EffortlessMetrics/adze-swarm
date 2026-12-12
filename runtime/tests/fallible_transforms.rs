@@ -263,3 +263,26 @@ fn unit_item_conversions_preserve_token_text_spans_and_counts() {
         check(document.ast::<units::Command>().unwrap_err());
     }
 }
+
+// #1086 needs real proc-macro spans. Expanding tokens to a string cannot
+// tell whether the user's type and function still resolve at the call site.
+#[test]
+fn fallible_extraction_resolves_user_type_and_function() {
+    use adze_example::fallible_transforms::{WithLeaf, hygiene};
+
+    let expected = hygiene::Entry {
+        name: WithLeaf("item".to_owned()),
+        count: 42,
+    };
+    assert_eq!(hygiene::parse("item1").unwrap(), expected);
+    let document = hygiene::parse_document("item1").unwrap();
+    assert_eq!(document.ast::<hygiene::Entry>().unwrap(), expected);
+
+    let errors = hygiene::parse("item256").unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].byte_span(), 4..7);
+    assert!(matches!(
+        errors[0].reason,
+        ParseErrorReason::ConversionFailed(_)
+    ));
+}

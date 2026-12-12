@@ -1,6 +1,4 @@
-//! Grammar fixture for #864 fallible leaf transforms: a struct root whose
-//! fields exercise `try_transform` on a numeric leaf and on a custom
-//! domain type, next to a multibyte label token.
+//! Generated fallible conversions on ordinary fields, unit items and user-defined types.
 
 /// Custom domain type produced by a fallible leaf conversion.
 #[derive(Debug, PartialEq, Eq)]
@@ -76,5 +74,34 @@ pub mod units {
             Err::<(), _>(format!("forbidden mark {text}"))
         })]
         Question,
+    }
+}
+
+/// Ordinary application type, distinct from `adze::WithLeaf`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithLeaf<T>(pub T);
+
+#[adze::grammar("fallible_hygiene")]
+pub mod hygiene {
+    use super::WithLeaf;
+
+    // A call-site parameter named __adze_text would shadow this function.
+    fn __adze_text() -> u16 {
+        41
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub struct Entry {
+        #[adze::leaf(
+            pattern = r"[a-z]+",
+            try_transform = |s| Ok::<_, String>(WithLeaf(s.to_owned()))
+        )]
+        pub name: WithLeaf<String>,
+        #[adze::leaf(
+            pattern = r"\d+",
+            try_transform = |s| s.parse::<u8>().map(|n| u16::from(n) + __adze_text())
+        )]
+        pub count: u16,
     }
 }
