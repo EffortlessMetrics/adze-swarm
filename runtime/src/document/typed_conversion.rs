@@ -14,8 +14,11 @@ pub(super) fn flat_subtree_to_parsed_node(
     parsed_language: &crate::pure_parser::TSLanguage,
     root_id: NodeId,
 ) -> Option<crate::pure_parser::ParsedNode> {
-    let mut completed: Vec<(NodeId, crate::pure_parser::ParsedNode)> = Vec::new();
     let subtree = tree.subtree_range(root_id)?;
+    if tree.links.first()?.incoming.is_some() || tree.root_id() != NodeId::new(0) {
+        return None;
+    }
+    let mut completed: Vec<(NodeId, crate::pure_parser::ParsedNode)> = Vec::new();
     let end = subtree.end;
     for index in subtree.rev() {
         let node_id = NodeId::new(index);
@@ -269,6 +272,9 @@ mod tests {
                 flat_subtree_to_parsed_node(broken, &language, &tables, NodeId::new(0)).is_none()
             );
         };
+        let mut broken = tree.clone();
+        broken.links[0].incoming = std::num::NonZeroUsize::new(1);
+        reject(&broken);
         let mut broken = tree.clone();
         broken.links[1].incoming = None;
         reject(&broken);

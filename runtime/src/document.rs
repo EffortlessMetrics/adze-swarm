@@ -258,12 +258,9 @@ impl AdzeDocument {
     /// Return the explicit outcome of the parse that produced this document.
     ///
     /// The outcome is derived from the recorded diagnostics and selected
-    /// tree facts, so it always agrees with `diagnostics()`, `tree()`, and
-    /// `metadata()`. A document is `Failed` when its selected tree holds no
-    /// named, non-error syntax below the root: the tree is only a synthetic
-    /// error/missing placeholder and must not be treated as a recovered
-    /// parse. Missing-token nodes still count as trustworthy content, so
-    /// unexpected-EOF documents with a real grammar root are `Recovered`.
+    /// tree facts. When recovery was necessary, at least one named, non-error
+    /// node below the root makes the outcome `Recovered`. A root containing only
+    /// synthetic errors or missing tokens yields `Failed`, including at EOF.
     pub fn outcome(&self) -> ParseOutcome {
         // The root's aggregate flag includes error and missing descendants,
         // even when the producer did not supply a diagnostic or error count.

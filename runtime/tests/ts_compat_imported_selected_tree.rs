@@ -6,12 +6,8 @@
 //! name and id, alias-visible vs grammar identity, extra/anonymous handling,
 //! and error/missing projection on truncated input.
 //!
-//! Known gap (not pinned here): on truncated input the underlying parser's
-//! partial-error tree (`parser_v4::partial_error_tree`) returns the top stack
-//! node as root, so the recovered root kind is not the start symbol. That
-//! defect lives in parser recovery, not in this compatibility projection;
-//! these tests therefore assert error/missing *facts* on the recovered tree
-//! without asserting its root kind.
+//! The recovered root is the declared start rule. Partial stack nodes and
+//! the missing token at truncated EOF are its children in source order.
 
 #![cfg(all(test, feature = "ts-compat", feature = "pure-rust"))]
 
@@ -233,6 +229,7 @@ fn imported_selected_tree_error_missing_facts_on_truncated_input() {
     let (_lang, tree) = parse_imported("1-");
     let root = tree.root_node();
 
+    assert_eq!(root.kind(), "source_file");
     assert!(tree.has_errors());
     assert!(tree.error_count() > 0);
     assert!(root.has_error());
