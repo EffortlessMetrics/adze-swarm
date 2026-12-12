@@ -312,7 +312,7 @@ fn symbol_id_at_boundary_still_works() {
 }
 
 #[test]
-fn max_symbol_id_does_not_overflow() {
+fn max_symbol_id_reports_typed_overflow() {
     for (token, failing_step) in [(u16::MAX - 1, "Augmented start"), (u16::MAX, "EOF")] {
         let grammar = high_symbol_grammar(SymbolId(token));
         let ff = FirstFollowSets::compute(&grammar).unwrap();
