@@ -70,6 +70,7 @@ toolchain in `rust-toolchain.toml`. Run from the repository root.
 python3 scripts/test_spec_system_ledger.py
 scripts/spec-system.sh
 scripts/spec-system.sh explain ADZE-SPEC-0011
+scripts/spec-system.sh explain 'ADZE-SPEC-0013#query-selected-tree'
 cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
 cargo run -q --locked -p xtask -- check-active-goal --mode blocking
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking
@@ -94,6 +95,31 @@ cargo-allow check --profile spec-system --mode audit --format json --output targ
 cargo-allow check --profile spec-system --mode audit --format markdown --output target/cargo-allow/spec-system.md
 cargo-allow worklist --profile spec-system --format json --output target/cargo-allow/spec-system-worklist.json
 ```
+
+### Embedded requirements
+
+Each selected spec contains one `toml cargo-allow-requirements` block.
+Its local ID is qualified by the existing Adze spec ID. Keep the ID stable
+and increment its generation when its meaning changes. Update the
+[plan references](../release/candidate-receipt-plan-0.10.0.md#requirement-references)
+to the reviewed generation. The plan relates issues to the obligations.
+The statements and lifecycle belong in the spec. An accepted requirement
+establishes no test result, support tier, implementation or release state.
+
+At this pin, the CLI explains registered artifacts but cannot resolve a
+qualified requirement ID. The repository command also builds a small
+reader against the pinned `allow-policy` library from Cargo's build output.
+It calls `parse_requirement_blocks_for_document_at` and
+`compile_spec_graph` and checks that the plan references resolve to the
+accepted generations. It selects the actual artifacts from this invocation
+and refuses missing or ambiguous libraries.
+
+Read `target/cargo-allow/requirements.json` for source locations, statements,
+generations and the compiled graph. The qualified `explain` command above
+uses this same parser. The normal run exercises malformed blocks, duplicate
+IDs, owner drift and stale generations on temporary copies. The graph
+snapshot identifies structure. Use the source identity in each document
+when comparing statement text.
 
 The [retained preview](../../.allow/imports/spec-system-init-preview.txt)
 is stdout from `cargo-allow init --profile spec-system --dry-run` at this

@@ -71,6 +71,29 @@ AST-to-CST links are not always one-to-one. Provenance should support exact node
 composite nodes, span-only, synthetic, and ambiguity-selection cases without
 forcing user AST structs to store node IDs.
 
+## Normative requirements
+
+The following requirements describe behavior. Their status carries no
+implementation, test, support or release claim.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "field-occurrences"
+generation = 1
+status = "accepted"
+statement = "Typed accessors must use document field edges and schema targets to preserve occurrence order, absence and empty values. A missing field must never be synthesized from a matching child name."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "fallible-extraction"
+generation = 1
+status = "accepted"
+statement = "On the strict typed path a syntax failure must stop extraction. A fallible semantic conversion runs once per selected value and propagates failure with its source location."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No visitor, rewriter, or typed query API in the first stable slice.

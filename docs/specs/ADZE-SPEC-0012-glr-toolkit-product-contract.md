@@ -235,6 +235,50 @@ No GLR toolkit slice may move to a stronger support tier without:
 - CI or manual lane mapping;
 - user-facing docs or examples when the claim is public-facing.
 
+## Normative requirements
+
+The following requirements describe behavior. Their status carries no
+implementation, test, support or release claim.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "generated-grammar-identity"
+generation = 1
+status = "accepted"
+statement = "Generated parsers must start at the declared root, preserve the wrapper and grammar identities required by the selected view and keep lexical symbols distinct from nonterminals."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "generated-lexer-admission"
+generation = 1
+status = "accepted"
+statement = "Every reachable token in a successfully generated lexer must have a matching implementation. Reject unsupported patterns before replacing generated parser output and identify the affected grammar and token."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "generated-lexer-maximal-munch"
+generation = 1
+status = "accepted"
+statement = "Evaluate lexical candidates without consuming the shared input cursor. Commit only the winning token, apply lexical precedence and longest-match rules, and guarantee progress for emitted input tokens."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "streaming-selection"
+generation = 1
+status = "accepted"
+statement = "The generated streaming GLR path must account for each token exactly once on a surviving path, consume declared trailing extras and establish physical end of input before accepting. Preserve the deterministic selection and its ambiguity facts."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "starter-journey"
+generation = 1
+status = "accepted"
+statement = "The installed CLI must initialize a self-contained starter outside the source tree. A user must be able to test it, parse a typed value and inspect diagnostics for invalid input without checkout paths."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No runtime behavior change in this spec.

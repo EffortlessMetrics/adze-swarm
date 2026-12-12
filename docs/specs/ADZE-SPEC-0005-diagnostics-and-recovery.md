@@ -52,6 +52,29 @@ finish/lex errors must return diagnostics or hard failures without panicking.
 Typed AST lowering may fail on recovered syntax unless explicitly configured to
 allow recovered or partial ASTs.
 
+## Normative requirements
+
+The following requirements describe behavior. Their status carries no
+implementation, test, support or release claim.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "input-failure"
+generation = 1
+status = "accepted"
+statement = "An invalid token, truncated input or GLR finish failure must yield a diagnostic or structured failure without a panic. Valid prefixes with unconsumed invalid input must never count as complete parses."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "diagnostic-spans"
+generation = 1
+status = "accepted"
+statement = "Diagnostic byte and point ranges must refer to the selected source, including multibyte text and a zero-width end of input. Preserve the expected and found symbols and recovery facts when available."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No frozen diagnostic wording yet.

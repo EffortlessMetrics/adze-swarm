@@ -45,6 +45,22 @@ Typed CST casts, field accessors, `ts_compat::Language`, node-types JSON, query
 compatibility, and document JSON should all read language metadata from the same
 source.
 
+## Normative requirements
+
+The following requirements describe behavior. Their status carries no
+implementation, test, support or release claim.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "canonical-schema"
+generation = 1
+status = "accepted"
+statement = "The generated language schema must supply field names, target kinds, cardinality and alias identity to typed views, node-types, document projections and query validation. Missing canonical facts cannot be inferred from an observed tree."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No full query engine in this spec.

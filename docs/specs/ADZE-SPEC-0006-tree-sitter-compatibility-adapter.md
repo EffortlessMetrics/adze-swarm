@@ -62,6 +62,22 @@ Compatibility node identity maps to native visible and grammar identity:
 Any unsupported upstream Tree-sitter behavior must be documented in the
 compatibility spec, reference docs, support tiers, or known gaps.
 
+## Normative requirements
+
+The following requirements describe behavior. Their status carries no
+implementation, test, support or release claim.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "compatibility-selection"
+generation = 1
+status = "accepted"
+statement = "Tree-sitter-compatible node, cursor and field access must project the selected document with its visible and original identities, child order, extras, missing nodes and error flags."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No full Tree-sitter query parity yet.

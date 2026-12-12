@@ -286,3 +286,30 @@ containing the packet-generation commit marker before comparison.
 ```bash
 ./scripts/fmt-workspace.sh --check   # docs-only: expect no Rust fmt delta
 ```
+
+## Requirement references
+
+These rows connect #853 work to the accepted behavior in each spec.
+A generation identifies the requirement used to plan work. Issues track
+delivery. Closing an issue cannot establish support or replace a receipt.
+The support-tier ledger and the separate release decision still apply.
+
+| Requirement | Generation | Related issues |
+| --- | --- | --- |
+| `ADZE-SPEC-0001#production-package-closure` | 1 | #1065, #880, #881 |
+| `ADZE-SPEC-0003#selected-document` | 1 | #895, #896, #897, #1030 |
+| `ADZE-SPEC-0003#document-local-storage` | 1 | #901, #1068, #870 |
+| `ADZE-SPEC-0003#document-outcome` | 1 | #898, #1071 |
+| `ADZE-SPEC-0004#field-occurrences` | 1 | #1187, #1165, #1061 |
+| `ADZE-SPEC-0004#fallible-extraction` | 1 | #1085, #1086, #1072 |
+| `ADZE-SPEC-0005#input-failure` | 1 | #867, #879, #1071 |
+| `ADZE-SPEC-0005#diagnostic-spans` | 1 | #1030, #1071 |
+| `ADZE-SPEC-0006#compatibility-selection` | 1 | #878, #870 |
+| `ADZE-SPEC-0010#canonical-schema` | 1 | #1165, #1187, #861, #870 |
+| `ADZE-SPEC-0012#generated-grammar-identity` | 1 | #876, #892, #1429 |
+| `ADZE-SPEC-0012#generated-lexer-admission` | 1 | #1429, #1130 |
+| `ADZE-SPEC-0012#generated-lexer-maximal-munch` | 1 | #876, #1071 |
+| `ADZE-SPEC-0012#streaming-selection` | 1 | #892, #1071, #1030 |
+| `ADZE-SPEC-0012#starter-journey` | 1 | #874, #880, #1131 |
+| `ADZE-SPEC-0013#query-selected-tree` | 1 | #861, #878 |
+| `ADZE-SPEC-0013#query-cursor` | 1 | #861, #870 |

@@ -89,6 +89,36 @@ metadata, and summary ambiguity data when available. Typed CST wrappers, typed
 AST lowering, Tree-sitter views, JSON serialization, query indexes, and full
 forest data should be lazy where possible.
 
+## Normative requirements
+
+The following requirements describe behavior. Their status carries no
+implementation, test, support or release claim.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "selected-document"
+generation = 1
+status = "accepted"
+statement = "A parse document owns the selected tree, its source, diagnostics, language metadata and ambiguity facts. Native views and adapters must read that selection without reparsing through another engine."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "document-local-storage"
+generation = 1
+status = "accepted"
+statement = "Nodes and ordered field edges must be directly addressable within one document snapshot. An identifier alone must never establish identity across independent parses."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "document-outcome"
+generation = 1
+status = "accepted"
+statement = "A complete document represents clean syntax. A recovered document retains trustworthy named syntax with diagnostics. A failed document with diagnostics has no trustworthy named syntax. Infrastructure failures remain separate."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No stable cross-document node identity guarantee.

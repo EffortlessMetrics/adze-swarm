@@ -65,6 +65,22 @@ The ledger location is `../../policy/package-boundary.toml`. This spec is the
 behavior contract and implementation plans must not invent conflicting category
 names.
 
+## Normative requirements
+
+The following requirements describe behavior. Their status carries no
+implementation, test, support or release claim.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "production-package-closure"
+generation = 1
+status = "accepted"
+statement = "A released runtime or build dependency must be available to its consumers through a published package or its owning module. Development-only packages and temporary migration targets cannot supply a released production path."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 This spec does not:
