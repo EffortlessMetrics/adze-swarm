@@ -170,3 +170,53 @@ fn test_sanity_accepts_an_eof_fork_only_with_a_real_accept_branch() {
     ])];
     assert!(sanity_check_tables(&table).is_err());
 }
+
+#[test]
+fn test_v2_nullable_start_and_sparse_external_both_reach_accept() {
+    use adze_glr_core::{
+        Action, Driver, Span, lib_v2::build_lr1_automaton_v2, sanity_check_tables,
+    };
+    let mut grammar = Grammar::new("nullable_external".into());
+    let terminal = SymbolId(91);
+    let start = SymbolId(5);
+    grammar.externals.push(adze_ir::ExternalToken {
+        name: "indent".into(),
+        symbol_id: terminal,
+    });
+    add(&mut grammar, start.0, vec![Symbol::Epsilon]);
+    add(&mut grammar, start.0, vec![Symbol::External(terminal)]);
+    grammar.set_start_symbol(start);
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+        let table = build(&grammar, &ff).unwrap();
+        table.validate().unwrap();
+        sanity_check_tables(&table).unwrap();
+        let initial = table.initial_state;
+        let column = table.symbol_to_index[&terminal];
+        assert_eq!(table.external_token_count, 1);
+        assert!(table.is_terminal(terminal));
+        assert!(table.valid_symbols_mask(initial)[column]);
+        assert_eq!(
+            table.external_scanner_states[usize::from(initial.0)],
+            [true]
+        );
+        assert!(matches!(
+            table.actions(initial, terminal),
+            [Action::Shift(_)]
+        ));
+        assert_eq!(
+            table.actions(initial, table.eof()),
+            [Action::Reduce(RuleId(0))]
+        );
+        for tokens in [vec![], vec![(u32::from(terminal.0), 0, 2)]] {
+            let end = if tokens.is_empty() { 0 } else { 2 };
+            let forest = Driver::new(&table).parse_tokens(tokens).unwrap();
+            let view = forest.view();
+            let [root] = view.roots() else {
+                panic!("expected one accepted root");
+            };
+            assert_eq!(view.kind(*root), u32::from(start.0));
+            assert_eq!(view.span(*root), Span { start: 0, end });
+        }
+    }
+}
