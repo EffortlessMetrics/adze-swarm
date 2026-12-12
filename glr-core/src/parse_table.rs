@@ -89,6 +89,23 @@ pub struct ParseRule {
     pub rhs_len: u16,
 }
 
+impl ParseRule {
+    /// Number of children consumed by a reduction in either automaton.
+    /// The IR encodes an empty alternative as either [] or [Epsilon].
+    pub(crate) fn from_ir(rule: &Rule) -> Result<Self, crate::GLRError> {
+        let width = match rule.rhs.as_slice() {
+            [Symbol::Epsilon] => 0,
+            rhs => rhs.len(),
+        };
+        Ok(Self {
+            lhs: rule.lhs,
+            rhs_len: u16::try_from(width).map_err(|_| {
+                crate::GLRError::StateMachine("Rule RHS length would overflow u16".into())
+            })?,
+        })
+    }
+}
+
 impl Default for ParseTable {
     fn default() -> Self {
         Self {

@@ -12,8 +12,17 @@ pub fn build_lr1_automaton_v2(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, crate::GLRError> {
-    // Build LR(1) item sets
-    let collection = ItemSetCollection::build_canonical_collection(grammar, first_follow);
+    let indexed = crate::lr_items::RuleIndex::new(grammar)?;
+    let rules = grammar
+        .all_rules()
+        .map(ParseRule::from_ir)
+        .collect::<Result<Vec<_>, _>>()?;
+    let collection = ItemSetCollection::try_build(
+        &indexed,
+        first_follow,
+        crate::grammar_start::analysis_start_symbol(grammar),
+        SymbolId(0),
+    )?;
 
     // Create symbol to index mapping
     let mut symbol_to_index = BTreeMap::new();
@@ -67,7 +76,10 @@ pub fn build_lr1_automaton_v2(
         let state_idx = item_set.id.0 as usize;
 
         for item in &item_set.items {
-            if item.is_reduce_item(grammar) {
+            let rule = indexed.get(item.rule_id).ok_or_else(|| {
+                crate::GLRError::StateMachine(format!("Unknown LR(1) rule {}", item.rule_id.0))
+            })?;
+            if item.reduces(rule) {
                 if let Some(&lookahead_idx) = symbol_to_index.get(&item.lookahead) {
                     let new_action = Action::Reduce(item.rule_id);
                     add_action_with_conflict(
@@ -78,7 +90,7 @@ pub fn build_lr1_automaton_v2(
                         new_action,
                     );
                 }
-            } else if let Some(next_symbol) = item.next_symbol(grammar) {
+            } else if let Some(next_symbol) = rule.rhs.get(item.position) {
                 let symbol_id = match next_symbol {
                     Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => *id,
                     _ => continue,
@@ -129,15 +141,6 @@ pub fn build_lr1_automaton_v2(
         is_fragile: false,
         symbol_id: SymbolId(0),
     });
-
-    // Build parse rules from grammar
-    let rules: Vec<ParseRule> = grammar
-        .all_rules()
-        .map(|r| ParseRule {
-            lhs: r.lhs,
-            rhs_len: r.rhs.len() as u16,
-        })
-        .collect();
 
     // Nonterminal-to-index mapping
     let mut nonterminal_to_index = BTreeMap::new();
