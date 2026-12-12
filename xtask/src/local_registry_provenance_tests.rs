@@ -1178,6 +1178,52 @@ fn staged_install_matches_cargo_output_and_rechecks_the_retained_image() {
     registry.published.push(package);
     registry.activate_http_registry().unwrap();
     let install = registry.install_cli("fixture", "fixture", "1.0.0").unwrap();
+    let resolve = root.join("install-lock");
+    let metadata = resolve.join("commands/00000001");
+    let json_file = |path: PathBuf| -> Value {
+        serde_json::from_slice(
+            &fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+        )
+        .unwrap()
+    };
+    let intent = json_file(metadata.join("intent.json"));
+    let completion = json_file(metadata.join("completion.json"));
+    let verified = json_file(resolve.join("verified.json"));
+    assert_eq!(intent["request"]["name"], "install-locked-metadata");
+    assert_eq!(intent["source"]["selected_version"], "1.0.0");
+    assert_eq!(intent["source"], verified["source"]);
+    assert_eq!(intent["request"]["arguments"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        intent["request"]["environment"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        verified["intent_sha256"],
+        sha256_hex_file(&metadata.join("intent.json")).unwrap()
+    );
+    assert_eq!(verified["intent_sha256"], completion["intent_sha256"]);
+    assert!(completion["natural_status"].is_object());
+    assert!(completion["observed_failure"].is_null());
+    assert_eq!(
+        verified["locked_metadata_sha256"],
+        completion["stdout"]["sha256"]
+    );
+    assert_eq!(
+        fs::read(metadata.join("stdout.bin")).unwrap(),
+        fs::read(resolve.join("metadata.json")).unwrap()
+    );
+    assert!(metadata.join("stderr.bin").is_file());
+    let bytes = fs::read(metadata.join("completion.json")).unwrap();
+    fs::write(metadata.join("completion.json"), b"changed").unwrap();
+    assert!(
+        registry
+            .provenance
+            .as_ref()
+            .unwrap()
+            .verify_archive_artifacts()
+            .is_err()
+    );
+    fs::write(metadata.join("completion.json"), bytes).unwrap();
     let retained = root.join("install/compiler-image.bin");
     assert_eq!(
         fs::read(&retained).unwrap(),

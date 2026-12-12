@@ -70,6 +70,11 @@ STAGED_INSTALL_CASES = (
     "local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output",
     "local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image",
     "local_registry::provenance::starter_resolution::tests::staged_install_checks_the_whole_starter_lock_and_metadata",
+    "local_registry::install_lock::tests::staged_install_metadata_intent_failure_prevents_launch",
+    "local_registry::install_lock::tests::staged_install_metadata_limits_and_deadline_refuse_partial_evidence",
+    "local_registry::install_lock::tests::staged_install_metadata_rejects_missing_and_extra_entries",
+    "local_registry::install_lock::tests::staged_install_metadata_preserves_exit_on_recording_failure",
+    "local_registry::install_lock::tests::staged_install_metadata_cargo_refuses_a_missing_lock",
 )
 
 
