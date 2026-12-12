@@ -20,15 +20,7 @@ pub fn arithmetic() -> Arc<Language> {
     let mut grammar = Grammar::default();
     grammar.name = "arithmetic".to_string();
 
-    // Populate symbol names - hardcoded for arithmetic grammar
-    // Based on the generated arithmetic grammar symbols:
-    // 0: end (EOF)
-    // 1: number token
-    // 2: "+"
-    // 3: "-"
-    // 4: _whitespace
-    // 5-10: intermediate non-terminals
-    // 11: Expression
+    // These ids match the manual actions and grammar rules below.
     let symbol_names = vec![
         "end",                    // 0
         "*",                      // 1
@@ -97,7 +89,12 @@ pub fn arithmetic() -> Arc<Language> {
         symbol_metadata.push(SymbolMetadata {
             name,
             is_visible: true,
-            is_named: !is_token || i == 1, // number is named, operators are not
+            // The number regex denotes a named token. Literal operators
+            // stay anonymous, independent of their position in the table.
+            is_named: !is_token
+                || grammar.tokens.get(&symbol_id).is_some_and(|token| {
+                    matches!(token.pattern, TokenPattern::Regex(_)) && !token.name.starts_with('_')
+                }),
             is_supertype: false,
             // Additional fields required by GLR core API contracts
             is_terminal: is_token,
