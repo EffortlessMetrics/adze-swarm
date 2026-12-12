@@ -83,7 +83,8 @@ Treat a non-empty diff as a release blocker, not as a reason to publish from
 `adze-swarm` or to move release secrets there.
 
 ```bash
-# Run the automated check (metadata + cargo package --list)
+# Run after committing the manifests and lockfile. The metadata check runs
+# cargo package --locked --list and rejects uncommitted package files.
 just check-publishable
 
 # Validate the release surface and the microcrate-to-SRP release gate
@@ -91,15 +92,15 @@ cargo run -q -p xtask -- check-release-graph
 ./scripts/check-release-consumers.sh
 PACKAGE_BOUNDARY_RELEASE_GATE=1 ./scripts/validate-release-surface.sh
 
-# Full packaging test (requires all deps on crates.io already)
-cargo package --allow-dirty -p <crate>
+# Full packaging test once dependencies are on crates.io
+cargo package --locked -p <crate>
 ```
 
 ## Per-crate checklist
 
 For each crate, before running `cargo publish`:
 
-- [ ] Version bumped from `-dev` to release (e.g., `0.8.0`)
+- [ ] Version matches the selected release
 - [ ] All path dependencies also have their version bumped
 - [ ] `cargo package -p <crate>` succeeds (no `--allow-dirty`)
 - [ ] README.md is present and accurate
@@ -107,47 +108,41 @@ For each crate, before running `cargo publish`:
 - [ ] `description` is meaningful (not a placeholder)
 - [ ] `license = "Apache-2.0 OR MIT"` matches workspace
 - [ ] `repository` points to the correct GitHub URL
-- [ ] `publish = true` is set (workspace default is `publish = false`)
+- [ ] Explicit `publish = true` or a registry list that includes `"crates-io"`
 - [ ] `include` directive lists all needed files
 - [ ] No secrets or large binaries in the package (`cargo package --list`)
 
 ## Publishing a release
 
+Prepare any version edits, including path dependencies and `Cargo.lock`, in
+the candidate commit before running the checks. If any file changes, qualify
+the new commit. Promote that candidate through the public promotion PR.
+Only continue from a clean checkout of the matching public
+`EffortlessMetrics/adze` main after explicit release authorization.
+
+Run the checks on that commit. Stop on any failure or unexpected working tree
+change.
+
 ```bash
-# 1. Work from public EffortlessMetrics/adze after the selected adze-swarm
-#    release candidate has been promoted into public main.
-
-# 2. Ensure clean working tree
-git status  # should be clean
-
-# 3. Update versions for the release you are cutting
-#    For example: 0.8.0 -> 0.9.0, including Cargo.toml files and cross-references.
-
-# 4. Run the publish and release-surface checks
+git status --short
 ./scripts/check-publish.sh
-cargo run -q -p xtask -- check-release-graph
+cargo run -q --locked -p xtask -- check-release-graph
 ./scripts/check-release-consumers.sh
-PACKAGE_BOUNDARY_RELEASE_GATE=1 ./scripts/validate-release-surface.sh
+STRICT_PUBLISH_SURFACE=1 PACKAGE_BOUNDARY_RELEASE_GATE=1 ./scripts/validate-release-surface.sh
+```
 
-# 5. Commit the version bump
-git commit -am "release: vX.Y.Z"
-git tag vX.Y.Z
+The release helper publishes in graph order, then creates and pushes the
+single release tag. It rejects an existing tag. Leave tag creation to the
+helper. If publishing manually, follow the verified graph order, wait for
+each dependency to appear on crates.io and tag only after every publish
+succeeds.
 
-# 6. Publish in release-graph order (`policy/release-graph.toml`).
-#    Prefer the release helper; otherwise publish each graph crate manually and
-#    wait for each to appear on crates.io before publishing dependents.
-./scripts/release.sh
-# or:
-# while read -r crate; do
-#   cargo publish -p "$crate"
-# done < <(cargo run -q -p xtask -- print-release-graph)
+```bash
+# Authorized release on public adze only. Use the selected manifest version.
+STRICT_PUBLISH_SURFACE=1 ./scripts/release.sh X.Y.Z
 
-# 7. Verify the published CLI installs from crates.io in an isolated temp root.
-#    Run this only after the crate is visible on crates.io.
+# Verify once the published CLI is visible on crates.io.
 cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version X.Y.Z --locked
-
-# 8. Push tags
-git push origin main --tags
 ```
 
 The crates.io install verifier is the post-publish receipt for any user-facing

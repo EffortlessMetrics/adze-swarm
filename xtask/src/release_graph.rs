@@ -11,6 +11,9 @@ use std::path::Path;
 
 use crate::policy::{self, package_boundary};
 
+mod preflight;
+pub use preflight::check_publishable;
+
 pub const ARTIFACT_PATH: &str = "policy/release-graph.toml";
 pub const RELEASE_CRATES_TXT_PATH: &str = "scripts/release-crates.txt";
 const TARGET_ARTIFACT_DIR: &str = "target/xtask/release-graph";
@@ -28,21 +31,27 @@ pub struct ReleaseGraph {
 #[derive(Debug, Clone, Deserialize)]
 struct CargoMetadata {
     packages: Vec<CargoPackage>,
+    workspace_members: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct CargoPackage {
+    id: String,
     name: String,
-    // Preserve Cargo metadata's version field/type even though ordering ignores it.
-    #[serde(default, rename = "version")]
-    _version: String,
-    #[serde(default)]
+    version: String,
+    manifest_path: std::path::PathBuf,
+    description: Option<String>,
+    license: Option<String>,
+    repository: Option<String>,
+    readme: Option<std::path::PathBuf>,
+    publish: Option<Vec<String>>,
     dependencies: Vec<CargoDependency>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct CargoDependency {
     name: String,
+    path: Option<std::path::PathBuf>,
     kind: Option<DependencyKind>,
     optional: Option<bool>,
 }
@@ -114,10 +123,17 @@ pub fn run_check() -> Result<()> {
     Ok(())
 }
 
-pub fn run_print() -> Result<()> {
+pub fn run_print(from_workspace: bool, describe: bool) -> Result<()> {
     let root = policy::workspace_root()?;
-    let graph = load_committed(&root)?;
-    for crate_name in &graph.ordered_crates {
+    if describe {
+        return preflight::describe(&root);
+    }
+    let ordered = if from_workspace {
+        order_workspace_crates(&load_cargo_metadata(&root)?)?
+    } else {
+        ordered_crate_names(&root)?
+    };
+    for crate_name in ordered {
         println!("{crate_name}");
     }
     Ok(())
@@ -163,6 +179,15 @@ pub fn compute_release_graph(root: &Path) -> Result<ReleaseGraph> {
     }
 
     let metadata = load_cargo_metadata(root)?;
+    for name in &published {
+        if !metadata
+            .packages
+            .iter()
+            .any(|package| &package.name == name)
+        {
+            bail!("ledger-published crate {name} is absent from the workspace");
+        }
+    }
     let edges = release_dependency_edges(&metadata, &published)?;
     let ordered_crates = topo_sort_release(&published, &edges)?;
 
@@ -174,6 +199,22 @@ pub fn compute_release_graph(root: &Path) -> Result<ReleaseGraph> {
         dependency_kinds: vec!["normal".to_string(), "build".to_string()],
         ordered_crates,
     })
+}
+
+// The comparison surface is based on Cargo, independent of the ledger. Both
+// selections use the same rules for optional and dev edges and tie breaking.
+fn order_workspace_crates(metadata: &CargoMetadata) -> Result<Vec<String>> {
+    let published: BTreeSet<_> = metadata
+        .packages
+        .iter()
+        .filter(|package| package_boundary::cargo_metadata_publishable(package.publish.as_deref()))
+        .map(|package| package.name.clone())
+        .collect();
+    if published.is_empty() {
+        bail!("no crates.io publishable workspace members");
+    }
+    let edges = release_dependency_edges(metadata, &published)?;
+    topo_sort_release(&published, &edges)
 }
 
 fn load_cargo_metadata(root: &Path) -> Result<CargoMetadata> {
@@ -188,7 +229,17 @@ fn load_cargo_metadata(root: &Path) -> Result<CargoMetadata> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    serde_json::from_slice(&output.stdout).context("parsing cargo metadata output")
+    let mut metadata: CargoMetadata =
+        serde_json::from_slice(&output.stdout).context("parsing cargo metadata output")?;
+    // Preserve locked resolution. A registry dependency with the same name as
+    // a workspace member must not contribute any release edges or metadata.
+    metadata
+        .packages
+        .retain(|package| metadata.workspace_members.contains(&package.id));
+    if metadata.packages.is_empty() || metadata.packages.len() != metadata.workspace_members.len() {
+        bail!("incomplete Cargo workspace metadata");
+    }
+    Ok(metadata)
 }
 
 fn release_dependency_edges(
@@ -196,6 +247,14 @@ fn release_dependency_edges(
     published: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut member_paths = BTreeMap::new();
+    for member in &metadata.packages {
+        let dir = member
+            .manifest_path
+            .parent()
+            .with_context(|| format!("missing manifest directory for {}", member.name))?;
+        member_paths.insert(&member.name, dir);
+    }
 
     for package in &metadata.packages {
         if !published.contains(&package.name) {
@@ -209,6 +268,11 @@ fn release_dependency_edges(
                 continue;
             }
             if !published.contains(&dependency.name) || dependency.name == package.name {
+                continue;
+            }
+            // A registry, git or external path dependency may have the same
+            // name as a member. Only the local member creates an ordering edge.
+            if dependency.path.as_deref() != member_paths.get(&dependency.name).copied() {
                 continue;
             }
             edges
@@ -292,7 +356,24 @@ fn render_toml(graph: &ReleaseGraph) -> Result<String> {
 }
 
 fn parse_artifact(text: &str) -> Result<ReleaseGraph> {
-    toml::from_str(text).context("parsing release graph artifact")
+    let graph: ReleaseGraph = toml::from_str(text).context("parsing release graph artifact")?;
+    let mut seen = BTreeSet::new();
+    if graph.ordered_crates.is_empty() {
+        bail!("empty release graph");
+    }
+    for name in &graph.ordered_crates {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            bail!("invalid release crate name: {name:?}");
+        }
+        if !seen.insert(name) {
+            bail!("duplicate release crate: {name}");
+        }
+    }
+    Ok(graph)
 }
 
 #[cfg(test)]
@@ -361,33 +442,11 @@ mod tests {
 
     #[test]
     fn release_dependency_edges_ignore_dev_only_workspace_deps() {
-        let metadata = CargoMetadata {
-            packages: vec![
-                CargoPackage {
-                    name: "published-a".to_string(),
-                    _version: "0.10.0".to_string(),
-                    dependencies: vec![],
-                },
-                CargoPackage {
-                    name: "published-b".to_string(),
-                    _version: "0.10.0".to_string(),
-                    dependencies: vec![CargoDependency {
-                        name: "published-a".to_string(),
-                        kind: Some(DependencyKind::Single("normal".to_string())),
-                        optional: Some(false),
-                    }],
-                },
-                CargoPackage {
-                    name: "published-c".to_string(),
-                    _version: "0.10.0".to_string(),
-                    dependencies: vec![CargoDependency {
-                        name: "dev-only".to_string(),
-                        kind: Some(DependencyKind::Single("dev".to_string())),
-                        optional: Some(false),
-                    }],
-                },
-            ],
-        };
+        let metadata = fixture_metadata(serde_json::json!([
+            {"name":"published-a"},
+            {"name":"published-b", "dependencies":[{"name":"published-a","path":"published-a","kind":"normal"}]},
+            {"name":"published-c", "dependencies":[{"name":"dev-only","path":"dev-only","kind":"dev"}]}
+        ]));
         let published: BTreeSet<String> = [
             "published-a".to_string(),
             "published-b".to_string(),
@@ -404,6 +463,50 @@ mod tests {
         assert!(!edges.contains_key("dev-only"));
     }
 
+    fn fixture_metadata(mut packages: serde_json::Value) -> CargoMetadata {
+        for package in packages.as_array_mut().unwrap() {
+            package["id"] = package["name"].clone();
+            package["manifest_path"] =
+                format!("{}/Cargo.toml", package["name"].as_str().unwrap()).into();
+            package["version"] = "0.10.0".into();
+            if package["dependencies"].is_null() {
+                package["dependencies"] = serde_json::json!([]);
+            }
+        }
+        let packages: Vec<CargoPackage> = serde_json::from_value(packages).unwrap();
+        CargoMetadata {
+            workspace_members: packages.iter().map(|p| p.id.clone()).collect(),
+            packages,
+        }
+    }
+
+    #[test]
+    fn test_workspace_order_respects_registries_and_build_dependencies() {
+        let metadata = fixture_metadata(serde_json::json!([
+                { "name": "a", "publish": null, "dependencies": [
+                    { "name": "z", "path": "z", "kind": "build" }
+                ] },
+                { "name": "private", "publish": ["internal"] },
+                { "name": "dev", "publish": [] },
+                { "name": "z", "publish": ["internal", "crates-io"], "dependencies": [
+                    { "name": "a", "path": "a", "kind": "dev" }, { "name": "a", "path": "a", "optional": true }
+                ] }
+        ]));
+        assert_eq!(order_workspace_crates(&metadata).unwrap(), ["z", "a"]);
+    }
+
+    #[test]
+    fn test_registry_and_external_path_namesakes_are_not_workspace_dependencies() {
+        let metadata = fixture_metadata(serde_json::json!([
+            {"name":"a", "dependencies":[
+                {"name":"serde", "source":"registry+https://example.com"},
+                {"name":"serde", "path":"vendor/serde"}
+            ]},
+            {"name":"serde", "dependencies":[{"name":"a", "path":"a"}]}
+        ]));
+        assert_eq!(order_workspace_crates(&metadata).unwrap(), ["a", "serde"]);
+    }
+
     #[test]
     fn workspace_release_graph_matches_ledger_published_scope() {
         let root = policy::workspace_root().expect("workspace root");
@@ -411,6 +514,11 @@ mod tests {
         let published = package_boundary::published_package_names(&root).expect("ledger");
 
         assert_eq!(graph.ordered_crates.len(), published.len());
+        let metadata = load_cargo_metadata(&root).expect("workspace metadata");
+        assert_eq!(
+            order_workspace_crates(&metadata).unwrap(),
+            graph.ordered_crates
+        );
         assert_eq!(
             graph
                 .ordered_crates
@@ -436,6 +544,15 @@ mod tests {
 
         assert_eq!(graph.ordered_crates, computed.ordered_crates);
         assert_eq!(graph.ordered_crates.len(), 12);
+    }
+
+    #[test]
+    fn test_graph_refuses_empty_duplicate_or_multiline_crate_names() {
+        let mut graph = load_committed(&policy::workspace_root().unwrap()).unwrap();
+        for names in [vec![], vec![""], vec!["a", "a"], vec!["a\nb"], vec!["a b"]] {
+            graph.ordered_crates = names.into_iter().map(str::to_owned).collect();
+            assert!(parse_artifact(&render_toml(&graph).unwrap()).is_err());
+        }
     }
 
     #[test]
@@ -470,7 +587,7 @@ mod tests {
         let versions: BTreeMap<&str, &str> = metadata
             .packages
             .iter()
-            .map(|package| (package.name.as_str(), package._version.as_str()))
+            .map(|package| (package.name.as_str(), package.version.as_str()))
             .collect();
 
         assert_eq!(graph.ordered_crates.len(), 12);

@@ -65,7 +65,7 @@ struct CargoPackage {
     name: String,
     manifest_path: PathBuf,
     /// `None` (JSON null) means unrestricted publish; `Some([])` means
-    /// `publish = false`; `Some(["crates.io"])` means registry-scoped publish.
+    /// `publish = false`; `Some(["crates-io"])` means registry-scoped publish.
     publish: Option<Vec<String>>,
 }
 
@@ -73,7 +73,7 @@ struct CargoPackage {
 struct WorkspacePackage {
     path: String,
     explicit_publish_declared: bool,
-    cargo_publishable: bool,
+    publish: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -168,6 +168,30 @@ fn load_ledger(root: &Path) -> Result<PackageBoundaryFile> {
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// Check the manifests without requiring a policy ledger or writing reports.
+pub fn check_publish_stance() -> Result<()> {
+    let packages = load_workspace_packages(&workspace_root()?)?;
+    let mut missing = 0;
+    for package in packages.values() {
+        if !package.explicit_publish_declared {
+            eprintln!(
+                "{}/Cargo.toml: missing explicit package.publish",
+                package.path
+            );
+            missing += 1;
+        }
+    }
+    anyhow::ensure!(
+        missing == 0,
+        "{missing} package(s) missing explicit publish metadata"
+    );
+    println!(
+        "Checked {} workspace package(s) for explicit publish metadata.",
+        packages.len()
+    );
+    Ok(())
+}
+
 fn load_workspace_packages(root: &Path) -> Result<BTreeMap<String, WorkspacePackage>> {
     let output = std::process::Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
@@ -199,43 +223,47 @@ fn load_workspace_packages(root: &Path) -> Result<BTreeMap<String, WorkspacePack
             .parent()
             .with_context(|| format!("manifest has no parent for {}", package.name))?;
         let path = relative_path(root, manifest_dir)?;
-        let explicit_publish_declared = manifest_declares_explicit_publish(&package.manifest_path)?;
-        let cargo_publishable = cargo_metadata_publishable(package.publish.as_ref());
+        let explicit_publish_declared = explicit_publish(&package_table(&package.manifest_path)?);
         packages.insert(
             package.name.clone(),
             WorkspacePackage {
                 path,
                 explicit_publish_declared,
-                cargo_publishable,
+                publish: package.publish,
             },
         );
     }
+    anyhow::ensure!(
+        !members.is_empty() && packages.len() == members.len(),
+        "incomplete Cargo workspace metadata ({} packages for {} members)",
+        packages.len(),
+        members.len()
+    );
     Ok(packages)
 }
 
-fn manifest_declares_explicit_publish(manifest_path: &Path) -> Result<bool> {
+pub(crate) fn package_table(manifest_path: &Path) -> Result<toml::Table> {
     let text = std::fs::read_to_string(manifest_path)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let doc: toml::Table =
         toml::from_str(&text).with_context(|| format!("parsing {}", manifest_path.display()))?;
-    Ok(doc
-        .get("package")
+    doc.get("package")
         .and_then(toml::Value::as_table)
-        .is_some_and(|package| package.contains_key("publish")))
+        .cloned()
+        .with_context(|| format!("missing [package] in {}", manifest_path.display()))
 }
 
-fn cargo_metadata_publishable(publish: Option<&Vec<String>>) -> bool {
-    match publish {
-        None => true,
-        Some(registries) => !registries.is_empty(),
-    }
+pub(crate) fn explicit_publish(package: &toml::Table) -> bool {
+    package
+        .get("publish")
+        // Both forms of workspace inheritance parse as a table. Cargo
+        // metadata alone only exposes the resolved value.
+        .is_some_and(|value| value.is_bool() || value.is_array())
 }
 
-fn expected_cargo_publishable(category: Category) -> bool {
-    match category {
-        Category::Published => true,
-        Category::DevOnly | Category::OwnerModuleMigrationTarget => false,
-    }
+/// Cargo models unrestricted publication as null, and publish=false as [].
+pub(crate) fn cargo_metadata_publishable(publish: Option<&[String]>) -> bool {
+    publish.is_none_or(|registries| registries.iter().any(|name| name == "crates-io"))
 }
 
 fn relative_path(root: &Path, path: &Path) -> Result<String> {
@@ -440,18 +468,23 @@ fn validate_publish_alignment(
         ));
     }
 
-    let expected = expected_cargo_publishable(category);
-    if package.cargo_publishable != expected {
+    let allowed = package.publish.as_deref();
+    let aligned = match category {
+        Category::Published => cargo_metadata_publishable(allowed),
+        // A private registry is still a publish target. Dev-only and temporary
+        // migration packages must disable publication to every registry.
+        Category::DevOnly | Category::OwnerModuleMigrationTarget => allowed == Some(&[]),
+    };
+    if !aligned {
         report.findings.push(finding(
             "error",
             "publish-stance-mismatch",
             Some(&entry.name),
             Some("publish"),
             &format!(
-                "ledger category `{}` requires cargo publishable={}, but cargo metadata resolves to publishable={}",
+                "ledger category `{}` conflicts with Cargo publish targets {:?}",
                 category.as_str(),
-                expected,
-                package.cargo_publishable
+                package.publish
             ),
         ));
     }
@@ -656,7 +689,7 @@ mod tests {
         WorkspacePackage {
             path: path.to_string(),
             explicit_publish_declared: explicit_publish,
-            cargo_publishable,
+            publish: (!cargo_publishable).then(Vec::new),
         }
     }
 
@@ -812,11 +845,36 @@ mod tests {
     }
 
     #[test]
+    fn test_private_registry_does_not_count_as_public_or_disabled() {
+        for category in ["published", "dev-only", "owner-module-migration-target"] {
+            let ledger = PackageBoundaryFile {
+                packages: vec![entry("restricted", category)],
+                ..PackageBoundaryFile::default()
+            };
+            let mut member = workspace("restricted", true, true);
+            member.publish = Some(vec!["internal".to_string()]);
+            let packages = BTreeMap::from([("restricted".into(), member)]);
+            let report = validate(&ledger, &packages, Mode::BlockingAllowlist, false);
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.code == "publish-stance-mismatch"),
+                "{category}"
+            );
+        }
+    }
+
+    #[test]
     fn cargo_metadata_publishable_interprets_null_empty_and_registry_lists() {
         assert!(cargo_metadata_publishable(None));
-        assert!(!cargo_metadata_publishable(Some(&vec![])));
-        assert!(cargo_metadata_publishable(Some(&vec![
-            "crates.io".to_string()
+        assert!(!cargo_metadata_publishable(Some(&[])));
+        assert!(!cargo_metadata_publishable(Some(&["internal".to_owned()])));
+        assert!(!cargo_metadata_publishable(Some(&["crates.io".to_owned()])));
+        assert!(cargo_metadata_publishable(Some(&[
+            "internal".to_owned(),
+            "crates-io".to_owned()
         ])));
+        assert!(cargo_metadata_publishable(Some(&["crates-io".to_string()])));
     }
 }

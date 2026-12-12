@@ -328,6 +328,13 @@ enum Commands {
     },
     /// Run every policy check and emit a combined Markdown report.
     PolicyReport,
+    /// Require an explicit package.publish value in every workspace manifest.
+    CheckPublishStance,
+    /// Check package metadata and run cargo package --locked --list with VCS checks.
+    CheckPublishable {
+        /// Limit the check to this release crate.
+        crate_name: Option<String>,
+    },
     /// Verify workspace packages against policy/package-boundary.toml.
     CheckPackageBoundary {
         /// Operating mode: advisory | blocking-allowlist | blocking-strict
@@ -346,7 +353,14 @@ enum Commands {
     /// Verify the committed release graph matches the ledger-selected order.
     CheckReleaseGraph,
     /// Print committed release-graph ordered crate names (one per line).
-    PrintReleaseGraph,
+    PrintReleaseGraph {
+        /// Calculate the order from Cargo's publishable workspace members for comparison.
+        #[arg(long)]
+        from_workspace: bool,
+        /// Validate the order against Cargo and include versions and dependencies.
+        #[arg(long, conflicts_with = "from_workspace")]
+        describe: bool,
+    },
     /// Prove the package-first starter flow from an isolated local registry.
     ///
     /// Pre-release evidence only (#856). Use `--dry-run` to inspect the plan
@@ -913,6 +927,7 @@ fn run_cli() -> Result<()> {
         Commands::PolicyReport => {
             policy::report::run()?;
         }
+        Commands::CheckPublishStance => policy::package_boundary::check_publish_stance()?,
         Commands::CheckPackageBoundary { mode, release_gate } => {
             let mode = policy::Mode::parse(&mode)?;
             policy::package_boundary::run_check(mode, release_gate)?;
@@ -923,8 +938,14 @@ fn run_cli() -> Result<()> {
         Commands::CheckReleaseGraph => {
             release_graph::run_check()?;
         }
-        Commands::PrintReleaseGraph => {
-            release_graph::run_print()?;
+        Commands::CheckPublishable { crate_name } => {
+            release_graph::check_publishable(crate_name.as_deref())?
+        }
+        Commands::PrintReleaseGraph {
+            from_workspace,
+            describe,
+        } => {
+            release_graph::run_print(from_workspace, describe)?;
         }
         Commands::VerifyLocalReleaseInstall {
             version,
