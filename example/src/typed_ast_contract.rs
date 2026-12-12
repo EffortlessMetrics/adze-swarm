@@ -16,8 +16,8 @@ pub mod grammar {
     }
 }
 
-/// Group is an inline sequence of three children. Add and Bracket also
-/// have three fields, but the grammar gives each of them its own node.
+/// Group has three children. Its skipped field must not shift the extracted
+/// operands. Add and Bracket each have three children inside a named node.
 #[adze::grammar("inline_with_wrapped_siblings")]
 pub mod mixed {
     #[derive(Debug, PartialEq, Eq)]
@@ -27,6 +27,7 @@ pub mod mixed {
         #[adze::prec_left(1)]
         Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
         Group(
+            #[adze::skip(7)] u8,
             #[adze::leaf(text = "(")] (),
             Box<Expr>,
             #[adze::leaf(text = ")")] (),
@@ -52,7 +53,7 @@ mod tests {
             Box::new(Add(
                 Box::new(Number(1)),
                 (),
-                Box::new(Group((), Box::new(Number(2)), ())),
+                Box::new(Group(7, (), Box::new(Number(2)), ())),
             )),
             (),
         );

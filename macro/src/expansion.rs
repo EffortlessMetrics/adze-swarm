@@ -483,6 +483,9 @@ fn gen_struct_or_variant(
         };
         vec![ParamOrField::Param(expr)]
     } else {
+        // Pure Rust tuple extraction uses semantic child indices. Skipped fields
+        // consume no children. Keep the original field indices for the C backend.
+        let mut skipped = 0;
         fields
             .iter()
             .enumerate()
@@ -492,13 +495,16 @@ fn gen_struct_or_variant(
                     .iter()
                     .find(|attr| attr.path() == &syn::parse_quote!(adze::skip))
                 {
+                    if cfg!(feature = "pure-rust") {
+                        skipped += 1;
+                    }
                     skip_attrs.parse_args::<syn::Expr>()?
                 } else {
                     let ident_str = field
                         .ident
                         .as_ref()
                         .map(|v| v.to_string())
-                        .unwrap_or(format!("{i}"));
+                        .unwrap_or_else(|| (i - skipped).to_string());
 
                     gen_field(ident_str, field.clone(), mode)?
                 };
