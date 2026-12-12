@@ -18,41 +18,13 @@ use crate::language_builder;
 #[allow(dead_code)]
 #[cfg(all(feature = "pure-rust", feature = "with-grammars"))]
 pub fn unified_json_language() -> Result<&'static TSLanguage, anyhow::Error> {
-    // Extract parse table data from upstream Tree-sitter JSON grammar
-    // tree_sitter_json::LANGUAGE.into_raw() returns a function pointer that needs to be called
-    let raw_lang_fn = tree_sitter_json::LANGUAGE.into_raw();
-
-    // Add ABI compatibility verification before any unsafe operations
-    ts_bridge::ffi::assert_abi_compatible();
-
-    // Convert function pointer with proper safety checks
-    // The returned function has type: unsafe extern "C" fn() -> *const tree_sitter::Language
-    // We need to transmute to the ts_bridge expected signature
-    let lang_fn: unsafe extern "C" fn() -> *const ts_bridge::ffi::TSLanguage = {
-        // Validate pointer size compatibility
-        if std::mem::size_of_val(&raw_lang_fn)
-            != std::mem::size_of::<unsafe extern "C" fn() -> *const ts_bridge::ffi::TSLanguage>()
-        {
-            return Err(anyhow::anyhow!(
-                "Function pointer size mismatch: got {} bytes, expected {} bytes",
-                std::mem::size_of_val(&raw_lang_fn),
-                std::mem::size_of::<unsafe extern "C" fn() -> *const ts_bridge::ffi::TSLanguage>()
-            ));
-        }
-        // Use transmute (not transmute_copy) for function pointers - they're Copy by nature
-        unsafe { std::mem::transmute(raw_lang_fn) }
-    };
-
-    // Call the function to get the actual language pointer and validate it
-    let lang_ptr = unsafe { lang_fn() };
-    if lang_ptr.is_null() {
-        return Err(anyhow::anyhow!(
-            "Tree-sitter JSON language pointer is null after function call"
-        ));
+    extern "C" fn json() -> *const ts_bridge::ffi::TSLanguage {
+        // SAFETY: The linked JSON grammar owns the immutable language for
+        // the process lifetime. Only the opaque result pointer is cast.
+        unsafe { tree_sitter_json::LANGUAGE.into_raw()().cast() }
     }
-    eprintln!("Language Pointer from function: {:p}", lang_ptr);
-
-    let data = extract(lang_fn)
+    // SAFETY: The entry point above returns the statically linked language.
+    let data = unsafe { extract(json) }
         .map_err(|e| anyhow::anyhow!("Failed to extract tree-sitter json: {}", e))?;
 
     // Find the document symbol - this should be the start symbol for JSON

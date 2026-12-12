@@ -1,65 +1,50 @@
 #[cfg(feature = "with-grammars")]
 #[test]
 fn test_json_empty_object_path() {
-    use tree_sitter_json::LANGUAGE;
-    use ts_bridge::ffi::TSLanguage;
+    use ts_bridge::Action;
 
-    // Create a wrapper for the language
-    type LangFn = unsafe extern "C" fn() -> *const TSLanguage;
-    let lang_fn: LangFn = unsafe { std::mem::transmute(LANGUAGE.into_raw()) };
+    let grammar = ts_bridge::json_language().expect("linked grammar");
+    let data = ts_bridge::extract_language(&grammar).expect("extract the linked grammar");
+    let symbol = |name: &str| {
+        data.symbols
+            .iter()
+            .position(|s| s.name == name)
+            .expect("JSON grammar symbol") as u16
+    };
+    let actions = |state, symbol| {
+        data.actions
+            .iter()
+            .find(|a| a.state == state && a.symbol == symbol)
+            .expect("expected action cell")
+            .actions
+            .as_slice()
+    };
 
-    // Extract the parse tables
-    let data = ts_bridge::extract(lang_fn).expect("Failed to extract");
-
-    // Debug: Look for the empty object path
-    println!("Looking for empty object parse path...");
-
-    // Check state 16 (after {)
-    let state_16_actions: Vec<_> = data.actions.iter().filter(|a| a.state == 16).collect();
-
-    println!("State 16 actions:");
-    for action_cell in &state_16_actions {
-        println!("  Symbol {}: {:?}", action_cell.symbol, action_cell.actions);
+    // The initial Tree-sitter state is 1. Follow the two shifts instead of
+    // relying on generated state numbers for the empty object production.
+    let mut state = 1;
+    for token in ["{", "}"] {
+        let [
+            Action::Shift {
+                state: next,
+                extra: false,
+                ..
+            },
+        ] = actions(state, symbol(token))
+        else {
+            panic!("expected a shift for {token}");
+        };
+        state = *next;
     }
-
-    // Look for rules that produce object with 2 children (likely { })
-    let object_rules: Vec<_> = data
-        .rules
-        .iter()
-        .filter(|r| r.lhs == 17) // object symbol
-        .collect();
-
-    println!("\nObject production rules:");
-    for (i, rule) in object_rules.iter().enumerate() {
-        println!("  Rule {}: object -> {} children", i, rule.rhs_len);
-    }
-
-    // The issue: Tree-sitter uses a special internal state or error recovery
-    // for empty objects. Let's check if there's a hidden epsilon production
-    // or if it requires the pair list to be optional.
-
-    // Look for any reduce action that could create an empty pair list
-    let empty_reduces: Vec<_> = data
-        .actions
-        .iter()
-        .filter(|a| {
-            a.actions.iter().any(|act| {
-                matches!(act, ts_bridge::schema::Action::Reduce { rule, .. } if {
-                    data.rules.get(*rule as usize)
-                        .map_or(false, |r| r.rhs_len == 0)
-                })
-            })
-        })
-        .collect();
-
-    println!("\nStates with empty reductions:");
-    for action_cell in &empty_reduces {
-        println!(
-            "  State {}, Symbol {}: {:?}",
-            action_cell.state, action_cell.symbol, action_cell.actions
-        );
-    }
-
-    // This test is for debugging - it always passes
-    assert!(true);
+    let [Action::Reduce { rule, .. }] = actions(state, data.eof_symbol) else {
+        panic!("expected a reduction at EOF");
+    };
+    let object = &data.rules[usize::from(*rule)];
+    assert_eq!(object.lhs, symbol("object"));
+    assert_eq!(object.rhs_len, 2);
+    assert!(
+        data.gotos
+            .iter()
+            .any(|g| { g.state == 1 && g.symbol == object.lhs && g.next_state.is_some() })
+    );
 }
