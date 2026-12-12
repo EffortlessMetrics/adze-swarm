@@ -316,6 +316,7 @@ class WorkflowWiring(unittest.TestCase):
             "xtask/src/local_registry_provenance.rs",
             "xtask/src/local_registry_provenance_tests.rs",
             "xtask/src/local_registry_lock_fixture.rs",
+            "xtask/src/local_registry_install_lock.rs",
             "xtask/src/local_release_archive.py",
             "xtask/src/local_release_install.rs",
             "xtask/src/local_release_receipt.rs",
