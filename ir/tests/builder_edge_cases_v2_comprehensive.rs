@@ -492,16 +492,20 @@ fn start_before_rules() {
 }
 
 #[test]
-fn rules_before_tokens_nonterminal_fallback() {
-    // When rule is added before the token, symbol is treated as NonTerminal
+fn test_rules_before_tokens_resolve_terminal_id() {
     let g = GrammarBuilder::new("t")
-        .rule("s", vec!["a"])
+        .rule("s", vec!["a", "tail"])
         .token("a", "a")
+        .rule("tail", vec![])
         .start("s")
         .build();
     let rid = find_rule_id(&g, "s");
-    // "a" was not a token when the rule was added, so it's NonTerminal
-    assert!(matches!(g.rules[&rid][0].rhs[0], Symbol::NonTerminal(_)));
+    let a = *g.tokens.keys().next().unwrap();
+    let tail = find_rule_id(&g, "tail");
+    assert_eq!(
+        g.rules[&rid][0].rhs,
+        [Symbol::Terminal(a), Symbol::NonTerminal(tail)]
+    );
 }
 
 #[test]

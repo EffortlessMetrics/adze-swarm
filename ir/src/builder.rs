@@ -144,8 +144,8 @@ impl GrammarBuilder {
         let token_pattern =
             if pattern == name && !pattern.chars().any(|c| c.is_alphanumeric() || c == '_') {
                 TokenPattern::String(pattern.to_string())
-            } else if pattern.starts_with('/') && pattern.ends_with('/') {
-                TokenPattern::Regex(pattern[1..pattern.len() - 1].to_string())
+            } else if let Some(body) = pattern.strip_prefix('/').and_then(|s| s.strip_suffix('/')) {
+                TokenPattern::Regex(body.to_string())
             } else if pattern.contains(|c: char| "\\[]{}()*+?|^$.".contains(c)) {
                 TokenPattern::Regex(pattern.to_string())
             } else {
@@ -183,26 +183,28 @@ impl GrammarBuilder {
         self
     }
 
+    // Store references first. try_build resolves their kind when all
+    // terminal and external declarations are known, including forward ones.
+    fn references(&mut self, names: Vec<&str>) -> Vec<Symbol> {
+        names
+            .into_iter()
+            .map(|name| Symbol::NonTerminal(self.get_or_create_symbol(name)))
+            .collect()
+    }
+
     /// Add a rule to the grammar
     ///
-    /// Multiple calls with the same left-hand side will add alternative productions
+    /// Multiple calls with the same left-hand side add alternatives. Both
+    /// rule constructors resolve RHS names at build time. An external
+    /// declaration takes precedence over a token declaration of the same
+    /// name, and either may occur before or after the reference.
     pub fn rule(mut self, lhs: &str, rhs: Vec<&str>) -> Self {
         let lhs_id = self.declare_nonterminal(lhs);
 
-        let rhs_symbols: Vec<Symbol> = if rhs.is_empty() {
+        let rhs_symbols = if rhs.is_empty() {
             vec![Symbol::Epsilon]
         } else {
-            rhs.iter()
-                .map(|&name| {
-                    let id = self.get_or_create_symbol(name);
-                    // Determine if it's a terminal or non-terminal based on whether it has a token
-                    if self.tokens.contains_key(&id) {
-                        Symbol::Terminal(id)
-                    } else {
-                        Symbol::NonTerminal(id)
-                    }
-                })
-                .collect()
+            self.references(rhs)
         };
 
         let production_id = self.alloc_production_id();
@@ -230,18 +232,7 @@ impl GrammarBuilder {
     ) -> Self {
         let lhs_id = self.declare_nonterminal(lhs);
 
-        let rhs_symbols: Vec<Symbol> = rhs
-            .iter()
-            .map(|&name| {
-                let id = self.get_or_create_symbol(name);
-                if self.tokens.contains_key(&id) {
-                    Symbol::Terminal(id)
-                } else {
-                    Symbol::NonTerminal(id)
-                }
-            })
-            .collect();
-
+        let rhs_symbols = self.references(rhs);
         let production_id = self.alloc_production_id();
 
         let rule = Rule {
@@ -365,6 +356,22 @@ impl GrammarBuilder {
         let total_rules: usize = self.rules.values().map(Vec::len).sum();
         if total_rules > usize::from(u16::MAX) + 1 {
             return Err(GrammarError::RuleSpaceExhausted);
+        }
+        let external_ids: indexmap::IndexSet<_> = self
+            .externals
+            .iter()
+            .map(|external| external.symbol_id)
+            .collect();
+        for rule in self.rules.values_mut().flatten() {
+            for symbol in &mut rule.rhs {
+                if let Symbol::NonTerminal(id) = *symbol {
+                    if external_ids.contains(&id) {
+                        *symbol = Symbol::External(id);
+                    } else if self.tokens.contains_key(&id) {
+                        *symbol = Symbol::Terminal(id);
+                    }
+                }
+            }
         }
         // If a start symbol was specified, ensure its rules come first
         let mut ordered_rules = IndexMap::new();

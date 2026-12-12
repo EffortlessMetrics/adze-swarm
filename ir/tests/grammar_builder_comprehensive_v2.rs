@@ -536,18 +536,17 @@ fn start_then_token_then_rule() {
 }
 
 #[test]
-fn rule_then_token_rhs_still_nonterminal() {
-    // If we add a rule referencing "X" before registering "X" as token,
-    // "X" is non-terminal at rule-add time because no token exists yet.
+fn test_rule_then_token_binds_both_alternatives_to_same_terminal() {
     let g = GrammarBuilder::new("t")
         .rule("s", vec!["X"])
         .token("X", "x")
+        .rule("s", vec!["X", "X"])
         .start("s")
         .build();
-    let id = sym(&g, "s");
-    let rules = g.get_rules_for_symbol(id).unwrap();
-    // At the time the rule was added, "X" was not yet a token → NonTerminal
-    assert!(matches!(rules[0].rhs[0], Symbol::NonTerminal(_)));
+    let rules = g.get_rules_for_symbol(sym(&g, "s")).unwrap();
+    let x = *g.tokens.keys().next().unwrap();
+    assert_eq!(rules[0].rhs, [Symbol::Terminal(x)]);
+    assert_eq!(rules[1].rhs, [Symbol::Terminal(x), Symbol::Terminal(x)]);
 }
 
 // ============================================================================

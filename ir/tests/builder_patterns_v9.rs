@@ -573,16 +573,14 @@ fn order_02_start_then_rule_then_token() {
 }
 
 #[test]
-fn order_03_rule_before_token_refs_nonterminal() {
-    // When a rule references a name that hasn't been registered as a token yet,
-    // the builder treats it as NonTerminal
+fn test_order_03_rule_before_token_resolves_repeated_refs() {
     let g = GrammarBuilder::new("t")
-        .rule("r", vec!["X"])
+        .rule("r", vec!["X", "X"])
         .token("X", "x")
         .build();
     let rules = g.rules.values().next().unwrap();
-    // X was not a token at the time the rule was built, so it's NonTerminal
-    assert!(matches!(rules[0].rhs[0], Symbol::NonTerminal(_)));
+    let x = *g.tokens.keys().next().unwrap();
+    assert_eq!(rules[0].rhs, [Symbol::Terminal(x), Symbol::Terminal(x)]);
 }
 
 #[test]
