@@ -1,5 +1,8 @@
 //! An explicit analysis start must name a rule before normalization rewrites the grammar.
-use adze_glr_core::{FirstFollowSets, GLRError, ItemSetCollection, build_lr1_automaton};
+use adze_glr_core::{
+    FirstFollowSets, GLRError, ItemSetCollection, build_lr1_automaton,
+    lib_v2::build_lr1_automaton_v2,
+};
 use adze_ir::{Grammar, GrammarError, Symbol, SymbolId, builder::GrammarBuilder};
 
 fn grammar(start: &str) -> Grammar {
@@ -73,10 +76,9 @@ fn explicit_and_legacy_starts_accept_the_same_word() {
                 .sets
                 .is_empty()
         );
-        assert_eq!(
-            build_lr1_automaton(&grammar, &sets).unwrap().start_symbol,
-            root
-        );
+        for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+            assert_eq!(build(&grammar, &sets).unwrap().start_symbol, root);
+        }
     }
 }
 
@@ -95,15 +97,17 @@ fn invalid_start_never_falls_back_to_the_first_rule_in_lr_construction() {
         if let Some(rules) = bucket {
             invalid.rules.insert(missing, rules);
         }
-        match build_lr1_automaton(&invalid, &sets) {
-            Err(GLRError::GrammarError(GrammarError::UnresolvedSymbol(id))) => {
-                assert_eq!(id, missing);
+        for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+            match build(&invalid, &sets) {
+                Err(GLRError::GrammarError(GrammarError::UnresolvedSymbol(id))) => {
+                    assert_eq!(id, missing);
+                }
+                Err(other) => panic!("unexpected error for {missing:?}: {other}"),
+                Ok(table) => panic!(
+                    "accepted start {:?} instead of rejecting {missing:?}",
+                    table.start_symbol
+                ),
             }
-            Err(other) => panic!("unexpected error for {missing:?}: {other}"),
-            Ok(table) => panic!(
-                "accepted start {:?} instead of rejecting {missing:?}",
-                table.start_symbol
-            ),
         }
         let collection = ItemSetCollection::build_canonical_collection(&invalid, &sets);
         assert!(collection.sets.is_empty());

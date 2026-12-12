@@ -1,6 +1,6 @@
 //! Internal start-symbol resolution for GLR table generation.
 
-use adze_ir::{Grammar, SymbolId};
+use adze_ir::{Grammar, GrammarError, SymbolId};
 
 /// Start symbol for GLR table generation.
 ///
@@ -11,4 +11,12 @@ pub(crate) fn analysis_start_symbol(grammar: &Grammar) -> Option<SymbolId> {
         Some(_) => grammar.start_symbol(),
         None => grammar.rules.keys().next().copied(),
     }
+}
+
+/// Both checked table builders must seed their states and report the same
+/// start, even if the caller computed FIRST/FOLLOW before editing the grammar.
+pub(crate) fn require_analysis_start(grammar: &Grammar) -> Result<SymbolId, GrammarError> {
+    analysis_start_symbol(grammar).ok_or_else(|| {
+        GrammarError::UnresolvedSymbol(grammar.explicit_start_symbol().unwrap_or(SymbolId(0)))
+    })
 }
