@@ -41,3 +41,6 @@ pub mod words;
 pub mod native_extra_provenance_1191;
 #[cfg(all(feature = "ts-compat", feature = "pure-rust"))]
 pub mod ts_langs;
+
+#[cfg(all(test, feature = "pure-rust"))]
+pub mod character_classes;

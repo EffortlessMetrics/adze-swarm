@@ -88,6 +88,7 @@ clap = { version = "4.6", features = ["derive"] }
 rayon = "1.10"
 rustc-hash = "2.1"
 smallvec = "1.13"
+regex-syntax = "0.8"
 regex = "1.11"
 libc = "0.2.186"
 rustix = { version = "1.1.6", features = ["fs", "process"] }

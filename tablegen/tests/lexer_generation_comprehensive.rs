@@ -409,11 +409,17 @@ fn multi_char_nonkeyword_advance_calls() {
 // ── 24. Unrecognized regex produces no match ──────────────────────
 
 #[test]
+fn test_hex_class_registers_one_candidate() {
+    let code = generate(vec![(1, "hex", TokenPattern::Regex(r"[0-9a-f]+".into()))]);
+    assert_eq!(candidate_registration_count(&code), 1);
+}
+
+#[test]
 fn unrecognized_regex_produces_no_extra_match() {
     let code = generate(vec![(
         1,
         "custom",
-        TokenPattern::Regex(r"[0-9a-f]+".into()),
+        TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".into()),
     )]);
     // The function only handles specific known patterns (\d+, \w+, \s+, etc.)
     assert_eq!(
