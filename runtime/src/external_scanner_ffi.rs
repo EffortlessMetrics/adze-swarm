@@ -1,17 +1,14 @@
-//! FFI bridge for Tree-sitter C external scanners.
-//! This module provides the C ABI-compatible interface for external scanners.
+//! Byte-oriented C callback bridge for Adze external scanners.
+//!
+//! This interface uses Adze's callback table. A scanner compiled for a
+//! different lexer layout needs its own adapter.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
-// FFI bridge for Tree-sitter C external scanners
-// This module provides the C ABI-compatible interface for external scanners
-
-use crate::linecol::LineCol;
+mod cursor;
+pub use cursor::RustLexerAdapter;
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_uint};
 
-/// Tree-sitter external scanner function signatures
-/// These match the C API defined in tree-sitter/parser.h
-///
 /// Create a new scanner instance
 pub type CreateFn = extern "C" fn() -> *mut c_void;
 
@@ -28,21 +25,27 @@ pub type SerializeFn = extern "C" fn(payload: *mut c_void, buffer: *mut c_char) 
 /// Deserialize scanner state
 pub type DeserializeFn = extern "C" fn(payload: *mut c_void, buffer: *const c_char, length: c_uint);
 
-/// Tree-sitter lexer interface (matches C struct)
+/// Adze's byte-oriented lexer callbacks.
+///
+/// # Safety
+/// Each callback requires a pointer to its original live table, paired with
+/// the context installed by its creator. The adapter must be stationary,
+/// exclusively borrowed for these serial calls, and alive until the final
+/// callback returns. Never retain either pointer past the scan.
 #[repr(C)]
 pub struct TSLexer {
     /// Current lookahead character (0 if at end)
-    pub lookahead: extern "C" fn(*mut TSLexer) -> u32,
+    pub lookahead: unsafe extern "C" fn(*mut TSLexer) -> u32,
     /// Advance to next character
-    pub advance: extern "C" fn(*mut TSLexer, skip: bool),
+    pub advance: unsafe extern "C" fn(*mut TSLexer, skip: bool),
     /// Mark the end of the current token
-    pub mark_end: extern "C" fn(*mut TSLexer),
+    pub mark_end: unsafe extern "C" fn(*mut TSLexer),
     /// Get the current column
-    pub get_column: extern "C" fn(*mut TSLexer) -> u32,
-    /// Check if at EOF
-    pub is_at_included_range_start: extern "C" fn(*const TSLexer) -> bool,
+    pub get_column: unsafe extern "C" fn(*mut TSLexer) -> u32,
+    /// Check if the current byte starts an included range
+    pub is_at_included_range_start: unsafe extern "C" fn(*const TSLexer) -> bool,
     /// EOF flag
-    pub eof: extern "C" fn(*const TSLexer) -> bool,
+    pub eof: unsafe extern "C" fn(*const TSLexer) -> bool,
     /// Context pointer for storing adapter
     pub context: *mut c_void,
     /// Result symbol to set
@@ -133,7 +136,12 @@ unsafe impl Send for CExternalScanner {}
 unsafe impl Sync for CExternalScanner {}
 
 impl CExternalScanner {
-    /// Create a new C external scanner wrapper
+    /// Create a new C external scanner wrapper.
+    ///
+    /// # Safety
+    /// All callbacks must use this ABI and the same payload type, remain
+    /// callable until destruction and tolerate moving the wrapper between
+    /// threads. Shared access must be safe for the registered callbacks.
     pub unsafe fn new(data: &TSExternalScannerData) -> Option<Self> {
         let create = data.create?;
         let payload = create();
@@ -151,7 +159,12 @@ impl CExternalScanner {
         })
     }
 
-    /// Scan for external tokens
+    /// Scan for external tokens.
+    ///
+    /// # Safety
+    /// The lexer must satisfy the callback contract on [`TSLexer`].
+    /// The mask must contain at least the registered scanner's number of
+    /// external symbols. The scanner must not retain either argument.
     pub unsafe fn scan(&mut self, lexer: &mut TSLexer, valid_symbols: &[bool]) -> bool {
         if let Some(scan_fn) = self.scan {
             scan_fn(self.payload, lexer as *mut TSLexer, valid_symbols.as_ptr())
@@ -160,7 +173,11 @@ impl CExternalScanner {
         }
     }
 
-    /// Serialize scanner state
+    /// Serialize scanner state.
+    ///
+    /// # Safety
+    /// The scanner must write at most 1024 bytes to the supplied buffer
+    /// and must not retain the pointer.
     pub unsafe fn serialize(&self, buffer: &mut Vec<u8>) -> usize {
         if let Some(serialize_fn) = self.serialize {
             // Tree-sitter uses a fixed buffer size of 1024
@@ -181,7 +198,11 @@ impl CExternalScanner {
         }
     }
 
-    /// Deserialize scanner state
+    /// Deserialize scanner state.
+    ///
+    /// # Safety
+    /// The buffer must be a snapshot for this scanner, or an empty reset.
+    /// The scanner must read at most the supplied length and not retain it.
     pub unsafe fn deserialize(&mut self, buffer: &[u8]) {
         if let Some(deserialize_fn) = self.deserialize {
             deserialize_fn(
@@ -196,148 +217,12 @@ impl CExternalScanner {
 impl Drop for CExternalScanner {
     fn drop(&mut self) {
         if let Some(destroy_fn) = self.destroy {
-            #[allow(unused_unsafe)]
-            unsafe {
-                destroy_fn(self.payload);
-            }
+            destroy_fn(self.payload);
         }
     }
 }
 
-/// Rust lexer adapter that implements the TSLexer interface
-pub struct RustLexerAdapter<'a> {
-    input: &'a [u8],
-    position: usize,
-    token_end: usize,
-    result_symbol: u16,
-    line: u32,
-    line_start: usize, // byte offset of beginning of current line
-}
-
-impl<'a> RustLexerAdapter<'a> {
-    pub fn new(input: &'a [u8], position: usize) -> Self {
-        // Calculate initial line and line_start from position
-        let (line, line_start) = Self::calculate_line_info(input, position);
-        RustLexerAdapter {
-            input,
-            position,
-            token_end: position,
-            result_symbol: 0,
-            line,
-            line_start,
-        }
-    }
-
-    /// Calculate line number and line start offset from byte position
-    fn calculate_line_info(input: &[u8], position: usize) -> (u32, usize) {
-        let tracker = LineCol::at_position(input, position);
-        (tracker.line as u32, tracker.line_start)
-    }
-
-    /// Get current column (byte offset from line start)
-    pub fn get_column(&self) -> u32 {
-        (self.position.saturating_sub(self.line_start)) as u32
-    }
-
-    /// Create a C-compatible TSLexer
-    pub fn as_ts_lexer(&mut self) -> TSLexer {
-        TSLexer {
-            lookahead: rust_lexer_lookahead,
-            advance: rust_lexer_advance,
-            mark_end: rust_lexer_mark_end,
-            get_column: rust_lexer_get_column,
-            is_at_included_range_start: rust_lexer_is_at_included_range_start,
-            eof: rust_lexer_eof,
-            context: (self as *mut RustLexerAdapter).cast(),
-            result_symbol: self.result_symbol,
-        }
-    }
-
-    /// Get the consumed token length
-    pub fn token_length(&self) -> usize {
-        self.token_end - self.position
-    }
-}
-
-/// Helper to safely get adapter from TSLexer context
-#[inline]
-unsafe fn as_adapter(lexer: *mut TSLexer) -> *mut RustLexerAdapter<'static> {
-    unsafe { (*lexer).context as *mut RustLexerAdapter<'static> }
-}
-
-// C-compatible callback functions
-extern "C" fn rust_lexer_lookahead(lexer: *mut TSLexer) -> u32 {
-    unsafe {
-        let adapter = &mut *as_adapter(lexer);
-
-        if adapter.position < adapter.input.len() {
-            adapter.input[adapter.position] as u32
-        } else {
-            0
-        }
-    }
-}
-
-extern "C" fn rust_lexer_advance(lexer: *mut TSLexer, skip: bool) {
-    unsafe {
-        let adapter = &mut *as_adapter(lexer);
-
-        if adapter.position < adapter.input.len() {
-            let byte = adapter.input[adapter.position];
-            adapter.position += 1;
-
-            // Handle newlines using shared utility
-            let next_byte = if adapter.position < adapter.input.len() {
-                Some(adapter.input[adapter.position])
-            } else {
-                None
-            };
-
-            if byte == b'\n' {
-                adapter.line += 1;
-                adapter.line_start = adapter.position;
-            } else if byte == b'\r' {
-                // Handle CR and CRLF
-                if next_byte == Some(b'\n') {
-                    adapter.position += 1; // Skip the LF in CRLF
-                }
-                adapter.line += 1;
-                adapter.line_start = adapter.position;
-            }
-
-            if !skip && adapter.token_end < adapter.position {
-                adapter.token_end = adapter.position;
-            }
-        }
-    }
-}
-
-extern "C" fn rust_lexer_mark_end(lexer: *mut TSLexer) {
-    unsafe {
-        let adapter = &mut *as_adapter(lexer);
-        adapter.token_end = adapter.position;
-    }
-}
-
-extern "C" fn rust_lexer_get_column(lexer: *mut TSLexer) -> u32 {
-    unsafe {
-        let adapter = &mut *as_adapter(lexer);
-        adapter.get_column()
-    }
-}
-
-extern "C" fn rust_lexer_is_at_included_range_start(_lexer: *const TSLexer) -> bool {
-    false
-}
-
-extern "C" fn rust_lexer_eof(lexer: *const TSLexer) -> bool {
-    unsafe {
-        let adapter = &*((*lexer).context as *const RustLexerAdapter<'static>);
-        adapter.position >= adapter.input.len()
-    }
-}
-
-/// Properly destroy a boxed TSLexer and its associated adapter
+/// Destroy a boxed lexer table. Its adapter is owned separately.
 ///
 /// # Safety
 /// The caller must ensure that:
@@ -345,13 +230,10 @@ extern "C" fn rust_lexer_eof(lexer: *const TSLexer) -> bool {
 /// - lexer is not null
 /// - lexer is not used after this call
 pub unsafe fn destroy_lexer(lexer: *mut TSLexer) {
-    unsafe {
-        if !lexer.is_null() {
-            // The adapter was created separately and stored in context
-            // It will be dropped when it goes out of scope
-            // We just need to free the boxed TSLexer itself
-            let _ = Box::from_raw(lexer);
-        }
+    if !lexer.is_null() {
+        // SAFETY: The caller transferred ownership of this Box::into_raw
+        // pointer and will not use or free the table again.
+        drop(unsafe { Box::from_raw(lexer) });
     }
 }
 
@@ -364,19 +246,14 @@ mod tests {
         let input = b"hello world";
         let mut adapter = RustLexerAdapter::new(input, 0);
 
-        // Test lookahead directly on adapter
-        assert_eq!(adapter.position, 0);
-        assert_eq!(adapter.input[adapter.position], b'h');
-
-        // Test advance
-        adapter.position += 1;
-        adapter.token_end = adapter.position;
-        assert_eq!(adapter.input[adapter.position], b'e');
-
-        // Test EOF
-        assert!(adapter.position < adapter.input.len());
-
-        // The actual FFI interface would need proper pointer handling
-        // which is complex to test in a unit test
+        let mut lexer = adapter.as_ts_lexer();
+        // SAFETY: The local adapter remains stationary and exclusively used through this table.
+        unsafe {
+            assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'h'));
+            (lexer.advance)(&mut lexer, false);
+            assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'e'));
+            assert!(!(lexer.eof)(&lexer));
+        }
+        assert_eq!(adapter.token_length(), 1);
     }
 }

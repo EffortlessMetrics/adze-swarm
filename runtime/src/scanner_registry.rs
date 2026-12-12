@@ -72,43 +72,28 @@ struct CScannerWrapper {
 impl DynExternalScanner for CScannerWrapper {
     fn scan(
         &mut self,
-        _lexer: &mut dyn crate::external_scanner::Lexer,
+        lexer: &mut dyn crate::external_scanner::Lexer,
         valid_symbols: &[bool],
     ) -> Option<ScanResult> {
-        // For C scanners, we need to adapt the Rust lexer to C API
-        // Extract input and position from lexer - this needs better API
-        let input = &[]; // TODO: Get from lexer
-        let position = 0; // TODO: Get from lexer
-        use crate::external_scanner_ffi::RustLexerAdapter;
-
-        // Create a lexer adapter
-        let mut adapter = RustLexerAdapter::new(input, position);
-        let mut ts_lexer = adapter.as_ts_lexer();
-
-        // Call the C scanner
-        let scan_result = unsafe { self.scanner.scan(&mut ts_lexer, valid_symbols) };
-        if scan_result {
-            let symbol_index = ts_lexer.result_symbol as usize;
-            if symbol_index < self.external_tokens.len() {
-                Some(ScanResult {
-                    symbol: self.external_tokens[symbol_index].0,
-                    length: adapter.token_length(),
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+        let valid = valid_symbols.get(..self.external_tokens.len())?;
+        let (index, length) = self.scanner.scan_input(lexer, valid)?;
+        Some(ScanResult {
+            symbol: self.external_tokens.get(index)?.0,
+            length,
+        })
     }
 
     fn serialize(&self, buffer: &mut Vec<u8>) {
+        // SAFETY: The registered callback uses the fixed-size output buffer
+        // described by CExternalScanner::serialize and cannot retain it.
         unsafe {
             self.scanner.serialize(buffer);
         }
     }
 
     fn deserialize(&mut self, buffer: &[u8]) {
+        // SAFETY: The registered callback reads only the supplied slice
+        // for this call, and never retains it.
         unsafe { self.scanner.deserialize(buffer) }
     }
 }
@@ -164,7 +149,6 @@ impl ScannerRegistry {
         data: TSExternalScannerData,
         external_tokens: Vec<SymbolId>,
     ) {
-        let _language_owned = language.to_string();
         let factory: ScannerFactory = Box::new(move || {
             let scanner = unsafe { CExternalScanner::new(&data) };
             if let Some(scanner) = scanner {

@@ -1,5 +1,4 @@
-/// External scanner adapter that bridges between Rust parsers and external scanners
-/// Provides the TSLexer interface expected by Tree-sitter external scanners
+//! Included-range adapter for Rust scanners and the byte-oriented C bridge.
 use std::ops::Range;
 
 /// Adapter that implements the Lexer trait for external scanners
@@ -10,12 +9,18 @@ pub struct TSLexerAdapter<'a> {
     src: &'a [u8],
     /// Current byte position in source
     cursor: usize,
+    /// Byte at which this scan began
+    start: usize,
+    /// Last consumed boundary before any jump to the next included range.
+    consumed_end: usize,
     /// Position of last marked token end
     mark_end: usize,
     /// Current line number (0-based)
-    row: u32,
+    row: usize,
+    /// Source byte offset of the current line.
+    line_start: usize,
     /// Current column in codepoints (0-based)
-    col: u32,
+    col: usize,
     /// Precomputed line start positions for efficient column calculation
     line_starts: &'a [usize],
     /// Included ranges for embedded language support
@@ -36,25 +41,34 @@ impl<'a> TSLexerAdapter<'a> {
         src: &'a [u8],
         cursor: usize,
         line_starts: &'a [usize],
-        ranges: Vec<Range<usize>>,
+        mut ranges: Vec<Range<usize>>,
     ) -> Self {
-        // Calculate initial row/col from cursor position
-        let (row, col) = position_to_line_col(src, cursor, line_starts);
-
-        // Find which range contains the cursor
-        let mut next = 0;
-        for (i, range) in ranges.iter().enumerate() {
-            if cursor < range.end {
-                next = i;
-                break;
+        // Never expose bytes from a gap or revisit an earlier part of an
+        // overlapping range. Keep the original order of included ranges.
+        let mut end = 0;
+        ranges.retain_mut(|span| {
+            span.start = span.start.max(end);
+            span.end = span.end.min(src.len());
+            if span.start >= span.end {
+                return false;
             }
-        }
+            end = span.end;
+            true
+        });
+        let next = ranges.partition_point(|range| range.end <= cursor);
+        let cursor = ranges
+            .get(next)
+            .map_or(src.len(), |range| cursor.max(range.start));
+        let (row, line_start, col) = position_to_line_col(src, cursor, line_starts);
 
         Self {
             src,
             cursor,
+            start: cursor,
+            consumed_end: cursor,
             mark_end: cursor,
             row,
+            line_start,
             col,
             line_starts,
             ranges: Ranges {
@@ -69,40 +83,20 @@ impl<'a> TSLexerAdapter<'a> {
         self.ranges.spans.get(self.ranges.next)
     }
 
-    /// Update line/column position after advancing
-    fn update_position(&mut self, byte: u8) {
-        match byte {
-            b'\n' => {
-                self.row += 1;
-                self.col = 0;
-            }
-            b'\r' => {
-                // Handle CRLF: don't update yet, wait for potential LF
-            }
-            _ => {
-                // Count codepoints for column (simplified - assumes ASCII/UTF-8)
-                if (byte & 0b11000000) != 0b10000000 {
-                    // Not a UTF-8 continuation byte
-                    self.col += 1;
-                }
-            }
-        }
+    fn enter_next_range(&mut self) {
+        let Some(range) = self.ranges.spans.get(self.ranges.next + 1) else {
+            return;
+        };
+        self.ranges.next += 1;
+        self.cursor = range.start;
+        (self.row, self.line_start, self.col) =
+            position_to_line_col(self.src, self.cursor, self.line_starts);
     }
 }
 
-impl<'a> crate::external_scanner::Lexer for TSLexerAdapter<'a> {
+impl crate::external_scanner::Lexer for TSLexerAdapter<'_> {
     fn lookahead(&self) -> Option<u8> {
-        // Check if we're at the end of current range
-        if let Some(range) = self.current_range() {
-            if self.cursor >= range.end {
-                return None; // EOF for this range
-            }
-        } else {
-            return None; // No more ranges
-        }
-
-        // Return current byte or None for EOF
-        self.src.get(self.cursor).copied()
+        self.lookahead_n(0)
     }
 
     fn lookahead_n(&self, n: usize) -> Option<u8> {
@@ -114,65 +108,56 @@ impl<'a> crate::external_scanner::Lexer for TSLexerAdapter<'a> {
         self.src.get(pos).copied()
     }
 
-    fn advance(&mut self, n: usize) {
-        for _ in 0..n {
-            // Check if we can advance within current range
-            if let Some(range) = self.current_range() {
-                if self.cursor >= range.end {
-                    return; // Can't advance past range end
-                }
+    fn advance(&mut self, mut remaining: usize) {
+        while remaining > 0 {
+            let Some(byte) = self.lookahead() else {
+                return;
+            };
+            // Preserve the one-step newline convention without reading
+            // outside a range or counting LF twice in a byte-length commit.
+            let width = if byte == b'\r' && self.lookahead_n(1) == Some(b'\n') {
+                2
             } else {
-                return; // No more ranges
+                1
+            };
+            self.cursor += width;
+            self.consumed_end = self.cursor;
+            remaining = remaining.saturating_sub(width);
+            if matches!(byte, b'\r' | b'\n') {
+                self.row += 1;
+                self.line_start = self.cursor;
+                self.col = 0;
+            } else if byte & 0xc0 != 0x80 {
+                self.col += 1;
             }
-
-            // Get current byte before advancing
-            if let Some(&byte) = self.src.get(self.cursor) {
-                // Handle CRLF sequences
-                if byte == b'\r' {
-                    if self.src.get(self.cursor + 1) == Some(&b'\n') {
-                        // CRLF sequence - advance past both
-                        self.cursor += 2;
-                        self.row += 1;
-                        self.col = 0;
-                    } else {
-                        // Just CR
-                        self.cursor += 1;
-                        self.row += 1;
-                        self.col = 0;
-                    }
-                } else {
-                    self.cursor += 1;
-                    self.update_position(byte);
-                }
-
-                // Check if we need to move to next range
-                if let Some(range) = self.current_range()
-                    && self.cursor >= range.end
-                    && self.ranges.next + 1 < self.ranges.spans.len()
-                {
-                    // Move to next range
-                    self.ranges.next += 1;
-                    if let Some(next_range) = self.ranges.spans.get(self.ranges.next) {
-                        self.cursor = next_range.start;
-                        // Recalculate position for new range
-                        let (row, col) =
-                            position_to_line_col(self.src, self.cursor, self.line_starts);
-                        self.row = row;
-                        self.col = col;
-                    }
-                }
-            } else {
-                return; // EOF
+            if self
+                .current_range()
+                .is_some_and(|range| self.cursor == range.end)
+            {
+                self.enter_next_range();
             }
         }
     }
 
+    fn skip_bytes(&mut self, n: usize) {
+        self.advance(n);
+        self.start = self.cursor;
+    }
+
     fn mark_end(&mut self) {
-        self.mark_end = self.cursor;
+        self.mark_end = self.consumed_end;
     }
 
     fn column(&self) -> usize {
-        self.col as usize
+        self.col
+    }
+
+    fn byte_column(&self) -> usize {
+        self.cursor.saturating_sub(self.line_start)
+    }
+
+    fn is_at_included_range_start(&self) -> bool {
+        TSLexerAdapter::is_at_included_range_start(self)
     }
 
     fn is_eof(&self) -> bool {
@@ -197,13 +182,12 @@ impl<'a> TSLexerAdapter<'a> {
 
     /// Get marked token length
     pub fn get_marked_length(&self) -> usize {
-        self.mark_end
-            .saturating_sub(self.cursor.saturating_sub(self.mark_end))
+        self.mark_end.saturating_sub(self.start)
     }
 }
 
 /// Convert byte position to line/column
-fn position_to_line_col(src: &[u8], pos: usize, line_starts: &[usize]) -> (u32, u32) {
+fn position_to_line_col(src: &[u8], pos: usize, line_starts: &[usize]) -> (usize, usize, usize) {
     // Binary search for line containing position
     let line = line_starts
         .binary_search(&pos)
@@ -211,7 +195,7 @@ fn position_to_line_col(src: &[u8], pos: usize, line_starts: &[usize]) -> (u32, 
     let line_start = line_starts.get(line).copied().unwrap_or(0);
 
     // Count codepoints from line start to position for column
-    let mut col = 0u32;
+    let mut col = 0;
     for i in line_start..pos.min(src.len()) {
         if let Some(&byte) = src.get(i) {
             // Count non-continuation bytes as codepoints
@@ -221,7 +205,7 @@ fn position_to_line_col(src: &[u8], pos: usize, line_starts: &[usize]) -> (u32, 
         }
     }
 
-    (line as u32, col)
+    (line, line_start, col)
 }
 
 #[cfg(test)]
@@ -289,5 +273,27 @@ mod tests {
 
         let adapter2 = TSLexerAdapter::new(input, 6, &line_starts, vec![0..5, 6..11]);
         assert!(adapter2.is_at_included_range_start()); // At start of second range
+    }
+
+    #[test]
+    fn test_cursor_in_gap_moves_to_next_included_byte_and_preserves_mark() {
+        let mut lexer = TSLexerAdapter::new(b"xyABCz", 1, &[0], vec![0..1, 2..5]);
+        assert_eq!(lexer.lookahead(), Some(b'A'));
+        assert!(lexer.is_at_included_range_start());
+        lexer.advance(2);
+        lexer.mark_end();
+        lexer.advance(1);
+        assert_eq!(lexer.get_marked_length(), 2);
+        assert!(lexer.is_eof());
+    }
+
+    #[test]
+    fn test_cursor_stops_at_physical_eof_and_counts_crlf_in_byte_advances() {
+        let mut lexer = TSLexerAdapter::new(b"\r\nb", 0, &[0, 2], vec![0..0, 0..40]);
+        lexer.advance(2);
+        assert_eq!(lexer.lookahead(), Some(b'b'));
+        lexer.advance(1);
+        assert!(lexer.is_eof());
+        assert!(lexer.lookahead_n(usize::MAX).is_none());
     }
 }
