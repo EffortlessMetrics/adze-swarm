@@ -768,8 +768,23 @@ if mode == "extra_summary": print(summary)
                       "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
         self.assertIn("$evidence = @($starterOutput | Where-Object { $_ -cmatch "
                       "'^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \\.\\.\\. ok$' })", block)
-        self.assertIn("if ($evidence.Count -ne 5 -or $evidence -cnotcontains "
-                      "'test local_registry::starter::tests::receipt::starter_evidence_accepts_lf_and_crlf ... ok') {", block)
+        expected_receipts = [
+            "starter_evidence_accepts_lf_and_crlf",
+            "starter_evidence_requires_the_complete_ordered_plan",
+            "starter_evidence_requires_the_three_generated_tests_in_one_successful_run",
+            "starter_evidence_rejects_wrong_values_and_extra_parse_results",
+            "starter_evidence_rejects_unrelated_failures_and_prefix_success",
+        ]
+        expected_lines = [
+            f"'test local_registry::starter::tests::receipt::{name} ... ok'"
+            for name in expected_receipts
+        ]
+        self.assertIn("$expectedReceipts = @(\n" + "".join(
+            f"            {line}\n" for line in expected_lines
+        ) + "          )", block)
+        self.assertIn("if ($evidence.Count -ne $expectedReceipts.Count) {", block)
+        self.assertIn("foreach ($expected in $expectedReceipts) {\n"
+                      "            if ($evidence -cnotcontains $expected) {", block)
         self.assertEqual(
             'run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
