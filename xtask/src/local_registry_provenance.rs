@@ -153,19 +153,18 @@ impl Provenance {
         version: &str,
         ordered_crates: &[String],
     ) -> Result<Self> {
-        let source_root = plain_canonical_path(
-            fs::canonicalize(source_root).context("canonicalizing source root")?,
-        );
+        // Compare canonical paths before choosing tool-facing spellings. A
+        // descendant can require a verbatim prefix even if its parent does not.
+        let source_root = fs::canonicalize(source_root).context("canonicalizing source root")?;
         let root = if let Some(requested) = artifacts_out {
             let absolute = if requested.is_absolute() {
                 requested.to_path_buf()
             } else {
                 std::env::current_dir()?.join(requested)
             };
-            let parent = plain_canonical_path(
+            let parent =
                 fs::canonicalize(absolute.parent().context("artifact path has no parent")?)
-                    .context("artifact parent must already exist")?,
-            );
+                    .context("artifact parent must already exist")?;
             let name = absolute
                 .file_name()
                 .context("artifact path has no directory name")?;
@@ -181,17 +180,17 @@ impl Provenance {
                 .prefix("adze-release-artifacts-")
                 .tempdir()
                 .context("creating persistent release artifact directory")?;
-            if plain_canonical_path(fs::canonicalize(owned.path())?).starts_with(&source_root) {
+            let canonical = fs::canonicalize(owned.path())?;
+            if canonical.starts_with(&source_root) {
                 bail!("temporary release artifacts must be outside the source workspace");
             }
-            owned.keep()
+            // Retain the directory and use its canonical path below.
+            let _ = owned.keep();
+            canonical
         };
-        if root.starts_with(&source_root) {
-            bail!("temporary release artifact directory must be outside the source workspace");
-        }
         let result = Self {
-            root,
-            source_root,
+            root: plain_canonical_path(root),
+            source_root: plain_canonical_path(source_root),
             snapshot_inventory: BTreeMap::new(),
             receipt: Receipt {
                 schema_version: "1",

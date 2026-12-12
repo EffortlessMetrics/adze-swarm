@@ -267,6 +267,20 @@ fn test_provenance_artifact_directory_is_outside_source_and_exclusive() {
         .is_err()
     );
     assert!(!fixture.path().join("artifacts").exists());
+    // On Windows this descendant requires a verbatim path while the source
+    // fixture normally fits in a plain path. Neither spelling permits writes.
+    let long_parent = fs::canonicalize(fixture.path())
+        .unwrap()
+        .join("a".repeat(128))
+        .join("b".repeat(128));
+    fs::create_dir_all(&long_parent).unwrap();
+    let nested = long_parent.join("evidence");
+    let error = Provenance::create(fixture.path(), Some(&nested), "1.0.0", &[])
+        .err()
+        .expect("long path inside the source should be refused");
+    assert!(error.to_string().contains("outside the source workspace"));
+    assert!(!nested.try_exists().unwrap());
+
     let parent = tempfile::tempdir().unwrap();
     fs::create_dir(parent.path().join("evidence")).unwrap();
     fs::write(

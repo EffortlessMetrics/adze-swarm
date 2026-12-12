@@ -27,20 +27,44 @@ use sha2::{Digest, Sha256};
 pub(crate) fn plain_canonical_path(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        let rendered = path.to_string_lossy();
-        let plain = if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{unc}")
-        } else if let Some(drive) = rendered.strip_prefix(r"\\?\") {
-            drive.to_string()
-        } else {
+        let Some(candidate) = path.to_str().and_then(plain_windows_candidate) else {
             return path;
         };
-        let candidate = PathBuf::from(&plain);
         if fs::canonicalize(&candidate).ok().as_deref() == Some(path.as_path()) {
             return candidate;
         }
     }
     path
+}
+
+#[cfg(any(windows, test))]
+fn plain_windows_candidate(verbatim: &str) -> Option<PathBuf> {
+    let plain = if let Some(unc) = verbatim.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        verbatim.strip_prefix(r"\\?\")?.to_owned()
+    };
+    // Rust can canonicalize a long path even if an external tool cannot
+    // open its plain spelling. MAX_PATH includes the terminating NUL.
+    const MAX_PATH: usize = 260;
+    (plain.encode_utf16().count() < MAX_PATH).then(|| PathBuf::from(plain))
+}
+
+#[test]
+fn plain_windows_path_reserves_the_terminator_within_max_path() {
+    for (base, prefix) in [
+        (r"\\?\C:\stage\", r"C:\stage\"),
+        (r"\\?\UNC\server\share\", r"\\server\share\"),
+    ] {
+        // The non-BMP character takes two UTF-16 code units.
+        let tail = "x".repeat(259 - prefix.len() - 2);
+        let short = format!("{base}{tail}🌳");
+        assert_eq!(
+            plain_windows_candidate(&short),
+            Some(PathBuf::from(format!("{prefix}{tail}🌳")))
+        );
+        assert_eq!(plain_windows_candidate(&format!("{short}x")), None);
+    }
 }
 
 #[derive(Clone)]
