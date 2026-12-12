@@ -8,6 +8,41 @@ use adze_ir::{
 use indexmap::IndexMap;
 
 #[test]
+fn declared_start_requires_a_matching_production() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("malformed")
+        .token("word", "w")
+        .rule("entry", vec!["word"])
+        .start("entry")
+        .try_build()?;
+    let entry = grammar.start_symbol().ok_or("missing entry")?;
+    let missing = SymbolId(99);
+    grammar.set_start_symbol(missing);
+
+    // Imported grammars can contain a missing, empty, or miskeyed bucket.
+    for bucket in [None, Some(vec![]), Some(grammar.rules[&entry].clone())] {
+        let mut invalid = grammar.clone();
+        if let Some(rules) = bucket {
+            invalid.rules.insert(missing, rules);
+        }
+        let before = invalid.clone();
+        assert_eq!(invalid.explicit_start_symbol(), Some(missing));
+        assert_eq!(invalid.start_symbol(), None);
+        let err = invalid
+            .validate()
+            .expect_err("unresolved start passed IR validation");
+        assert!(matches!(err, adze_ir::GrammarError::UnresolvedSymbol(id) if id == missing));
+        assert!(
+            matches!(invalid.try_normalize(), Err(adze_ir::GrammarError::UnresolvedSymbol(id)) if id == missing)
+        );
+        assert!(
+            matches!(invalid.try_normalize_with_repeat_field_origins(), Err(adze_ir::GrammarError::UnresolvedSymbol(id)) if id == missing)
+        );
+        assert_eq!(invalid, before);
+    }
+    Ok(())
+}
+
+#[test]
 fn explicit_start_symbol_roundtrips_in_json() {
     let grammar = GrammarBuilder::new("root9")
         .token("x", "x")

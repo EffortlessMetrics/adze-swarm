@@ -12,17 +12,14 @@ pub fn build_lr1_automaton_v2(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, crate::GLRError> {
+    let start_symbol = crate::grammar_start::require_analysis_start(grammar)?;
     let indexed = crate::lr_items::RuleIndex::new(grammar)?;
     let rules = grammar
         .all_rules()
         .map(ParseRule::from_ir)
         .collect::<Result<Vec<_>, _>>()?;
-    let collection = ItemSetCollection::try_build(
-        &indexed,
-        first_follow,
-        crate::grammar_start::analysis_start_symbol(grammar),
-        SymbolId(0),
-    )?;
+    let collection =
+        ItemSetCollection::try_build(&indexed, first_follow, Some(start_symbol), SymbolId(0))?;
 
     // Create symbol to index mapping
     let mut symbol_to_index = BTreeMap::new();
@@ -147,8 +144,6 @@ pub fn build_lr1_automaton_v2(
     for (i, (symbol_id, _)) in grammar.rule_names.iter().enumerate() {
         nonterminal_to_index.insert(*symbol_id, i);
     }
-
-    let start_symbol = grammar.start_symbol().unwrap_or(SymbolId(0));
 
     Ok(ParseTable {
         action_table,
