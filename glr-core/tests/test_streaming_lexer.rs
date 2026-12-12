@@ -1,234 +1,133 @@
-//! Test streaming lexer implementation for Tree-sitter compatibility
+//! Exercise GLR streaming with the terminal layout extracted from tree-sitter-json.
 
-use adze_glr_core::ts_lexer::NextToken;
-use adze_glr_core::{Driver, LexMode, ParseTable};
-use adze_ir::{StateId, SymbolId};
-use std::collections::BTreeMap;
+#[cfg(feature = "json-parity")]
+#[path = "support/json_table.rs"]
+mod json_table;
 
-/// Simple test lexer that mimics Tree-sitter's JSON lexer
-fn json_lexer(input: &str, pos: usize, _mode: LexMode) -> Option<NextToken> {
-    let bytes = input.as_bytes();
-    if pos >= bytes.len() {
-        return None;
+// This is a fixture lexer for the valid examples below. Tree-sitter JSON
+// shifts quotes and string content separately. It also treats whitespace
+// inside a string as significant.
+fn lex(input: &str) -> Vec<(&str, u32, u32)> {
+    let mut tokens = Vec::new();
+    let mut offset = 0;
+    let mut quoted = false;
+    while offset < input.len() {
+        let remaining = &input[offset..];
+        let (name, len) = match remaining.as_bytes()[0] {
+            b'"' => {
+                quoted = !quoted;
+                ("\"", 1)
+            }
+            b'\\' if quoted => ("escape_sequence", 2),
+            _ if quoted => (
+                "string_content",
+                remaining.find(['"', '\\']).expect("closing quote"),
+            ),
+            b' ' | b'\t' | b'\n' | b'\r' => {
+                offset += 1;
+                continue;
+            }
+            b'0'..=b'9' | b'-' => {
+                let len = remaining
+                    .bytes()
+                    .take_while(|b| {
+                        b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'e' | b'E' | b'+')
+                    })
+                    .count();
+                ("number", len)
+            }
+            b't' if remaining.starts_with("true") => ("true", 4),
+            b'f' if remaining.starts_with("false") => ("false", 5),
+            b'n' if remaining.starts_with("null") => ("null", 4),
+            b'{' | b'}' | b'[' | b']' | b':' | b',' => (&remaining[..1], 1),
+            _ => panic!("unexpected fixture input at byte {offset}"),
+        };
+        tokens.push((name, offset as u32, (offset + len) as u32));
+        offset += len;
     }
-
-    // Skip whitespace (Tree-sitter lexer does this internally)
-    let mut p = pos;
-    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t' | b'\n' | b'\r') {
-        p += 1;
-    }
-
-    if p >= bytes.len() {
-        return None;
-    }
-
-    // Simple JSON tokens
-    let start = p;
-    let ch = bytes[p];
-
-    match ch {
-        b'{' => Some(NextToken {
-            kind: 1,
-            start: start as u32,
-            end: (start + 1) as u32,
-        }), // {
-        b'}' => Some(NextToken {
-            kind: 2,
-            start: start as u32,
-            end: (start + 1) as u32,
-        }), // }
-        b'[' => Some(NextToken {
-            kind: 3,
-            start: start as u32,
-            end: (start + 1) as u32,
-        }), // [
-        b']' => Some(NextToken {
-            kind: 4,
-            start: start as u32,
-            end: (start + 1) as u32,
-        }), // ]
-        b':' => Some(NextToken {
-            kind: 5,
-            start: start as u32,
-            end: (start + 1) as u32,
-        }), // :
-        b',' => Some(NextToken {
-            kind: 6,
-            start: start as u32,
-            end: (start + 1) as u32,
-        }), // ,
-        b'"' => {
-            // Simple string scanning
-            let mut end = start + 1;
-            while end < bytes.len() && bytes[end] != b'"' {
-                if bytes[end] == b'\\' && end + 1 < bytes.len() {
-                    end += 2; // Skip escaped char
-                } else {
-                    end += 1;
-                }
-            }
-            if end < bytes.len() {
-                end += 1; // Include closing quote
-            }
-            Some(NextToken {
-                kind: 11,
-                start: start as u32,
-                end: end as u32,
-            }) // string
-        }
-        b't' if bytes[p..].starts_with(b"true") => {
-            Some(NextToken {
-                kind: 8,
-                start: start as u32,
-                end: (start + 4) as u32,
-            }) // true
-        }
-        b'f' if bytes[p..].starts_with(b"false") => {
-            Some(NextToken {
-                kind: 9,
-                start: start as u32,
-                end: (start + 5) as u32,
-            }) // false
-        }
-        b'n' if bytes[p..].starts_with(b"null") => {
-            Some(NextToken {
-                kind: 10,
-                start: start as u32,
-                end: (start + 4) as u32,
-            }) // null
-        }
-        b'0'..=b'9' | b'-' => {
-            // Simple number scanning
-            let mut end = start;
-            if bytes[end] == b'-' {
-                end += 1;
-            }
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if end < bytes.len() && bytes[end] == b'.' {
-                end += 1;
-                while end < bytes.len() && bytes[end].is_ascii_digit() {
-                    end += 1;
-                }
-            }
-            if end < bytes.len() && matches!(bytes[end], b'e' | b'E') {
-                end += 1;
-                if end < bytes.len() && matches!(bytes[end], b'+' | b'-') {
-                    end += 1;
-                }
-                while end < bytes.len() && bytes[end].is_ascii_digit() {
-                    end += 1;
-                }
-            }
-            Some(NextToken {
-                kind: 12,
-                start: start as u32,
-                end: end as u32,
-            }) // number
-        }
-        _ => None,
-    }
+    assert!(!quoted);
+    tokens
 }
 
 #[test]
-#[ignore = "WIP: uses stub lexer; keep committed but skipped"]
+fn json_lexer_retains_quoted_content_and_byte_spans() {
+    assert_eq!(
+        lex(" \"é x\\n\" "),
+        [
+            ("\"", 1, 2),
+            ("string_content", 2, 6),
+            ("escape_sequence", 6, 8),
+            ("\"", 8, 9)
+        ]
+    );
+}
+
+#[cfg(feature = "json-parity")]
+#[test]
 fn test_streaming_json_parser() {
-    // Load the extracted JSON parse table
-    let json_data =
-        std::fs::read_to_string("/tmp/json-grammar.json").expect("Failed to read JSON grammar");
-    let extracted: serde_json::Value =
-        serde_json::from_str(&json_data).expect("Failed to parse JSON");
+    use adze_glr_core::{Driver, LexMode, ts_lexer::NextToken};
+    use json_table::{load, symbol};
 
-    // Extract basic counts
-    let state_count = extracted["state_count"].as_u64().unwrap() as usize;
-    let symbol_count = extracted["symbol_count"].as_u64().unwrap() as usize;
-    let token_count = extracted["token_count"].as_u64().unwrap() as usize;
-    let external_count = extracted["external_token_count"].as_u64().unwrap_or(0) as usize;
-
-    // Get start symbol from rules[0].lhs
-    let start_symbol = if let Some(rules) = extracted["rules"].as_array() {
-        if let Some(first_rule) = rules.first() {
-            SymbolId(first_rule["lhs"].as_u64().unwrap() as u16)
-        } else {
-            SymbolId(15) // Fallback to document
-        }
-    } else {
-        SymbolId(15)
-    };
-
-    let eof_symbol = SymbolId(extracted["eof_symbol"].as_u64().unwrap() as u16);
-
-    println!(
-        "JSON grammar: {} symbols, {} states",
-        symbol_count, state_count
-    );
-    println!(
-        "Start symbol: {}, EOF symbol: {}",
-        start_symbol.0, eof_symbol.0
-    );
-
-    // Build minimal parse table for testing
-    // (In real usage, this would be extracted from the JSON)
-    let parse_table = ParseTable {
-        action_table: vec![], // Would be filled from extracted data
-        goto_table: vec![],   // Would be filled from extracted data
-        rules: vec![],        // Would be filled from extracted data
-        state_count,
-        symbol_count,
-        symbol_to_index: BTreeMap::new(),
-        index_to_symbol: vec![],
-        external_scanner_states: vec![],
-        nonterminal_to_index: BTreeMap::new(),
-        goto_indexing: adze_glr_core::GotoIndexing::NonterminalMap,
-        eof_symbol,
-        start_symbol,
-        grammar: adze_ir::Grammar::new("json".to_string()),
-        initial_state: StateId(1), // Tree-sitter uses 1 (0 is error recovery)
-        token_count,
-        external_token_count: external_count,
-        lex_modes: vec![
-            LexMode {
-                lex_state: 0,
-                external_lex_state: 0
-            };
-            state_count
-        ],
-        extras: vec![],
-        dynamic_prec_by_rule: vec![],
-        rule_assoc_by_rule: vec![],
-        alias_sequences: vec![],
-        field_names: vec![],
-        field_map: BTreeMap::new(),
-        symbol_metadata: vec![], // Would be filled from extracted data
-    };
-
-    // Test parsing with streaming lexer
-    let mut driver = Driver::new(&parse_table);
-
-    // Test simple JSON objects
-    let test_cases = vec![
+    let table = load();
+    let mut driver = Driver::new(&table);
+    for input in [
         "{}",
         "[]",
         r#"{"key": "value"}"#,
-        r#"[1, 2, 3]"#,
+        "[1, 2, 3]",
         r#"{"nested": {"object": true}}"#,
-    ];
-
-    for input in test_cases {
-        println!("\nTesting: {}", input);
-
-        // Note: We can't actually run this without the full parse table,
-        // but this shows the API usage
-        let result = driver.parse_streaming(
-            input,
-            json_lexer,
-            None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+        r#"{"é x": [false, null, -1.25e+2, "a\nb"]}"#,
+    ] {
+        let expected: Vec<NextToken> = lex(input)
+            .into_iter()
+            .map(|(name, start, end)| NextToken {
+                kind: u32::from(symbol(&table, name).0),
+                start,
+                end,
+            })
+            .collect();
+        let forest = driver
+            .parse_streaming(
+                input,
+                |_, pos, _| {
+                    expected
+                        .iter()
+                        .find(|token| token.start as usize >= pos)
+                        .copied()
+                },
+                None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+            )
+            .unwrap_or_else(|e| panic!("failed to parse {input}: {e}"));
+        let view = forest.view();
+        let [root] = view.roots() else {
+            panic!("expected one document for {input}, got {:?}", view.roots())
+        };
+        assert_eq!(view.kind(*root), u32::from(table.start_symbol.0));
+        assert_eq!(
+            view.span(*root).start..view.span(*root).end,
+            0..input.len() as u32
         );
 
-        match result {
-            Ok(_forest) => println!("✓ Successfully parsed"),
-            Err(e) => println!("✗ Parse error: {}", e),
+        let mut stack = vec![*root];
+        let mut leaves = Vec::new();
+        while let Some(node) = stack.pop() {
+            let meta = view.error_meta(node);
+            assert!(
+                !meta.is_error && !meta.missing && meta.cost == 0,
+                "recovery in {input}"
+            );
+            let children = view.best_children(node);
+            if children.is_empty() {
+                let span = view.span(node);
+                leaves.push(NextToken {
+                    kind: view.kind(node),
+                    start: span.start,
+                    end: span.end,
+                });
+            } else {
+                stack.extend(children.iter().rev().copied());
+            }
         }
+        assert_eq!(leaves, expected, "terminal sequence for {input}");
     }
 }
