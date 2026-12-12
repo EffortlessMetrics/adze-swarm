@@ -93,6 +93,14 @@ libc = "0.2.186"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 windows-sys = { version = "=0.61.2", default-features = false }
 
+# Linking over 1,800 integration test binaries with full debug data and
+# a separate incremental cache for each can exhaust a local build volume.
+# For debugging a test, set CARGO_PROFILE_TEST_DEBUG=2. To retain its
+# incremental build cache too, set CARGO_INCREMENTAL=1.
+[profile.test]
+debug = 0
+incremental = false
+
 [profile.ci]
 inherits = "dev"
 debug = 0
