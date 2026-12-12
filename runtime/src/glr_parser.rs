@@ -399,8 +399,7 @@ impl GLRParser {
         let mut stacks_to_process = std::mem::take(&mut self.stacks);
         self.pending_stacks.clear();
 
-        stacks_to_process =
-            self.reduce_until_saturated(stacks_to_process, token, byte_offset + text.len());
+        stacks_to_process = self.reduce_until_saturated(stacks_to_process, token, byte_offset);
 
         // In true GLR, we may have both shift and reduce actions in the same cell
         // This is expected behavior for handling ambiguous grammars
@@ -739,7 +738,7 @@ impl GLRParser {
         &mut self,
         stacks: Vec<ParseStack>,
         token: SymbolId,
-        lookahead_end: usize,
+        lookahead_start: usize,
     ) -> Vec<ParseStack> {
         use std::collections::{HashSet, VecDeque};
 
@@ -782,7 +781,6 @@ impl GLRParser {
         }
 
         // Get the column index for the lookahead token
-        // For epsilon reductions, we still need to process even if token is not in table
         let symbol_idx = self.table.symbol_to_index.get(&token).copied();
 
         // Fixed-point iteration: process stacks until no new tops appear
@@ -800,26 +798,11 @@ impl GLRParser {
             steps += 1;
             let state = stack.current_state();
 
-            // Get actions for this state and lookahead
-            // If symbol_idx is None (e.g. EOF not in table), still check for epsilon reductions
-            let action_cell = if let Some(idx) = symbol_idx {
-                actions::choices(self.action_cell(state, idx))
-            } else {
-                // No specific lookahead - check for epsilon reductions across all columns
-                // This handles EOF and other unmapped symbols
-                let mut all_reduces = smallvec::SmallVec::new();
-                for cell in self.action_row(state) {
-                    for action in &actions::choices(cell) {
-                        if let Action::Reduce(rid) = action {
-                            // Check if this is an epsilon reduction
-                            if self.rule_rhs_len(*rid) == Some(0) && !all_reduces.contains(action) {
-                                all_reduces.push(action.clone());
-                            }
-                        }
-                    }
-                }
-                all_reduces
-            };
+            // Empty productions consume no input, but they still require
+            // permission from this lookahead, including at EOF.
+            let action_cell = symbol_idx
+                .map(|idx| actions::choices(self.action_cell(state, idx)))
+                .unwrap_or_default();
 
             debug_glr!(
                 "DEBUG reduce_closure: Processing state {} for token {} ({} actions)",
@@ -829,40 +812,13 @@ impl GLRParser {
             );
 
             // Extract reduce actions from the specific column
-            let mut reduces: Vec<(Action, i32)> = action_cell
+            let mut reduces: smallvec::SmallVec<[(RuleId, i32); 2]> = action_cell
                 .iter()
                 .filter_map(|a| match a {
-                    Action::Reduce(_rid) => Some((a.clone(), self.action_priority(a))),
+                    Action::Reduce(rid) => Some((*rid, self.action_priority(a))),
                     _ => None,
                 })
                 .collect();
-
-            // At EOF, if column lacks epsilon reductions, also pull them from entire row
-            // This ensures cascading epsilon reductions complete to the start symbol
-            let is_eof = token == self.table.eof_symbol;
-            if is_eof {
-                let has_eps_in_col = reduces.iter().any(
-                    |(a, _)| matches!(a, Action::Reduce(rid) if self.rule_rhs_len(*rid) == Some(0)),
-                );
-
-                if !has_eps_in_col {
-                    // Include row-wide epsilon reductions, dedup by rule id
-                    let mut _added_count = 0;
-                    for cell in self.action_row(state) {
-                        for a in &actions::choices(cell) {
-                            if let Action::Reduce(rid) = a
-                                && self.rule_rhs_len(*rid) == Some(0)
-                                && !reduces
-                                    .iter()
-                                    .any(|(b, _)| matches!(b, Action::Reduce(r2) if r2.0 == rid.0))
-                            {
-                                reduces.push((a.clone(), self.action_priority(a)));
-                                _added_count += 1;
-                            }
-                        }
-                    }
-                }
-            }
 
             // Sort by priority (highest first)
             reduces.sort_by_key(|(_, prio)| -prio);
@@ -891,12 +847,7 @@ impl GLRParser {
 
             // Apply each reduce action
             let mut any_reduction_applied = false;
-            for (reduce_action, _) in reduces {
-                let rule_id = match reduce_action {
-                    Action::Reduce(rid) => rid,
-                    _ => continue,
-                };
-
+            for (rule_id, _) in reduces {
                 // Guard against repeated application at same position (epsilon loop prevention)
                 // Use the parse table to check if this is an epsilon reduction.
                 // A reduce naming a rule the table does not contain cannot be
@@ -910,7 +861,7 @@ impl GLRParser {
                     let (start_byte, end_byte) = if let Some(n) = stack.nodes.last() {
                         (n.node.byte_range.start, n.node.byte_range.end)
                     } else {
-                        (lookahead_end, lookahead_end)
+                        (lookahead_start, lookahead_start)
                     };
                     let stamp = RedStamp {
                         state: stack.current_state(),
@@ -941,7 +892,7 @@ impl GLRParser {
 
                 // Apply the reduction (this will pop symbols and push via GOTO)
                 if self
-                    .perform_reduction_on_stack(&mut reduced_stack, rule_id, lookahead_end)
+                    .perform_reduction_on_stack(&mut reduced_stack, rule_id, lookahead_start)
                     .is_none()
                 {
                     continue;
@@ -1142,7 +1093,7 @@ impl GLRParser {
         &self,
         stack: &mut ParseStack,
         rule_id: RuleId,
-        lookahead_end: usize,
+        lookahead_start: usize,
     ) -> Option<()> {
         // Rule IDs index the grammar in table order. Multiple rules may
         // legitimately share the same production metadata slot.
@@ -1161,13 +1112,13 @@ impl GLRParser {
         let children = stack.pop(width);
 
         // Create new subtree for the reduction
-        // For epsilon reductions (empty RHS), use lookahead_end as the position
+        // For epsilon reductions (empty RHS), use lookahead_start as the position
         let byte_range = if let (Some(first), Some(last)) = (children.first(), children.last()) {
             // Normal: span from first child start to last child end
             first.node.byte_range.start..last.node.byte_range.end
         } else {
-            // Epsilon: zero-width span at the current lookahead end
-            lookahead_end..lookahead_end
+            // Epsilon: zero-width span at the current lookahead start
+            lookahead_start..lookahead_start
         };
 
         let node = SubtreeNode {
