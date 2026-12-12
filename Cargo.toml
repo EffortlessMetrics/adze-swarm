@@ -89,6 +89,7 @@ rayon = "1.10"
 rustc-hash = "2.1"
 smallvec = "1.13"
 regex = "1.11"
+regex-automata = { version = "0.4", default-features = false, features = ["std", "meta", "unicode"] }
 libc = "0.2.186"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 windows-sys = { version = "=0.61.2", default-features = false }

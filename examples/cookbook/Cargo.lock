@@ -19,6 +19,7 @@ dependencies = [
  "once_cell",
  "rayon",
  "regex",
+ "regex-automata",
  "serde",
  "serde_json",
  "smallvec",

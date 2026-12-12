@@ -64,6 +64,7 @@ adze-ir = { version = "0.10.0", path = "../ir" }
 adze-glr-core = { version = "0.10.0", path = "../glr-core" }
 adze-tablegen = { version = "0.10.0", path = "../tablegen" }
 regex = { workspace = true }
+regex-automata = { workspace = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 anyhow = { workspace = true }

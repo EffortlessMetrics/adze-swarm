@@ -19,6 +19,7 @@ dependencies = [
  "once_cell",
  "rayon",
  "regex",
+ "regex-automata",
  "smallvec",
  "thiserror",
  "tree-sitter-c2rust",
