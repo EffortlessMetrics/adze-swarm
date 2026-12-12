@@ -258,8 +258,7 @@ fn test_multiple_epsilon_paths() {
     assert!(tree.is_some(), "Failed to parse 'xx' with A→x, B→x");
 }
 
-#[test]
-fn test_epsilon_with_recursion() {
+fn list_grammar() -> Grammar {
     let mut grammar = Grammar::new("epsilon_recursion".to_string());
 
     // Token 'a'
@@ -306,7 +305,12 @@ fn test_epsilon_with_recursion() {
         });
 
     grammar.set_start_symbol(list_id);
+    grammar
+}
 
+#[test]
+fn test_epsilon_with_recursion() {
+    let grammar = list_grammar();
     // Test parsing
     let tree = parse_with_grammar(&grammar, "");
     assert!(tree.is_some(), "Failed to parse empty list");
@@ -339,4 +343,32 @@ fn eof_cannot_borrow_an_empty_reduction_from_a_different_column() {
     let mut parser = GLRParser::new(table, grammar);
     parser.process_eof(0);
     assert!(parser.finish().is_err());
+}
+
+#[test]
+fn eof_closes_a_long_right_recursive_list() {
+    // Unlike List → List a, List → a List must reduce once per item on
+    // the same EOF lookahead. Each reduction makes strict progress.
+    let mut grammar = list_grammar();
+    grammar.rules.get_mut(&SymbolId(10)).unwrap()[0]
+        .rhs
+        .reverse();
+    for len in [0, 1, 62, 63, 64, 257] {
+        let root = parse_with_grammar(&grammar, &"a".repeat(len))
+            .unwrap_or_else(|| panic!("failed to close list of length {len}"));
+        let mut list = root.as_ref();
+        for offset in 0..len {
+            assert_eq!(list.node.symbol_id, SymbolId(10));
+            assert_eq!(list.node.byte_range, offset..len);
+            let [item, tail] = list.children.as_slice() else {
+                panic!("expected an item and the remaining list");
+            };
+            assert_eq!(item.subtree.node.symbol_id, SymbolId(1));
+            assert_eq!(item.subtree.node.byte_range, offset..offset + 1);
+            list = &tail.subtree;
+        }
+        assert_eq!(list.node.symbol_id, SymbolId(10));
+        assert_eq!(list.node.byte_range, len..len);
+        assert!(list.children.is_empty());
+    }
 }
