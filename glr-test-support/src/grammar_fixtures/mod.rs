@@ -188,6 +188,7 @@ pub const PRECEDENCE_ARITHMETIC_TOKEN_PATTERNS: &[TokenPatternSpec] = &[
 /// Create the dangling-else grammar used by GLR conflict fixtures.
 pub fn dangling_else_grammar() -> Grammar {
     let mut grammar = Grammar::new("if_then_else".to_string());
+    grammar.set_start_symbol(DANGLING_ELSE_NON_TERMINAL_S);
 
     grammar.tokens.insert(
         DANGLING_ELSE_IF,
@@ -287,6 +288,7 @@ pub fn dangling_else_grammar() -> Grammar {
 /// Create an arithmetic grammar with configurable precedence/associativity.
 pub fn precedence_arithmetic_grammar(plus_assoc: Associativity) -> Grammar {
     let mut grammar = Grammar::new("precedence_expr".to_string());
+    grammar.set_start_symbol(PRECEDENCE_EXPR);
 
     grammar.tokens.insert(
         PRECEDENCE_PLUS,
@@ -367,6 +369,7 @@ pub fn no_precedence_grammar() -> Grammar {
     let plus_id = SymbolId(1);
     let num_id = SymbolId(2);
     let expr_id = SymbolId(10);
+    grammar.set_start_symbol(expr_id);
 
     grammar.tokens.insert(
         plus_id,
