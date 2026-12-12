@@ -6,3 +6,4 @@ expression: after
   Symbol(5) -> 
   Symbol(5) -> Terminal(SymbolId(1)) NonTerminal(SymbolId(4)) NonTerminal(SymbolId(5))
   Symbol(5) -> Terminal(SymbolId(2)) NonTerminal(SymbolId(4)) NonTerminal(SymbolId(5))
+  Symbol(6) -> NonTerminal(SymbolId(4))

@@ -353,6 +353,14 @@ fn optimizer_simple_grammar() {
 
     let after = render_rules(&grammar);
 
+    // The explicit entry rule must still lead to the expression after
+    // left-recursion elimination and symbol renumbering.
+    let start = grammar.start_symbol().unwrap();
+    let expr = grammar.find_symbol_by_name("expr").unwrap();
+    assert_eq!(grammar.rule_names[&start], "source_file");
+    assert_eq!(grammar.rules[&start].len(), 1);
+    assert_eq!(grammar.rules[&start][0].rhs, [Symbol::NonTerminal(expr)]);
+
     insta::assert_snapshot!("optimizer_before", before);
     insta::assert_snapshot!("optimizer_after", after);
     insta::assert_snapshot!(
