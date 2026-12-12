@@ -146,6 +146,97 @@ fn whitespace_only_input_rejects() {
 // 2. Very long input (≥ 10 MB)
 // ---------------------------------------------------------------------------
 
+/// Root endpoints alone cannot detect a skipped interior "+1". Walk the
+/// selected children iteratively so the stress case is independent of depth.
+fn assert_sum_tree(root: &adze::subtree::Subtree, terms: usize, bytes: usize) {
+    let mut pending = vec![root];
+    let mut end = 0;
+    let mut count = 0;
+    while let Some(tree) = pending.pop() {
+        let node = &tree.node;
+        assert!(!node.is_error);
+        assert_eq!(node.byte_range.start, end);
+        match tree.children.as_slice() {
+            [] => {
+                let number = count % 2 == 0;
+                assert_eq!(node.symbol_id, SymbolId(if number { 1 } else { 2 }));
+                end += if count == 0 {
+                    bytes - (terms - 1) * 2
+                } else {
+                    1
+                };
+                assert_eq!(node.byte_range.end, end);
+                count += 1;
+            }
+            [leaf] => {
+                assert_eq!(node.symbol_id, SymbolId(10));
+                assert_eq!(leaf.subtree.node.symbol_id, SymbolId(1));
+                assert_eq!(node.byte_range, leaf.subtree.node.byte_range);
+                pending.push(&leaf.subtree);
+            }
+            [left, op, right] => {
+                assert_eq!(node.symbol_id, SymbolId(10));
+                assert_eq!(left.subtree.node.symbol_id, SymbolId(10));
+                assert_eq!(op.subtree.node.symbol_id, SymbolId(2));
+                assert_eq!(right.subtree.node.symbol_id, SymbolId(10));
+                assert_eq!(node.byte_range.end, right.subtree.node.byte_range.end);
+                pending.push(&right.subtree);
+                pending.push(&op.subtree);
+                pending.push(&left.subtree);
+            }
+            _ => panic!("unexpected addition production"),
+        }
+    }
+    assert_eq!((count, end), (terms * 2 - 1, bytes));
+}
+
+fn assert_ambiguous_sum(nested: bool) {
+    use adze_glr_core::Action;
+
+    let grammar = number_add_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let conflict = table
+        .action_table
+        .iter_mut()
+        .flatten()
+        .find(|cell| cell.len() > 1)
+        .unwrap();
+    if nested {
+        let choices = std::mem::take(conflict);
+        conflict.push(Action::Fork(vec![Action::Fork(choices)]));
+    }
+    let mut parser = GLRParser::new(table, grammar.clone());
+    // Distinct binary trees for 3 and 4 terms. Larger inputs may pack
+    // alternatives, but no retained parse may drop a real input token.
+    for (input, terms, expected) in [
+        ("1+1+1", 3, Some(2)),
+        ("1+1+1+1", 4, Some(5)),
+        ("1+1+1+1+1", 5, None),
+    ] {
+        parse_input(&mut parser, &grammar, input).unwrap();
+        let selected = parser.finish().unwrap();
+        let alternatives = parser.finish_all_alternatives().unwrap();
+        assert_sum_tree(&selected, terms, input.len());
+        for tree in &alternatives {
+            assert_sum_tree(tree, terms, input.len());
+        }
+        if let Some(expected) = expected {
+            assert_eq!(alternatives.len(), expected);
+        }
+    }
+}
+
+#[test]
+fn shift_reduce_branches_cover_the_same_input() {
+    assert_ambiguous_sum(false);
+}
+
+#[test]
+fn nested_forks_cover_the_same_input() {
+    assert_ambiguous_sum(true);
+}
+
 fn assert_streamed_sum(terms: usize, expected_bytes: usize) {
     let grammar = number_add_grammar();
     let mut parser = build_parser(&grammar);
@@ -188,7 +279,7 @@ fn assert_streamed_sum(terms: usize, expected_bytes: usize) {
     let root = parser.finish().expect("parse the entire expression");
     assert_eq!(Some(root.node.symbol_id), grammar.start_symbol());
     assert_eq!(root.node.byte_range, 0..expected_bytes);
-    assert!(!root.node.is_error);
+    assert_sum_tree(&root, terms, expected_bytes);
 }
 
 #[test]
