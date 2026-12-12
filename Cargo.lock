@@ -90,6 +90,7 @@ dependencies = [
  "clap",
  "colored",
  "env_logger",
+ "insta",
  "libc",
  "libloading",
  "log",
