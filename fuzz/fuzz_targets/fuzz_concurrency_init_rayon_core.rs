@@ -11,7 +11,8 @@ fuzz_target!(|data: &[u8]| {
             value_bytes[idx] = *byte;
         }
 
-        let thread_count = u64::from_le_bytes(value_bytes) as usize;
+        // This target starts real workers. Pure planning targets cover the full range.
+        let thread_count = (u64::from_le_bytes(value_bytes) % 5) as usize;
         assert!(init_rayon_global_once(thread_count).is_ok());
     }
 });

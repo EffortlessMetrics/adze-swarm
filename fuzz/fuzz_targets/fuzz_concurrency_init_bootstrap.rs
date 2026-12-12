@@ -9,7 +9,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    let rayon_threads = usize::from(data[0]);
+    // Keep real worker creation bounded, including the zero-normalization case.
+    let rayon_threads = usize::from(data[0] % 5);
     let mut tokio_worker_threads = 0usize;
 
     if let Some(byte) = data.get(1) {

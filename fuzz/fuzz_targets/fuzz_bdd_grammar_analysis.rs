@@ -1,7 +1,7 @@
 #![no_main]
 
-use glr_test_support::{analyze_conflicts, count_multi_action_cells};
 use adze_glr_core::{Action, ParseTable, RuleId, StateId};
+use glr_test_support::{analyze_conflicts, count_multi_action_cells};
 use libfuzzer_sys::fuzz_target;
 
 fn action_from_byte(byte: u8, idx: u16) -> Action {
@@ -14,7 +14,7 @@ fn action_from_byte(byte: u8, idx: u16) -> Action {
     }
 }
 
-fn expected_stats(table: &ParseTable) -> (usize, usize, usize, usize) {
+fn expected_stats(table: &ParseTable) -> (usize, usize, usize) {
     let mut total = 0usize;
     let mut shift_reduce = 0usize;
     let mut reduce_reduce = 0usize;
@@ -40,12 +40,7 @@ fn expected_stats(table: &ParseTable) -> (usize, usize, usize, usize) {
         }
     }
 
-    (
-        count_multi_action_cells(table),
-        total,
-        shift_reduce,
-        reduce_reduce,
-    )
+    (total, shift_reduce, reduce_reduce)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -56,10 +51,12 @@ fuzz_target!(|data: &[u8]| {
     let rows = (usize::from(data[0]) % 8) + 1;
     let symbols = (usize::from(data[1]) % 8) + 1;
 
-    let mut table = ParseTable::default();
-    table.state_count = rows;
-    table.symbol_count = symbols;
-    table.action_table = vec![vec![vec![]; symbols]; rows];
+    let mut table = ParseTable {
+        state_count: rows,
+        symbol_count: symbols,
+        action_table: vec![vec![vec![]; symbols]; rows],
+        ..ParseTable::default()
+    };
 
     for state in 0..rows {
         for symbol in 0..symbols {
@@ -74,12 +71,11 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    let (expected_multi, expected_total, expected_shift_reduce, expected_reduce_reduce) =
-        expected_stats(&table);
+    let (expected_total, expected_shift_reduce, expected_reduce_reduce) = expected_stats(&table);
     let analysis = analyze_conflicts(&table);
     let actual_multi = count_multi_action_cells(&table);
 
-    assert_eq!(actual_multi, expected_multi);
+    assert_eq!(actual_multi, expected_total);
     assert_eq!(analysis.total_conflicts, expected_total);
     assert_eq!(analysis.shift_reduce_conflicts, expected_shift_reduce);
     assert_eq!(analysis.reduce_reduce_conflicts, expected_reduce_reduce);

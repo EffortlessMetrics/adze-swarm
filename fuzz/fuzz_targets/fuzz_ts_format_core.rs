@@ -1,7 +1,7 @@
 #![no_main]
 
+use adze::ts_format::choose_action_with_precedence;
 use adze_glr_core::{Action, ParseTable, RuleId, StateId};
-use adze_ts_format_core::choose_action_with_precedence;
 use libfuzzer_sys::fuzz_target;
 
 fn action_from_byte(byte: u8, idx: u16) -> Action {
@@ -11,16 +11,6 @@ fn action_from_byte(byte: u8, idx: u16) -> Action {
         2 => Action::Reduce(RuleId(idx)),
         3 => Action::Accept,
         _ => Action::Recover,
-    }
-}
-
-fn action_has_symbol(table: &ParseTable, action: &Action) -> bool {
-    match action {
-        Action::Reduce(rule) => {
-            let rule_id = rule.0 as usize;
-            rule_id <= table.dynamic_prec_by_rule.len() && rule_id <= table.rule_assoc_by_rule.len()
-        }
-        _ => true,
     }
 }
 
@@ -39,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
         cursor += 1;
     }
 
-    let table = ParseTable {
+    let mut table = ParseTable {
         dynamic_prec_by_rule: (0..max_rules)
             .map(|idx| {
                 let base = data[idx % data.len()];
@@ -56,8 +46,17 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let chosen = choose_action_with_precedence(&cell, &table);
-    if let Some(action) = chosen {
-        assert!(cell.contains(&action));
-        assert!(action_has_symbol(&table, &action));
+    assert_eq!(chosen.is_none(), cell.is_empty());
+    if let Some(action) = &chosen {
+        assert!(cell.contains(action));
     }
+    if cell.contains(&Action::Accept) {
+        assert_eq!(chosen, Some(Action::Accept));
+    }
+
+    // A missing precedence or associativity entry defaults to zero. A
+    // reduction outside the optional metadata can legitimately win.
+    table.dynamic_prec_by_rule.resize(cursor, 0);
+    table.rule_assoc_by_rule.resize(cursor, 0);
+    assert_eq!(choose_action_with_precedence(&cell, &table), chosen);
 });
