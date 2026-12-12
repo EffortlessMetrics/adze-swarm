@@ -21,7 +21,7 @@ pub mod grammar {
         key: String,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())]
+        #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
         value: i32,
     }
 
