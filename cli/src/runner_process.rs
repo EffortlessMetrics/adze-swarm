@@ -301,19 +301,19 @@ fn cancellation_from_state(state: i32) -> Option<Cancellation> {
     }
 }
 
-fn cancellation() -> Option<Cancellation> {
+pub(crate) fn cancellation() -> Option<Cancellation> {
     cancellation_from_state(SIGNAL_STATE.load(Ordering::Acquire))
 }
 
 /// This private CLI boundary serializes signal ownership, not process work.
 /// Contention fails before spawning instead of waiting behind a long capture.
-struct SignalGuard {
+pub(crate) struct SignalGuard {
     installed: Vec<(i32, libc::sigaction)>,
     active: bool,
 }
 
 impl SignalGuard {
-    fn acquire() -> io::Result<Self> {
+    pub(crate) fn acquire() -> io::Result<Self> {
         if SIGNAL_OWNER
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
@@ -342,7 +342,7 @@ impl SignalGuard {
         })
     }
 
-    fn install(&mut self) -> io::Result<()> {
+    pub(crate) fn install(&mut self) -> io::Result<()> {
         // WNOWAIT custody requires a waitable leader and no competing reaper.
         // The CLI parse path has no other child reaper. Refuse an inherited
         // auto-reap/custom SIGCHLD disposition before starting any child.
@@ -427,7 +427,7 @@ impl SignalGuard {
         (signal, failure)
     }
 
-    fn finish(mut self) -> (Option<Cancellation>, Option<io::Error>) {
+    pub(crate) fn finish(mut self) -> (Option<Cancellation>, Option<io::Error>) {
         self.close()
     }
 }

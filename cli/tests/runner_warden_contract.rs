@@ -388,3 +388,337 @@ fn test_real_cli_warden_bootstrap_rejects_missing_request_fd() {
         "{output:?}"
     );
 }
+
+#[test]
+fn test_observed_leader_spawn_preserves_os_error_and_source() {
+    use std::error::Error;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain-data");
+    std::fs::write(&plain, b"ordinary data").unwrap();
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for (path, errno) in [
+        (plain, libc::EACCES),
+        (dir.path().join("missing"), libc::ENOENT),
+    ] {
+        let mut request = shell_request("unused");
+        request.program = path.into_os_string();
+        let failure = runner_warden::capture_observed(
+            &request,
+            policy(),
+            Duration::from_secs(1),
+            &warden_exe(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&failure.cause, WardenError::LeaderSpawn(e) if e.raw_os_error() == Some(errno))
+        );
+        assert_eq!(
+            failure
+                .cause
+                .source()
+                .unwrap()
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(errno)
+        );
+        assert!(failure.observation.natural_status.is_none());
+        assert!(failure.observation.stdout.eof && failure.observation.stderr.eof);
+    }
+}
+
+#[test]
+fn test_observed_overflow_retains_raw_prefixes_and_natural_status() {
+    let request = shell_request(r"printf '\377ABC!'; printf 'e\376' >&2; exit 23");
+    let policy = WardenPolicy {
+        stdout_bytes: 4,
+        ..policy()
+    };
+    let failure =
+        runner_warden::capture_observed(&request, policy, Duration::from_secs(1), &warden_exe())
+            .unwrap_err();
+    assert!(matches!(&failure.cause, WardenError::Limit(s) if s == "stdout"));
+    let observation = failure.observation;
+    assert_eq!(observation.natural_status.unwrap().code(), Some(23));
+    assert_eq!(observation.stdout.bytes, b"\xffABC");
+    assert_eq!(observation.stderr.bytes, b"e\xfe");
+    assert!(observation.stdout.overflow && !observation.stderr.overflow);
+    assert!(observation.stdout.eof && observation.stderr.eof);
+}
+
+#[test]
+fn test_observed_deadline_preserves_channels_and_does_not_report_forced_status() {
+    let request = shell_request(r"printf '\377ABC!'; printf 'e\376' >&2; exec sleep 2");
+    let policy = WardenPolicy {
+        stdout_bytes: 5,
+        total_timeout: Duration::from_millis(500),
+        ..policy()
+    };
+    let failure =
+        runner_warden::capture_observed(&request, policy, Duration::from_secs(1), &warden_exe())
+            .unwrap_err();
+    assert!(matches!(
+        failure.cause,
+        WardenError::Deadline {
+            natural_status: None
+        }
+    ));
+    let observation = failure.observation;
+    assert!(observation.natural_status.is_none());
+    assert_eq!(observation.stdout.bytes, b"\xffABC!");
+    assert_eq!(observation.stderr.bytes, b"e\xfe");
+    assert!(!observation.stdout.overflow && !observation.stderr.overflow);
+}
+
+#[test]
+fn test_observed_request_executes_ordered_environment_removals() {
+    let base = shell_request(
+        r#"printf '%s/%s/%s' "${ADZE_WARDEN_A-unset}" "${ADZE_WARDEN_B-unset}" "${ADZE_WARDEN_C-unset}""#,
+    );
+    let request = WardenRequest {
+        program: base.program,
+        args: base.args,
+        cwd: base.cwd,
+        env: vec![
+            ("ADZE_WARDEN_A".into(), Some("first".into())),
+            ("ADZE_WARDEN_A".into(), None),
+            ("ADZE_WARDEN_B".into(), None),
+            ("ADZE_WARDEN_B".into(), Some("last".into())),
+            ("ADZE_WARDEN_C".into(), Some("".into())),
+        ],
+    };
+    let output =
+        runner_warden::capture_observed(&request, policy(), Duration::from_secs(1), &warden_exe())
+            .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"unset/last/");
+    assert!(output.owned_cleanup_receipt().is_some());
+}
+
+#[test]
+fn test_post_warden_drain_bounds_wait_for_terminal_eof() {
+    // A finite fixture holds the terminal pipe after its parent exits. No
+    // terminal or custody fact may be inferred from that parent's zero exit.
+    let dir = tempfile::tempdir().unwrap();
+    let helper = fake_warden(
+        &dir,
+        "#!/bin/sh\ncat <&3 >/dev/null\nprintf before\nsleep 2 &\nexit 0\n",
+    );
+    let start = Instant::now();
+    let failure = runner_warden::capture_observed(
+        &shell_request("unused"),
+        policy(),
+        Duration::from_millis(80),
+        &helper,
+    )
+    .unwrap_err();
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(matches!(failure.cause, WardenError::Protocol(_)));
+    assert!(failure.observation.natural_status.is_none());
+    assert_eq!(failure.observation.stdout.bytes, b"before");
+    assert!(!failure.observation.stdout.eof);
+}
+
+#[test]
+fn test_observed_request_larger_than_a_pipe_reaches_the_real_bootstrap() {
+    let mut request = shell_request(r#"printf '%s' "${#1}""#);
+    request
+        .args
+        .extend(["sh".into(), "x".repeat(96 * 1024).into()]);
+    let output = capture(request, policy()).unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"98304");
+}
+
+#[test]
+fn test_spawn_terminal_keeps_unknown_errno_and_refuses_contradictory_status() {
+    let mut terminal = Terminal {
+        kind: TerminalKind::SpawnFailed(None),
+        nonce: [3; 16],
+        leader_raw_status: None,
+        descendants_exhausted: true,
+        reaped_descendants: 0,
+    };
+    for errno in [None, Some(libc::EACCES), Some(libc::ENOENT)] {
+        terminal.kind = TerminalKind::SpawnFailed(errno);
+        let bytes = encode_terminal_for_test(&terminal);
+        assert_eq!(decode_terminal(&bytes, &terminal.nonce).unwrap(), terminal);
+    }
+    terminal.leader_raw_status = Some(0);
+    assert!(decode_terminal(&encode_terminal_for_test(&terminal), &terminal.nonce).is_err());
+}
+
+#[test]
+fn test_both_capture_limits_stop_finite_writer_and_reap_descendant() {
+    for channel in ["stdout", "stderr"] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            "sleep 3 & echo $! > child; printf 'e\\376' >&2; printf 'o\\377'; printf 'ABCDE' {}; sleep 3; touch finished",
+            if channel == "stdout" { "" } else { ">&2" }
+        );
+        let mut request = shell_request(&script);
+        request.cwd = Some(dir.path().into());
+        let begin = Instant::now();
+        let failure = runner_warden::capture_observed(
+            &request,
+            WardenPolicy {
+                stdout_bytes: 4,
+                stderr_bytes: 4,
+                ..policy()
+            },
+            Duration::from_millis(150),
+            &warden_exe(),
+        )
+        .unwrap_err();
+        assert!(begin.elapsed() < Duration::from_secs(2));
+        assert!(matches!(&failure.cause, WardenError::Limit(s) if s == channel));
+        let obs = failure.observation;
+        assert!(obs.natural_status.is_none());
+        assert_eq!(
+            obs.stdout.bytes,
+            if channel == "stdout" {
+                &b"o\xffAB"[..]
+            } else {
+                b"o\xff"
+            }
+        );
+        assert_eq!(
+            obs.stderr.bytes,
+            if channel == "stderr" {
+                &b"e\xfeAB"[..]
+            } else {
+                b"e\xfe"
+            }
+        );
+        let terminal = obs.terminal.unwrap();
+        assert!(terminal.descendants_exhausted && terminal.reaped_descendants >= 1);
+        assert_eq!(
+            terminal.kind,
+            TerminalKind::Stopped(obs.stop_requested.unwrap())
+        );
+        assert_not_running(read_pid(&dir.path().join("child")));
+        assert!(!dir.path().join("finished").exists());
+    }
+}
+
+#[test]
+fn test_requested_cancellation_before_and_after_launch_preserves_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = shell_request(
+        "sleep 3 & echo $! > child; printf ready; touch started; wait; touch finished",
+    );
+    request.cwd = Some(dir.path().into());
+    let flag = AtomicBool::new(true);
+    let run = || {
+        runner_warden::capture_cancellable(
+            &request,
+            policy(),
+            Duration::from_millis(200),
+            &warden_exe(),
+            &flag,
+        )
+    };
+    let unstarted = run().unwrap_err();
+    assert!(matches!(unstarted.cause, WardenError::Cancelled));
+    assert!(unstarted.observation.terminal.is_none());
+    assert!(!dir.path().join("started").exists());
+    flag.store(false, Ordering::Release);
+    let begin = Instant::now();
+    let failure = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !dir.path().join("started").exists() {
+                assert!(begin.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            flag.store(true, Ordering::Release);
+        });
+        run().unwrap_err()
+    });
+    assert!(begin.elapsed() < Duration::from_secs(2));
+    assert!(matches!(failure.cause, WardenError::Cancelled));
+    assert!(failure.observation.natural_status.is_none());
+    assert_eq!(failure.observation.stdout.bytes, b"ready");
+    let terminal = failure.observation.terminal.unwrap();
+    assert!(terminal.descendants_exhausted && terminal.reaped_descendants >= 1);
+    assert!(!dir.path().join("finished").exists());
+    assert_not_running(read_pid(&dir.path().join("child")));
+    assert!(
+        capture(shell_request("exit 0"), policy())
+            .unwrap()
+            .owned_cleanup_receipt()
+            .is_some()
+    );
+}
+
+#[test]
+fn test_drain_deadline_runs_from_leader_reap_while_warden_is_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(warden_exe(), dir.path().join("real-adze")).unwrap();
+    // This ordinary waiting shell keeps the two data pipes open until the real
+    // warden returns. The warden must settle the leader deadline on its own.
+    let relay = fake_warden(
+        &dir,
+        "#!/bin/sh\n\"$(dirname \"$0\")/real-adze\" \"$@\"\nexit $?\n",
+    );
+    let budget = Duration::from_millis(150);
+    let begin = Instant::now();
+    let failure = runner_warden::capture_observed(
+        &shell_request("printf out; printf err >&2; exit 7"),
+        policy(),
+        budget,
+        &relay,
+    )
+    .unwrap_err();
+    let elapsed = begin.elapsed();
+    assert!(
+        elapsed >= budget && elapsed < Duration::from_secs(2),
+        "{elapsed:?}"
+    );
+    assert!(
+        matches!(failure.cause, WardenError::DrainDeadline),
+        "{failure:?}"
+    );
+    let obs = failure.observation;
+    assert_eq!(obs.natural_status.unwrap().code(), Some(7));
+    assert_eq!(obs.stdout.bytes, b"out");
+    assert_eq!(obs.stderr.bytes, b"err");
+    let terminal = obs.terminal.unwrap();
+    assert_eq!(
+        terminal.kind,
+        TerminalKind::Stopped(runner_warden::StopReason::DrainDeadline)
+    );
+    assert!(terminal.descendants_exhausted);
+}
+
+#[test]
+fn test_observed_limit_survives_helper_cleanup_timeout() {
+    let temp = tempfile::tempdir().unwrap();
+    let helper = fake_warden(
+        &temp,
+        "#!/bin/sh\nprintf abcde\nprintf err >&2\nexec sleep 3\n",
+    );
+    let limits = WardenPolicy {
+        stdout_bytes: 4,
+        cleanup_timeout: Duration::from_millis(50),
+        ..policy()
+    };
+    let failure = runner_warden::capture_observed(
+        &shell_request("true"),
+        limits,
+        Duration::from_millis(200),
+        &helper,
+    )
+    .unwrap_err();
+    assert!(matches!(&failure.cause, WardenError::Limit(channel) if channel == "stdout"));
+    let obs = failure.observation;
+    assert!(matches!(
+        obs.cleanup_problem,
+        Some(WardenError::Protocol(_))
+    ));
+    assert!(obs.helper_reaped && obs.terminal.is_none() && obs.natural_status.is_none());
+    assert_eq!(obs.stdout.bytes, b"abcd");
+    assert_eq!(obs.stderr.bytes, b"err");
+}

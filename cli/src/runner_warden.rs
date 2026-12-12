@@ -45,13 +45,15 @@ use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
 use std::io::{Read, Write};
 #[cfg(target_os = "linux")]
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsFd, FromRawFd};
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
@@ -88,6 +90,38 @@ const KIND_NATURAL: u32 = 1;
 const KIND_DEADLINE: u32 = 2;
 const KIND_FAILED: u32 = 3;
 const KIND_SPAWN_FAILED: u32 = 4;
+const KIND_SPAWN_ERRNO: u32 = 5;
+const REQUEST_WITH_ENV_CHANGES: u32 = 2;
+const REQUEST_WITH_CONTROL: u32 = 3;
+const LIVE_MODE: &str = "__adze_warden_v2";
+const PIPES_DRAINED: u8 = 1;
+
+/// A single stop decision, issued by the parent or the warden watching its deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum StopReason {
+    StdoutLimit = 6,
+    StderrLimit = 7,
+    Requested = 8,
+    DrainDeadline = 9,
+    ReadFailure = 10,
+    TotalDeadline = 11,
+}
+
+impl StopReason {
+    fn decode(tag: u32) -> Option<Self> {
+        [
+            Self::StdoutLimit,
+            Self::StderrLimit,
+            Self::Requested,
+            Self::DrainDeadline,
+            Self::ReadFailure,
+            Self::TotalDeadline,
+        ]
+        .into_iter()
+        .find(|r| *r as u32 == tag)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WardenPolicy {
@@ -99,14 +133,34 @@ pub(crate) struct WardenPolicy {
 
 /// Explicit leader request. `Command` cannot be introspected losslessly, so
 /// the warden boundary owns this representation, mirroring the Windows
-/// bootstrap request. Environment is inherited plus these ordered sets; the
+/// bootstrap request. Environment is inherited plus ordered changes; the
 /// warden mode arguments and nonce never reach the leader.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WardenRequest {
+pub(crate) struct WardenRequest<V = OsString> {
     pub(crate) program: OsString,
     pub(crate) args: Vec<OsString>,
-    pub(crate) env: Vec<(OsString, OsString)>,
+    pub(crate) env: Vec<(OsString, V)>,
     pub(crate) cwd: Option<PathBuf>,
+}
+
+/// The existing CLI uses only sets. Journal consumers can also remove a key.
+#[cfg(target_os = "linux")]
+pub(crate) trait EnvironmentValue {
+    fn value(&self) -> Option<&OsStr>;
+}
+
+#[cfg(target_os = "linux")]
+impl EnvironmentValue for OsString {
+    fn value(&self) -> Option<&OsStr> {
+        Some(self.as_os_str())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl EnvironmentValue for Option<OsString> {
+    fn value(&self) -> Option<&OsStr> {
+        self.as_deref()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +168,8 @@ pub(crate) enum TerminalKind {
     Natural,
     Deadline,
     Failed,
-    SpawnFailed,
+    SpawnFailed(Option<i32>),
+    Stopped(StopReason),
 }
 
 /// The single terminal fact a warden may report. `leader_raw_status` is the
@@ -195,6 +250,12 @@ pub(crate) enum WardenError {
     Unsupported,
     Setup(String),
     Spawn(io::Error),
+    LeaderSpawn(io::Error),
+    InvalidInput(io::Error),
+    Read(&'static str, io::Error),
+    Transport(&'static str, io::Error),
+    DrainDeadline,
+    Cancelled,
     Protocol(String),
     Limit(String),
     Deadline { natural_status: Option<ExitStatus> },
@@ -210,6 +271,14 @@ impl fmt::Display for WardenError {
             }
             Self::Setup(message) => write!(f, "warden setup failed: {message}"),
             Self::Spawn(error) => write!(f, "warden could not start: {error}"),
+            Self::InvalidInput(error) => write!(f, "invalid warden request: {error}"),
+            Self::LeaderSpawn(error) => write!(f, "warden could not start the leader: {error}"),
+            Self::Transport(stage, error) => write!(f, "warden {stage} failed: {error}"),
+            Self::Read(channel, error) => write!(f, "warden {channel} read failed: {error}"),
+            Self::Cancelled => f.write_str("warden cancellation requested"),
+            Self::DrainDeadline => {
+                f.write_str("warden output pipes did not reach EOF within the drain budget")
+            }
             Self::Protocol(message) => write!(f, "warden terminal protocol failed: {message}"),
             Self::Limit(channel) => write!(f, "warden {channel} exceeded its capture limit"),
             Self::Deadline { .. } => {
@@ -223,7 +292,18 @@ impl fmt::Display for WardenError {
     }
 }
 
-impl std::error::Error for WardenError {}
+impl std::error::Error for WardenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spawn(error)
+            | Self::InvalidInput(error)
+            | Self::LeaderSpawn(error)
+            | Self::Read(_, error)
+            | Self::Transport(_, error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 fn invalid(message: &str) -> WardenError {
     WardenError::Protocol(message.to_string())
@@ -247,7 +327,9 @@ fn encode_terminal(terminal: &Terminal) -> [u8; FRAME_BYTES] {
             TerminalKind::Natural => KIND_NATURAL,
             TerminalKind::Deadline => KIND_DEADLINE,
             TerminalKind::Failed => KIND_FAILED,
-            TerminalKind::SpawnFailed => KIND_SPAWN_FAILED,
+            TerminalKind::Stopped(reason) => reason as u32,
+            TerminalKind::SpawnFailed(None) => KIND_SPAWN_FAILED,
+            TerminalKind::SpawnFailed(Some(_)) => KIND_SPAWN_ERRNO,
         }
         .to_le_bytes(),
     );
@@ -256,6 +338,9 @@ fn encode_terminal(terminal: &Terminal) -> [u8; FRAME_BYTES] {
     frame[36..40].copy_from_slice(&u32::from(terminal.leader_raw_status.is_some()).to_le_bytes());
     frame[40..44].copy_from_slice(&u32::from(terminal.descendants_exhausted).to_le_bytes());
     frame[44..48].copy_from_slice(&terminal.reaped_descendants.to_le_bytes());
+    if let TerminalKind::SpawnFailed(Some(errno)) = terminal.kind {
+        frame[48..52].copy_from_slice(&errno.to_le_bytes());
+    }
     let sum = checksum(&frame[..68]);
     frame[68..72].copy_from_slice(&sum.to_le_bytes());
     frame
@@ -286,19 +371,27 @@ pub(crate) fn decode_terminal(
     if checksum(&bytes[..68]) != u32::from_le_bytes(bytes[68..72].try_into().expect("checksum")) {
         return Err(invalid("terminal frame checksum mismatch"));
     }
-    if bytes[48..68].iter().any(|byte| *byte != 0) {
+    if bytes[52..68].iter().any(|byte| *byte != 0) {
         return Err(invalid("terminal frame reserved bytes are nonzero"));
     }
     let nonce: [u8; 16] = bytes[16..32].try_into().expect("nonce");
     if &nonce != expected_nonce {
         return Err(invalid("terminal frame nonce mismatch"));
     }
-    let kind = match u32::from_le_bytes(bytes[12..16].try_into().expect("kind")) {
+    let tag = u32::from_le_bytes(bytes[12..16].try_into().expect("kind"));
+    let errno = i32::from_le_bytes(bytes[48..52].try_into().expect("errno"));
+    if (tag == KIND_SPAWN_ERRNO && errno <= 0) || (tag != KIND_SPAWN_ERRNO && errno != 0) {
+        return Err(invalid("unexpected terminal spawn errno"));
+    }
+    let kind = match tag {
         KIND_NATURAL => TerminalKind::Natural,
         KIND_DEADLINE => TerminalKind::Deadline,
         KIND_FAILED => TerminalKind::Failed,
-        KIND_SPAWN_FAILED => TerminalKind::SpawnFailed,
-        _ => return Err(invalid("terminal frame kind is unknown")),
+        KIND_SPAWN_FAILED => TerminalKind::SpawnFailed(None),
+        KIND_SPAWN_ERRNO => TerminalKind::SpawnFailed(Some(errno)),
+        tag => TerminalKind::Stopped(
+            StopReason::decode(tag).ok_or_else(|| invalid("terminal frame kind is unknown"))?,
+        ),
     };
     let has_status = match u32::from_le_bytes(bytes[36..40].try_into().expect("has status")) {
         0 => false,
@@ -310,6 +403,11 @@ pub(crate) fn decode_terminal(
         1 => true,
         _ => return Err(invalid("terminal frame exhaustion flag is invalid")),
     };
+    if matches!(kind, TerminalKind::SpawnFailed(_))
+        && (has_status || !exhausted || bytes[32..36] != [0; 4] || bytes[44..48] != [0; 4])
+    {
+        return Err(invalid("contradictory spawn failure terminal"));
+    }
     Ok(Terminal {
         kind,
         nonce,
@@ -336,22 +434,27 @@ pub(crate) fn bootstrap_if_requested() -> Option<Result<i32, WardenError>> {
 
 #[cfg(target_os = "linux")]
 struct RequestCodec {
-    request: WardenRequest,
+    request: WardenRequest<Option<OsString>>,
     nonce: [u8; 16],
     total_timeout: Duration,
     cleanup_timeout: Duration,
+    drain_timeout: Option<Duration>,
 }
 
 #[cfg(target_os = "linux")]
 fn encode_request(
-    request: &WardenRequest,
+    request: &WardenRequest<impl EnvironmentValue>,
     nonce: &[u8; 16],
     policy: WardenPolicy,
+    drain_timeout: Duration,
 ) -> Result<Vec<u8>, WardenError> {
     fn put_string(out: &mut Vec<u8>, value: &OsStr) -> Result<(), WardenError> {
         let bytes = value.as_bytes();
         if bytes.contains(&0) {
-            return Err(invalid("request strings cannot contain NUL"));
+            return Err(WardenError::InvalidInput(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "request strings cannot contain NUL",
+            )));
         }
         let len = u32::try_from(bytes.len()).map_err(|_| invalid("request string overflow"))?;
         out.extend_from_slice(&len.to_le_bytes());
@@ -363,11 +466,14 @@ fn encode_request(
     }
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(REQUEST_MAGIC);
-    out.extend_from_slice(&REQUEST_VERSION.to_le_bytes());
+    out.extend_from_slice(&REQUEST_WITH_CONTROL.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(nonce);
     out.extend_from_slice(&policy.total_timeout.as_millis().to_le_bytes());
     out.extend_from_slice(&policy.cleanup_timeout.as_millis().to_le_bytes());
+    let nanos =
+        u64::try_from(drain_timeout.as_nanos()).map_err(|_| invalid("drain duration overflow"))?;
+    out.extend_from_slice(&nanos.to_le_bytes());
     put_string(&mut out, request.program.as_os_str())?;
     out.extend_from_slice(
         &u32::try_from(request.args.len())
@@ -384,7 +490,10 @@ fn encode_request(
     );
     for (key, value) in &request.env {
         put_string(&mut out, key)?;
-        put_string(&mut out, value)?;
+        out.extend_from_slice(&u32::from(value.value().is_some()).to_le_bytes());
+        if let Some(value) = value.value() {
+            put_string(&mut out, value)?;
+        }
     }
     out.extend_from_slice(&u32::from(request.cwd.is_some()).to_le_bytes());
     if let Some(cwd) = &request.cwd {
@@ -431,7 +540,11 @@ fn decode_request(bytes: &[u8]) -> Result<RequestCodec, WardenError> {
     if bytes.len() < 16 || &bytes[0..8] != REQUEST_MAGIC {
         return Err(invalid("request magic mismatch"));
     }
-    if u32::from_le_bytes(bytes[8..12].try_into().expect("version")) != REQUEST_VERSION {
+    let version = u32::from_le_bytes(bytes[8..12].try_into().expect("version"));
+    if !matches!(
+        version,
+        REQUEST_VERSION | REQUEST_WITH_ENV_CHANGES | REQUEST_WITH_CONTROL
+    ) {
         return Err(invalid("request version mismatch"));
     }
     if u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize != bytes.len() {
@@ -441,6 +554,15 @@ fn decode_request(bytes: &[u8]) -> Result<RequestCodec, WardenError> {
     let nonce: [u8; 16] = reader.take(16)?.try_into().expect("nonce");
     let total_ms = u128::from_le_bytes(reader.take(16)?.try_into().expect("total"));
     let cleanup_ms = u128::from_le_bytes(reader.take(16)?.try_into().expect("cleanup"));
+    let drain_timeout = if version == REQUEST_WITH_CONTROL {
+        let nanos = u64::from_le_bytes(reader.take(8)?.try_into().expect("drain"));
+        if nanos == 0 {
+            return Err(invalid("zero drain budget"));
+        }
+        Some(Duration::from_nanos(nanos))
+    } else {
+        None
+    };
     let program = reader.string()?;
     let argc = reader.number()? as usize;
     if argc > (bytes.len() - reader.offset) / 4 {
@@ -456,7 +578,17 @@ fn decode_request(bytes: &[u8]) -> Result<RequestCodec, WardenError> {
     }
     let mut env = Vec::new();
     for _ in 0..envc {
-        env.push((reader.string()?, reader.string()?));
+        let key = reader.string()?;
+        let value = if version == REQUEST_VERSION {
+            Some(reader.string()?)
+        } else {
+            match reader.number()? {
+                0 => None,
+                1 => Some(reader.string()?),
+                _ => return Err(invalid("unknown request environment operation")),
+            }
+        };
+        env.push((key, value));
     }
     let cwd = match reader.number()? {
         0 => None,
@@ -474,6 +606,7 @@ fn decode_request(bytes: &[u8]) -> Result<RequestCodec, WardenError> {
             cwd,
         },
         nonce,
+        drain_timeout,
         total_timeout: Duration::from_millis(
             u64::try_from(total_ms).map_err(|_| invalid("request deadline overflow"))?,
         ),
@@ -702,8 +835,70 @@ fn kill_custody_targets(warden_pid: i32, leader: Option<ProcIdentity>) -> bool {
     healthy
 }
 
+/// The helper owns the read end on stdin; the external leader gets null stdin.
+/// Stop and EOF acknowledgement use the same private ordered pipe. Neither
+/// elapsed time nor a control message attests to descendant exhaustion.
 #[cfg(target_os = "linux")]
-fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
+struct ControlReader {
+    input: std::fs::File,
+    drained: bool,
+    stop: Option<StopReason>,
+}
+
+#[cfg(target_os = "linux")]
+impl ControlReader {
+    fn poll(&mut self) -> Result<(), WardenError> {
+        let mut buf = [0u8; 4];
+        match self.input.read(&mut buf) {
+            Ok(0) => {
+                self.stop.get_or_insert(StopReason::Requested);
+            }
+            Ok(n) => {
+                for &tag in &buf[..n] {
+                    if tag == PIPES_DRAINED && !self.drained {
+                        self.drained = true;
+                    } else if let Some(r) = StopReason::decode(tag.into())
+                        && self.stop.is_none()
+                        && r != StopReason::DrainDeadline
+                    {
+                        self.stop = Some(r);
+                    } else {
+                        return Err(invalid("invalid or duplicate warden control"));
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(WardenError::Read("control", e)),
+        }
+        Ok(())
+    }
+}
+
+/// Give the leader the original output descriptors. The helper must release
+/// its own copies, so the parent can positively observe both EOFs while the
+/// helper is still alive and verifying cleanup.
+#[cfg(target_os = "linux")]
+fn transfer_output(command: &mut Command) -> io::Result<()> {
+    let out = std::io::stdout().as_fd().try_clone_to_owned()?;
+    let err = std::io::stderr().as_fd().try_clone_to_owned()?;
+    let null = std::fs::OpenOptions::new().write(true).open("/dev/null")?;
+    use std::os::fd::AsRawFd;
+    for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: only this fresh helper's standard output descriptors change.
+        if unsafe { libc::dup2(null.as_raw_fd(), fd) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    command.stdout(out).stderr(err);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn warden_entry(request_fd: i32, terminal_fd: i32, live: bool) -> Result<i32, WardenError> {
     // Reject unopened FDs without taking ownership of them: wrapping an
     // invalid FD in File would abort on drop instead of reporting setup.
     // SAFETY: fcntl only queries the descriptor flags.
@@ -732,6 +927,25 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
         return Err(invalid("request exceeds its byte limit"));
     }
     let codec = decode_request(&bytes)?;
+    if live != codec.drain_timeout.is_some() {
+        return Err(invalid("request/bootstrap control version mismatch"));
+    }
+    let mut control = if live {
+        let input = std::fs::File::from(
+            std::io::stdin()
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(|e| WardenError::Read("control", e))?,
+        );
+        nonblocking(&input).map_err(|e| WardenError::Read("control", e))?;
+        Some(ControlReader {
+            input,
+            drained: false,
+            stop: None,
+        })
+    } else {
+        None
+    };
     // SAFETY: terminal_fd was inherited exactly as declared and is owned here.
     let mut terminal_file = unsafe { std::fs::File::from_raw_fd(terminal_fd) };
     // The leader must not inherit the terminal write end: it could hold the
@@ -783,7 +997,10 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
         .stderr(Stdio::inherit())
         .process_group(0);
     for (key, value) in &request.env {
-        command.env(key, value);
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
     }
     if let Some(cwd) = &request.cwd {
         command.current_dir(cwd);
@@ -797,14 +1014,26 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
             Ok(())
         });
     }
+    if let Some(c) = &mut control {
+        c.poll()?;
+        if let Some(stop) = c.stop {
+            write_terminal(
+                &mut terminal_file,
+                &failed(TerminalKind::Stopped(stop), true),
+            )?;
+            return Ok(0);
+        }
+        transfer_output(&mut command).map_err(|e| WardenError::Setup(e.to_string()))?;
+    }
     let mut leader = match command.spawn() {
         Ok(leader) => leader,
         Err(error) => {
-            let _ = error;
-            write_terminal(&mut terminal_file, &failed(TerminalKind::SpawnFailed, true))?;
+            let kind = TerminalKind::SpawnFailed(error.raw_os_error());
+            write_terminal(&mut terminal_file, &failed(kind, true))?;
             return Ok(0);
         }
     };
+    drop(command);
     let leader_pid = leader.id() as i32;
     let leader_identity = proc_identity(leader_pid);
     // Fail closed when pidfd custody is unavailable for a live leader:
@@ -820,6 +1049,8 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
     let started = Instant::now();
     let total_deadline = started.checked_add(codec.total_timeout);
     let mut leader_raw: Option<i32> = None;
+    let mut natural_status = None;
+    let mut drain_deadline = None;
     let mut reaped: u32 = 0;
     let mut kind = TerminalKind::Natural;
     let mut cleanup_deadline: Option<Instant> = None;
@@ -831,13 +1062,22 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
         // The reap loop itself is the exhaustion probe: a second wait call
         // could consume a descendant without counting it.
         let mut reap_echild = false;
-        loop {
+        for _ in 0..128 {
             let mut status: std::ffi::c_int = 0;
             // SAFETY: status is writable; -1 selects any child.
             let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG | libc::__WALL) };
             if pid > 0 {
+                if !libc::WIFEXITED(status) && !libc::WIFSIGNALED(status) {
+                    continue;
+                }
                 if pid == leader_pid {
                     leader_raw = Some(status);
+                    if kind == TerminalKind::Natural {
+                        natural_status = Some(status);
+                        drain_deadline = codec
+                            .drain_timeout
+                            .and_then(|budget| Instant::now().checked_add(budget));
+                    }
                 } else {
                     reaped = reaped.saturating_add(1);
                 }
@@ -854,23 +1094,34 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
             break; // ECHILD: no children remain at this instant.
         }
         let now = Instant::now();
+        if let Some(c) = &mut control {
+            // A late EOF acknowledgement cannot restart an expired clock.
+            if kind == TerminalKind::Natural
+                && !c.drained
+                && drain_deadline.is_some_and(|end| now >= end)
+            {
+                kind = TerminalKind::Stopped(StopReason::DrainDeadline);
+            }
+            if c.poll().is_err() {
+                if kind == TerminalKind::Natural {
+                    kind = TerminalKind::Failed;
+                }
+            } else if kind == TerminalKind::Natural
+                && let Some(reason) = c.stop
+            {
+                kind = TerminalKind::Stopped(reason);
+            }
+        }
         if leader_raw.is_none()
             && kind == TerminalKind::Natural
             && total_deadline.is_some_and(|deadline| now >= deadline)
         {
             kind = TerminalKind::Deadline;
-            if !kill_custody_targets(warden_pid, leader_identity) {
-                custody_degraded = true;
-            }
-            cleanup_deadline = now.checked_add(codec.cleanup_timeout);
         }
-        if leader_raw.is_some() && cleanup_deadline.is_none() {
-            if !kill_custody_targets(warden_pid, leader_identity) {
-                custody_degraded = true;
+        if leader_raw.is_some() || kind != TerminalKind::Natural {
+            if cleanup_deadline.is_none() {
+                cleanup_deadline = now.checked_add(codec.cleanup_timeout);
             }
-            cleanup_deadline = now.checked_add(codec.cleanup_timeout);
-        }
-        if leader_raw.is_some() || kind == TerminalKind::Deadline {
             if !kill_custody_targets(warden_pid, leader_identity) {
                 custody_degraded = true;
             }
@@ -882,12 +1133,15 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
                 let since = empty_since.get_or_insert(now);
                 if now.duration_since(*since) >= Duration::from_millis(25) {
                     exhausted = true;
-                    break;
+                    if kind != TerminalKind::Natural || control.as_ref().is_none_or(|c| c.drained) {
+                        break;
+                    }
                 }
             } else {
+                exhausted = false;
                 empty_since = None;
             }
-            if cleanup_deadline.is_some_and(|deadline| now >= deadline) {
+            if !exhausted && cleanup_deadline.is_some_and(|deadline| now >= deadline) {
                 break;
             }
         }
@@ -906,7 +1160,7 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
     let terminal = Terminal {
         kind,
         nonce: codec.nonce,
-        leader_raw_status: leader_raw,
+        leader_raw_status: if live { natural_status } else { leader_raw },
         descendants_exhausted: exhausted,
         reaped_descendants: reaped,
     };
@@ -920,7 +1174,9 @@ fn warden_entry(request_fd: i32, terminal_fd: i32) -> Result<i32, WardenError> {
 #[cfg(target_os = "linux")]
 pub(crate) fn bootstrap_if_requested() -> Option<Result<i32, WardenError>> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(WARDEN_MODE)) {
+    let mode = args.next()?;
+    let live = mode == LIVE_MODE;
+    if !live && mode != WARDEN_MODE {
         return None;
     }
     Some((|| {
@@ -936,7 +1192,7 @@ pub(crate) fn bootstrap_if_requested() -> Option<Result<i32, WardenError>> {
                 "unexpected or aliased warden arguments".to_string(),
             ));
         }
-        warden_entry(request_fd, terminal_fd)
+        warden_entry(request_fd, terminal_fd, live)
     })())
 }
 
@@ -959,59 +1215,252 @@ fn pipe_cloexec() -> Result<(i32, i32), WardenError> {
     Ok((fds[0], fds[1]))
 }
 
-#[cfg(target_os = "linux")]
-fn read_bounded<R: Read + Send + 'static>(
-    reader: R,
-    limit: usize,
-) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
-    std::thread::spawn(move || {
-        let mut reader = reader;
-        let mut stored = Vec::new();
-        let mut overflow = false;
-        let mut buffer = [0u8; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => {
-                    let keep = (limit - stored.len().min(limit)).min(count);
-                    stored.extend_from_slice(&buffer[..keep]);
-                    if stored.len() + (count - keep) > limit && count > keep {
-                        overflow = true;
-                    }
-                    if count > keep {
-                        overflow = true;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-        (stored, overflow)
-    })
+/// Bytes read before success or failure. EOF and overflow are independent:
+/// a prefix is useful evidence even if the warden or terminal was lost.
+#[derive(Debug, Default)]
+pub(crate) struct CapturedChannel {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) overflow: bool,
+    pub(crate) eof: bool,
+    pub(crate) read_error: Option<io::Error>,
 }
 
-/// Capture one leader under a dedicated descendant warden. Success requires
-/// a natural leader status, verified descendant exhaustion, exactly one
-/// terminal frame followed by EOF, and a clean warden exit.
+#[cfg(target_os = "linux")]
+impl CapturedChannel {
+    // One turn per pipe prevents a continuously writable pipe from delaying
+    // the other pipe, the deadline check or observation of warden exit.
+    fn read_turn(&mut self, pipe: &mut impl Read, limit: usize) -> bool {
+        if self.eof || self.read_error.is_some() {
+            return false;
+        }
+        let mut progress = false;
+        let mut buffer = [0u8; 8192];
+        for _ in 0..8 {
+            match pipe.read(&mut buffer) {
+                Ok(0) => {
+                    self.eof = true;
+                    return true;
+                }
+                Ok(n) => {
+                    progress = true;
+                    let keep = n.min(limit - self.bytes.len());
+                    self.bytes.extend_from_slice(&buffer[..keep]);
+                    self.overflow |= keep < n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    self.read_error = Some(e);
+                    return true;
+                }
+            }
+        }
+        progress
+    }
+
+    fn finished(&self) -> bool {
+        self.eof || self.read_error.is_some()
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WardenObservation {
+    pub(crate) terminal: Option<Terminal>,
+    pub(crate) helper_reaped: bool,
+    pub(crate) helper_cleanup_error: Option<io::Error>,
+    pub(crate) cleanup_problem: Option<WardenError>,
+    pub(crate) stop_requested: Option<StopReason>,
+    pub(crate) natural_status: Option<ExitStatus>,
+    pub(crate) stdout: CapturedChannel,
+    pub(crate) stderr: CapturedChannel,
+}
+
+#[derive(Debug)]
+pub(crate) struct ObservedFailure {
+    pub(crate) cause: WardenError,
+    pub(crate) observation: WardenObservation,
+}
+
+#[cfg(target_os = "linux")]
+fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    Ok(fcntl_setfl(pipe, fcntl_getfl(pipe)? | OFlags::NONBLOCK)?)
+}
+
+/// Last resort for failed bootstrap or an unresponsive helper. Reaping this
+/// direct child alone does not attest to cleanup of its descendants.
+#[cfg(target_os = "linux")]
+fn stop_helper(child: &mut std::process::Child, observation: &mut WardenObservation) {
+    let end = Instant::now() + Duration::from_millis(100);
+    observation.helper_cleanup_error = child.kill().err();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                observation.helper_reaped = true;
+                break;
+            }
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(1)),
+            Ok(None) => {
+                observation.helper_cleanup_error.get_or_insert_with(|| {
+                    io::Error::new(io::ErrorKind::TimedOut, "warden reap not confirmed")
+                });
+                break;
+            }
+            Err(e) => {
+                observation.helper_cleanup_error.get_or_insert(e);
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn stop_error(reason: StopReason, observation: &mut WardenObservation) -> WardenError {
+    match reason {
+        StopReason::StdoutLimit => WardenError::Limit("stdout".into()),
+        StopReason::StderrLimit => WardenError::Limit("stderr".into()),
+        StopReason::Requested => WardenError::Cancelled,
+        StopReason::DrainDeadline => WardenError::DrainDeadline,
+        StopReason::TotalDeadline => WardenError::Deadline {
+            natural_status: observation.natural_status,
+        },
+        StopReason::ReadFailure => {
+            if let Some(e) = observation.stdout.read_error.take() {
+                WardenError::Read("stdout", e)
+            } else if let Some(e) = observation.stderr.read_error.take() {
+                WardenError::Read("stderr", e)
+            } else {
+                invalid("missing read failure")
+            }
+        }
+    }
+}
+
+/// Keep the existing CLI caller and its typed primary error.
 #[cfg(target_os = "linux")]
 pub(crate) fn capture_with_warden(
     request: &WardenRequest,
     policy: WardenPolicy,
     warden_exe: &Path,
 ) -> Result<WardenOutput, WardenError> {
+    capture_observed(request, policy, Duration::from_secs(2), warden_exe)
+        .map_err(|failure| failure.cause)
+}
+
+/// The helper starts the drain clock when it reaps the natural leader.
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_observed(
+    request: &WardenRequest<impl EnvironmentValue>,
+    policy: WardenPolicy,
+    drain_timeout: Duration,
+    warden_exe: &Path,
+) -> Result<WardenOutput, Box<ObservedFailure>> {
+    capture_cancellable(
+        request,
+        policy,
+        drain_timeout,
+        warden_exe,
+        &AtomicBool::new(false),
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_cancellable(
+    request: &WardenRequest<impl EnvironmentValue>,
+    policy: WardenPolicy,
+    drain_timeout: Duration,
+    warden_exe: &Path,
+    cancelled: &AtomicBool,
+) -> Result<WardenOutput, Box<ObservedFailure>> {
+    capture_polling(request, policy, drain_timeout, warden_exe, || {
+        cancelled.load(Ordering::Acquire)
+    })
+}
+
+/// Sample a caller-owned cancellation source on the parent thread. The
+/// helper, deadline, stop channel and exhaustion protocol are unchanged.
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_polling(
+    request: &WardenRequest<impl EnvironmentValue>,
+    policy: WardenPolicy,
+    drain_timeout: Duration,
+    warden_exe: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<WardenOutput, Box<ObservedFailure>> {
+    let mut observation = WardenObservation::default();
+    capture_inner(
+        request,
+        policy,
+        drain_timeout,
+        warden_exe,
+        cancelled,
+        &mut observation,
+    )
+    .map_err(|mut cause| {
+        // Once a stop has been requested, a subsequent transport or
+        // exhaustion problem is a separate fact, not a new primary cause.
+        if observation.stop_requested == Some(StopReason::Requested) {
+            if !matches!(cause, WardenError::Cancelled) {
+                observation.cleanup_problem = Some(cause);
+                cause = WardenError::Cancelled;
+            } else if observation
+                .terminal
+                .as_ref()
+                .is_some_and(|t| !t.descendants_exhausted)
+            {
+                observation.cleanup_problem = Some(WardenError::NotExhausted);
+            }
+        }
+        Box::new(ObservedFailure { cause, observation })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn capture_inner(
+    request: &WardenRequest<impl EnvironmentValue>,
+    policy: WardenPolicy,
+    drain_timeout: Duration,
+    warden_exe: &Path,
+    cancelled: impl Fn() -> bool,
+    observation: &mut WardenObservation,
+) -> Result<WardenOutput, WardenError> {
+    if drain_timeout.is_zero() || Instant::now().checked_add(drain_timeout).is_none() {
+        return Err(WardenError::Setup(
+            "invalid post-warden drain budget".into(),
+        ));
+    }
     if policy.total_timeout.is_zero() || policy.cleanup_timeout.is_zero() {
         return Err(WardenError::Setup(
             "warden policy deadlines must be finite and nonzero".to_string(),
         ));
     }
+    if cancelled() {
+        observation.stop_requested = Some(StopReason::Requested);
+        return Err(WardenError::Cancelled);
+    }
+    let start = Instant::now();
+    let total_end = start
+        .checked_add(policy.total_timeout)
+        .ok_or_else(|| invalid("total deadline overflow"))?;
+    let mut parent_deadline = start
+        .checked_add(
+            policy
+                .total_timeout
+                .saturating_add(policy.cleanup_timeout)
+                .saturating_add(Duration::from_secs(5)),
+        )
+        .ok_or_else(|| WardenError::Setup("warden deadline overflow".to_string()))?;
     let nonce = nonce()?;
-    let request_bytes = encode_request(request, &nonce, policy)?;
+    let request_bytes = encode_request(request, &nonce, policy, drain_timeout)?;
+    let (control_read, mut control_write) =
+        std::io::pipe().map_err(|e| WardenError::Setup(e.to_string()))?;
+    nonblocking(&control_write).map_err(|e| WardenError::Setup(e.to_string()))?;
     let (request_read, request_write) = pipe_cloexec()?;
     let (terminal_read, terminal_write) = pipe_cloexec()?;
     let mut command = Command::new(warden_exe);
     command
-        .args([WARDEN_MODE, "3", "4"])
-        .stdin(Stdio::null())
+        .args([LIVE_MODE, "3", "4"])
+        .stdin(control_read)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -1080,157 +1529,291 @@ pub(crate) fn capture_with_warden(
         libc::close(request_read);
         libc::close(terminal_write);
     }
-    let stdout_pipe = warden.stdout.take().expect("warden stdout is piped");
-    let stderr_pipe = warden.stderr.take().expect("warden stderr is piped");
-    // SAFETY: terminal_read becomes an owned file for the reader thread.
-    let terminal_pipe = unsafe { std::fs::File::from_raw_fd(terminal_read) };
-    let stdout_thread = read_bounded(stdout_pipe, policy.stdout_bytes);
-    let stderr_thread = read_bounded(stderr_pipe, policy.stderr_bytes);
-    let (terminal_sender, terminal_receiver) = std::sync::mpsc::channel::<Vec<u8>>();
-    let terminal_thread = std::thread::spawn(move || {
-        let mut pipe = terminal_pipe;
-        let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
-        let _ = terminal_sender.send(bytes);
-    });
-    // SAFETY: request_write becomes an owned file and is closed by dropping.
-    let mut request_pipe = unsafe { std::fs::File::from_raw_fd(request_write) };
-    let write_result = request_pipe.write_all(&request_bytes);
-    drop(request_pipe);
-    if let Err(error) = write_result {
-        let _ = warden.kill();
-        let _ = warden.wait();
-        // Do not join the reader threads: an escaped descendant may hold a
-        // pipe write end open, so a reader may never see EOF. Dropping the
-        // handles detaches them and returns the error promptly.
-        drop(stdout_thread);
-        drop(stderr_thread);
-        drop(terminal_thread);
+    // Own every parent endpoint before fallible setup. A setup failure closes
+    // the request pipe before any leader request can have been delivered.
+    let mut stdout_pipe = warden.stdout.take().expect("warden stdout is piped");
+    let mut stderr_pipe = warden.stderr.take().expect("warden stderr is piped");
+    // SAFETY: these are the parent's two remaining private pipe ends.
+    let mut terminal_pipe = unsafe { std::fs::File::from_raw_fd(terminal_read) };
+    let request_pipe = unsafe { std::fs::File::from_raw_fd(request_write) };
+    if let Err(error) = nonblocking(&stdout_pipe)
+        .and_then(|()| nonblocking(&stderr_pipe))
+        .and_then(|()| nonblocking(&terminal_pipe))
+        .and_then(|()| nonblocking(&request_pipe))
+    {
+        drop(request_pipe);
+        stop_helper(&mut warden, observation);
         return Err(WardenError::Setup(error.to_string()));
     }
-    let parent_deadline = Instant::now()
-        .checked_add(
-            policy
-                .total_timeout
-                .saturating_add(policy.cleanup_timeout)
-                .saturating_add(Duration::from_secs(5)),
-        )
-        .ok_or_else(|| WardenError::Setup("warden deadline overflow".to_string()))?;
+    let mut request_pipe = Some(request_pipe);
+    let mut remaining = request_bytes.as_slice();
+    let mut frame = CapturedChannel::default();
+    let mut pump = |observation: &mut WardenObservation, frame: &mut CapturedChannel| {
+        let out = observation
+            .stdout
+            .read_turn(&mut stdout_pipe, policy.stdout_bytes);
+        let err = observation
+            .stderr
+            .read_turn(&mut stderr_pipe, policy.stderr_bytes);
+        let terminal = frame.read_turn(&mut terminal_pipe, FRAME_BYTES);
+        out || err || terminal
+    };
+    let mut drained_sent = false;
+    let mut stop_sent = false;
     let warden_status = loop {
+        let mut advanced = pump(observation, &mut frame);
+        if let Some(pipe) = &mut request_pipe {
+            match pipe.write(remaining) {
+                Ok(0) => {
+                    stop_helper(&mut warden, observation);
+                    return Err(invalid("warden request write made no progress"));
+                }
+                Ok(n) => {
+                    advanced = true;
+                    remaining = &remaining[n..];
+                    if remaining.is_empty() {
+                        request_pipe = None;
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => {
+                    drop(request_pipe);
+                    stop_helper(&mut warden, observation);
+                    return Err(WardenError::Transport("request write", error));
+                }
+            }
+        }
+        let now = Instant::now();
+        let reason = if observation.stdout.overflow {
+            Some(StopReason::StdoutLimit)
+        } else if observation.stderr.overflow {
+            Some(StopReason::StderrLimit)
+        } else if observation.stdout.read_error.is_some() || observation.stderr.read_error.is_some()
+        {
+            Some(StopReason::ReadFailure)
+        } else if cancelled() {
+            Some(StopReason::Requested)
+        } else if now >= total_end {
+            Some(StopReason::TotalDeadline)
+        } else {
+            None
+        };
+        if observation.stop_requested.is_none()
+            && let Some(reason) = reason
+        {
+            observation.stop_requested = Some(reason);
+            let grace = policy
+                .cleanup_timeout
+                .saturating_add(Duration::from_millis(500));
+            if let Some(end) = now.checked_add(grace) {
+                parent_deadline = parent_deadline.min(end);
+            }
+        }
+        let message = if !stop_sent && let Some(reason) = observation.stop_requested {
+            Some(reason as u8)
+        } else if !drained_sent && observation.stdout.eof && observation.stderr.eof {
+            Some(PIPES_DRAINED)
+        } else {
+            None
+        };
+        if let Some(byte) = message {
+            match control_write.write(&[byte]) {
+                Ok(1) => {
+                    if byte == PIPES_DRAINED {
+                        drained_sent = true;
+                    } else {
+                        stop_sent = true;
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::BrokenPipe
+                    ) => {}
+                Err(e) => {
+                    stop_helper(&mut warden, observation);
+                    return Err(WardenError::Transport("control write", e));
+                }
+                Ok(_) => {
+                    stop_helper(&mut warden, observation);
+                    return Err(invalid("warden control write made no progress"));
+                }
+            }
+        }
         match warden.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => {
+                observation.helper_reaped = true;
+                break status;
+            }
             Ok(None) if Instant::now() < parent_deadline => {
-                std::thread::sleep(Duration::from_millis(5));
+                if !advanced {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             Ok(None) => {
-                let _ = warden.kill();
-                let _ = warden.wait();
-                // See the write-error path: never join readers here, an
-                // escaped descendant holding a pipe write end would hang
-                // the caller past the bounded window.
-                drop(stdout_thread);
-                drop(stderr_thread);
-                drop(terminal_thread);
-                return Err(invalid("warden did not exit within its bounded window"));
+                stop_helper(&mut warden, observation);
+                let timeout = invalid("warden did not exit within its bounded window");
+                if let Some(reason @ (StopReason::StdoutLimit | StopReason::StderrLimit)) =
+                    observation.stop_requested
+                {
+                    observation.cleanup_problem = Some(timeout);
+                    return Err(stop_error(reason, observation));
+                }
+                return Err(timeout);
             }
-            Err(error) => return Err(WardenError::Setup(error.to_string())),
+            Err(error) => {
+                stop_helper(&mut warden, observation);
+                return Err(WardenError::Transport("wait", error));
+            }
         }
     };
+    let drain_deadline = Instant::now()
+        .checked_add(drain_timeout)
+        .ok_or_else(|| WardenError::Setup("post-warden drain deadline overflow".into()))?;
+    pump(observation, &mut frame);
     if !warden_status.success() {
-        // Check exit status before joining readers for the same reason:
-        // a failed warden has not proven descendant exhaustion, so its
-        // escapees may still hold the pipe write ends open.
-        drop(stdout_thread);
-        drop(stderr_thread);
-        drop(terminal_thread);
         return Err(WardenError::WardenExit {
             code: warden_status.code(),
         });
     }
-    // Validate custody before joining the output readers: a clean warden
-    // exit proves nothing by itself, and an escapee holding a stdout/stderr
-    // pipe write end would otherwise hang the parent on those joins before
-    // the missing or non-natural terminal frame is ever reported. On any
-    // custody failure the reader handles are dropped (detached), matching
-    // the failed-warden and bounded-window paths above.
-    // The frame is written before the warden exits, so after a clean exit
-    // it must be followed promptly by EOF. A stray holder of the terminal
-    // write end (which the real warden denies its leader via close-on-exec)
-    // must not hang the parent: bound the wait and detach every reader.
-    let frame = match terminal_receiver.recv_timeout(Duration::from_secs(2)) {
-        Ok(frame) => frame,
-        Err(_) => {
-            drop(stdout_thread);
-            drop(stderr_thread);
-            drop(terminal_thread);
+    if !remaining.is_empty() {
+        return Err(invalid(
+            "warden exited before the full request was delivered",
+        ));
+    }
+    // Only an exact frame, EOF and a clean warden can attest to a status.
+    let frame_deadline = drain_deadline.min(Instant::now() + Duration::from_secs(2));
+    while !frame.finished() {
+        if Instant::now() >= frame_deadline {
             return Err(invalid("warden terminal frame was not followed by EOF"));
         }
-    };
-    drop(terminal_thread);
-    let terminal = match decode_terminal(&frame, &nonce) {
-        Ok(terminal) => terminal,
-        Err(error) => {
-            drop(stdout_thread);
-            drop(stderr_thread);
-            return Err(error);
-        }
-    };
-    match terminal.kind {
-        TerminalKind::Natural => {
-            if !terminal.descendants_exhausted {
-                drop(stdout_thread);
-                drop(stderr_thread);
-                return Err(WardenError::NotExhausted);
-            }
-            let raw = match terminal.leader_raw_status {
-                Some(raw) => raw,
-                None => {
-                    drop(stdout_thread);
-                    drop(stderr_thread);
-                    return Err(invalid("natural terminal has no leader status"));
-                }
-            };
-            let status = ExitStatus::from_raw(raw);
-            let (stdout, stdout_overflow) = stdout_thread
-                .join()
-                .map_err(|_| invalid("warden stdout reader panicked"))?;
-            let (stderr, stderr_overflow) = stderr_thread
-                .join()
-                .map_err(|_| invalid("warden stderr reader panicked"))?;
-            if stdout_overflow {
-                return Err(WardenError::Limit("stdout".to_string()));
-            }
-            if stderr_overflow {
-                return Err(WardenError::Limit("stderr".to_string()));
-            }
-            // The terminal reader joined after read_to_end, so the frame
-            // was followed by EOF; the warden status above was verified
-            // clean before any reader was joined.
-            let receipt = OwnedCleanupReceipt::from_custody(
-                &terminal,
-                true,
-                warden_status.success(),
-                status.success(),
+        if !pump(observation, &mut frame) {
+            std::thread::sleep(
+                Duration::from_millis(1)
+                    .min(frame_deadline.saturating_duration_since(Instant::now())),
             );
-            Ok(WardenOutput {
-                status,
-                stdout,
-                stderr,
-                terminal,
-                receipt,
-            })
         }
-        TerminalKind::Deadline => Err(WardenError::Deadline {
+    }
+    if let Some(error) = frame.read_error.take() {
+        return Err(WardenError::Read("terminal", error));
+    }
+    if frame.overflow {
+        return Err(invalid("oversize warden terminal frame"));
+    }
+    let terminal = decode_terminal(&frame.bytes, &nonce)?;
+    let mut drain_expired = false;
+    while !(observation.stdout.finished() && observation.stderr.finished()) {
+        if Instant::now() >= drain_deadline {
+            drain_expired = true;
+            break;
+        }
+        if !pump(observation, &mut frame) {
+            std::thread::sleep(
+                Duration::from_millis(1)
+                    .min(drain_deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+    if let TerminalKind::Stopped(reason) = terminal.kind {
+        if reason == StopReason::DrainDeadline && terminal.leader_raw_status.is_none() {
+            return Err(invalid("drain deadline without leader exit"));
+        }
+        if reason != StopReason::DrainDeadline && observation.stop_requested != Some(reason) {
+            return Err(invalid("unrequested stop in warden terminal"));
+        }
+    }
+    if terminal
+        .leader_raw_status
+        .is_some_and(|s| !libc::WIFEXITED(s) && !libc::WIFSIGNALED(s))
+    {
+        return Err(invalid("terminal did not contain an exited leader status"));
+    }
+    observation.terminal = Some(terminal.clone());
+    if !terminal.descendants_exhausted
+        && let Some(reason @ (StopReason::StdoutLimit | StopReason::StderrLimit)) =
+            observation.stop_requested
+        && matches!(
+            terminal.kind,
+            TerminalKind::Stopped(_) | TerminalKind::Natural | TerminalKind::Failed
+        )
+    {
+        observation.natural_status = terminal.leader_raw_status.map(ExitStatus::from_raw);
+        observation.cleanup_problem = Some(WardenError::NotExhausted);
+        return Err(stop_error(reason, observation));
+    }
+    let primary = match terminal.kind {
+        TerminalKind::Natural => {
+            observation.natural_status = terminal.leader_raw_status.map(ExitStatus::from_raw);
+            if !terminal.descendants_exhausted {
+                Some(WardenError::NotExhausted)
+            } else if observation.natural_status.is_none() {
+                Some(invalid("natural terminal has no leader status"))
+            } else {
+                None
+            }
+        }
+        TerminalKind::Stopped(reason) => {
+            observation.natural_status = terminal.leader_raw_status.map(ExitStatus::from_raw);
+            Some(stop_error(reason, observation))
+        }
+        TerminalKind::Deadline => Some(WardenError::Deadline {
             natural_status: None,
         }),
-        TerminalKind::SpawnFailed => Err(WardenError::Spawn(io::Error::new(
-            io::ErrorKind::NotFound,
-            "leader could not be spawned under the warden",
-        ))),
-        TerminalKind::Failed => Err(WardenError::Setup(
-            "warden reported a custody failure".to_string(),
-        )),
+        TerminalKind::SpawnFailed(errno) => Some(WardenError::LeaderSpawn(match errno {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::other("leader spawn failed without a recorded OS error"),
+        })),
+        TerminalKind::Failed => {
+            observation.natural_status = terminal.leader_raw_status.map(ExitStatus::from_raw);
+            Some(WardenError::Setup(
+                "warden reported a custody failure".into(),
+            ))
+        }
+    };
+    if let Some(error) = primary {
+        return Err(error);
     }
+    if let Some(reason) = observation.stop_requested {
+        // The helper may already have finalized a true natural status when
+        // the caller observed the stop. Keep both facts and refuse success.
+        return Err(stop_error(reason, observation));
+    }
+    if drain_expired {
+        return Err(WardenError::DrainDeadline);
+    }
+    for (name, channel) in [
+        ("stdout", &mut observation.stdout),
+        ("stderr", &mut observation.stderr),
+    ] {
+        if let Some(error) = channel.read_error.take() {
+            return Err(WardenError::Read(name, error));
+        }
+        if channel.overflow {
+            return Err(WardenError::Limit(name.into()));
+        }
+    }
+    let status = observation
+        .natural_status
+        .expect("validated natural terminal");
+    let receipt = OwnedCleanupReceipt::from_custody(
+        &terminal,
+        true,
+        warden_status.success(),
+        status.success(),
+    );
+    Ok(WardenOutput {
+        status,
+        terminal,
+        receipt,
+        stdout: std::mem::take(&mut observation.stdout.bytes),
+        stderr: std::mem::take(&mut observation.stderr.bytes),
+    })
 }
 
 /// Production entry point: the warden is this same executable, wired into
