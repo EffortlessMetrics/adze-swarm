@@ -88,7 +88,6 @@ fn capture(request: &ReleaseCommand) -> Result<CommandObservation> {
     #[cfg(windows)]
     let result = backend::capture(&windows_request(request), &bootstrap()?, policy);
 
-    use crate::local_release_command::CaptureLimit;
     let enforced = if cfg!(windows) {
         "bounded_windows_job_capture"
     } else {
@@ -106,15 +105,8 @@ fn capture(request: &ReleaseCommand) -> Result<CommandObservation> {
             let stdout = std::mem::take(&mut error.stdout);
             let stderr = std::mem::take(&mut error.stderr);
             let status = error.natural_status;
-            let limit = match error.cause {
-                backend::CaptureCause::Limit(backend::Channel::Stdout, _) => {
-                    Some(CaptureLimit::Stdout)
-                }
-                backend::CaptureCause::Limit(backend::Channel::Stderr, _) => {
-                    Some(CaptureLimit::Stderr)
-                }
-                _ => None,
-            };
+            let stdout_limit = error.stdout_limit_exceeded;
+            let stderr_limit = error.stderr_limit_exceeded;
             let timed_out = matches!(
                 error.cause,
                 backend::CaptureCause::Deadline | backend::CaptureCause::DrainDeadline
@@ -138,8 +130,9 @@ fn capture(request: &ReleaseCommand) -> Result<CommandObservation> {
                 stdout,
                 stderr,
             );
-            obs.capture_limit = limit;
-            if limit.is_some() || timed_out {
+            obs.stdout_limit_exceeded = stdout_limit;
+            obs.stderr_limit_exceeded = stderr_limit;
+            if stdout_limit || stderr_limit || timed_out {
                 obs.capture_enforcement_evidence = enforced;
             }
             obs

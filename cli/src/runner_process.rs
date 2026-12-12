@@ -118,6 +118,9 @@ pub(crate) struct CaptureError {
     pub(crate) natural_status: Option<ExitStatus>,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
+    // Record each over-limit probe before choosing the primary failure.
+    pub(crate) stdout_limit_exceeded: bool,
+    pub(crate) stderr_limit_exceeded: bool,
     pub(crate) cleanup: Box<Cleanup>,
     cancellation: Option<Cancellation>,
     restore_error: Option<io::Error>,
@@ -130,6 +133,8 @@ impl CaptureError {
             natural_status: None,
             stdout: Vec::new(),
             stderr: Vec::new(),
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             cleanup: Box::new(Cleanup::not_spawned()),
             cancellation: None,
             restore_error: None,
@@ -148,6 +153,8 @@ impl fmt::Debug for CaptureError {
             .field("natural_status", &self.natural_status)
             .field("stdout_bytes", &self.stdout.len())
             .field("stderr_bytes", &self.stderr.len())
+            .field("stdout_limit_exceeded", &self.stdout_limit_exceeded)
+            .field("stderr_limit_exceeded", &self.stderr_limit_exceeded)
             .field("cleanup", &self.cleanup)
             .field("cancellation", &self.cancellation)
             .field("restore_error", &self.restore_error)
@@ -603,6 +610,8 @@ struct Streams {
     stderr: Option<ChildStderr>,
     out: Vec<u8>,
     err: Vec<u8>,
+    stdout_limit_exceeded: bool,
+    stderr_limit_exceeded: bool,
 }
 
 impl Streams {
@@ -612,6 +621,8 @@ impl Streams {
             stderr: child.stderr.take(),
             out: Vec::new(),
             err: Vec::new(),
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
         }
     }
 
@@ -745,6 +756,10 @@ fn pump(
             Channel::Stderr,
             read_deadline,
         );
+        // Both reads run in this turn. Returning the first error would
+        // otherwise lose a simultaneous overflow on the other channel.
+        streams.stdout_limit_exceeded = matches!(out, Err(CaptureCause::Limit(..)));
+        streams.stderr_limit_exceeded = matches!(err, Err(CaptureCause::Limit(..)));
         let (out, err) = match (out, err) {
             (Ok(out), Ok(err)) => (out, err),
             (Err(CaptureCause::Deadline), _) | (_, Err(CaptureCause::Deadline))
@@ -815,6 +830,8 @@ fn capture_owned(
             natural_status: child.natural_status,
             stdout: streams.out,
             stderr: streams.err,
+            stdout_limit_exceeded: streams.stdout_limit_exceeded,
+            stderr_limit_exceeded: streams.stderr_limit_exceeded,
             cleanup: Box::new(cleanup),
             cancellation: None,
             restore_error: None,
@@ -871,6 +888,8 @@ pub(crate) fn capture(
             natural_status: Some(output.status),
             stdout: output.stdout,
             stderr: output.stderr,
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             cleanup: Box::new(cleanup),
             cancellation: signal,
             restore_error,

@@ -427,14 +427,9 @@ pub(crate) struct PendingCommand {
     intent_time: Instant,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CaptureLimit {
-    Stdout,
-    Stderr,
-}
-
 pub(crate) struct CommandObservation {
-    pub(crate) capture_limit: Option<CaptureLimit>,
+    pub(crate) stdout_limit_exceeded: bool,
+    pub(crate) stderr_limit_exceeded: bool,
     pub(crate) natural_status: Option<ExitStatus>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -449,7 +444,8 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: None,
-            capture_limit: None,
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
@@ -465,7 +461,8 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: Some(error),
-            capture_limit: None,
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
@@ -863,13 +860,13 @@ impl PendingCommand {
             "stdout.bin",
             &observation.stdout,
             self.request.policy.stdout_bytes,
-            observation.capture_limit == Some(CaptureLimit::Stdout),
+            observation.stdout_limit_exceeded,
         )?;
         let stderr = self.write_output(
             "stderr.bin",
             &observation.stderr,
             self.request.policy.stderr_bytes,
-            observation.capture_limit == Some(CaptureLimit::Stderr),
+            observation.stderr_limit_exceeded,
         )?;
         let exceeds_policy = stdout.truncated_by_journal || stderr.truncated_by_journal;
         let mut artifacts = vec![

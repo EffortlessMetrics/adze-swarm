@@ -120,6 +120,9 @@ pub(crate) struct CaptureError {
     pub(crate) natural_status: Option<ExitStatus>,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
+    // Record each over-limit probe before choosing the primary failure.
+    pub(crate) stdout_limit_exceeded: bool,
+    pub(crate) stderr_limit_exceeded: bool,
     pub(crate) cleanup: Box<Cleanup>,
     cancellation: Option<Cancellation>,
     restore_error: Option<io::Error>,
@@ -132,6 +135,8 @@ impl CaptureError {
             natural_status: None,
             stdout: Vec::new(),
             stderr: Vec::new(),
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             cleanup: Box::default(),
             cancellation: None,
             restore_error: None,
@@ -150,6 +155,8 @@ impl fmt::Debug for CaptureError {
             .field("natural_status", &self.natural_status)
             .field("stdout_bytes", &self.stdout.len())
             .field("stderr_bytes", &self.stderr.len())
+            .field("stdout_limit_exceeded", &self.stdout_limit_exceeded)
+            .field("stderr_limit_exceeded", &self.stderr_limit_exceeded)
             .field("cleanup", &self.cleanup)
             .field("cancellation", &self.cancellation)
             .field("restore_error", &self.restore_error)
@@ -614,6 +621,9 @@ fn capture_owned(
     {
         cause = Some(CaptureCause::Observe(error));
     }
+    // read_turn short-circuits on the first failure on Windows.
+    let stdout_limit_exceeded = matches!(cause, Some(CaptureCause::Limit(Channel::Stdout, _)));
+    let stderr_limit_exceeded = matches!(cause, Some(CaptureCause::Limit(Channel::Stderr, _)));
     // A confirmed external spawn failure is primary; absent or malformed
     // terminal evidence must not conceal an already observed capture failure.
     cause = match terminal_failure {
@@ -646,6 +656,8 @@ fn capture_owned(
             natural_status,
             stdout,
             stderr,
+            stdout_limit_exceeded,
+            stderr_limit_exceeded,
             cleanup,
             cancellation: None,
             restore_error: None,
@@ -674,6 +686,8 @@ pub(crate) fn capture(
             natural_status: Some(captured.output.status),
             stdout: captured.output.stdout,
             stderr: captured.output.stderr,
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             cleanup: captured.cleanup,
             cancellation,
             restore_error,

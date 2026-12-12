@@ -894,6 +894,31 @@ mod bounds {
                 &([255, 0, 1, 2][..retained])
             );
         }
+
+        // A pump turn can read both over-limit probes before choosing a
+        // primary error. Each write fits in one pipe write. If capture
+        // already stopped before reading a pipe, it observed no bytes.
+        for (err, extra) in [("abc", 0), ("abcd", 1)] {
+            let (root, result) = run_child(
+                &format!(
+                    "import os,time; os.write(2,b'{err}'); os.write(1,b'12345'); time.sleep(4)"
+                ),
+                10_000,
+            );
+            let record = failure(root.path(), result, "limit");
+            for (channel, cap, probe) in [("stdout", 4, 1), ("stderr", 3, extra)] {
+                let artifact = &record[channel];
+                let retained = artifact["retained_bytes"].as_u64().unwrap();
+                assert!(retained == 0 || retained == cap, "{record}");
+                let observed = retained + if retained == cap { probe } else { 0 };
+                assert_eq!(artifact["observed_bytes"], observed, "{record}");
+                assert_eq!(
+                    artifact["capture_limit_exceeded"],
+                    observed > cap,
+                    "{record}"
+                );
+            }
+        }
     }
 
     #[test]
