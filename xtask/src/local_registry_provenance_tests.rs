@@ -218,6 +218,88 @@ fn test_provenance_snapshot_is_owned_and_detects_source_snapshot_archive_changes
 }
 
 #[test]
+fn test_provenance_export_preserves_lf_intentional_crlf_and_binary() {
+    let fixture = source_fixture();
+    let root = fixture.path();
+    git(root, &["config", "core.autocrlf", "false"]);
+    let files: &[(&str, &[u8])] = &[
+        ("pkg/λ with spaces", b"first\nsecond\n"),
+        ("pkg/intentional", b"first\r\nsecond\r\n"),
+        ("pkg/binary", b"\x00\xff\n\r\n"),
+        #[cfg(unix)]
+        ("pkg/line\n\"break", b"another\n"),
+    ];
+    for (path, bytes) in files {
+        fs::write(root.join(path), bytes).unwrap();
+    }
+    git(root, &["add", "pkg"]);
+    git(root, &["commit", "-qm", "raw source bytes"]);
+    git(root, &["config", "core.autocrlf", "true"]);
+    git(root, &["config", "core.eol", "crlf"]);
+    fs::write(root.join(".git/info/attributes"), "pkg/Cargo.toml text\n").unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let snapshot = new_evidence(root, parent.path()).snapshot().unwrap();
+    for (path, bytes) in files {
+        assert_eq!(fs::read(snapshot.join(path)).unwrap(), *bytes, "{path}");
+    }
+}
+
+#[test]
+fn test_provenance_export_rejects_attribute_rewrite() {
+    let fixture = source_fixture();
+    let root = fixture.path();
+    fs::write(
+        root.join(".git/info/attributes"),
+        "pkg/Cargo.toml text eol=crlf\n",
+    )
+    .unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let mut evidence = new_evidence(root, parent.path());
+    let error = evidence.snapshot().unwrap_err().to_string();
+    assert!(
+        error.contains("blob mismatch") && error.contains("pkg/Cargo.toml"),
+        "{error}"
+    );
+    assert!(evidence.receipt.source.is_none());
+}
+
+#[test]
+fn test_provenance_export_rejects_attribute_omission() {
+    let fixture = source_fixture();
+    let root = fixture.path();
+    fs::write(
+        root.join(".git/info/attributes"),
+        ".gitignore export-ignore\n",
+    )
+    .unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let mut evidence = new_evidence(root, parent.path());
+    let error = evidence.snapshot().unwrap_err().to_string();
+    assert!(
+        error.contains("missing") && error.contains(".gitignore"),
+        "{error}"
+    );
+    assert!(evidence.receipt.source.is_none());
+}
+
+#[test]
+fn test_provenance_export_rejects_unexpected_path() {
+    let fixture = source_fixture();
+    let root = fixture.path();
+    let parent = tempfile::tempdir().unwrap();
+    let snapshot = new_evidence(root, parent.path()).snapshot().unwrap();
+    fs::write(snapshot.join("extra"), b"").unwrap();
+    let (_, tree) = clean_source_identity(root).unwrap();
+    let inventory = file_inventory(&snapshot).unwrap();
+    let error = verify_export(root, &tree, &snapshot, &inventory).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unexpected file in source export")
+    );
+}
+
+#[test]
 fn test_provenance_gitlinks_are_recorded_and_checked_against_selected_roots() {
     let fixture = source_fixture();
     let root = fixture.path();

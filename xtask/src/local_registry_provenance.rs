@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -300,13 +300,13 @@ impl Provenance {
 
     pub(super) fn snapshot(&mut self) -> Result<PathBuf> {
         let (commit, tree) = clean_source_identity(&self.source_root)?;
-        let gitlinks = source_gitlinks(&self.source_root, &commit)?;
         self.stage("source_snapshot")?;
         let archive_path = self.root.join("source.tar");
         let archive_file =
             File::create(&archive_path).context("creating exported source archive")?;
         let status = Command::new("git")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
             .args(["archive", "--format=tar"])
             .stdout(archive_file)
             .arg(&commit)
@@ -320,6 +320,12 @@ impl Provenance {
         fs::create_dir(&snapshot)?;
         run_archive_helper("extract-source", &archive_path, Some(&snapshot), None)?;
         self.snapshot_inventory = file_inventory(&snapshot)?;
+        let gitlinks = verify_export(
+            &self.source_root,
+            &tree,
+            &snapshot,
+            &self.snapshot_inventory,
+        )?;
         let inventory = self.write_json("source-files.json", &self.snapshot_inventory)?;
         self.receipt.source = Some(Source {
             commit,
@@ -797,9 +803,14 @@ fn copy_new(source: &Path, dest: &Path) -> Result<()> {
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    git_output_with_stdin(root, args, Stdio::null())
+}
+
+fn git_output_with_stdin(root: &Path, args: &[&str], stdin: Stdio) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .args(args)
+        .stdin(stdin)
         .current_dir(root)
         .output()?;
     if !output.status.success() {
@@ -836,15 +847,20 @@ fn clean_source_identity(root: &Path) -> Result<(String, String)> {
     if !status.is_empty() {
         bail!("release qualification requires clean tracked, submodule and untracked source state");
     }
-    Ok((
-        git_text(root, &["rev-parse", "HEAD"])?,
-        git_text(root, &["rev-parse", "HEAD^{tree}"])?,
-    ))
+    let commit = git_text(root, &["rev-parse", "HEAD"])?;
+    let tree = git_text(root, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+    Ok((commit, tree))
 }
 
-fn source_gitlinks(root: &Path, commit: &str) -> Result<Vec<Gitlink>> {
-    let raw = git_output(root, &["ls-tree", "-r", "-z", commit])?;
-    let mut result = Vec::new();
+fn verify_export(
+    root: &Path,
+    tree: &str,
+    snapshot: &Path,
+    inventory: &BTreeMap<String, FileIdentity>,
+) -> Result<Vec<Gitlink>> {
+    let raw = git_output(root, &["ls-tree", "-r", "-z", tree])?;
+    let mut gitlinks = Vec::new();
+    let mut blobs = BTreeMap::new();
     for entry in raw
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty())
@@ -857,15 +873,56 @@ fn source_gitlinks(root: &Path, commit: &str) -> Result<Vec<Gitlink>> {
         if fields.len() != 3 {
             bail!("invalid git ls-tree header");
         }
-        if fields[0] == "160000" {
-            result.push(Gitlink {
+        match (fields[0], fields[1]) {
+            ("160000", "commit") => gitlinks.push(Gitlink {
                 path: path.into(),
                 commit: fields[2].into(),
                 disposition: "not recursively exported; must be outside selected package roots",
-            });
+            }),
+            ("100644" | "100755", "blob") => {
+                if !inventory.contains_key(path) {
+                    bail!("source export missing tracked file {path:?}");
+                }
+                blobs.insert(path, fields[2]);
+            }
+            _ => bail!("unsupported Git source entry {header} at {path:?}"),
         }
     }
-    Ok(result)
+    if let Some(path) = inventory.keys().find(|p| !blobs.contains_key(p.as_str())) {
+        bail!("unexpected file in source export {path:?}");
+    }
+
+    // Git archive still applies attributes. Hash raw bytes in the source repo's
+    // object format. File-backed stdin avoids blocking on a full stdout pipe.
+    let mut paths = tempfile::tempfile()?;
+    for path in blobs.keys() {
+        let absolute = snapshot.join(path);
+        let name = absolute.to_str().context("non-UTF-8 snapshot path")?;
+        // --stdin-paths reads one optionally C-quoted path per line.
+        let quoted = name
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
+        writeln!(paths, "\"{quoted}\"")?;
+    }
+    paths.rewind()?;
+    let output = git_output_with_stdin(
+        root,
+        &["hash-object", "--no-filters", "--stdin-paths"],
+        paths.into(),
+    )?;
+    let mut actual = std::str::from_utf8(&output)?.lines();
+    for (path, expected) in blobs {
+        let id = actual.next().context("missing git hash-object output")?;
+        if id != expected {
+            bail!("source export blob mismatch at {path:?}: expected {expected}, got {id}");
+        }
+    }
+    if actual.next().is_some() {
+        bail!("extra git hash-object output");
+    }
+    Ok(gitlinks)
 }
 
 fn file_inventory(root: &Path) -> Result<BTreeMap<String, FileIdentity>> {
