@@ -195,30 +195,26 @@ impl ParseTable {
         self
     }
 
-    /// Auto-detect the GOTO indexing mode based on table contents
+    /// Detect a GOTO layout when exactly one candidate has a start edge.
+    /// If both columns are populated, the declared layout is authoritative.
     pub fn detect_goto_indexing(&mut self) {
-        // Try to determine if the start symbol has a valid GOTO from state 0
-        let start_nt = self.start_symbol;
-
-        // Check if start symbol has entry via nonterminal_to_index
-        let col_map = self
+        let Some(row) = self.goto_table.get(usize::from(self.initial_state.0)) else {
+            return;
+        };
+        let has_target = |column: usize| {
+            row.get(column)
+                .is_some_and(|target| target.0 != 0 && target.0 != u16::MAX)
+        };
+        let mapped = self
             .nonterminal_to_index
-            .get(&start_nt)
-            .and_then(|&c| self.goto_table.first().and_then(|row| row.get(c)))
-            .copied();
-
-        // Check if start symbol has entry via direct symbol ID
-        let col_direct = self
-            .goto_table
-            .first()
-            .and_then(|row| row.get(start_nt.0 as usize))
-            .copied();
-
-        self.goto_indexing = match (col_map, col_direct) {
-            (Some(s), _) if s.0 != 0 => GotoIndexing::NonterminalMap,
-            (_, Some(s)) if s.0 != 0 => GotoIndexing::DirectSymbolId,
-            // Default to nonterminal map; unit tests will catch a mismatch
-            _ => GotoIndexing::NonterminalMap,
+            .get(&self.start_symbol)
+            .copied()
+            .is_some_and(has_target);
+        let direct = has_target(usize::from(self.start_symbol.0));
+        self.goto_indexing = match (mapped, direct) {
+            (true, false) => GotoIndexing::NonterminalMap,
+            (false, true) => GotoIndexing::DirectSymbolId,
+            _ => self.goto_indexing,
         };
     }
 
@@ -228,20 +224,27 @@ impl ParseTable {
         self.token_count + self.external_token_count
     }
 
-    /// Check if a symbol is a terminal
+    /// Classify a symbol by its ACTION column. Grammar symbol IDs may be
+    /// sparse or interleaved. Tables without an index use dense IDs.
+    /// Some formats store EOF outside the ordinary terminal columns.
     #[inline]
     pub fn is_terminal(&self, sym: SymbolId) -> bool {
-        (sym.0 as usize) < self.terminal_boundary()
+        if self.symbol_to_index.is_empty() {
+            return usize::from(sym.0) < self.terminal_boundary();
+        }
+        self.symbol_to_index
+            .get(&sym)
+            .is_some_and(|&col| sym == self.eof_symbol || col < self.terminal_boundary())
     }
 
     /// Get valid symbols mask for a state (terminals that have actions)
     pub fn valid_symbols(&self, state: StateId) -> Vec<bool> {
         let n = self.terminal_boundary();
         let mut v = vec![false; n];
-        let s = state.0 as usize;
-        if s < self.action_table.len() {
-            for t in 0..n.min(self.action_table[s].len()) {
-                v[t] = !self.action_table[s][t].is_empty();
+        if let Some(row) = self.action_table.get(usize::from(state.0)) {
+            for (valid, cell) in v.iter_mut().zip(row) {
+                // v2 represents an unavailable action by an explicit Error.
+                *valid = cell.iter().any(Action::uses_lookahead);
             }
         }
         v
@@ -370,15 +373,7 @@ impl ParseTable {
     /// Get valid symbols mask for a state (terminals that have actions)
     #[inline]
     pub fn valid_symbols_mask(&self, state: StateId) -> Vec<bool> {
-        let n = self.terminal_boundary();
-        let mut v = vec![false; n];
-        let s = state.0 as usize;
-        if s < self.action_table.len() {
-            for t in 0..n.min(self.action_table[s].len()) {
-                v[t] = !self.action_table[s][t].is_empty();
-            }
-        }
-        v
+        self.valid_symbols(state)
     }
 
     /// Get lex mode for a state
@@ -408,16 +403,9 @@ impl ParseTable {
     /// - EOF symbol is a proper sentinel:
     ///   Tree-sitter-style `0` or `>= token_count + external_token_count`
     /// - EOF symbol is present in symbol_to_index mapping
-    /// - EOF symbol is present in symbol_to_index mapping
     #[must_use = "validation result must be checked"]
     pub fn validate(&self) -> Result<(), TableError> {
-        let terminal_boundary = self.token_count + self.external_token_count;
-
-        debug_assert_ne!(
-            self.eof_symbol,
-            parse_forest::ERROR_SYMBOL,
-            "EOF symbol cannot be the ERROR sentinel"
-        );
+        let terminal_boundary = self.terminal_boundary();
 
         if self.eof_symbol == parse_forest::ERROR_SYMBOL {
             return Err(TableError::EofIsError);
@@ -440,44 +428,6 @@ impl ParseTable {
         if !self.symbol_to_index.contains_key(&self.eof_symbol) {
             return Err(TableError::EofMissingFromIndex);
         }
-
-        // Validate terminal partitions
-        let tb = self.terminal_boundary();
-
-        // All extras must be regular terminals
-        debug_assert!(
-            self.extras
-                .iter()
-                .all(|&sym| (sym.0 as usize) < self.token_count),
-            "all extras must be within [0..token_count)"
-        );
-
-        // Regular terminals must not be external
-        for sym_id in 0..self.token_count {
-            let sym = SymbolId(sym_id as u16);
-            debug_assert!(self.is_terminal(sym), "0..token_count are terminals");
-            // Regular terminals are not external - we verify this by the band
-            debug_assert!(
-                (sym.0 as usize) < self.token_count,
-                "regular terminals are in [0..token_count)"
-            );
-        }
-
-        // External tokens must be in their band
-        for sym_id in self.token_count..tb {
-            let sym = SymbolId(sym_id as u16);
-            debug_assert!(self.is_terminal(sym), "external tokens are terminals");
-            // External tokens are in the external band by definition
-            debug_assert!(
-                (sym.0 as usize) >= self.token_count && (sym.0 as usize) < tb,
-                "external tokens are in [token_count..terminal_boundary)"
-            );
-        }
-
-        debug_assert!(
-            self.symbol_to_index.contains_key(&self.eof_symbol),
-            "EOF must exist in ACTION map"
-        );
 
         Ok(())
     }

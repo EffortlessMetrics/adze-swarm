@@ -470,10 +470,17 @@ pub fn sanity_check_tables(pt: &ParseTable) -> Result<(), String> {
         .get(&pt.eof_symbol)
         .ok_or_else(|| format!("EOF symbol {} not in symbol_to_index", pt.eof_symbol.0))?;
 
+    fn accepts(action: &Action) -> bool {
+        match action {
+            Action::Accept => true,
+            Action::Fork(branches) => branches.iter().any(accepts),
+            _ => false,
+        }
+    }
+
     let accept_somewhere = pt.action_table.iter().any(|row| {
         row.get(*eof_col)
-            .and_then(|cell| cell.iter().find(|a| matches!(a, Action::Accept)))
-            .is_some()
+            .is_some_and(|cell| cell.iter().any(accepts))
     });
     if !accept_somewhere {
         return Err("No ACCEPT on EOF found in action table".to_string());
@@ -488,19 +495,30 @@ pub fn sanity_check_tables(pt: &ParseTable) -> Result<(), String> {
             .ok_or_else(|| format!("LHS symbol {} not in symbol_to_index", lhs.0))?;
 
         // LHS must be a non-terminal column
-        if *lhs_idx < pt.token_count {
+        if pt.is_terminal(lhs) {
             return Err(format!(
                 "LHS must be a non-terminal column (pid={}, lhs_idx={}, token_count={})",
                 pid, lhs_idx, pt.token_count
             ));
         }
 
-        let any = pt
-            .goto_table
-            .iter()
-            .any(|row| row.get(*lhs_idx).is_some_and(|s| s.0 != 0));
+        // Canonical LR tables use zero-filled rows. Only a real successor
+        // provides evidence that the production can be reached. The raw
+        // accessor still permits state zero in hand-built tables.
+        let any = (0..pt.goto_table.len()).any(|state| {
+            u16::try_from(state)
+                .ok()
+                .and_then(|s| pt.goto(StateId(s), lhs))
+                .is_some_and(|dest| dest.0 != 0 && usize::from(dest.0) < pt.state_count)
+        });
         if !any {
             return Err(format!("No goto(state, lhs(pid={})) present", pid));
+        }
+    }
+
+    for &extra in &pt.extras {
+        if extra == pt.eof_symbol || !pt.is_terminal(extra) {
+            return Err(format!("Extra {} must be a non-EOF terminal", extra.0));
         }
     }
 

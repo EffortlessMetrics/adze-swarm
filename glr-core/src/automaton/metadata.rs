@@ -2,7 +2,7 @@ use crate::{Action, SymbolMetadata};
 use adze_ir::*;
 use std::collections::BTreeMap;
 
-pub(crate) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
+pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     let mut symbol_metadata = Vec::new();
 
     for (symbol_id, token) in &grammar.tokens {

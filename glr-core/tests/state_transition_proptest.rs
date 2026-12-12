@@ -348,16 +348,18 @@ proptest! {
         }
     }
 
-    // 17. valid_symbols() true iff action cell is non-empty for that column
+    // 17. Only ordinary parser actions admit lexer candidates.
     #[test]
-    fn valid_symbols_matches_nonempty_cells(pt in arb_parse_table()) {
+    fn valid_symbols_match_shift_reduce_and_accept_cells(pt in arb_parse_table()) {
         for s in 0..pt.state_count {
             let vs = pt.valid_symbols(StateId(s as u16));
             let boundary = pt.terminal_boundary();
             for t in 0..boundary.min(pt.action_table[s].len()) {
-                let cell_nonempty = !pt.action_table[s][t].is_empty();
+                let admits_lookahead = pt.action_table[s][t].iter().any(|a| {
+                    matches!(a, Action::Shift(_) | Action::Reduce(_) | Action::Accept)
+                });
                 prop_assert_eq!(
-                    vs[t], cell_nonempty,
+                    vs[t], admits_lookahead,
                     "valid_symbols mismatch at state {} col {}", s, t
                 );
             }
