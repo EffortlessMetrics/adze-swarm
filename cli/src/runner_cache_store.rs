@@ -298,10 +298,11 @@ impl Token {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ArtifactRecord {
     kind: Artifact,
+    identity: FileIdentity,
     len: u64,
     sha256: [u8; 32],
 }
@@ -734,21 +735,11 @@ impl Store {
                     });
                 }
             }
-            if !namespace.retire_one()? {
+            if !namespace.retire_matching(None)? {
                 return Err(StoreError::Capacity);
             }
         }
         Err(StoreError::Capacity)
-    }
-
-    /// Retire the published entry for `key` only when it has no runs.
-    /// Returns whether an entry was retired; active entries are preserved.
-    pub(crate) fn retire_published(&self, key: &str) -> Result<bool> {
-        if !valid_key(key) {
-            return Err(invalid("invalid entry key"));
-        }
-        let mut namespace = self.namespace()?;
-        namespace.retire_key(key)
     }
 
     pub(crate) fn acquire(&self, key: &str) -> Result<Option<UnstartedLease>> {
@@ -914,15 +905,12 @@ impl NamespaceGuard {
         }
     }
 
-    fn retire_one(&mut self) -> Result<bool> {
-        self.retire_matching(None)
-    }
-
-    fn retire_key(&mut self, key: &str) -> Result<bool> {
-        self.retire_matching(Some(key))
-    }
-
-    fn retire_matching(&mut self, matching: Option<&str>) -> Result<bool> {
+    // Capacity pressure may choose any eligible entry. Manifest rejection
+    // only permits the exact publication inspected by the failed validator.
+    fn retire_matching(
+        &mut self,
+        rejected: Option<(&str, Token, &[ArtifactRecord])>,
+    ) -> Result<bool> {
         let mut eligible: Vec<_> = self
             .state
             .slots
@@ -930,8 +918,15 @@ impl NamespaceGuard {
             .enumerate()
             .filter_map(|(index, slot)| match &slot.entry {
                 Some(Entry::Published {
-                    token, key, runs, ..
-                }) if runs.is_empty() && matching.is_none_or(|wanted| wanted == key.as_str()) => {
+                    token,
+                    key,
+                    runs,
+                    files,
+                }) if runs.is_empty()
+                    && rejected.is_none_or(|(wanted, observed, artifacts)| {
+                        wanted == key && observed == *token && artifacts == files.as_slice()
+                    }) =>
+                {
                     Some((token.id, index))
                 }
                 _ => None,
@@ -955,7 +950,9 @@ impl NamespaceGuard {
             if !runs.is_empty() {
                 return Err(invalid("retirement encountered durable execution owners"));
             }
-            verify_names(&self.store.entry_path(token), &files)?;
+            // No phase change until every file still has its original
+            // identity and contents, including during unrelated eviction.
+            verify_artifacts(&self.store.entry_path(token), &files)?;
             let retirer = self.state.token(index, token.generation)?;
             self.state.slots[index].entry = Some(Entry::Retiring {
                 token,
@@ -1035,6 +1032,7 @@ fn verify_names(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
 fn remove_known_files(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
     verify_names(directory, files)?;
     for file in files {
+        drop(open_owned_artifact(directory, file)?);
         disk(
             "retire owned artifact",
             std::fs::remove_file(directory.join(file.kind.name())),
@@ -1048,12 +1046,23 @@ fn remove_known_files(directory: &Path, files: &[ArtifactRecord]) -> Result<()> 
     )
 }
 
+fn open_owned_artifact(directory: &Path, record: &ArtifactRecord) -> Result<File> {
+    let file = disk(
+        "open owned artifact",
+        runner_cache_io::open_regular(&directory.join(record.kind.name()), record.len),
+    )?;
+    if file_identity(&file)? != record.identity {
+        return Err(invalid("published artifact was replaced"));
+    }
+    Ok(file)
+}
+
 fn verify_artifacts(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
     verify_names(directory, files)?;
     for file in files {
         let digest = disk(
             "validate owned artifact",
-            runner_cache_io::digest_regular(&directory.join(file.kind.name()), file.len),
+            runner_cache_io::digest_open(&mut open_owned_artifact(directory, file)?, file.len),
         )?;
         if digest.len != file.len || digest.sha256 != file.sha256 {
             return Err(invalid("owned artifact identity differs"));
@@ -1115,6 +1124,7 @@ impl ArtifactReservation {
         disk("sync owned artifact", file.sync_all())?;
         self.files.push(ArtifactRecord {
             kind,
+            identity: file_identity(&file)?,
             len: bytes.len() as u64,
             sha256: Sha256::digest(bytes).into(),
         });
@@ -1144,6 +1154,7 @@ impl ArtifactReservation {
         }
         self.files.push(ArtifactRecord {
             kind,
+            identity: file_identity(&file)?,
             len: digest.len,
             sha256: digest.sha256,
         });
@@ -1211,8 +1222,9 @@ impl ArtifactReservation {
         let directory = store.entry_path(token);
         let names: Vec<_> = claimed
             .iter()
-            .map(|(kind, _)| ArtifactRecord {
+            .map(|(kind, identity)| ArtifactRecord {
                 kind: *kind,
+                identity: *identity,
                 len: 0,
                 sha256: [0; 32],
             })
@@ -1269,16 +1281,40 @@ impl UnstartedLease {
 
     pub(crate) fn manifest(&self) -> Result<Vec<u8>> {
         let _identity = self.store.current_coordination()?;
-        disk(
+        let record = self
+            .files
+            .iter()
+            .find(|file| file.kind == Artifact::Manifest)
+            .ok_or_else(|| invalid("leased manifest record is missing"))?;
+        let bytes = disk(
             "read leased manifest",
             runner_cache_io::read_regular(
                 &self
                     .store
                     .entry_path(self.entry)
                     .join(Artifact::Manifest.name()),
-                Artifact::Manifest.limit(),
+                record.len,
             ),
-        )
+        )?;
+        if bytes.len() as u64 != record.len
+            || <[u8; 32]>::from(Sha256::digest(&bytes)) != record.sha256
+        {
+            return Err(invalid("leased manifest bytes changed"));
+        }
+        Ok(bytes)
+    }
+
+    /// Only an unstarted lease can reject a semantically invalid manifest.
+    /// Cancel before reacquiring the namespace and then the exclusive slot.
+    /// Another publisher may have won the gap, even under the same key.
+    pub(crate) fn retire_rejected(self, key: &str) -> Result<bool> {
+        let store = self.store.clone();
+        let entry = self.entry;
+        let files = self.files.clone();
+        self.cancel()?;
+        store
+            .namespace()?
+            .retire_matching(Some((key, entry, &files)))
     }
 
     pub(crate) fn cancel(self) -> Result<()> {

@@ -136,18 +136,23 @@ fn test_retire_published_allows_same_key_reserve_and_preserves_active() {
     let store = open_test_store(root.path(), 2, 1024);
     publish(&store, 1);
     publish(&store, 2);
+    let reject = |value| {
+        store
+            .acquire(&key(value))
+            .unwrap()
+            .unwrap()
+            .retire_rejected(&key(value))
+            .unwrap()
+    };
     let active = store.acquire(&key(2)).unwrap().unwrap();
-    assert!(
-        !store.retire_published(&key(2)).unwrap(),
-        "active entry preserved"
-    );
-    assert!(store.retire_published(&key(1)).unwrap());
+    assert!(!reject(2), "active entry preserved");
+    assert!(reject(1));
     assert!(store.acquire(&key(1)).unwrap().is_none());
     // The retired key can be reserved again instead of Busy("entry key").
     let replacement = store.reserve(&key(1), 64).unwrap();
     replacement.abort().unwrap();
     active.cancel().unwrap();
-    assert!(store.retire_published(&key(2)).unwrap());
+    assert!(reject(2));
 }
 
 #[test]
@@ -1168,4 +1173,150 @@ mod fork_controls {
             }
         }
     }
+}
+
+#[test]
+fn test_stale_rejection_cannot_retire_new_publication_for_same_key() {
+    let root = tempfile::tempdir().unwrap();
+    let store = open_test_store(root.path(), 1, 1024);
+    let first = publish(&store, 1);
+    let rejected = store.acquire(&key(1)).unwrap().unwrap();
+    let observed = rejected.files.clone();
+    rejected.cancel().unwrap();
+
+    // Reproduce the exact gap between release and exclusive revalidation.
+    publish(&store, 2);
+    let second = publish(&store, 1);
+    assert!(second.generation > first.generation);
+    let before = record(&store);
+    assert!(
+        !store
+            .namespace()
+            .unwrap()
+            .retire_matching(Some((&key(1), first, &observed)))
+            .unwrap()
+    );
+    assert_eq!(record(&store), before);
+    assert_eq!(
+        store.inspect(&key(1)).unwrap().unwrap(),
+        b"literal manifest"
+    );
+}
+
+#[test]
+fn test_capacity_never_deletes_replaced_or_modified_published_artifacts() {
+    for reject in [true, false] {
+        for replacement in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let store = open_test_store(root.path(), 1, 1024);
+            let token = publish(&store, 1);
+            let rejected = reject.then(|| store.acquire(&key(1)).unwrap().unwrap());
+            let path = store.entry_path(token).join(Artifact::Executable.name());
+            let bytes = if replacement {
+                std::fs::rename(&path, root.path().join("original")).unwrap();
+                b"abc"
+            } else {
+                b"xyz"
+            };
+            std::fs::write(&path, bytes).unwrap();
+            if let Some(lease) = rejected {
+                assert!(lease.retire_rejected(&key(1)).is_err());
+            }
+            let before = record(&store);
+            assert!(store.reserve(&key(2), 64).is_err());
+            assert_eq!(record(&store), before);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert!(store.acquire(&key(1)).is_err());
+            let namespace = store.namespace().unwrap();
+            assert!(
+                matches!(&namespace.state.slots[0].entry, Some(Entry::Published { token: current, runs, .. }) if *current == token && runs.is_empty())
+            );
+        }
+    }
+}
+
+#[test]
+fn test_rejection_respects_exclusive_slot_and_unknown_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let store = open_test_store(root.path(), 1, 1024);
+    let token = publish(&store, 1);
+    let lease = store.acquire(&key(1)).unwrap().unwrap();
+    let files = lease.files.clone();
+    lease.cancel().unwrap();
+    let retained = || {
+        let before = record(&store);
+        assert!(
+            !store
+                .namespace()
+                .unwrap()
+                .retire_matching(Some((&key(1), token, &files)))
+                .unwrap()
+        );
+        assert_eq!(record(&store), before);
+        assert_eq!(
+            std::fs::read(store.entry_path(token).join(Artifact::Executable.name())).unwrap(),
+            b"abc"
+        );
+    };
+    let exclusive = store
+        .namespace()
+        .unwrap()
+        .slot_lock(token.slot, false)
+        .unwrap();
+    retained();
+    drop(exclusive);
+    let owner = store.acquire(&key(1)).unwrap().unwrap().start().unwrap();
+    retained();
+    assert!(matches!(
+        owner.finish(None),
+        Err(StoreError::OwnershipUnknown)
+    ));
+    retained();
+}
+
+#[test]
+fn test_interrupted_retirement_preserves_accounting_and_refuses_reuse() {
+    let root = tempfile::tempdir().unwrap();
+    let store = open_test_store(root.path(), 1, 1024);
+    let token = publish(&store, 1);
+    let mut namespace = store.namespace().unwrap();
+    let lock = namespace.slot_lock(token.slot, false).unwrap();
+    let bytes = namespace.state.bytes().unwrap();
+    let Some(Entry::Published {
+        files,
+        key: current,
+        ..
+    }) = namespace.state.slots[token.slot].entry.take()
+    else {
+        panic!("missing publication")
+    };
+    let retirer = namespace.state.token(token.slot, token.generation).unwrap();
+    namespace.state.slots[token.slot].entry = Some(Entry::Retiring {
+        token,
+        key: current,
+        files,
+        retirer,
+    });
+    namespace.persist(false).unwrap();
+    drop(lock);
+    drop(namespace);
+    // The previous owner exited after publishing Retiring and one unlink.
+    std::fs::remove_file(store.entry_path(token).join(Artifact::Manifest.name())).unwrap();
+    let before = record(&store);
+    let reopened = open_test_store(root.path(), 1, 1024);
+    assert!(reopened.acquire(&key(1)).unwrap().is_none());
+    assert!(matches!(
+        reopened.reserve(&key(1), 64),
+        Err(StoreError::Busy("entry key"))
+    ));
+    assert!(matches!(
+        reopened.reserve(&key(2), 64),
+        Err(StoreError::Capacity)
+    ));
+    assert_eq!(record(&reopened), before);
+    assert_eq!(reopened.namespace().unwrap().state.bytes().unwrap(), bytes);
+    assert_eq!(
+        std::fs::read(reopened.entry_path(token).join(Artifact::Executable.name())).unwrap(),
+        b"abc"
+    );
 }

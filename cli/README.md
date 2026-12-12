@@ -163,9 +163,10 @@ ADZE_RUNNER_CACHE=off adze parse src/grammar.rs input.txt
 The candidate-key, atomic publication and integrity-check machinery remains
 covered by isolated fixtures for future admission work. It does not yet provide
 a supported zero-Cargo warm-hit path. Candidate scanning handles ordinary and
-inline modules and literal raw-data includes; uncertain conditional module
-paths and Rust `include!` fragments require Cargo validation. Production
-admission requires a separate complete dependency/configuration proof.
+inline modules and literal raw-data includes. Explicit or conditional module
+paths, Rust `include!` fragments and opaque macro invocations require Cargo
+validation. Production admission requires complete dependency and
+configuration evidence.
 
 Cache-root handling requires a private owned directory with trusted ancestors
 on Unix; other ACL platforms refuse cache use until equivalent checks exist.
@@ -174,8 +175,10 @@ tokens, and 1 GiB of reserved or published artifact bytes. A complete artifact
 allowance is recorded before writing; each namespace record and its one
 replacement are limited to 64 KiB. Nonblocking namespace/slot locks and tokens
 bound to the physical store, generation and owner replace pathname/age-based
-cleanup. Retirement requires an exclusive slot and no durable owners. Old
-cache layouts, unrelated files and permanent coordination files are preserved.
+cleanup. Retirement requires an exclusive slot, no durable owners, and matching
+file identities and digests. An invalid manifest can only trigger retirement
+of the exact generation checked before a rebuild. Old cache layouts, unrelated
+files and permanent coordination files are preserved.
 Executable hashing has no measured performance guarantee; #869 owns reporting.
 
 Dormant cache IO now refuses over-budget files while reading: manifests are
@@ -191,8 +194,9 @@ requirements. Scratch is retained when process ownership is unproved.
 
 A stored executable is exposed through a durable execution lease. Destruction,
 PID, age, timeout, output status and successful decoding never release its
-reservation. The shared process layer has no qualified empty-owner receipt
-producer yet, so completion retains that capacity and returns an error. A
+reservation. Linux supports explicit `ADZE_RUNNER_CUSTODY=warden` for
+descendant cleanup. Its receipt does not identify a cache owner, so cached
+execution would still retain that capacity and return an error. A
 semantic result followed by store-finalization failure cannot trigger another
 parse. Orphan reservations require explicit administrative recovery after old
 owners and descendants are proved absent. None of this enables production

@@ -123,7 +123,11 @@ pub(crate) fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn digest_regular(path: &Path, limit: u64) -> io::Result<FileDigest> {
-    bounded_chunks(&mut open_regular(path, limit)?, limit, |_| Ok(()))
+    digest_open(&mut open_regular(path, limit)?, limit)
+}
+
+pub(crate) fn digest_open(file: &mut File, limit: u64) -> io::Result<FileDigest> {
+    bounded_chunks(file, limit, |_| Ok(()))
 }
 
 /// A failed copy may leave a partial file only at this caller-owned, newly

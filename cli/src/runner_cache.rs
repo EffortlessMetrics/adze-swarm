@@ -164,7 +164,7 @@ pub(crate) fn build_cached(
         return Ok(CachedBuild::Unavailable);
     };
     let outcome = (|| {
-        if let Some(lease) = validate_entry(&config, &key)? {
+        if let Some(lease) = inspect_entry(&config, &key, InvalidManifest::Retire)? {
             return Ok(CachedBuild::Ready(lease));
         }
         let Some(staging) = claim_staging_dir(&config.root) else {
@@ -506,13 +506,6 @@ fn scan_includes(
         rust_source: bool,
         dynamic: bool,
     }
-    fn tokens_mention_include(tokens: &str) -> bool {
-        // Token text is only used fail-closed: a word-boundary match for an
-        // include builtin inside an unparsed macro body refuses the candidate.
-        tokens
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            .any(|word| matches!(word, "include" | "include_str" | "include_bytes"))
-    }
     impl<'ast> syn::visit::Visit<'ast> for Includes {
         fn visit_macro(&mut self, node: &'ast syn::Macro) {
             let last = node
@@ -533,13 +526,9 @@ fn scan_includes(
                         self.dynamic = true;
                     }
                 }
-                _ => {
-                    // syn does not descend into other macro bodies; an include
-                    // nested there still reaches rustc, so refuse the candidate.
-                    if tokens_mention_include(&node.tokens.to_string()) {
-                        self.dynamic = true;
-                    }
-                }
+                // syn does not expand aliases or opaque token bodies. Even a
+                // single literal may be consumed by a renamed include_bytes!.
+                _ => self.dynamic = true,
             }
             syn::visit::visit_macro(self, node);
         }
@@ -650,6 +639,19 @@ pub(crate) fn validate_entry(
     config: &CacheConfig,
     key: &str,
 ) -> anyhow::Result<Option<UnstartedLease>> {
+    inspect_entry(config, key, InvalidManifest::Preserve)
+}
+
+enum InvalidManifest {
+    Preserve,
+    Retire,
+}
+
+fn inspect_entry(
+    config: &CacheConfig,
+    key: &str,
+    invalid: InvalidManifest,
+) -> anyhow::Result<Option<UnstartedLease>> {
     let store = open_store(config)?;
     let Some(lease) = store.acquire(key).context(CacheStorageFailure)? else {
         return Ok(None);
@@ -662,9 +664,15 @@ pub(crate) fn validate_entry(
             .is_ok_and(|identity| valid_manifest(bytes, key, identity))
     });
     if !valid {
-        lease.cancel().context(CacheStorageFailure)?;
-        manifest?;
-        identity?;
+        // A failed read or an ordinary lookup never grants deletion rights.
+        // Only the pre-build path may retire an intact, rejected publication.
+        if matches!(invalid, InvalidManifest::Retire) && manifest.is_ok() && identity.is_ok() {
+            lease.retire_rejected(key).context(CacheStorageFailure)?;
+        } else {
+            lease.cancel().context(CacheStorageFailure)?;
+            manifest?;
+            identity?;
+        }
         return Ok(None);
     }
     Ok(Some(lease))
@@ -754,10 +762,6 @@ pub(crate) fn build_and_publish(
     process: &ProcessRunner,
 ) -> anyhow::Result<CachedBuild> {
     let store = open_store(config)?;
-    // A caller reaches here only after validation missed or refused the
-    // existing entry for this key; retire that idle published entry so the
-    // same key can be reserved instead of failing Busy("entry key").
-    store.retire_published(key).context(CacheStorageFailure)?;
     let mut reservation = store
         .reserve(key, runner_cache_store::ENTRY_ALLOWANCE)
         .context(CacheStorageFailure)?;
@@ -1145,9 +1149,11 @@ mod tests {
     #[test]
     fn include_nested_in_another_macro_refuses_candidate() {
         let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("data.txt"), "text").unwrap();
+        std::fs::write(temp.path().join("data.bin"), b"binary").unwrap();
         for source in [
-            "const X: &str = concat!(include_str!(\"data.txt\"));",
-            "const X: &[u8] = [include_bytes!(\"data.bin\")][0];",
+            r#"const X: &str = concat!(include_str!("data.txt"));"#,
+            r#"fn data() -> &'static [u8] { dbg!(include_bytes!("data.bin")) }"#,
         ] {
             let grammar = write_grammar(temp.path(), "grammar.rs", source);
             assert!(
@@ -1156,6 +1162,18 @@ mod tests {
             );
             std::fs::remove_file(&grammar).expect("clean grammar");
         }
+    }
+
+    #[test]
+    fn aliased_include_cannot_hide_an_input_from_the_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let grammar = write_grammar(
+            temp.path(),
+            "grammar.rs",
+            r#"use std::include_bytes as data; const X: &[u8] = data!("data.bin");"#,
+        );
+        std::fs::write(temp.path().join("data.bin"), b"actual input").unwrap();
+        assert!(candidate_key(&test_spec(&grammar, "grammar")).is_none());
     }
 
     #[test]
@@ -1482,6 +1500,38 @@ mod tests {
                 bytes
             );
         }
+    }
+
+    #[test]
+    fn rejected_owned_manifest_is_retired_only_for_rebuild() {
+        let root = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let (config, original) = publish_fixture(root.path(), &key, b"bad", b"not json");
+        assert!(super::validate_entry(&config, &key).unwrap().is_none());
+        assert_eq!(
+            std::fs::read(original.join("manifest.json")).unwrap(),
+            b"not json"
+        );
+
+        assert!(
+            super::inspect_entry(&config, &key, super::InvalidManifest::Retire)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!original.exists());
+        let encoded = manifest(&key, b"fresh");
+        let (_, replacement) = publish_fixture(root.path(), &key, b"fresh", &encoded);
+        assert_ne!(replacement, original);
+        assert_eq!(
+            std::fs::read(replacement.join(super::Artifact::Executable.name())).unwrap(),
+            b"fresh"
+        );
+        let lease = super::inspect_entry(&config, &key, super::InvalidManifest::Retire)
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.manifest().unwrap(), encoded);
+        lease.cancel().unwrap();
+        assert!(validates(&config, &key));
     }
 
     #[test]
