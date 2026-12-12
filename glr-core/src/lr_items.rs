@@ -69,6 +69,13 @@ impl<'g> RuleIndex<'g> {
         let mut ordered = Vec::with_capacity(count);
         let mut by_lhs: FxHashMap<_, Vec<_>> = FxHashMap::default();
         for (id, rule) in grammar.all_rules_with_ids() {
+            // Only a singleton epsilon is an empty alternative. Skipping a
+            // transition in a longer rule would leave a partial LR state.
+            if rule.rhs.len() > 1 && rule.rhs.contains(&Symbol::Epsilon) {
+                return Err(GLRError::ComplexSymbolsNotNormalized {
+                    operation: "LR(1) construction".into(),
+                });
+            }
             ordered.push(rule);
             by_lhs.entry(rule.lhs).or_default().push(id);
         }

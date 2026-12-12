@@ -10,7 +10,6 @@ use self::augmentation::augment_grammar;
 use self::metadata::{build_external_scanner_states, build_symbol_metadata};
 use self::precedence::{
     PrecDecision, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
-    map_follow_symbol,
 };
 use self::symbols::{
     SymbolPartitions, build_nonterminal_to_index, build_reverse_symbol_index, build_symbol_index,
@@ -40,17 +39,7 @@ pub fn build_lr1_automaton(
     let mut rule_assoc_by_rule = Vec::new();
 
     for rule in grammar.all_rules() {
-        // The IR can encode an empty alternative as [] or [Epsilon].
-        // Neither form shifts a child. Match the generated ABI's pop count.
-        let width = match rule.rhs.as_slice() {
-            [Symbol::Epsilon] => 0,
-            rhs => rhs.len(),
-        };
-        rules.push(ParseRule {
-            lhs: rule.lhs,
-            rhs_len: u16::try_from(width)
-                .map_err(|_| GLRError::StateMachine("Rule RHS length would overflow u16".into()))?,
-        });
+        rules.push(ParseRule::from_ir(rule)?);
 
         // Extract precedence value for this rule
         let prec = match rule.precedence {
@@ -259,41 +248,17 @@ pub fn build_lr1_automaton(
                     continue;
                 }
 
-                // Regular reduce action
-                if (item.rule_id.0 as usize) < rules.len() {
-                    let rule_id = item.rule_id.0;
-                    let rule = &rules[rule_id as usize];
-                    // For empty productions, we need to add reduce actions for all symbols in FOLLOW set
-                    let lookaheads_to_check: Vec<SymbolId> = if rule.rhs_len == 0 {
-                        // Get FOLLOW set for the LHS of this rule
-                        if let Some(follow_set) = first_follow.follow(rule.lhs) {
-                            // Map FOLLOW set symbols to actual parse table symbols.
-                            // This replaces EOF_SENTINEL (SymbolId(0)) with the actual eof_symbol.
-                            follow_set
-                                .ones()
-                                .map(|idx| map_follow_symbol(SymbolId(idx as u16), eof_symbol))
-                                .collect()
-                        } else {
-                            vec![item.lookahead]
-                        }
-                    } else {
-                        vec![item.lookahead]
-                    };
-
-                    for lookahead in lookaheads_to_check {
-                        if let Some(&lookahead_idx) = symbol_to_index.get(&lookahead) {
-                            let new_action = Action::Reduce(RuleId(rule_id));
-
-                            // Always add reduce actions - let conflict resolution handle precedence
-                            add_action_with_conflict(
-                                &mut action_table,
-                                &mut conflicts_by_state,
-                                state_idx,
-                                lookahead_idx,
-                                new_action,
-                            );
-                        }
-                    }
+                // An LR(1) reduction is specific to its item's lookahead,
+                // including empty alternatives. Global FOLLOW would fork on
+                // tokens reachable only after a different prefix.
+                if let Some(&lookahead_idx) = symbol_to_index.get(&item.lookahead) {
+                    add_action_with_conflict(
+                        &mut action_table,
+                        &mut conflicts_by_state,
+                        state_idx,
+                        lookahead_idx,
+                        Action::Reduce(item.rule_id),
+                    );
                 }
             }
             // Note: Shift actions were already added before this loop

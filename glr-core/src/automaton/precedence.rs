@@ -1,17 +1,6 @@
 use adze_ir::*;
 use std::collections::BTreeMap;
 
-/// Internal EOF sentinel used by FirstFollowSets.
-/// This is NOT the actual EOF symbol - use `parse_table.eof_symbol` for that.
-const EOF_SENTINEL: SymbolId = SymbolId(0);
-
-/// Map a symbol from FOLLOW set output to actual parse table symbol.
-/// Replaces the EOF sentinel (SymbolId(0)) with the actual EOF symbol.
-#[inline]
-pub(super) fn map_follow_symbol(sym: SymbolId, eof_symbol: SymbolId) -> SymbolId {
-    if sym == EOF_SENTINEL { eof_symbol } else { sym }
-}
-
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Assoc {
     Left,
@@ -275,20 +264,6 @@ mod tests {
                 .map(|(prec, assoc)| RulePrec { prec, assoc })
                 .collect(),
         }
-    }
-
-    // ---- map_follow_symbol ---------------------------------------------
-
-    #[test]
-    fn map_follow_symbol_remaps_eof_sentinel() {
-        let eof = SymbolId(42);
-        assert_eq!(map_follow_symbol(SymbolId(0), eof), eof);
-    }
-
-    #[test]
-    fn map_follow_symbol_passes_other_symbols_through() {
-        let eof = SymbolId(42);
-        assert_eq!(map_follow_symbol(SymbolId(7), eof), SymbolId(7));
     }
 
     // ---- decide_with_precedence ----------------------------------------

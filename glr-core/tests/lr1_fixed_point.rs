@@ -2,7 +2,10 @@
 //! It rescans the complete set on every round, builds each GOTO separately and
 //! compares closed sets linearly. It never calls the production closure or GOTO.
 
-use adze_glr_core::{FirstFollowSets, GLRError, ItemSetCollection, LRItem, build_lr1_automaton};
+use adze_glr_core::lib_v2::build_lr1_automaton_v2;
+use adze_glr_core::{
+    Action, FirstFollowSets, GLRError, ItemSetCollection, LRItem, build_lr1_automaton,
+};
 use adze_ir::Symbol::{Epsilon, External, NonTerminal, Optional, Terminal};
 use adze_ir::{
     ExternalToken, Grammar, ProductionId, Rule, RuleId, StateId, Symbol, SymbolId, Token,
@@ -266,8 +269,12 @@ fn test_automaton_rejects_wide_rules_before_materializing_their_states() {
     // Only the length changes. FIRST and FOLLOW are unchanged.
     let rule = g.rules.get_mut(&SymbolId(10)).unwrap().first_mut().unwrap();
     rule.rhs.resize(usize::from(u16::MAX) + 1, term(1));
-    let result = build_lr1_automaton(&g, &ff);
-    assert!(matches!(result, Err(GLRError::StateMachine(reason)) if reason.contains("RHS length")));
+    for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+        let result = build(&g, &ff);
+        assert!(
+            matches!(result, Err(GLRError::StateMachine(reason)) if reason.contains("RHS length"))
+        );
+    }
 }
 
 #[test]
@@ -333,4 +340,130 @@ fn test_explicit_epsilon_pops_no_input_in_the_real_driver() {
         };
         assert_eq!(view.kind(*child), 2);
     }
+}
+
+#[test]
+fn test_nullable_reductions_are_local_to_the_item_lookahead() {
+    // S -> p A x | q A y | r A. FOLLOW(A) is {x,y,EOF}, but each state
+    // has exactly one valid reduction, even for the explicit epsilon form.
+    for empty in [vec![], vec![Epsilon]] {
+        let mut g = base();
+        add(&mut g, 10, vec![term(1), nt(11), term(3)]);
+        add(&mut g, 10, vec![term(2), nt(11), term(4)]);
+        add(&mut g, 10, vec![term(5), nt(11)]);
+        add(&mut g, 11, empty);
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        let table = build_lr1_automaton(&g, &ff).unwrap();
+        let lookaheads = [SymbolId(3), SymbolId(4), table.eof_symbol];
+        for (prefix, expected) in [1, 2, 5].into_iter().zip(lookaheads) {
+            let [Action::Shift(state)] = table.actions(table.initial_state, SymbolId(prefix))
+            else {
+                panic!("expected shift on {prefix}")
+            };
+            for lookahead in lookaheads {
+                let actions = table.actions(*state, lookahead);
+                if lookahead == expected {
+                    assert_eq!(actions, [Action::Reduce(RuleId(3))]);
+                } else {
+                    assert!(
+                        actions.is_empty(),
+                        "unexpected reduction in {state:?} on {lookahead:?}: {actions:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_reject_mixed_epsilon_before_building_partial_states() {
+    for rhs in [
+        vec![term(1), Epsilon],
+        vec![Epsilon, term(1)],
+        vec![Epsilon, Epsilon],
+    ] {
+        let mut g = base();
+        add(&mut g, 10, rhs);
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+            assert!(matches!(
+                build(&g, &ff),
+                Err(GLRError::ComplexSymbolsNotNormalized { .. })
+            ));
+        }
+        assert!(
+            ItemSetCollection::build_canonical_collection(&g, &ff)
+                .sets
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn test_v2_propagates_collection_failure() {
+    let mut g = base();
+    add(&mut g, 10, vec![nt(11), Optional(Box::new(term(1)))]);
+    add(&mut g, 11, vec![term(2)]);
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    assert!(matches!(
+        build_lr1_automaton_v2(&g, &ff),
+        Err(GLRError::ComplexSymbolsNotNormalized { .. })
+    ));
+}
+
+#[test]
+fn test_v2_keeps_zero_width_for_both_empty_encodings() {
+    for empty in [vec![Epsilon], vec![]] {
+        let mut g = base();
+        add(&mut g, 10, empty);
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        let table = build_lr1_automaton_v2(&g, &ff).unwrap();
+        assert_eq!(table.rule(RuleId(0)), (SymbolId(10), 0));
+    }
+}
+
+// A finite nonrecursive grammar. Every B0 word starts with z. No B0
+// derivation can start with y. On p y the unique action after p is shift.
+#[test]
+fn test_only_reachable_sibling_shifts_without_forking_empty_branches() {
+    use adze_glr_core::Driver;
+    use adze_ir::builder::GrammarBuilder;
+    let mut gb = GrammarBuilder::new("finite")
+        .token("p", "p")
+        .token("q", "q")
+        .token("r", "r")
+        .token("x", "x")
+        .token("t", "t")
+        .token("y", "y")
+        .token("z", "z")
+        .rule("S", vec!["p", "B0"])
+        .rule("S", vec!["p", "y"])
+        .rule("S", vec!["q", "A", "y"])
+        .rule("S", vec!["r", "C", "y"])
+        .rule("A", vec![])
+        .rule("C", vec![]);
+    for i in 0..11 {
+        let b = format!("B{i}");
+        let next = format!("B{}", i + 1);
+        gb = gb
+            .rule(&b, vec!["A", &next, "x"])
+            .rule(&b, vec!["C", &next, "t"]);
+    }
+    let mut g = gb.rule("B11", vec!["z"]).start("S").build();
+    let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
+    let table = build_lr1_automaton(&g, &ff).unwrap();
+    let p = g.find_symbol_by_name("p").unwrap();
+    let y = g.find_symbol_by_name("y").unwrap();
+    let forest = Driver::new(&table)
+        .parse_tokens([(p.0.into(), 0, 1), (y.0.into(), 1, 2)])
+        .expect("S -> p y is unique");
+    let view = forest.view();
+    let [root] = view.roots() else { panic!() };
+    let [first, last] = view.best_children(*root) else {
+        panic!()
+    };
+    assert_eq!(
+        (view.kind(*first), view.kind(*last)),
+        (p.0.into(), y.0.into())
+    );
 }
