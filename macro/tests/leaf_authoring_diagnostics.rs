@@ -146,3 +146,42 @@ mod grammar {
             .contains("struct Token")
     );
 }
+
+fn tuple_leaf(variant: &str, field: &str) -> String {
+    format!(
+        r#"#[adze::grammar("tuple_leaf")]
+mod grammar {{
+    #[adze::language]
+    pub enum Value {{
+        {variant}
+        Number(
+            {field}
+            u16,
+        ),
+    }}
+}}"#
+    )
+}
+
+#[test]
+fn test_authoring_variant_and_tuple_field_cannot_both_declare_the_leaf() {
+    let source = tuple_leaf(
+        r#"#[adze::leaf(text = "42", try_transform = |_| Err::<u16, _>("reject"))]"#,
+        r#"#[adze::leaf(text = "42", transform = |_| 42u16)]"#,
+    );
+    let error = error_on_line(&source, 7);
+    let message = error.to_string();
+    for fact in ["duplicate", "Number", "adze::leaf"] {
+        assert!(message.contains(fact), "{message}");
+    }
+}
+
+#[test]
+fn test_authoring_either_tuple_leaf_placement_preserves_conversion() {
+    let leaf = r##"#[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u16>())]"##;
+    for source in [tuple_leaf(leaf, ""), tuple_leaf("", leaf)] {
+        let expanded = expand(&source).expect("one leaf declaration is valid");
+        let tokens = expanded.to_token_stream().to_string();
+        assert!(tokens.contains("WithTryLeaf"), "{tokens}");
+    }
+}

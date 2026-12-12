@@ -68,7 +68,24 @@ fn validate_leaf_attrs(contents: &[Item]) -> Result<()> {
             Item::Enum(item_enum) => {
                 check(&item_enum.attrs)?;
                 for variant in &item_enum.variants {
-                    check(&variant.attrs)?;
+                    // A single-field tuple variant and its field describe the same token.
+                    if leaf_params(&variant.attrs)?.is_some()
+                        && let Fields::Unnamed(fields) = &variant.fields
+                        && fields.unnamed.len() == 1
+                        && let Some(duplicate) = fields.unnamed[0]
+                            .attrs
+                            .iter()
+                            .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
+                    {
+                        return Err(syn::Error::new_spanned(
+                            duplicate,
+                            format!(
+                                "duplicate `#[adze::leaf]` on the field of variant `{}`. \
+                                 Use one attribute on either the variant or its field",
+                                variant.ident
+                            ),
+                        ));
+                    }
                     for field in &variant.fields {
                         check(&field.attrs)?;
                     }
