@@ -27,7 +27,7 @@ fn collect_native_nodes<'doc>(node: AdzeNode<'doc>, nodes: &mut Vec<AdzeNode<'do
 }
 
 fn collect_ts_nodes<'tree>(node: Node<'tree>, nodes: &mut Vec<Node<'tree>>) {
-    nodes.push(node.clone());
+    nodes.push(node);
     for index in 0..node.child_count() {
         let child = node.child(index).expect("child index should be valid");
         collect_ts_nodes(child, nodes);
@@ -65,7 +65,8 @@ fn ts_missing_ranges(tree: &Tree) -> Vec<Range<usize>> {
 }
 
 #[test]
-fn error_missing_node_compat_projects_zero_width_missing_root() {
+fn error_missing_node_compat_projects_missing_child_under_empty_start() -> Result<(), &'static str>
+{
     let (lang, document) = parse_document("");
     let tree = Tree::from_document(Arc::clone(&lang), &document);
     let native_root = document.tree().root();
@@ -73,20 +74,24 @@ fn error_missing_node_compat_projects_zero_width_missing_root() {
     let diagnostic = document
         .diagnostics()
         .first()
-        .expect("empty input should produce a native diagnostic");
+        .ok_or("empty input should produce a native diagnostic")?;
 
     assert!(document.metadata().error_count > 0);
     assert!(document.tree().has_errors());
     assert!(tree.has_errors());
     assert_eq!(tree.error_count(), document.metadata().error_count);
 
-    assert!(native_root.is_error());
-    assert!(native_root.is_missing());
+    // Even with an empty stack the parser keeps the start symbol as the
+    // recovered root. Only its synthetic child is missing (#875/#898).
+    assert_eq!(native_root.symbol_id(), lang.table.start_symbol);
+    assert_eq!(ts_root.grammar_id(), lang.table.start_symbol.0);
+    assert!(!native_root.is_error());
+    assert!(!native_root.is_missing());
     assert!(native_root.has_error());
     assert_eq!(native_root.byte_range(), 0..0);
 
-    assert!(ts_root.is_error());
-    assert!(ts_root.is_missing());
+    assert!(!ts_root.is_error());
+    assert!(!ts_root.is_missing());
     assert!(ts_root.has_error());
     assert_eq!(ts_root.byte_range(), native_root.byte_range());
     assert_eq!(
@@ -107,11 +112,19 @@ fn error_missing_node_compat_projects_zero_width_missing_root() {
         )
     );
 
+    assert_eq!(native_root.child_count(), 1);
+    assert_eq!(ts_root.child_count(), 1);
+    let native_missing = native_root.child(0).ok_or("missing native child")?;
+    let ts_missing = ts_root.child(0).ok_or("missing projected child")?;
+    assert!(native_missing.is_missing() && native_missing.is_error() && native_missing.has_error());
+    assert!(ts_missing.is_missing() && ts_missing.is_error() && ts_missing.has_error());
+    assert_eq!(native_missing.byte_range(), 0..0);
+    assert_eq!(ts_missing.byte_range(), native_missing.byte_range());
+    assert_eq!(ts_missing.start_position(), ts_root.start_position());
+    assert_eq!(ts_missing.end_position(), ts_root.end_position());
     assert_eq!(diagnostic.byte_span(), 0..0);
-    assert!(
-        diagnostic.related_nodes.contains(&native_root.node_id()),
-        "native diagnostic should link to the zero-width root error node"
-    );
+    assert_eq!(diagnostic.related_nodes, [native_missing.node_id()]);
+    Ok(())
 }
 
 #[test]
