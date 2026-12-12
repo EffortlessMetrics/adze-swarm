@@ -27,7 +27,8 @@ fn test_trailing_extras_preserve_exact_native_and_document_numeric_lexemes() {
             Point { row: 0, column: 2 },
             Point { row: 0, column: 4 },
             Point { row: 0, column: 6 },
-            vec![0..2, 4..6],
+            // The grammar declares one whitespace character per extra (\s).
+            vec![0..1, 1..2, 4..5, 5..6],
         ),
         (
             "\n17\n",
@@ -55,7 +56,7 @@ fn test_trailing_extras_preserve_exact_native_and_document_numeric_lexemes() {
         assert_eq!(leaf.end_point(), end);
         assert_eq!(leaf.utf8_text(source.as_bytes()).unwrap(), "17");
         assert!(leaf.children().is_empty());
-        let mut extras: Vec<_> = nodes
+        let extras: Vec<_> = nodes
             .iter()
             .filter(|node| node.is_extra())
             .map(|node| {
@@ -68,7 +69,6 @@ fn test_trailing_extras_preserve_exact_native_and_document_numeric_lexemes() {
                 node.start_byte()..node.end_byte()
             })
             .collect();
-        extras.sort_by_key(|range| range.start);
         assert_eq!(extras, extra_spans);
         let document = numbers::parse_document(source).unwrap();
         assert_eq!(document.outcome(), ParseOutcome::Complete);
