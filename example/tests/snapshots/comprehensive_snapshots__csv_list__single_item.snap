@@ -1,0 +1,21 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(\"alpha\").unwrap()"
+---
+CsvList {
+    items: Spanned {
+        value: [
+            Spanned {
+                value: "alpha",
+                span: (
+                    0,
+                    5,
+                ),
+            },
+        ],
+        span: (
+            0,
+            5,
+        ),
+    },
+}

@@ -1,0 +1,40 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar3::parse(\"1,, 2\").unwrap()"
+---
+NumberList {
+    numbers: Spanned {
+        value: [
+            Spanned {
+                value: Some(
+                    1,
+                ),
+                span: (
+                    0,
+                    1,
+                ),
+            },
+            Spanned {
+                value: None,
+                span: (
+                    2,
+                    2,
+                ),
+            },
+            Spanned {
+                value: Some(
+                    2,
+                ),
+                span: (
+                    4,
+                    5,
+                ),
+            },
+        ],
+        span: (
+            0,
+            5,
+        ),
+    },
+    metadata: 123,
+}

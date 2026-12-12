@@ -135,17 +135,14 @@ fn test_arithmetic_precedence() {
 fn test_arithmetic_whitespace() {
     use adze_example::arithmetic::grammar::{Expression, parse};
 
-    // Test with no whitespace
-    let result = parse("1-2");
-    assert!(result.is_ok(), "Failed to parse '1-2'");
-
-    // Test with extra whitespace
-    let result = parse("  1   -   2  ");
-    assert!(result.is_ok(), "Failed to parse with extra whitespace");
-
-    // Test with newlines
-    let result = parse("1\n-\n2");
-    assert!(result.is_ok(), "Failed to parse with newlines");
+    let expected = Expression::Sub(
+        Box::new(Expression::Number(1)),
+        (),
+        Box::new(Expression::Number(2)),
+    );
+    for input in ["1-2", "  1   -   2  ", "1\n-\n2"] {
+        assert_eq!(parse(input).unwrap(), expected, "{input:?}");
+    }
 }
 
 #[test]
@@ -160,8 +157,8 @@ fn test_arithmetic_error_handling() {
     let result = parse("1 -");
     assert!(result.is_err(), "Expected error for '1 -'");
 
-    // Note: Parser may accept partial input, so "1 @ 2" might parse as just "1"
-    // and "- 5" as just "5". These are valid behaviors for error recovery.
+    assert!(parse("1 @ 2").is_err());
+    assert!(parse("- 5").is_err());
 }
 
 // Benchmarks for performance testing

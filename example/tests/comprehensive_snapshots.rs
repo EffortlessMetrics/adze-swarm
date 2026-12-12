@@ -1,27 +1,10 @@
-//! Comprehensive snapshot tests for all example grammars.
-//!
-//! Each grammar module gets a dedicated test function exercising a range
-//! of inputs — happy paths, edge cases, and expected errors — all recorded
-//! via `insta::assert_debug_snapshot!` so regressions are caught automatically.
-//!
-//! Some grammars produce non-deterministic parse results across runs (the GLR
-//! parser is experimental). For those we verify the Ok/Err discriminant and,
-//! when Ok, assert structural properties—keeping the suite stable while still
-//! catching regressions.
+//! Generated example grammars, including exact parse trees, spans and diagnostics.
+//! A panic during parsing or extraction must fail the test.
 
 // ─── arithmetic ───────────────────────────────────────────────────────────────
 
 mod arithmetic {
     use adze_example::arithmetic::grammar;
-
-    /// Wrapper that catches panics from the Extract layer.
-    fn safe_parse(input: &str) -> Result<grammar::Expression, String> {
-        match std::panic::catch_unwind(|| grammar::parse(input)) {
-            Ok(Ok(expr)) => Ok(expr),
-            Ok(Err(_)) => Err("parse error".into()),
-            Err(_) => Err("PANIC during parse".into()),
-        }
-    }
 
     #[test]
     fn single_number() {
@@ -30,37 +13,37 @@ mod arithmetic {
 
     #[test]
     fn subtraction() {
-        insta::assert_debug_snapshot!(safe_parse("1 - 2"));
+        insta::assert_debug_snapshot!(grammar::parse("1 - 2"));
     }
 
     #[test]
     fn multiplication() {
-        insta::assert_debug_snapshot!(safe_parse("3 * 4"));
+        insta::assert_debug_snapshot!(grammar::parse("3 * 4"));
     }
 
     #[test]
     fn precedence_sub_mul() {
-        insta::assert_debug_snapshot!(safe_parse("1 - 2 * 3"));
+        insta::assert_debug_snapshot!(grammar::parse("1 - 2 * 3"));
     }
 
     #[test]
     fn precedence_mul_sub() {
-        insta::assert_debug_snapshot!(safe_parse("1 * 2 - 3"));
+        insta::assert_debug_snapshot!(grammar::parse("1 * 2 - 3"));
     }
 
     #[test]
     fn left_assoc_sub() {
-        insta::assert_debug_snapshot!(safe_parse("1 - 2 - 3"));
+        insta::assert_debug_snapshot!(grammar::parse("1 - 2 - 3"));
     }
 
     #[test]
     fn left_assoc_mul() {
-        insta::assert_debug_snapshot!(safe_parse("1 * 2 * 3"));
+        insta::assert_debug_snapshot!(grammar::parse("1 * 2 * 3"));
     }
 
     #[test]
     fn chained_sub_long() {
-        insta::assert_debug_snapshot!(safe_parse("1 - 2 - 3 - 4 - 5"));
+        insta::assert_debug_snapshot!(grammar::parse("1 - 2 - 3 - 4 - 5"));
     }
 
     #[test]
@@ -87,8 +70,6 @@ mod arithmetic {
 // NOTE: optionals::grammar is private — tested via inline module tests in optionals.rs
 
 // ─── repetitions ──────────────────────────────────────────────────────────────
-// The repetitions grammar can produce non-deterministic error lists. We snapshot
-// the stable cases and use structural asserts for the rest.
 
 mod repetitions {
     use adze_example::repetitions::{grammar, grammar2, grammar3};
@@ -100,17 +81,17 @@ mod repetitions {
 
     #[test]
     fn delimited_single() {
-        let _ = grammar::parse("1"); // non-deterministic Ok/Err
+        insta::assert_debug_snapshot!(grammar::parse("1").unwrap());
     }
 
     #[test]
     fn delimited_two() {
-        let _ = grammar::parse("1, 2"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("1, 2").unwrap());
     }
 
     #[test]
     fn delimited_many() {
-        let _ = grammar::parse("1, 2, 3, 4, 5"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("1, 2, 3, 4, 5").unwrap());
     }
 
     #[test]
@@ -135,17 +116,17 @@ mod repetitions {
 
     #[test]
     fn opt_elem_trailing_comma() {
-        let _ = grammar3::parse("1,"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar3::parse("1,").unwrap());
     }
 
     #[test]
     fn opt_elem_two() {
-        let _ = grammar3::parse("1, 2"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar3::parse("1, 2").unwrap());
     }
 
     #[test]
     fn opt_elem_gap() {
-        let _ = grammar3::parse("1,, 2"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar3::parse("1,, 2").unwrap());
     }
 }
 
@@ -242,7 +223,6 @@ mod boolean_expr {
 }
 
 // ─── json_like ────────────────────────────────────────────────────────────────
-// json_like with entries can produce non-deterministic error/node details.
 
 mod json_like {
     use adze_example::json_like::grammar;
@@ -254,17 +234,17 @@ mod json_like {
 
     #[test]
     fn single_entry() {
-        let _ = grammar::parse(r#"{ "key": 42 }"#); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse(r#"{ "key": 42 }"#).unwrap());
     }
 
     #[test]
     fn two_entries() {
-        let _ = grammar::parse(r#"{ "a": 1, "b": 2 }"#); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse(r#"{ "a": 1, "b": 2 }"#).unwrap());
     }
 
     #[test]
     fn three_entries() {
-        let _ = grammar::parse(r#"{ "x": 10, "y": 20, "z": 30 }"#); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse(r#"{ "x": 10, "y": 20, "z": 30 }"#).unwrap());
     }
 
     #[test]
@@ -279,29 +259,28 @@ mod json_like {
 }
 
 // ─── csv_list ─────────────────────────────────────────────────────────────────
-// csv_list with delimited items can produce non-deterministic parse details.
 
 mod csv_list {
     use adze_example::csv_list::grammar;
 
     #[test]
     fn single_item() {
-        let _ = grammar::parse("alpha"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("alpha").unwrap());
     }
 
     #[test]
     fn three_items() {
-        let _ = grammar::parse("a, b, c"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("a, b, c").unwrap());
     }
 
     #[test]
     fn no_spaces() {
-        let _ = grammar::parse("x,y,z"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("x,y,z").unwrap());
     }
 
     #[test]
     fn identifiers_with_underscores() {
-        let _ = grammar::parse("foo_bar, baz_qux"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("foo_bar, baz_qux").unwrap());
     }
 
     #[test]
@@ -408,7 +387,6 @@ mod regex_grammar {
 }
 
 // ─── ini_file ─────────────────────────────────────────────────────────────────
-// ini_file with sections/pairs can produce non-deterministic details.
 
 mod ini_file {
     use adze_example::ini_file::grammar;
@@ -420,7 +398,7 @@ mod ini_file {
 
     #[test]
     fn section_and_pair() {
-        let _ = grammar::parse("[section]\nkey=value"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("[section]\nkey=value").unwrap());
     }
 
     #[test]
@@ -430,7 +408,7 @@ mod ini_file {
 
     #[test]
     fn multiple_sections() {
-        let _ = grammar::parse("[a]\nx=1\n[b]\ny=2"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("[a]\nx=1\n[b]\ny=2").unwrap());
     }
 
     #[test]
@@ -440,6 +418,6 @@ mod ini_file {
 
     #[test]
     fn pair_without_section() {
-        let _ = grammar::parse("key=value"); // non-deterministic
+        insta::assert_debug_snapshot!(grammar::parse("key=value").unwrap());
     }
 }

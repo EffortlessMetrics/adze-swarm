@@ -1,10 +1,32 @@
 ---
 source: src/arithmetic.rs
-assertion_line: 180
 expression: "grammar::parse(\"1 + 2\")"
 ---
-Ok(
-    Number(
-        0,
-    ),
+Err(
+    [
+        ParseError {
+            reason: UnexpectedToken(
+                "+; expected one of: \"*\", \"-\", end",
+            ),
+            start: 2,
+            end: 3,
+            expected: [
+                "\"*\"",
+                "\"-\"",
+                "end",
+            ],
+        },
+        ParseError {
+            reason: UnexpectedToken(
+                "2; expected one of: \"*\", \"-\", end",
+            ),
+            start: 4,
+            end: 5,
+            expected: [
+                "\"*\"",
+                "\"-\"",
+                "end",
+            ],
+        },
+    ],
 )

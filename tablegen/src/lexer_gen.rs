@@ -6,8 +6,11 @@
 // NOTE: Generated code contains `unsafe` blocks that dereference `*mut TsLexer`.
 // The runtime guarantees the pointer is valid for the duration of `lexer_fn`.
 
+mod byte_pattern;
+
 use adze_glr_core::{Action, ParseTable};
 use adze_ir::{Grammar, LexicalMetadata, SymbolId, TokenPattern};
+use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +37,7 @@ enum CandidatePattern {
     UnicodeIdentifier,
     CharClass(&'static [u8]),
     ByteClassPlus(&'static [u8]),
-    LineComment(u8),
+    Byte(BytePattern),
     Whitespace,
     /// Identifier whose start/continue classes also admit `$`
     /// (`[a-zA-Z_$][a-zA-Z0-9_$]*`, e.g. JavaScript identifiers).
@@ -321,7 +324,7 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::LowerPlus
                 | CandidatePattern::CharClass(_)
                 | CandidatePattern::ByteClassPlus(_)
-                | CandidatePattern::LineComment(_)
+                | CandidatePattern::Byte(_)
                 | CandidatePattern::DollarIdentifier
                 | CandidatePattern::DecimalNumber
                 | CandidatePattern::QuotedString(_)
@@ -414,15 +417,21 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
             // Canonical spellings (XID_Start/XID_Continue exclude `_`, so the
             // underscore stays explicit in both classes):
             //   [\p{XID_Start}_][\p{XID_Continue}_]*  |  \p{XID_Start}\p{XID_Continue}*
-            // This reorder cannot change ASCII behavior (the fallback still
-            // maps every other word-token regex to ASCII `Identifier`).
+            // Narrow word classes must also precede the generic identifier
+            // fallback. Otherwise a word can consume undeclared characters.
             if matches!(
                 regex.as_str(),
                 r"[\p{XID_Start}_][\p{XID_Continue}_]*" | r"\p{XID_Start}\p{XID_Continue}*"
             ) {
                 return Some(CandidatePattern::UnicodeIdentifier);
             }
-            if is_word_token || regex == r"[a-zA-Z_][a-zA-Z0-9_]*" {
+            if let Some(pattern) = BytePattern::from_regex(regex) {
+                return Some(CandidatePattern::Byte(pattern));
+            }
+            // As for WordPlus, the native lexer uses ASCII word characters.
+            if is_word_token
+                || matches!(regex.as_str(), r"[a-zA-Z_][a-zA-Z0-9_]*" | r"[a-zA-Z_]\w*")
+            {
                 return Some(CandidatePattern::Identifier);
             }
             if regex.len() == 1 {
@@ -442,8 +451,8 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 // swallow a following newline+indent as one extra token.
                 r"\s" => Some(CandidatePattern::WhitespaceSingle),
                 r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
+                r"[ \t]+" => Some(CandidatePattern::ByteClassPlus(b" \t")),
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
-                r"#[^\r\n]*" => Some(CandidatePattern::LineComment(b'#')),
                 r"[a-zA-Z_$][a-zA-Z0-9_$]*" => Some(CandidatePattern::DollarIdentifier),
                 r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?" => Some(CandidatePattern::DecimalNumber),
                 r"'([^'\\]|\\.)*'" | r"'([^'\]|\.)*'" => {
@@ -697,12 +706,12 @@ impl CandidatePattern {
             | CandidatePattern::Identifier
             | CandidatePattern::UnicodeIdentifier
             | CandidatePattern::ByteClassPlus(_)
-            | CandidatePattern::LineComment(_)
             | CandidatePattern::DollarIdentifier
             | CandidatePattern::DecimalNumber
             | CandidatePattern::QuotedString(_)
             | CandidatePattern::Whitespace => usize::MAX,
             CandidatePattern::CharClass(_) | CandidatePattern::WhitespaceSingle => 1,
+            CandidatePattern::Byte(pattern) => pattern.max_length(),
         }
     }
 }
@@ -832,6 +841,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             }
             Some(len)
         },
+        CandidatePattern::Byte(pattern) => pattern.generate(),
         CandidatePattern::Identifier => quote! {
             if !is_identifier_start(lexer_byte_at_rel(lexer, 0)) {
                 return None;
@@ -891,24 +901,6 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                 }
                 if len == 0 {
                     return None;
-                }
-                Some(len)
-            }
-        }
-        CandidatePattern::LineComment(prefix) => {
-            let prefix = *prefix as u32;
-            quote! {
-                if lexer_byte_at_rel(lexer, 0) != #prefix {
-                    return None;
-                }
-                let mut len = 1usize;
-                let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
-                while len < remaining {
-                    let byte = lexer_byte_at_rel(lexer, len);
-                    if byte == b'\r' as u32 || byte == b'\n' as u32 {
-                        break;
-                    }
-                    len += 1;
                 }
                 Some(len)
             }
@@ -1073,7 +1065,7 @@ mod unicode_candidate_tests {
             CandidatePattern::UnicodeIdentifier => "UnicodeIdentifier",
             CandidatePattern::CharClass(_) => "CharClass",
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
-            CandidatePattern::LineComment(_) => "LineComment",
+            CandidatePattern::Byte(_) => "Byte",
             CandidatePattern::Whitespace => "Whitespace",
             CandidatePattern::DollarIdentifier => "DollarIdentifier",
             CandidatePattern::WhitespaceSingle => "WhitespaceSingle",
@@ -1170,6 +1162,29 @@ mod unicode_candidate_tests {
     }
 
     #[test]
+    fn test_generated_byte_patterns_and_support_report_agree() {
+        for (spelling, expected) in [
+            (r"[a-z][a-z0-9]*", BytePattern::LowerIdentifier),
+            (r"[a-z_]+", BytePattern::LowerWord),
+            (r"[a-zA-Z0-9]", BytePattern::Alphanumeric),
+            (r#""[^"]*""#, BytePattern::PlainQuoted),
+            (r"#[^\r\n]*", BytePattern::Line(b"#")),
+            (r"[#;][^\n\r]*", BytePattern::Line(b"#;")),
+            (r"[^\n\r]+", BytePattern::Line(b"")),
+        ] {
+            let token = TokenPattern::Regex(spelling.into());
+            for word in [false, true] {
+                assert_eq!(unsupported_pattern_reason(&token, word), None);
+                let Some(CandidatePattern::Byte(actual)) = pattern_to_candidate(&token, word)
+                else {
+                    panic!("missing {spelling} with word={word}");
+                };
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn ascii_lowerings_unchanged() {
         let cases = [
             (r"[a-zA-Z_][a-zA-Z0-9_]*", "Identifier"),
@@ -1182,7 +1197,7 @@ mod unicode_candidate_tests {
             (r"\s+", "Whitespace"),
             (r"\s*", "Whitespace"),
             (r"[ \t\r\n]+", "ByteClassPlus"),
-            (r"#[^\r\n]*", "LineComment"),
+            (r"#[^\r\n]*", "Byte"),
             ("x", "Literal"),
         ];
         for (spelling, expected) in cases {

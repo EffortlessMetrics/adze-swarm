@@ -10,8 +10,14 @@ pub mod grammar {
         _word: String,
     }
 
+    impl Words {
+        pub fn word(&self) -> &str {
+            &self._word
+        }
+    }
+
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
@@ -31,15 +37,10 @@ mod tests {
 
     #[test]
     fn words_keyword_boundary() {
-        // "if" prefix that isn't the keyword
-        let r1 = grammar::parse("if iffy");
-        assert!(r1.is_ok() || r1.is_err());
-        // Word with underscores
-        let r2 = grammar::parse("if hello_world");
-        assert!(r2.is_ok() || r2.is_err());
-        // All underscores
-        let r3 = grammar::parse("if ___");
-        assert!(r3.is_ok() || r3.is_err());
+        for word in ["iffy", "hello_world", "___"] {
+            assert_eq!(grammar::parse(&format!("if {word}")).unwrap().word(), word);
+        }
+        assert!(grammar::parse("ifhello").is_err());
     }
 
     #[test]
@@ -56,14 +57,9 @@ mod tests {
 
     #[test]
     fn words_special_inputs() {
-        // Just "if" keyword, no word - may parse or error
-        let r1 = grammar::parse("hello");
-        assert!(r1.is_ok() || r1.is_err());
-        // Long word
-        let r2 = grammar::parse("if abcdefghijklmnop");
-        assert!(r2.is_ok() || r2.is_err());
-        // Single char word
-        let r3 = grammar::parse("if a");
-        assert!(r3.is_ok() || r3.is_err());
+        assert!(grammar::parse("hello").is_err());
+        for word in ["abcdefghijklmnop", "a"] {
+            assert_eq!(grammar::parse(&format!("if {word}")).unwrap().word(), word);
+        }
     }
 }

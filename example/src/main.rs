@@ -4,11 +4,7 @@ use adze::errors::{ParseError, ParseErrorReason};
 use codemap::CodeMap;
 use codemap_diagnostic::{ColorConfig, Diagnostic, Emitter, Level, SpanLabel, SpanStyle};
 
-// Import modules from the lib instead of compiling them locally
-use adze_example::{
-    ambiguous, arithmetic, external_word_example, optionals, performance_test, repetitions,
-    test_precedence, test_whitespace, words,
-};
+use adze_example::{arithmetic, test_precedence, test_whitespace};
 
 fn convert_parse_error_to_diagnostics(
     file_span: &codemap::Span,

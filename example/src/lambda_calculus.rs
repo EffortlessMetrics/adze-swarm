@@ -42,7 +42,7 @@ pub mod grammar {
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }

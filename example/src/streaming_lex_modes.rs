@@ -36,7 +36,7 @@ pub mod grammar {
 
     /// Inline whitespace is a grammar extra, not a hard-coded bridge skip.
     #[adze::extra]
-    struct InlineWhitespace {
+    pub struct InlineWhitespace {
         #[adze::leaf(pattern = r"[ \t]+")]
         _ws: (),
     }

@@ -4,6 +4,12 @@ expression: "grammar::parse(\"; this is a comment\")"
 ---
 Ok(
     IniFile {
-        entries: [],
+        entries: [
+            Comment(
+                Comment {
+                    text: "; this is a comment",
+                },
+            ),
+        ],
     },
 )

@@ -1,0 +1,15 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(r#\"{ \"key\": 42 }\"#).unwrap()"
+---
+Object {
+    _open: (),
+    entries: [
+        Entry {
+            key: "key",
+            _colon: (),
+            value: 42,
+        },
+    ],
+    _close: (),
+}

@@ -1,9 +1,20 @@
 ---
-source: example/src/arithmetic.rs
+source: src/arithmetic.rs
 expression: "grammar::parse(\"1a\")"
 ---
-Ok(
-    Number(
-        1,
-    ),
+Err(
+    [
+        ParseError {
+            reason: UnexpectedToken(
+                "a; expected one of: \"*\", \"-\", end",
+            ),
+            start: 1,
+            end: 2,
+            expected: [
+                "\"*\"",
+                "\"-\"",
+                "end",
+            ],
+        },
+    ],
 )

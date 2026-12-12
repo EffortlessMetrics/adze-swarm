@@ -1,0 +1,25 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(r#\"{ \"x\": 10, \"y\": 20, \"z\": 30 }\"#).unwrap()"
+---
+Object {
+    _open: (),
+    entries: [
+        Entry {
+            key: "x",
+            _colon: (),
+            value: 10,
+        },
+        Entry {
+            key: "y",
+            _colon: (),
+            value: 20,
+        },
+        Entry {
+            key: "z",
+            _colon: (),
+            value: 30,
+        },
+    ],
+    _close: (),
+}

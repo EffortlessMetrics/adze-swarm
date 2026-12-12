@@ -16,7 +16,7 @@ pub mod grammar {
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
@@ -35,7 +35,7 @@ pub mod grammar2 {
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
@@ -60,7 +60,7 @@ pub mod grammar3 {
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
@@ -69,6 +69,9 @@ pub mod grammar3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Span = (usize, usize);
+    type ListCase<'a> = (&'a str, Vec<(i32, Span)>, Span);
 
     #[test]
     fn repetitions_grammar() {
@@ -102,7 +105,7 @@ mod tests {
         for (input, value, span) in [("1", 1, (0, 1)), ("42", 42, (0, 2))] {
             let parsed = grammar::parse(input)
                 .unwrap_or_else(|errors| panic!("{input:?} parses: {errors:?}"));
-            let items: Vec<(i32, (usize, usize))> = parsed
+            let items: Vec<(i32, Span)> = parsed
                 .numbers
                 .value
                 .iter()
@@ -118,7 +121,7 @@ mod tests {
         // #1062: `parse()` and `parse_document().ast()` agree on covered rows.
         let doc = grammar::parse_document("42").expect("document parses");
         let via_doc: grammar::NumberList = doc.ast().expect("typed ast extracts");
-        let items: Vec<(i32, (usize, usize))> = via_doc
+        let items: Vec<(i32, Span)> = via_doc
             .numbers
             .value
             .iter()
@@ -140,7 +143,7 @@ mod tests {
         // #1095: multi-element delimited repetitions parse and extract exact
         // values, order, and spans (previously the generated table rejected
         // the first comma with `expected end`).
-        let cases: &[(&str, Vec<(i32, (usize, usize))>, (usize, usize))] = &[
+        let cases: &[ListCase<'_>] = &[
             ("1,2,3", vec![(1, (0, 1)), (2, (2, 3)), (3, (4, 5))], (0, 5)),
             (
                 "1, 2, 3",
@@ -167,7 +170,7 @@ mod tests {
         for (input, expected, container) in cases {
             let parsed = grammar::parse(input)
                 .unwrap_or_else(|errors| panic!("{input:?} parses: {errors:?}"));
-            let items: Vec<(i32, (usize, usize))> = parsed
+            let items: Vec<(i32, Span)> = parsed
                 .numbers
                 .value
                 .iter()
@@ -222,7 +225,7 @@ mod tests {
         // #1062: the zero-or-more undelimited grammar returns exact values,
         // order, and spans. Token spans slice exactly their digits even when
         // trailing whitespace attaches inside the token node.
-        let cases: &[(&str, Vec<(i32, (usize, usize))>, (usize, usize))] = &[
+        let cases: &[ListCase<'_>] = &[
             ("", vec![], (0, 0)),
             ("1", vec![(1, (0, 1))], (0, 1)),
             ("42", vec![(42, (0, 2))], (0, 2)),
@@ -242,7 +245,7 @@ mod tests {
         for (input, expected, container) in cases {
             let parsed = grammar2::parse(input)
                 .unwrap_or_else(|errors| panic!("{input:?} parses: {errors:?}"));
-            let items: Vec<(i32, (usize, usize))> = parsed
+            let items: Vec<(i32, Span)> = parsed
                 .numbers
                 .value
                 .iter()
@@ -268,7 +271,7 @@ mod tests {
         // #1062: `parse()` and `parse_document().ast()` agree on covered rows.
         let doc = grammar2::parse_document("1 2").expect("document parses");
         let via_doc: grammar2::NumberList = doc.ast().expect("typed ast extracts");
-        let items: Vec<(i32, (usize, usize))> = via_doc
+        let items: Vec<(i32, Span)> = via_doc
             .numbers
             .value
             .iter()
@@ -285,16 +288,19 @@ mod tests {
 
         // Zero-or-more permits an empty source, not ignored leading or
         // trailing bytes. Every rejected scalar retains its actual range.
-        for (input, spans) in [("abc", vec![0..1, 1..2, 2..3]), ("1, 2", vec![1..2])] {
+        for (input, spans) in [
+            ("abc", &[(0, 1), (1, 2), (2, 3)][..]),
+            ("1, 2", &[(1, 2)][..]),
+        ] {
             let errors =
                 grammar2::parse(input).expect_err("invalid input cannot become a prefix AST");
             assert_eq!(errors.len(), spans.len(), "{input:?}");
-            for (error, span) in errors.iter().zip(spans) {
+            for (error, &(start, end)) in errors.iter().zip(spans) {
                 assert!(
                     matches!(error.reason, ParseErrorReason::UnexpectedToken(_)),
                     "{error:?}"
                 );
-                assert_eq!(error.byte_span(), span, "{input:?}");
+                assert_eq!(error.byte_span(), start..end, "{input:?}");
                 let expected: BTreeSet<_> = error.expected.iter().map(String::as_str).collect();
                 assert_eq!(expected, BTreeSet::from(["end", "number"]));
             }
@@ -411,7 +417,7 @@ mod tests {
 
         let parsed = grammar::parse("2147483647")
             .unwrap_or_else(|errors| panic!("i32::MAX parses: {errors:?}"));
-        let items: Vec<(i32, (usize, usize))> = parsed
+        let items: Vec<(i32, Span)> = parsed
             .numbers
             .value
             .iter()
@@ -440,7 +446,7 @@ mod tests {
 
         let parsed = grammar2::parse("2147483647")
             .unwrap_or_else(|errors| panic!("i32::MAX parses: {errors:?}"));
-        let items: Vec<(i32, (usize, usize))> = parsed
+        let items: Vec<(i32, Span)> = parsed
             .numbers
             .value
             .iter()

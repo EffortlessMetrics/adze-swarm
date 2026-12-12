@@ -1,7 +1,15 @@
 ---
 source: tests/comprehensive_snapshots.rs
-expression: "safe_parse(\"3 * 4\")"
+expression: "grammar::parse(\"3 * 4\")"
 ---
-Err(
-    "PANIC during parse",
+Ok(
+    Mul(
+        Number(
+            3,
+        ),
+        (),
+        Number(
+            4,
+        ),
+    ),
 )
