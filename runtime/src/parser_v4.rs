@@ -543,18 +543,6 @@ impl Parser {
             return node;
         };
 
-        if nodes.is_empty() {
-            return ParseNode {
-                symbol: start,
-                symbol_id: start,
-                start_byte: current_position,
-                end_byte: current_position,
-                field_name: None,
-                alias_symbol_id: None,
-                children: vec![Self::synthetic_missing_node(current_position)],
-            };
-        }
-
         if nodes.len() == 1 && nodes[0].symbol == start {
             let mut node = nodes.remove(0);
             if is_truncated {

@@ -302,3 +302,19 @@ fn empty_input_root_is_start_with_missing() {
     missing_nodes(&root, &mut missing);
     assert_eq!(missing.len(), 1);
 }
+
+#[test]
+fn test_rejected_first_token_preserves_start_without_eof_missing() {
+    let (mut parser, start, _) = arithmetic();
+    let (root, errors) = parser
+        .parse_tree_with_error_count("+1")
+        .expect("partial tree");
+    assert_eq!(errors, 1);
+    assert_eq!(root.symbol, start);
+    assert_eq!((root.start_byte, root.end_byte), (0, 0));
+    assert!(
+        root.children.is_empty(),
+        "no input was shifted and EOF was not reached: {}",
+        signature(&root)
+    );
+}
