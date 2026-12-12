@@ -521,11 +521,13 @@ fn list_tests(exe: &Path) -> Result<(Vec<ListedTest>, String), ProofError> {
 fn parse_result_rows(raw: &str) -> Result<Vec<Counts>, ProofError> {
     raw.lines()
         .filter_map(|line| line.strip_prefix("test result:"))
-        .map(parse_result_row)
+        .map(|row| parse_result_row(row).map(|(counts, _)| counts))
         .collect()
 }
 
-fn parse_result_row(row: &str) -> Result<Counts, ProofError> {
+/// Parse one libtest summary after the `test result:` prefix. Filtered tests
+/// are separate from the selected tests and are never counted as executed.
+pub(crate) fn parse_result_row(row: &str) -> Result<(Counts, usize), ProofError> {
     let invalid = || ProofError::InconsistentReceipt("malformed terminal test result".into());
     let (status, fields) = row.trim_start().split_once(". ").ok_or_else(invalid)?;
     let mut fields = fields.split("; ");
@@ -543,7 +545,7 @@ fn parse_result_row(row: &str) -> Result<Counts, ProofError> {
     let failed = counter(" failed")?;
     let ignored = counter(" ignored")?;
     let measured = counter(" measured")?;
-    counter(" filtered out")?;
+    let filtered = counter(" filtered out")?;
     if let Some(timing) = fields.next() {
         let duration = timing
             .strip_prefix("finished in ")
@@ -570,13 +572,14 @@ fn parse_result_row(row: &str) -> Result<Counts, ProofError> {
             "terminal status disagrees with failed count".into(),
         ));
     }
-    Ok(Counts {
+    let counts = Counts {
         selected: 0,
         passed,
         failed,
         ignored,
         executed: passed.checked_add(failed).ok_or_else(invalid)?,
-    })
+    };
+    Ok((counts, filtered))
 }
 
 fn total_counts(rows: &[Counts]) -> Result<(usize, usize, usize), ProofError> {

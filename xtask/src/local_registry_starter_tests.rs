@@ -274,11 +274,18 @@ fn main() {
         );
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["test"] { std::fs::write("Cargo.lock","version = 4\n[[package]]\nname='fixture'\nversion='0.0.0'\n").unwrap(); return; }
-    if args == ["run","--example","parse","--","1 + 2 * 3"] {
-        println!("Add(Number(1), Mul(Number(2), Number(3)))");
+    if args == ["test"] {
+        std::fs::write("Cargo.lock","version = 4\n[[package]]\nname='fixture'\nversion='0.0.0'\n").unwrap();
+        println!("running 3 tests");
+        println!("test test_generated_parser_respects_precedence ... ok");
+        println!("test test_bad_input_reports_diagnostics ... ok");
+        println!("test test_parse_document_exposes_recovered_document ... ok");
+        println!("test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s");
+    } else if args == ["run","--example","parse","--","1 + 2 * 3"] {
+        println!("Add(Number(1), (), Mul(Number(2), (), Number(3)))");
     } else if args == ["run","--example","parse","--","1 + @"] {
-        eprintln!("expected one of: Number"); std::process::exit(23);
+        eprintln!("unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^");
+        std::process::exit(1);
     } else { panic!("unexpected argv: {args:?}"); }
 }
 "#).unwrap();
@@ -301,7 +308,7 @@ fn main() {
     assert_eq!(results.len(), 3);
     assert_eq!(
         results.iter().map(|r| r.exit_code).collect::<Vec<_>>(),
-        [0, 0, 23]
+        [0, 0, 1]
     );
     for (i, command) in results.iter().enumerate() {
         assert_eq!(command.argv[0], cargo.to_str().unwrap());
@@ -346,19 +353,28 @@ fn test_real_cargo_outside_checkout_builds_and_runs_fixture() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let (mut inputs, generated) = StarterInputs::create(root.path(), source(), &project).unwrap();
     inputs.expect_effective(generated.as_bytes()).unwrap();
-    let commands = run(
+    // The real Cargo fixture is deliberately unrelated to the generated
+    // arithmetic grammar. Keep all three observations, but reject it as proof.
+    let error = run(
         &mut inputs,
         &cargo,
         &root.path().join("home"),
         &root.path().join("target"),
     )
-    .unwrap();
+    .unwrap_err();
     assert!(
-        commands[0].stdout.contains("1 passed; 0 failed"),
-        "{}",
-        commands[0].stdout
+        error
+            .to_string()
+            .contains("unexpected starter cargo test output: running 1 test"),
+        "{error:#}"
     );
-    assert_eq!(commands[2].exit_code, 23);
+    let commands = root.path().join("commands");
+    let output = fs::read_to_string(commands.join("00000001/stdout.bin")).unwrap();
+    assert!(output.contains("1 passed; 0 failed"), "{output}");
+    for (slot, code) in [(1, 0), (2, 0), (3, 23)] {
+        let result = json(&commands.join(format!("{slot:08}/completion.json")));
+        assert_eq!(result["natural_status"]["code"], code);
+    }
     let lock = fs::read(project.join("Cargo.lock")).unwrap();
     let parsed: toml::Value = toml::from_str(std::str::from_utf8(&lock).unwrap()).unwrap();
     let packages = parsed["package"].as_array().unwrap();
