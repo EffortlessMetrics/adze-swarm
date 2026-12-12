@@ -499,16 +499,19 @@ fn test_warden_cancellation_reaps_detached_descendant_before_cli_signal_relay() 
 set -eu
 printf '%s' "$4" > manifest
 printf '%s' "$$" > leader
-/usr/bin/setsid /bin/sh -c 'echo $$ > detached; : > ready; exec /bin/sleep 20' &
+setsid sh -c 'echo $$ > detached; : > ready; exec sleep 20' &
 wait
 "#,
         )
         .unwrap();
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        // Select the fixture cargo first, leaving setsid, sh and sleep on the host PATH.
+        let mut paths = vec![root.to_path_buf()];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         let mut cli = ReapOnDrop(
             Command::new(env!("CARGO_BIN_EXE_adze"))
                 .current_dir(root)
-                .env("PATH", root)
+                .env("PATH", std::env::join_paths(paths).unwrap())
                 .env("TMPDIR", root)
                 .env("ADZE_RUNNER_CUSTODY", "warden")
                 .args(["parse", "grammar.rs", "input", "--output", "document-json"])
