@@ -559,6 +559,19 @@ fn test_starter_inputs_with_changed_or_tampered_bytes_reject_verification() {
         inputs
             .observe(Some((index + 1, PLAN[index].0)), "status_success")
             .unwrap();
+        if index == 0 {
+            inputs.verify(true).unwrap();
+            // A replacement after the last observation must also fail, even
+            // when the retained copy itself is unchanged.
+            for file in ["Cargo.lock", "Cargo.toml"] {
+                let path = project.join(file);
+                let original = fs::read(&path).unwrap();
+                fs::write(&path, b"substitute").unwrap();
+                assert!(inputs.verify(true).is_err(), "accepted changed live {file}");
+                fs::write(path, original).unwrap();
+            }
+            inputs.verify(true).unwrap();
+        }
     }
     assert!(
         inputs

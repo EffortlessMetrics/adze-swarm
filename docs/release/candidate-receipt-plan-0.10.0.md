@@ -145,6 +145,16 @@ observations cover the transformed local registry build. They establish
 neither immutable execution custody nor installation of the original archives
 from crates.io.
 
+Check `starter-resolution/verified.json` against the separate journal for
+`cargo metadata --locked --format-version 1` and the saved effective manifest
+and lock in `starter-inputs/`. The check runs after the three original starter
+commands. The generated project has its own package version and must be the
+only workspace member. Its dependency graph must contain the other eleven
+0.10.0 release crates from the same local registry, with the served checksums
+and unchanged extracted files. The CLI is accounted for by the installation
+evidence. This final resolution does not prove that earlier commands used
+`--locked` or ran offline.
+
 ## 5. Performance (C2, #869 — fixed runner only)
 
 This slice covers repeated generated `adze_example::arithmetic::grammar::parse`

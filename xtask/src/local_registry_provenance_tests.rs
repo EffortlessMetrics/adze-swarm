@@ -1196,6 +1196,65 @@ fn staged_install_matches_cargo_output_and_rechecks_the_retained_image() {
         verified["verified_package_archives"]["fixture"],
         registry.published[0].checksum
     );
+    // Exercise the same locked postflight on a real standalone root. In this
+    // fixture the entire selected release consists of the installed CLI.
+    let project = artifacts.path().join("standalone");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(
+        project.join("src/lib.rs"),
+        "#[test] fn consumes_standalone_root() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname='calc'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
+    )
+    .unwrap();
+    let source = registry
+        .provenance
+        .as_ref()
+        .unwrap()
+        .command_source()
+        .unwrap();
+    let (mut inputs, generated) =
+        crate::local_registry::starter_inputs::StarterInputs::create(&root, source, &project)
+            .unwrap();
+    inputs.expect_effective(generated.as_bytes()).unwrap();
+    inputs.observe(None, "not_started").unwrap();
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let test = Command::new(&cargo)
+        .arg("test")
+        .current_dir(&project)
+        .env("CARGO_HOME", registry.cargo_home.path())
+        .env("CARGO_TARGET_DIR", registry.target_dir.path())
+        .output()
+        .unwrap();
+    assert!(test.status.success(), "{test:?}");
+    assert!(String::from_utf8_lossy(&test.stdout).contains("consumes_standalone_root ... ok"));
+    inputs
+        .observe(Some((1, "starter-cargo-test")), "status_success")
+        .unwrap();
+    registry.verify_starter_resolution(&inputs, cargo).unwrap();
+    let resolution_path = root.join("starter-resolution/verified.json");
+    let report = fs::read(&resolution_path).unwrap();
+    let resolved: Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(resolved["installed_cli"], "fixture");
+    assert_eq!(resolved["resolved_packages"], 1);
+    assert_eq!(
+        resolved["lock_sha256"],
+        sha256_hex_file(&project.join("Cargo.lock")).unwrap()
+    );
+    fs::write(&resolution_path, b"changed").unwrap();
+    assert!(
+        registry
+            .provenance
+            .as_ref()
+            .unwrap()
+            .verify_archive_artifacts()
+            .is_err()
+    );
+    fs::write(&resolution_path, report).unwrap();
+
     let proof = registry.provenance.as_ref().unwrap();
     proof.verify_archive_artifacts().unwrap();
 

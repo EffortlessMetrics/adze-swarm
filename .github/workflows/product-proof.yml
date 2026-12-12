@@ -99,6 +99,7 @@ env:
     xtask/src/local_registry_lock_fixture.rs
     xtask/src/local_registry_install_lock.rs
     xtask/src/local_registry_install_build.rs
+    xtask/src/local_registry_starter_resolution.rs
     xtask/src/local_registry_installed_image.rs
     xtask/src/local_release_archive.py
     xtask/src/local_release_install.rs
@@ -395,6 +396,7 @@ jobs:
               'test local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image ... ok'
               'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
               'test local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image ... ok'
+              'test local_registry::provenance::starter_resolution::tests::staged_install_checks_the_whole_starter_lock_and_metadata ... ok'
             )
             for expected in "${cases[@]}"; do
               if [[ "$(grep -Fxc -- "$expected" <<< "$1")" != 1 ]]; then
@@ -626,6 +628,7 @@ jobs:
             'test local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image ... ok'
             'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
             'test local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image ... ok'
+            'test local_registry::provenance::starter_resolution::tests::staged_install_checks_the_whole_starter_lock_and_metadata ... ok'
           )
           $imagePassed = @($imageOutput | Where-Object { $_ -cmatch '^test [a-z0-9_:]+ \.\.\. ok$' })
           $missingImagePasses = @($expectedImagePasses | Where-Object { $imagePassed -cnotcontains $_ })

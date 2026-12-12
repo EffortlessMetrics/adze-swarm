@@ -23,6 +23,8 @@ use super::{
 
 #[path = "local_registry_install_build.rs"]
 mod install_build;
+#[path = "local_registry_starter_resolution.rs"]
+mod starter_resolution;
 
 const RECEIPT: &str = "archive-provenance.json";
 
@@ -120,6 +122,8 @@ struct Receipt {
     install_lock_artifacts: Vec<Artifact>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     install_build_artifacts: Vec<Artifact>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    starter_resolution_artifacts: Vec<Artifact>,
     source: Option<Source>,
     archives: Vec<Archive>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +220,7 @@ impl Provenance {
                 verified_install_index: None,
                 install_lock_artifacts: Vec::new(),
                 install_build_artifacts: Vec::new(),
+                starter_resolution_artifacts: Vec::new(),
                 source: None,
                 archives: Vec::new(),
                 installed_image_observation: None,
@@ -574,7 +579,12 @@ impl Provenance {
                 }
             }
         }
-        for recorded in &self.receipt.install_build_artifacts {
+        for recorded in self
+            .receipt
+            .install_build_artifacts
+            .iter()
+            .chain(&self.receipt.starter_resolution_artifacts)
+        {
             self.required_install_artifact(Some(recorded), &recorded.path)?;
         }
         for recorded in &self.receipt.install_lock_artifacts {
