@@ -1,9 +1,4 @@
-// JavaScript grammar for adze
-// Simplified version for v0.5.0-beta
-//
-// Non-claim: variable declarations and assignment are NOT claimed to parse
-// through `adze::pure_parser` today. See `README.md` in this crate and the
-// `*_not_claimed_witness` tests below, which pin the current rejection.
+//! Advisory JavaScript fixture. See the crate README for its tested subset.
 
 #![allow(
     clippy::manual_non_exhaustive,
@@ -22,6 +17,7 @@ pub mod grammar {
     pub enum Statement {
         Expression(ExpressionStatement),
         Variable(VariableDeclaration),
+        Assignment(AssignmentStatement),
         Function(FunctionDeclaration),
         Return(ReturnStatement),
         If(IfStatement),
@@ -46,6 +42,7 @@ pub mod grammar {
     pub struct VariableDeclaration {
         pub kind: VarKind,
         #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub declarations: Vec<VariableDeclarator>,
         #[adze::leaf(text = ";")]
         _semicolon: (),
@@ -171,6 +168,29 @@ pub mod grammar {
         Call(Box<CallExpression>),
         Member(Box<MemberExpression>),
         Primary(PrimaryExpression),
+    }
+
+    // Limit assignment to whole statements and right-associative chains.
+    // A binary expression cannot be an unparenthesized assignment target.
+    #[adze::language]
+    pub struct AssignmentStatement {
+        pub assignment: AssignmentExpression,
+        #[adze::leaf(text = ";")]
+        _semicolon: (),
+    }
+
+    #[adze::language]
+    pub struct AssignmentExpression {
+        pub left: Identifier,
+        #[adze::leaf(text = "=")]
+        _equals: (),
+        pub right: AssignmentValue,
+    }
+
+    #[adze::language]
+    pub enum AssignmentValue {
+        Assignment(Box<AssignmentExpression>),
+        Expression(Expression),
     }
 
     #[adze::language]
@@ -400,83 +420,4 @@ pub mod grammar {
 }
 
 #[cfg(test)]
-mod tests {
-    use adze::pure_parser::Parser;
-
-    #[test]
-    fn test_simple_program() {
-        // Grammar builds successfully - this test just ensures the grammar compiles
-        let _language = super::grammar::language();
-    }
-
-    fn parse_outcome(source: &str) -> (bool, Vec<String>) {
-        let mut parser = Parser::new();
-        parser
-            .set_language(super::grammar::language())
-            .expect("failed to construct adze-javascript language");
-        let result = parser.parse_bytes(source.as_bytes());
-        (
-            result.root.is_some(),
-            result.errors.iter().map(|e| format!("{e:?}")).collect(),
-        )
-    }
-
-    /// Witness for the non-claim in this crate's README: declarations are
-    /// rejected today, including the valid comma-separated form, so a
-    /// separator-only grammar fix cannot be claimed as working. The
-    /// comma-less `let x = 12abc;` case (Number `12` + Identifier `abc`)
-    /// is included so it is never silently read as two declarators by a
-    /// future change without updating this witness.
-    #[test]
-    fn test_variable_declarations_not_claimed_witness() {
-        for source in [
-            "let x = 12abc;",
-            "let x = 1, y = 2;",
-            "let x = 1;",
-            "var a, b;",
-        ] {
-            let (has_root, errors) = parse_outcome(source);
-            assert!(
-                !errors.is_empty() && !has_root,
-                "non-claim witness: {source:?} currently returns no root with \
-                 errors; if this now parses, update README.md and replace this \
-                 witness with positive declaration tests (including comma \
-                 separation)"
-            );
-        }
-    }
-
-    /// Witness: there is no assignment `Expression` variant, and
-    /// `x = 1;` produces `ParseError`s through `pure_parser` (a bare
-    /// `Program` root may still be returned; no assignment is represented).
-    #[test]
-    fn test_assignment_not_claimed_witness() {
-        let (_has_root, errors) = parse_outcome("x = 1;");
-        assert!(
-            !errors.is_empty(),
-            "non-claim witness: `x = 1;` currently produces parse errors; \
-             if this now parses cleanly, update README.md and add positive tests"
-        );
-    }
-
-    /// Whitespace is declared as an extra, so spacing around tokens must not
-    /// produce lexical errors and must not be absorbed into token spans
-    /// (span contract: the `;` token text stays `";"`, covered by the
-    /// golden canary `canary_expression.js` = `";\n"`).
-    #[test]
-    fn test_whitespace_variants_parse_without_errors() {
-        for source in [";\n", "; ;", ";\n", "  ;  ", "; ;\n", ";;", "; ;;"] {
-            let mut parser = Parser::new();
-            parser
-                .set_language(super::grammar::language())
-                .expect("failed to construct adze-javascript language");
-            let result = parser.parse_bytes(source.as_bytes());
-            assert!(result.root.is_some(), "expected parse root for {source:?}");
-            assert!(
-                result.errors.is_empty(),
-                "expected zero errors for {source:?}, got: {:?}",
-                result.errors
-            );
-        }
-    }
-}
+mod tests;
