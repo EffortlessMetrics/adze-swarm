@@ -101,7 +101,7 @@ fn arithmetic_with_nested_expression_aliases() -> (Language, SymbolId, SymbolId,
 
 fn collect_missing_nodes<'tree>(node: Node<'tree>, missing: &mut Vec<Node<'tree>>) {
     if node.is_missing() {
-        missing.push(node.clone());
+        missing.push(node);
     }
 
     for index in 0..node.child_count() {
