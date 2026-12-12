@@ -243,6 +243,28 @@ impl StarterInputs {
             !journey_passed || self.last_lock_present,
             "successful starter journey lacks an observed Cargo.lock"
         );
+        if journey_passed {
+            self.live_inputs()?;
+        }
         Ok(())
+    }
+
+    /// Re-open both inputs after the last snapshot. In particular, never
+    /// accept a different lock when asking Cargo to resolve the project.
+    pub(super) fn live_inputs(&self) -> Result<(String, String)> {
+        let manifest = self.manifest()?;
+        let lock = read_regular(&self.project.join("Cargo.lock"), LOCK_LIMIT)?
+            .context("starter lock is absent")?;
+        ensure!(
+            sha256(&manifest)
+                == self
+                    .effective
+                    .as_ref()
+                    .context("missing effective manifest")?
+                    .sha256
+                && self.lock.as_ref() == Some(&sha256(&lock)),
+            "live starter inputs changed after observation"
+        );
+        Ok((String::from_utf8(manifest)?, String::from_utf8(lock)?))
     }
 }

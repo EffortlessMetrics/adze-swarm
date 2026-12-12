@@ -69,6 +69,7 @@ STAGED_INSTALL_CASES = (
     "local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image",
     "local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output",
     "local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image",
+    "local_registry::provenance::starter_resolution::tests::staged_install_checks_the_whole_starter_lock_and_metadata",
 )
 
 
@@ -344,6 +345,7 @@ class WorkflowWiring(unittest.TestCase):
             "xtask/src/local_registry_lock_fixture.rs",
             "xtask/src/local_registry_install_lock.rs",
             "xtask/src/local_registry_install_build.rs",
+            "xtask/src/local_registry_starter_resolution.rs",
             "xtask/src/local_release_archive.py",
             "xtask/src/local_release_install.rs",
             "xtask/src/local_release_receipt.rs",

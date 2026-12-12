@@ -188,7 +188,7 @@ pub(super) fn verify_before_install(
     verify_graph(
         &graph,
         &package.join("Cargo.toml"),
-        root,
+        (root, version),
         version,
         index,
         &names,
@@ -207,10 +207,10 @@ pub(super) fn verify_before_install(
     )
 }
 
-fn verify_graph(
+pub(super) fn verify_graph(
     graph: &Value,
     manifest: &Path,
-    root: &str,
+    root: (&str, &str),
     version: &str,
     index: &str,
     names: &[String],
@@ -270,15 +270,15 @@ fn verify_graph(
         if id == root_id {
             ensure!(
                 !found_root
-                    && name == root
-                    && p["version"] == version
+                    && name == root.0
+                    && p["version"] == root.1
                     && p.get("source") == Some(&Value::Null)
                     && fs::canonicalize(
                         p["manifest_path"]
                             .as_str()
                             .context("missing root manifest")?
                     )? == fs::canonicalize(manifest)?,
-                "resolved install root identity differs"
+                "resolved workspace root identity differs"
             );
             found_root = true;
         } else if names.iter().any(|n| n == name) || p["source"] == index {
@@ -316,7 +316,7 @@ mod tests {
             {"name":"dep","version":"1","id":"dep","source":"registry"}]});
         let names = vec!["cli".into(), "dep".into()];
         let deps = BTreeMap::from([("dep".into(), "a".repeat(64))]);
-        let check = |g| verify_graph(g, file.path(), "cli", "1", "registry", &names, &deps);
+        let check = |g| verify_graph(g, file.path(), ("cli", "1"), "1", "registry", &names, &deps);
         check(&graph).unwrap();
         let mut broken = graph.clone();
         broken["resolve"]["nodes"][0]["dependencies"] = json!([]);

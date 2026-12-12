@@ -12,7 +12,7 @@ use crate::local_registry::{CapturedCommand, PublishedCrate};
 
 pub const SCHEMA_VERSION: &str = "2";
 pub const RECEIPT_KIND: &str = "local-registry-package-first";
-pub const CLAIM_BOUNDARY: &str = "local archive preparation and observed starter commands; install resolution/binary provenance and cross-platform qualification remain incomplete; not crates.io proof";
+pub const CLAIM_BOUNDARY: &str = "Local registry build and starter observations. See archive-provenance.json for verified build and resolution artifacts. Immutable execution custody and cross-platform qualification remain open. No crates.io installation claim.";
 
 pub struct SourceBinding<'a> {
     pub commit: &'a str,

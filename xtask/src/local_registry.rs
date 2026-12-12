@@ -731,15 +731,66 @@ impl IsolatedRegistry {
 impl StarterProject {
     pub fn run_starter_proof(
         &mut self,
-        registry: &IsolatedRegistry,
+        registry: &mut IsolatedRegistry,
     ) -> Result<Vec<CapturedCommand>> {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
-        starter::run(
+        let commands = starter::run(
             &mut self.inputs,
             &cargo,
             registry.cargo_home.path(),
             registry.target_dir.path(),
-        )
+        )?;
+        registry.verify_starter_resolution(&self.inputs, cargo)?;
+        Ok(commands)
+    }
+}
+
+impl IsolatedRegistry {
+    fn verify_starter_resolution(
+        &mut self,
+        inputs: &starter_inputs::StarterInputs,
+        cargo: OsString,
+    ) -> Result<()> {
+        self.evidence_stage("verify_starter_resolution")?;
+        inputs.verify(true)?;
+        let (artifacts, mut journal) = self
+            .command_journal("starter-resolution")?
+            .context("starter resolution requires source provenance")?;
+        let env = [
+            ("CARGO_HOME", self.cargo_home.path()),
+            ("CARGO_TARGET_DIR", self.target_dir.path()),
+        ]
+        .map(|(name, path)| EnvironmentChange::Set {
+            name: name.into(),
+            value: path.as_os_str().into(),
+            record_value: true,
+        });
+        let request = ReleaseCommand::new(
+            "starter-locked-metadata".into(),
+            cargo,
+            ["metadata", "--locked", "--format-version", "1"]
+                .map(OsString::from)
+                .to_vec(),
+            inputs.project.clone(),
+            env.to_vec(),
+            CapturePolicy {
+                total_millis: 300_000,
+                ..release_policy()
+            },
+        )?;
+        let observed = crate::local_release_capture::execute_pending(journal.begin(request)?)?;
+        reconcile_single(&artifacts, "starter-resolution", &observed)?;
+        let status = observed
+            .natural_status()
+            .context("starter resolution has no natural status")?;
+        anyhow::ensure!(
+            status.success(),
+            "Cargo refused the final starter lock ({status})"
+        );
+        self.provenance
+            .as_mut()
+            .context("starter resolution requires provenance")?
+            .verify_starter_resolution(inputs, self.cargo_home.path(), &observed)
     }
 }
 
@@ -1558,6 +1609,13 @@ fn manifest_isolation_violations(
         return vec!["manifest root is not a TOML table; failing closed".to_string()];
     };
     let mut violations = Vec::new();
+    for directive in ["patch", "replace"] {
+        if root.contains_key(directive) {
+            violations.push(format!(
+                "registry-only manifest cannot contain [{directive}]"
+            ));
+        }
+    }
     let tables = match dependency_tables(root) {
         Ok(tables) => tables,
         Err(error) => return vec![format!("invalid dependency structure: {error:#}")],
