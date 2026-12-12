@@ -1087,7 +1087,7 @@ impl GLRParser {
         out
     }
 
-    /// Validate an entire reduction before consuming children. A missing
+    /// Validate the pop count and destination before consuming children. A missing
     /// GOTO must never leave the popped prefix on the worklist.
     fn perform_reduction_on_stack(
         &self,
@@ -1099,12 +1099,15 @@ impl GLRParser {
         // legitimately share the same production metadata slot.
         let rule = self.grammar.rule_by_id(rule_id)?;
         let entry = self.table.rules.get(usize::from(rule_id.0))?;
+        // The generated ABI stores the pop count, but may supply only
+        // placeholder symbols or aliases for the RHS. The LR action selects
+        // the production. Comparing child symbols here rejects valid tables.
         let width = match rule.rhs.as_slice() {
             [Symbol::Epsilon] => 0,
-            rhs if self.can_reduce(stack, rule).ok()? => rhs.len(),
-            _ => return None,
+            rhs => rhs.len(),
         };
-        if entry.lhs != rule.lhs || usize::from(entry.rhs_len) != width {
+        if entry.lhs != rule.lhs || usize::from(entry.rhs_len) != width || stack.nodes.len() < width
+        {
             return None;
         }
         let base = *stack.states.iter().rev().nth(width)?;
