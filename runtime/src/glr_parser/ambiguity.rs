@@ -50,7 +50,8 @@ pub enum SelectionReason {
     StableStructuralTieBreak,
 }
 
-pub(super) type SubtreeSelectionKey = Vec<(usize, usize, u16, u16, usize)>;
+type SelectionEntry = (usize, usize, u16, u16, usize);
+pub(super) type SubtreeSelectionKey = Vec<SelectionEntry>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SelectedCompleteStack {
@@ -58,33 +59,40 @@ pub(super) struct SelectedCompleteStack {
     pub(super) reason: SelectionReason,
 }
 
-pub(crate) fn subtree_selection_key(node: &Subtree) -> SubtreeSelectionKey {
-    // Iterative preorder, identical key order to a recursive walk.
-    let mut key = Vec::new();
+/// Keep the canonical preorder for summary keys and for selecting a winner.
+/// A comparison only needs the prefix through the first difference.
+fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '_ {
     enum Step<'a> {
         Edge(u16),
         Node(&'a Subtree),
     }
     let mut pending = vec![Step::Node(node)];
-    while let Some(step) = pending.pop() {
-        match step {
-            Step::Edge(field_id) => key.push((usize::MAX, usize::MAX, field_id, 0, 0)),
+    std::iter::from_fn(move || {
+        Some(match pending.pop()? {
+            Step::Edge(field_id) => (usize::MAX, usize::MAX, field_id, 0, 0),
             Step::Node(current) => {
-                key.push((
+                for edge in current.children.iter().rev() {
+                    pending.push(Step::Node(&edge.subtree));
+                    pending.push(Step::Edge(edge.field_id));
+                }
+                (
                     current.node.byte_range.start,
                     current.node.byte_range.end,
                     current.node.symbol_id.0,
                     u16::from(current.node.is_error),
                     current.children.len(),
-                ));
-                for edge in current.children.iter().rev() {
-                    pending.push(Step::Node(&edge.subtree));
-                    pending.push(Step::Edge(edge.field_id));
-                }
+                )
             }
-        }
-    }
-    key
+        })
+    })
+}
+
+pub(super) fn precedes(left: &Subtree, right: &Subtree) -> bool {
+    selection_entries(left).lt(selection_entries(right))
+}
+
+pub(crate) fn subtree_selection_key(node: &Subtree) -> SubtreeSelectionKey {
+    selection_entries(node).collect()
 }
 
 type AlternativeCanonicalKey = (

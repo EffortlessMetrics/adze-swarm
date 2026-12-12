@@ -1484,7 +1484,6 @@ impl GLRParser {
         complete_stacks: &[usize],
     ) -> Option<SelectedCompleteStack> {
         let mut best_stack_idx = *complete_stacks.first()?;
-        let mut best_tree_key = subtree_selection_key(&self.stacks[best_stack_idx].nodes[0]);
         let mut reason = if complete_stacks.len() == 1 {
             SelectionReason::SingleParse
         } else {
@@ -1502,13 +1501,13 @@ impl GLRParser {
                         &self.stacks[stack_idx],
                     );
                     best_stack_idx = stack_idx;
-                    best_tree_key = subtree_selection_key(&self.stacks[best_stack_idx].nodes[0]);
                 }
                 CompareResult::Tie => {
-                    let tree_key = subtree_selection_key(&self.stacks[stack_idx].nodes[0]);
-                    if tree_key < best_tree_key {
+                    if ambiguity::precedes(
+                        &self.stacks[stack_idx].nodes[0],
+                        &self.stacks[best_stack_idx].nodes[0],
+                    ) {
                         best_stack_idx = stack_idx;
-                        best_tree_key = tree_key;
                         reason = SelectionReason::StableStructuralTieBreak;
                     }
                 }
@@ -1603,168 +1602,40 @@ impl GLRParser {
     /// tie-break. Use [`Self::finish_all_alternatives`] to inspect all complete
     /// parse alternatives retained by the runtime.
     pub fn finish(&self) -> Result<Arc<Subtree>, String> {
-        // Find a successfully parsed stack
-        // Success criteria:
-        // 1. Has exactly one node (the root of the parse tree)
-        // 2. That node represents the start symbol (we'll accept any non-terminal for now)
-
-        // Debug: Print all available stacks before choosing
-        debug_glr!("finish: have {} stacks to consider", self.stacks.len());
-        #[allow(unused_variables)]
-        for (i, stack) in self.stacks.iter().enumerate() {
-            debug_glr!("Debug stack index: {}", i);
-            debug_glr!(
-                "Stack {}: {} nodes, state {}",
-                i,
-                stack.nodes.len(),
-                stack.current_state().0
-            );
-            if stack.nodes.len() == 1 {
-                #[allow(unused_variables)]
-                let node = &stack.nodes[0];
-                debug_glr!("Debug stack node symbol: {:?}", node.node.symbol_id);
-                debug_glr!(
-                    "  Node: symbol={:?}, range={:?}",
-                    node.node.symbol_id,
-                    node.node.byte_range
-                );
-            }
-        }
-
-        // Collect all complete stacks (same logic as finish_all_alternatives)
-        let mut complete_stacks = Vec::new();
-        #[allow(unused_variables)]
-        for (i, stack) in self.stacks.iter().enumerate() {
-            debug_glr!("Debug stack index: {}", i);
-            debug_glr!("finish: stack has {} nodes", stack.nodes.len());
-            if stack.nodes.len() == 1 {
-                #[allow(unused_variables)]
-                let node = &stack.nodes[0];
-                debug_glr!("Debug stack node symbol: {:?}", node.node.symbol_id);
-
-                // CRITICAL: Check that the parse consumed all input
-                // This fix ensures we don't return incomplete parses like "1+2" when input is "1+2*3"
-                if node.node.byte_range.end == self.input_length {
-                    debug_glr!("finish: Stack {} is complete (spans full input)", i);
-                    complete_stacks.push(i);
-                } else {
-                    debug_glr!(
-                        "finish: Rejecting incomplete stack {} - ends at byte {} but input is {} bytes",
-                        i,
-                        node.node.byte_range.end,
-                        self.input_length
-                    );
-                }
-            }
-        }
-
-        if complete_stacks.is_empty() {
-            // No complete stacks, check for error recovery cases
-            for stack in &self.stacks {
-                if !stack.nodes.is_empty() {
-                    // If we have multiple nodes but error recovery was used,
-                    // return a partial tree wrapped in an error node
-                    let has_error =
-                        stack.nodes.iter().any(|n| n.node.is_error) || stack.version.in_error;
-                    if has_error && self.error_recovery.is_some() {
-                        // Create an error node containing all remaining nodes
-                        let error_node = Arc::new(Subtree::new(
-                            SubtreeNode {
-                                symbol_id: SymbolId(u16::MAX), // Special error symbol
-                                is_error: true,
-                                byte_range: 0..self.input_length,
-                            },
-                            stack.nodes.clone(),
-                        ));
-                        return Ok(error_node);
-                    }
-                }
-            }
-        } else {
-            // We have complete stacks! Choose the best one using version comparison
-            debug_glr!(
-                "finish: Found {} complete stacks, choosing best",
-                complete_stacks.len()
-            );
-
-            let mut best_stack_idx = complete_stacks[0];
-            let mut best_tree_key = subtree_selection_key(&self.stacks[best_stack_idx].nodes[0]);
-            for &stack_idx in &complete_stacks[1..] {
-                match compare_versions(
-                    &self.stacks[best_stack_idx].version,
-                    &self.stacks[stack_idx].version,
-                ) {
-                    CompareResult::TakeRight | CompareResult::PreferRight => {
-                        debug_glr!(
-                            "finish: Stack {} is better than stack {}",
-                            stack_idx,
-                            best_stack_idx
-                        );
-                        best_stack_idx = stack_idx;
-                        best_tree_key =
-                            subtree_selection_key(&self.stacks[best_stack_idx].nodes[0]);
-                    }
-                    CompareResult::Tie => {
-                        let tree_key = subtree_selection_key(&self.stacks[stack_idx].nodes[0]);
-                        if tree_key < best_tree_key {
-                            debug_glr!(
-                                "finish: Stack {} wins stable structural tie-break over stack {}",
-                                stack_idx,
-                                best_stack_idx
-                            );
-                            best_stack_idx = stack_idx;
-                            best_tree_key = tree_key;
-                        }
-                    }
-                    _ => {
-                        debug_glr!(
-                            "finish: Stack {} is not better than stack {}",
-                            stack_idx,
-                            best_stack_idx
-                        );
-                    }
-                }
-            }
-
-            let best_stack = &self.stacks[best_stack_idx];
-            let node = &best_stack.nodes[0];
-
-            debug_glr!(
-                "finish: Choosing stack {} with dynamic_prec={}",
-                best_stack_idx,
-                best_stack.version.dynamic_prec
-            );
-
-            // Check if we encountered errors during parsing (e.g., deleted tokens)
-            if best_stack.version.in_error && self.error_recovery.is_some() {
-                // Wrap in error node to indicate parse had errors
-                let error_node = Arc::new(Subtree::new(
+        let complete = self.complete_stack_indices();
+        if let Some(selection) = self.select_best_complete_stack(&complete) {
+            let stack = &self.stacks[selection.stack_index];
+            let root = &stack.nodes[0];
+            if stack.version.in_error && self.error_recovery.is_some() {
+                return Ok(Arc::new(Subtree::new(
                     SubtreeNode {
-                        symbol_id: SymbolId(u16::MAX), // Special error symbol
+                        symbol_id: SymbolId(u16::MAX),
                         is_error: true,
-                        byte_range: node.node.byte_range.clone(),
+                        byte_range: root.node.byte_range.clone(),
                     },
-                    vec![node.clone()],
-                ));
-                return Ok(error_node);
+                    vec![root.clone()],
+                )));
             }
-            return Ok(node.clone());
+            return Ok(root.clone());
         }
 
-        // If no accepted stack, return error with debugging info
-        let states: Vec<_> = self
-            .stacks
-            .iter()
-            .map(|s| {
-                let state = s.states.last().copied().unwrap_or(StateId(0));
-                (
-                    state,
-                    s.nodes.len(),
-                    s.nodes.iter().map(|n| n.node.symbol_id).collect::<Vec<_>>(),
-                )
+        // An incomplete recovered parse may still expose its partial tree.
+        if self.error_recovery.is_some()
+            && let Some(stack) = self.stacks.iter().find(|stack| {
+                !stack.nodes.is_empty()
+                    && (stack.version.in_error || stack.nodes.iter().any(|node| node.node.is_error))
             })
-            .collect();
-        Err(format!("Parse incomplete. Stack states: {:?}", states))
+        {
+            return Ok(Arc::new(Subtree::new(
+                SubtreeNode {
+                    symbol_id: SymbolId(u16::MAX),
+                    is_error: true,
+                    byte_range: 0..self.input_length,
+                },
+                stack.nodes.clone(),
+            )));
+        }
+        Err(self.incomplete_parse_message())
     }
 
     /// Get all successful parse alternatives (for ambiguous grammars)
