@@ -13,12 +13,7 @@ impl NodeFlags {
         node: &ParseNode,
         root_has_errors: bool,
     ) -> Self {
-        // Keep an unresolved alias ID on the record. Its presentation
-        // falls back to the grammar kind, just as NodeIdentity does.
-        let kind = node
-            .alias_symbol_id
-            .and_then(|id| language.symbol(id))
-            .or_else(|| language.symbol(node.symbol_id));
+        let kind = language.display_kind(node.symbol_id, node.alias_symbol_id);
         let error = is_error_parse_node(node);
         Self {
             named: kind.is_some_and(NodeKind::is_named),

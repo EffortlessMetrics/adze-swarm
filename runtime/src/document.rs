@@ -1221,17 +1221,25 @@ impl LanguageMetadata {
             symbols.insert(kind.symbol_id, kind);
         }
 
+        // Some imported tables expose only a prefix of the metadata.
+        // Prefer explicit records and honor the separate extras list for
+        // symbols whose flags have to be reconstructed.
+        let is_extra =
+            |id: &SymbolId| parse_table.extras.contains(id) || grammar.extras.contains(id);
         for (symbol_id, name) in &grammar.rule_names {
             symbols.entry(*symbol_id).or_insert_with(|| {
-                let is_terminal = grammar.tokens.contains_key(symbol_id);
+                let token = grammar.tokens.get(symbol_id);
+                let visible = !name.starts_with('_');
                 NodeKind {
                     symbol_id: *symbol_id,
                     name: name.clone(),
-                    is_visible: !name.starts_with('_'),
-                    is_named: !is_terminal,
+                    is_visible: visible,
+                    is_named: visible
+                        && token
+                            .is_none_or(|t| matches!(t.pattern, adze_ir::TokenPattern::Regex(_))),
                     is_supertype: grammar.supertypes.contains(symbol_id),
-                    is_terminal,
-                    is_extra: grammar.extras.contains(symbol_id),
+                    is_terminal: token.is_some(),
+                    is_extra: is_extra(symbol_id),
                 }
             });
         }
@@ -1245,7 +1253,7 @@ impl LanguageMetadata {
                     && !token.name.starts_with('_'),
                 is_supertype: grammar.supertypes.contains(symbol_id),
                 is_terminal: true,
-                is_extra: grammar.extras.contains(symbol_id),
+                is_extra: is_extra(symbol_id),
             });
         }
         let symbols = symbols.into_values().collect();
@@ -1403,6 +1411,18 @@ impl LanguageMetadata {
             .binary_search_by_key(&symbol_id, NodeKind::symbol_id)
             .ok()?;
         self.symbols.get(index)
+    }
+
+    /// An unknown alias still has its own ID, but inherits presentation
+    /// from the grammar symbol in both native and compatibility views.
+    pub(crate) fn display_kind(
+        &self,
+        grammar: SymbolId,
+        alias: Option<SymbolId>,
+    ) -> Option<&NodeKind> {
+        alias
+            .and_then(|id| self.symbol(id))
+            .or_else(|| self.symbol(grammar))
     }
 
     /// Return the display name for a symbol id.

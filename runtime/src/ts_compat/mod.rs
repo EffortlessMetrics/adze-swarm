@@ -333,7 +333,7 @@ impl Tree {
 
     /// Get the root kind as a string.
     pub fn root_kind(&self) -> &str {
-        self.kind_for_symbol(self.root_node().kind_id())
+        self.root_node().display_name()
     }
 
     fn kind_for_symbol(&self, sym: u16) -> &str {
@@ -420,9 +420,23 @@ impl<'a> Node<'a> {
         self.tree.language()
     }
 
+    fn document_kind(&self) -> Option<&'a crate::document::NodeKind> {
+        let record = self.record()?;
+        self.tree
+            .document
+            .language()
+            .display_kind(record.grammar_id(), record.alias_symbol_id())
+    }
+
+    fn display_name(&self) -> &'a str {
+        self.document_kind()
+            .map(|kind| kind.name())
+            .unwrap_or_else(|| self.tree.kind_for_symbol(self.kind_id()))
+    }
+
     /// Get the kind of this node as a string.
     pub fn kind(&self) -> &str {
-        self.tree.kind_for_symbol(self.kind_id())
+        self.display_name()
     }
 
     /// Get this node's kind as a numerical symbol id.
@@ -447,7 +461,11 @@ impl<'a> Node<'a> {
     /// Alias-visible `kind()` may differ from this value when production alias
     /// metadata applies.
     pub fn grammar_name(&self) -> &str {
-        self.tree.kind_for_symbol(self.grammar_id())
+        self.tree
+            .document
+            .language()
+            .symbol_name(adze_ir::SymbolId(self.grammar_id()))
+            .unwrap_or_else(|| self.tree.kind_for_symbol(self.grammar_id()))
     }
 
     /// Get the start byte of this node.
@@ -549,8 +567,10 @@ impl<'a> Node<'a> {
 
     /// Check if this node is named after applying alias-visible identity.
     pub fn is_named(&self) -> bool {
-        // Symbol metadata is not indexed by visible id for generated
-        // languages (#870): resolve by symbol id, not array position.
+        if let Some(kind) = self.document_kind() {
+            return kind.is_named();
+        }
+        // Older manual trees can have no native kind metadata at all.
         let visible_symbol = self.kind_id();
         self.tree
             .language
@@ -568,6 +588,9 @@ impl<'a> Node<'a> {
 
     /// Check if this node is extra after applying alias-visible identity.
     pub fn is_extra(&self) -> bool {
+        if let Some(kind) = self.document_kind() {
+            return kind.is_extra();
+        }
         let visible_symbol = self.kind_id();
         self.tree
             .language
