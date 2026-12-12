@@ -62,10 +62,28 @@ fn decode_rule_rhs(
     rhs_len: usize,
     production_count: usize,
 ) -> Option<Vec<Symbol>> {
-    if lang.alias_map.is_null() || lang.alias_sequences.is_null() {
-        return Some(placeholder_rhs(rhs_len));
-    }
+    let row = alias_row(lang, production_index, production_count)?;
+    Some(
+        (0..rhs_len)
+            .map(|position| {
+                row.get(position)
+                    .map(|&symbol| symbol_for_index(lang, symbol))
+                    .unwrap_or(Symbol::NonTerminal(SymbolId(0)))
+            })
+            .collect(),
+    )
+}
 
+/// The native ABI stores a complete fixed-width row per production slot.
+/// Use the same checked bounds for rule reconstruction and alias presentation.
+pub(super) fn alias_row(
+    lang: &TSLanguage,
+    production_index: usize,
+    production_count: usize,
+) -> Option<&[u16]> {
+    if lang.alias_map.is_null() || lang.alias_sequences.is_null() {
+        return None;
+    }
     let stride = lang.max_alias_sequence_length as usize;
     let sequence_len = production_count.checked_mul(stride)?;
     // The native generator allocates exactly count * stride cells. Neither
@@ -91,16 +109,7 @@ fn decode_rule_rhs(
     // SAFETY: the native ABI advertises a dense count * stride allocation.
     // Both factors and the selected complete row have been checked above.
     let cells = unsafe { std::slice::from_raw_parts(lang.alias_sequences, sequence_len) };
-    let row = cells.get(offset..row_end)?;
-    Some(
-        (0..rhs_len)
-            .map(|position| {
-                row.get(position)
-                    .map(|&symbol| symbol_for_index(lang, symbol))
-                    .unwrap_or(Symbol::NonTerminal(SymbolId(0)))
-            })
-            .collect(),
-    )
+    cells.get(offset..row_end)
 }
 
 fn symbol_for_index(lang: &TSLanguage, sym_idx: u16) -> Symbol {

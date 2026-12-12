@@ -35,41 +35,37 @@ fn decode_alias_sequences(
         return Vec::new();
     }
 
-    let safe_production_count = production_count.min(100_000);
-    let Some(alias_cell_count) = safe_production_count.checked_mul(stride) else {
-        return Vec::new();
+    // Alias storage in TSLanguage is indexed by the possibly shared or
+    // sparse ProductionId. Native ParseTable consumers index it by RuleId.
+    // Expand the rows here so both parser paths use the same convention.
+    let rules = if lang.rule_count == 0 {
+        production_count
+    } else {
+        usize::from(lang.rule_count)
     };
-    if alias_cell_count > 10_000_000 {
+    if production_count > 100_000 || rules.saturating_mul(stride) > 10_000_000 {
         return Vec::new();
     }
-
-    // SAFETY: non-null pointers are checked above, and the TSLanguage ABI stores one
-    // alias-map entry per production plus a dense alias sequence table.
-    let alias_map = unsafe { std::slice::from_raw_parts(lang.alias_map, safe_production_count) };
-    // SAFETY: see above; `alias_cell_count` is checked for overflow and capped.
-    let alias_cells = unsafe { std::slice::from_raw_parts(lang.alias_sequences, alias_cell_count) };
-
-    alias_map
-        .iter()
-        .map(|offset| {
-            let offset = *offset as usize;
-            (0..stride)
-                .map(|position| {
-                    let raw_symbol = offset
-                        .checked_add(position)
-                        .and_then(|index| alias_cells.get(index))
-                        .copied()
-                        .unwrap_or(0);
-                    if raw_symbol == 0 {
-                        None
-                    } else {
-                        Some(
-                            index_to_symbol
-                                .get(raw_symbol as usize)
-                                .copied()
-                                .unwrap_or(SymbolId(raw_symbol)),
-                        )
-                    }
+    (0..rules)
+        .map(|rule| {
+            let slot = if lang.rule_count == 0 || lang.production_id_map.is_null() {
+                Some(rule)
+            } else {
+                lang.production_for_rule(rule).map(usize::from)
+            };
+            let Some(row) =
+                slot.and_then(|id| super::productions::alias_row(lang, id, production_count))
+            else {
+                return vec![None; stride];
+            };
+            row.iter()
+                .map(|&raw| {
+                    (raw != 0).then(|| {
+                        index_to_symbol
+                            .get(usize::from(raw))
+                            .copied()
+                            .unwrap_or(SymbolId(raw))
+                    })
                 })
                 .collect()
         })

@@ -1236,3 +1236,91 @@ fn test_materialize_streaming_forest_document_typed_ast_agrees_with_reference() 
 
     assert_eq!(materialized_ast, reference_ast);
 }
+
+#[test]
+fn test_forest_aliases_follow_sparse_and_shared_production_slots() {
+    // Both languages recognize start -> num using metadata which aliases
+    // the child to start. Neither maps that rule to its own index.
+    const UNARY: TSRule = TSRule {
+        lhs: 2,
+        rhs_len: 1,
+        _pad: 0,
+    };
+    const BINARY: TSRule = TSRule {
+        lhs: 2,
+        rhs_len: 2,
+        _pad: 0,
+    };
+    static SPARSE: TSLanguage = TSLanguage {
+        production_id_count: 2,
+        production_count: 2,
+        production_id_map: [1u16].as_ptr(),
+        production_lhs_index: [2u16, 2].as_ptr(),
+        alias_map: [0u16, 1].as_ptr(),
+        alias_sequences: [0u16, 2].as_ptr(),
+        field_map_slices: [0u16, 0, 0, 1].as_ptr(),
+        parse_actions: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    static SHARED: TSLanguage = TSLanguage {
+        rule_count: 2,
+        rules: [BINARY, UNARY].as_ptr(),
+        production_id_map: [0u16, 0].as_ptr(),
+        alias_sequences: [2u16].as_ptr(),
+        small_parse_table: [1u16, 1, 2, 2, 0, 0x8002, 0, 0xffff].as_ptr(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    let (forest, _, _) = constructed_alias_field_forest("42");
+    for language in [&SPARSE, &SHARED] {
+        let decoded = decode_parse_table(language);
+        let (_, aligned) = aligned_parse_table(language);
+        for table in [&decoded, &aligned] {
+            let doc = materialize_streaming_forest_document(
+                "42",
+                &forest,
+                language,
+                "mapped_alias",
+                &table.grammar,
+                table,
+            )
+            .expect("standalone forest");
+            let root = doc.tree().root();
+            let child = root.child(0).expect("value");
+            assert_eq!(child.field_name(), Some("value"));
+            assert_eq!(child.grammar_id(), SymbolId(5));
+            assert_eq!(child.identity().alias_symbol_id(), Some(SymbolId(9)));
+            assert_eq!(child.kind_name(), Some("start"));
+        }
+        assert_eq!(
+            decoded.alias_sequences,
+            vec![vec![Some(SymbolId(9))]; usize::from(language.rule_count)]
+        );
+    }
+}
+
+#[test]
+fn test_alias_rows_reject_misaligned_and_unknown_production_slots() {
+    static MISALIGNED: TSLanguage = TSLanguage {
+        max_alias_sequence_length: 2,
+        alias_map: [1u16].as_ptr(),
+        alias_sequences: [0u16, 2].as_ptr(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    static UNKNOWN: TSLanguage = TSLanguage {
+        production_id_map: [2u16].as_ptr(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    static LEGACY: TSLanguage = TSLanguage {
+        production_id_map: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    assert_eq!(
+        decode_parse_table(&MISALIGNED).alias_sequences,
+        [vec![None, None]]
+    );
+    assert_eq!(decode_parse_table(&UNKNOWN).alias_sequences, [vec![None]]);
+    assert_eq!(
+        decode_parse_table(&LEGACY).alias_sequences,
+        [vec![Some(SymbolId(5))]]
+    );
+}
