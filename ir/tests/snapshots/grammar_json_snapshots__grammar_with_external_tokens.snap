@@ -10,16 +10,16 @@ expression: grammar_json(&grammar)
         "lhs": 7,
         "rhs": [
           {
-            "NonTerminal": 6
+            "External": 6
           },
           {
-            "NonTerminal": 4
+            "External": 4
           },
           {
             "NonTerminal": 8
           },
           {
-            "NonTerminal": 5
+            "External": 5
           }
         ],
         "precedence": null,
