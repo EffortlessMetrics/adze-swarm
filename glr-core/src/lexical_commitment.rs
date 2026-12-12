@@ -56,7 +56,10 @@ pub fn compatible_stack_indices(
     stack_tops: &[StateId],
     kind: u32,
 ) -> Vec<usize> {
-    let sym = SymbolId(kind as u16);
+    let Ok(id) = u16::try_from(kind) else {
+        return Vec::new();
+    };
+    let sym = SymbolId(id);
     stack_tops
         .iter()
         .enumerate()
@@ -98,6 +101,12 @@ pub fn select_global_lexical_candidate(
 
     for candidate in candidates {
         let token = candidate.token;
+        if token.start > token.end || u16::try_from(token.kind).is_err() {
+            return Err(GlrError::Lex(format!(
+                "invalid token candidate {} at {}..{}",
+                token.kind, token.start, token.end
+            )));
+        }
 
         let Some((best_candidate, _best_reason)) = best else {
             best = Some((*candidate, LexicalSelectionReason::SoleCandidate));
