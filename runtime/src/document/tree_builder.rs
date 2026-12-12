@@ -6,6 +6,33 @@ use super::*;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
+impl NodeFlags {
+    /// Classify a selected node before the postorder propagation of child errors.
+    pub(crate) fn from_parse_node(
+        language: &LanguageMetadata,
+        node: &ParseNode,
+        root_has_errors: bool,
+    ) -> Self {
+        // Keep an unresolved alias ID on the record. Its presentation
+        // falls back to the grammar kind, just as NodeIdentity does.
+        let kind = node
+            .alias_symbol_id
+            .and_then(|id| language.symbol(id))
+            .or_else(|| language.symbol(node.symbol_id));
+        let error = is_error_parse_node(node);
+        Self {
+            named: kind.is_some_and(NodeKind::is_named),
+            visible: kind.is_some_and(NodeKind::is_visible),
+            extra: kind.is_some_and(NodeKind::is_extra),
+            terminal: kind.is_some_and(NodeKind::is_terminal),
+            supertype: kind.is_some_and(NodeKind::is_supertype),
+            error,
+            missing: error && node.start_byte == node.end_byte,
+            has_error: error || root_has_errors,
+        }
+    }
+}
+
 pub(super) fn build_flat_tree(
     root: &ParseNode,
     source: &str,
@@ -36,8 +63,6 @@ pub(super) fn build_flat_tree(
             edges[index.get() - 1].child_id = id;
         }
         let visible_id = node.alias_symbol_id.unwrap_or(node.symbol_id);
-        let kind = language.symbol(visible_id);
-        let error = is_error_parse_node(node);
         nodes.push(NodeRecord {
             visible_id,
             grammar_id: node.symbol_id,
@@ -45,16 +70,11 @@ pub(super) fn build_flat_tree(
             point_range: positions.point_range(node.start_byte..node.end_byte),
             edge_range: EdgeRange::new(edges.len(), node.children.len()),
             alias_symbol_id: node.alias_symbol_id,
-            flags: NodeFlags {
-                named: kind.is_some_and(NodeKind::is_named),
-                visible: kind.is_some_and(NodeKind::is_visible),
-                extra: kind.is_some_and(NodeKind::is_extra),
-                terminal: kind.is_some_and(NodeKind::is_terminal),
-                supertype: kind.is_some_and(NodeKind::is_supertype),
-                error,
-                missing: error && node.start_byte == node.end_byte,
-                has_error: error || (incoming.is_none() && error_count > 0),
-            },
+            flags: NodeFlags::from_parse_node(
+                language,
+                node,
+                incoming.is_none() && error_count > 0,
+            ),
         });
         links.push(NodeLinks {
             incoming,
@@ -133,6 +153,29 @@ mod tests {
             alias_symbol_id: None,
             children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn test_unknown_alias_retains_its_id_and_inherits_grammar_flags() {
+        let mut language = test_language();
+        language.symbols.push(NodeKind {
+            symbol_id: SymbolId(1),
+            name: "word".into(),
+            is_visible: true,
+            is_named: true,
+            is_supertype: false,
+            is_terminal: true,
+            is_extra: false,
+        });
+        let mut node = leaf(1, 0, 1);
+        node.alias_symbol_id = Some(SymbolId(65_000));
+        let tree = build_flat_tree(&node, "x", &language, 0);
+        let record = &tree.nodes[0];
+        assert_eq!(record.visible_id(), SymbolId(65_000));
+        assert_eq!(record.grammar_id(), SymbolId(1));
+        assert!(record.flags.is_named());
+        assert!(record.flags.is_visible());
+        assert!(record.flags.is_terminal());
     }
 
     #[test]

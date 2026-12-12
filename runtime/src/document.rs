@@ -1923,11 +1923,6 @@ impl<'doc> AdzeNode<'doc> {
         self.document.language().symbol(self.symbol_id())
     }
 
-    fn visible_kind(&self) -> Option<&'doc NodeKind> {
-        let visible_id = self.identity().visible_id();
-        self.document.language().symbol(visible_id)
-    }
-
     /// Return this node's native identity.
     ///
     /// The document keeps raw grammar identity separate from alias-visible
@@ -1971,12 +1966,12 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return this node's visible kind id.
     pub fn kind_id(&self) -> SymbolId {
-        self.identity().visible_id()
+        self.record().visible_id()
     }
 
     /// Return this node's grammar symbol id, ignoring aliases.
     pub fn grammar_id(&self) -> SymbolId {
-        self.identity().grammar_id()
+        self.record().grammar_id()
     }
 
     /// Return the node's grammar symbol id.
@@ -2118,33 +2113,27 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return whether this node is named according to language metadata.
     pub fn is_named(&self) -> bool {
-        self.identity().visible_is_named()
+        self.flags().is_named()
     }
 
     /// Return whether this node is visible according to language metadata.
     pub fn is_visible(&self) -> bool {
-        self.visible_kind()
-            .map(NodeKind::is_visible)
-            .unwrap_or(false)
+        self.flags().is_visible()
     }
 
     /// Return whether this node is an extra syntax node according to metadata.
     pub fn is_extra(&self) -> bool {
-        self.visible_kind().map(NodeKind::is_extra).unwrap_or(false)
+        self.flags().is_extra()
     }
 
     /// Return whether this node is a terminal token according to metadata.
     pub fn is_terminal(&self) -> bool {
-        self.visible_kind()
-            .map(NodeKind::is_terminal)
-            .unwrap_or(false)
+        self.flags().is_terminal()
     }
 
     /// Return whether this node is a supertype according to metadata.
     pub fn is_supertype(&self) -> bool {
-        self.visible_kind()
-            .map(NodeKind::is_supertype)
-            .unwrap_or(false)
+        self.flags().is_supertype()
     }
 
     /// Return whether this node is a local synthetic error node.
