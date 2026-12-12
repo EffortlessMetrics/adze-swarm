@@ -242,6 +242,31 @@ impl ReductionPath {
 struct GlrState {
     stacks: Vec<ParseStack>,
     forest: ParseForest,
+    tried_insertions: bool,
+}
+
+impl GlrState {
+    /// Insertion explores several candidates. Do not expose repairs from
+    /// rejected branches as diagnostics or charge them to accepted parses.
+    fn into_accepted_forest(mut self) -> ParseForest {
+        if self.tried_insertions {
+            // The driver allocates dense IDs. Walk every alternative of every
+            // root iteratively, visiting shared prefixes only once.
+            let mut reachable = vec![false; self.forest.next_node_id];
+            let mut pending: Vec<_> = self.forest.roots.iter().map(|node| node.id).collect();
+            while let Some(id) = pending.pop() {
+                if reachable[id] {
+                    continue;
+                }
+                reachable[id] = true;
+                for alternative in &self.forest.nodes[&id].alternatives {
+                    pending.extend(&alternative.children);
+                }
+            }
+            self.forest.nodes.retain(|&id, _| reachable[id]);
+        }
+        self.forest
+    }
 }
 
 /// Insertion is speculative until the real lookahead shifts. A retry
@@ -436,6 +461,7 @@ impl<'t> Driver<'t> {
         };
         let estimated_nodes = (input.len() / 10).max(64);
         let mut state = GlrState {
+            tried_insertions: false,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
                 nodes: vec![],
@@ -695,7 +721,7 @@ impl<'t> Driver<'t> {
                             if token_sym == self.tables.eof_symbol {
                                 break;
                             }
-                            return Ok(Self::wrap_forest(state.forest));
+                            return Ok(Self::wrap_forest(state.into_accepted_forest()));
                         }
                         _ => {}
                     }
@@ -736,6 +762,9 @@ impl<'t> Driver<'t> {
                 {
                     // The missing terminal is anchored after any extras.
                     // A new mode must not re-lex before that boundary.
+                    if token_start > pos {
+                        zero_width_shifts = 0;
+                    }
                     pos = token_start;
                     inserts_at_pos = inserts_at_pos.saturating_add(1);
                     continue;
@@ -866,6 +895,7 @@ impl<'t> Driver<'t> {
         // Initialize state with grammar from parse table
         // Use initial_state from ParseTable (default 0, Tree-sitter uses 1)
         let mut state = GlrState {
+            tried_insertions: false,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
                 nodes: vec![],
@@ -960,7 +990,7 @@ impl<'t> Driver<'t> {
             // Collect every accepting branch, including nested forks, before
             // returning a forest for an explicitly supplied EOF.
             if !state.forest.roots.is_empty() {
-                return Ok(Self::wrap_forest(state.forest));
+                return Ok(Self::wrap_forest(state.into_accepted_forest()));
             }
             if new_stacks.is_empty() {
                 // Restore previous stacks for recovery
@@ -1113,7 +1143,7 @@ impl<'t> Driver<'t> {
                 "DEBUG: Accepting parse with {} root(s)",
                 state.forest.roots.len()
             );
-            return Ok(Self::wrap_forest(state.forest));
+            return Ok(Self::wrap_forest(state.into_accepted_forest()));
         }
 
         let eof_byte = if state.forest.source.is_empty() {
@@ -1454,6 +1484,7 @@ impl<'t> Driver<'t> {
             state.stacks = stacks;
             return Ok(false);
         }
+        state.tried_insertions = true;
         state.stacks = Self::prune_by_cost(next);
         Ok(true)
     }

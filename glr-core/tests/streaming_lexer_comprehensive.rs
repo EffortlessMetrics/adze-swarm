@@ -345,6 +345,47 @@ fn a_zero_width_marker_after_insertion_leaves_the_next_token_intact() {
 }
 
 #[test]
+fn reanchoring_a_repair_after_extras_resets_the_zero_width_budget() {
+    let mut table = three_token_table();
+    // Exhaust the marker budget at byte 0, then request a repair at byte 2.
+    // The new mode must still be able to shift a marker before the real c.
+    table.rules[0].rhs_len = 1024 + 3;
+    table.action_table[0][2] = vec![Action::Shift(StateId(0))];
+    table.action_table[2][1] = vec![Action::Shift(StateId(2))];
+    table.lex_modes[1].lex_state = 1;
+    table.lex_modes[2].lex_state = 2;
+    let mut before = 0;
+    let mut after = 0;
+    let forest = parse_streaming_with(&table, "  c", |_, pos, mode| {
+        let (kind, start, end) = match mode.lex_state {
+            0 => {
+                assert_eq!(pos, 0);
+                before += 1;
+                (if before == 1024 { 1 } else { 2 }, 0, 0)
+            }
+            1 => (3, 2, 3),
+            _ => {
+                assert_eq!(pos, 2);
+                after += 1;
+                if after == 1 { (1, 2, 2) } else { (3, 2, 3) }
+            }
+        };
+        Some(NextToken { kind, start, end })
+    })
+    .expect("the zero-width shift limit is per byte");
+    assert_eq!((before, after), (1024, 2));
+    let view = forest.view();
+    let children = view.best_children(view.roots()[0]);
+    assert_eq!(children.len(), 1027);
+    assert!(view.error_meta(children[1024]).missing);
+    assert!(!view.error_meta(children[1025]).missing);
+    assert_eq!(
+        view.span(children[1026]).start..view.span(children[1026]).end,
+        2..3
+    );
+}
+
+#[test]
 fn repeated_zero_width_markers_stop_without_consuming_the_input() {
     let mut table = single_token_table();
     table.action_table[0][1] = vec![Action::Shift(StateId(0))];
