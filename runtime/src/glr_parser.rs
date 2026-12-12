@@ -447,6 +447,21 @@ impl GLRParser {
         let mut accepted_any = false;
         let mut accept_stacks = Vec::new();
 
+        let shift = |mut stack: ParseStack, state| {
+            stack.push(
+                state,
+                Arc::new(Subtree::new(
+                    SubtreeNode {
+                        symbol_id: token,
+                        is_error: false,
+                        byte_range: byte_offset..byte_offset + text.len(),
+                    },
+                    vec![],
+                )),
+            );
+            stack
+        };
+
         for stack in stacks_to_process {
             let state = stack.current_state();
 
@@ -462,29 +477,19 @@ impl GLRParser {
                 // Closure has already explored every reduction for this
                 // lookahead. Only a shift consumes the real token.
                 let action_cell = actions::choices(self.action_cell(state, *symbol_idx));
+                if let [Action::Shift(next)] = action_cell.as_slice() {
+                    // A deterministic shift owns the stack. Cloning its entire
+                    // prefix for every item makes a right-recursive list quadratic.
+                    new_stacks.push(shift(stack, *next));
+                    continue;
+                }
                 for action in &action_cell {
                     match action {
-                        Action::Shift(new_state) => {
-                            let mut new_stack = if action_cell.len() > 1 {
-                                let fork = stack.fork(self.next_stack_id);
-                                self.next_stack_id += 1;
-                                self.record_runtime_fork();
-                                fork
-                            } else {
-                                stack.clone()
-                            };
-                            new_stack.push(
-                                *new_state,
-                                Arc::new(Subtree::new(
-                                    SubtreeNode {
-                                        symbol_id: token,
-                                        is_error: false,
-                                        byte_range: byte_offset..byte_offset + text.len(),
-                                    },
-                                    vec![],
-                                )),
-                            );
-                            new_stacks.push(new_stack);
+                        Action::Shift(next) => {
+                            let fork = stack.fork(self.next_stack_id);
+                            self.next_stack_id += 1;
+                            self.record_runtime_fork();
+                            new_stacks.push(shift(fork, *next));
                         }
 
                         Action::Accept => {
@@ -783,19 +788,11 @@ impl GLRParser {
         // Get the column index for the lookahead token
         let symbol_idx = self.table.symbol_to_index.get(&token).copied();
 
-        // Fixed-point iteration: process stacks until no new tops appear
-        // Add iteration cap to prevent pathological grammars from hanging
+        // Bound cycles and branching, while allowing deterministic
+        // reductions that strictly decrease the number of stack entries.
         let mut steps = 0usize;
-        const MAX_STEPS: usize = 64; // very conservative; never reached in sane grammars
-        while let Some(stack) = worklist.pop_front() {
-            if steps >= MAX_STEPS {
-                debug_glr!(
-                    "  Warning: Reached max epsilon closure steps ({})",
-                    MAX_STEPS
-                );
-                break;
-            }
-            steps += 1;
+        const MAX_STEPS: usize = 64;
+        while let Some(mut stack) = worklist.pop_front() {
             let state = stack.current_state();
 
             // Empty productions consume no input, but they still require
@@ -803,6 +800,25 @@ impl GLRParser {
             let action_cell = symbol_idx
                 .map(|idx| actions::choices(self.action_cell(state, idx)))
                 .unwrap_or_default();
+
+            if let [Action::Reduce(rule)] = action_cell.as_slice()
+                && self.rule_rhs_len(*rule).is_some_and(|width| width > 1)
+            {
+                // Pop at least two entries and push one. This path cannot
+                // loop or fork, and needs no copy of the stack prefix.
+                if self
+                    .perform_reduction_on_stack(&mut stack, *rule, lookahead_start)
+                    .is_some()
+                {
+                    worklist.push_back(stack);
+                }
+                continue;
+            }
+            if steps >= MAX_STEPS {
+                debug_glr!("Reached max closure steps ({})", MAX_STEPS);
+                break;
+            }
+            steps += 1;
 
             debug_glr!(
                 "DEBUG reduce_closure: Processing state {} for token {} ({} actions)",
@@ -823,26 +839,22 @@ impl GLRParser {
             // Sort by priority (highest first)
             reduces.sort_by_key(|(_, prio)| -prio);
 
-            // Check if this stack also has shift actions (needs to be preserved)
             let has_shift = action_cell.iter().any(|a| matches!(a, Action::Shift(_)));
-            if has_shift {
-                debug_glr!("  Stack has shift action - preserving for phase 2");
-                shift_stacks.push(stack.clone());
-            }
-
-            // Check for other non-reduce actions
             let has_accept = action_cell.iter().any(|a| matches!(a, Action::Accept));
-            if has_accept {
-                debug_glr!("  Stack has accept action - preserving");
-                saturated_stacks.push(stack.clone());
-            }
-
             if reduces.is_empty() {
-                // No reduces available - this stack is saturated
-                if !has_shift && !has_accept {
+                if has_shift && !has_accept {
+                    shift_stacks.push(stack);
+                } else {
                     saturated_stacks.push(stack);
                 }
                 continue;
+            }
+
+            // Preserve one copy for the consuming phase of a conflict.
+            if has_accept {
+                saturated_stacks.push(stack.clone());
+            } else if has_shift {
+                shift_stacks.push(stack.clone());
             }
 
             // Apply each reduce action
