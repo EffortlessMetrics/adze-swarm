@@ -101,7 +101,7 @@ fn arithmetic_with_nested_expression_aliases() -> (Language, SymbolId, SymbolId,
 
 fn collect_missing_nodes<'tree>(node: Node<'tree>, missing: &mut Vec<Node<'tree>>) {
     if node.is_missing() {
-        missing.push(node.clone());
+        missing.push(node);
     }
 
     for index in 0..node.child_count() {
@@ -141,7 +141,7 @@ fn selected_tree_matrix_covers_traversal_fields_ranges_identity_and_sexp() {
     assert_eq!(expression.text(source.as_bytes()), source);
     assert_eq!(
         expression.to_sexp(),
-        "(expression left: (expression) right: (expression))"
+        "(expression left: (expression (number)) right: (expression (number)))"
     );
 
     assert_eq!(expression.start_byte(), 0);
@@ -299,7 +299,7 @@ fn selected_tree_matrix_covers_document_backed_projection_entry() {
     assert_eq!(root.kind(), "source_file");
     assert_eq!(
         root.to_sexp(),
-        "(source_file (expression left: (expression) right: (expression)))"
+        "(source_file (expression left: (expression (number)) right: (expression (number))))"
     );
     assert_eq!(expression.text(source.as_bytes()), source);
     assert_eq!(
@@ -353,7 +353,7 @@ fn selected_tree_matrix_covers_alias_visible_and_raw_grammar_identity() {
     assert_eq!(left.grammar_id(), expression_symbol.0);
     assert_eq!(
         root.to_sexp(),
-        "(source_file (outer_expression (inner_expression) (inner_expression)))"
+        "(source_file (outer_expression (inner_expression (number)) (inner_expression (number))))"
     );
 }
 

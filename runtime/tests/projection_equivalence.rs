@@ -103,7 +103,7 @@ fn tree_sitter_projection_matches_document_selected_tree() {
     );
     assert_eq!(
         ts_tree.root_node().to_sexp(),
-        "(source_file (expression left: (expression) right: (expression)))",
+        "(source_file (expression left: (expression (number)) right: (expression (number))))",
         "Tree-sitter S-expression should be a selected-tree projection over document edges"
     );
 }
