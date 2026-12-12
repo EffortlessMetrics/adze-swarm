@@ -197,8 +197,8 @@ impl GrammarBuilder {
     /// Multiple calls with the same left-hand side add alternatives. Both
     /// rule constructors resolve RHS names at build time. An external
     /// declaration takes precedence over a token declaration of the same
-    /// name, and either may occur before or after the reference. Explicit
-    /// rule definitions take priority over a token with the same ID.
+    /// name, and either may occur before or after the reference. A
+    /// reference to an explicit rule always remains a nonterminal.
     pub fn rule(mut self, lhs: &str, rhs: Vec<&str>) -> Self {
         let lhs_id = self.declare_nonterminal(lhs);
 
@@ -362,6 +362,7 @@ impl GrammarBuilder {
             .externals
             .iter()
             .map(|external| external.symbol_id)
+            .filter(|id| !self.rules.contains_key(id))
             .collect();
         let terminals: indexmap::IndexSet<_> = self
             .tokens

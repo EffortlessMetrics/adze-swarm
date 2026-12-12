@@ -879,3 +879,41 @@ fn test_forward_token_and_external_declarations_shift_both_inputs() {
     assert_eq!(view.kind(second), u32::from(indent.0));
     assert_eq!((view.span(root).start, view.span(root).end), (0, 4));
 }
+
+#[test]
+fn test_explicit_rule_remains_reachable_when_an_external_shares_its_name() {
+    for early in [true, false] {
+        let mut b = GrammarBuilder::new("collision").token("b", "b");
+        if early {
+            b = b.external("a");
+        }
+        b = b.rule("root", vec!["a"]).rule("a", vec!["b"]);
+        if !early {
+            b = b.external("a");
+        }
+        let g = b.start("root").try_build().unwrap();
+        let a = g.find_symbol_by_name("a").unwrap();
+        let b = tok_id(&g, "b");
+        let table = build_table(&g);
+        assert_eq!(
+            g.rules[&table.start_symbol][0].rhs,
+            [adze_ir::Symbol::NonTerminal(a)]
+        );
+        let forest = adze_glr_core::Driver::new(&table)
+            .parse_tokens([(u32::from(b.0), 0, 1)])
+            .unwrap();
+        let view = forest.view();
+        let &[root] = view.roots() else {
+            panic!("expected one root")
+        };
+        let &[middle] = view.best_children(root) else {
+            panic!("expected rule a")
+        };
+        assert_eq!(view.kind(middle), u32::from(a.0));
+        let &[terminal] = view.best_children(middle) else {
+            panic!("expected token b")
+        };
+        assert_eq!(view.kind(terminal), u32::from(b.0));
+        assert_eq!((view.span(terminal).start, view.span(terminal).end), (0, 1));
+    }
+}
