@@ -4,14 +4,11 @@ use adze_ir::{Grammar, SymbolId};
 
 /// Start symbol for GLR table generation.
 ///
-/// Uses explicit compiler-identity metadata when present; otherwise pins the first
-/// rule LHS, matching [`GrammarBuilder`](adze_ir::builder::GrammarBuilder) defaults.
-/// Legacy name/order heuristics remain removed (#862 PR6).
+/// Only grammars with no declaration use the first rule as a legacy default.
+/// An unresolved declaration must never select a different rule.
 pub(crate) fn analysis_start_symbol(grammar: &Grammar) -> Option<SymbolId> {
-    if let Some(explicit) = grammar.explicit_start_symbol()
-        && grammar.rules.contains_key(&explicit)
-    {
-        return Some(explicit);
+    match grammar.explicit_start_symbol() {
+        Some(_) => grammar.start_symbol(),
+        None => grammar.rules.keys().next().copied(),
     }
-    grammar.rules.keys().next().copied()
 }

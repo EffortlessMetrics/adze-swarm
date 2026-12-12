@@ -11,11 +11,10 @@ pub(super) fn augment_grammar(
     grammar: &Grammar,
     max_symbol: u16,
 ) -> Result<AugmentedGrammar, GLRError> {
+    let original_start = crate::grammar_start::analysis_start_symbol(grammar).ok_or_else(|| {
+        GrammarError::UnresolvedSymbol(grammar.explicit_start_symbol().unwrap_or(SymbolId(0)))
+    })?;
     let mut augmented_grammar = grammar.clone();
-
-    let original_start = crate::grammar_start::analysis_start_symbol(grammar).ok_or(
-        GLRError::GrammarError(GrammarError::UnresolvedSymbol(SymbolId(0))),
-    )?;
 
     let augmented_start_id = max_symbol.checked_add(2).ok_or_else(|| {
         GLRError::StateMachine(
