@@ -81,7 +81,7 @@ cargo test --manifest-path tools/ts-bridge/Cargo.toml --features with-grammars -
 ./scripts/test-glr-parity.sh
 ```
 
-The script requires a passing test in each of the four GLR targets. The
+The script requires all five tests across the four GLR targets to pass. The
 `json-parity` tests run the standalone bridge against the pinned JSON grammar
 and read its output directly. No pre-generated grammar file is required.
 
