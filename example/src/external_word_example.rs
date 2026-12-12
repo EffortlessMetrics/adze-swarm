@@ -20,7 +20,7 @@ pub mod grammar {
 
     pub enum Expression {
         Identifier(Identifier),
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] i32),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
     }
 
     // Word token - helps distinguish keywords from identifiers
