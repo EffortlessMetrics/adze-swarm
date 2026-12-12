@@ -95,8 +95,10 @@ FIRST/FOLLOW entry points in `adze-glr-core`:
   caller's grammar in place first.
 
 Both return `Result<FirstFollowSets, GLRError>` and propagate errors from
-normalization or set computation (including the capacity checks in
-[#982](https://github.com/EffortlessMetrics/adze-swarm/issues/982)).
+normalization or set computation. To size its bitsets, FIRST/FOLLOW
+converts the largest symbol ID to `usize` before adding two. This keeps
+`SymbolId(u16::MAX)` representable in the sets
+([#982](https://github.com/EffortlessMetrics/adze-swarm/issues/982)).
 
 ### Idempotency
 
@@ -143,5 +145,14 @@ set-computation problems.
 
 - A primitive RHS needs no rewrite and creates no helper. Normalization
   still refreshes the rule-to-production map.
+- A successful rewrite alone does not validate every input symbol.
+  [#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)
+  tracks symbol validation and error propagation through callers.
 - The positional metadata tests above inspect normalized IR. Equivalence of
-  generated parsers requires separate evidence.
+  generated parsers requires separate evidence. For rules that share a
+  production slot, [#1060](https://github.com/EffortlessMetrics/adze-swarm/issues/1060)
+  tracks how parse tables and runtime consumers distinguish the rules.
+- The [API inventory](../status/API_STABILITY.md) lists `Grammar::normalize`
+  as Unstable and both FIRST/FOLLOW entry points above as Stable.
+  [Support tiers](../status/SUPPORT_TIERS.md) describe the parser behavior
+  covered by product tests.

@@ -84,7 +84,7 @@ fn doc_states_exact_signatures_and_error_behavior() {
 #[test]
 fn doc_links_tracked_defects_and_repairs() {
     let doc = normalization_doc();
-    for issue in ["978", "980", "981", "982"] {
+    for issue in ["978", "980", "981", "982", "1059", "1060"] {
         assert!(
             doc.contains(&format!("issues/{issue}")),
             "doc must link issue #{issue}"
