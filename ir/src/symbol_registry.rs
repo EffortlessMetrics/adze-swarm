@@ -17,11 +17,25 @@ pub struct SymbolRegistry {
     /// Ordered map of symbol names to IDs (maintains insertion order)
     symbols: IndexMap<String, SymbolId>,
     /// Reverse lookup: ID to name
+    #[serde(serialize_with = "serialize_by_id")]
     ids: HashMap<SymbolId, String>,
     /// Metadata for each symbol
+    #[serde(serialize_with = "serialize_by_id")]
     metadata: HashMap<SymbolId, SymbolMetadata>,
     /// Next available symbol ID
     next_id: u16,
+}
+
+// Iteration over the lookup maps depends on their random hash seeds. Order
+// borrowed entries only at serialization time, without changing registration
+// order in `symbols`, sparse identities, or constant-time lookups.
+fn serialize_by_id<S: serde::Serializer, V: Serialize>(
+    map: &HashMap<SymbolId, V>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut entries: Vec<_> = map.iter().collect();
+    entries.sort_unstable_by_key(|&(id, _)| *id);
+    serializer.collect_map(entries)
 }
 
 // Preserve the serialized representation while admitting only coherent imported
