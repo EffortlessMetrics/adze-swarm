@@ -31,16 +31,14 @@ pub enum StreamingInternalLexError {
         /// Byte offset where lexing started.
         pos: usize,
     },
-    /// Exceeded the bounded extra-skip loop while searching for a real token.
+    /// Legacy fixed-budget error retained for callers matching this enum.
+    /// The generated adapter now bounds extra scanning by the remaining input.
     #[error("generated lexer exceeded extra-skip budget at byte {pos}")]
     ExtraSkipBudgetExceeded {
         /// Byte offset where the budget was exhausted.
         pos: usize,
     },
 }
-
-/// Maximum number of consecutive grammar extras the adapter will skip at one call.
-const MAX_EXTRA_SKIPS: usize = 256;
 
 fn lex_mode_to_ts_lex_state(mode: LexMode) -> TSLexState {
     TSLexState {
@@ -69,21 +67,11 @@ pub fn lex_generated_internal_at(
         .lex_fn
         .ok_or(StreamingInternalLexError::MissingLexerFn)?;
     let source = input.as_bytes();
-    if pos >= source.len() {
-        return Ok(None);
-    }
-
     let mut cursor = pos;
-    let mut extra_skips = 0usize;
 
-    loop {
-        if cursor >= source.len() {
-            return Ok(None);
-        }
-        if extra_skips > MAX_EXTRA_SKIPS {
-            return Err(StreamingInternalLexError::ExtraSkipBudgetExceeded { pos: cursor });
-        }
-
+    // Every skipped extra must advance by at least one byte. The remaining
+    // input bounds the number of calls even for single-character extras.
+    while cursor < source.len() {
         let start = cursor;
         let token = lex_once(
             language,
@@ -103,7 +91,6 @@ pub fn lex_generated_internal_at(
 
         if is_extra_symbol(language, symbol) {
             cursor = end;
-            extra_skips += 1;
             continue;
         }
 
@@ -113,6 +100,7 @@ pub fn lex_generated_internal_at(
             end: end as u32,
         }));
     }
+    Ok(None)
 }
 
 fn lex_once(
@@ -233,9 +221,7 @@ pub fn make_generated_internal_streaming_lexer(
             token
         }
         Err(error) => {
-            // The extra-skip budget variant is not an offending byte: its
-            // position is where legitimate extras ran out, so it is never
-            // recorded as a stall.
+            // Only an actual lexical failure identifies an offending byte.
             let stall = match error {
                 StreamingInternalLexError::NoProgress { pos }
                 | StreamingInternalLexError::ZeroWidth { pos } => Some(pos),
@@ -365,5 +351,25 @@ mod tests {
         .expect_err("no-progress input should fail");
 
         assert_eq!(err, StreamingInternalLexError::NoProgress { pos: 0 });
+    }
+
+    #[test]
+    fn test_zero_width_extra_is_rejected_before_retry() {
+        unsafe extern "C" fn zero_width_extra(state: *mut c_void, _: TSLexState) -> bool {
+            // SAFETY: lex_once supplies a live TsLexer. Symbol 4 is marked
+            // extra by stub_language. Intentionally omit advance.
+            unsafe { (*state.cast::<TsLexer>()).result_symbol = 4 };
+            true
+        }
+
+        let language = stub_language(Some(zero_width_extra));
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 0,
+        };
+        assert_eq!(
+            lex_generated_internal_at(&language, "a ", 1, mode),
+            Err(StreamingInternalLexError::ZeroWidth { pos: 1 })
+        );
     }
 }
