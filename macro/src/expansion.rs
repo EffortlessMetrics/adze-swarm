@@ -160,6 +160,30 @@ fn leaf_token_kind(attrs: &[Attribute]) -> Option<String> {
         })
 }
 
+/// Only an inline alternative can be selected from the parent enum's
+/// children. Named wrappers have already been dispatched by node kind.
+/// Retain the legacy backend's existing fallback and spelling.
+fn shape_arity(variant: &Variant) -> Option<usize> {
+    if !cfg!(feature = "pure-rust") {
+        return Some(variant.fields.len());
+    }
+    if variant_has_explicit_wrapper(&variant.attrs) {
+        return None;
+    }
+    Some(
+        variant
+            .fields
+            .iter()
+            .filter(|field| {
+                !field
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path() == &syn::parse_quote!(adze::skip))
+            })
+            .count(),
+    )
+}
+
 fn attrs_have_try_transform(attrs: &[Attribute]) -> bool {
     // Callers run after `validate_leaf_attrs`, so a parse failure here is
     // unreachable in `expand_grammar`; keep the boolean probe total.
@@ -459,6 +483,9 @@ fn gen_struct_or_variant(
         };
         vec![ParamOrField::Param(expr)]
     } else {
+        // Pure Rust tuple extraction uses semantic child indices. Skipped fields
+        // consume no children. Keep the original field indices for the C backend.
+        let mut skipped = 0;
         fields
             .iter()
             .enumerate()
@@ -468,13 +495,16 @@ fn gen_struct_or_variant(
                     .iter()
                     .find(|attr| attr.path() == &syn::parse_quote!(adze::skip))
                 {
+                    if cfg!(feature = "pure-rust") {
+                        skipped += 1;
+                    }
                     skip_attrs.parse_args::<syn::Expr>()?
                 } else {
                     let ident_str = field
                         .ident
                         .as_ref()
                         .map(|v| v.to_string())
-                        .unwrap_or(format!("{i}"));
+                        .unwrap_or_else(|| (i - skipped).to_string());
 
                     gen_field(ident_str, field.clone(), mode)?
                 };
@@ -611,10 +641,8 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             Item::Enum(mut e) => {
                     let enum_name = &e.ident;
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
-                    for variant in &e.variants {
-                        *variant_arity_counts
-                            .entry(variant.fields.iter().count())
-                            .or_insert(0) += 1;
+                    for arity in e.variants.iter().filter_map(shape_arity) {
+                        *variant_arity_counts.entry(arity).or_insert(0) += 1;
                     }
 
                     let variant_detection_logic = e.variants.iter().map(|v| {
@@ -640,7 +668,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     }).collect::<Result<Vec<_>>>()?;
 
                     let unique_shape_variant_detection = e.variants.iter().filter_map(|v| {
-                        let arity = v.fields.iter().count();
+                        let arity = shape_arity(v)?;
                         let arity_is_unique = variant_arity_counts
                             .get(&arity)
                             .copied()
@@ -1191,6 +1219,19 @@ mod name_hygiene_1086_tests {
             "Wrapper<adze::WithLeaf<A>, other::WithLeaf<B>>",
             "Wrapper<adze::WithTryLeaf<A>, other::WithLeaf<B>>",
         );
+    }
+
+    #[test]
+    fn shape_arity_distinguishes_node_children_from_rust_fields() {
+        let inline: syn::Variant = syn::parse_quote! { Pair(u8, #[adze::skip(0)] u8, u8) };
+        let wrapper: syn::Variant = syn::parse_quote! { #[adze::no_inline] Named(u8, u8) };
+        if cfg!(feature = "pure-rust") {
+            assert_eq!(super::shape_arity(&inline), Some(2));
+            assert_eq!(super::shape_arity(&wrapper), None);
+        } else {
+            assert_eq!(super::shape_arity(&inline), Some(3));
+            assert_eq!(super::shape_arity(&wrapper), Some(2));
+        }
     }
 
     fn skip_over_for_fields() -> HashSet<&'static str> {
