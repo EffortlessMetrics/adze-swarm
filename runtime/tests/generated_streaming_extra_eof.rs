@@ -31,6 +31,55 @@ fn test_generated_csv_accepts_trailing_lf_extra() {
 fn test_generated_csv_accepts_trailing_crlf_extras() {
     clean("alpha\r\n");
 }
+
+#[test]
+fn test_generated_csv_accepts_long_runs_of_single_character_extras() {
+    // Each space matches one declared extra. Exercise both sides of the
+    // former 256-token boundary before a real token and before physical EOF.
+    for count in [256, 257, 1024] {
+        let spaces = " ".repeat(count);
+        clean(&format!("alpha{spaces}"));
+        let source = format!("{spaces}alpha,{spaces}beta");
+        let expected = [
+            ("alpha", (count, count + 5)),
+            ("beta", (2 * count + 6, 2 * count + 10)),
+        ];
+        let doc = grammar::parse_document(&source).unwrap();
+        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
+        assert!(doc.diagnostics().is_empty());
+        for list in [
+            grammar::parse(&source).unwrap(),
+            doc.ast::<grammar::CsvList>().unwrap(),
+        ] {
+            let items: Vec<_> = list
+                .items
+                .value
+                .iter()
+                .map(|item| (item.value.as_str(), item.span))
+                .collect();
+            assert_eq!(items, expected);
+        }
+    }
+}
+
+#[test]
+fn test_generated_csv_reports_the_invalid_token_after_long_extras() {
+    let source = format!("alpha{}λ", " ".repeat(257));
+    let errors = grammar::parse(&source).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].byte_span(), 262..264);
+    assert!(matches!(
+        errors[0].reason,
+        adze::errors::ParseErrorReason::UnexpectedToken(_)
+    ));
+    let doc = grammar::parse_document(&source).unwrap();
+    assert_eq!(doc.outcome(), adze::document::ParseOutcome::Failed);
+    assert_eq!(doc.diagnostics().len(), 1);
+    assert_eq!(doc.diagnostics()[0].byte_span(), 262..264);
+    assert_eq!(doc.diagnostics()[0].found.as_deref(), Some("λ"));
+    assert!(doc.ast::<grammar::CsvList>().is_err());
+}
+
 #[test]
 fn test_unknown_suffix_utf8_and_real_nul_are_not_eof() {
     for (source, range) in [
