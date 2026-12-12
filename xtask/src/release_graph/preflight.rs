@@ -16,9 +16,11 @@ fn plan<'a>(
     selected: Option<&str>,
 ) -> Result<Vec<&'a CargoPackage>> {
     let order = ordered_crate_names(root)?;
+    let cargo_order = order_workspace_crates(metadata)?;
     ensure!(
-        order_workspace_crates(metadata)? == order,
-        "Cargo crates.io selection or order differs from the committed release graph"
+        cargo_order == order,
+        "Cargo crates.io selection or order differs from the committed release graph: \
+         {order:?}, Cargo: {cargo_order:?}"
     );
     if let Some(name) = selected {
         ensure!(

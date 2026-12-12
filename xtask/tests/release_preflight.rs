@@ -202,8 +202,9 @@ fn test_package_checks_use_the_selected_member_and_its_resolved_metadata() {
     check(&describe, true, "member v0.1.0 (no workspace deps)");
 
     set_graph("'absent', 'member'");
-    check(&describe, false, "release graph");
-    check(&["check-publishable"], false, "release graph");
+    let mismatch = r#"committed release graph: ["absent", "member"], Cargo: ["member"]"#;
+    check(&describe, false, mismatch);
+    check(&["check-publishable"], false, mismatch);
 }
 
 #[test]
