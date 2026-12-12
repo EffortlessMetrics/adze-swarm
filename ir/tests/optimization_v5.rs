@@ -146,6 +146,191 @@ fn test_optimize_reduces_unit_rules() {
 }
 
 #[test]
+fn test_optimize_sparse_high_ids_with_left_recursion() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = build_left_recursive();
+    let start = grammar.start_symbol().ok_or("start")?;
+    let last = SymbolId(u16::MAX);
+    grammar.tokens.insert(
+        last,
+        Token {
+            name: "stop".into(),
+            pattern: TokenPattern::String(";".into()),
+            fragile: false,
+        },
+    );
+    let mut sibling = grammar.rules[&start][1].clone();
+    sibling.lhs = SymbolId(101);
+    sibling.rhs.push(Symbol::Terminal(last));
+    sibling.production_id = ProductionId(u16::MAX);
+    grammar.add_rule(sibling);
+    grammar.validate()?;
+    let stats = run_optimizer(&mut grammar);
+    assert_eq!(stats.optimized_left_recursion, 1);
+    grammar.validate()?;
+    assert!(grammar.tokens.values().any(|t| t.name == "stop"));
+    assert_eq!(
+        grammar
+            .rule_ids_for_production(ProductionId(u16::MAX))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn test_optimize_preserves_rules_when_helper_slots_are_exhausted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = build_left_recursive();
+    // Reserve every production slot except the ones in use and one spare.
+    // This is insufficient for the two rewritten RHSs and the epsilon rule.
+    let original: Vec<_> = grammar.all_rules().map(|rule| rule.production_id).collect();
+    for id in (0..u16::MAX)
+        .map(ProductionId)
+        .filter(|id| !original.contains(id))
+    {
+        grammar.alias_sequences.insert(
+            id,
+            adze_ir::AliasSequence {
+                aliases: Vec::new(),
+            },
+        );
+    }
+    let stats = run_optimizer(&mut grammar);
+    assert_eq!(stats.optimized_left_recursion, 0);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    assert_eq!(grammar.rules[&start][0].rhs[0], Symbol::NonTerminal(start));
+    assert_eq!(
+        grammar
+            .all_rules()
+            .map(|r| r.production_id)
+            .collect::<Vec<_>>(),
+        original
+    );
+    Ok(())
+}
+
+#[test]
+fn test_optimize_helper_avoids_external_token_ids() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = build_left_recursive();
+    let last = grammar
+        .rules
+        .keys()
+        .chain(grammar.tokens.keys())
+        .max()
+        .ok_or("symbols")?;
+    grammar.externals.push(adze_ir::ExternalToken {
+        name: "indent".into(),
+        symbol_id: SymbolId(last.0 + 1),
+    });
+    let stats = run_optimizer(&mut grammar);
+    assert_eq!(stats.optimized_left_recursion, 1);
+    grammar.validate()?;
+    assert!(!grammar.rules.contains_key(&grammar.externals[0].symbol_id));
+    Ok(())
+}
+
+#[test]
+fn test_optimize_shared_external_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("scanner")
+        .token("a", "x")
+        .token("b", "x")
+        .external("b")
+        .rule("start", vec!["a", "b"])
+        .start("start")
+        .try_build()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let b = grammar.externals[0].symbol_id;
+    // Both uses share the ID exported to the scanner.
+    grammar.rules[&start][0].rhs[1] = Symbol::Terminal(b);
+    grammar.rules[&start][0].rhs.push(Symbol::External(b));
+    grammar.validate()?;
+    assert_eq!(run_optimizer(&mut grammar).merged_tokens, 0);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let b = grammar.externals[0].symbol_id;
+    assert_eq!(grammar.tokens[&b].name, "b");
+    assert_eq!(
+        &grammar.rules[&start][0].rhs[1..],
+        &[Symbol::Terminal(b), Symbol::External(b)]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_optimize_shared_rule_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("placeholder")
+        .token("a", "a")
+        .token("x", "x")
+        .rule("start", vec!["b", "a"])
+        .rule("b", vec!["x", "x"])
+        .token("b", "a")
+        .start("start")
+        .try_build()?;
+    grammar.validate()?;
+    assert_eq!(run_optimizer(&mut grammar).merged_tokens, 0);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let b = grammar.find_symbol_by_name("b").ok_or("b")?;
+    assert_eq!(grammar.rules[&start][0].rhs[0], Symbol::NonTerminal(b));
+    assert_eq!(grammar.tokens[&b].name, "b");
+    assert_eq!(grammar.rules[&b][0].rhs.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_optimize_shared_helper_name() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("collision")
+        .token("n", "[0-9]+")
+        .token("+", "+")
+        .rule("expr", vec!["expr", "+", "n"])
+        .rule("expr", vec!["expr__rec"])
+        .rule("expr__rec", vec!["n", "n"])
+        .start("expr")
+        .try_build()?;
+    assert_eq!(run_optimizer(&mut grammar).optimized_left_recursion, 1);
+    grammar.validate()?;
+    let user = grammar.find_symbol_by_name("expr__rec").ok_or("user")?;
+    let expr = grammar.start_symbol().ok_or("expr")?;
+    let [Symbol::NonTerminal(first), Symbol::NonTerminal(helper)] =
+        grammar.rules[&expr][0].rhs.as_slice()
+    else {
+        return Err("expected the original base and a helper".into());
+    };
+    assert_eq!(*first, user);
+    assert_ne!(grammar.rule_names[helper], "expr__rec");
+    assert_eq!(
+        grammar.try_build_registry()?.len(),
+        1 + grammar.tokens.len() + grammar.rules.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_optimize_shared_epsilon_base() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("epsilon")
+        .token("a", "a")
+        .rule("start", vec!["start", "a"])
+        .rule("start", vec![])
+        .start("start")
+        .try_build()?;
+    assert_eq!(run_optimizer(&mut grammar).optimized_left_recursion, 1);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let [Symbol::NonTerminal(helper)] = grammar.rules[&start][0].rhs.as_slice() else {
+        return Err("epsilon cannot precede a helper on the RHS".into());
+    };
+    let a = grammar.find_symbol_by_name("a").ok_or("a")?;
+    let rules = &grammar.rules[helper];
+    assert_eq!(
+        rules[0].rhs,
+        [Symbol::Terminal(a), Symbol::NonTerminal(*helper)]
+    );
+    assert!(rules[1].rhs.is_empty());
+    Ok(())
+}
+
+#[test]
 fn test_optimize_handles_left_recursion() {
     let mut grammar = build_left_recursive();
     let stats = run_optimizer(&mut grammar);
@@ -559,6 +744,141 @@ fn test_optimize_grammar_with_precedence() {
 }
 
 #[test]
+fn test_optimize_preserves_nested_references() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = build_chain_grammar();
+    let start = grammar.start_symbol().ok_or("start")?;
+    let entry = &mut grammar.rules[&start][0].rhs[0];
+    *entry = Symbol::Optional(Box::new(Symbol::Sequence(vec![entry.clone()])));
+    grammar.validate()?;
+    run_optimizer(&mut grammar);
+    grammar.validate()?;
+    grammar.try_normalize()?;
+    grammar.validate()?;
+    Ok(())
+}
+
+#[test]
+fn test_optimize_preserves_lexical_identities() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("lexical")
+        .token("word", "[a-z]+")
+        .word_token("word")
+        .immediate_token("adjacent", "[a-z]+")
+        .token(".", ".")
+        .token("any", "/./")
+        .precedence(2, adze_ir::Associativity::Left, vec!["any"])
+        .rule("root", vec!["word", "adjacent", ".", "any"])
+        .start("root")
+        .try_build()?;
+    grammar.try_get_or_build_registry()?;
+    run_optimizer(&mut grammar);
+    let start = grammar.start_symbol().ok_or("start")?;
+    let [
+        Symbol::Terminal(word),
+        Symbol::Terminal(adjacent),
+        Symbol::Terminal(dot),
+        Symbol::Terminal(any),
+    ] = grammar.rules[&start][0].rhs.as_slice()
+    else {
+        return Err("lost terminals".into());
+    };
+    assert_ne!(word, adjacent);
+    assert_ne!(dot, any);
+    assert_eq!(grammar.word_token, Some(*word));
+    assert!(grammar.lexical_metadata[adjacent].immediate);
+    assert!(!grammar.lexical_metadata.contains_key(word));
+    assert_eq!(grammar.precedences[0].symbols, [*any]);
+    assert_eq!(
+        grammar.tokens[dot].pattern,
+        TokenPattern::String(".".into())
+    );
+    assert_eq!(grammar.tokens[any].pattern, TokenPattern::Regex(".".into()));
+    assert_eq!(
+        grammar.try_get_or_build_registry()?.clone(),
+        grammar.try_build_registry()?
+    );
+    Ok(())
+}
+
+#[test]
+fn same_text_does_not_merge_a_literal_regex_or_fragile_token()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("different_tokens")
+        .token(".", ".")
+        .token("any", "/./")
+        .token("fragile", "/./")
+        .rule("root", vec![".", "any", "fragile"])
+        .start("root")
+        .try_build()?;
+    let fragile = grammar
+        .tokens
+        .values_mut()
+        .find(|t| t.name == "fragile")
+        .ok_or("token")?;
+    fragile.fragile = true;
+    let stats = run_optimizer(&mut grammar);
+    assert_eq!(stats.merged_tokens, 0);
+    let start = grammar.start_symbol().ok_or("lost start")?;
+    let [
+        Symbol::Terminal(dot),
+        Symbol::Terminal(any),
+        Symbol::Terminal(fragile),
+    ] = grammar.rules[&start][0].rhs.as_slice()
+    else {
+        return Err("lost token".into());
+    };
+    assert_ne!(dot, any);
+    assert_ne!(fragile, any);
+    assert!(grammar.tokens[fragile].fragile);
+    assert!(!grammar.tokens[any].fragile);
+    assert_ne!(grammar.tokens[dot].pattern, grammar.tokens[any].pattern);
+    Ok(())
+}
+
+#[test]
+fn left_recursion_rewrite_preserves_the_leading_field() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = build_left_recursive();
+    let start = grammar.start_symbol().ok_or("start")?;
+    let field = adze_ir::FieldId(1);
+    grammar.fields.insert(field, "left".into());
+    grammar.rules[&start][0].fields.push((field, 0));
+    grammar.validate()?;
+    let stats = run_optimizer(&mut grammar);
+    grammar.validate()?;
+    assert_eq!(stats.optimized_left_recursion, 0);
+    let start = grammar.start_symbol().ok_or("lost start")?;
+    let recursive = &grammar.rules[&start][0];
+    assert_eq!(recursive.fields, [(field, 0)]);
+    assert_eq!(recursive.rhs[0], Symbol::NonTerminal(start));
+    Ok(())
+}
+
+#[test]
+fn test_optimize_retains_aliased_unit_rules() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = build_chain_grammar();
+    let b = grammar.find_symbol_by_name("b").ok_or("b")?;
+    let id = grammar.rules[&b][0].production_id;
+    grammar.alias_sequences.insert(
+        id,
+        adze_ir::AliasSequence {
+            aliases: vec![Some("quantity".into())],
+        },
+    );
+    grammar.validate()?;
+    run_optimizer(&mut grammar);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let [Symbol::NonTerminal(b)] = grammar.rules[&start][0].rhs.as_slice() else {
+        return Err("lost aliased rule".into());
+    };
+    assert_eq!(grammar.rules[b][0].production_id, id);
+    assert_eq!(
+        grammar.alias_sequences[&id].aliases[0].as_deref(),
+        Some("quantity")
+    );
+    Ok(())
+}
+
+#[test]
 fn test_optimize_grammar_with_extras() {
     let mut grammar = GrammarBuilder::new("ws")
         .token("ID", r"[a-z]+")
@@ -567,13 +887,9 @@ fn test_optimize_grammar_with_extras() {
         .rule("root", vec!["ID"])
         .start("root")
         .build();
-    let extras_before = grammar.extras.len();
     run_optimizer(&mut grammar);
-    // Extras list should not grow; it may shrink if the extra token is removed.
-    assert!(
-        grammar.extras.len() <= extras_before,
-        "extras should not grow after optimization"
-    );
+    assert_eq!(grammar.extras.len(), 1);
+    assert_eq!(grammar.tokens[&grammar.extras[0]].name, "WS");
 }
 
 #[test]

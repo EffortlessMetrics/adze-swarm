@@ -1,6 +1,9 @@
 //! An explicit analysis start must name a rule before normalization rewrites the grammar.
-use adze_glr_core::{FirstFollowSets, GLRError};
-use adze_ir::{Grammar, GrammarError, Symbol, builder::GrammarBuilder};
+use adze_glr_core::{
+    FirstFollowSets, GLRError, ItemSetCollection, build_lr1_automaton,
+    lib_v2::build_lr1_automaton_v2,
+};
+use adze_ir::{Grammar, GrammarError, Symbol, SymbolId, builder::GrammarBuilder};
 
 fn grammar(start: &str) -> Grammar {
     GrammarBuilder::new("start_admission")
@@ -68,5 +71,46 @@ fn explicit_and_legacy_starts_accept_the_same_word() {
         assert!(!sets.is_nullable(root));
         assert!(sets.first(root).unwrap().contains(usize::from(word.0)));
         assert!(sets.follow(root).unwrap().contains(0));
+        assert!(
+            !ItemSetCollection::build_canonical_collection(&grammar, &sets)
+                .sets
+                .is_empty()
+        );
+        for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+            assert_eq!(build(&grammar, &sets).unwrap().start_symbol, root);
+        }
+    }
+}
+
+#[test]
+fn invalid_start_never_falls_back_to_the_first_rule_in_lr_construction() {
+    let mut grammar = grammar("root");
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let root = grammar.start_symbol().unwrap();
+    let missing = SymbolId(99);
+    grammar.set_start_symbol(missing);
+
+    // A caller can hold FIRST/FOLLOW from an earlier, valid grammar.
+    // Construction must check the current start even in that case.
+    for bucket in [None, Some(vec![]), Some(grammar.rules[&root].clone())] {
+        let mut invalid = grammar.clone();
+        if let Some(rules) = bucket {
+            invalid.rules.insert(missing, rules);
+        }
+        for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+            match build(&invalid, &sets) {
+                Err(GLRError::GrammarError(GrammarError::UnresolvedSymbol(id))) => {
+                    assert_eq!(id, missing);
+                }
+                Err(other) => panic!("unexpected error for {missing:?}: {other}"),
+                Ok(table) => panic!(
+                    "accepted start {:?} instead of rejecting {missing:?}",
+                    table.start_symbol
+                ),
+            }
+        }
+        let collection = ItemSetCollection::build_canonical_collection(&invalid, &sets);
+        assert!(collection.sets.is_empty());
+        assert!(collection.goto_table.is_empty());
     }
 }

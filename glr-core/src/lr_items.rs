@@ -244,16 +244,25 @@ impl ItemSetCollection {
         start: Option<SymbolId>,
         eof: SymbolId,
     ) -> Self {
+        // An absent seed would otherwise produce one empty initial state,
+        // even when the grammar explicitly requests an unresolvable rule.
+        if grammar.explicit_start_symbol().is_some() && grammar.start_symbol().is_none() {
+            return Self::empty();
+        }
         RuleIndex::new(grammar)
             .and_then(|rules| Self::try_build(&rules, ff, start, eof))
             .unwrap_or_else(|_err| {
                 debug_trace!("LR(1) construction failed: {_err}");
-                Self {
-                    sets: Vec::new(),
-                    goto_table: IndexMap::new(),
-                    symbol_is_terminal: IndexMap::new(),
-                }
+                Self::empty()
             })
+    }
+
+    fn empty() -> Self {
+        Self {
+            sets: Vec::new(),
+            goto_table: IndexMap::new(),
+            symbol_is_terminal: IndexMap::new(),
+        }
     }
 
     pub(crate) fn try_build(

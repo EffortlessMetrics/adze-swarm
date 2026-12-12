@@ -3,7 +3,7 @@ pub mod grammar {
     #[adze::language]
     #[derive(Debug, PartialEq, Eq)]
     pub enum Expr {
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] i32),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
 
         #[adze::prec_left(1)]
         Add {

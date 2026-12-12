@@ -124,6 +124,9 @@ pub struct TreeCursor<'a> {
     node: &'a ParsedNode,
     children: &'a [ParsedNode],
     current_index: usize,
+    // Tuple indices count semantic siblings. Keep the physical index for
+    // field-edge and source lookup without rescanning each prefix.
+    semantic_index: usize,
 }
 
 #[cfg(feature = "pure-rust")]
@@ -134,6 +137,7 @@ impl<'a> TreeCursor<'a> {
             node,
             children: &node.children,
             current_index: 0,
+            semantic_index: 0,
         }
     }
 
@@ -141,6 +145,7 @@ impl<'a> TreeCursor<'a> {
     pub fn goto_first_child(&mut self) -> bool {
         if !self.children.is_empty() {
             self.current_index = 0;
+            self.semantic_index = 0;
             true
         } else {
             false
@@ -150,20 +155,12 @@ impl<'a> TreeCursor<'a> {
     /// Moves the cursor to the next sibling node.
     pub fn goto_next_sibling(&mut self) -> bool {
         if self.current_index + 1 < self.children.len() {
+            self.semantic_index += usize::from(!self.children[self.current_index].is_extra);
             self.current_index += 1;
             true
         } else {
             false
         }
-    }
-
-    /// Tuple slots count only direct semantic children, while the cursor
-    /// retains physical positions for field-edge lookup and source traversal.
-    fn semantic_index(&self) -> usize {
-        self.children[..self.current_index]
-            .iter()
-            .filter(|child| !child.is_extra)
-            .count()
     }
 
     /// Returns the current node.
@@ -235,25 +232,12 @@ pub fn extract_struct_or_variant_try<T>(
     construct_expr(&mut cursor_opt, &mut node.start_byte())
 }
 
-/// Fallible counterpart of [`extract_struct_or_variant`]: conversion
-/// failures from `try_transform` leaves propagate as structured errors.
 #[cfg(feature = "pure-rust")]
-pub fn extract_struct_or_variant_try<T>(
-    node: &ParsedNode,
-    construct_expr: impl Fn(
-        &mut Option<TreeCursor>,
-        &mut usize,
-    ) -> core::result::Result<T, crate::errors::ParseError>,
-) -> core::result::Result<T, crate::errors::ParseError> {
-    let mut cursor = TreeCursor::new(node);
-    let mut cursor_opt = if cursor.goto_first_child() {
-        Some(cursor)
-    } else {
-        None
-    };
-    let mut start_byte = node.start_byte;
-    construct_expr(&mut cursor_opt, &mut start_byte)
-}
+mod fields;
+#[cfg(feature = "pure-rust")]
+pub use fields::{
+    extract_field, extract_field_try, extract_struct_or_variant, extract_struct_or_variant_try,
+};
 
 #[cfg(not(feature = "pure-rust"))]
 pub fn extract_field_try<LT: Extract<T>, T>(
@@ -286,89 +270,6 @@ pub fn extract_field_try<LT: Extract<T>, T>(
     } else {
         LT::try_extract(None, source, *last_idx, closure_ref)
     }
-}
-
-/// Fallible field extraction for pure-rust mode: identical navigation to
-/// [`extract_field`], but leaf conversion failures propagate.
-#[cfg(feature = "pure-rust")]
-pub fn extract_field_try<LT: Extract<T>, T>(
-    cursor_opt: &mut Option<TreeCursor>,
-    source: &[u8],
-    last_idx: &mut usize,
-    field_name: &str,
-    closure_ref: Option<&LT::LeafFn>,
-) -> core::result::Result<T, crate::errors::ParseError> {
-    if let Some(cursor) = cursor_opt.as_mut() {
-        let n = cursor.node();
-        if cursor.children.is_empty() && n.children.is_empty() && cursor.current_index == 0 {
-            *cursor_opt = None;
-            *last_idx = n.end_byte;
-            return LT::try_extract(Some(n), source, *last_idx, closure_ref);
-        }
-
-        loop {
-            let n = cursor.node();
-            if n.is_extra {
-                *last_idx = n.end_byte;
-                if !cursor.goto_next_sibling() {
-                    return LT::try_extract(None, source, *last_idx, closure_ref);
-                }
-                continue;
-            }
-            if field_name
-                .parse::<usize>()
-                .is_ok_and(|idx| idx == cursor.semantic_index())
-            {
-                let out = LT::try_extract(Some(n), source, *last_idx, closure_ref)?;
-                if !cursor.goto_next_sibling() {
-                    *cursor_opt = None;
-                }
-                *last_idx = n.end_byte;
-                return Ok(out);
-            } else if let Some(name) = cursor.field_name() {
-                if name == field_name {
-                    let out = LT::try_extract(Some(n), source, *last_idx, closure_ref)?;
-                    if !cursor.goto_next_sibling() {
-                        *cursor_opt = None;
-                    }
-                    *last_idx = n.end_byte;
-                    return Ok(out);
-                } else {
-                    return LT::try_extract(None, source, *last_idx, closure_ref);
-                }
-            } else {
-                *last_idx = n.end_byte;
-            }
-
-            if !cursor.goto_next_sibling() {
-                return LT::try_extract(None, source, *last_idx, closure_ref);
-            }
-        }
-    } else {
-        LT::try_extract(None, source, *last_idx, closure_ref)
-    }
-}
-
-/// Extracts a struct or variant from a parsed node.
-#[cfg(feature = "pure-rust")]
-pub fn extract_struct_or_variant<T>(
-    node: &ParsedNode,
-    construct_expr: impl Fn(&mut Option<TreeCursor>, &mut usize) -> T,
-) -> T {
-    // Debug output commented out
-    // eprintln!("DEBUG extract_struct_or_variant: node.symbol={}, children={}", node.symbol, node.children.len());
-    // for (i, child) in node.children.iter().enumerate() {
-    //     eprintln!("  child[{}]: symbol={}, field_name={:?}", i, child.symbol, child.field_name);
-    // }
-
-    let mut cursor = TreeCursor::new(node);
-    let mut cursor_opt = if cursor.goto_first_child() {
-        Some(cursor)
-    } else {
-        None
-    };
-    let mut start_byte = node.start_byte;
-    construct_expr(&mut cursor_opt, &mut start_byte)
 }
 
 #[cfg(not(feature = "pure-rust"))]
@@ -398,73 +299,6 @@ pub fn extract_field<LT: Extract<T>, T>(
             } else {
                 // If it's an anonymous node, skip it and continue
                 *last_idx = n.end_byte();
-            }
-
-            if !cursor.goto_next_sibling() {
-                return LT::extract(None, source, *last_idx, closure_ref);
-            }
-        }
-    } else {
-        LT::extract(None, source, *last_idx, closure_ref)
-    }
-}
-
-/// Extracts a field from the current position in the tree.
-#[cfg(feature = "pure-rust")]
-pub fn extract_field<LT: Extract<T>, T>(
-    cursor_opt: &mut Option<TreeCursor>,
-    source: &[u8],
-    last_idx: &mut usize,
-    field_name: &str,
-    closure_ref: Option<&LT::LeafFn>,
-) -> T {
-    if let Some(cursor) = cursor_opt.as_mut() {
-        // Handle special case where a node has no children and represents a single-field struct
-        let n = cursor.node();
-        if cursor.children.is_empty() && n.children.is_empty() && cursor.current_index == 0 {
-            *cursor_opt = None;
-            *last_idx = n.end_byte;
-            return LT::extract(Some(n), source, *last_idx, closure_ref);
-        }
-
-        loop {
-            let n = cursor.node();
-            if n.is_extra {
-                *last_idx = n.end_byte;
-                if !cursor.goto_next_sibling() {
-                    return LT::extract(None, source, *last_idx, closure_ref);
-                }
-                continue;
-            }
-            if field_name
-                .parse::<usize>()
-                .is_ok_and(|idx| idx == cursor.semantic_index())
-            {
-                let out = LT::extract(Some(n), source, *last_idx, closure_ref);
-
-                if !cursor.goto_next_sibling() {
-                    *cursor_opt = None;
-                }
-
-                *last_idx = n.end_byte;
-
-                return out;
-            } else if let Some(name) = cursor.field_name() {
-                if name == field_name {
-                    let out = LT::extract(Some(n), source, *last_idx, closure_ref);
-
-                    if !cursor.goto_next_sibling() {
-                        *cursor_opt = None;
-                    }
-
-                    *last_idx = n.end_byte;
-
-                    return out;
-                } else {
-                    return LT::extract(None, source, *last_idx, closure_ref);
-                }
-            } else {
-                *last_idx = n.end_byte;
             }
 
             if !cursor.goto_next_sibling() {
@@ -751,10 +585,37 @@ fn document_start_symbol(
     language: &'static crate::pure_parser::TSLanguage,
     table: &adze_glr_core::ParseTable,
 ) -> adze_ir::SymbolId {
-    table
-        .grammar
-        .document_start_symbol
-        .unwrap_or_else(|| public_symbol_id_for_index(language, table.start_symbol.0))
+    // Checked producers supply both roles. Bare ABI documents historically
+    // use source_file when present, even when the parser accepts its child.
+    let root = table.grammar.document_start_symbol.unwrap_or_else(|| {
+        table
+            .symbol_metadata
+            .iter()
+            .find(|meta| {
+                !meta.is_terminal
+                    && meta.name == "source_file"
+                    && table.rules.iter().any(|rule| rule.lhs == meta.symbol_id)
+            })
+            .map_or(table.start_symbol, |meta| meta.symbol_id)
+    });
+    public_table_symbol_id(language, table, root)
+}
+
+/// Resolve an ID belonging to either a decoded or an execution-aligned table.
+/// The column is the only stable link between these two namespaces.
+#[cfg(feature = "pure-rust")]
+pub(crate) fn public_table_symbol_id(
+    language: &crate::pure_parser::TSLanguage,
+    table: &adze_glr_core::ParseTable,
+    symbol: adze_ir::SymbolId,
+) -> adze_ir::SymbolId {
+    if !language.public_symbol_map.is_null()
+        && let Some(column) = table.symbol_to_index.get(&symbol)
+        && let Ok(index) = u16::try_from(*column)
+    {
+        return public_symbol_id_for_index(language, index);
+    }
+    symbol
 }
 
 #[cfg(feature = "pure-rust")]
@@ -2421,13 +2282,16 @@ fn convert_subtree_to_document_node(
             continue;
         }
         let (node, mut children) = frames.pop().expect("completed frame exists");
-        let child_symbols = node
-            .children
-            .iter()
-            .map(|child| child.subtree.node.symbol_id)
-            .collect::<Vec<_>>();
-        if let Some(rule_id) =
-            match_production_rule_id(parse_table, grammar, node.node.symbol_id, &child_symbols)
+        if !parse_table.alias_sequences.is_empty()
+            && let Some(rule_id) = crate::glr_streaming_runtime::forest_rule_id(
+                language,
+                parse_table,
+                grammar,
+                node.node.symbol_id,
+                node.children
+                    .iter()
+                    .map(|child| child.subtree.node.symbol_id),
+            )
             && let Some(alias_sequence) = parse_table.alias_sequences.get(rule_id)
         {
             for (child_index, alias_symbol_id) in alias_sequence.iter().enumerate() {
@@ -2437,7 +2301,11 @@ fn convert_subtree_to_document_node(
                 let Some(child) = children.get_mut(child_index) else {
                     continue;
                 };
-                child.alias_symbol_id = Some(*alias_symbol_id);
+                child.alias_symbol_id = Some(public_table_symbol_id(
+                    language,
+                    parse_table,
+                    *alias_symbol_id,
+                ));
             }
         }
         let symbol_id = if node.node.is_error {
@@ -2476,63 +2344,6 @@ fn field_name_for_child_edge(
 ) -> Option<String> {
     field_name_by_id(language, field_id)
         .or_else(|| parse_table.field_names.get(field_id as usize).cloned())
-}
-
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn match_production_rule_id(
-    parse_table: &adze_glr_core::ParseTable,
-    grammar: &adze_ir::Grammar,
-    lhs: adze_ir::SymbolId,
-    child_symbols: &[adze_ir::SymbolId],
-) -> Option<usize> {
-    use adze_ir::RuleId;
-
-    if child_symbols.is_empty() {
-        return parse_table
-            .rules
-            .iter()
-            .enumerate()
-            .find(|(_, rule)| rule.lhs == lhs && rule.rhs_len == 0)
-            .map(|(index, _)| index);
-    }
-
-    for (rule_id, parse_rule) in parse_table.rules.iter().enumerate() {
-        if parse_rule.lhs != lhs || parse_rule.rhs_len as usize != child_symbols.len() {
-            continue;
-        }
-        // Resolve by RuleId identity (#1060): `parse_table.rules` is dense in
-        // RuleId order, so index `rule_id` names `RuleId(rule_id)`.
-        // ProductionId is shareable field/alias metadata and must never
-        // select the rule; rules sharing one slot keep independent behavior.
-        let rule_matches = u16::try_from(rule_id)
-            .ok()
-            .and_then(|id| grammar.rule_by_id(RuleId(id)))
-            .is_some_and(|rule| {
-                rule.lhs == lhs && production_rhs_symbol_ids(&rule.rhs) == child_symbols
-            });
-        if rule_matches {
-            return Some(rule_id);
-        }
-    }
-
-    parse_table
-        .rules
-        .iter()
-        .enumerate()
-        .find(|(_, rule)| rule.lhs == lhs && rule.rhs_len as usize == child_symbols.len())
-        .map(|(index, _)| index)
-}
-
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn production_rhs_symbol_ids(rhs: &[adze_ir::Symbol]) -> Vec<adze_ir::SymbolId> {
-    use adze_ir::Symbol;
-
-    rhs.iter()
-        .filter_map(|symbol| match symbol {
-            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => Some(*id),
-            _ => None,
-        })
-        .collect()
 }
 
 /// Convert parser_v4::ParseNode to pure_parser::ParsedNode
@@ -2991,6 +2802,7 @@ mod tests {
     #[test]
     #[cfg(feature = "glr")]
     fn test_shared_production_alias_rules_resolve_by_rule_identity() {
+        use crate::glr_streaming_runtime::match_rule_id as match_production_rule_id;
         use adze_glr_core::{ParseRule, ParseTable};
         use adze_ir::{Grammar, ProductionId, Rule, RuleId, Symbol, SymbolId};
 
@@ -3031,16 +2843,16 @@ mod tests {
         ];
 
         assert_eq!(
-            match_production_rule_id(&parse_table, &grammar, a, &[t_a]),
+            match_production_rule_id(&parse_table, &grammar, a, [t_a].into_iter()),
             Some(1)
         );
         assert_eq!(
-            match_production_rule_id(&parse_table, &grammar, a, &[t_b]),
+            match_production_rule_id(&parse_table, &grammar, a, [t_b].into_iter()),
             Some(2),
             "shared ProductionId(0) must not collapse A -> b onto RuleId(1)"
         );
         assert_eq!(
-            match_production_rule_id(&parse_table, &grammar, s, &[a]),
+            match_production_rule_id(&parse_table, &grammar, s, [a].into_iter()),
             Some(0)
         );
     }
@@ -3178,6 +2990,78 @@ mod tests {
             is_named: true,
             field_id,
             language: None,
+        }
+    }
+
+    #[test]
+    fn test_tuple_blank_consumes_its_slot_and_preserves_the_insertion_point() {
+        let mut blank = node(2, 3, 3, None, vec![]);
+        blank.is_named = false;
+        let mut extra = node(1, 0, 2, None, vec![]);
+        extra.is_extra = true;
+        let value = node(3, 3, 4, None, vec![]);
+        let root = node(9, 0, 4, None, vec![extra, blank, value]);
+        let mut cursor = Some(TreeCursor::new(&root));
+        let mut at = 0;
+        type Field = crate::Spanned<Box<Option<String>>>;
+        let field =
+            extract_field_try::<Field, Field>(&mut cursor, b"   x", &mut at, "0", None).unwrap();
+        assert_eq!((field.span, *field.value), ((3, 3), None));
+        assert_eq!(at, 3);
+        assert_eq!(
+            extract_field::<String, String>(&mut cursor, b"   x", &mut at, "1", None),
+            "x"
+        );
+        assert_eq!(at, 4);
+        assert!(cursor.is_none());
+    }
+
+    #[test]
+    fn test_tuple_optional_preserves_other_empty_occurrences() {
+        for kind in ["named", "field", "missing", "error", "parent"] {
+            let mut child = node(2, 1, 1, None, vec![]);
+            child.is_named = kind == "named";
+            child.is_error = kind == "error";
+            child.is_missing = kind == "missing";
+            if kind == "field" {
+                child.field_id = Some(1);
+            }
+            if kind == "parent" {
+                child.children.push(node(3, 1, 1, None, vec![]));
+            }
+            let root = node(9, 0, 1, None, vec![child]);
+            let mut cursor = Some(TreeCursor::new(&root));
+            let mut at = 0;
+            assert_eq!(
+                extract_field::<Option<()>, Option<()>>(&mut cursor, b"a", &mut at, "0", None),
+                Some(()),
+                "{kind}"
+            );
+            assert_eq!(at, 1);
+            assert!(cursor.is_none());
+        }
+    }
+
+    #[test]
+    fn test_tuple_cursor_counts_non_extras_once_and_resets_both_indices() {
+        let children = (0..64)
+            .map(|i| {
+                let mut child = node(1, i, i + 1, None, vec![]);
+                child.is_extra = i % 3 == 0;
+                child
+            })
+            .collect();
+        let root = node(9, 0, 64, None, children);
+        let mut cursor = TreeCursor::new(&root);
+        for _ in 0..2 {
+            assert!(cursor.goto_first_child());
+            let mut count = 0;
+            for i in 0..64 {
+                assert_eq!(cursor.node().start_byte, i);
+                assert_eq!(cursor.semantic_index, count);
+                count += usize::from(i % 3 != 0);
+                assert_eq!(cursor.goto_next_sibling(), i < 63);
+            }
         }
     }
 

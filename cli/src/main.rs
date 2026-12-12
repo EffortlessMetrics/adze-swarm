@@ -17,6 +17,7 @@ mod runner_output;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
+mod static_grammar;
 // Warden custody is Linux-only; on other platforms its entry points are
 // stubs, so the shared protocol/codec surface is dead there by design.
 #[allow(dead_code)]
@@ -996,7 +997,7 @@ fn run_static_parse_runner(
         anyhow::bail!("Input file does not exist: {}", input.display());
     }
 
-    let module = single_top_level_grammar_module(&grammar)?;
+    let selected = static_grammar::StaticGrammar::read(&grammar)?;
     let process = runner_invocation::ProcessRunner {
         #[cfg(windows)]
         bootstrap: std::env::current_exe().context(runner_invocation::ProcessFailure)?,
@@ -1013,10 +1014,11 @@ fn run_static_parse_runner(
     };
     let spec = runner_cache::RunnerSpec {
         grammar: &grammar,
-        module: &module,
-        cargo_toml: parse_runner_cargo_toml()?,
+        module: &selected.module,
+        package: &selected.package,
+        cargo_toml: parse_runner_cargo_toml(&selected.package)?,
         build_rs: parse_runner_build_rs(&grammar),
-        main_rs: parse_runner_main_rs(&grammar, &module),
+        main_rs: parse_runner_main_rs(&grammar, &selected.module),
     };
 
     // Production lookup and build both refuse before cache storage access.
@@ -1437,47 +1439,7 @@ fn absolute_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn single_top_level_grammar_module(grammar: &Path) -> Result<String> {
-    let content = fs::read_to_string(grammar)
-        .map_err(|e| anyhow::anyhow!("Could not read grammar file {}: {}", grammar.display(), e))?;
-    let file = syn::parse_file(&content)
-        .map_err(|e| anyhow::anyhow!("Grammar syntax is invalid: {}: {}", grammar.display(), e))?;
-
-    let modules = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Mod(module) if has_adze_grammar_attr(&module.attrs) => {
-                Some(module.ident.to_string())
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    match modules.as_slice() {
-        [module] => Ok(module.clone()),
-        [] => anyhow::bail!(
-            "No top-level adze grammar module found in {}",
-            grammar.display()
-        ),
-        _ => anyhow::bail!(
-            "Static CLI parse supports exactly one top-level grammar module; found {} in {}",
-            modules.len(),
-            grammar.display()
-        ),
-    }
-}
-
-fn has_adze_grammar_attr(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path()
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "grammar")
-    })
-}
-
-fn parse_runner_cargo_toml() -> Result<String> {
+fn parse_runner_cargo_toml(package: &str) -> Result<String> {
     let version = env!("CARGO_PKG_VERSION");
     let adze_dependency = if let Some((runtime_path, _)) = local_workspace_dependency_paths() {
         format!(
@@ -1495,7 +1457,7 @@ fn parse_runner_cargo_toml() -> Result<String> {
 
     Ok(format!(
         r#"[package]
-name = "adze-cli-parse-runner"
+name = "{package}"
 version = "0.0.0"
 edition = "2024"
 publish = false

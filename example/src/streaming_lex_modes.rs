@@ -31,7 +31,7 @@ pub mod grammar {
             #[adze::leaf(pattern = r"[-+*/]")] String,
             Box<Expr>,
         ),
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] i32),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
     }
 
     /// Inline whitespace is a grammar extra, not a hard-coded bridge skip.

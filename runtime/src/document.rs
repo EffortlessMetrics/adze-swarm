@@ -171,6 +171,17 @@ impl AdzeDocument {
             runtime.grammar,
             runtime.parse_table,
             runtime.field_schema,
+            |id| {
+                #[cfg(feature = "pure-rust")]
+                if let Some(language) = runtime.pure_language {
+                    return crate::__private::public_table_symbol_id(
+                        language,
+                        runtime.parse_table,
+                        id,
+                    );
+                }
+                id
+            },
         );
         let syntax = build_flat_tree(&root, source, &language, error_count);
         drop(root);
@@ -1205,6 +1216,7 @@ impl LanguageMetadata {
             grammar,
             parse_table,
             DocumentFieldSchema::CompleteIr,
+            std::convert::identity,
         )
     }
 
@@ -1213,11 +1225,13 @@ impl LanguageMetadata {
         grammar: &Grammar,
         parse_table: &ParseTable,
         schema: DocumentFieldSchema,
+        public_id: impl Fn(SymbolId) -> SymbolId,
     ) -> Self {
         let mut symbols = BTreeMap::new();
 
         for metadata in &parse_table.symbol_metadata {
-            let kind = NodeKind::from_table_metadata(metadata);
+            let mut kind = NodeKind::from_table_metadata(metadata);
+            kind.symbol_id = public_id(kind.symbol_id);
             symbols.insert(kind.symbol_id, kind);
         }
 
@@ -1227,11 +1241,12 @@ impl LanguageMetadata {
         let is_extra =
             |id: &SymbolId| parse_table.extras.contains(id) || grammar.extras.contains(id);
         for (symbol_id, name) in &grammar.rule_names {
-            symbols.entry(*symbol_id).or_insert_with(|| {
+            let id = public_id(*symbol_id);
+            symbols.entry(id).or_insert_with(|| {
                 let token = grammar.tokens.get(symbol_id);
                 let visible = !name.starts_with('_');
                 NodeKind {
-                    symbol_id: *symbol_id,
+                    symbol_id: id,
                     name: name.clone(),
                     is_visible: visible,
                     is_named: visible
@@ -1245,8 +1260,9 @@ impl LanguageMetadata {
         }
 
         for (symbol_id, token) in &grammar.tokens {
-            symbols.entry(*symbol_id).or_insert_with(|| NodeKind {
-                symbol_id: *symbol_id,
+            let id = public_id(*symbol_id);
+            symbols.entry(id).or_insert_with(|| NodeKind {
+                symbol_id: id,
                 name: token.name.clone(),
                 is_visible: !token.name.starts_with('_'),
                 is_named: matches!(token.pattern, adze_ir::TokenPattern::Regex(_))

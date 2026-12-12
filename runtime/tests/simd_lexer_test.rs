@@ -434,7 +434,6 @@ fn test_mixed_literals_and_patterns() {
 }
 
 #[test]
-#[ignore = "KNOWN BUG: keyword boundary detection - lexer matches keyword prefix instead of full identifier"]
 fn test_keyword_vs_identifier() {
     let patterns = vec![
         (SymbolId(1), TokenPattern::String("function".to_string())),
@@ -688,4 +687,48 @@ fn test_literal_with_special_characters() {
 
     let token = lexer.scan(b">=", 0).unwrap();
     assert_eq!(token.symbol, SymbolId(4));
+}
+
+#[test]
+fn test_fallback_requires_a_consuming_prefix_at_the_cursor() {
+    let lexer = SimdLexer::new(&[
+        (SymbolId(1), TokenPattern::String(String::new())),
+        (SymbolId(2), TokenPattern::Regex("a*".into())),
+        (SymbolId(3), TokenPattern::Regex("cat|dog".into())),
+    ]);
+    assert!(lexer.scan(b"xdog", 0).is_none());
+    let token = lexer.scan(b"xdog\xff", 1).unwrap();
+    assert_eq!((token.symbol, token.start, token.end), (SymbolId(3), 1, 4));
+    assert_eq!(token.text, b"dog");
+}
+
+#[test]
+fn test_character_classes_honor_width_negation_escapes_and_utf8() {
+    for (pattern, input, expected) in [
+        ("[a-z]", "ab", "a"),
+        ("[^x]", "éx", "é"),
+        (r"[\d]", "1a", "1"),
+        ("[λ]", "λλ", "λ"),
+        (r"\s+", " \u{b}\u{c}\u{2003}z", " \u{b}\u{c}\u{2003}"),
+        (r"\d+", "2٣4x", "2٣4"),
+    ] {
+        let lexer = SimdLexer::new(&[(SymbolId(9), TokenPattern::Regex(pattern.into()))]);
+        let token = lexer.scan(input.as_bytes(), 0).unwrap();
+        assert_eq!(token.text, expected.as_bytes(), "{pattern}");
+        assert_eq!(token.end, expected.len());
+    }
+}
+
+#[test]
+fn test_tied_literals_precede_patterns_and_tied_patterns_keep_declaration_order() {
+    let lexer = SimdLexer::new(&[
+        (SymbolId(1), TokenPattern::Regex("[a-z]+".into())),
+        (SymbolId(2), TokenPattern::Regex("[a-z_]+".into())),
+        (SymbolId(3), TokenPattern::String("if".into())),
+    ]);
+    for (text, id) in [("if", 3), ("iff", 1), ("if_then", 2)] {
+        let token = lexer.scan(text.as_bytes(), 0).unwrap();
+        assert_eq!(token.symbol, SymbolId(id), "{text}");
+        assert_eq!(token.text, text.as_bytes());
+    }
 }

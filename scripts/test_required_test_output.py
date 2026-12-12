@@ -3,7 +3,7 @@
 
 The process fixtures require bash and rustc. Only Cargo's dispatch and the
 unrelated formatting / clippy and shell-self-test prerequisites are replaced.
-Both gate scripts and both output guards are copied unchanged. The validator
+The gate and advisory scripts and both output guards are copied unchanged. The validator
 prerequisite has its own compiled 15-test harness so the original core/doctest
 selections remain independent. Producers are compiled Rust harnesses, not text
 that imitates a test summary. Run: python3 scripts/test_required_test_output.py
@@ -76,7 +76,7 @@ class RequiredScriptProcesses(unittest.TestCase):
         scripts = cls.root / "scripts"
         (scripts / "lib").mkdir(parents=True)
         (cls.root / "bin").mkdir()
-        for script in (*SCRIPTS, "lib/required-test-output.sh", "run-required-test.py"):
+        for script in (*SCRIPTS, "ci-product.sh", "lib/required-test-output.sh", "run-required-test.py"):
             shutil.copy2(ROOT / "scripts" / script, scripts / script)
         (scripts / "fmt-workspace.sh").write_text("#!/bin/sh\nexit 0\n")
         (scripts / "fmt-workspace.sh").chmod(0o755)
@@ -117,6 +117,9 @@ class RequiredScriptProcesses(unittest.TestCase):
 set -u
 case "$1" in
   clippy) exit 0 ;;
+  check|bench)
+    if [[ "$ADZE_GUARD_CASE" == compile_error ]]; then exit 23; fi
+    exit 0 ;;
   run) exec "$ADZE_GUARD_ROOT/program" "$ADZE_GUARD_CASE" ;;
   test)
     # The new prerequisite must succeed independently before the original
@@ -177,6 +180,15 @@ esac
         self.assertIn("15 passed; 0 failed; 0 ignored;", result.stdout)
         self.assertIn("0 passed; 0 failed; 0 ignored;", result.stdout)
         self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_advisory_checks_behavior_and_compile_only_separately(self) -> None:
+        for selection in ("zero", "ignored", "masked_aggregate_fail", "compile_error", "pass"):
+            with self.subTest(selection=selection):
+                result = self.run_script("ci-product.sh", selection)
+                self.assertEqual(0 if selection == "pass" else 1, result.returncode,
+                                 result.stdout + result.stderr)
+                if selection in ("zero", "ignored"):
+                    self.assertIn("refusing vacuous pass", result.stderr)
 
     def test_all_ignored_selection_rejected(self) -> None:
         for script in SCRIPTS:

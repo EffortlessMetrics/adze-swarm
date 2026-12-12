@@ -3,7 +3,7 @@
 
 #[cfg(all(feature = "ts-compat", feature = "incremental_glr"))]
 mod pr58_validation {
-    use adze::ts_compat::{Language, Parser};
+    use adze::ts_compat::{Language, Parser, Tree};
     use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
     use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
     use std::sync::Arc;
@@ -56,14 +56,16 @@ mod pr58_validation {
 
         let source = "42";
         let tree = parser.parse(source, None).expect("Parse should succeed");
+        assert_expression(&tree, source);
+    }
+
+    fn assert_expression(tree: &Tree, source: &str) {
+        // A full reduction retains the start rule above the matched token.
         let root = tree.root_node();
-
-        // Test that all the previously broken Node methods now work
-
-        // 1. kind() should return actual node type, not static "node"
-        let kind = root.kind();
-        assert_ne!(kind, "node", "kind() should not return static 'node'");
-        assert_eq!(kind, "number");
+        assert_eq!(tree.error_count(), 0);
+        assert_eq!(tree.root_kind(), "expression");
+        assert_eq!(root.kind(), "expression");
+        assert_eq!(root.grammar_id(), 2);
 
         // 2. start_byte() and end_byte() should return proper positions
         assert_eq!(root.start_byte(), 0, "start_byte should be 0 for root");
@@ -85,11 +87,29 @@ mod pr58_validation {
         );
 
         // 4. child_count() should expose the real parse-node child count.
-        assert_eq!(root.child_count(), 0);
+        assert_eq!(root.child_count(), 1);
+        let number = root
+            .child(0)
+            .expect("expression contains the matched token");
+        assert_eq!(number.kind(), "number");
+        assert_eq!(number.kind_id(), 1);
+        assert_eq!(number.byte_range(), root.byte_range());
+        assert_eq!(number.start_position(), start_pos);
+        assert_eq!(number.end_position(), end_pos);
+        assert_eq!(number.text(source.as_bytes()), source);
+        assert!(!number.is_missing() && !number.is_error());
+        assert_eq!(
+            number.parent().expect("parent").grammar_id(),
+            root.grammar_id()
+        );
 
         // 5. child() should handle indices gracefully
-        let child = root.child(0);
-        assert!(child.is_none(), "leaf child access should return None");
+        assert!(root.child(1).is_none());
+        assert_eq!(number.child_count(), 0);
+        assert!(
+            number.child(0).is_none(),
+            "leaf child access should return None"
+        );
 
         // 6. is_error() and is_missing() should work properly
         let is_error = root.is_error();
@@ -131,12 +151,7 @@ mod pr58_validation {
         let tree1 = parser
             .parse("123", None)
             .expect("Initial parse should succeed");
-        let root1 = tree1.root_node();
-
-        // Verify initial tree metadata
-        assert_eq!(root1.start_byte(), 0);
-        assert_eq!(root1.end_byte(), 3);
-        assert_ne!(root1.kind(), "node");
+        assert_expression(&tree1, "123");
 
         // Test edit application (this was part of the PR)
         let mut tree2 = tree1.clone();
@@ -151,21 +166,12 @@ mod pr58_validation {
 
         tree2.edit(&edit);
 
-        // Try incremental parsing (may fall back to fresh parse)
-        let tree3 = parser.parse("123456", Some(&tree2));
-
-        if let Some(tree3) = tree3 {
-            let root3 = tree3.root_node();
-
-            // Verify the new tree metadata
-            assert_eq!(root3.start_byte(), 0);
-            assert_eq!(root3.end_byte(), 6);
-            assert_ne!(root3.kind(), "node");
-
-            // Test text extraction on the new tree
-            let text = root3.text("123456".as_bytes());
-            assert_eq!(text, "123456");
-        }
+        // Fresh parsing is a valid fallback, but a missing result is not.
+        let tree3 = parser
+            .parse("123456", Some(&tree2))
+            .expect("valid input after an edit must parse");
+        assert_expression(&tree3, "123456");
+        assert_expression(&tree1, "123");
     }
 
     #[test]

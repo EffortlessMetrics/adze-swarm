@@ -1,220 +1,132 @@
-#![cfg(test)]
-use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
+//! Exercise the public scanner with a bounded driver. A scanner can decline a
+//! byte or emit pending dedents without consuming another source byte.
+use adze::external_scanner::{ExternalScanner, Lexer};
+use adze::scanners::IndentationScanner;
 
-/// Comprehensive diagnostic test for indentation scanner
-///
-/// KNOWN BUG: When `scan()` returns `None`, the lexer position is not advanced,
-/// causing the `while !lexer.is_eof()` loop to spin forever on non-whitespace,
-/// non-newline characters. Needs a fallback `lexer.advance(1)` when no token
-/// is matched.
+struct Input<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    mark: usize,
+}
+
+impl Lexer for Input<'_> {
+    fn lookahead(&self) -> Option<u8> {
+        self.lookahead_n(0)
+    }
+
+    fn lookahead_n(&self, n: usize) -> Option<u8> {
+        self.bytes.get(self.pos.checked_add(n)?).copied()
+    }
+
+    fn advance(&mut self, n: usize) {
+        self.pos = self.pos.saturating_add(n).min(self.bytes.len());
+    }
+
+    fn mark_end(&mut self) {
+        self.mark = self.pos;
+    }
+
+    fn column(&self) -> usize {
+        self.bytes[..self.pos]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte != b'\n')
+            .count()
+    }
+
+    fn is_eof(&self) -> bool {
+        self.pos == self.bytes.len()
+    }
+}
+
+fn trace(source: &str) -> Vec<u16> {
+    let mut lexer = Input {
+        bytes: source.as_bytes(),
+        pos: 0,
+        mark: 0,
+    };
+    let mut scanner = IndentationScanner::new();
+    let mut tokens = Vec::new();
+    // Every pending dedent corresponds to an earlier indent in the input.
+    for _ in 0..=2 * source.len() {
+        if lexer.is_eof() {
+            return tokens;
+        }
+        let before = lexer.pos;
+        if let Some(result) = scanner.scan(&mut lexer, &[true; 3]) {
+            assert_eq!(lexer.mark, lexer.pos);
+            tokens.push(result.symbol);
+        } else if lexer.pos == before {
+            lexer.advance(1);
+        }
+    }
+    panic!("scanner did not finish {source:?} at byte {}", lexer.pos);
+}
+
 #[test]
-#[ignore = "KNOWN BUG: infinite loop - scan() returns None without advancing lexer position"]
-fn comprehensive_indentation_scan_diagnostics() {
-    struct DiagnosticLexer {
-        input: Vec<u8>,
-        position: usize,
-        column: usize,
-        mark: usize,
+fn test_indentation_scanner_balances_nested_levels_and_pending_dedents() {
+    const NL: u16 = 0;
+    const IN: u16 = 1;
+    const OUT: u16 = 2;
+    assert_eq!(
+        trace("def foo():\n    print('hello')\n    return 42\nbar()"),
+        [NL, IN, NL, NL, OUT]
+    );
+    assert_eq!(trace("if x:\n\tprint(1)\n        print(2)"), [NL, IN, NL]);
+    assert_eq!(
+        trace("if a:\n    if b:\n        pass\nend"),
+        [NL, IN, NL, IN, NL, OUT, OUT]
+    );
+}
+
+#[test]
+fn test_indentation_scanner_truncated_snapshot_keeps_the_prior_stack() {
+    let mut input = Input {
+        bytes: b"    x",
+        pos: 0,
+        mark: 0,
+    };
+    let mut scanner = IndentationScanner::new();
+    assert_eq!(scanner.scan(&mut input, &[true; 3]).unwrap().symbol, 1);
+    let mut snapshot = Vec::new();
+    scanner.serialize(&mut snapshot);
+    for end in 0..snapshot.len() {
+        let mut copy = scanner.clone();
+        copy.deserialize(&snapshot[..end]);
+        let mut after = Vec::new();
+        copy.serialize(&mut after);
+        assert_eq!(snapshot, after, "truncated at {end}");
     }
+}
 
-    impl Lexer for DiagnosticLexer {
-        fn lookahead(&self) -> Option<u8> {
-            self.input.get(self.position).copied()
-        }
-
-        fn lookahead_n(&self, n: usize) -> Option<u8> {
-            self.input.get(self.position.saturating_add(n)).copied()
-        }
-
-        fn advance(&mut self, n: usize) {
-            for _ in 0..n {
-                if let Some(&byte) = self.input.get(self.position) {
-                    self.position += 1;
-                    match byte {
-                        b'\n' => self.column = 0,
-                        b'\t' => self.column += 4,
-                        _ => self.column += 1,
-                    }
-                }
-            }
-        }
-
-        fn mark_end(&mut self) {
-            self.mark = self.position;
-        }
-
-        fn column(&self) -> usize {
-            self.column
-        }
-
-        fn is_eof(&self) -> bool {
-            self.position >= self.input.len()
-        }
-    }
-
-    struct TestIndentationScanner {
-        stack: Vec<usize>,
-    }
-
-    impl TestIndentationScanner {
-        fn new() -> Self {
-            Self { stack: vec![0] }
-        }
-    }
-
-    impl ExternalScanner for TestIndentationScanner {
-        fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-            let mut indent_level = 0;
-            let mut found_newline = false;
-
-            // Newline detection
-            match lexer.lookahead() {
-                Some(b'\n') => {
-                    lexer.advance(1);
-                    lexer.mark_end();
-                    found_newline = true;
-                }
-                Some(b'\r') => {
-                    lexer.advance(1);
-                    if lexer.lookahead() == Some(b'\n') {
-                        lexer.advance(1);
-                    }
-                    lexer.mark_end();
-                    found_newline = true;
-                }
-                _ => {}
-            }
-
-            // Detailed logging
-            println!(
-                "Scan: col={}, lookahead={:?}, current_stack={:?}",
-                lexer.column(),
-                lexer.lookahead(),
-                self.stack
-            );
-
-            // Newline token detection
-            if found_newline && valid_symbols.get(1002) == Some(&true) {
-                return Some(ScanResult {
-                    symbol: 1002, // NEWLINE
-                    length: 1,
-                });
-            }
-
-            // Indentation detection
-            if lexer.column() == 0 {
-                // Compute indentation
-                while let Some(ch) = lexer.lookahead() {
-                    match ch {
-                        b' ' => {
-                            indent_level += 1;
-                            lexer.advance(1);
-                        }
-                        b'\t' => {
-                            indent_level += 4;
-                            lexer.advance(1);
-                        }
-                        _ => break,
-                    }
-                }
-
-                // Detailed indentation logging
-                println!(
-                    "Indent detection: current_level={}, stack_top={}",
-                    indent_level,
-                    self.stack.last().copied().unwrap_or(0)
-                );
-
-                match indent_level.cmp(self.stack.last().unwrap_or(&0)) {
-                    std::cmp::Ordering::Greater => {
-                        if valid_symbols.get(1000) == Some(&true) {
-                            // INDENT
-                            self.stack.push(indent_level);
-                            lexer.mark_end();
-                            return Some(ScanResult {
-                                symbol: 1000,
-                                length: indent_level,
-                            });
-                        }
-                    }
-                    std::cmp::Ordering::Less => {
-                        if valid_symbols.get(1001) == Some(&true) {
-                            // DEDENT
-                            let mut _dedent_count = 0;
-                            while self.stack.len() > 1 && *self.stack.last().unwrap() > indent_level
-                            {
-                                self.stack.pop();
-                                _dedent_count += 1;
-                            }
-                            lexer.mark_end();
-                            return Some(ScanResult {
-                                symbol: 1001,
-                                length: 0,
-                            });
-                        }
-                    }
-                    std::cmp::Ordering::Equal => {}
-                }
-            }
-
-            None
-        }
-
-        fn serialize(&self, buffer: &mut Vec<u8>) {
-            for &level in &self.stack {
-                buffer.extend_from_slice(&(level as u32).to_le_bytes());
-            }
-        }
-
-        fn deserialize(&mut self, buffer: &[u8]) {
-            self.stack.clear();
-            for chunk in buffer.chunks_exact(4) {
-                if let Ok(bytes) = chunk.try_into() {
-                    let level = u32::from_le_bytes(bytes) as usize;
-                    self.stack.push(level);
-                }
-            }
-            if self.stack.is_empty() {
-                self.stack.push(0);
-            }
-        }
-    }
-
-    // Diagnostic test cases (using Vec<u8> instead of byte arrays)
-    let test_cases: Vec<(Vec<u8>, &str)> = vec![
-        (
-            b"def foo():\n    print('hello')\n    return 42\nbar()".to_vec(),
-            "Basic indentation",
-        ),
-        (
-            b"if x:\n\tprint(1)\n    print(2)".to_vec(),
-            "Mixed tabs and spaces",
-        ),
-        (
-            b"if a:\n    if b:\n        pass\nend".to_vec(),
-            "Multiple dedents",
-        ),
-    ];
-
-    for (input, description) in test_cases {
-        println!("\n--- Test Case: {} ---", description);
-        let mut lexer = DiagnosticLexer {
-            input,
-            position: 0,
-            column: 0,
+#[test]
+fn test_indentation_scanner_roundtrip_preserves_wide_columns() {
+    for width in [4, usize::from(u16::MAX), usize::from(u16::MAX) + 1] {
+        let source = format!("{}x", " ".repeat(width));
+        let mut input = Input {
+            bytes: source.as_bytes(),
+            pos: 0,
             mark: 0,
         };
-        let mut scanner = TestIndentationScanner::new();
-        let valid_symbols = vec![true; 3000];
-
-        // Simulate multiple scans
-        let mut scan_results = Vec::new();
-        while !lexer.is_eof() {
-            if let Some(result) = scanner.scan(&mut lexer, &valid_symbols) {
-                scan_results.push(result);
-            }
+        let mut scanner = IndentationScanner::new();
+        assert_eq!(scanner.scan(&mut input, &[true; 3]).unwrap().symbol, 1);
+        let mut snapshot = Vec::new();
+        scanner.serialize(&mut snapshot);
+        if width == 4 {
+            assert_eq!(snapshot, [2, 0, 0, 0, 4, 0, 0, 0, 0]);
         }
-
-        println!("Scan results: {:?}", scan_results);
+        let mut copy = IndentationScanner::new();
+        copy.deserialize(&snapshot);
+        let mut next = Input {
+            bytes: b"\nx",
+            pos: 0,
+            mark: 0,
+        };
+        assert_eq!(copy.scan(&mut next, &[true; 3]).unwrap().symbol, 0);
+        assert_eq!(
+            copy.scan(&mut next, &[true; 3]).map(|r| r.symbol),
+            Some(2),
+            "at column {width}"
+        );
     }
 }

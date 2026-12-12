@@ -536,18 +536,17 @@ fn start_then_token_then_rule() {
 }
 
 #[test]
-fn rule_then_token_rhs_still_nonterminal() {
-    // If we add a rule referencing "X" before registering "X" as token,
-    // "X" is non-terminal at rule-add time because no token exists yet.
+fn test_rule_then_token_binds_both_alternatives_to_same_terminal() {
     let g = GrammarBuilder::new("t")
         .rule("s", vec!["X"])
         .token("X", "x")
+        .rule("s", vec!["X", "X"])
         .start("s")
         .build();
-    let id = sym(&g, "s");
-    let rules = g.get_rules_for_symbol(id).unwrap();
-    // At the time the rule was added, "X" was not yet a token → NonTerminal
-    assert!(matches!(rules[0].rhs[0], Symbol::NonTerminal(_)));
+    let rules = g.get_rules_for_symbol(sym(&g, "s")).unwrap();
+    let x = *g.tokens.keys().next().unwrap();
+    assert_eq!(rules[0].rhs, [Symbol::Terminal(x)]);
+    assert_eq!(rules[1].rhs, [Symbol::Terminal(x), Symbol::Terminal(x)]);
 }
 
 // ============================================================================
@@ -978,4 +977,23 @@ mod proptest_tests {
             prop_assert_eq!(g.all_rules().count(), g2.all_rules().count());
         }
     }
+}
+
+#[test]
+fn test_declared_rules_keep_uppercase_names_even_after_a_forward_reference() {
+    let g = GrammarBuilder::new("uppercase")
+        .token("WORD", "[a-z]+")
+        .rule("S", vec!["VALUE"])
+        .rule_with_precedence("VALUE", vec!["WORD"], 1, Associativity::Left)
+        .start("S")
+        .build();
+    let start = sym(&g, "S");
+    let value = sym(&g, "VALUE");
+    assert_eq!(g.start_symbol(), Some(start));
+    assert_eq!(g.rules[&start][0].rhs, [Symbol::NonTerminal(value)]);
+    assert_eq!(
+        g.rules[&value][0].rhs,
+        [Symbol::Terminal(_tok_id(&g, "WORD"))]
+    );
+    assert_eq!(g.find_symbol_by_name("WORD"), None);
 }

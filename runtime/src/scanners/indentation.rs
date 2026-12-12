@@ -1,6 +1,8 @@
 // Indentation-based scanning for languages like Python
 use crate::external_scanner::{ExternalScanner, Lexer, ScanResult};
 
+mod snapshot;
+
 /// Scanner for tracking indentation levels
 #[derive(Debug, Clone)]
 pub struct IndentationScanner {
@@ -94,23 +96,12 @@ impl ExternalScanner for IndentationScanner {
                     } else if indent_count < current_indent {
                         // Dedent(s)
                         if valid_symbols.get(DEDENT) == Some(&true) {
-                            // Count how many dedents are needed
-                            let mut dedent_count = 0;
-                            let mut temp_stack = self.indent_stack.clone();
-
-                            while let Some(&last) = temp_stack.last() {
-                                if last <= indent_count {
-                                    break;
-                                }
-                                temp_stack.pop();
-                                dedent_count += 1;
-                            }
-
+                            let keep = self
+                                .indent_stack
+                                .partition_point(|&column| column <= indent_count);
+                            let dedent_count = self.indent_stack.len() - keep;
                             if dedent_count > 0 {
-                                // Apply the dedents
-                                for _ in 0..dedent_count {
-                                    self.indent_stack.pop();
-                                }
+                                self.indent_stack.truncate(keep);
                                 self.pending_dedents = dedent_count - 1;
                                 lexer.mark_end();
                                 return Some(ScanResult {
@@ -128,46 +119,12 @@ impl ExternalScanner for IndentationScanner {
     }
 
     fn serialize(&self, buffer: &mut Vec<u8>) {
-        // Serialize indent stack
-        buffer.extend_from_slice(&(self.indent_stack.len() as u16).to_le_bytes());
-        for &indent in &self.indent_stack {
-            buffer.extend_from_slice(&(indent as u16).to_le_bytes());
-        }
-
-        // Serialize flags
-        buffer.push(if self.at_line_start { 1 } else { 0 });
-        buffer.extend_from_slice(&(self.pending_dedents as u16).to_le_bytes());
+        self.write_snapshot(buffer);
     }
 
     fn deserialize(&mut self, buffer: &[u8]) {
-        if buffer.len() < 2 {
-            return;
-        }
-
-        self.indent_stack.clear();
-
-        // Deserialize indent stack
-        let stack_len = u16::from_le_bytes([buffer[0], buffer[1]]) as usize;
-        let mut offset = 2;
-
-        for _ in 0..stack_len {
-            if offset + 2 > buffer.len() {
-                break;
-            }
-            let indent = u16::from_le_bytes([buffer[offset], buffer[offset + 1]]) as usize;
-            self.indent_stack.push(indent);
-            offset += 2;
-        }
-
-        // Deserialize flags
-        if offset < buffer.len() {
-            self.at_line_start = buffer[offset] != 0;
-            offset += 1;
-        }
-
-        if offset + 2 <= buffer.len() {
-            self.pending_dedents =
-                u16::from_le_bytes([buffer[offset], buffer[offset + 1]]) as usize;
+        if let Some(snapshot) = Self::read_snapshot(buffer) {
+            *self = snapshot;
         }
     }
 }
