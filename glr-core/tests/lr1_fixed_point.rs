@@ -274,7 +274,7 @@ fn test_explicit_epsilon_pops_no_input_in_the_real_driver() {
         let ff = FirstFollowSets::compute(&g).unwrap();
         let table = build_lr1_automaton(&g, &ff).unwrap();
         let forest = adze_glr_core::Driver::new(&table)
-            .parse_tokens([(3, 0, 1), (1, 1, 2)].into_iter())
+            .parse_tokens([(3, 0, 1), (1, 1, 2)])
             .expect("the empty alternative must not consume the first token");
         assert_eq!(table.rule(RuleId(1)), (SymbolId(11), 0));
         assert_eq!(table.rule(RuleId(2)), (SymbolId(11), 1));
@@ -290,5 +290,20 @@ fn test_explicit_epsilon_pops_no_input_in_the_real_driver() {
         assert_eq!(view.kind(*empty_node), 11);
         assert!(view.best_children(*empty_node).is_empty());
         assert_eq!(view.kind(*last), 1);
+
+        let nonempty = adze_glr_core::Driver::new(&table)
+            .parse_tokens([(3, 0, 1), (2, 1, 2), (1, 2, 3)])
+            .expect("the other alternative consumes exactly one token");
+        let view = nonempty.view();
+        let [root] = view.roots() else {
+            panic!("expected one root")
+        };
+        let [_, middle, _] = view.best_children(*root) else {
+            panic!("expected the nonempty alternative between two tokens")
+        };
+        let [child] = view.best_children(*middle) else {
+            panic!("expected one terminal child")
+        };
+        assert_eq!(view.kind(*child), 2);
     }
 }
