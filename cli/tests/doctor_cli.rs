@@ -448,7 +448,26 @@ mod native {
     #[test]
     fn target_build_override_and_project_minimum_cannot_be_ignored() {
         let (_root, target) = fixture();
-        for config in ["[build]\nrustc = \"missing\"\n", "[build]\nrustc = ["] {
+        // Cargo reads its home config as well as the selected path's ancestors.
+        // A successful PATH probe cannot vouch for that compiler override.
+        let home = target.parent().unwrap().join("cargo home");
+        fs::create_dir(&home).unwrap();
+        fs::write(home.join("config.toml"), "[build]\nrustc = 'missing'\n").unwrap();
+        let mut cmd = command(&target, "good", "json");
+        cmd.env("CARGO_HOME", &home);
+        let before = snapshot(&home);
+        let output = bounded(cmd.spawn().unwrap());
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{json}");
+        assert_eq!(check(&json, "toolchain")["status"], "unknown");
+        assert_eq!(snapshot(&home), before);
+        for config in [
+            "[build]\nrustc = 'missing'\n",
+            "[build]\nrustc = [",
+            "include = ['compiler.toml']\n",
+            "[env]\nRUSTC_WRAPPER = 'unavailable'\n",
+            "[env]\nRUSTUP_TOOLCHAIN = 'different'\n",
+        ] {
             let mut cmd = command(&target, "good", "json");
             fs::write(
                 target.join(".cargo/config.toml"),

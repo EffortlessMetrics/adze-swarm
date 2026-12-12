@@ -40,8 +40,10 @@ adze build . --output path/to/artifacts
 Run `adze doctor --path <directory-or-Cargo.toml>` to check local setup.
 On Linux and Windows, the CLI runs the Rust and Cargo version probes in
 the selected project with toolchain auto-install disabled. Each probe
-has a five-second limit and bounded output. A compiler override, an
-unverified version or an unavailable platform probe cannot pass.
+has a five-second limit and bounded output. Doctor checks compiler
+overrides in the environment, ancestor Cargo configuration and Cargo
+home. It reports an incomplete check for overrides or included config
+files whose effect a PATH-only probe cannot establish.
 
 Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including

@@ -121,27 +121,47 @@ fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding
 // version probe on PATH cannot establish that toolchain's version.
 #[cfg(any(target_os = "linux", windows))]
 fn uses_path_tools(dir: &Path) -> Option<()> {
-    if [
+    const OVERRIDES: &[&str] = &[
         "RUSTC",
         "CARGO_BUILD_RUSTC",
         "RUSTC_WRAPPER",
         "CARGO_BUILD_RUSTC_WRAPPER",
         "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-    ]
-    .iter()
-    .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()))
+    ];
+    if OVERRIDES
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()))
     {
         return None;
     }
-    for parent in dir.ancestors() {
+    let home = match std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty()) {
+        Some(path) => dir.join(path),
+        None => std::env::home_dir()?.join(".cargo"),
+    };
+    let config_dirs = dir.ancestors().map(|p| p.join(".cargo")).chain([home]);
+    for config_dir in config_dirs {
         for file in ["config.toml", "config"] {
-            let path = parent.join(".cargo").join(file);
+            let path = config_dir.join(file);
             if !path.try_exists().ok()? {
                 continue;
             }
             let config: toml::Table =
                 toml::from_str(&super::read_text(&path, super::MANIFEST_LIMIT)?).ok()?;
+            // Do not follow includes or run binaries from a selected config.
+            if config.contains_key("include") {
+                return None;
+            }
+            if let Some(env) = config.get("env")
+                && env.as_table()?.keys().any(|key| {
+                    OVERRIDES
+                        .iter()
+                        .chain(["RUSTUP_TOOLCHAIN", "PATH"].iter())
+                        .any(|name| key.eq_ignore_ascii_case(name))
+                })
+            {
+                return None;
+            }
             if let Some(build) = config.get("build") {
                 let build = build.as_table()?;
                 if ["rustc", "rustc-wrapper", "rustc-workspace-wrapper"]
