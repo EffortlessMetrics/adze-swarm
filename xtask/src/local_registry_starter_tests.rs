@@ -906,17 +906,21 @@ mod bounds {
                 10_000,
             );
             let record = failure(root.path(), result, "limit");
-            for (channel, cap, probe) in [("stdout", 4, 1), ("stderr", 3, extra)] {
-                let artifact = &record[channel];
-                let retained = artifact["retained_bytes"].as_u64().unwrap();
-                assert!(retained == 0 || retained == cap, "{record}");
-                let observed = retained + if retained == cap { probe } else { 0 };
-                assert_eq!(artifact["observed_bytes"], observed, "{record}");
-                assert_eq!(
-                    artifact["capture_limit_exceeded"],
-                    observed > cap,
-                    "{record}"
-                );
+            // stderr is written first. Even when stdout supplies the
+            // primary failure, that stderr write must have been readable.
+            assert_eq!(record["stderr"]["observed_bytes"], 3 + extra, "{record}");
+            assert_eq!(record["stderr"]["retained_bytes"], 3, "{record}");
+            assert_eq!(record["stderr"]["capture_limit_exceeded"], extra == 1);
+            let out = &record["stdout"];
+            if out["retained_bytes"] == 0 {
+                // stderr may have overflowed before the stdout write.
+                assert_eq!(extra, 1, "{record}");
+                assert_eq!(out["observed_bytes"], 0);
+                assert_eq!(out["capture_limit_exceeded"], false);
+            } else {
+                assert_eq!(out["retained_bytes"], 4);
+                assert_eq!(out["observed_bytes"], 5);
+                assert_eq!(out["capture_limit_exceeded"], true);
             }
         }
     }

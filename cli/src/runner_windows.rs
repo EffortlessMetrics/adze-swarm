@@ -553,6 +553,8 @@ fn capture_owned(
     let mut terminal_failure = None;
     let mut drain_deadline = None;
     let mut cause = None;
+    let mut stdout_limit_exceeded = false;
+    let mut stderr_limit_exceeded = false;
     loop {
         if !child.leader_closed() {
             match observe_terminal(&mut child, &mut natural_status, &mut terminal_failure) {
@@ -583,7 +585,9 @@ fn capture_owned(
             break;
         }
         let previous = (stdout.len(), stderr.len(), stdout_closed, stderr_closed);
-        if let Err(error) = read_turn(
+        // Sample both pipes before selecting the first failure. Each
+        // read turn has its own byte budget and checks the same deadline.
+        let out = read_turn(
             &child.stdout,
             &mut stdout,
             &mut stdout_closed,
@@ -591,18 +595,19 @@ fn capture_owned(
             policy.stdout_bytes,
             until,
             kind,
-        )
-        .and_then(|()| {
-            read_turn(
-                &child.stderr,
-                &mut stderr,
-                &mut stderr_closed,
-                Channel::Stderr,
-                policy.stderr_bytes,
-                until,
-                kind,
-            )
-        }) {
+        );
+        let err = read_turn(
+            &child.stderr,
+            &mut stderr,
+            &mut stderr_closed,
+            Channel::Stderr,
+            policy.stderr_bytes,
+            until,
+            kind,
+        );
+        stdout_limit_exceeded = matches!(out, Err(CaptureCause::Limit(..)));
+        stderr_limit_exceeded = matches!(err, Err(CaptureCause::Limit(..)));
+        if let Err(error) = out.and(err) {
             cause = Some(error);
             break;
         }
@@ -621,9 +626,6 @@ fn capture_owned(
     {
         cause = Some(CaptureCause::Observe(error));
     }
-    // read_turn short-circuits on the first failure on Windows.
-    let stdout_limit_exceeded = matches!(cause, Some(CaptureCause::Limit(Channel::Stdout, _)));
-    let stderr_limit_exceeded = matches!(cause, Some(CaptureCause::Limit(Channel::Stderr, _)));
     // A confirmed external spawn failure is primary; absent or malformed
     // terminal evidence must not conceal an already observed capture failure.
     cause = match terminal_failure {
