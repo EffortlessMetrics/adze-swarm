@@ -40,6 +40,49 @@ fn main() {
         production_id: ProductionId(1),
     });
     // Exercise the helper-mediated target that the old raw-RHS walk missed.
+    // Preserve the previously sole wrapped target when the second target
+    // is a declared external token.
+    let mut mixed = grammar.clone();
+    mixed.name = "external_field_consumer".into();
+    mixed.tokens.shift_remove(&SymbolId(2));
+    mixed.externals.push(adze_ir::ExternalToken {
+        name: "indent".into(),
+        symbol_id: SymbolId(2),
+    });
+    mixed.rules.get_mut(&SymbolId(10)).unwrap()[0].rhs[1] =
+        Symbol::Optional(Box::new(Symbol::External(SymbolId(2))));
+    // Exercise downstream method resolution and Rust 2024 identifier parsing.
+    // Keep each optional distinct so its presence remains unambiguous.
+    for (field_id, name, token_id) in [
+        (2, "text", 3),
+        (3, "node_id", 4),
+        (4, "async", 5),
+        (5, "gen", 6),
+    ] {
+        mixed.fields.insert(FieldId(field_id), name.into());
+        mixed.externals.push(adze_ir::ExternalToken {
+            name: format!("ext_{name}"),
+            symbol_id: SymbolId(token_id),
+        });
+        let rule = &mut mixed.rules.get_mut(&SymbolId(10)).unwrap()[0];
+        rule.fields.push((FieldId(field_id), rule.rhs.len()));
+        rule.rhs
+            .push(Symbol::Optional(Box::new(Symbol::External(SymbolId(
+                token_id,
+            )))));
+    }
+    mixed.try_normalize().unwrap();
+    let mixed_parser = adze_tool::pure_rust_builder::build_parser(
+        mixed,
+        adze_tool::pure_rust_builder::BuildOptions::default(),
+    )
+    .unwrap();
+    std::fs::write(
+        std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("mixed.rs"),
+        mixed_parser.parser_code,
+    )
+    .unwrap();
+
     grammar.normalize();
     let result = adze_tool::pure_rust_builder::build_parser(
         grammar,

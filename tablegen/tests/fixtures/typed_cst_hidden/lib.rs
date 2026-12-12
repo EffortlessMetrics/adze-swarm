@@ -252,3 +252,31 @@ fn test_revision_one_keeps_positional_optional_presence() {
         assert_eq!(document.validate_fields_strict_at(root.node_id()), Ok(()));
     }
 }
+
+#[cfg(test)]
+mod external_field_consumer {
+    #![allow(dead_code)]
+    const GRAMMAR_NAME: &str = "external_field_consumer";
+    include!(concat!(env!("OUT_DIR"), "/mixed.rs"));
+
+    #[test]
+    fn preserved_accessor_and_external_accessor_coexist() {
+        use adze::document::SyntaxNode;
+        let document = parse_document("x").unwrap();
+        assert!(document.diagnostics().is_empty());
+        let root = syntax::source_file(&document).unwrap();
+        let text: Option<&str> = root.text();
+        assert_eq!(text, Some("x"));
+        assert_eq!(root.node_id(), document.tree().root_id());
+        assert!(root.text_1().is_none());
+        assert!(root.node_id_1().is_none());
+        assert!(root.async_1().is_none());
+        assert!(root.gen_1().is_none());
+        let legacy: Vec<syntax::Item<'_>> = root.value();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].text(), Some("x"));
+        assert_eq!(root.value_item()[0].node_id(), legacy[0].node_id());
+        let absent: Vec<syntax::IndentToken<'_>> = root.value_indent();
+        assert!(absent.is_empty());
+    }
+}
