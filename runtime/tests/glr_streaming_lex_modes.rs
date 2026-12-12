@@ -1,7 +1,4 @@
-//! Failing fixtures and adapter-contract tests for stack-aware GLR streaming lexing.
-//!
-//! Linked epic: #857 / #888. These tests encode the desired contract and fail until
-//! later ladder slices replace fixed state-0 pretokenization with streaming lexing.
+//! Generated fixtures for stack-aware GLR streaming lexing (#857, #888).
 
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "runtime-e2e"))]
 
@@ -12,8 +9,7 @@ use adze::glr_streaming_internal_lexer::{
 use adze::glr_streaming_lex_contract::{
     StreamingLexContractViolationKind, audit_fixed_mode_pretokenization_bridge,
     distinct_internal_lex_states, external_scanner_mask_union_covers_active_stacks,
-    fixed_mode_bridge_uses_only_state_zero_lex_mode, required_lex_modes_for_active_stacks,
-    tokenize_with_fixed_mode_bridge,
+    required_lex_modes_for_active_stacks, tokenize_with_fixed_mode_bridge,
 };
 use adze::glr_streaming_runtime::{TrueGlrParseRoute, last_true_glr_parse_route};
 use adze::pure_parser::TSLanguage;
@@ -361,15 +357,24 @@ fn streaming_lex_modes_internal_adapter_does_not_hard_code_ascii_whitespace_skip
     let table = streaming_lex_modes_contract_table();
     let mode = table.lex_mode(StateId(0));
 
-    // Unlike the fixed bridge, the adapter does not pre-skip spaces before lexing.
-    let at_space = lex_generated_internal_at(language, "1 + 2", 1, mode);
-    assert!(
-        matches!(
-            at_space,
-            Err(StreamingInternalLexError::NoProgress { pos: 1 })
-        ),
-        "adapter should not hard-code ASCII skip; got {at_space:?}"
+    // This grammar declares [ \t]+ as an extra. The initial mode licenses
+    // numbers but not operators, so it stalls on '+' after that extra.
+    let number = lex_generated_internal_at(language, "1 \t2", 1, mode)
+        .expect("inline whitespace is a declared extra")
+        .expect("number after the extra");
+    assert_eq!(number.start..number.end, 3..4);
+    assert_eq!(
+        lex_generated_internal_at(language, "1 + 2", 1, mode),
+        Err(StreamingInternalLexError::NoProgress { pos: 2 })
     );
+    // A generic ASCII whitespace skip would wrongly accept these inputs.
+    for source in ["1\n2", "1\r2", "1\x0c2"] {
+        assert_eq!(
+            lex_generated_internal_at(language, source, 1, mode),
+            Err(StreamingInternalLexError::NoProgress { pos: 1 }),
+            "{source:?}"
+        );
+    }
 }
 
 #[test]
