@@ -3,10 +3,12 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let mut source = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
-    if source.is_empty() {
-        source = "10 - 2 * 3".into();
-    }
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let source = if args.is_empty() {
+        "10 - 2 * 3".to_owned()
+    } else {
+        args.join(" ")
+    };
     match adze_example::arithmetic::grammar::parse(&source) {
         Ok(expr) => {
             println!("{expr:#?}");
