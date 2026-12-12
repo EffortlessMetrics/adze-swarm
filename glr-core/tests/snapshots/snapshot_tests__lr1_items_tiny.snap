@@ -5,11 +5,11 @@ expression: "lines.join(\"\\n\\n\")"
 Total states: 3
 
 State 0:
-  source_file -> • NT(3) , $
-  NT(3) -> • 'a' , $
+  source_file -> • S , $
+  S -> • 'a' , $
 
 State 1:
-  NT(3) -> 'a' • , $
+  S -> 'a' • , $
 
 State 2:
-  source_file -> NT(3) • , $
+  source_file -> S • , $

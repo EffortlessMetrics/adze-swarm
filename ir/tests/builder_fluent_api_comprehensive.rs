@@ -442,12 +442,11 @@ fn test_token_then_rule_order_independence() {
         .token("X", "x")
         .build();
 
-    // In g1, X should be Terminal (token declared first)
-    let rid1 = sym_id(&g1, "r");
-    assert!(matches!(g1.rules[&rid1][0].rhs[0], Symbol::Terminal(_)));
-    // In g2, X should be NonTerminal (token declared after rule)
-    let rid2 = sym_id(&g2, "r");
-    assert!(matches!(g2.rules[&rid2][0].rhs[0], Symbol::NonTerminal(_)));
+    for g in [&g1, &g2] {
+        let rid = sym_id(g, "r");
+        let x = *g.tokens.keys().next().unwrap();
+        assert_eq!(g.rules[&rid][0].rhs, [Symbol::Terminal(x)]);
+    }
 }
 
 // ── 12. Fields (default empty) ──────────────────────────────────────────

@@ -5,6 +5,6 @@ expression: "lines.join(\"\\n\")"
   nullable = false
   nullable = false
   nullable = true
-FIRST(SymbolId(4)) = [1, 2]
-FIRST(SymbolId(5)) = [1]
+FIRST(A) = [1]
+FIRST(S) = [1, 2]
 FIRST(source_file) = [1, 2]
