@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "reviewed_source_packet": "Candidate #1270 shares five crate-private signal guard items from #1262. Visibility-only change to 0684fa8a8a539477f092c9885bdf114ab3bf0a16. Same legacy-load overlay and signal/process tests. Pending independent review.",
+  "reviewed_source_packet": "Candidate #1382 preserves both channel overflow outcomes before failure selection in the #1270 capture backend. Signal guard, legacy-load overlay and signal/process tests are unchanged.",
   "green_sources": {
     "cli/src/runner_process.rs": {
-      "blob": "e2f1adabae523b3eec89fc398452db1cc71cc9d3",
-      "sha256": "402662a9917c09579a35c3eddefa5e3e0127eee7bf36ad5081434c9561d95d3b"
+      "blob": "3ee07cc2707793c5e9907b6f65dff82c10a989bf",
+      "sha256": "11a6f9f033c943375c1eff77534ab19bb1e50bf36c3eab8def98303a4dde6ac9"
     },
     "cli/tests/runner_linux_signal_contract.rs": {
       "blob": "cd4e36a7ac903578ccf4a900f6b9c3a52351b3c5",
@@ -16,8 +16,8 @@
     }
   },
   "red_module": {
-    "blob": "2d852e1b9f2a5de5dc39a8a866b45099b114f571",
-    "sha256": "4712f38cae94408a2e5ec11ea5c0a3ca858c7e695b92f86231e694b61c953a82"
+    "blob": "22b487b2f0b9d8e6a215a1a4b71a49b7c6eca48d",
+    "sha256": "0144ce269ea1a5f469bd5df5a025c2153ba2522dd65465964e47e7663e0cc379"
   },
   "red_patch_sha256": "e6c5286e516a223eb3507f05c64799b8186c88230c0ec59f3b6ff926d4074077",
   "green": {

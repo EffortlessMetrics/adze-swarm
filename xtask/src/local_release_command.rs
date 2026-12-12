@@ -428,10 +428,13 @@ pub(crate) struct PendingCommand {
 }
 
 pub(crate) struct CommandObservation {
-    natural_status: Option<ExitStatus>,
+    pub(crate) stdout_limit_exceeded: bool,
+    pub(crate) stderr_limit_exceeded: bool,
+    pub(crate) natural_status: Option<ExitStatus>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     failure: Option<anyhow::Error>,
+    pub(crate) capture_enforcement_evidence: &'static str,
 }
 
 impl CommandObservation {
@@ -441,6 +444,9 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: None,
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
+            capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
 
@@ -455,6 +461,9 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: Some(error),
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
+            capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
 }
@@ -499,6 +508,7 @@ struct OutputArtifact {
     observed_bytes: usize,
     retained_bytes: usize,
     sha256: String,
+    capture_limit_exceeded: bool,
     truncated_by_journal: bool,
 }
 
@@ -807,55 +817,13 @@ impl RetainedArtifact {
     }
 }
 
-/// Execute exactly the journaled request and retain its raw observation.
-/// This synchronous capture proves no deadline enforcement or descendant
-/// custody; completion records those as unknown.
-#[allow(dead_code)] // The data-only contract harness includes this file directly.
-pub(crate) fn execute_pending(pending: PendingCommand) -> Result<RecordedObservation> {
-    let request = pending.request();
-    let mut command = std::process::Command::new(request.program());
-    command.args(request.arguments()).current_dir(request.cwd());
-    for change in request.environment() {
-        match change {
-            EnvironmentChange::Set { name, value, .. } => {
-                command.env(name, value);
-            }
-            EnvironmentChange::Remove(name) => {
-                command.env_remove(name);
-            }
-        }
-    }
-    match command.output() {
-        Ok(output) => {
-            let status = output.status;
-            pending
-                .complete(CommandObservation::natural(
-                    status,
-                    output.stdout,
-                    output.stderr,
-                ))
-                .with_context(|| format!("retaining release command observation ({status})"))
-        }
-        Err(error) => {
-            let cause = anyhow::Error::new(error)
-                .context(format!("capturing release command {}", request.name()));
-            pending.complete(CommandObservation::failed(
-                cause,
-                None,
-                Vec::new(),
-                Vec::new(),
-            ))
-        }
-    }
-}
-
 impl PendingCommand {
     pub(crate) fn request(&self) -> &ReleaseCommand {
         &self.request
     }
 
-    /// No backend report exists in this independent seam. Even a natural zero
-    /// status therefore records unknown launch/custody/enforcement evidence.
+    /// Individual records are not a custody report. Even a natural zero
+    /// status cannot attest to complete descendant cleanup.
     pub(crate) fn complete(
         self,
         mut observation: CommandObservation,
@@ -892,11 +860,13 @@ impl PendingCommand {
             "stdout.bin",
             &observation.stdout,
             self.request.policy.stdout_bytes,
+            observation.stdout_limit_exceeded,
         )?;
         let stderr = self.write_output(
             "stderr.bin",
             &observation.stderr,
             self.request.policy.stderr_bytes,
+            observation.stderr_limit_exceeded,
         )?;
         let exceeds_policy = stdout.truncated_by_journal || stderr.truncated_by_journal;
         let mut artifacts = vec![
@@ -930,7 +900,7 @@ impl PendingCommand {
             stderr,
             launch_evidence: "unknown_pending_backend_report",
             custody_evidence: "unknown_pending_backend_report",
-            capture_enforcement_evidence: "unknown_pending_backend_report",
+            capture_enforcement_evidence: observation.capture_enforcement_evidence,
             package_first_qualified: false,
         };
         let raw = json_bytes(&record, self.completion_limit)?;
@@ -948,12 +918,22 @@ impl PendingCommand {
         Ok(artifacts)
     }
 
-    fn write_output(&self, name: &str, raw: &[u8], limit: usize) -> Result<OutputArtifact> {
+    fn write_output(
+        &self,
+        name: &str,
+        raw: &[u8],
+        limit: usize,
+        capture_limit_exceeded: bool,
+    ) -> Result<OutputArtifact> {
         let retained = &raw[..raw.len().min(limit)];
         write_exclusive(&self.directory.join(name), retained)?;
         Ok(OutputArtifact {
             path: format!("commands/{:08}/{name}", self.id),
-            observed_bytes: raw.len(),
+            // Both backends request at most one byte beyond the remaining
+            // budget. That probe byte was read and discarded before journaling.
+            // This counts bytes actually read, never the total child output.
+            observed_bytes: raw.len() + usize::from(capture_limit_exceeded),
+            capture_limit_exceeded,
             retained_bytes: retained.len(),
             sha256: sha256(retained),
             truncated_by_journal: retained.len() != raw.len(),

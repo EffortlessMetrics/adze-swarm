@@ -26,6 +26,7 @@ mod goto_indexing;
 mod grammar_json;
 mod lint;
 mod local_registry;
+mod local_release_capture;
 mod local_release_command;
 mod local_release_install;
 mod local_release_receipt;
@@ -39,6 +40,19 @@ mod publish_install;
 mod queue_admission;
 mod release_graph;
 mod ripr;
+// Use the exact CLI backends. xtask is private and never enters the release graph.
+#[cfg(target_os = "linux")]
+#[path = "../../cli/src/runner_process.rs"]
+mod runner_process;
+#[cfg(windows)]
+#[path = "../../cli/src/runner_windows.rs"]
+mod runner_windows;
+#[cfg(windows)]
+#[path = "../../cli/src/runner_windows_handles.rs"]
+mod runner_windows_handles;
+#[cfg(windows)]
+#[path = "../../cli/src/runner_windows_request.rs"]
+mod runner_windows_request;
 mod test_grammars;
 mod test_local_grammars;
 
@@ -708,6 +722,21 @@ impl From<ReviewVerdictArg> for queue_admission::ReviewVerdict {
 const CLI_WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 fn main() -> Result<()> {
+    // The native job's bootstrap must run in this executable, before clap
+    // or the CLI worker gets to see its private handle arguments.
+    #[cfg(windows)]
+    if let Some(result) = runner_windows::bootstrap_if_requested() {
+        std::process::exit(result? as i32);
+    }
+    let result = run_worker();
+    #[cfg(any(target_os = "linux", windows))]
+    if let Err(error) = &result {
+        local_release_capture::relay_cancellation(error);
+    }
+    result
+}
+
+fn run_worker() -> Result<()> {
     match std::thread::Builder::new()
         .name("xtask-cli".to_string())
         .stack_size(CLI_WORKER_STACK_SIZE)

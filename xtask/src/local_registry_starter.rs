@@ -1,6 +1,5 @@
-//! Journal the existing starter Cargo captures. This uses the existing
-//! synchronous capture behavior: no deadline, retention-in-flight or process
-//! custody claim is implied.
+//! Journal starter Cargo requests and reconcile the resulting observations.
+//! A bounded capture is not proof of immutable process or filesystem custody.
 
 use std::ffi::{OsStr, OsString};
 #[cfg(test)]
@@ -43,7 +42,7 @@ fn limits() -> JournalLimits {
 fn policy() -> CapturePolicy {
     CapturePolicy {
         stdout_bytes: 4 * 1024 * 1024,
-        stderr_bytes: 4 * 1024 * 1024,
+        stderr_bytes: crate::local_release_capture::stderr_limit(4 * 1024 * 1024),
         total_millis: 600_000,
         drain_millis: 5_000,
         cleanup_millis: 5_000,
@@ -189,7 +188,7 @@ fn run_commands(
 
 fn capture(journal: &mut CommandJournal, request: ReleaseCommand) -> Result<RecordedObservation> {
     let pending = journal.begin(request)?;
-    crate::local_release_command::execute_pending(pending)
+    crate::local_release_capture::execute_pending(pending)
 }
 
 fn project_plan(root: &Path, observations: &[RecordedObservation]) -> Result<Vec<CapturedCommand>> {

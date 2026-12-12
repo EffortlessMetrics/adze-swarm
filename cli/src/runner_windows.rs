@@ -120,6 +120,9 @@ pub(crate) struct CaptureError {
     pub(crate) natural_status: Option<ExitStatus>,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
+    // Record each over-limit probe before choosing the primary failure.
+    pub(crate) stdout_limit_exceeded: bool,
+    pub(crate) stderr_limit_exceeded: bool,
     pub(crate) cleanup: Box<Cleanup>,
     cancellation: Option<Cancellation>,
     restore_error: Option<io::Error>,
@@ -132,6 +135,8 @@ impl CaptureError {
             natural_status: None,
             stdout: Vec::new(),
             stderr: Vec::new(),
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             cleanup: Box::default(),
             cancellation: None,
             restore_error: None,
@@ -150,6 +155,8 @@ impl fmt::Debug for CaptureError {
             .field("natural_status", &self.natural_status)
             .field("stdout_bytes", &self.stdout.len())
             .field("stderr_bytes", &self.stderr.len())
+            .field("stdout_limit_exceeded", &self.stdout_limit_exceeded)
+            .field("stderr_limit_exceeded", &self.stderr_limit_exceeded)
             .field("cleanup", &self.cleanup)
             .field("cancellation", &self.cancellation)
             .field("restore_error", &self.restore_error)
@@ -546,6 +553,8 @@ fn capture_owned(
     let mut terminal_failure = None;
     let mut drain_deadline = None;
     let mut cause = None;
+    let mut stdout_limit_exceeded = false;
+    let mut stderr_limit_exceeded = false;
     loop {
         if !child.leader_closed() {
             match observe_terminal(&mut child, &mut natural_status, &mut terminal_failure) {
@@ -576,7 +585,9 @@ fn capture_owned(
             break;
         }
         let previous = (stdout.len(), stderr.len(), stdout_closed, stderr_closed);
-        if let Err(error) = read_turn(
+        // Sample both pipes before selecting the first failure. Each
+        // read turn has its own byte budget and checks the same deadline.
+        let out = read_turn(
             &child.stdout,
             &mut stdout,
             &mut stdout_closed,
@@ -584,18 +595,19 @@ fn capture_owned(
             policy.stdout_bytes,
             until,
             kind,
-        )
-        .and_then(|()| {
-            read_turn(
-                &child.stderr,
-                &mut stderr,
-                &mut stderr_closed,
-                Channel::Stderr,
-                policy.stderr_bytes,
-                until,
-                kind,
-            )
-        }) {
+        );
+        let err = read_turn(
+            &child.stderr,
+            &mut stderr,
+            &mut stderr_closed,
+            Channel::Stderr,
+            policy.stderr_bytes,
+            until,
+            kind,
+        );
+        stdout_limit_exceeded = matches!(out, Err(CaptureCause::Limit(..)));
+        stderr_limit_exceeded = matches!(err, Err(CaptureCause::Limit(..)));
+        if let Err(error) = out.and(err) {
             cause = Some(error);
             break;
         }
@@ -646,6 +658,8 @@ fn capture_owned(
             natural_status,
             stdout,
             stderr,
+            stdout_limit_exceeded,
+            stderr_limit_exceeded,
             cleanup,
             cancellation: None,
             restore_error: None,
@@ -674,6 +688,8 @@ pub(crate) fn capture(
             natural_status: Some(captured.output.status),
             stdout: captured.output.stdout,
             stderr: captured.output.stderr,
+            stdout_limit_exceeded: false,
+            stderr_limit_exceeded: false,
             cleanup: captured.cleanup,
             cancellation,
             restore_error,
