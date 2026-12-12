@@ -764,15 +764,24 @@ fn document_start_symbol(
             })
             .map_or(table.start_symbol, |meta| meta.symbol_id)
     });
-    // Standalone materializers may pass an execution-aligned table. Resolve
-    // through the column, never by interpreting a public ID as an index.
+    public_table_symbol_id(language, table, root)
+}
+
+/// Resolve an ID belonging to either a decoded or an execution-aligned table.
+/// The column is the only stable link between these two namespaces.
+#[cfg(feature = "pure-rust")]
+pub(crate) fn public_table_symbol_id(
+    language: &crate::pure_parser::TSLanguage,
+    table: &adze_glr_core::ParseTable,
+    symbol: adze_ir::SymbolId,
+) -> adze_ir::SymbolId {
     if !language.public_symbol_map.is_null()
-        && let Some(column) = table.symbol_to_index.get(&root)
+        && let Some(column) = table.symbol_to_index.get(&symbol)
         && let Ok(index) = u16::try_from(*column)
     {
         return public_symbol_id_for_index(language, index);
     }
-    root
+    symbol
 }
 
 #[cfg(feature = "pure-rust")]
@@ -2439,13 +2448,16 @@ fn convert_subtree_to_document_node(
             continue;
         }
         let (node, mut children) = frames.pop().expect("completed frame exists");
-        let child_symbols = node
-            .children
-            .iter()
-            .map(|child| child.subtree.node.symbol_id)
-            .collect::<Vec<_>>();
-        if let Some(rule_id) =
-            match_production_rule_id(parse_table, grammar, node.node.symbol_id, &child_symbols)
+        if !parse_table.alias_sequences.is_empty()
+            && let Some(rule_id) = crate::glr_streaming_runtime::forest_rule_id(
+                language,
+                parse_table,
+                grammar,
+                node.node.symbol_id,
+                node.children
+                    .iter()
+                    .map(|child| child.subtree.node.symbol_id),
+            )
             && let Some(alias_sequence) = parse_table.alias_sequences.get(rule_id)
         {
             for (child_index, alias_symbol_id) in alias_sequence.iter().enumerate() {
@@ -2455,7 +2467,11 @@ fn convert_subtree_to_document_node(
                 let Some(child) = children.get_mut(child_index) else {
                     continue;
                 };
-                child.alias_symbol_id = Some(*alias_symbol_id);
+                child.alias_symbol_id = Some(public_table_symbol_id(
+                    language,
+                    parse_table,
+                    *alias_symbol_id,
+                ));
             }
         }
         let symbol_id = if node.node.is_error {
@@ -2494,63 +2510,6 @@ fn field_name_for_child_edge(
 ) -> Option<String> {
     field_name_by_id(language, field_id)
         .or_else(|| parse_table.field_names.get(field_id as usize).cloned())
-}
-
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn match_production_rule_id(
-    parse_table: &adze_glr_core::ParseTable,
-    grammar: &adze_ir::Grammar,
-    lhs: adze_ir::SymbolId,
-    child_symbols: &[adze_ir::SymbolId],
-) -> Option<usize> {
-    use adze_ir::RuleId;
-
-    if child_symbols.is_empty() {
-        return parse_table
-            .rules
-            .iter()
-            .enumerate()
-            .find(|(_, rule)| rule.lhs == lhs && rule.rhs_len == 0)
-            .map(|(index, _)| index);
-    }
-
-    for (rule_id, parse_rule) in parse_table.rules.iter().enumerate() {
-        if parse_rule.lhs != lhs || parse_rule.rhs_len as usize != child_symbols.len() {
-            continue;
-        }
-        // Resolve by RuleId identity (#1060): `parse_table.rules` is dense in
-        // RuleId order, so index `rule_id` names `RuleId(rule_id)`.
-        // ProductionId is shareable field/alias metadata and must never
-        // select the rule; rules sharing one slot keep independent behavior.
-        let rule_matches = u16::try_from(rule_id)
-            .ok()
-            .and_then(|id| grammar.rule_by_id(RuleId(id)))
-            .is_some_and(|rule| {
-                rule.lhs == lhs && production_rhs_symbol_ids(&rule.rhs) == child_symbols
-            });
-        if rule_matches {
-            return Some(rule_id);
-        }
-    }
-
-    parse_table
-        .rules
-        .iter()
-        .enumerate()
-        .find(|(_, rule)| rule.lhs == lhs && rule.rhs_len as usize == child_symbols.len())
-        .map(|(index, _)| index)
-}
-
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn production_rhs_symbol_ids(rhs: &[adze_ir::Symbol]) -> Vec<adze_ir::SymbolId> {
-    use adze_ir::Symbol;
-
-    rhs.iter()
-        .filter_map(|symbol| match symbol {
-            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => Some(*id),
-            _ => None,
-        })
-        .collect()
 }
 
 /// Convert parser_v4::ParseNode to pure_parser::ParsedNode
@@ -3009,6 +2968,7 @@ mod tests {
     #[test]
     #[cfg(feature = "glr")]
     fn test_shared_production_alias_rules_resolve_by_rule_identity() {
+        use crate::glr_streaming_runtime::match_rule_id as match_production_rule_id;
         use adze_glr_core::{ParseRule, ParseTable};
         use adze_ir::{Grammar, ProductionId, Rule, RuleId, Symbol, SymbolId};
 
@@ -3049,16 +3009,16 @@ mod tests {
         ];
 
         assert_eq!(
-            match_production_rule_id(&parse_table, &grammar, a, &[t_a]),
+            match_production_rule_id(&parse_table, &grammar, a, [t_a].into_iter()),
             Some(1)
         );
         assert_eq!(
-            match_production_rule_id(&parse_table, &grammar, a, &[t_b]),
+            match_production_rule_id(&parse_table, &grammar, a, [t_b].into_iter()),
             Some(2),
             "shared ProductionId(0) must not collapse A -> b onto RuleId(1)"
         );
         assert_eq!(
-            match_production_rule_id(&parse_table, &grammar, s, &[a]),
+            match_production_rule_id(&parse_table, &grammar, s, [a].into_iter()),
             Some(0)
         );
     }
