@@ -98,6 +98,7 @@ env:
     xtask/src/local_registry_provenance_tests.rs
     xtask/src/local_registry_lock_fixture.rs
     xtask/src/local_registry_install_lock.rs
+    xtask/src/local_registry_install_build.rs
     xtask/src/local_registry_installed_image.rs
     xtask/src/local_release_archive.py
     xtask/src/local_release_install.rs
@@ -390,10 +391,14 @@ jobs:
               'test local_registry::starter::tests::bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe ... ok'
               'test local_registry::starter::tests::bounds::test_capture_keeps_both_the_limit_and_recording_failure ... ok'
               'test local_registry::starter::tests::bounds::test_capture_records_cancellation_before_relay ... ok'
+              'test local_registry::provenance::tests::staged_install_handoff_uses_fresh_home_and_verified_index ... ok'
+              'test local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image ... ok'
+              'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
+              'test local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image ... ok'
             )
             for expected in "${cases[@]}"; do
               if [[ "$(grep -Fxc -- "$expected" <<< "$1")" != 1 ]]; then
-                printf 'Expected exactly one Linux capture pass for %s\n' "$expected" >&2
+                printf 'Expected exactly one Linux release control pass for %s\n' "$expected" >&2
                 return 1
               fi
             done
@@ -609,7 +614,7 @@ jobs:
 
       - name: Qualify Windows installed CLI image observations
         run: |
-          python scripts/run-required-test.py --label "Windows installed CLI image observations" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask installed_image -- --format pretty --test-threads=1 | Tee-Object -Variable imageOutput
+          python scripts/run-required-test.py --label "Windows installed CLI image observations" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask -- installed_image staged_install --format pretty --test-threads=1 | Tee-Object -Variable imageOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $expectedImagePasses = @(
             'test local_registry::installed_image::tests::test_installed_image_receipt_keeps_one_exact_bin_basename ... ok'
@@ -617,11 +622,15 @@ jobs:
             'test local_registry::tests::test_installed_image_rejects_ambiguous_basename_before_cargo ... ok'
             'test local_registry::tests::test_init_refuses_same_length_installed_image_replacement ... ok'
             'test local_registry::tests::test_init_refuses_installed_image_byte_loss ... ok'
+            'test local_registry::provenance::tests::staged_install_handoff_uses_fresh_home_and_verified_index ... ok'
+            'test local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image ... ok'
+            'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
+            'test local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image ... ok'
           )
           $imagePassed = @($imageOutput | Where-Object { $_ -cmatch '^test [a-z0-9_:]+ \.\.\. ok$' })
           $missingImagePasses = @($expectedImagePasses | Where-Object { $imagePassed -cnotcontains $_ })
-          if ($imagePassed.Count -ne 5 -or $missingImagePasses.Count -ne 0) {
-            throw "Expected exactly five named Windows installed-image passes; saw $($imagePassed.Count), missing: $missingImagePasses."
+          if ($imagePassed.Count -ne $expectedImagePasses.Count -or $missingImagePasses.Count -ne 0) {
+            throw "Expected all named Windows install passes exactly once; saw $($imagePassed.Count), missing: $missingImagePasses."
           }
 
   product-proof-result:

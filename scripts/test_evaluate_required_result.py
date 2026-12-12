@@ -64,6 +64,14 @@ def product(**overrides: str) -> int:
     return run("product", {**PRODUCT_PASS, **overrides})
 
 
+STAGED_INSTALL_CASES = (
+    "local_registry::provenance::tests::staged_install_handoff_uses_fresh_home_and_verified_index",
+    "local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image",
+    "local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output",
+    "local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image",
+)
+
+
 class ValidPassRows(unittest.TestCase):
     def test_valid_no_work_passes(self) -> None:
         self.assertEqual(0, rust(RUST_NEEDED="false", DETECT_REASON="no_rust_surface_changed"))
@@ -335,6 +343,7 @@ class WorkflowWiring(unittest.TestCase):
             "xtask/src/local_registry_provenance_tests.rs",
             "xtask/src/local_registry_lock_fixture.rs",
             "xtask/src/local_registry_install_lock.rs",
+            "xtask/src/local_registry_install_build.rs",
             "xtask/src/local_release_archive.py",
             "xtask/src/local_release_install.rs",
             "xtask/src/local_release_receipt.rs",
@@ -387,9 +396,10 @@ class WorkflowWiring(unittest.TestCase):
             "test_capture_records_cancellation_before_relay",
         )
         passes = [f"test local_registry::starter::tests::bounds::{name} ... ok" for name in names]
+        passes.extend(f"test {name} ... ok" for name in STAGED_INSTALL_CASES)
 
         def accepted(lines: list[str]) -> bool:
-            output = "\n".join([*lines, "test unrelated ... ok", "test result: ok. 7 passed; 0 failed;"])
+            output = "\n".join([*lines, "test unrelated ... ok", f"test result: ok. {len(lines)+1} passed; 0 failed;"])
             return subprocess.run(
                 ["bash", "-c", script, "guard", output], capture_output=True, check=False
             ).returncode == 0
@@ -851,7 +861,7 @@ if mode == "extra_summary": print(summary)
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows installed CLI image observations" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
-            "--bin xtask installed_image -- --format pretty --test-threads=1 | Tee-Object -Variable imageOutput",
+            "--bin xtask -- installed_image staged_install --format pretty --test-threads=1 | Tee-Object -Variable imageOutput",
             commands[12],
         )
         self.assertIn(commands[12] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
@@ -861,6 +871,7 @@ if mode == "extra_summary": print(summary)
             "local_registry::tests::test_installed_image_rejects_ambiguous_basename_before_cargo",
             "local_registry::tests::test_init_refuses_same_length_installed_image_replacement",
             "local_registry::tests::test_init_refuses_installed_image_byte_loss",
+            *STAGED_INSTALL_CASES,
         )
         self.assertIn(
             "$expectedImagePasses = @(\n"
@@ -870,7 +881,7 @@ if mode == "extra_summary": print(summary)
         )
         self.assertIn("$imagePassed = @($imageOutput | Where-Object { $_ -cmatch '^test [a-z0-9_:]+ \\.\\.\\. ok$' })", block)
         self.assertIn('$missingImagePasses = @($expectedImagePasses | Where-Object { $imagePassed -cnotcontains $_ })', block)
-        self.assertIn('if ($imagePassed.Count -ne 5 -or $missingImagePasses.Count -ne 0) {', block)
+        self.assertIn('if ($imagePassed.Count -ne $expectedImagePasses.Count -or $missingImagePasses.Count -ne 0) {', block)
         clippy = (
             "cargo clippy --locked -p adze-cli --target x86_64-pc-windows-msvc --bin adze "
             "--test runner_windows_process_contract --test runner_windows_output_contract "

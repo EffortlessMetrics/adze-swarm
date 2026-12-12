@@ -134,6 +134,17 @@ job log and any files the harness wrote. A failure before export leaves the
 Linux export artifact absent. A dry run prints the plan and produces no receipt
 artifact.
 
+For the installation, inspect `install/verified-build.json` alongside the
+preserved `install-lock/metadata.json`, Cargo command journal, tracking record
+and `install/compiler-image.bin`. Require the recorded compiler target, locked
+package identities and served archive digests to agree. Compare the retained
+compiler image digest with the installed image observation. Cargo can move
+the reported executable into the install root, so the verifier requires a
+unique matching image in the fresh release dependency directory. These file
+observations cover the transformed local registry build. They establish
+neither immutable execution custody nor installation of the original archives
+from crates.io.
+
 ## 5. Performance (C2, #869 — fixed runner only)
 
 This slice covers repeated generated `adze_example::arithmetic::grammar::parse`

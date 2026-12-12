@@ -46,6 +46,7 @@ pub struct LocalCliInstall {
     install_root: TempDir,
     binary_path: PathBuf,
     image: InstalledImage,
+    cargo: Option<RecordedObservation>,
 }
 
 impl LocalCliInstall {
@@ -420,12 +421,26 @@ impl IsolatedRegistry {
             &self.published,
         )?;
         self.cargo_home = home;
+        // No earlier packaging artifact may satisfy the compiler-image check.
+        self.target_dir = tempfile::Builder::new()
+            .prefix("adze-install-target-")
+            .tempdir_in(self._root.path())?;
         evidence.record_install_index(&index_url)?;
         command
             .current_dir(self.cargo_home.path())
             .arg("--config")
             .arg(format!("registries.{REGISTRY_NAME}.index=\"{index_url}\""));
-        self.install_cli_with_command(cli_crate, bin, version, command)
+        let install = self.install_cli_with_command(cli_crate, bin, version, command)?;
+        self.provenance
+            .as_mut()
+            .context("missing install evidence")?
+            .verify_install_build(
+                self.cargo_home.path(),
+                self.target_dir.path(),
+                &install,
+                bin,
+            )?;
+        Ok(install)
     }
 
     /// Journal for one operation under its own provenance namespace.
@@ -526,7 +541,7 @@ impl IsolatedRegistry {
             None => std::env::current_dir().context("binding install command cwd")?,
         };
         let journal = self.command_journal("install")?;
-        let status = match journal {
+        let (status, cargo) = match journal {
             Some((artifact_root, mut journal)) => {
                 let request = ReleaseCommand::new(
                     "cargo-install-cli".into(),
@@ -543,18 +558,19 @@ impl IsolatedRegistry {
                     .natural_status()
                     .context("install observation has no natural status")?;
                 reconcile_single(&artifact_root, "install", &observed)?;
-                status
+                (status, Some(observed))
             }
             None => {
                 let appended = arguments.len() - command.get_args().len();
-                command
+                let status = command
                     .args(&arguments[arguments.len() - appended..])
                     .env("CARGO_HOME", self.cargo_home.path())
                     .env("CARGO_TARGET_DIR", self.target_dir.path())
                     .stdout(Stdio::inherit())
                     .stderr(Stdio::inherit())
                     .status()
-                    .with_context(|| format!("installing `{cli_crate}` from {REGISTRY_NAME}"))?
+                    .with_context(|| format!("installing `{cli_crate}` from {REGISTRY_NAME}"))?;
+                (status, None)
             }
         };
         if !status.success() {
@@ -572,6 +588,7 @@ impl IsolatedRegistry {
             install_root,
             binary_path,
             image,
+            cargo,
         })
     }
 
@@ -2211,6 +2228,7 @@ binary.write_text('installed fixture')
             install_root,
             binary_path,
             image,
+            cargo: None,
         }
     }
 

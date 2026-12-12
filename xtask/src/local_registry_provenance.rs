@@ -21,6 +21,9 @@ use super::{
     sha256_hex_file,
 };
 
+#[path = "local_registry_install_build.rs"]
+mod install_build;
+
 const RECEIPT: &str = "archive-provenance.json";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -30,7 +33,7 @@ struct Artifact {
     sha256: String,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 struct FileIdentity {
     bytes: u64,
     sha256: String,
@@ -115,6 +118,8 @@ struct Receipt {
     verified_install_index: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     install_lock_artifacts: Vec<Artifact>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    install_build_artifacts: Vec<Artifact>,
     source: Option<Source>,
     archives: Vec<Archive>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,13 +215,14 @@ impl Provenance {
                 archive_preparation_complete: false,
                 verified_install_index: None,
                 install_lock_artifacts: Vec::new(),
+                install_build_artifacts: Vec::new(),
                 source: None,
                 archives: Vec::new(),
                 installed_image_observation: None,
                 pending_claims: [
-                    "transformed packaged lock and actual resolved install",
+                    "all third-party source inputs and build behavior beyond observed Cargo units",
                     "complete executed command, capture, toolchain and environment provenance",
-                    "compiler-to-installed image provenance and immutable execution custody",
+                    "immutable execution custody beyond retained compiler and installed bytes",
                     "declared packaged target/test-source closure",
                     "same-source Linux/Windows package-first qualification",
                 ],
@@ -567,6 +573,9 @@ impl Provenance {
                     bail!("preserved source artifact changed: {}", recorded.path);
                 }
             }
+        }
+        for recorded in &self.receipt.install_build_artifacts {
+            self.required_install_artifact(Some(recorded), &recorded.path)?;
         }
         for recorded in &self.receipt.install_lock_artifacts {
             anyhow::ensure!(
