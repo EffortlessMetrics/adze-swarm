@@ -190,9 +190,9 @@ impl CExternalScanner {
         }
         let consumed = cursor.end();
         let prefix = cursor.token_start;
-        if prefix > 0 {
-            lexer.skip_bytes(prefix);
-        }
+        // Reset the token start on every successful probe, including a
+        // zero-byte skip on an adapter reused after an included-range gap.
+        lexer.skip_bytes(prefix);
         lexer.advance(consumed - prefix);
         lexer.mark_end();
         Some((index, consumed))

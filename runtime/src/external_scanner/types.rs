@@ -57,7 +57,7 @@ pub trait Lexer {
 
     /// Advance over a prefix outside the emitted token. The total byte
     /// count returned in ScanResult still includes this prefix. Callers
-    /// that track token spans can record a new start after advancing.
+    /// that track token spans start a new token after advancing, even when n is zero.
     fn skip_bytes(&mut self, n: usize) {
         self.advance(n);
     }

@@ -295,11 +295,14 @@ fn test_registered_c_scanner_reports_range_start_byte_columns_and_local_end() {
         vec![SymbolId(21)],
     );
     let mut scanner = registry.create_scanner("range").unwrap();
-    let mut lexer = TSLexerAdapter::new("éx__!".as_bytes(), 0, &[0], vec![2..3, 5..6]);
-    assert_eq!(lexer.column(), 1);
-    let token = scanner.scan(&mut lexer, &[true]).unwrap();
-    assert_eq!((token.symbol, token.length), (21, 1));
-    assert_eq!(lexer.get_marked_length(), 1);
-    assert_eq!(lexer.lookahead(), Some(b'!'));
-    assert!(lexer.is_at_included_range_start());
+    let mut lexer = TSLexerAdapter::new("éx__\néx".as_bytes(), 0, &[0, 6], vec![2..3, 8..9]);
+    for _ in 0..2 {
+        assert_eq!(lexer.column(), 1);
+        assert_eq!(lexer.lookahead(), Some(b'x'));
+        assert!(lexer.is_at_included_range_start());
+        let token = scanner.scan(&mut lexer, &[true]).unwrap();
+        assert_eq!((token.symbol, token.length), (21, 1));
+        assert_eq!(lexer.get_marked_length(), 1);
+    }
+    assert!(lexer.is_eof());
 }
