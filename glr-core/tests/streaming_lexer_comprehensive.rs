@@ -281,6 +281,39 @@ fn a_failed_insertion_does_not_swallow_the_next_real_token() {
 }
 
 #[test]
+fn relex_after_insertion_cannot_reclaim_already_skipped_extras() {
+    let mut table = two_token_table();
+    table.lex_modes[1].lex_state = 1;
+    let mut calls = Vec::new();
+    let forest = parse_streaming_with(&table, "  b", |input, pos, mode| {
+        calls.push((pos, mode.lex_state));
+        // The initial mode skips spaces. After inserting a, the new mode
+        // would include them in b if the driver rewound to the old cursor.
+        let start = if mode.lex_state == 0 {
+            input.len() - input[pos..].trim_start().len()
+        } else {
+            pos
+        };
+        Some(NextToken {
+            kind: 2,
+            start: start as u32,
+            end: 3,
+        })
+    })
+    .expect("insert the missing a before b");
+    assert_eq!(calls, [(0, 0), (2, 1)]);
+    let view = forest.view();
+    let root = view.roots()[0];
+    let [missing, real] = view.best_children(root) else {
+        panic!("expected missing a and real b");
+    };
+    assert_eq!(view.span(root).start..view.span(root).end, 2..3);
+    assert!(view.error_meta(*missing).missing);
+    assert_eq!(view.span(*missing).start..view.span(*missing).end, 2..2);
+    assert_eq!(view.span(*real).start..view.span(*real).end, 2..3);
+}
+
+#[test]
 fn streaming_eof_must_be_at_the_physical_end() {
     let result = parse_streaming_with(&two_token_table(), "ab", |_, pos, _| {
         Some(NextToken {

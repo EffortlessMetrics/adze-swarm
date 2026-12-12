@@ -726,8 +726,11 @@ impl<'t> Driver<'t> {
                 if inserts_at_pos < Self::MAX_INSERTS_PER_POS
                     && self.try_insertion(&mut state, token_start)?
                 {
+                    // The missing terminal is anchored after any extras.
+                    // A new mode must not re-lex before that boundary.
+                    pos = token_start;
                     inserts_at_pos = inserts_at_pos.saturating_add(1);
-                    continue; // Re-lex at current position with new stacks
+                    continue;
                 }
 
                 // Skip a complete character so the next lexer call starts
