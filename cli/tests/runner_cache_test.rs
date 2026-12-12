@@ -261,8 +261,9 @@ fn test_unsupported_closure_falls_back_to_fresh_build() {
         .join("dyninclude")
         .join("src")
         .join("grammar.rs");
-    // Dynamic `include!` arguments cannot be fingerprinted: rustc accepts
-    // them, so the legacy build stays correct, but the cache must refuse.
+    // Production refuses admission before scanning. This exercises fresh
+    // execution only. The candidate unit test checks this same expression
+    // against an existing file in the scanner itself.
     std::fs::write(grammar.with_file_name("data.txt"), "probe").expect("write data");
     let mut source = std::fs::read_to_string(&grammar).expect("read grammar");
     source.push_str("\nconst _PROBE: &str = include_str!(concat!(\"data\", \".txt\"));\n");
@@ -399,4 +400,22 @@ fn test_cached_runner_builds_once_reuses_binary_and_recovers() {
         .success()
         .stdout(predicate::str::contains("[0..5]"));
     assert_eq!(cargo_spawns(&count_file), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_owned_cargo_observer_preserves_signal_status_and_channels() {
+    let temp = tempfile::tempdir().unwrap();
+    let count_file = temp.path().join("cargo log");
+    let cargo = CountingCargo::new(&count_file);
+    let mut cmd = assert_cmd::Command::new(&cargo.executable);
+    cargo.configure(&mut cmd);
+    cmd.env("ADZE_TEST_FORWARD_CARGO", "/bin/sh")
+        .args(["-c", "printf output; printf diagnostic >&2; kill -TERM $$"])
+        .timeout(std::time::Duration::from_secs(15))
+        .assert()
+        .code(143)
+        .stdout("output")
+        .stderr("diagnostic");
+    assert_eq!(cargo_spawns(&count_file), 1);
 }

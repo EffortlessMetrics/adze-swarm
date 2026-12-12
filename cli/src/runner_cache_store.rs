@@ -1031,13 +1031,33 @@ fn verify_names(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
 
 fn remove_known_files(directory: &Path, files: &[ArtifactRecord]) -> Result<()> {
     verify_names(directory, files)?;
+    // Never unlink via a published pathname after a separate identity check.
+    // Claim all names into a fresh private directory, then verify the files
+    // actually moved under our exclusive slot lock. Disarm recursive cleanup
+    // before moving anything. A refusal leaves Retiring and the bytes intact.
+    let mut staging = tempfile::Builder::new();
+    staging.prefix(".retiring-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staging.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let claimed = disk("claim retirement directory", staging.tempdir_in(directory))?.keep();
     for file in files {
-        drop(open_owned_artifact(directory, file)?);
+        let name = file.kind.name();
         disk(
-            "retire owned artifact",
-            std::fs::remove_file(directory.join(file.kind.name())),
+            "claim retiring artifact",
+            std::fs::rename(directory.join(name), claimed.join(name)),
         )?;
     }
+    verify_artifacts(&claimed, files)?;
+    for file in files {
+        disk(
+            "retire owned artifact",
+            std::fs::remove_file(claimed.join(file.kind.name())),
+        )?;
+    }
+    disk("retire private directory", std::fs::remove_dir(&claimed))?;
     disk("retire owned generation", std::fs::remove_dir(directory))?;
     sync_directory(
         directory

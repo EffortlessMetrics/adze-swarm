@@ -1320,3 +1320,43 @@ fn test_interrupted_retirement_preserves_accounting_and_refuses_reuse() {
         b"abc"
     );
 }
+
+#[test]
+fn test_retirement_rechecks_bytes_after_the_initial_verification() {
+    for replaced in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = open_test_store(root.path(), 1, 1024);
+        let token = publish(&store, 1);
+        let directory = store.entry_path(token);
+        let namespace = store.namespace().unwrap();
+        let _lock = namespace.slot_lock(token.slot, false).unwrap();
+        let Some(Entry::Published { files, .. }) = &namespace.state.slots[token.slot].entry else {
+            panic!("missing publication")
+        };
+        verify_artifacts(&directory, files).unwrap();
+        // Initial verification cannot authorize unlink after a byte-identical
+        // replacement or same-length in-place mutation.
+        let path = directory.join(Artifact::Executable.name());
+        let expected = if replaced {
+            std::fs::rename(&path, root.path().join("original")).unwrap();
+            b"abc"
+        } else {
+            b"xyz"
+        };
+        std::fs::write(&path, expected).unwrap();
+        assert!(remove_known_files(&directory, files).is_err());
+        let entries: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            std::fs::read(entries[0].join(Artifact::Executable.name())).unwrap(),
+            expected
+        );
+        assert_eq!(
+            std::fs::read(entries[0].join(Artifact::Manifest.name())).unwrap(),
+            b"literal manifest"
+        );
+    }
+}

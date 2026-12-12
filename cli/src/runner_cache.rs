@@ -365,6 +365,8 @@ fn finish_candidate_key(mut hasher: Sha256, toolchain: &str) -> String {
 struct ClosureSeen {
     parsed: HashSet<PathBuf>,
     raw: HashSet<PathBuf>,
+    raw_include: bool,
+    possible_shadow: bool,
 }
 
 /// Collect one grammar file plus every reachable sibling module/include.
@@ -505,8 +507,35 @@ fn scan_includes(
         literals: Vec<String>,
         rust_source: bool,
         dynamic: bool,
+        possible_shadow: bool,
+    }
+    fn raw_name(ident: &syn::Ident) -> bool {
+        use syn::ext::IdentExt;
+        matches!(
+            ident.unraw().to_string().as_str(),
+            "include_str" | "include_bytes"
+        )
     }
     impl<'ast> syn::visit::Visit<'ast> for Includes {
+        fn visit_use_name(&mut self, name: &'ast syn::UseName) {
+            // `use path::include_str::{self}` can also import the macro.
+            self.possible_shadow |= raw_name(&name.ident) || name.ident == "self";
+        }
+
+        fn visit_use_rename(&mut self, rename: &'ast syn::UseRename) {
+            self.possible_shadow |= raw_name(&rename.rename);
+        }
+
+        fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
+            self.possible_shadow = true;
+        }
+
+        fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+            self.possible_shadow |=
+                attr.path().is_ident("macro_use") || attr.path().is_ident("cfg_attr");
+            syn::visit::visit_attribute(self, attr);
+        }
+
         fn visit_macro(&mut self, node: &'ast syn::Macro) {
             let last = node
                 .path
@@ -542,6 +571,15 @@ fn scan_includes(
     if found.dynamic {
         return Err(CacheSkip(
             "grammar uses dynamic or qualified raw includes that cannot be fingerprinted".into(),
+        ));
+    }
+    // Rust imports may change which macro consumes the literal. This syntax
+    // walk does not resolve bindings, including across module boundaries.
+    seen.possible_shadow |= found.possible_shadow;
+    seen.raw_include |= !found.literals.is_empty();
+    if seen.raw_include && seen.possible_shadow {
+        return Err(CacheSkip(
+            "raw include macro binding requires Cargo validation".into(),
         ));
     }
     for literal in found.literals {
@@ -1446,6 +1484,25 @@ mod tests {
         std::fs::write(root_b.join("shared.rs"), "pub const V: u32 = 1;\n").expect("align sibling");
         let key_b_aligned = candidate_key(&test_spec(&grammar_b, "grammar")).expect("key b2");
         assert_eq!(key_a, key_b_aligned);
+    }
+
+    #[test]
+    fn raw_include_refuses_shadowing_and_dynamic_arguments_with_existing_data() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("data.txt"), "probe").unwrap();
+        for source in [
+            r#"const _PROBE: &str = include_str!(concat!("data", ".txt"));"#,
+            r#"use std::stringify as include_str; const V: &str = include_str!("data.txt");"#,
+            r#"use macros::{read as include_bytes}; const V: &[u8] = include_bytes!("data.txt");"#,
+            r#"use macros::*; const V: &[u8] = include_bytes!("data.txt");"#,
+            r#"#[macro_use] extern crate macros; const V: &str = include_str!("data.txt");"#,
+        ] {
+            let grammar = write_grammar(root.path(), "grammar.rs", source);
+            assert!(
+                candidate_key(&test_spec(&grammar, "grammar")).is_none(),
+                "{source}"
+            );
+        }
     }
 
     #[test]

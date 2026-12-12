@@ -49,6 +49,10 @@ fn main() {
             if let Some(code) = status.code() {
                 std::process::exit(code);
             }
+            #[cfg(unix)]
+            if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+                std::process::exit(128 + signal);
+            }
             eprintln!("test Cargo child did not report a natural exit code: {status}");
         }
         Err(error) => eprintln!("test Cargo forwarding fixture failed: {error}"),
