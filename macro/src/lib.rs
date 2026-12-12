@@ -86,6 +86,8 @@ pub fn extra(
 /// parameter, rather than being silently ignored.
 ///
 /// The attribute can also be applied to a struct or enum variant with no fields.
+/// For a tuple variant with one field, place a single `#[adze::leaf]` on either
+/// the variant or the field. Keep the token and its transform in that attribute.
 ///
 /// ## Examples
 ///
