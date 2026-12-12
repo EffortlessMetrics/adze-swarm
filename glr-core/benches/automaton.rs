@@ -36,6 +36,21 @@ fn medium_expression() -> adze_ir::Grammar {
         .build()
 }
 
+// Each completed right operand can reach the same operator states. These
+// grammars exercise repeated GOTO targets and increasing lookahead fan-out.
+fn ambiguous_operators(count: usize) -> adze_ir::Grammar {
+    let mut builder = GrammarBuilder::new("operators")
+        .token("NUMBER", r"\d+")
+        .rule("expr", vec!["NUMBER"]);
+    for index in 0..count {
+        let op = format!("OP_{index}");
+        builder = builder
+            .token(&op, &format!("op{index}"))
+            .rule("expr", vec!["expr", &op, "expr"]);
+    }
+    builder.start("expr").build()
+}
+
 fn bench_automaton(c: &mut Criterion) {
     let cases = [
         ("nullable", small_nullable()),
@@ -54,6 +69,13 @@ fn bench_automaton(c: &mut Criterion) {
         });
     }
 
+    for count in [4, 12, 24] {
+        let grammar = ambiguous_operators(count);
+        let ff = FirstFollowSets::compute(&grammar).expect("operator sets");
+        group.bench_function(BenchmarkId::new("operators", count), |b| {
+            b.iter(|| build_lr1_automaton(&grammar, &ff).expect("operator table"))
+        });
+    }
     group.finish();
 
     // Separate benchmark for just FIRST/FOLLOW computation

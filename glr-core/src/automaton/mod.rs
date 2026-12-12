@@ -16,6 +16,7 @@ use self::symbols::{
     SymbolPartitions, build_nonterminal_to_index, build_reverse_symbol_index, build_symbol_index,
 };
 use crate::debug_trace;
+use crate::lr_items::RuleIndex;
 use crate::*;
 use adze_ir::*;
 use std::collections::BTreeMap;
@@ -24,23 +25,6 @@ pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    // Debug: Print some rules to see their structure
-    let mut rule_count = 0;
-    for rule in grammar.all_rules() {
-        if rule_count >= 10 {
-            break;
-        }
-        let mut rhs_str = String::new();
-        for sym in &rule.rhs {
-            match sym {
-                Symbol::Terminal(id) => rhs_str.push_str(&format!("T({}) ", id.0)),
-                Symbol::NonTerminal(id) => rhs_str.push_str(&format!("NT({}) ", id.0)),
-                _ => rhs_str.push_str("? "),
-            }
-        }
-        rule_count += 1;
-    }
-
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
@@ -50,33 +34,6 @@ pub fn build_lr1_automaton(
     let original_start = augmented.original_start;
     let augmented_start = augmented.augmented_start;
 
-    // Build canonical collection of LR(1) item sets with augmented grammar
-    let collection = ItemSetCollection::build_canonical_collection_augmented(
-        &augmented_grammar,
-        first_follow,
-        augmented_start,
-        original_start,
-        eof_symbol,
-    );
-
-    let symbol_index = build_symbol_index(grammar, &partitions)?;
-    let symbol_to_index = symbol_index.symbol_to_index;
-    let internal_tokens = symbol_index.internal_tokens;
-    let ext_tokens = symbol_index.ext_tokens;
-
-    // Calculate the final symbol count after adding all symbols including EOF
-    let indexed_symbol_count = symbol_to_index.len();
-
-    // Create parse table with proper dimensions
-    let state_count = collection.sets.len();
-    let symbol_count = indexed_symbol_count; // Keep for compatibility
-
-    let mut action_table = vec![vec![Vec::new(); indexed_symbol_count]; state_count];
-    let mut goto_table = vec![vec![StateId(0); indexed_symbol_count]; state_count];
-
-    // Track conflicts as we build the table
-    let mut conflicts_by_state: BTreeMap<(usize, usize), Vec<Action>> = BTreeMap::new();
-
     // Build rules for reduction and collect precedence info
     let mut rules = Vec::new();
     let mut dynamic_prec_by_rule = Vec::new();
@@ -85,7 +42,8 @@ pub fn build_lr1_automaton(
     for rule in grammar.all_rules() {
         rules.push(ParseRule {
             lhs: rule.lhs,
-            rhs_len: rule.rhs.len() as u16,
+            rhs_len: u16::try_from(rule.rhs.len())
+                .map_err(|_| GLRError::StateMachine("Rule RHS length would overflow u16".into()))?,
         });
 
         // Extract precedence value for this rule
@@ -106,6 +64,33 @@ pub fn build_lr1_automaton(
     }
 
     // Debug: Print goto table entries
+    // Build canonical collection of LR(1) item sets with augmented grammar
+    let indexed_rules = RuleIndex::new(&augmented_grammar)?;
+    let collection = ItemSetCollection::try_build(
+        &indexed_rules,
+        first_follow,
+        Some(augmented_start),
+        eof_symbol,
+    )?;
+
+    let symbol_index = build_symbol_index(grammar, &partitions)?;
+    let symbol_to_index = symbol_index.symbol_to_index;
+    let internal_tokens = symbol_index.internal_tokens;
+    let ext_tokens = symbol_index.ext_tokens;
+
+    // Calculate the final symbol count after adding all symbols including EOF
+    let indexed_symbol_count = symbol_to_index.len();
+
+    // Create parse table with proper dimensions
+    let state_count = collection.sets.len();
+    let symbol_count = indexed_symbol_count; // Keep for compatibility
+
+    let mut action_table = vec![vec![Vec::new(); indexed_symbol_count]; state_count];
+    let mut goto_table = vec![vec![StateId(0); indexed_symbol_count]; state_count];
+
+    // Track conflicts as we build the table
+    let mut conflicts_by_state: BTreeMap<(usize, usize), Vec<Action>> = BTreeMap::new();
+
     debug_trace!(
         "DEBUG: Collection goto table has {} entries",
         collection.goto_table.len()
@@ -247,11 +232,12 @@ pub fn build_lr1_automaton(
         let state_idx = item_set.id.0 as usize;
 
         for item in &item_set.items {
-            if item.is_reduce_item(&augmented_grammar) {
+            let source = indexed_rules.get(item.rule_id).ok_or_else(|| {
+                GLRError::StateMachine(format!("Unknown LR(1) rule {}", item.rule_id.0))
+            })?;
+            if item.reduces(source) {
                 // Check if this is a reduce by the augmented start rule
-                if let Some(rule) = augmented_grammar.rule_by_id(item.rule_id)
-                    && rule.lhs == augmented_start
-                {
+                if source.lhs == augmented_start {
                     if item.lookahead == eof_symbol {
                         // This is S' -> S • with lookahead $, add accept action
                         if let Some(&eof_idx) = symbol_to_index.get(&eof_symbol) {
@@ -272,13 +258,8 @@ pub fn build_lr1_automaton(
                 if (item.rule_id.0 as usize) < rules.len() {
                     let rule_id = item.rule_id.0;
                     let rule = &rules[rule_id as usize];
-                    let is_empty_production = rule.rhs_len == 0
-                        || augmented_grammar
-                            .all_rules()
-                            .nth(rule_id as usize)
-                            .is_some_and(|r| {
-                                r.rhs.len() == 1 && matches!(r.rhs[0], adze_ir::Symbol::Epsilon)
-                            });
+                    let is_empty_production =
+                        rule.rhs_len == 0 || matches!(source.rhs.as_slice(), [Symbol::Epsilon]);
 
                     // For empty productions, we need to add reduce actions for all symbols in FOLLOW set
                     let lookaheads_to_check: Vec<SymbolId> = if is_empty_production {
