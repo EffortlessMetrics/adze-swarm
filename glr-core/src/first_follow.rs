@@ -255,6 +255,20 @@ impl FirstFollowSets {
         first_of_sequence_static(symbols, &self.first, &self.nullable)
     }
 
+    /// FIRST(β a) without cloning the remainder of a production per LR item.
+    pub(crate) fn first_with_lookahead(
+        &self,
+        suffix: &[Symbol],
+        lookahead: SymbolId,
+    ) -> Result<FixedBitSet, GLRError> {
+        let terminal = Symbol::Terminal(lookahead);
+        first_of_sequence_static(
+            suffix.iter().chain(std::iter::once(&terminal)),
+            &self.first,
+            &self.nullable,
+        )
+    }
+
     /// Get FIRST set for a symbol
     pub fn first(&self, symbol: SymbolId) -> Option<&FixedBitSet> {
         self.first.get(&symbol)
@@ -311,8 +325,8 @@ fn max_symbol_id(symbol: &Symbol) -> u16 {
     }
 }
 
-fn first_of_sequence_static(
-    symbols: &[Symbol],
+fn first_of_sequence_static<'a>(
+    symbols: impl IntoIterator<Item = &'a Symbol>,
     first: &IndexMap<SymbolId, FixedBitSet>,
     nullable: &FixedBitSet,
 ) -> Result<FixedBitSet, GLRError> {

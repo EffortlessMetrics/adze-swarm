@@ -165,9 +165,7 @@ impl ItemSet {
                 [] => predict(item.lookahead),
                 [Symbol::Terminal(t) | Symbol::External(t), ..] => predict(*t),
                 _ => {
-                    let mut sequence = suffix.to_vec();
-                    sequence.push(Symbol::Terminal(item.lookahead));
-                    for index in ff.first_of_sequence(&sequence)?.ones() {
+                    for index in ff.first_with_lookahead(suffix, item.lookahead)?.ones() {
                         predict(SymbolId(index as u16));
                     }
                 }
@@ -205,33 +203,19 @@ impl ItemSet {
         result
     }
 
-    fn transitions<'g>(
-        &self,
-        rules: &RuleIndex<'g>,
-    ) -> Result<BTreeMap<&'g Symbol, Vec<LRItem>>, GLRError> {
+    fn transitions<'g>(&self, rules: &RuleIndex<'g>) -> BTreeMap<&'g Symbol, Vec<LRItem>> {
         // Group in one pass. BTreeMap preserves the established symbol order
         // and therefore breadth-first state numbers and transition order.
         let mut kernels = BTreeMap::<_, Vec<_>>::new();
         for item in &self.items {
-            let Some(symbol) = rules.next(item) else {
-                continue;
-            };
-            match symbol {
-                Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_) => {
-                    kernels.entry(symbol).or_default().push(item.advance());
-                }
-                Symbol::Epsilon
-                    if rules
-                        .get(item.rule_id)
-                        .is_some_and(|rule| item.reduces(rule)) => {}
-                _ => {
-                    return Err(GLRError::ComplexSymbolsNotNormalized {
-                        operation: "LR(1) state construction".into(),
-                    });
-                }
+            if let Some(rule) = rules.get(item.rule_id)
+                && !item.reduces(rule)
+                && let Some(symbol) = rule.rhs.get(item.position)
+            {
+                kernels.entry(symbol).or_default().push(item.advance());
             }
         }
-        Ok(kernels)
+        kernels
     }
 }
 
@@ -346,7 +330,16 @@ impl ItemSetCollection {
         while cursor < collection.sets.len() {
             let state = &collection.sets[cursor];
             let from = state.id;
-            for (symbol, kernel) in state.transitions(rules)? {
+            for (symbol, kernel) in state.transitions(rules) {
+                let (id, terminal) = match symbol {
+                    Symbol::Terminal(id) | Symbol::External(id) => (*id, true),
+                    Symbol::NonTerminal(id) => (*id, false),
+                    _ => {
+                        return Err(GLRError::ComplexSymbolsNotNormalized {
+                            operation: "LR(1) state construction".into(),
+                        });
+                    }
+                };
                 let to = if let Some(&id) = seen.get(&kernel) {
                     id
                 } else {
@@ -359,11 +352,6 @@ impl ItemSetCollection {
                     id
                 };
 
-                let (id, terminal) = match symbol {
-                    Symbol::Terminal(id) | Symbol::External(id) => (*id, true),
-                    Symbol::NonTerminal(id) => (*id, false),
-                    _ => unreachable!("only consumable symbols have transitions"),
-                };
                 collection.goto_table.insert((from, id), to);
                 collection.symbol_is_terminal.insert(id, terminal);
             }
