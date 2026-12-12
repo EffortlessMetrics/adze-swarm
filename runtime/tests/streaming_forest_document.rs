@@ -15,7 +15,7 @@ use adze::pure_parser::{ExternalScanner, TSLanguage, TSLexState, TSParseAction, 
 use adze_glr_core::parse_forest::{ERROR_SYMBOL, ErrorMeta, ForestAlternative};
 use adze_glr_core::{Forest, ForestNode, ParseForest, ParseTable};
 use adze_ir::builder::GrammarBuilder;
-use adze_ir::{Grammar, StateId, Symbol, SymbolId};
+use adze_ir::{Grammar, StateId, SymbolId};
 use std::collections::HashMap;
 use std::ptr;
 
@@ -193,16 +193,6 @@ fn aligned_parse_table(language: &'static TSLanguage) -> (Grammar, ParseTable) {
     align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
     let grammar = parse_table.grammar.clone();
     (grammar, parse_table)
-}
-
-fn production_rhs_symbols(rule: &adze_ir::Rule) -> Vec<SymbolId> {
-    rule.rhs
-        .iter()
-        .filter_map(|symbol| match symbol {
-            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => Some(*id),
-            _ => None,
-        })
-        .collect()
 }
 
 fn tiny_grammar() -> Grammar {
@@ -428,10 +418,10 @@ fn find_node_by_kind<'a>(
         return Some(node);
     }
     for index in 0..node.child_count() {
-        if let Some(child) = node.child(index) {
-            if let Some(found) = find_node_by_kind(child, kind) {
-                return Some(found);
-            }
+        if let Some(child) = node.child(index)
+            && let Some(found) = find_node_by_kind(child, kind)
+        {
+            return Some(found);
         }
     }
     None
@@ -700,42 +690,53 @@ fn test_materialize_streaming_forest_canonical_selection_survives_retention_and_
 #[test]
 fn test_materialize_streaming_forest_document_preserves_fields_and_aliases() {
     let source = "42";
-    let (forest, grammar, parse_table) = constructed_alias_field_forest(source);
+    let (forest, _, aligned) = constructed_alias_field_forest(source);
     let language = &alias_field_fixture::LANGUAGE;
 
-    let parsed = materialize_streaming_forest(&forest, language, &parse_table, &grammar)
-        .expect("alias/field forest should materialize subtree facts");
-    assert_ne!(
-        parsed.root.children[0].field_id,
-        adze::subtree::FIELD_NONE,
-        "forest materializer should preserve field ids on child edges"
-    );
+    let decoded = decode_parse_table(language);
+    assert_eq!(decoded.alias_sequences[0][0], Some(SymbolId(5)));
+    assert_eq!(aligned.alias_sequences[0][0], Some(SymbolId(1)));
+    for parse_table in [&aligned, &decoded] {
+        let grammar = &parse_table.grammar;
+        let parsed = materialize_streaming_forest(&forest, language, parse_table, grammar)
+            .expect("alias/field forest should materialize subtree facts");
+        assert_ne!(
+            parsed.root.children[0].field_id,
+            adze::subtree::FIELD_NONE,
+            "forest materializer should preserve field ids on child edges"
+        );
 
-    let document = materialize_streaming_forest_document(
-        source,
-        &forest,
-        language,
-        "alias_field_fixture",
-        &grammar,
-        &parse_table,
-    )
-    .expect("alias/field forest should materialize");
+        let document = materialize_streaming_forest_document(
+            source,
+            &forest,
+            language,
+            "alias_field_fixture",
+            grammar,
+            parse_table,
+        )
+        .expect("alias/field forest should materialize");
 
-    let root = document.tree().root();
-    let child = root
-        .child(0)
-        .expect("start production should expose one child");
-    let child_identity = child.identity();
+        let root = document.tree().root();
+        let child = root
+            .child(0)
+            .expect("start production should expose one child");
+        let child_identity = child.identity();
 
-    assert_eq!(
-        root.edge_by_field_name("value")
-            .map(|edge| edge.field_name()),
-        Some(Some("value"))
-    );
-    let alias_symbol = parse_table.alias_sequences[0][0].expect("alias sequence");
-    assert_eq!(child_identity.alias_symbol_id(), Some(alias_symbol));
-    assert!(child_identity.has_alias());
-    assert_eq!(child_identity.visible_id(), alias_symbol);
+        assert_eq!(
+            root.edge_by_field_name("value")
+                .map(|edge| edge.field_name()),
+            Some(Some("value"))
+        );
+        // Public symbols are [0, 5, 9], even when the input used columns [0, 1, 2].
+        assert_eq!(root.grammar_id(), SymbolId(9));
+        assert_eq!(root.grammar_name(), Some("start"));
+        assert_eq!(child.grammar_id(), SymbolId(5));
+        assert_eq!(child.grammar_name(), Some("num"));
+        let alias_symbol = SymbolId(5);
+        assert_eq!(child_identity.alias_symbol_id(), Some(alias_symbol));
+        assert!(child_identity.has_alias());
+        assert_eq!(child_identity.visible_id(), alias_symbol);
+    }
 }
 
 #[test]
@@ -782,6 +783,15 @@ fn test_materialize_streaming_forest_document_fielded_pair_preserves_native_edge
                 .filter(|node| node.kind_name() == Some("Pair"))
         })
         .expect("materialized document should expose Pair node");
+
+    assert_eq!(document.tree().root().grammar_name(), Some("source_file"));
+    for (field, text) in [("left", "123"), ("right", "+")] {
+        let child = pair
+            .edge_by_field_name(field)
+            .and_then(|edge| edge.child())
+            .expect("field");
+        assert_eq!(&source[child.byte_range()], text);
+    }
 
     let left_range = pair_subtree.children[0].subtree.node.byte_range.clone();
     let right_range = pair_subtree.children[1].subtree.node.byte_range.clone();
@@ -854,6 +864,33 @@ fn forest_from_reference_document(
         source,
         next_node_id: next_id,
     })
+}
+
+#[test]
+fn test_standalone_aligned_forest_preserves_public_node_names() {
+    let source = "1+2";
+    let language = adze_example::ambiguous_expr::grammar::language();
+    let reference = adze::__private::parse_document(source, || language, "ambiguous_expr")
+        .expect("reference document");
+    let (grammar, table) = aligned_parse_table(language);
+    let forest = forest_from_reference_document(&reference, language, grammar.clone());
+    let document = materialize_streaming_forest_document(
+        source,
+        &forest,
+        language,
+        "ambiguous_expr",
+        &grammar,
+        &table,
+    )
+    .expect("materialized document");
+    let root = document.tree().root();
+    assert_eq!(root.grammar_id(), reference.tree().root().grammar_id());
+    assert_eq!(root.kind_name(), Some("source_file"));
+    assert_eq!(root.child(0).expect("expression").kind_name(), Some("Expr"));
+    assert_eq!(
+        document.language().symbols(),
+        reference.language().symbols()
+    );
 }
 
 #[test]
@@ -950,8 +987,7 @@ fn test_materialize_streaming_forest_document_error_forest_blocks_typed_extracti
         &grammar,
         &parse_table,
     )
-    .err()
-    .expect("error-only forest should fail document materialization");
+    .expect_err("error-only forest should fail document materialization");
 
     assert!(
         materialize_error
@@ -1199,4 +1235,92 @@ fn test_materialize_streaming_forest_document_typed_ast_agrees_with_reference() 
         .expect("reference typed parse should succeed");
 
     assert_eq!(materialized_ast, reference_ast);
+}
+
+#[test]
+fn test_forest_aliases_follow_sparse_and_shared_production_slots() {
+    // Both languages recognize start -> num using metadata which aliases
+    // the child to start. Neither maps that rule to its own index.
+    const UNARY: TSRule = TSRule {
+        lhs: 2,
+        rhs_len: 1,
+        _pad: 0,
+    };
+    const BINARY: TSRule = TSRule {
+        lhs: 2,
+        rhs_len: 2,
+        _pad: 0,
+    };
+    static SPARSE: TSLanguage = TSLanguage {
+        production_id_count: 2,
+        production_count: 2,
+        production_id_map: [1u16].as_ptr(),
+        production_lhs_index: [2u16, 2].as_ptr(),
+        alias_map: [0u16, 1].as_ptr(),
+        alias_sequences: [0u16, 2].as_ptr(),
+        field_map_slices: [0u16, 0, 0, 1].as_ptr(),
+        parse_actions: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    static SHARED: TSLanguage = TSLanguage {
+        rule_count: 2,
+        rules: [BINARY, UNARY].as_ptr(),
+        production_id_map: [0u16, 0].as_ptr(),
+        alias_sequences: [2u16].as_ptr(),
+        small_parse_table: [1u16, 1, 2, 2, 0, 0x8002, 0, 0xffff].as_ptr(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    let (forest, _, _) = constructed_alias_field_forest("42");
+    for language in [&SPARSE, &SHARED] {
+        let decoded = decode_parse_table(language);
+        let (_, aligned) = aligned_parse_table(language);
+        for table in [&decoded, &aligned] {
+            let doc = materialize_streaming_forest_document(
+                "42",
+                &forest,
+                language,
+                "mapped_alias",
+                &table.grammar,
+                table,
+            )
+            .expect("standalone forest");
+            let root = doc.tree().root();
+            let child = root.child(0).expect("value");
+            assert_eq!(child.field_name(), Some("value"));
+            assert_eq!(child.grammar_id(), SymbolId(5));
+            assert_eq!(child.identity().alias_symbol_id(), Some(SymbolId(9)));
+            assert_eq!(child.kind_name(), Some("start"));
+        }
+        assert_eq!(
+            decoded.alias_sequences,
+            vec![vec![Some(SymbolId(9))]; usize::from(language.rule_count)]
+        );
+    }
+}
+
+#[test]
+fn test_alias_rows_reject_misaligned_and_unknown_production_slots() {
+    static MISALIGNED: TSLanguage = TSLanguage {
+        max_alias_sequence_length: 2,
+        alias_map: [1u16].as_ptr(),
+        alias_sequences: [0u16, 2].as_ptr(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    static UNKNOWN: TSLanguage = TSLanguage {
+        production_id_map: [2u16].as_ptr(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    static LEGACY: TSLanguage = TSLanguage {
+        production_id_map: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    assert_eq!(
+        decode_parse_table(&MISALIGNED).alias_sequences,
+        [vec![None, None]]
+    );
+    assert_eq!(decode_parse_table(&UNKNOWN).alias_sequences, [vec![None]]);
+    assert_eq!(
+        decode_parse_table(&LEGACY).alias_sequences,
+        [vec![Some(SymbolId(5))]]
+    );
 }
