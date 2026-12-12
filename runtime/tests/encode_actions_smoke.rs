@@ -11,59 +11,32 @@ use support::language_builder::encode_actions;
 
 #[test]
 fn encode_actions_minimal() {
-    // Build a tiny table: 2 states × 3 symbols
+    // Build a tiny table: 2 states × 3 terminals (including EOF) and one nonterminal
     // (0,0) -> Shift to state 1
-    // (0,1) -> Reduce by rule 0 (lhs=S1, rhs_len=2)
+    // (0,1) -> Reduce by rule 0 (lhs=S3, rhs_len=2)
     // (1,2) -> Accept
     let grammar = adze_ir::Grammar::new("toy".into());
-
-    // Symbols: 3 total (S0..S2). We'll mark S1 as the LHS for the rule.
-    let mut symbol_to_index = std::collections::BTreeMap::new();
-    symbol_to_index.insert(SymbolId(0), 0);
-    symbol_to_index.insert(SymbolId(1), 1);
-    symbol_to_index.insert(SymbolId(2), 2);
 
     let table = ParseTable {
         grammar,
         state_count: 2,
-        index_to_symbol: vec![SymbolId(0), SymbolId(1), SymbolId(2)],
-        symbol_count: 3,
-        symbol_to_index,
-        symbol_metadata: vec![
-            // name/visibility flags are not read by the encoder; just fill enough
-            SymbolMetadata {
-                name: "s0".into(),
+        index_to_symbol: (0..4).map(SymbolId).collect(),
+        symbol_count: 4,
+        symbol_to_index: (0..4).map(|id| (SymbolId(id), usize::from(id))).collect(),
+        symbol_metadata: (0..4)
+            .map(|id| SymbolMetadata {
+                name: format!("s{id}"),
                 is_visible: true,
                 is_named: false,
                 is_supertype: false,
-                is_terminal: true,
+                is_terminal: id < 3,
                 is_extra: false,
                 is_fragile: false,
-                symbol_id: SymbolId(0),
-            },
-            SymbolMetadata {
-                name: "s1".into(),
-                is_visible: true,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: false,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(1),
-            },
-            SymbolMetadata {
-                name: "s2".into(),
-                is_visible: true,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: false,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(2),
-            },
-        ],
+                symbol_id: SymbolId(id),
+            })
+            .collect(),
         rules: vec![ParseRule {
-            lhs: SymbolId(1),
+            lhs: SymbolId(3),
             rhs_len: 2,
         }],
         action_table: vec![
@@ -71,17 +44,21 @@ fn encode_actions_minimal() {
                 vec![Action::Shift(StateId(1))],
                 vec![Action::Reduce(RuleId(0))],
                 vec![],
+                vec![],
             ],
-            vec![vec![], vec![], vec![Action::Accept]],
+            vec![vec![], vec![], vec![Action::Accept], vec![]],
         ],
         eof_symbol: SymbolId(2),
-        start_symbol: SymbolId(0),
-        goto_table: vec![vec![], vec![]],
+        start_symbol: SymbolId(3),
+        goto_table: vec![
+            vec![StateId(0), StateId(0), StateId(0), StateId(1)],
+            vec![StateId(u16::MAX); 4],
+        ],
         external_scanner_states: vec![vec![], vec![]],
-        nonterminal_to_index: std::collections::BTreeMap::new(),
+        nonterminal_to_index: [(SymbolId(3), 3)].into_iter().collect(),
         goto_indexing: adze_glr_core::GotoIndexing::NonterminalMap,
         initial_state: StateId(0),
-        token_count: 2,
+        token_count: 3,
         external_token_count: 0,
         lex_modes: vec![
             adze_glr_core::LexMode {
@@ -98,11 +75,15 @@ fn encode_actions_minimal() {
         field_map: std::collections::BTreeMap::new(),
     };
 
-    // Encode → TS actions + flat table of indices
+    // Terminal cells reference the action pool. Nonterminals store raw states.
     let (ts_actions, flat) = encode_actions(&table);
 
+    assert_eq!(flat.len(), 8);
+    assert_eq!(flat[3], 1, "GOTO(0, S3) must store its destination");
+    assert_eq!(flat[7], 0, "the absent GOTO sentinel must map to zero");
+
     // 0 = error, others are interned, so just assert the shape & the key cases:
-    // (0,0) Shift, (0,1) Reduce(lhs=S1, rhs_len=2), (1,2) Accept
+    // (0,0) Shift, (0,1) Reduce(lhs=S3, rhs_len=2), (1,2) Accept
     let idx_00 = flat[0] as usize; // Row 0, column 0
     let idx_01 = flat[1] as usize; // Row 0, column 1
     let idx_12 = flat[table.symbol_count + 2] as usize;
