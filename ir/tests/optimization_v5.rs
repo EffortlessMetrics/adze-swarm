@@ -231,6 +231,106 @@ fn test_optimize_helper_avoids_external_token_ids() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn test_optimize_shared_external_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("scanner")
+        .token("a", "x")
+        .token("b", "x")
+        .external("b")
+        .rule("start", vec!["a", "b"])
+        .start("start")
+        .try_build()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let b = grammar.externals[0].symbol_id;
+    // Both uses share the ID exported to the scanner.
+    grammar.rules[&start][0].rhs[1] = Symbol::Terminal(b);
+    grammar.rules[&start][0].rhs.push(Symbol::External(b));
+    grammar.validate()?;
+    assert_eq!(run_optimizer(&mut grammar).merged_tokens, 0);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let b = grammar.externals[0].symbol_id;
+    assert_eq!(grammar.tokens[&b].name, "b");
+    assert_eq!(
+        &grammar.rules[&start][0].rhs[1..],
+        &[Symbol::Terminal(b), Symbol::External(b)]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_optimize_shared_rule_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("placeholder")
+        .token("a", "a")
+        .token("x", "x")
+        .rule("start", vec!["b", "a"])
+        .rule("b", vec!["x", "x"])
+        .token("b", "a")
+        .start("start")
+        .try_build()?;
+    grammar.validate()?;
+    assert_eq!(run_optimizer(&mut grammar).merged_tokens, 0);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let b = grammar.find_symbol_by_name("b").ok_or("b")?;
+    assert_eq!(grammar.rules[&start][0].rhs[0], Symbol::NonTerminal(b));
+    assert_eq!(grammar.tokens[&b].name, "b");
+    assert_eq!(grammar.rules[&b][0].rhs.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn test_optimize_shared_helper_name() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("collision")
+        .token("n", "[0-9]+")
+        .token("+", "+")
+        .rule("expr", vec!["expr", "+", "n"])
+        .rule("expr", vec!["expr__rec"])
+        .rule("expr__rec", vec!["n", "n"])
+        .start("expr")
+        .try_build()?;
+    assert_eq!(run_optimizer(&mut grammar).optimized_left_recursion, 1);
+    grammar.validate()?;
+    let user = grammar.find_symbol_by_name("expr__rec").ok_or("user")?;
+    let expr = grammar.start_symbol().ok_or("expr")?;
+    let [Symbol::NonTerminal(first), Symbol::NonTerminal(helper)] =
+        grammar.rules[&expr][0].rhs.as_slice()
+    else {
+        return Err("expected the original base and a helper".into());
+    };
+    assert_eq!(*first, user);
+    assert_ne!(grammar.rule_names[helper], "expr__rec");
+    assert_eq!(
+        grammar.try_build_registry()?.len(),
+        1 + grammar.tokens.len() + grammar.rules.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_optimize_shared_epsilon_base() -> Result<(), Box<dyn std::error::Error>> {
+    let mut grammar = GrammarBuilder::new("epsilon")
+        .token("a", "a")
+        .rule("start", vec!["start", "a"])
+        .rule("start", vec![])
+        .start("start")
+        .try_build()?;
+    assert_eq!(run_optimizer(&mut grammar).optimized_left_recursion, 1);
+    grammar.validate()?;
+    let start = grammar.start_symbol().ok_or("start")?;
+    let [Symbol::NonTerminal(helper)] = grammar.rules[&start][0].rhs.as_slice() else {
+        return Err("epsilon cannot precede a helper on the RHS".into());
+    };
+    let a = grammar.find_symbol_by_name("a").ok_or("a")?;
+    let rules = &grammar.rules[helper];
+    assert_eq!(
+        rules[0].rhs,
+        [Symbol::Terminal(a), Symbol::NonTerminal(*helper)]
+    );
+    assert!(rules[1].rhs.is_empty());
+    Ok(())
+}
+
+#[test]
 fn test_optimize_handles_left_recursion() {
     let mut grammar = build_left_recursive();
     let stats = run_optimizer(&mut grammar);

@@ -181,6 +181,18 @@ impl GrammarOptimizer {
         self.protected_symbols.extend(grammar.word_token);
         self.protected_symbols.extend(&grammar.extras);
         self.protected_symbols.extend(&grammar.supertypes);
+        // A scanner token or a rule placeholder can share its ID with a
+        // token. Merging or inlining it would redirect a different kind of
+        // reference while leaving the declaration at the original ID.
+        self.protected_symbols
+            .extend(grammar.externals.iter().map(|token| token.symbol_id));
+        self.protected_symbols.extend(
+            grammar
+                .rules
+                .keys()
+                .copied()
+                .filter(|id| grammar.tokens.contains_key(id)),
+        );
         self.optional_sites.extend(grammar.optional_origins.keys());
         self.optional_sites.extend(
             grammar
@@ -439,6 +451,13 @@ impl GrammarOptimizer {
             .map(ProductionId);
         let mut left_recursive: Vec<_> = self.left_recursive_rules.iter().copied().collect();
         left_recursive.sort_unstable();
+        let mut names: HashSet<_> = grammar
+            .rule_names
+            .values()
+            .chain(grammar.tokens.values().map(|token| &token.name))
+            .chain(grammar.externals.iter().map(|token| &token.name))
+            .cloned()
+            .collect();
 
         let mut optimized = 0;
         for symbol in left_recursive {
@@ -458,6 +477,9 @@ impl GrammarOptimizer {
             let (mut recursive, mut base) = self.partition_recursive_rules(rules, symbol);
             if recursive.is_empty()
                 || base.is_empty()
+                || base
+                    .iter()
+                    .any(|rule| rule.rhs == [Symbol::Epsilon] && !rule.fields.is_empty())
                 || recursive
                     .iter()
                     .any(|r| r.rhs.len() == 1 || r.fields.iter().any(|(_, index)| *index == 0))
@@ -478,6 +500,18 @@ impl GrammarOptimizer {
             }
             for (rule, &id) in base.iter_mut().chain(&mut recursive).zip(assigned) {
                 rule.production_id = id;
+            }
+            // The registry identifies symbols by name. Preserve a user's
+            // existing <rule>__rec even when the helper ID itself is fresh.
+            if let Some(name) = grammar.rule_names.get(&symbol) {
+                let stem = format!("{name}__rec");
+                let mut candidate = stem.clone();
+                let mut suffix = 0;
+                while !names.insert(candidate.clone()) {
+                    suffix += 1;
+                    candidate = format!("{stem}_{suffix}");
+                }
+                grammar.rule_names.insert(helper, candidate);
             }
             self.transform_left_recursion(grammar, symbol, helper, recursive, base, epsilon_id);
             rule_count += 1;
@@ -629,16 +663,14 @@ impl GrammarOptimizer {
             }
         }
 
-        // Give the new symbol a readable name if possible
-        if let Some(name) = grammar.rule_names.get(&original_symbol).cloned() {
-            grammar
-                .rule_names
-                .insert(new_symbol, format!("{}__rec", name));
-        }
-
         // Add transformed base rules: A -> β A'
         for base_rule in base_rules {
-            let mut new_rhs = base_rule.rhs.clone();
+            let mut new_rhs = base_rule.rhs;
+            // An explicit epsilon denotes the entire empty production.
+            // Keeping it in front of a helper would block LR closure.
+            if new_rhs == [Symbol::Epsilon] {
+                new_rhs.clear();
+            }
             new_rhs.push(Symbol::NonTerminal(new_symbol));
 
             let new_rule = Rule {
