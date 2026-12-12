@@ -8,79 +8,83 @@ It rewrites complex grammar symbols (`Optional`, `Repeat`, `RepeatOne`,
 `NonTerminal`, `External`, and `Epsilon` symbols, which is the form the
 FIRST/FOLLOW computation and LR item generation consume.
 
-This page describes the implementation as it exists today. Claims are
-labelled by evidence state: **current** behavior is implemented and tested;
-**known defect** entries are tracked bugs with reproduction witnesses, not
-guarantees.
-
 ## How Normalization Works
 
-`Grammar::normalize(&mut self) -> Vec<Rule>` (in `ir/src/lib.rs`) rewrites
-rules in repeated passes until no complex symbols remain, so nested
-constructs such as `Optional(Repeat(x))` are expanded one layer per pass.
-It returns the grammar's full rule list after rewriting.
+`Grammar::try_normalize` rewrites rules in repeated passes until no
+complex symbols remain. For example, expanding `Optional(Repeat(x))`
+introduces a helper whose `Repeat(x)` is expanded on a later pass.
 
 | Construct | Rewrite |
 |---|---|
-| `Optional(inner)` | New helper rule: `aux -> inner` and `aux -> ` (empty) |
-| `Repeat(inner)` | New helper rule: `aux -> aux inner` (left-recursive) and `aux -> ` (empty) |
-| `RepeatOne(inner)` | New helper rule: `aux -> aux inner` and `aux -> inner` |
-| `Choice([a, b, ...])` | New helper rule with one production per alternative |
+| `Optional(inner)` | One helper with productions `aux -> inner` and `aux -> ε` |
+| `Repeat(inner)` | One helper with productions `aux -> aux inner` (left-recursive) and `aux -> ε` |
+| `RepeatOne(inner)` | One helper with productions `aux -> aux inner` and `aux -> inner` |
+| `Choice([a, b, ...])` | One helper with one production per alternative |
 | `Sequence([a, b, ...])` | Flattened inline into the parent production; no helper rule |
 
-The parent production keeps its position: the complex symbol is replaced
-by `NonTerminal(aux)` (or, for `Sequence`, by the flattened children).
+The parent rule keeps its production slot. At the complex symbol's position,
+`Optional`, `Repeat`, `RepeatOne`, and `Choice` become references to helper
+nonterminals. `Sequence` flattens inline without allocating a helper.
 
-### Helper symbol IDs (known defect)
+### Helper symbol IDs
 
-**Current:** helper IDs start at `max_rule_lhs + 1000` and increment. The
-maximum is computed over rule left-hand sides only, and the arithmetic is
-unchecked.
-
-**Known defect:** a token, external, or metadata symbol above the maximum
-rule LHS can therefore collide with a helper ID, and a grammar whose
-maximum rule LHS is within 1000 of `u16::MAX` overflows (panic in debug
-builds, wraparound in release builds, potentially onto the reserved EOF
-ID `SymbolId(0)`). Tracked in
-[#978](https://github.com/EffortlessMetrics/adze-swarm/issues/978) with
-reproduction witnesses; a full-domain allocation repair is in review but
-not yet landed. Until then, do not rely on helper IDs being disjoint from
-the rest of the symbol space, and do not use the `id > 1000` band as an
-auxiliary-symbol heuristic in new code.
+The allocator reserves `SymbolId(0)` for EOF and skips IDs occupied by
+rules, nested RHS symbols, tokens, externals, and grammar metadata. Its
+search starts at the highest occupied ID plus 1000 and walks upward. When
+that range is exhausted or starts beyond `u16::MAX`, it takes the lowest
+free nonzero ID. A helper can therefore have a low ID. The
+[allocation tests](../../ir/tests/normalize_helper_allocation_978.rs)
+cover collisions, sparse IDs and exhaustion
+([#978](https://github.com/EffortlessMetrics/adze-swarm/issues/978)).
 
 ### Rule names and production identity
 
-Normalization does **not** add entries to `Grammar::rule_names` for helper
-symbols, and every helper rule is created with `ProductionId(0)`; helper
-productions do not get unique production IDs today.
+Helper symbols do not receive entries in `Grammar::rule_names`. Each helper
+alternative gets a fresh `ProductionId` above the largest slot used by an
+existing rule. When a new slot would exceed `u16::MAX`, normalization
+returns `GrammarError::ProductionSpaceExhausted`.
 
-`ProductionId` is a grammar-local production slot that distinct rules may
-share. `RuleId` is the separate dense index of a rule in
-`Grammar::all_rules()` order, and `Grammar::production_ids` is the
-`RuleId -> ProductionId` map. On the builder path that map is currently
-left empty, so it is not yet an authoritative total map; giving it that
-contract is tracked in
-[#980](https://github.com/EffortlessMetrics/adze-swarm/issues/980).
+`RuleId` identifies a rule by its dense index in `Grammar::all_rules()`
+order. Rules with compatible field and alias metadata may share a production
+slot. The builder calls `refresh_production_ids()` to populate
+`Grammar::production_ids` with a `RuleId -> ProductionId` entry for every
+rule. Normalization rebuilds the same map after expansion. The
+[production identity tests](../../ir/tests/production_identity_normalize_980.rs)
+check fresh helper slots, map coverage and metadata sharing
+([#980](https://github.com/EffortlessMetrics/adze-swarm/issues/980)).
 
-### Positional metadata (known defect)
+### Positional fields and aliases
 
-**Current:** `Sequence` flattening changes the arity of a production, and
-positional metadata such as `Rule.fields` is copied unchanged.
+When `try_normalize` flattens a sequence, it tracks which output positions
+came from each input position. For example, `[Sequence(a, b), c]` becomes
+`[a, b, c]`. A field on `c` moves from index 1 to index 2. An alias on
+the same child moves with it. The alias vector for the parent production
+changes from `[None, Some("c")]` to `[None, None, Some("c")]`.
 
-**Known defect:** a field that designated the child after a flattened
-sequence silently designates a different child afterwards. Tracked in
-[#981](https://github.com/EffortlessMetrics/adze-swarm/issues/981); an
-origin-map repair is in review but not yet landed.
+Metadata on the sequence itself has different behavior. A field on
+`Sequence(a, b)` applies to both expanded children. An alias on that
+sequence would need a single target, so `try_normalize` returns
+`GrammarError::AliasOnExpandedSequence` and leaves the grammar unchanged.
+
+The [field tests](../../ir/tests/normalize_field_origins_981.rs) and
+[alias and field tests](../../ir/tests/compiler_integrity_1059_981.rs)
+check these cases in normalized IR. Downstream field and alias behavior
+is tracked in [#981](https://github.com/EffortlessMetrics/adze-swarm/issues/981).
 
 ## API Usage
 
-Normalization is infallible by signature; it does not return a `Result`.
+Use `try_normalize(&mut self) -> Result<Vec<Rule>, GrammarError>` to
+normalize a grammar in place. Success returns all normalized rules.
+On failure the caller receives a typed error and the grammar is unchanged.
+The legacy `normalize` method returns the rule vector on success and
+panics on a normalization error.
 
 ```rust
-use adze_ir::Grammar;
+use adze_ir::{Grammar, GrammarError, Rule};
 
-let mut grammar = create_grammar_with_complex_symbols();
-let all_rules: Vec<adze_ir::Rule> = grammar.normalize();
+fn normalized_rules(grammar: &mut Grammar) -> Result<Vec<Rule>, GrammarError> {
+    grammar.try_normalize()
+}
 ```
 
 FIRST/FOLLOW entry points in `adze-glr-core`:
@@ -90,9 +94,11 @@ FIRST/FOLLOW entry points in `adze-glr-core`:
 - `FirstFollowSets::compute_normalized(&mut Grammar)` normalizes the
   caller's grammar in place first.
 
-Both return `Result<FirstFollowSets, GLRError>` for set-computation
-failures (for example the checked-capacity failures guarded by
-[#982](https://github.com/EffortlessMetrics/adze-swarm/issues/982)).
+Both return `Result<FirstFollowSets, GLRError>` and propagate errors from
+normalization or set computation. To size its bitsets, FIRST/FOLLOW
+converts the largest symbol ID to `usize` before adding two. This keeps
+`SymbolId(u16::MAX)` representable in the sets
+([#982](https://github.com/EffortlessMetrics/adze-swarm/issues/982)).
 
 ### Idempotency
 
@@ -115,26 +121,38 @@ cargo test -p adze-ir --test normalization_doc_contract
 
 ## Error Handling
 
-`Grammar::normalize(&mut self) -> Vec<Rule>` cannot fail by signature.
-The one failure mode today is the helper-ID overflow described above,
-which panics (debug) or wraps (release) instead of returning an error;
-[#978](https://github.com/EffortlessMetrics/adze-swarm/issues/978) tracks
-making that a typed error. `FirstFollowSets::compute(&Grammar)` and
+`Grammar::try_normalize` returns a `GrammarError` and leaves the grammar
+unchanged on failure. For example, it returns `SymbolSpaceExhausted` when
+a helper needs a symbol ID and none is free, or `AliasOnExpandedSequence`
+when an alias targets a sequence that expands to two children. The legacy
+`Grammar::normalize(&mut self) -> Vec<Rule>` calls `try_normalize` and
+panics if it returns an error.
+
+`FirstFollowSets::compute(&Grammar)` and
 `compute_normalized(&mut Grammar)` return typed `GLRError`s for
 set-computation problems.
 
 ## Performance Considerations
 
-- Each complex symbol creates one helper rule with one to three
-  productions (`Choice` creates one production per alternative).
-- More rules mean larger parse tables, with equivalent accepted language.
-- Normalization runs at grammar-processing time, not per parse.
+- `Optional`, `Repeat`, and `RepeatOne` each add two productions per
+  helper. A `Choice` helper has one production per alternative.
+- Nested rewrites can add more productions on later passes. `RepeatOne`
+  copies its item into two alternatives, so a complex item can require
+  expansion in both.
+- Normalization runs at grammar-processing time, before parsing.
 
 ## Compatibility Notes
 
-- Grammars with only simple symbols are unchanged by normalization.
-- No identical-behavior guarantee is proved beyond the tested rewrites
-  above; in particular the helper-ID collision and positional-metadata
-  defects mean normalized output must not be assumed collision-free until
-  [#978](https://github.com/EffortlessMetrics/adze-swarm/issues/978) and
-  [#981](https://github.com/EffortlessMetrics/adze-swarm/issues/981) land.
+- A primitive RHS needs no rewrite and creates no helper. Normalization
+  still refreshes the rule-to-production map.
+- A successful rewrite alone does not validate every input symbol.
+  [#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)
+  tracks symbol validation and error propagation through callers.
+- The positional metadata tests above inspect normalized IR. Equivalence of
+  generated parsers requires separate evidence. For rules that share a
+  production slot, [#1060](https://github.com/EffortlessMetrics/adze-swarm/issues/1060)
+  tracks how parse tables and runtime consumers distinguish the rules.
+- The [API inventory](../status/API_STABILITY.md) lists `Grammar::normalize`
+  as Unstable and both FIRST/FOLLOW entry points above as Stable.
+  [Support tiers](../status/SUPPORT_TIERS.md) describe the parser behavior
+  covered by product tests.

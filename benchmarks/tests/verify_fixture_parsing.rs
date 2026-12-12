@@ -12,9 +12,6 @@ const JS_SMALL: &str = include_str!("../fixtures/javascript/small.js");
 const JS_MEDIUM: &str = include_str!("../fixtures/javascript/medium.js");
 const JS_LARGE: &str = include_str!("../fixtures/javascript/large.js");
 
-const ARITH_SMALL: &str = include_str!("../fixtures/arithmetic/small.expr");
-const ARITH_MEDIUM: &str = include_str!("../fixtures/arithmetic/medium.expr");
-const ARITH_LARGE: &str = include_str!("../fixtures/arithmetic/large.expr");
 const PARSE_BENCH_SOURCE: &str = include_str!("../benches/parse_bench.rs");
 const BENCHMARK_CARGO_TOML: &str = include_str!("../Cargo.toml");
 const BENCHMARK_README: &str = include_str!("../README.md");
@@ -231,19 +228,8 @@ fn verify_javascript_fixtures_do_not_parse_with_arithmetic_grammar() {
 
 #[test]
 fn verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar() {
-    for (label, source) in &[
-        ("small.expr", ARITH_SMALL),
-        ("medium.expr", ARITH_MEDIUM),
-        ("large.expr", ARITH_LARGE),
-    ] {
-        eprintln!("validating arithmetic benchmark fixture: {}", label);
-        let result = parse(source);
-        assert!(
-            result.is_ok(),
-            "arithmetic benchmark fixture {} failed to parse: {:?}",
-            label,
-            result
-        );
+    for fixture in &adze_benchmarks::arithmetic::FIXTURES {
+        fixture.validate();
     }
 }
 
