@@ -25,6 +25,9 @@ use serde::{Deserialize, Serialize};
 use crate::policy;
 use crate::release_graph;
 
+mod receipt_time;
+use receipt_time::{ReceiptTime, parse_timestamp};
+
 pub const SCHEMA_VERSION: &str = "1";
 pub const PACKET_KIND: &str = "promotion-packet";
 pub const PUBLIC_REPO_URL: &str = "https://github.com/EffortlessMetrics/adze.git";
@@ -160,7 +163,9 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
     ensure_candidate_distinct(&source_commit, &public_commit)?;
 
     let source_time_raw = git_output(root, &["log", "-1", "--format=%cI", &source_commit])?;
-    let source_time = parse_timestamp(&source_time_raw)
+    let source_time = source_time_raw
+        .trim()
+        .parse::<jiff::Timestamp>()
         .with_context(|| format!("parsing source commit timestamp {source_time_raw}"))?;
 
     let generation_time = jiff::Timestamp::now();
@@ -304,7 +309,7 @@ pub fn validate_receipt_at(
             receipt.name, receipt.timestamp_utc
         )
     })?;
-    if ts < source_time {
+    if ts < ReceiptTime::at(source_time) {
         bail!(
             "receipt `{}` is stale: timestamp {} predates source commit {} timestamp {}",
             receipt.name,
@@ -313,7 +318,7 @@ pub fn validate_receipt_at(
             source_time
         );
     }
-    if ts.duration_since(generation_time) > jiff::SignedDuration::from_hours(24) {
+    if ts > ReceiptTime::next_day(generation_time) {
         bail!(
             "receipt `{}` timestamp {} is more than 24h in the future relative to generation time {}",
             receipt.name,
@@ -569,23 +574,6 @@ pub fn parse_manifest_version(manifest: &str, workspace_version: Option<&str>) -
             .context("manifest inherits workspace version but workspace has none");
     }
     bail!("unsupported [package] version shape in manifest")
-}
-
-fn parse_timestamp(raw: &str) -> Result<jiff::Timestamp> {
-    let stamp = raw.trim();
-    // Temporal permits reduced precision, optional separators and zone
-    // annotations. Receipts require full seconds and an RFC 3339 offset.
-    let rfc3339 = regex::Regex::new(concat!(
-        r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ]",
-        r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?",
-        r"(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$",
-    ))?;
-    if !rfc3339.is_match(stamp) {
-        bail!("not an RFC3339 timestamp: {raw:?}");
-    }
-    stamp
-        .parse()
-        .with_context(|| format!("not an RFC3339 timestamp: {raw:?}"))
 }
 
 fn ensure_commit_available(root: &Path, sha: &str) -> Result<()> {
@@ -877,15 +865,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timestamp_requires_full_seconds_and_explicit_rfc3339_offset() {
+    fn test_timestamp_requires_full_seconds_and_explicit_rfc3339_offset() {
         let utc = parse_timestamp("2026-10-30T21:29:37.125Z").unwrap();
         for valid in [
             "2026-10-30T23:29:37.125+02:00",
             "2026-10-30 20:29:37.125-01:00",
             "2026-10-30t21:29:37.125z",
+            "2026-10-30T21:29:37.125000000999Z",
+            "2026-10-30T22:29:37.1250000001+01:00",
         ] {
             assert_eq!(parse_timestamp(valid).unwrap(), utc, "{valid}");
         }
+        assert_eq!(
+            parse_timestamp("2026-10-30T22:00:00.1234567890Z").unwrap(),
+            parse_timestamp("2026-10-30T22:00:00.123456789Z").unwrap(),
+        );
         for invalid in [
             "2026-10-30",
             "2026-10-30T21:29Z",
@@ -905,8 +899,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_receipt_leap_second_falls_between_last_second_and_midnight() {
+        let before = "2016-12-30T23:59:58Z".parse().unwrap();
+        let generation = "2016-12-30T23:59:59.5Z".parse().unwrap();
+        let midnight = "2017-01-01T00:00:00Z".parse().unwrap();
+        for stamp in ["2016-12-31T23:59:60.5Z", "2017-01-01T00:59:60.5+01:00"] {
+            let r = receipt(stamp, "docs/x.log");
+            let future = validate_receipt_at(&r, "abc123", before, generation).unwrap_err();
+            assert!(future.to_string().contains("24h"), "{future}");
+            let stale = validate_receipt_at(&r, "abc123", midnight, midnight).unwrap_err();
+            assert!(stale.to_string().contains("stale"), "{stale}");
+            validate_receipt_at(&r, "abc123", before, midnight).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_receipt_keeps_nanosecond_order_before_unix_epoch() {
+        let source = "1969-12-31T23:59:59.5Z".parse().unwrap();
+        for (stamp, accepted) in [
+            ("1969-12-31T23:59:59.4999999999Z", false),
+            ("1969-12-31T23:59:59.5000000001Z", true),
+            ("1970-01-01T23:59:59.5000000009Z", true),
+            ("1970-01-01T23:59:59.5000000010Z", false),
+        ] {
+            let r = receipt(stamp, "docs/x.log");
+            assert_eq!(
+                validate_receipt_at(&r, "abc123", source, source).is_ok(),
+                accepted,
+                "{stamp}"
+            );
+        }
+        assert!(parse_timestamp("9999-12-31T23:59:59-23:59").is_ok());
+    }
+
     fn source_time() -> jiff::Timestamp {
-        parse_timestamp("2026-10-30T21:29:37Z").expect("ts")
+        "2026-10-30T21:29:37Z".parse().expect("ts")
     }
 
     fn receipt(timestamp: &str, artifact: &str) -> Receipt {
@@ -1070,7 +1098,7 @@ mod tests {
     }
 
     fn gen_time() -> jiff::Timestamp {
-        parse_timestamp("2026-10-30T22:30:00Z").expect("gen")
+        "2026-10-30T22:30:00Z".parse().expect("gen")
     }
 
     #[test]

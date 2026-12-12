@@ -1108,7 +1108,7 @@ mod tests {
     }
 
     #[test]
-    fn expiry_includes_the_last_utc_day_and_rejects_malformed_dates() {
+    fn test_expiry_includes_the_last_utc_day_and_rejects_malformed_dates() {
         let today = jiff::civil::date(2026, 12, 31);
         assert!(!is_expired_on("2026-12-31", today));
         assert!(!is_expired_on("2027-01-01", today));
