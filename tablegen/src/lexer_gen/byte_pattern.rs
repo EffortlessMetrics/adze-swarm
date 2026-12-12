@@ -1,11 +1,13 @@
-//! Exact spellings whose generated matcher needs only the bounded input
+//! Token patterns whose generated matcher needs only the bounded input
 //! view. A match returns a byte length and never moves the shared cursor.
 
 use proc_macro2::TokenStream;
 use quote::quote;
+use regex_syntax::hir::{Class, HirKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum BytePattern {
+    AsciiClass { mask: u128, repeated: bool },
     LowerIdentifier,
     LowerWord,
     Alphanumeric,
@@ -29,15 +31,74 @@ impl BytePattern {
         }
     }
 
+    /// Lower a single ASCII class or a greedy run at generation time.
+    /// Let regex-syntax resolve ranges, escapes and set operations. Inspect
+    /// the entire expression so a compound pattern cannot become a prefix.
+    pub(super) fn ascii_class(regex: &str) -> Option<Self> {
+        if !regex.starts_with('[') || !(regex.ends_with(']') || regex.ends_with("]+")) {
+            return None;
+        }
+        let hir = regex_syntax::Parser::new().parse(regex).ok()?;
+        let (kind, repeated) = match hir.kind() {
+            HirKind::Repetition(rep) if rep.min == 1 && rep.max.is_none() && rep.greedy => {
+                (rep.sub.kind(), true)
+            }
+            kind => (kind, false),
+        };
+        let mut mask = 0u128;
+        match kind {
+            // The parser simplifies singleton classes to literal bytes.
+            HirKind::Literal(lit) if lit.0.len() == 1 && lit.0[0].is_ascii() => {
+                mask = 1u128 << lit.0[0];
+            }
+            HirKind::Class(Class::Unicode(class)) => {
+                for range in class.iter() {
+                    if !range.end().is_ascii() {
+                        return None;
+                    }
+                    for byte in range.start() as u8..=range.end() as u8 {
+                        mask |= 1u128 << byte;
+                    }
+                }
+            }
+            _ => return None,
+        }
+        (mask != 0).then_some(Self::AsciiClass { mask, repeated })
+    }
+
     pub(super) fn max_length(self) -> usize {
         match self {
-            Self::Alphanumeric => 1,
+            Self::Alphanumeric
+            | Self::AsciiClass {
+                repeated: false, ..
+            } => 1,
             _ => usize::MAX,
         }
     }
 
     pub(super) fn generate(self) -> TokenStream {
         match self {
+            Self::AsciiClass { mask, repeated } => {
+                // A class may contain NUL, which is also the byte reader's
+                // EOF sentinel. Check the actual input bound before reading.
+                let limit = if repeated {
+                    quote! { remaining }
+                } else {
+                    quote! { remaining.min(1) }
+                };
+                quote! {
+                    let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+                    let mut len = 0usize;
+                    while len < #limit {
+                        let byte = lexer_byte_at_rel(lexer, len);
+                        if byte >= 128 || (#mask & (1u128 << byte)) == 0 {
+                            break;
+                        }
+                        len += 1;
+                    }
+                    (len > 0).then_some(len)
+                }
+            }
             Self::Alphanumeric => quote! {
                 (lexer_byte_at_rel(lexer, 0) as u8).is_ascii_alphanumeric().then_some(1usize)
             },
@@ -103,6 +164,55 @@ impl BytePattern {
                     (len > 0).then_some(len)
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ascii_classes_lower_exact_sets_and_lengths() {
+        for (regex, expected, repeated) in [
+            (r"[A-Z]+", b"ABCDEFGHIJKLMNOPQRSTUVWXYZ".as_slice(), true),
+            (r"[a-cX-Z]", b"abcXYZ", false),
+            (r"[-a-c_]+", b"-abc_", true),
+            (r"[\]\-\\]", b"]-\\", false),
+            (r"[[a-f]&&[c-z]]+", b"cdef", true),
+            (r"[\x00-\x02\x7f]", b"\0\x01\x02\x7f", false),
+            (r"[x]", b"x", false),
+            (r"[0-9a-f]+", b"0123456789abcdef", true),
+        ] {
+            let mask = expected.iter().fold(0u128, |mask, b| mask | 1u128 << b);
+            let class = BytePattern::ascii_class(regex).unwrap();
+            assert_eq!(class, BytePattern::AsciiClass { mask, repeated }, "{regex}");
+            assert_eq!(class.max_length(), if repeated { usize::MAX } else { 1 });
+        }
+    }
+
+    #[test]
+    fn test_ascii_classes_reject_non_ascii_nullable_and_compound_patterns() {
+        for regex in [
+            r"[^\n]",
+            r"[A-Za-zé]",
+            r"[\d]+",
+            r"[\x80]",
+            r"[X]*",
+            r"[a]?",
+            r"[a-z]{1,3}",
+            r"[ab]+?",
+            r"[a][b]",
+            r"[a]|[b]+",
+            r"[a-z]+[0-9]+",
+            r"[z-a]",
+            r"[a&&b]",
+            r"[]",
+            r"[",
+            r"",
+            r"\w+",
+        ] {
+            assert_eq!(BytePattern::ascii_class(regex), None, "{regex}");
         }
     }
 }
