@@ -319,6 +319,29 @@ mod tests {
     }
 
     #[test]
+    fn fixed_mode_bridge_respects_an_empty_mode_table() {
+        use crate::glr_streaming_lex_contract::fixed_mode_bridge_lex_mode;
+
+        // Keep the pointer non-null so the length check alone must prevent
+        // the sentinel from being read as the first mode.
+        let modes = [TSLexState {
+            lex_state: 7,
+            external_lex_state: 3,
+        }];
+        let mut language = TSLanguage {
+            state_count: 0,
+            lex_modes: modes.as_ptr(),
+            ..stub_language(None)
+        };
+        let empty = fixed_mode_bridge_lex_mode(&language);
+        assert_eq!((empty.lex_state, empty.external_lex_state), (0, 0));
+
+        language.state_count = 1;
+        let first = fixed_mode_bridge_lex_mode(&language);
+        assert_eq!((first.lex_state, first.external_lex_state), (7, 3));
+    }
+
+    #[test]
     fn internal_adapter_lexes_at_position_with_supplied_mode() {
         let language = stub_language(Some(stub_lex_fn));
         let token = lex_generated_internal_at(
