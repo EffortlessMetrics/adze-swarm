@@ -142,8 +142,8 @@ fn leaf_actions(actions: &[Action]) -> impl Iterator<Item = &Action> {
         loop {
             match current.next() {
                 Some(Action::Fork(branches)) => {
-                if !current.as_slice().is_empty() {
-                    parents.push(current.clone());
+                    if !current.as_slice().is_empty() {
+                        parents.push(current.clone());
                     }
                     current = branches.iter();
                 }
