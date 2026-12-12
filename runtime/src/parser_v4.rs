@@ -1039,25 +1039,29 @@ impl Parser {
 
     /// Get the goto state for a non-terminal after a reduce
     fn get_goto_state(&self, from_state: StateId, symbol: SymbolId) -> Result<StateId> {
-        // For now, return a default state
-        // A real implementation would look up the goto table
-        // Since we don't have a proper goto table yet, we'll use a simple heuristic
-
-        // If we have a goto table, use it
-        if !self.parse_table.goto_table.is_empty() {
-            let state_idx = from_state.0 as usize;
-            let symbol_idx = symbol.0 as usize;
-
-            if state_idx < self.parse_table.goto_table.len() {
-                let state_gotos = &self.parse_table.goto_table[state_idx];
-                if symbol_idx < state_gotos.len() {
-                    // The goto table contains StateId values
-                    return Ok(state_gotos[symbol_idx]);
-                }
-            }
+        if let Some(target) = self.parse_table.goto(from_state, symbol) {
+            return Ok(target);
+        }
+        // Older hand-built tables use direct symbol columns without
+        // supplying a nonterminal map or setting the layout flag.
+        if self.parse_table.nonterminal_to_index.is_empty()
+            && let Some(&target) = self
+                .parse_table
+                .goto_table
+                .get(usize::from(from_state.0))
+                .and_then(|row| row.get(usize::from(symbol.0)))
+            && target.0 != u16::MAX
+        {
+            return Ok(target);
         }
 
-        // Fallback: use nonterminal_to_index to find the NT column
+        // A missing entry in a separate GOTO table is authoritative.
+        // An ACTION column at the same offset can be an unrelated terminal.
+        if !self.parse_table.goto_table.is_empty() {
+            bail!("No goto for NT {:?} in state {}", symbol, from_state.0);
+        }
+
+        // Legacy combined tables store GOTO transitions as shifts.
         let row = from_state.0 as usize;
         let col = *self
             .parse_table
@@ -1561,15 +1565,10 @@ impl Parser {
     /// Get goto state for a given state and symbol
     #[allow(dead_code)]
     fn get_goto_for_state(&self, state: usize, symbol: SymbolId) -> Result<usize> {
-        if state < self.parse_table.goto_table.len()
-            && let Some(&symbol_idx) = self.parse_table.symbol_to_index.get(&symbol)
-            && symbol_idx < self.parse_table.goto_table[state].len()
-        {
-            let goto_state = self.parse_table.goto_table[state][symbol_idx];
-            if goto_state != StateId(0) {
-                // 0 typically means no transition
-                return Ok(goto_state.0 as usize);
-            }
+        let from = StateId(u16::try_from(state)?);
+        let target = self.get_goto_state(from, symbol)?;
+        if target != StateId(0) {
+            return Ok(usize::from(target.0));
         }
         bail!(
             "No goto action for symbol {:?} in state {} (goto table has {} states)",
@@ -1700,6 +1699,25 @@ mod tests {
     use crate::scanners::IndentationScanner;
     use std::cell::RefCell;
     use std::ffi::c_void;
+
+    #[test]
+    fn missing_goto_cannot_borrow_a_terminal_shift() {
+        let lhs = SymbolId(10);
+        let mut table = ParseTable {
+            goto_indexing: adze_glr_core::GotoIndexing::DirectSymbolId,
+            goto_table: vec![vec![StateId(u16::MAX); 11]],
+            nonterminal_to_index: [(lhs, 1)].into(),
+            action_table: vec![vec![vec![], vec![Action::Shift(StateId(2))]]],
+            ..ParseTable::default()
+        };
+        let parser = Parser::new(Grammar::default(), table.clone(), "separate".into());
+        assert!(parser.get_goto_state(StateId(0), lhs).is_err());
+        // Legacy combined tables explicitly encode GOTOs as shifts.
+        table.goto_table.clear();
+        table.goto_indexing = adze_glr_core::GotoIndexing::NonterminalMap;
+        let legacy = Parser::new(Grammar::default(), table, "combined".into());
+        assert_eq!(legacy.get_goto_state(StateId(0), lhs).unwrap(), StateId(2));
+    }
 
     thread_local! {
         static MINIMAL_CUSTOM_LEXER_LANGUAGE: RefCell<Option<Box<TSLanguage>>> =

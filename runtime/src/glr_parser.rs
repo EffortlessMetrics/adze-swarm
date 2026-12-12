@@ -333,14 +333,7 @@ impl GLRParser {
     /// Get the goto state for a nonterminal after a reduction
     #[inline]
     fn goto_next_state(&self, state: StateId, lhs: SymbolId) -> Option<StateId> {
-        let row = self.table.goto_table.get(state.0 as usize)?;
-        let col = match self.table.goto_indexing {
-            adze_glr_core::GotoIndexing::NonterminalMap => {
-                *self.table.nonterminal_to_index.get(&lhs)?
-            }
-            adze_glr_core::GotoIndexing::DirectSymbolId => lhs.0 as usize,
-        };
-        row.get(col).copied().filter(|&s| s.0 != 0)
+        self.table.goto(state, lhs).filter(|s| s.0 != 0)
     }
 
     /// Get the start symbol from the grammar
@@ -2058,85 +2051,72 @@ impl GLRParser {
                     // Check if we can reduce by this rule
                     match self.can_reduce(&current_stack, rule) {
                         Ok(true) => {
-                            // After reduction, we need to find the goto state
-                            // First get the state we'll be in after popping the RHS symbols
-                            let base_state_idx = if current_stack.states.len() > rule.rhs.len() {
-                                current_stack.states
-                                    [current_stack.states.len() - rule.rhs.len() - 1]
-                                    .0 as usize
-                            } else {
-                                0
-                            };
+                            let base = current_stack
+                                .states
+                                .iter()
+                                .rev()
+                                .nth(rule.rhs.len())
+                                .copied()
+                                .unwrap_or(StateId(0));
+                            if let Some(goto_state) = self.goto_next_state(base, rule.lhs) {
+                                has_reduction = true;
 
-                            // Get the nonterminal index for the LHS non-terminal
-                            if let Some(&lhs_idx) = self.table.nonterminal_to_index.get(&rule.lhs) {
-                                // Look up the goto state
-                                if base_state_idx < self.table.goto_table.len()
-                                    && lhs_idx < self.table.goto_table[base_state_idx].len()
-                                {
-                                    let goto_state = self.table.goto_table[base_state_idx][lhs_idx];
-                                    if goto_state.0 != 0 {
-                                        // Valid goto state
-                                        has_reduction = true;
+                                // Perform the reduction
+                                let mut reduced_stack = current_stack.clone();
+                                let children: Vec<Arc<Subtree>> = (0..rule.rhs.len())
+                                    .filter_map(|_| reduced_stack.nodes.pop())
+                                    .collect::<Vec<_>>()
+                                    .into_iter()
+                                    .rev()
+                                    .collect();
 
-                                        // Perform the reduction
-                                        let mut reduced_stack = current_stack.clone();
-                                        let children: Vec<Arc<Subtree>> = (0..rule.rhs.len())
-                                            .filter_map(|_| reduced_stack.nodes.pop())
-                                            .collect::<Vec<_>>()
-                                            .into_iter()
-                                            .rev()
-                                            .collect();
-
-                                        // Also pop the corresponding states
-                                        for _ in 0..rule.rhs.len() {
-                                            reduced_stack.states.pop();
-                                        }
-
-                                        // Create new subtree for the reduction
-                                        let byte_range = if let (Some(first), Some(last)) =
-                                            (children.first(), children.last())
-                                        {
-                                            first.node.byte_range.start..last.node.byte_range.end
-                                        } else {
-                                            0..0 // Empty production
-                                        };
-
-                                        let node = SubtreeNode {
-                                            symbol_id: rule.lhs,
-                                            is_error: false,
-                                            byte_range,
-                                        };
-
-                                        let dynamic_prec = rule
-                                            .precedence
-                                            .map(|p| match p {
-                                                PrecedenceKind::Static(prec) => prec as i32,
-                                                PrecedenceKind::Dynamic(idx) => {
-                                                    // For dynamic precedence, use child's precedence
-                                                    let idx_usize = idx as usize;
-                                                    if idx_usize < children.len() {
-                                                        children[idx_usize].dynamic_prec
-                                                    } else {
-                                                        0
-                                                    }
-                                                }
-                                            })
-                                            .unwrap_or(0);
-
-                                        let parent = Arc::new(Subtree::with_dynamic_prec(
-                                            node,
-                                            children,
-                                            dynamic_prec,
-                                        ));
-
-                                        // Push the new subtree
-                                        reduced_stack.push(goto_state, parent);
-
-                                        // Continue reducing from this new state
-                                        work_list.push(reduced_stack);
-                                    }
+                                // Also pop the corresponding states
+                                for _ in 0..rule.rhs.len() {
+                                    reduced_stack.states.pop();
                                 }
+
+                                // Create new subtree for the reduction
+                                let byte_range = if let (Some(first), Some(last)) =
+                                    (children.first(), children.last())
+                                {
+                                    first.node.byte_range.start..last.node.byte_range.end
+                                } else {
+                                    0..0 // Empty production
+                                };
+
+                                let node = SubtreeNode {
+                                    symbol_id: rule.lhs,
+                                    is_error: false,
+                                    byte_range,
+                                };
+
+                                let dynamic_prec = rule
+                                    .precedence
+                                    .map(|p| match p {
+                                        PrecedenceKind::Static(prec) => prec as i32,
+                                        PrecedenceKind::Dynamic(idx) => {
+                                            // For dynamic precedence, use child's precedence
+                                            let idx_usize = idx as usize;
+                                            if idx_usize < children.len() {
+                                                children[idx_usize].dynamic_prec
+                                            } else {
+                                                0
+                                            }
+                                        }
+                                    })
+                                    .unwrap_or(0);
+
+                                let parent = Arc::new(Subtree::with_dynamic_prec(
+                                    node,
+                                    children,
+                                    dynamic_prec,
+                                ));
+
+                                // Push the new subtree
+                                reduced_stack.push(goto_state, parent);
+
+                                // Continue reducing from this new state
+                                work_list.push(reduced_stack);
                             }
                         }
                         Ok(false) => {
