@@ -96,12 +96,35 @@ fn arithmetic_numbers_are_named_and_operators_are_anonymous() {
         let operator = expression.child(1).expect("infix operator");
         assert_eq!(operator.kind(), op);
         assert!(!operator.is_named());
+        assert!(!operator.is_extra());
         for (index, text) in ["1", "2"].into_iter().enumerate() {
             let operand = expression.named_child(index).expect("operand");
             assert_eq!(operand.named_child_count(), 1);
             let number = operand.named_child(0).expect("number token");
             assert_eq!(number.kind(), "number");
+            assert!(!number.is_extra());
             assert_eq!(number.text(source.as_bytes()), text);
         }
+    }
+}
+
+#[test]
+fn arithmetic_extras_match_the_hidden_whitespace_declaration() {
+    let lang = adze_example::ts_langs::arithmetic();
+    let whitespace = symbol_named(&lang, "_whitespace");
+    assert_eq!(lang.table.extras, [whitespace]);
+    assert_eq!(lang.grammar.extras, [whitespace]);
+    assert_eq!(lang.table.grammar.extras, [whitespace]);
+    assert!(!lang.node_kind_is_named(whitespace.0));
+    assert!(!lang.node_kind_is_visible(whitespace.0));
+    for metadata in &lang.table.symbol_metadata {
+        let expected = metadata.symbol_id == whitespace;
+        assert_eq!(metadata.is_extra, expected, "{}", metadata.name);
+        assert_eq!(
+            lang.table.is_extra(metadata.symbol_id),
+            expected,
+            "{}",
+            metadata.name
+        );
     }
 }
