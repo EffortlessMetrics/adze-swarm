@@ -118,41 +118,37 @@ fn parse_with_grammar(grammar: &Grammar, input: &str) -> Option<Arc<Subtree>> {
 }
 
 #[test]
-#[ignore = "Epsilon integration needs more work"]
 fn test_epsilon_productions() {
-    let grammar = create_epsilon_grammar();
-
-    // Test 1: "ab" - both optionals are empty
-    let tree = parse_with_grammar(&grammar, "ab");
-    assert!(
-        tree.is_some(),
-        "Failed to parse 'ab' with epsilon productions"
-    );
-
-    // Test 2: "aab" - first optional is 'a', second is empty
-    let tree = parse_with_grammar(&grammar, "aab");
-    assert!(
-        tree.is_some(),
-        "Failed to parse 'aab' with epsilon productions"
-    );
-
-    // Test 3: "aabb" - both optionals are 'a'
-    let tree = parse_with_grammar(&grammar, "aabb");
-    assert!(
-        tree.is_some(),
-        "Failed to parse 'aabb' with epsilon productions"
-    );
-
-    // Test 4: "aaab" - first optional is 'a', second is 'a'
-    let tree = parse_with_grammar(&grammar, "aaab");
-    assert!(
-        tree.is_some(),
-        "Failed to parse 'aaab' with epsilon productions"
-    );
+    for empty in [vec![], vec![Symbol::Epsilon]] {
+        let mut grammar = create_epsilon_grammar();
+        grammar.rules.get_mut(&SymbolId(11)).unwrap()[1].rhs = empty;
+        // S → Optional a Optional b, Optional → a | ε. There is exactly
+        // one b, even when both optional children consume an a.
+        for input in ["ab", "aab", "aaab"] {
+            let tree = parse_with_grammar(&grammar, input).expect("valid optional children");
+            assert_eq!(tree.node.symbol_id, SymbolId(10));
+            assert_eq!(tree.node.byte_range, 0..input.len());
+            let mut offset = 0;
+            let expected = [SymbolId(11), SymbolId(1), SymbolId(11), SymbolId(2)];
+            assert_eq!(tree.children.len(), expected.len());
+            for (edge, symbol) in tree.children.iter().zip(expected) {
+                let child = &edge.subtree;
+                assert_eq!(child.node.symbol_id, symbol);
+                let width = if symbol == SymbolId(11) {
+                    child.children.len()
+                } else {
+                    1
+                };
+                assert_eq!(child.node.byte_range, offset..offset + width);
+                offset += width;
+            }
+            assert_eq!(offset, input.len());
+        }
+        assert!(parse_with_grammar(&grammar, "aabb").is_none());
+    }
 }
 
 #[test]
-#[ignore = "Epsilon integration needs more work"]
 fn test_multiple_epsilon_paths() {
     let mut grammar = Grammar::new("multi_epsilon".to_string());
 
@@ -262,9 +258,7 @@ fn test_multiple_epsilon_paths() {
     assert!(tree.is_some(), "Failed to parse 'xx' with A→x, B→x");
 }
 
-#[test]
-#[ignore = "Epsilon integration needs more work"]
-fn test_epsilon_with_recursion() {
+fn list_grammar() -> Grammar {
     let mut grammar = Grammar::new("epsilon_recursion".to_string());
 
     // Token 'a'
@@ -311,7 +305,12 @@ fn test_epsilon_with_recursion() {
         });
 
     grammar.set_start_symbol(list_id);
+    grammar
+}
 
+#[test]
+fn test_epsilon_with_recursion() {
+    let grammar = list_grammar();
     // Test parsing
     let tree = parse_with_grammar(&grammar, "");
     assert!(tree.is_some(), "Failed to parse empty list");
@@ -321,4 +320,174 @@ fn test_epsilon_with_recursion() {
 
     let tree = parse_with_grammar(&grammar, "aaa");
     assert!(tree.is_some(), "Failed to parse multi-element list");
+}
+
+#[test]
+fn eof_cannot_borrow_an_empty_reduction_from_a_different_column() {
+    use adze_glr_core::Action;
+    use adze_ir::RuleId;
+
+    let mut grammar = create_epsilon_grammar();
+    // S → Optional, Optional → a | ε
+    grammar.rules.get_mut(&SymbolId(10)).unwrap()[0]
+        .rhs
+        .truncate(1);
+    assert!(parse_with_grammar(&grammar, "").is_some());
+    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &first_follow).unwrap();
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    let other = table.symbol_to_index[&SymbolId(1)];
+    let mut epsilon = std::mem::take(&mut table.action_table[0][eof]);
+    assert_eq!(epsilon, [Action::Reduce(RuleId(2))]);
+    table.action_table[0][other].append(&mut epsilon);
+    let mut parser = GLRParser::new(table, grammar);
+    parser.process_eof(0);
+    assert!(parser.finish().is_err());
+}
+
+#[test]
+fn eof_closes_a_long_right_recursive_list() {
+    // Unlike List → List a, List → a List must reduce once per item on
+    // the same EOF lookahead. Each reduction makes strict progress.
+    let mut grammar = list_grammar();
+    grammar.rules.get_mut(&SymbolId(10)).unwrap()[0]
+        .rhs
+        .reverse();
+    for len in [0, 1, 62, 63, 64, 257] {
+        let root = parse_with_grammar(&grammar, &"a".repeat(len))
+            .unwrap_or_else(|| panic!("failed to close list of length {len}"));
+        let mut list = root.as_ref();
+        for offset in 0..len {
+            assert_eq!(list.node.symbol_id, SymbolId(10));
+            assert_eq!(list.node.byte_range, offset..len);
+            let [item, tail] = list.children.as_slice() else {
+                panic!("expected an item and the remaining list");
+            };
+            assert_eq!(item.subtree.node.symbol_id, SymbolId(1));
+            assert_eq!(item.subtree.node.byte_range, offset..offset + 1);
+            list = &tail.subtree;
+        }
+        assert_eq!(list.node.symbol_id, SymbolId(10));
+        assert_eq!(list.node.byte_range, len..len);
+        assert!(list.children.is_empty());
+    }
+}
+
+#[test]
+fn eof_closes_long_acyclic_unary_chains() {
+    // Each production has one child. A fixed reduction budget must not
+    // truncate a chain that advances to a different state on every step.
+    let mut grammar = list_grammar();
+    grammar.rules.clear();
+    for i in 10..106 {
+        let lhs = SymbolId(i);
+        let child = if i == 105 {
+            Symbol::Terminal(SymbolId(1))
+        } else {
+            Symbol::NonTerminal(SymbolId(i + 1))
+        };
+        grammar.rule_names.insert(lhs, format!("Layer{i}"));
+        grammar.rules.insert(
+            lhs,
+            vec![Rule {
+                lhs,
+                rhs: vec![child],
+                precedence: None,
+                associativity: None,
+                production_id: ProductionId(i - 10),
+                fields: vec![],
+            }],
+        );
+    }
+    let root = parse_with_grammar(&grammar, "a").expect("96 unary productions");
+    let mut node = root.as_ref();
+    for id in 10..106 {
+        assert_eq!(node.node.symbol_id, SymbolId(id));
+        assert_eq!(node.node.byte_range, 0..1);
+        assert_eq!(node.children.len(), 1);
+        node = &node.children[0].subtree;
+    }
+    assert_eq!(node.node.symbol_id, SymbolId(1));
+    assert!(node.children.is_empty());
+}
+
+#[test]
+fn shared_nullable_suffix_closes_each_distinct_prefix() {
+    use adze_ir::builder::GrammarBuilder;
+
+    // The two reductions of 'a' have different prefixes, then move to the
+    // same state on 'b'. Both need the same Opt -> ε action at the same byte.
+    let grammar = GrammarBuilder::new("shared_suffix")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("Root", vec!["Left", "Tail"])
+        .rule("Root", vec!["Right", "Tail"])
+        .rule("Left", vec!["a"])
+        .rule("Right", vec!["a"])
+        .rule("Tail", vec!["b", "Opt"])
+        .rule("Opt", vec![])
+        .start("Root")
+        .build();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let mut parser = GLRParser::new(table, grammar.clone());
+    let mut lexer = GLRLexer::new(&grammar, "ab".to_owned()).unwrap();
+    for token in lexer.tokenize_all() {
+        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
+    }
+    parser.process_eof(2);
+    let roots = parser.finish_all_alternatives().unwrap();
+    let mut names = Vec::new();
+    for root in roots {
+        assert_eq!(root.node.byte_range, 0..2);
+        let [prefix, tail] = root.children.as_slice() else {
+            panic!("expected prefix and Tail")
+        };
+        names.push(grammar.rule_names[&prefix.subtree.node.symbol_id].as_str());
+        assert_eq!(prefix.subtree.node.byte_range, 0..1);
+        let [b, opt] = tail.subtree.children.as_slice() else {
+            panic!("expected b and Opt")
+        };
+        assert_eq!(b.subtree.node.byte_range, 1..2);
+        assert_eq!(opt.subtree.node.byte_range, 2..2);
+        assert!(opt.subtree.children.is_empty());
+    }
+    names.sort_unstable();
+    assert_eq!(names, ["Left", "Right"]);
+}
+
+#[test]
+fn unary_self_cycle_cannot_accept_or_hang() {
+    use adze_glr_core::Action;
+    use adze_ir::RuleId;
+    let mut grammar = list_grammar();
+    let rules = grammar.rules.get_mut(&SymbolId(10)).unwrap();
+    rules.remove(1);
+    rules[0].rhs.remove(0); // List -> a
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let end = table.goto(table.initial_state, SymbolId(10)).unwrap();
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    table.action_table[usize::from(end.0)][eof] = vec![Action::Reduce(RuleId(0))];
+    let mut parser = GLRParser::new(table, grammar);
+    parser.process_token(SymbolId(1), "a", 0);
+    parser.process_eof(1);
+    assert!(parser.finish().is_err());
+}
+
+#[test]
+fn distinct_empty_slots_do_not_share_a_reduction_budget() {
+    use adze_ir::builder::GrammarBuilder;
+
+    let grammar = GrammarBuilder::new("empty_slots")
+        .rule("Root", vec!["Empty"; 96])
+        .rule("Empty", vec![])
+        .start("Root")
+        .build();
+    let root = parse_with_grammar(&grammar, "").expect("all empty slots");
+    assert_eq!(root.children.len(), 96);
+    for child in &root.children {
+        assert_eq!(grammar.rule_names[&child.subtree.node.symbol_id], "Empty");
+        assert_eq!(child.subtree.node.byte_range, 0..0);
+    }
 }

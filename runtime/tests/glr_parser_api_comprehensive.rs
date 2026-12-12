@@ -753,3 +753,55 @@ fn parse_result_no_error_nodes_on_valid_input() {
         "valid parse should have no error nodes"
     );
 }
+
+fn assert_unfinished(parser: &GLRParser) {
+    assert!(parser.finish().is_err(), "unexpected complete tree");
+    assert!(
+        parser.finish_all_alternatives().is_err(),
+        "unexpected complete alternatives"
+    );
+    assert!(
+        parser.finish_ambiguity_summary().is_err(),
+        "unexpected complete summary"
+    );
+}
+
+#[test]
+fn completion_requires_this_parses_eof_after_reset() {
+    let g = arithmetic_grammar();
+    let number = *g.tokens.iter().find(|(_, t)| t.name == "NUMBER").unwrap().0;
+    let mut parser = GLRParser::new(build_table(&g), g);
+    parser.process_token(number, "1", 0);
+    parser.process_eof(1);
+    let root = parser.finish().unwrap().node.symbol_id;
+    assert_ne!(root, number);
+
+    parser.reset();
+    parser.process_token(number, "2", 0);
+    assert_unfinished(&parser);
+    parser.process_eof(1);
+    assert_eq!(parser.finish().unwrap().node.symbol_id, root);
+}
+
+#[test]
+fn completion_requires_eof_even_for_zero_width_tokens() {
+    let g = arithmetic_grammar();
+    let number = *g.tokens.iter().find(|(_, t)| t.name == "NUMBER").unwrap().0;
+    let mut parser = GLRParser::new(build_table(&g), g);
+    parser.process_token(number, "", 0);
+    assert_unfinished(&parser);
+}
+
+#[test]
+fn completion_rejects_a_token_that_overflows_its_byte_range() {
+    let g = arithmetic_grammar();
+    let number = *g.tokens.iter().find(|(_, t)| t.name == "NUMBER").unwrap().0;
+    let mut parser = GLRParser::new(build_table(&g), g);
+    parser.process_token(number, "1", usize::MAX);
+    parser.process_eof(0);
+    assert_unfinished(&parser);
+    parser.reset();
+    parser.process_token(number, "1", 0);
+    parser.process_eof(1);
+    assert_eq!(parser.finish().unwrap().node.byte_range, 0..1);
+}

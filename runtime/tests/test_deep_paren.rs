@@ -14,7 +14,6 @@ mod subtree;
 
 use glr_lexer::GLRLexer;
 use glr_parser::GLRParser;
-use std::sync::Arc;
 
 fn create_simple_grammar() -> Grammar {
     let mut grammar = Grammar::new("simple".to_string());
@@ -57,7 +56,7 @@ fn create_simple_grammar() -> Grammar {
 
     // Rules
     // Rule 1: expr → number
-    grammar.rules.entry(SymbolId(20)).or_default().push(Rule {
+    grammar.add_rule(Rule {
         lhs: expr_id,
         rhs: vec![Symbol::Terminal(num_id)],
         precedence: None,
@@ -67,7 +66,7 @@ fn create_simple_grammar() -> Grammar {
     });
 
     // Rule 2: expr → ( expr )
-    grammar.rules.entry(SymbolId(21)).or_default().push(Rule {
+    grammar.add_rule(Rule {
         lhs: expr_id,
         rhs: vec![
             Symbol::Terminal(lparen_id),
@@ -85,73 +84,42 @@ fn create_simple_grammar() -> Grammar {
 }
 
 #[test]
-#[ignore = "GLR parser issue with simple grammar - needs investigation"]
 fn test_very_deep_parentheses() {
     let grammar = create_simple_grammar();
     let first_follow = FirstFollowSets::compute(&grammar).unwrap();
     let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-    // Test various depths
-    let depths = vec![1, 5, 10, 20, 50, 100, 200, 500];
-
-    for depth in depths {
-        // Build input string with 'depth' nested parentheses
-        let mut input = String::new();
-        for _ in 0..depth {
-            input.push('(');
-        }
-        input.push('1');
-        for _ in 0..depth {
-            input.push(')');
-        }
-
-        println!(
-            "\nTesting depth {}: {}",
-            depth,
-            if input.len() > 20 {
-                format!("{}...{}", &input[..10], &input[input.len() - 10..])
-            } else {
-                input.clone()
-            }
-        );
-
-        // Create parser for new parse
+    for depth in [1, 5, 10, 20, 50, 100, 200, 500] {
+        let input = format!("{}1{}", "(".repeat(depth), ")".repeat(depth));
         let mut parser = GLRParser::new(parse_table.clone(), grammar.clone());
-        let mut lexer = GLRLexer::new(&grammar, input.to_string()).unwrap();
+        let mut lexer = GLRLexer::new(&grammar, input.clone()).unwrap();
         let tokens = lexer.tokenize_all();
-
-        println!("Token count: {}", tokens.len());
-
-        // Process tokens
+        assert_eq!(tokens.len(), input.len());
         for token in &tokens {
             parser.process_token(token.symbol_id, &token.text, token.byte_offset);
         }
-
         parser.process_eof(input.len());
 
-        let result = parser.finish();
-        match result {
-            Ok(tree) => {
-                // Count actual depth
-                let mut max_depth = 0;
-                count_depth(&tree, 0, &mut max_depth);
-                println!("✓ Parse succeeded! Tree depth: {}", max_depth);
-            }
-            Err(e) => {
-                println!("✗ Parse FAILED at depth {}: {:?}", depth, e);
-                panic!(
-                    "Failed to parse deeply nested parentheses at depth {}",
-                    depth
-                );
-            }
+        let root = parser.finish().unwrap();
+        let mut expr = &root;
+        for left in 0..depth {
+            let right = input.len() - left - 1;
+            assert_eq!(expr.node.symbol_id, SymbolId(10));
+            assert_eq!(expr.node.byte_range, left..right + 1);
+            let [open, inner, close] = expr.children.as_slice() else {
+                panic!("expected three children at level {left} of {depth}");
+            };
+            assert_eq!(open.subtree.node.symbol_id, SymbolId(2));
+            assert_eq!(open.subtree.node.byte_range, left..left + 1);
+            assert_eq!(close.subtree.node.symbol_id, SymbolId(3));
+            assert_eq!(close.subtree.node.byte_range, right..right + 1);
+            expr = &inner.subtree;
         }
-    }
-}
-
-fn count_depth(tree: &Arc<subtree::Subtree>, current: usize, max: &mut usize) {
-    if current > *max {
-        *max = current;
-    }
-    for edge in &tree.children {
-        count_depth(&edge.subtree, current + 1, max);
+        assert_eq!(expr.node.symbol_id, SymbolId(10));
+        assert_eq!(expr.node.byte_range, depth..depth + 1);
+        assert_eq!(expr.children.len(), 1);
+        let number = &expr.children[0].subtree;
+        assert_eq!(number.node.symbol_id, SymbolId(1));
+        assert_eq!(number.node.byte_range, depth..depth + 1);
+        assert!(number.children.is_empty());
     }
 }
