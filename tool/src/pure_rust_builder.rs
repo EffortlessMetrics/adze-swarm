@@ -9,7 +9,6 @@ use adze_ir::{Grammar, ProductionId, Rule, Symbol};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 #[cfg(not(debug_assertions))]
@@ -272,6 +271,7 @@ pub fn build_parser_from_grammar_js(
 
     // Build the parser
     build_parser(grammar, options)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
 }
 
 /// Build a parser for all grammars in a crate
@@ -296,37 +296,29 @@ fn build_crate_grammars(
     grammars: Vec<Value>,
     options: BuildOptions,
 ) -> Result<Vec<BuildResult>> {
-    let mut results = Vec::new();
-
-    // Debug: write to file
-    if cfg!(debug_assertions)
-        && let Ok(mut f) = std::fs::File::create("/tmp/adze_grammars.txt")
-    {
-        writeln!(
-            f,
-            "Found {} grammars from {}",
-            grammars.len(),
-            root_file.display()
-        )
-        .ok();
-    }
-
-    for grammar_json in grammars {
-        // Convert serde_json::Value to string
-        let grammar_json_str = serde_json::to_string(&grammar_json)?;
-        let result = build_parser_from_json(grammar_json_str, options.clone())?;
-        results.push(result);
-    }
-
-    Ok(results)
+    // Validate every module first. An unsupported declaration in the last
+    // module must not replace the working parser for the first one.
+    let declarations = grammars
+        .iter()
+        .map(|value| {
+            build_pipeline::BuildPipeline::new(grammar_from_value(value)?, options.clone())
+        })
+        .collect::<Result<Vec<_>>>()
+        .with_context(|| format!("checking grammars in {}", root_file.display()))?;
+    declarations
+        .into_iter()
+        .map(build_pipeline::BuildPipeline::run)
+        .collect()
 }
 
 /// Build a parser from a JSON grammar (Tree-sitter format)
 pub fn build_parser_from_json(grammar_json: String, options: BuildOptions) -> Result<BuildResult> {
-    // Parse the JSON string
     let grammar_value: Value =
         serde_json::from_str(&grammar_json).context("Failed to parse grammar JSON")?;
+    build_parser(grammar_from_value(&grammar_value)?, options)
+}
 
+fn grammar_from_value(grammar_value: &Value) -> Result<Grammar> {
     // Extract grammar name from JSON
     let grammar_name = grammar_value
         .get("name")
@@ -336,36 +328,20 @@ pub fn build_parser_from_json(grammar_json: String, options: BuildOptions) -> Re
     // Debug: Print the grammar JSON to understand the extras
     if grammar_name.contains("arithmetic") {
         debug_trace!("DEBUG: Arithmetic grammar JSON:");
-        debug_trace!("{}", serde_json::to_string_pretty(&grammar_value).unwrap());
+        debug_trace!("{}", serde_json::to_string_pretty(grammar_value)?);
     }
 
     // Convert directly from JSON to GrammarJs structure
-    let grammar_js = crate::grammar_js::from_json(&grammar_value)
+    let grammar_js = crate::grammar_js::from_json(grammar_value)
         .context("Failed to convert JSON to GrammarJs")?;
-
-    let converter = GrammarJsConverter::new(grammar_js);
-    let grammar = converter
+    GrammarJsConverter::new(grammar_js)
         .convert()
-        .context("Failed to convert grammar JSON to IR")?;
-
-    // Grammar converted from JSON
-
-    // Optimize the grammar
-    // TODO: Re-enable optimization after fixing unit rule elimination
-    // #[cfg(not(feature = "no_opt"))]
-    // {
-    //     grammar = optimize_grammar(grammar).context("Failed to optimize grammar")?;
-    // }
-
-    // Grammar optimized successfully
-
-    // Build the parser
-    build_parser(grammar, options)
+        .context("Failed to convert grammar JSON to IR")
 }
 
 /// Build a parser from an IR Grammar
 pub fn build_parser(grammar: Grammar, options: BuildOptions) -> Result<BuildResult> {
-    build_pipeline::BuildPipeline::new(grammar, options).run()
+    build_pipeline::BuildPipeline::new(grammar, options)?.run()
 }
 
 #[cfg(test)]

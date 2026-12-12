@@ -1,0 +1,162 @@
+//! Small additional matcher shapes used by existing builder inputs. Lower
+//! only the entire parsed expression. No captures, backtracking or nested
+//! repetition. Unsupported concatenations remain generation errors.
+
+use proc_macro2::{Literal, TokenStream};
+use quote::quote;
+use regex_syntax::hir::{Class, Hir, HirKind};
+
+#[derive(Debug, Clone)]
+pub(super) struct SimplePattern {
+    pub(super) code: TokenStream,
+    pub(super) max_length: usize,
+}
+
+impl SimplePattern {
+    pub(super) fn lower(pattern: &str) -> Option<Self> {
+        let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
+        let properties = hir.properties();
+        if properties.minimum_len()? == 0 {
+            return None;
+        }
+        let code = match hir.kind() {
+            HirKind::Literal(literal) => literal_match(&literal.0)?,
+            HirKind::Alternation(choices) => {
+                // All branches must be exact literals. Preserve the regex's
+                // leftmost choice, then let normal token competition run.
+                let options = choices
+                    .iter()
+                    .map(|item| match item.kind() {
+                        HirKind::Literal(lit) => literal_match(&lit.0),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                quote! {
+                    #(if let Some(matched) = { #options } { return Some(matched); })*
+                    None
+                }
+            }
+            HirKind::Class(_) => {
+                let read = scalar(hir.kind())?;
+                quote! { let pos = 0usize; #read }
+            }
+            HirKind::Repetition(_) => run(None, &hir)?,
+            HirKind::Concat(parts) if parts.len() == 2 => run(Some(&parts[0]), &parts[1])?,
+            _ => return None,
+        };
+        Some(Self {
+            max_length: properties.maximum_len().unwrap_or(usize::MAX),
+            code: quote! {
+                let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+                #code
+            },
+        })
+    }
+}
+
+fn literal_match(bytes: &[u8]) -> Option<TokenStream> {
+    if bytes.is_empty() || !bytes.is_ascii() {
+        return None;
+    }
+    let value = Literal::byte_string(bytes);
+    let size = bytes.len();
+    Some(quote! {
+        (remaining >= #size && #value.iter().enumerate()
+            .all(|(i, b)| lexer_byte_at_rel(lexer, i) == u32::from(*b))).then_some(#size)
+    })
+}
+
+// An optional fixed prefix followed by exactly one greedy, unbounded run.
+// Each iteration consumes a single scalar. There is no following subpattern
+// for which the run might have to backtrack.
+fn run(prefix: Option<&Hir>, tail: &Hir) -> Option<TokenStream> {
+    let HirKind::Repetition(repetition) = tail.kind() else {
+        return None;
+    };
+    if !repetition.greedy || repetition.max.is_some() || repetition.min > 1 {
+        return None;
+    }
+    let read = scalar(repetition.sub.kind())?;
+    let first = match prefix.map(Hir::kind) {
+        Some(HirKind::Literal(literal)) => {
+            let check = literal_match(&literal.0)?;
+            quote! { (#check)? }
+        }
+        Some(kind) => {
+            let read = scalar(kind)?;
+            quote! { { let pos = 0usize; (#read)? } }
+        }
+        None => quote! { 0usize },
+    };
+    let require_one = repetition.min == 1;
+    Some(quote! {
+        let start = #first;
+        let mut pos = start;
+        while pos < remaining {
+            let Some(width) = (#read) else { break };
+            pos += width;
+        }
+        (!#require_one || pos > start).then_some(pos)
+    })
+}
+
+// A non-ASCII scalar is eligible only when the class excludes a finite
+// ASCII set, as in a line comment. A positive non-ASCII class is unsupported.
+fn scalar(kind: &HirKind) -> Option<TokenStream> {
+    let (mask, negative) = match kind {
+        HirKind::Literal(lit) if lit.0.len() == 1 && lit.0[0].is_ascii() => {
+            (1u128 << lit.0[0], false)
+        }
+        HirKind::Class(Class::Unicode(class)) => {
+            let mut class = class.clone();
+            let negative = class.ranges().last()?.end() > '\x7f';
+            if negative {
+                class.negate();
+            }
+            let mut mask = 0u128;
+            for range in class.ranges() {
+                if range.end() > '\x7f' {
+                    return None;
+                }
+                for byte in range.start() as u8..=range.end() as u8 {
+                    mask |= 1u128 << byte;
+                }
+            }
+            (mask, negative)
+        }
+        _ => return None,
+    };
+    let non_ascii = if negative {
+        quote! {
+            let width = match first {
+                0xc2..=0xdf => 2usize,
+                0xe0..=0xef => 3usize,
+                0xf0..=0xf4 => 4usize,
+                _ => 0usize,
+            };
+            if width == 0 || remaining - pos < width {
+                None
+            } else {
+                let mut bytes = [0u8; 4];
+                for (i, slot) in bytes.iter_mut().take(width).enumerate() {
+                    *slot = lexer_byte_at_rel(lexer, pos + i) as u8;
+                }
+                ::std::str::from_utf8(&bytes[..width]).ok().map(|_| width)
+            }
+        }
+    } else {
+        quote! {None}
+    };
+    Some(quote! {{
+        if pos >= remaining {
+            None
+        } else {
+            let first = lexer_byte_at_rel(lexer, pos);
+            if first < 128 {
+                (((#mask & (1u128 << first)) != 0) != #negative).then_some(1usize)
+            } else {
+                #non_ascii
+            }
+        }
+    }})
+}

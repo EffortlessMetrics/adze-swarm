@@ -446,8 +446,8 @@ fn word_regex_compiles_to_alphanumeric_check() {
 }
 
 #[test]
-fn whitespace_regex_variants_all_compile() {
-    for pat in [r"\s", r"\s+", r"\s*"] {
+fn consuming_whitespace_regex_variants_compile() {
+    for pat in [r"\s", r"\s+"] {
         let code = lexer_code(vec![(1, "ws", TokenPattern::Regex(pat.into()))]);
         assert!(
             code.contains("is_ascii_whitespace"),
@@ -486,6 +486,10 @@ fn unrecognized_regex_produces_no_match() {
         "hex",
         TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".into()),
     )]);
+    assert!(
+        code.contains("compile_error") && code.contains("hex"),
+        "{code}"
+    );
     assert_eq!(
         candidate_registration_count(&code),
         0,

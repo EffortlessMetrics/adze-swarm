@@ -412,7 +412,7 @@ impl GrammarJsConverter {
         // Add whitespace token if in extras
         let has_whitespace = self.grammar_js.extras.iter().any(|extra| {
             if let JsRule::Pattern { value } = extra {
-                value.contains(r"\s")
+                value == r"\s+"
             } else {
                 false
             }
@@ -487,6 +487,25 @@ impl GrammarJsConverter {
                 "Debug: Rule body type: {:?}",
                 std::mem::discriminant(&rule_body)
             );
+            // A comment declared as an extra via seq('//', /[^\n]*/)
+            // consumes its prefix even when the body is empty. Lower it
+            // as a single token so the suffix cannot match on its own.
+            if let JsRule::Seq { members } = &rule_body
+                && let [
+                    JsRule::String { value: prefix },
+                    JsRule::Pattern { value: suffix },
+                ] = members.as_slice()
+                && !prefix.is_empty()
+                && self
+                    .grammar_js
+                    .extras
+                    .iter()
+                    .any(|extra| matches!(extra, JsRule::Symbol {name} if name == &rule_name))
+            {
+                let value = format!("{}(?:{suffix})", regex::escape(prefix));
+                self.convert_rule_body(grammar, &JsRule::Pattern { value }, lhs_symbol)?;
+                continue;
+            }
             self.convert_rule_body(grammar, &rule_body, lhs_symbol)?;
         }
 
@@ -594,7 +613,7 @@ impl GrammarJsConverter {
                 // Look for a token with matching pattern
                 eprintln!("  Looking for pattern '{}' in tokens", value);
                 // Special handling for whitespace patterns
-                if value.contains(r"\s") {
+                if value == r"\s+" {
                     // Look for the whitespace token we added
                     if let Some(&id) = self.symbol_names.get("_WHITESPACE") {
                         eprintln!("    Found whitespace token with id {:?}", id);

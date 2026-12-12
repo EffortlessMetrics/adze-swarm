@@ -172,12 +172,13 @@ fn whitespace_single_regex_also_works() {
 // ── 10. Whitespace regex variant (\s*) ────────────────────────────
 
 #[test]
-fn whitespace_star_regex_also_works() {
+fn whitespace_star_is_not_a_nonempty_token() {
     let code = generate(vec![(1, "ws", TokenPattern::Regex(r"\s*".into()))]);
     assert!(
-        code.contains("is_ascii_whitespace"),
-        r"\s* should also generate whitespace matching"
+        code.contains("compile_error") && code.contains("zero-width"),
+        "{code}"
     );
+    assert!(!code.contains("fn lexer_fn"));
 }
 
 // ── 11. Operator character class regex ────────────────────────────
@@ -421,7 +422,10 @@ fn unrecognized_regex_produces_no_extra_match() {
         "custom",
         TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".into()),
     )]);
-    // The function only handles specific known patterns (\d+, \w+, \s+, etc.)
+    assert!(
+        code.contains("compile_error") && code.contains("custom"),
+        "{code}"
+    );
     assert_eq!(
         candidate_registration_count(&code),
         0,

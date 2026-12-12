@@ -80,3 +80,45 @@ fn test_explicit_rule_and_external_each_take_priority_over_token_placeholders() 
         assert!(grammar.tokens.contains_key(&external));
     }
 }
+
+#[test]
+fn named_operators_are_literals_but_explicit_regexes_stay_regexes() {
+    use adze_ir::TokenPattern;
+    for op in ["+", "(", ".", "^", "||", "++", "//", "[", "]", "?", "\\"] {
+        let grammar = GrammarBuilder::new("operators")
+            .token("plain", op)
+            .immediate_token("immediate", op)
+            .fragile_token("fragile", op)
+            .rule("root", vec!["plain", "immediate", "fragile"])
+            .start("root")
+            .build();
+        assert_eq!(grammar.tokens.len(), 3);
+        for token in grammar.tokens.values() {
+            assert_eq!(
+                token.pattern,
+                TokenPattern::String(op.into()),
+                "{}",
+                token.name
+            );
+        }
+    }
+    for (pattern, expected) in [
+        (r"\+", r"\+"),
+        ("/./", "."),
+        ("/+/", "+"),
+        ("a*", "a*"),
+        ("[+]", "[+]"),
+        ("[a-z]+", "[a-z]+"),
+        ("[Z-A]", "[Z-A]"),
+    ] {
+        let grammar = GrammarBuilder::new("regex")
+            .token("value", pattern)
+            .rule("root", vec!["value"])
+            .start("root")
+            .build();
+        assert_eq!(
+            grammar.tokens.values().next().unwrap().pattern,
+            TokenPattern::Regex(expected.into())
+        );
+    }
+}

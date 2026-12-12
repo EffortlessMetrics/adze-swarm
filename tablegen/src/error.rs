@@ -56,6 +56,16 @@ pub enum TableGenError {
     #[error(transparent)]
     Ir(#[from] adze_ir::IrError),
 
+    /// A declared token cannot be emitted by the native lexer.
+    #[error("grammar '{grammar}' cannot emit a token ({source})")]
+    UnsupportedLexerPattern {
+        /// Declaring grammar.
+        grammar: String,
+        /// Original token name, pattern and reason.
+        #[source]
+        source: adze_ir::LexicalPatternError,
+    },
+
     /// A production RHS exceeds the generated ABI child-count capacity.
     #[error(
         "grammar '{grammar}' rule '{rule}' (production {production_id}) has RHS length {observed}, which exceeds the generated ABI limit of {limit}"

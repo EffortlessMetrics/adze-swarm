@@ -1,0 +1,355 @@
+//! A successful pure-Rust build must not omit a reachable terminal (#1429).
+use adze_tool::pure_rust_builder::{BuildOptions, build_parser_for_crate, build_parser_from_json};
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+
+const BAD: &str = "[0-9a-f]+(-[0-9a-f]+)*";
+
+fn options(dir: &Path, compress_tables: bool) -> BuildOptions {
+    BuildOptions {
+        out_dir: dir.to_string_lossy().into_owned(),
+        emit_artifacts: true,
+        compress_tables,
+    }
+}
+
+fn source(name: &str, pattern: &str) -> String {
+    format!(
+        r##"
+#[adze::grammar("{name}")]
+pub mod {name} {{
+    #[adze::language]
+    pub struct Entry {{
+        #[adze::leaf(text = ":")]
+        pub prefix: (),
+        #[adze::leaf(pattern = r"{pattern}")]
+        pub value: String,
+    }}
+}}
+"##
+    )
+}
+
+#[test]
+fn refuses_compound_before_overwriting_any_module() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("authored rules é.rs");
+    let out = dir.path().join("output");
+    let sentinel = dir.path().join("user-notes");
+    fs::write(&sentinel, b"leave intact")?;
+    let good = source("first", "[A-Z]+") + &source("hex", "[0-9a-f]+");
+    fs::write(&root, good)?;
+    let built = build_parser_for_crate(&root, options(&out, true))?;
+    assert_eq!(built.len(), 2);
+    let originals: Vec<_> = built
+        .iter()
+        .map(|r| fs::read(&r.parser_path))
+        .collect::<Result<_, _>>()?;
+    fs::write(&root, source("first", "[A-Z_]+") + &source("hex", BAD))?;
+    let attempted = build_parser_for_crate(&root, options(&out, true));
+    let Err(error) = attempted else {
+        panic!("silently emitted parser with no matcher for {BAD}")
+    };
+    let message = format!("{error:#}");
+    for text in [root.to_str().unwrap(), "hex", BAD, "token", "unsupported"] {
+        assert!(message.contains(text), "missing {text:?} from {message:?}");
+    }
+    for (result, bytes) in built.iter().zip(originals) {
+        assert_eq!(
+            fs::read(&result.parser_path)?,
+            bytes,
+            "overwrote {}",
+            result.grammar_name
+        );
+    }
+    assert_eq!(fs::read(sentinel)?, b"leave intact");
+    Ok(())
+}
+
+#[test]
+fn unsupported_extra_and_conflicted_token_cannot_bypass_admission() -> anyhow::Result<()> {
+    for compressed in [true, false] {
+        for extra in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let atom = if extra { "[0-9a-f]+" } else { BAD };
+            let mut input = json!({
+               "name": "expr",
+               "rules": {
+                 "source": {"type":"CHOICE","members":[
+                     {"type":"SEQ","members":[
+                       {"type":"SYMBOL","name":"source"},
+                       {"type":"STRING","value":"+"},
+                       {"type":"SYMBOL","name":"source"}
+                     ]},
+                     {"type":"PATTERN","value":atom}
+                 ]}
+               }
+            });
+            if extra {
+                input["extras"] = json!([{"type":"PATTERN","value": BAD}]);
+            }
+            let result = build_parser_from_json(input.to_string(), options(dir.path(), compressed));
+            let Err(e) = result else {
+                panic!("unsupported terminal admitted (extra={extra})")
+            };
+            let cause = format!("{e:#}");
+            assert!(
+                cause.contains(BAD) && cause.contains("expr") && cause.contains("unsupported"),
+                "{cause}"
+            );
+            assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn lexical_error_is_typed_for_both_native_abi_entry_points() {
+    use adze_glr_core::ParseTable;
+    use adze_ir::{TokenPattern, builder::GrammarBuilder};
+    use adze_tablegen::{AbiLanguageBuilder, TableGenError, lexer_gen::unsupported_pattern_reason};
+    for text in [
+        BAD,
+        "",
+        "a*",
+        r"\s*",
+        r"(ab)+",
+        "(",
+        "[Z-A]",
+        "+",
+        "[^,]*",
+        r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?",
+        "^",
+        r"'([^'\]|\.)*'",
+    ] {
+        let mut grammar = GrammarBuilder::new("author")
+            .token("component", "[a-z]+")
+            .word_token("component")
+            .rule("root", vec!["component"])
+            .start("root")
+            .build();
+        let pattern = TokenPattern::Regex(text.into());
+        grammar.tokens.values_mut().next().unwrap().pattern = pattern.clone();
+        let reason = unsupported_pattern_reason(&pattern, true).expect("unsupported word");
+        // A missing table column must never hide an invalid declaration.
+        let table = ParseTable::default();
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        for result in [builder.try_generate(), builder.try_generate_for_module()] {
+            let Err(TableGenError::UnsupportedLexerPattern { grammar, source }) = result else {
+                panic!("expected lexical refusal for {text:?}");
+            };
+            assert_eq!(grammar, "author");
+            assert_eq!(source.owner, "component");
+            assert_eq!(source.pattern, text);
+            assert!(reason.contains(&source.message));
+        }
+    }
+}
+
+#[test]
+fn no_whitespace_rewrite_can_hide_an_invalid_extra() -> anyhow::Result<()> {
+    for pattern in [r"\s*", r"\s+or_more", "[", ""] {
+        let dir = tempfile::tempdir()?;
+        let input = json!({"name":"comments",
+            "rules":{"root":{"type":"STRING","value":"word"}},
+            "extras":[{"type":"PATTERN","value":pattern}]});
+        let Err(error) = build_parser_from_json(input.to_string(), options(dir.path(), false))
+        else {
+            panic!("silently admitted extra {pattern:?}")
+        };
+        let Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) =
+            error.downcast_ref::<adze_tablegen::TableGenError>()
+        else {
+            panic!("unexpected error {error:#}")
+        };
+        assert_eq!(source.pattern, pattern);
+        assert_eq!(grammar, "comments");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "build_parsers")]
+#[test]
+fn downstream_build_rejects_an_unemittable_declaration_then_recovers() -> anyhow::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let fixture = tempfile::Builder::new().prefix("adze-lexer-").tempdir()?;
+    let dir = fixture.path();
+    fs::create_dir(dir.join("src"))?;
+    fs::copy(root.join("Cargo.lock"), dir.join("Cargo.lock"))?;
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "lexer-consumer"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
+[dependencies]
+adze = {{path = {:?}, default-features = false}}
+[build-dependencies]
+adze-tool = {{path = {:?}}}
+"#,
+            root.join("runtime"),
+            root.join("tool")
+        ),
+    )?;
+    fs::write(
+        dir.join("build.rs"),
+        r#"fn main() { adze_tool::build_parsers(std::path::Path::new("src/main.rs")); }"#,
+    )?;
+    let valid = r##"
+#[adze::grammar("record")]
+pub mod record {
+    use adze::Spanned;
+    #[derive(Debug)]
+    #[adze::language]
+    pub struct Entry {
+        #[adze::word]
+        #[adze::leaf(pattern = r"[A-Z_]+")]
+        pub key: String,
+        #[adze::leaf(text = ":")]
+        _separator: (),
+        #[adze::leaf(pattern = r"[0-9a-f]+")]
+        pub value: Spanned<String>,
+    }
+}
+#[adze::grammar("operators")]
+pub mod operators {
+    use adze::Spanned;
+    #[derive(Debug)]
+    #[adze::language]
+    pub struct Operation {
+        #[adze::leaf(pattern = r"[a-z_][a-z0-9_]*")]
+        pub name: Spanned<String>,
+        #[adze::leaf(pattern = r"\+")]
+        _op: (),
+        #[adze::leaf(pattern = r"\d+\.\d+")]
+        pub exact: Spanned<String>,
+        #[adze::leaf(text = ":")]
+        _sep: (),
+        #[adze::leaf(pattern = r"[0-9]+(\.[0-9]+)?")]
+        pub optional: Spanned<String>,
+        #[adze::leaf(pattern = r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")]
+        pub block: Spanned<String>,
+        #[adze::leaf(pattern = r"foo|bar|baz")]
+        pub kind: Spanned<String>,
+        #[adze::leaf(pattern = r".")]
+        pub scalar: Spanned<String>,
+        #[adze::leaf(pattern = r"//[^\n]*")]
+        pub comment: Spanned<String>,
+    }
+}
+fn operators_check() {
+    for (num, block, kind, scalar, comment) in [
+        ("9", "/**/", "foo", "é", "//"),
+        ("0.15", "/*Ω*one**two***/", "bar", "🦀", "//más"),
+        ("08", "/***/", "baz", "x", "//last"),
+    ] {
+        let input = format!("_a9+7.30:{num}{block}{kind}{scalar}{comment}");
+        let row = operators::parse(&input).unwrap();
+        let mut start = 0usize;
+        for (item, expected, skip) in [
+            (row.name, "_a9", 0), (row.exact, "7.30", 1), (row.optional, num, 1),
+            (row.block, block, 0), (row.kind, kind, 0), (row.scalar, scalar, 0),
+            (row.comment, comment, 0),
+        ] {
+            start += skip;
+            let end = start + expected.len();
+            assert_eq!(item.value, expected);
+            assert_eq!(item.span, (start, end));
+            start = end;
+        }
+        assert_eq!(start, input.len());
+    }
+    for input in [
+        "A+1.2:3/**/foox//", "a+1:3/**/foox//", "a+1.:3/**/foox//",
+        "a+1.2:3./**/foox//", "a+1.2:3e2/**/foox//", "a+1.2:3/*foox//",
+        "a+1.2:3/**/xxx/**/foox//", "a+1.2:3/**/nopex//",
+        "a+1.2:3/**/foo\n//", "a+1.2:3/**/foox//a\nb",
+    ] {
+        assert!(operators::parse(input).is_err(), "accepted {input:?}");
+    }
+}
+fn main() {
+    operators_check();
+    let input = "A_:09af";
+    let doc = record::parse_document(input).unwrap();
+    assert!(doc.diagnostics().is_empty());
+    for item in [record::parse(input).unwrap(), doc.ast::<record::Entry>().unwrap()] {
+        assert_eq!(item.key, "A_");
+        assert_eq!(item.value.value, "09af");
+        assert_eq!(item.value.span, (3,7));
+    }
+    for invalid in ["a:0", "A:ffZ", "A:0-9", "A1:0"] {
+        assert!(record::parse(invalid).is_err());
+    }
+    println!("checked record");
+}
+"##;
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("target"))
+        .join("build-script-error-consumer");
+    let run = |source: &str| -> anyhow::Result<_> {
+        fs::write(dir.join("src/main.rs"), source)?;
+        Ok(std::process::Command::new(env!("CARGO"))
+            .args(["run", "--quiet", "--offline"])
+            .current_dir(dir)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("ADZE_USE_PURE_RUST", "1")
+            .output()?)
+    };
+    let rejected = run(&valid.replace("[0-9a-f]+", BAD))?;
+    let err = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success(), "missing lexer admitted");
+    for part in [
+        "src/main.rs",
+        "record",
+        "token",
+        "unsupported lexical pattern",
+        BAD,
+    ] {
+        assert!(err.contains(part), "missing {part:?} in {err}");
+    }
+    let accepted = run(valid)?;
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert_eq!(String::from_utf8(accepted.stdout)?.trim(), "checked record");
+    Ok(())
+}
+
+#[test]
+fn grammar_js_refusal_names_the_authored_file() -> anyhow::Result<()> {
+    use adze_tool::pure_rust_builder::build_parser_from_grammar_js;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("grammar.js");
+    let source = r#"module.exports = grammar({
+        name: 'codes',
+        rules: {
+            source_file: $ => $.identifier,
+            identifier: $ => /[0-9a-f]+(-[0-9a-f]+)*/
+        }
+    });"#;
+    fs::write(&path, source)?;
+    let output = dir.path().join("out");
+    let Err(error) = build_parser_from_grammar_js(&path, options(&output, false)) else {
+        panic!("unemittable grammar.js terminal admitted")
+    };
+    let message = format!("{error:#}");
+    for part in [path.to_str().unwrap(), "codes", BAD, "token", "unsupported"] {
+        assert!(message.contains(part), "{part} missing from {message}");
+    }
+    assert!(!output.exists());
+    fs::write(&path, source.replace(BAD, "[0-9a-f]+"))?;
+    let result = build_parser_from_grammar_js(&path, options(&output, false))?;
+    assert!(Path::new(&result.parser_path).is_file());
+    Ok(())
+}
