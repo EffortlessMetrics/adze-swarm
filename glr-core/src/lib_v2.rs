@@ -13,7 +13,13 @@ pub fn build_lr1_automaton_v2(
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, crate::GLRError> {
     // Build LR(1) item sets
-    let collection = ItemSetCollection::build_canonical_collection(grammar, first_follow);
+    let indexed_rules = crate::lr_items::RuleIndex::new(grammar)?;
+    let collection = ItemSetCollection::from_start(
+        &indexed_rules,
+        first_follow,
+        crate::grammar_start::analysis_start_symbol(grammar),
+        SymbolId(0),
+    )?;
 
     // Create symbol to index mapping
     let mut symbol_to_index = BTreeMap::new();
@@ -67,7 +73,12 @@ pub fn build_lr1_automaton_v2(
         let state_idx = item_set.id.0 as usize;
 
         for item in &item_set.items {
-            if item.is_reduce_item(grammar) {
+            let Some(source) = indexed_rules.get(item.rule_id) else {
+                return Err(crate::GLRError::StateMachine(
+                    "Missing LR(1) item rule".into(),
+                ));
+            };
+            if item.reduces(source) {
                 if let Some(&lookahead_idx) = symbol_to_index.get(&item.lookahead) {
                     let new_action = Action::Reduce(item.rule_id);
                     add_action_with_conflict(
@@ -78,7 +89,7 @@ pub fn build_lr1_automaton_v2(
                         new_action,
                     );
                 }
-            } else if let Some(next_symbol) = item.next_symbol(grammar) {
+            } else if let Some(next_symbol) = source.rhs.get(item.position) {
                 let symbol_id = match next_symbol {
                     Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => *id,
                     _ => continue,
@@ -175,11 +186,8 @@ pub fn build_lr1_automaton_v2(
     // Build parse rules from grammar
     let rules: Vec<ParseRule> = grammar
         .all_rules()
-        .map(|r| ParseRule {
-            lhs: r.lhs,
-            rhs_len: r.rhs.len() as u16,
-        })
-        .collect();
+        .map(crate::lr_items::parse_rule)
+        .collect::<Result<_, _>>()?;
 
     // Nonterminal-to-index mapping
     let mut nonterminal_to_index = BTreeMap::new();

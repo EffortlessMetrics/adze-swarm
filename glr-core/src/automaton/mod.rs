@@ -24,23 +24,6 @@ pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    // Debug: Print some rules to see their structure
-    let mut rule_count = 0;
-    for rule in grammar.all_rules() {
-        if rule_count >= 10 {
-            break;
-        }
-        let mut rhs_str = String::new();
-        for sym in &rule.rhs {
-            match sym {
-                Symbol::Terminal(id) => rhs_str.push_str(&format!("T({}) ", id.0)),
-                Symbol::NonTerminal(id) => rhs_str.push_str(&format!("NT({}) ", id.0)),
-                _ => rhs_str.push_str("? "),
-            }
-        }
-        rule_count += 1;
-    }
-
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
@@ -51,13 +34,13 @@ pub fn build_lr1_automaton(
     let augmented_start = augmented.augmented_start;
 
     // Build canonical collection of LR(1) item sets with augmented grammar
-    let collection = ItemSetCollection::build_canonical_collection_augmented(
-        &augmented_grammar,
+    let indexed_rules = crate::lr_items::RuleIndex::new(&augmented_grammar)?;
+    let collection = ItemSetCollection::from_start(
+        &indexed_rules,
         first_follow,
-        augmented_start,
-        original_start,
+        Some(augmented_start),
         eof_symbol,
-    );
+    )?;
 
     let symbol_index = build_symbol_index(grammar, &partitions)?;
     let symbol_to_index = symbol_index.symbol_to_index;
@@ -83,10 +66,7 @@ pub fn build_lr1_automaton(
     let mut rule_assoc_by_rule = Vec::new();
 
     for rule in grammar.all_rules() {
-        rules.push(ParseRule {
-            lhs: rule.lhs,
-            rhs_len: rule.rhs.len() as u16,
-        });
+        rules.push(crate::lr_items::parse_rule(rule)?);
 
         // Extract precedence value for this rule
         let prec = match rule.precedence {
@@ -138,17 +118,6 @@ pub fn build_lr1_automaton(
         "Collection goto_table size: {}",
         collection.goto_table.len()
     );
-
-    // Debug state 0 specifically
-    let state0_gotos: Vec<_> = collection
-        .goto_table
-        .iter()
-        .filter(|((from, _), _)| from.0 == 0)
-        .collect();
-    debug_trace!("State 0 has {} goto entries", state0_gotos.len());
-    for ((_, _symbol), _to_state) in &state0_gotos {
-        debug_trace!("  Symbol {} -> State {}", _symbol.0, _to_state.0);
-    }
 
     // First, add shift actions from goto table for terminals
     // This must be done BEFORE reduce actions to enable shift/reduce conflict detection
@@ -247,11 +216,11 @@ pub fn build_lr1_automaton(
         let state_idx = item_set.id.0 as usize;
 
         for item in &item_set.items {
-            if item.is_reduce_item(&augmented_grammar) {
-                // Check if this is a reduce by the augmented start rule
-                if let Some(rule) = augmented_grammar.rule_by_id(item.rule_id)
-                    && rule.lhs == augmented_start
-                {
+            let Some(source) = indexed_rules.get(item.rule_id) else {
+                return Err(GLRError::StateMachine("Missing LR(1) item rule".into()));
+            };
+            if item.reduces(source) {
+                if source.lhs == augmented_start {
                     if item.lookahead == eof_symbol {
                         // This is S' -> S • with lookahead $, add accept action
                         if let Some(&eof_idx) = symbol_to_index.get(&eof_symbol) {
@@ -272,13 +241,7 @@ pub fn build_lr1_automaton(
                 if (item.rule_id.0 as usize) < rules.len() {
                     let rule_id = item.rule_id.0;
                     let rule = &rules[rule_id as usize];
-                    let is_empty_production = rule.rhs_len == 0
-                        || augmented_grammar
-                            .all_rules()
-                            .nth(rule_id as usize)
-                            .is_some_and(|r| {
-                                r.rhs.len() == 1 && matches!(r.rhs[0], adze_ir::Symbol::Epsilon)
-                            });
+                    let is_empty_production = rule.rhs_len == 0;
 
                     // For empty productions, we need to add reduce actions for all symbols in FOLLOW set
                     let lookaheads_to_check: Vec<SymbolId> = if is_empty_production {
