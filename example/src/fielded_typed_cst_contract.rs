@@ -4,7 +4,7 @@ pub mod grammar {
     #[derive(Debug, PartialEq, Eq)]
     pub struct Pair {
         #[adze::field("left")]
-        #[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())]
+        #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
         pub left: i32,
 
         #[adze::field("right")]

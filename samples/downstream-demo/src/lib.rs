@@ -3,7 +3,7 @@ pub mod grammar {
     #[adze::language]
     #[derive(Debug, PartialEq)]
     pub enum Expr {
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] i32),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
 
         #[adze::prec_left(1)]
         Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
@@ -40,6 +40,28 @@ mod tests {
                 )),
             )
         );
+    }
+
+    #[test]
+    fn test_downstream_demo_overflow_preserves_the_token_range() {
+        use adze::errors::ParseErrorReason;
+
+        assert_eq!(
+            grammar::parse("2147483647").unwrap(),
+            Expr::Number(i32::MAX)
+        );
+        let input = "1 + 2147483648";
+        let document = grammar::parse_document(input).unwrap();
+        assert!(document.diagnostics().is_empty());
+        for result in [grammar::parse(input), document.ast::<Expr>()] {
+            let errors = result.expect_err("overflow should reject AST extraction");
+            assert_eq!(errors.len(), 1);
+            assert!(matches!(
+                errors[0].reason,
+                ParseErrorReason::ConversionFailed(_)
+            ));
+            assert_eq!(errors[0].byte_span(), 4..14);
+        }
     }
 
     #[test]
