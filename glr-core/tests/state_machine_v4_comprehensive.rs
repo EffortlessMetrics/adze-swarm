@@ -83,10 +83,8 @@ fn reachable_states(pt: &ParseTable) -> BTreeSet<u16> {
 
 fn collect_shift_targets(a: &Action, visited: &mut BTreeSet<u16>, queue: &mut VecDeque<u16>) {
     match a {
-        Action::Shift(t) => {
-            if visited.insert(t.0) {
-                queue.push_back(t.0);
-            }
+        Action::Shift(t) if visited.insert(t.0) => {
+            queue.push_back(t.0);
         }
         Action::Fork(inner) => {
             for ia in inner {
