@@ -251,6 +251,72 @@ fn forked_shifts_work_for_real_and_missing_tokens() {
 }
 
 #[test]
+fn a_failed_insertion_does_not_swallow_the_next_real_token() {
+    let table = two_token_table();
+    let forest = parse_streaming_with(&table, "aλb", |input, pos, _| {
+        let ch = input.get(pos..)?.chars().next()?;
+        Some(NextToken {
+            kind: match ch {
+                'a' => 1,
+                'b' => 2,
+                _ => 99,
+            },
+            start: pos as u32,
+            end: (pos + ch.len_utf8()) as u32,
+        })
+    })
+    .expect("skip only the invalid character");
+    let view = forest.view();
+    let [a, error, b] = view.best_children(view.roots()[0]) else {
+        panic!("expected the two real tokens around one error");
+    };
+    assert_eq!(view.kind(*a), 1);
+    assert!(view.error_meta(*error).is_error);
+    assert_eq!(view.span(*error).start..view.span(*error).end, 1..3);
+    assert_eq!(view.kind(*b), 2);
+    assert!(!view.error_meta(*b).missing);
+    assert_eq!(view.span(*b).start..view.span(*b).end, 3..4);
+    #[cfg(any(feature = "test-api", feature = "test_helpers"))]
+    assert_eq!(forest.debug_error_stats(), (true, 0, 1));
+}
+
+#[test]
+fn streaming_eof_must_be_at_the_physical_end() {
+    let result = parse_streaming_with(&two_token_table(), "ab", |_, pos, _| {
+        Some(NextToken {
+            kind: if pos == 0 { 1 } else { 0 },
+            start: pos as u32,
+            end: 1,
+        })
+    });
+    assert!(matches!(result, Err(GlrError::Lex(_))));
+}
+
+#[test]
+fn batch_eof_cannot_hide_a_real_token() {
+    let result = parse_tokens(&two_token_table(), &[(1, 0, 1), (0, 1, 1), (2, 1, 2)]);
+    assert!(matches!(result, Err(GlrError::Lex(_))));
+}
+
+#[test]
+fn batch_tokens_cannot_run_backwards() {
+    let result = parse_tokens(&two_token_table(), &[(1, 7, 8), (2, 0, 1)]);
+    assert!(matches!(result, Err(GlrError::Lex(_))));
+}
+
+#[test]
+fn reserved_error_id_cannot_be_a_missing_terminal() {
+    let mut table = single_token_table();
+    table.symbol_to_index.remove(&SymbolId(1));
+    table.symbol_to_index.insert(SymbolId(u16::MAX), 1);
+    let result = parse_streaming_with(&table, "", single_byte_lexer);
+    let Err(GlrError::UnexpectedToken(failure)) = result else {
+        panic!("cannot manufacture a missing ERROR symbol");
+    };
+    assert!(failure.expected.is_empty());
+}
+
+#[test]
 fn batch_unexpected_token_keeps_the_original_position_and_expectations() {
     let result = parse_tokens(&two_token_table(), &[(1, 0, 1), (99, 1, 2)]);
     let Err(GlrError::UnexpectedToken(error)) = result else {

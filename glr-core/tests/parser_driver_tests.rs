@@ -482,6 +482,48 @@ fn reduce_reduce_forest_retains_multiple_roots() {
 }
 
 #[test]
+fn all_eof_paths_retain_both_nested_reduce_reduce_derivations() {
+    use adze_glr_core::ts_lexer::NextToken;
+    type NoScanner = fn(&str, usize, &[bool], LexMode) -> Option<NextToken>;
+
+    let mut table = reduce_reduce_table();
+    table.action_table[1][0] = vec![Action::Fork(vec![
+        Action::Reduce(RuleId(2)),
+        Action::Fork(vec![Action::Reduce(RuleId(3))]),
+    ])];
+    let implicit = parse_with(&table, &[(1, 0, 1)]).expect("implicit EOF");
+    let explicit = parse_with(&table, &[(1, 0, 1), (0, 1, 1)]).expect("explicit EOF");
+    let streaming = Driver::new(&table)
+        .parse_streaming(
+            "a",
+            |_, _, _| {
+                Some(NextToken {
+                    kind: 1,
+                    start: 0,
+                    end: 1,
+                })
+            },
+            None::<NoScanner>,
+        )
+        .expect("streaming EOF");
+    for forest in [implicit, explicit, streaming] {
+        let view = forest.view();
+        let mut derivations = view
+            .roots()
+            .iter()
+            .map(|&root| {
+                let [child] = view.best_children(root) else {
+                    panic!("expected S -> A or S -> B")
+                };
+                view.kind(*child)
+            })
+            .collect::<Vec<_>>();
+        derivations.sort_unstable();
+        assert_eq!(derivations, [3, 4]);
+    }
+}
+
+#[test]
 fn reduce_reduce_root_span() {
     let table = reduce_reduce_table();
     let forest = parse_with(&table, &[(1, 0, 1)]).unwrap();

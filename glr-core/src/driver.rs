@@ -3,7 +3,7 @@
 use crate::debug_trace;
 use crate::forest_view::{Forest, ForestView, Span};
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
-use crate::parse_forest::{ForestAlternative, ForestNode, ParseForest};
+use crate::parse_forest::{ERROR_SYMBOL, ForestAlternative, ForestNode, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use smallvec::SmallVec;
 use std::collections::HashMap;
@@ -244,6 +244,27 @@ struct GlrState {
     forest: ParseForest,
 }
 
+/// Insertion is speculative until the real lookahead shifts. A retry
+/// may use a different lexical mode or an external scanner snapshot.
+struct InsertionCheckpoint {
+    stacks: Vec<ParseStack>,
+    next_node_id: usize,
+    token_start: usize,
+}
+
+impl InsertionCheckpoint {
+    fn restore(self, state: &mut GlrState, pos: &mut usize) {
+        state.stacks = self.stacks;
+        // Forest IDs are allocated monotonically. Forget failed repairs,
+        // including their costs, without scanning the entire prefix.
+        for id in self.next_node_id..state.forest.next_node_id {
+            state.forest.nodes.remove(&id);
+        }
+        state.forest.next_node_id = self.next_node_id;
+        *pos = self.token_start;
+    }
+}
+
 impl<'t> Driver<'t> {
     /// Maximum insertions allowed at a single position before forcing skip
     const MAX_INSERTS_PER_POS: u32 = 3;
@@ -285,7 +306,8 @@ impl<'t> Driver<'t> {
         let mut symbols: Vec<SymbolId> = self.tables.symbol_to_index.keys().copied().collect();
         symbols.sort_unstable();
         for sym in symbols {
-            if self.tables.nonterminal_to_index.contains_key(&sym)
+            if sym == ERROR_SYMBOL
+                || self.tables.nonterminal_to_index.contains_key(&sym)
                 || self.tables.extras.contains(&sym)
             {
                 continue;
@@ -427,6 +449,7 @@ impl<'t> Driver<'t> {
         let mut pos = 0usize;
         let mut inserts_at_pos: u32 = 0;
         let mut eof_expected = None;
+        let mut checkpoint: Option<InsertionCheckpoint> = None;
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !state.stacks.is_empty() {
@@ -518,6 +541,13 @@ impl<'t> Driver<'t> {
 
                 // Choose best candidate using the documented global lexical commitment policy (#928)
                 if candidates.is_empty() {
+                    if let Some(original) = checkpoint.take() {
+                        original.restore(&mut state, &mut pos);
+                        if self.try_skip_character(&mut state, input, &mut pos) {
+                            inserts_at_pos = 0;
+                            continue;
+                        }
+                    }
                     // No token can be lexed at this position in any
                     // surviving stack's lex mode: this is an
                     // unexpected-token failure at `pos`, and the stack
@@ -561,6 +591,14 @@ impl<'t> Driver<'t> {
             if token_start < pos || input.get(token_start..token_end).is_none() {
                 return Err(GlrError::Lex(format!(
                     "invalid token range {token_start}..{token_end} at byte {pos}"
+                )));
+            }
+            if token_sym == self.tables.eof_symbol
+                && (token_start != input.len() || token_end != input.len())
+            {
+                return Err(GlrError::Lex(format!(
+                    "premature EOF at {token_start}..{token_end} for {} bytes",
+                    input.len()
                 )));
             }
 
@@ -676,9 +714,17 @@ impl<'t> Driver<'t> {
                     });
                 }
 
-                // Try insertion first, but cap insertions per position
+                // At EOF there is nothing to skip. Otherwise retain the
+                // pre-repair frontier until the lexer produces a real shift.
+                if token_start < input.len() && checkpoint.is_none() {
+                    checkpoint = Some(InsertionCheckpoint {
+                        stacks: state.stacks.clone(),
+                        next_node_id: state.forest.next_node_id,
+                        token_start,
+                    });
+                }
                 if inserts_at_pos < Self::MAX_INSERTS_PER_POS
-                    && self.try_insertion(&mut state, pos)?
+                    && self.try_insertion(&mut state, token_start)?
                 {
                     inserts_at_pos = inserts_at_pos.saturating_add(1);
                     continue; // Re-lex at current position with new stacks
@@ -686,6 +732,10 @@ impl<'t> Driver<'t> {
 
                 // Skip a complete character so the next lexer call starts
                 // at a UTF-8 boundary.
+                if let Some(original) = checkpoint.take() {
+                    original.restore(&mut state, &mut pos);
+                    eof_expected = None;
+                }
                 if self.try_skip_character(&mut state, input, &mut pos) {
                     inserts_at_pos = 0; // Reset counter after skip
                     continue;
@@ -729,6 +779,7 @@ impl<'t> Driver<'t> {
                 {
                     let _ = ext.restore(&s);
                 }
+                checkpoint = None;
                 inserts_at_pos = 0; // Reset counter on successful real token
             }
 
@@ -815,20 +866,25 @@ impl<'t> Driver<'t> {
             },
         };
 
-        // Peek until the real token shifts. A zero-width repair changes
+        // Keep the token until it shifts. A zero-width repair changes
         // the stack but consumes none of the supplied input.
-        let mut tokens = tokens.into_iter().peekable();
+        let mut tokens = tokens.into_iter().fuse();
+        let mut pending = tokens.next();
         let mut insertions = 0;
         let mut initial_expected = None;
-        while let Some(&(kind, start, end)) = tokens.peek() {
+        while let Some((kind, start, end)) = pending {
             let lookahead = SymbolId(
                 u16::try_from(kind)
                     .map_err(|_| GlrError::Lex(format!("terminal ID {kind} is out of range")))?,
             );
-            if start > end {
+            if start > end || (start as usize) < self.last_token_end {
                 return Err(GlrError::Lex(format!("invalid token range {start}..{end}")));
             }
-            self.last_token_end = self.last_token_end.max(end as usize);
+            if lookahead == self.tables.eof_symbol && (start != end || tokens.next().is_some()) {
+                return Err(GlrError::Lex(
+                    "explicit EOF must be a final zero-width token".into(),
+                ));
+            }
 
             let prev_stacks = std::mem::take(&mut state.stacks); // Take ownership to avoid clone
             // state.stacks is now empty, ready for filling with new_stacks
@@ -878,13 +934,18 @@ impl<'t> Driver<'t> {
                                 );
                                 state.forest.roots.push(root);
                             }
-                            return Ok(Self::wrap_forest(state.forest));
+                            break;
                         }
                         _ => {}
                     }
                 }
             }
 
+            // Collect every accepting branch, including nested forks, before
+            // returning a forest for an explicitly supplied EOF.
+            if !state.forest.roots.is_empty() {
+                return Ok(Self::wrap_forest(state.forest));
+            }
             if new_stacks.is_empty() {
                 // Restore previous stacks for recovery
                 state.stacks = prev_stacks;
@@ -921,7 +982,8 @@ impl<'t> Driver<'t> {
                     )));
                 }
                 state.stacks = new_stacks;
-                let _ = tokens.next();
+                self.last_token_end = end as usize;
+                pending = tokens.next();
                 insertions = 0;
                 initial_expected = None;
             }
