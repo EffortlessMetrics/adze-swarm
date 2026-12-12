@@ -397,6 +397,11 @@ jobs:
               'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
               'test local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image ... ok'
               'test local_registry::provenance::starter_resolution::tests::staged_install_checks_the_whole_starter_lock_and_metadata ... ok'
+              'test local_registry::install_lock::tests::staged_install_metadata_intent_failure_prevents_launch ... ok'
+              'test local_registry::install_lock::tests::staged_install_metadata_limits_and_deadline_refuse_partial_evidence ... ok'
+              'test local_registry::install_lock::tests::staged_install_metadata_rejects_missing_and_extra_entries ... ok'
+              'test local_registry::install_lock::tests::staged_install_metadata_preserves_exit_on_recording_failure ... ok'
+              'test local_registry::install_lock::tests::staged_install_metadata_cargo_refuses_a_missing_lock ... ok'
             )
             for expected in "${cases[@]}"; do
               if [[ "$(grep -Fxc -- "$expected" <<< "$1")" != 1 ]]; then
@@ -629,6 +634,11 @@ jobs:
             'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
             'test local_registry::provenance::install_build::tests::staged_install_requires_exactly_one_matching_compiler_image ... ok'
             'test local_registry::provenance::starter_resolution::tests::staged_install_checks_the_whole_starter_lock_and_metadata ... ok'
+            'test local_registry::install_lock::tests::staged_install_metadata_intent_failure_prevents_launch ... ok'
+            'test local_registry::install_lock::tests::staged_install_metadata_limits_and_deadline_refuse_partial_evidence ... ok'
+            'test local_registry::install_lock::tests::staged_install_metadata_rejects_missing_and_extra_entries ... ok'
+            'test local_registry::install_lock::tests::staged_install_metadata_preserves_exit_on_recording_failure ... ok'
+            'test local_registry::install_lock::tests::staged_install_metadata_cargo_refuses_a_missing_lock ... ok'
           )
           $imagePassed = @($imageOutput | Where-Object { $_ -cmatch '^test [a-z0-9_:]+ \.\.\. ok$' })
           $missingImagePasses = @($expectedImagePasses | Where-Object { $imagePassed -cnotcontains $_ })

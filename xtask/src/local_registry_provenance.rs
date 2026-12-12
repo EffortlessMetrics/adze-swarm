@@ -692,10 +692,11 @@ impl Provenance {
         self.receipt.install_lock_artifacts = [
             "original.Cargo.lock",
             "served.Cargo.lock",
-            "request.json",
+            "commands/00000001/intent.json",
+            "commands/00000001/stdout.bin",
+            "commands/00000001/stderr.bin",
+            "commands/00000001/completion.json",
             "metadata.json",
-            "stderr.log",
-            "status.json",
             "verified.json",
         ]
         .iter()

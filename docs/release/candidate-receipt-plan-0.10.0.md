@@ -134,6 +134,18 @@ job log and any files the harness wrote. A failure before export leaves the
 Linux export artifact absent. A dry run prints the plan and produces no receipt
 artifact.
 
+Before installation, check the CLI resolution under
+`install-lock/commands/00000001/`. The journal records the real native
+request, original output bytes and completion for
+`cargo --config <local-index> metadata --locked --format-version 1`.
+The request uses fresh home and target directories, the extraction of
+the served CLI and a five-minute deadline. Require a successful natural
+exit and a complete journal. Compare the SHA-256 digests of `intent.json`
+and `stdout.bin` with `install-lock/verified.json`, and check that
+`install-lock/metadata.json` is the exact stdout used for verification.
+The receipt binds both preserved locks to the selected source and version.
+Partial captures and failed metadata commands are diagnostic evidence only.
+
 For the installation, inspect `install/verified-build.json` alongside the
 preserved `install-lock/metadata.json`, Cargo command journal, tracking record
 and `install/compiler-image.bin`. Require the recorded compiler target, locked

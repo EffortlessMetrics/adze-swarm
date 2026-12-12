@@ -3,13 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, value};
 
-use super::{PublishedCrate, REGISTRY_NAME, provenance::extract_package_to, sha256_hex_file};
+use super::{
+    PublishedCrate, locked_metadata_request,
+    provenance::{Provenance, extract_package_to},
+    run_locked_metadata, sha256_hex_file, single_journal,
+};
+use crate::local_release_command::{sha256, write_atomic_new};
 
 pub(super) struct Prepared {
     pub contents: String,
@@ -98,13 +102,14 @@ pub(super) fn prepare(
 /// archive inventory. Reconstruct the lock from the preserved original and
 /// obtain Cargo's full locked resolution before the fresh install home is used.
 pub(super) fn verify_before_install(
-    evidence: &Path,
+    provenance: &Provenance,
     site: &Path,
     root: &str,
     version: &str,
     index: &str,
     published: &[PublishedCrate],
 ) -> Result<()> {
+    let evidence = provenance.root();
     let selected = published
         .iter()
         .find(|p| p.name == root && p.version == version)
@@ -138,53 +143,29 @@ pub(super) fn verify_before_install(
         "served CLI lock differs from finalized archive bindings"
     );
 
-    let out = evidence.join("install-lock");
-    fs::create_dir(&out)?;
-    fs::write(out.join("original.Cargo.lock"), &original_lock)?;
-    fs::write(out.join("served.Cargo.lock"), &expected.contents)?;
+    let (out, mut journal) = single_journal(provenance, "install-lock")?;
+    write_atomic_new(&out.join("original.Cargo.lock"), original_lock.as_bytes())?;
+    write_atomic_new(&out.join("served.Cargo.lock"), expected.contents.as_bytes())?;
     let home = tempfile::tempdir()?;
     let target = tempfile::tempdir()?;
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let registry = format!("registries.{REGISTRY_NAME}.index=\"{index}\"");
-    let args = [
-        "--config",
-        &registry,
-        "metadata",
-        "--locked",
-        "--format-version",
-        "1",
-    ];
-    let write = |file: &str, data: Value| -> Result<()> {
-        Ok(fs::write(
-            out.join(file),
-            serde_json::to_vec_pretty(&data)?,
-        )?)
-    };
-    write(
-        "request.json",
-        json!({"program":cargo,"argv":args,"cwd":package,"CARGO_HOME":home.path(),"CARGO_TARGET_DIR":target.path()}),
+    let request = locked_metadata_request(
+        std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+        &package,
+        home.path(),
+        target.path(),
+        Some(index),
     )?;
-    let result = Command::new(cargo)
-        .args(args)
-        .current_dir(&package)
-        .env("CARGO_HOME", home.path())
-        .env("CARGO_TARGET_DIR", target.path())
-        .output()
-        .context("resolving verified served CLI Cargo.lock")?;
-    fs::write(out.join("metadata.json"), &result.stdout)?;
-    fs::write(out.join("stderr.log"), &result.stderr)?;
-    write("status.json", json!({"exit_code":result.status.code()}))?;
+    let observed = run_locked_metadata(&out, &mut journal, request)?;
+    // Keep the exact metadata file consumed by the compiler-image verifier.
+    // It is a byte-for-byte projection of the journal, never another launch.
+    write_atomic_new(&out.join("metadata.json"), observed.stdout())?;
     ensure!(
-        result.status.success(),
-        "Cargo refused the served CLI lock ({}): {}",
-        result.status,
-        String::from_utf8_lossy(&result.stderr)
+        fs::read(&lock)? == expected.contents.as_bytes()
+            && fs::read(out.join("served.Cargo.lock"))? == expected.contents.as_bytes()
+            && fs::read(out.join("original.Cargo.lock"))? == original_lock.as_bytes(),
+        "served or preserved lock changed during locked resolution"
     );
-    ensure!(
-        fs::read(&lock)? == expected.contents.as_bytes(),
-        "Cargo changed the served lock during locked resolution"
-    );
-    let graph: Value = serde_json::from_slice(&result.stdout)?;
+    let graph: Value = serde_json::from_slice(observed.stdout())?;
     verify_graph(
         &graph,
         &package.join("Cargo.toml"),
@@ -194,17 +175,26 @@ pub(super) fn verify_before_install(
         &names,
         &expected.dependencies,
     )?;
-    write(
-        "verified.json",
-        json!({
-            "root":root,"version":version,"external_root_archive_sha256":selected.checksum,
-            "registry":index,"dependency_checksums":expected.dependencies,
-            "original_lock_sha256":sha256_hex_file(&out.join("original.Cargo.lock"))?,
-            "served_lock_sha256":sha256_hex_file(&lock)?,
-            "locked_metadata_sha256":sha256_hex_file(&out.join("metadata.json"))?,
-            "package_first_qualified":false
-        }),
-    )
+    let digest = sha256(observed.stdout());
+    ensure!(
+        sha256_hex_file(&out.join("metadata.json"))? == digest,
+        "locked metadata projection changed"
+    );
+    let verified = json!({
+        "source":provenance.command_source()?,
+        "intent_sha256":observed.intent_sha256(),
+        "root":root,"version":version,"external_root_archive_sha256":selected.checksum,
+        "registry":index,"dependency_checksums":expected.dependencies,
+        "original_lock_sha256":sha256(original_lock.as_bytes()),
+        "served_lock_sha256":sha256(expected.contents.as_bytes()),
+        "locked_metadata_sha256":digest,
+        "package_first_qualified":false
+    });
+    write_atomic_new(
+        &out.join("verified.json"),
+        &serde_json::to_vec_pretty(&verified)?,
+    )?;
+    super::reconcile_single(&out, "install-lock", &observed)
 }
 
 pub(super) fn verify_graph(
@@ -306,6 +296,199 @@ pub(super) fn verify_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_release_command::{
+        CapturePolicy, CommandJournal, JournalLimits, ReleaseCommand, SourceBinding,
+    };
+
+    fn journal(root: &Path) -> CommandJournal {
+        CommandJournal::create(
+            root,
+            SourceBinding {
+                source_commit: "a".repeat(40),
+                source_tree: "b".repeat(40),
+                selected_version: "1.0.0".into(),
+            },
+            JournalLimits {
+                commands: 1,
+                request_bytes: 256 * 1024,
+                completion_bytes: 64 * 1024,
+            },
+        )
+        .unwrap()
+    }
+
+    fn child(root: &Path, script: &str, total_millis: u64) -> ReleaseCommand {
+        let command = super::super::tests::fake_server_command(script);
+        ReleaseCommand::new(
+            "install-locked-metadata".into(),
+            command.get_program().to_owned(),
+            command.get_args().map(Into::into).collect(),
+            root.to_path_buf(),
+            Vec::new(),
+            CapturePolicy {
+                stdout_bytes: 16,
+                stderr_bytes: 16,
+                total_millis,
+                ..super::super::release_policy()
+            },
+        )
+        .unwrap()
+    }
+
+    fn record(root: &Path) -> Value {
+        let bytes = fs::read(root.join("commands/00000001/completion.json")).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn staged_install_metadata_intent_failure_prevents_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut log = journal(root);
+        let slot = root.join("commands/00000001");
+        fs::create_dir(&slot).unwrap();
+        let cmd = child(root, "open('launched','w').close()", 10_000);
+        let Err(e) = run_locked_metadata(root, &mut log, cmd) else {
+            panic!("intent collision admitted")
+        };
+        assert!(
+            format!("{e:#}").contains("creating release command entry"),
+            "{e:#}"
+        );
+        assert!(!root.join("launched").exists());
+        assert!(slot.read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn staged_install_metadata_limits_and_deadline_refuse_partial_evidence() {
+        for (script, timeout, overflow) in [
+            (
+                "import os,time; os.write(1,bytes([255])*32); time.sleep(10)",
+                15_000,
+                true,
+            ),
+            ("import time; time.sleep(10)", 500, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let mut log = journal(root);
+            let cmd = child(root, script, timeout);
+            let Err(error) = run_locked_metadata(root, &mut log, cmd) else {
+                panic!("partial capture admitted")
+            };
+            let completion = record(root);
+            let cause = completion["observed_failure"].as_str().unwrap();
+            assert!(completion["natural_status"].is_null(), "{error:#}");
+            assert_eq!(completion["stdout"]["capture_limit_exceeded"], overflow);
+            if overflow {
+                assert_eq!(
+                    fs::read(root.join("commands/00000001/stdout.bin")).unwrap(),
+                    vec![255; 16]
+                );
+            } else {
+                assert!(
+                    cause.contains("deadline")
+                        || cause.contains("timed out")
+                        || cause.contains("timeout"),
+                    "{cause}"
+                );
+            }
+            assert_eq!(completion["package_first_qualified"], false);
+            assert!(!root.join("verified.json").exists());
+        }
+    }
+
+    #[test]
+    fn staged_install_metadata_rejects_missing_and_extra_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut log = journal(root);
+        let cmd = child(root, "print('{}')", 10_000);
+        let observed = run_locked_metadata(root, &mut log, cmd).unwrap();
+        let extra = root.join("commands/00000002");
+        fs::create_dir(&extra).unwrap();
+        fs::copy(observed.completion_path(), extra.join("completion.json")).unwrap();
+        let check = || super::super::reconcile_single(root, "install-lock", &observed);
+        assert!(check().is_err());
+        fs::rename(extra, root.join("orphan")).unwrap();
+        check().unwrap();
+        fs::rename(observed.completion_path(), root.join("missing")).unwrap();
+        assert!(check().is_err());
+    }
+
+    #[test]
+    fn staged_install_metadata_preserves_exit_on_recording_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut log = journal(root);
+        let cmd = child(
+            root,
+            "import sys; open('commands/00000001/completion.json','w').close(); sys.exit(23)",
+            10_000,
+        );
+        let Err(e) = run_locked_metadata(root, &mut log, cmd) else {
+            panic!("missing observation admitted")
+        };
+        let cause = format!("{e:#}");
+        assert!(
+            cause.contains("23") && cause.contains("completion.json"),
+            "{cause}"
+        );
+        assert!(!root.join("verified.json").exists());
+    }
+
+    #[test]
+    fn staged_install_metadata_cargo_refuses_a_missing_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut log = journal(root);
+        let package = root.join("standalone λ");
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(package.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\n[workspace]\n",
+        )
+        .unwrap();
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let index = "sparse+http://127.0.0.1:9/verified/index/";
+        let request = locked_metadata_request(
+            cargo,
+            &package,
+            &root.join("home"),
+            &root.join("target"),
+            Some(index),
+        )
+        .unwrap();
+        let config = format!("registries.adze-local.index=\"{index}\"");
+        assert_eq!(
+            request.arguments(),
+            [
+                "--config",
+                &config,
+                "metadata",
+                "--locked",
+                "--format-version",
+                "1"
+            ]
+        );
+        assert_eq!(request.cwd(), package);
+        assert_eq!(request.environment().len(), 2);
+        let Err(e) = run_locked_metadata(root, &mut log, request) else {
+            panic!("missing lock admitted")
+        };
+        assert!(
+            format!("{e:#}").contains("Cargo refused install-locked-metadata"),
+            "{e:#}"
+        );
+        let completion = record(root);
+        assert!(completion["natural_status"].is_object());
+        assert!(completion["observed_failure"].is_null());
+        let stderr = fs::read_to_string(root.join("commands/00000001/stderr.bin")).unwrap();
+        assert!(stderr.contains("--locked"), "{stderr}");
+        assert!(!package.join("Cargo.lock").exists());
+        assert!(!root.join("verified.json").exists());
+    }
 
     #[test]
     fn locked_resolution_requires_one_connected_node_per_package() {

@@ -413,7 +413,7 @@ impl IsolatedRegistry {
         )?;
         evidence.stage("verify_served_cli_lock")?;
         install_lock::verify_before_install(
-            evidence.root(),
+            evidence,
             &self._root.path().join("install-registry/verified"),
             cli_crate,
             version,
@@ -447,23 +447,10 @@ impl IsolatedRegistry {
     /// Without provenance there is no retained source binding, so the
     /// caller keeps the distinctly unqualified direct path.
     fn command_journal(&self, namespace: &str) -> Result<Option<(PathBuf, CommandJournal)>> {
-        let Some(provenance) = &self.provenance else {
-            return Ok(None);
-        };
-        let source = provenance.command_source()?;
-        let artifact_root = provenance.root().join(namespace);
-        fs::create_dir(&artifact_root)
-            .with_context(|| format!("creating {namespace} command journal root"))?;
-        let journal = CommandJournal::create(
-            &artifact_root,
-            source,
-            JournalLimits {
-                commands: 1,
-                request_bytes: 256 * 1024,
-                completion_bytes: 64 * 1024,
-            },
-        )?;
-        Ok(Some((artifact_root, journal)))
+        self.provenance
+            .as_ref()
+            .map(|p| single_journal(p, namespace))
+            .transpose()
     }
 
     fn install_cli_with_command(
@@ -756,42 +743,99 @@ impl IsolatedRegistry {
         let (artifacts, mut journal) = self
             .command_journal("starter-resolution")?
             .context("starter resolution requires source provenance")?;
-        let env = [
-            ("CARGO_HOME", self.cargo_home.path()),
-            ("CARGO_TARGET_DIR", self.target_dir.path()),
-        ]
-        .map(|(name, path)| EnvironmentChange::Set {
-            name: name.into(),
-            value: path.as_os_str().into(),
-            record_value: true,
-        });
-        let request = ReleaseCommand::new(
-            "starter-locked-metadata".into(),
+        let request = locked_metadata_request(
             cargo,
-            ["metadata", "--locked", "--format-version", "1"]
-                .map(OsString::from)
-                .to_vec(),
-            inputs.project.clone(),
-            env.to_vec(),
-            CapturePolicy {
-                total_millis: 300_000,
-                ..release_policy()
-            },
+            &inputs.project,
+            self.cargo_home.path(),
+            self.target_dir.path(),
+            None,
         )?;
-        let observed = crate::local_release_capture::execute_pending(journal.begin(request)?)?;
-        reconcile_single(&artifacts, "starter-resolution", &observed)?;
-        let status = observed
-            .natural_status()
-            .context("starter resolution has no natural status")?;
-        anyhow::ensure!(
-            status.success(),
-            "Cargo refused the final starter lock ({status})"
-        );
+        let observed = run_locked_metadata(&artifacts, &mut journal, request)?;
         self.provenance
             .as_mut()
             .context("starter resolution requires provenance")?
             .verify_starter_resolution(inputs, self.cargo_home.path(), &observed)
     }
+}
+
+fn single_journal(
+    provenance: &provenance::Provenance,
+    namespace: &str,
+) -> Result<(PathBuf, CommandJournal)> {
+    let source = provenance.command_source()?;
+    let artifact_root = provenance.root().join(namespace);
+    fs::create_dir(&artifact_root)
+        .with_context(|| format!("creating {namespace} command journal root"))?;
+    let journal = CommandJournal::create(
+        &artifact_root,
+        source,
+        JournalLimits {
+            commands: 1,
+            request_bytes: 256 * 1024,
+            completion_bytes: 64 * 1024,
+        },
+    )?;
+    Ok((artifact_root, journal))
+}
+
+/// Cargo interprets the install root using an explicit sparse index, and
+/// the starter using its generated manifest and existing registry config.
+fn locked_metadata_request(
+    cargo: OsString,
+    package: &Path,
+    home: &Path,
+    target: &Path,
+    install_index: Option<&str>,
+) -> Result<ReleaseCommand> {
+    let mut args = Vec::new();
+    let name = if let Some(index) = install_index {
+        args.push(OsString::from("--config"));
+        args.push(format!("registries.{REGISTRY_NAME}.index=\"{index}\"").into());
+        "install-locked-metadata"
+    } else {
+        "starter-locked-metadata"
+    };
+    args.extend(["metadata", "--locked", "--format-version", "1"].map(OsString::from));
+    let env = [("CARGO_HOME", home), ("CARGO_TARGET_DIR", target)].map(|(name, path)| {
+        EnvironmentChange::Set {
+            name: name.into(),
+            value: path.as_os_str().into(),
+            record_value: true,
+        }
+    });
+    ReleaseCommand::new(
+        name.into(),
+        cargo,
+        args,
+        package.to_owned(),
+        env.to_vec(),
+        CapturePolicy {
+            total_millis: 300_000,
+            ..release_policy()
+        },
+    )
+}
+
+fn run_locked_metadata(
+    directory: &Path,
+    journal: &mut CommandJournal,
+    request: ReleaseCommand,
+) -> Result<RecordedObservation> {
+    // A launch is only possible after a successful atomic intent write.
+    let pending = journal.begin(request)?;
+    let observed = crate::local_release_capture::execute_pending(pending)?;
+    let name = observed.request().name();
+    let status = observed
+        .natural_status()
+        .with_context(|| format!("{name} has no natural status"))?;
+    reconcile_single(directory, name, &observed)
+        .with_context(|| format!("reconciling {name} ({status})"))?;
+    anyhow::ensure!(
+        status.success(),
+        "Cargo refused {name} ({status}). See retained stderr in {}",
+        directory.display()
+    );
+    Ok(observed)
 }
 
 fn release_policy() -> CapturePolicy {
