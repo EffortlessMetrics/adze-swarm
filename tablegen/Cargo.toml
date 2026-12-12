@@ -24,6 +24,7 @@ adze-bdd-governance-core = { version = "0.10.0", path = "../crates/bdd-governanc
 adze-parsetable-metadata = { version = "0.10.0", path = "../crates/parsetable-metadata" }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
+regex-syntax = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

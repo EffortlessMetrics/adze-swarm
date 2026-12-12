@@ -429,12 +429,10 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 return Some(CandidatePattern::Byte(pattern));
             }
             // As for WordPlus, the native lexer uses ASCII word characters.
-            if is_word_token
-                || matches!(regex.as_str(), r"[a-zA-Z_][a-zA-Z0-9_]*" | r"[a-zA-Z_]\w*")
-            {
+            if matches!(regex.as_str(), r"[a-zA-Z_][a-zA-Z0-9_]*" | r"[a-zA-Z_]\w*") {
                 return Some(CandidatePattern::Identifier);
             }
-            if regex.len() == 1 {
+            if regex.len() == 1 && regex != "[" {
                 return Some(CandidatePattern::Literal(regex.as_bytes().to_vec()));
             }
             match regex.as_str() {
@@ -461,6 +459,11 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 r#""([^"\\]|\\.)*""# | r#""([^"\]|\.)*""# => {
                     Some(CandidatePattern::QuotedString(b'"'))
                 }
+                // Word metadata does not widen a declared character class.
+                _ if regex.starts_with('[') => {
+                    BytePattern::ascii_class(regex).map(CandidatePattern::Byte)
+                }
+                _ if is_word_token => Some(CandidatePattern::Identifier),
                 _ => None,
             }
         }
@@ -731,11 +734,7 @@ fn generate_mode_arm(lex_state: u16, candidates: &[LexCandidate]) -> TokenStream
             let mut best_len: usize = 0;
             let mut best_pri: i16 = i16::MIN;
 
-            #(
-                {
-                    #candidate_blocks
-                }
-            )*
+            #(#candidate_blocks)*
 
             let _ = best_pri;
 
@@ -1262,16 +1261,35 @@ mod unicode_candidate_tests {
     }
 
     #[test]
+    fn test_class_candidates_and_support_report_agree_for_word_tokens() {
+        for word in [false, true] {
+            for spelling in [r"[0-9a-f]+", r"[A-Z_]+", r"[a-cX-Z]"] {
+                let pattern = TokenPattern::Regex(spelling.into());
+                assert_eq!(unsupported_pattern_reason(&pattern, word), None);
+                assert!(matches!(
+                    pattern_to_candidate(&pattern, word),
+                    Some(CandidatePattern::Byte(BytePattern::AsciiClass { .. }))
+                ));
+            }
+            for spelling in [r"[A-Z]*", r"[Z-A]", r"[é]+", r"[A-Z]+[0-9]"] {
+                let pattern = TokenPattern::Regex(spelling.into());
+                assert!(unsupported_pattern_reason(&pattern, word).is_some());
+                assert!(pattern_to_candidate(&pattern, word).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn unsupported_regex_is_explicit_never_silent() {
-        let pattern = TokenPattern::Regex(r"[0-9a-f]+".to_string());
+        let pattern = TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".to_string());
         assert!(
             pattern_to_candidate(&pattern, false).is_none(),
-            "hex-class regex must still have no candidate"
+            "compound hex regex must still have no candidate"
         );
         let reason = unsupported_pattern_reason(&pattern, false)
             .expect("skipped patterns must carry an explicit reason");
         assert!(
-            reason.contains("[0-9a-f]+"),
+            reason.contains("[0-9a-f]+(-[0-9a-f]+)*"),
             "reason must name the offending pattern: {reason}"
         );
         // Supported patterns carry no reason.

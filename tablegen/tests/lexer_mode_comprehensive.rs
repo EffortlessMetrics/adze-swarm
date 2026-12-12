@@ -474,8 +474,18 @@ fn identifier_regex_compiles_to_alpha_check() {
 }
 
 #[test]
-fn unrecognized_regex_produces_no_match() {
+fn test_hex_class_registers_one_candidate() {
     let code = lexer_code(vec![(1, "hex", TokenPattern::Regex(r"[0-9a-f]+".into()))]);
+    assert_eq!(candidate_registration_count(&code), 1);
+}
+
+#[test]
+fn unrecognized_regex_produces_no_match() {
+    let code = lexer_code(vec![(
+        1,
+        "hex",
+        TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".into()),
+    )]);
     assert_eq!(
         candidate_registration_count(&code),
         0,

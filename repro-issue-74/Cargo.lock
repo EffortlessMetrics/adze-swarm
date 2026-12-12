@@ -103,6 +103,7 @@ dependencies = [
  "indexmap",
  "proc-macro2",
  "quote",
+ "regex-syntax",
  "rustc-hash",
  "rustc_version",
  "serde",
