@@ -135,7 +135,7 @@ fn imported_selected_tree_cursor_fields_and_alias_identity_agree() {
     // Alias-visible identity and S-expression on the imported shape.
     assert_eq!(
         root.to_sexp(),
-        "(source_file (binary_expression left: (literal_expression) right: (literal_expression)))"
+        "(source_file (binary_expression left: (literal_expression (number)) right: (literal_expression (number))))"
     );
     let expression = root.child(0).expect("root should expose expression");
     assert_eq!(expression.kind(), "binary_expression");
