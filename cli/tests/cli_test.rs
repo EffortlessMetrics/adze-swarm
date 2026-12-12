@@ -211,10 +211,12 @@ fn write_context_project(
 
 fn write_snapshot_project(dir: &std::path::Path, package: &str) {
     std::fs::create_dir_all(dir.join("src")).expect("create snapshot project src");
+    // Use the starter's version range so a locked checkout fetch also
+    // supplies the independent fixture when Cargo runs offline.
     std::fs::write(
         dir.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dev-dependencies]\ninsta = \"=1.48.0\"\n"
+            "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dev-dependencies]\ninsta = \"1.40\"\n"
         ),
     )
     .expect("write snapshot project manifest");
