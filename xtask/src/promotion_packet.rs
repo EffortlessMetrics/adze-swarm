@@ -163,9 +163,7 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
     ensure_candidate_distinct(&source_commit, &public_commit)?;
 
     let source_time_raw = git_output(root, &["log", "-1", "--format=%cI", &source_commit])?;
-    let source_time = source_time_raw
-        .trim()
-        .parse::<jiff::Timestamp>()
+    let source_time = parse_source_timestamp(&source_time_raw)
         .with_context(|| format!("parsing source commit timestamp {source_time_raw}"))?;
 
     let generation_time = jiff::Timestamp::now();
@@ -278,21 +276,36 @@ pub fn ensure_version_matches(version: &str, entries: &[ReleaseCrateEntry]) -> R
     Ok(())
 }
 
+/// Parse Git's %cI output once. Git permits stored timezone offsets
+/// outside RFC 3339, so use the same bounds as the incoming receipts.
+#[derive(Clone, Copy)]
+struct SourceTimestamp<'a> {
+    raw: &'a str,
+    instant: ReceiptTime,
+}
+
+fn parse_source_timestamp(raw: &str) -> Result<SourceTimestamp<'_>> {
+    Ok(SourceTimestamp {
+        raw: raw.trim(),
+        instant: parse_timestamp(raw)?,
+    })
+}
+
 /// Test convenience wrapper using the current generation time.
 #[cfg(test)]
 fn validate_receipt(
     receipt: &Receipt,
     source_commit: &str,
-    source_time: jiff::Timestamp,
+    source_time: SourceTimestamp<'_>,
 ) -> Result<()> {
     validate_receipt_at(receipt, source_commit, source_time, jiff::Timestamp::now())
 }
 
 /// Validate one receipt against the selected source and explicit generation time.
-pub fn validate_receipt_at(
+fn validate_receipt_at(
     receipt: &Receipt,
     source_commit: &str,
-    source_time: jiff::Timestamp,
+    source_time: SourceTimestamp<'_>,
     generation_time: jiff::Timestamp,
 ) -> Result<()> {
     if receipt.source_commit != source_commit {
@@ -309,13 +322,13 @@ pub fn validate_receipt_at(
             receipt.name, receipt.timestamp_utc
         )
     })?;
-    if ts < ReceiptTime::at(source_time) {
+    if ts < source_time.instant {
         bail!(
             "receipt `{}` is stale: timestamp {} predates source commit {} timestamp {}",
             receipt.name,
             receipt.timestamp_utc,
             source_commit,
-            source_time
+            source_time.raw
         );
     }
     if ts > ReceiptTime::next_day(generation_time) {
@@ -901,14 +914,15 @@ mod tests {
 
     #[test]
     fn test_receipt_leap_second_falls_between_last_second_and_midnight() {
-        let before = "2016-12-30T23:59:58Z".parse().unwrap();
+        let before = parse_source_timestamp("2016-12-30T23:59:58Z").unwrap();
         let generation = "2016-12-30T23:59:59.5Z".parse().unwrap();
         let midnight = "2017-01-01T00:00:00Z".parse().unwrap();
+        let at_midnight = parse_source_timestamp("2017-01-01T00:00:00Z").unwrap();
         for stamp in ["2016-12-31T23:59:60.5Z", "2017-01-01T00:59:60.5+01:00"] {
             let r = receipt(stamp, "docs/x.log");
             let future = validate_receipt_at(&r, "abc123", before, generation).unwrap_err();
             assert!(future.to_string().contains("24h"), "{future}");
-            let stale = validate_receipt_at(&r, "abc123", midnight, midnight).unwrap_err();
+            let stale = validate_receipt_at(&r, "abc123", at_midnight, midnight).unwrap_err();
             assert!(stale.to_string().contains("stale"), "{stale}");
             validate_receipt_at(&r, "abc123", before, midnight).unwrap();
         }
@@ -916,7 +930,8 @@ mod tests {
 
     #[test]
     fn test_receipt_keeps_nanosecond_order_before_unix_epoch() {
-        let source = "1969-12-31T23:59:59.5Z".parse().unwrap();
+        let source = parse_source_timestamp("1969-12-31T23:59:59.5Z").unwrap();
+        let generated = source.raw.parse().unwrap();
         for (stamp, accepted) in [
             ("1969-12-31T23:59:59.4999999999Z", false),
             ("1969-12-31T23:59:59.5000000001Z", true),
@@ -925,7 +940,7 @@ mod tests {
         ] {
             let r = receipt(stamp, "docs/x.log");
             assert_eq!(
-                validate_receipt_at(&r, "abc123", source, source).is_ok(),
+                validate_receipt_at(&r, "abc123", source, generated).is_ok(),
                 accepted,
                 "{stamp}"
             );
@@ -933,8 +948,23 @@ mod tests {
         assert!(parse_timestamp("9999-12-31T23:59:59-23:59").is_ok());
     }
 
-    fn source_time() -> jiff::Timestamp {
-        "2026-10-30T21:29:37Z".parse().expect("ts")
+    #[test]
+    fn test_git_commit_time_uses_the_same_rfc3339_offset_limits() {
+        for offset in ["+24:00", "-24:00", "+24:30", "+25:59"] {
+            let timestamp = format!("2016-12-31T23:59:59{offset}");
+            assert!(parse_source_timestamp(&timestamp).is_err(), "{timestamp}");
+        }
+        for timestamp in [
+            "2016-12-31T23:59:59-23:59",
+            "2016-12-31T23:59:59+23:59",
+            "9999-12-31T23:59:59Z",
+        ] {
+            assert!(parse_source_timestamp(timestamp).is_ok(), "{timestamp}");
+        }
+    }
+
+    fn source_time() -> SourceTimestamp<'static> {
+        parse_source_timestamp("2026-10-30T21:29:37Z").expect("ts")
     }
 
     fn receipt(timestamp: &str, artifact: &str) -> Receipt {

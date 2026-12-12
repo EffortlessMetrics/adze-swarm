@@ -20,7 +20,7 @@ static RECEIPT_FORMAT: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| 
 
 /// Jiff maps second 60 to 59. Keep leap seconds ordered after every
 /// fraction of second 59 and before the following minute.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ReceiptTime {
     second: i128,
     leap: bool,
@@ -35,10 +35,6 @@ impl ReceiptTime {
             leap,
             nanos: nanos.rem_euclid(SECOND),
         }
-    }
-
-    pub(super) fn at(time: Timestamp) -> Self {
-        Self::new(time.as_nanosecond(), false)
     }
 
     pub(super) fn next_day(time: Timestamp) -> Self {
