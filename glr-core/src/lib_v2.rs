@@ -4,7 +4,7 @@ use crate::{
     Action, ActionCell, FirstFollowSets, GotoIndexing, ItemSetCollection, LexMode, ParseRule,
     ParseTable, StateId, SymbolId, SymbolMetadata, action_utils::action_eq,
 };
-use adze_ir::{Grammar, Symbol, TokenPattern};
+use adze_ir::{Grammar, Symbol};
 use std::collections::{BTreeMap, HashMap};
 
 /// Build LR(1) automaton with proper conflict handling for GLR parsing
@@ -118,49 +118,7 @@ pub fn build_lr1_automaton_v2(
         }
     }
 
-    // Build symbol metadata
-    let mut symbol_metadata = Vec::new();
-
-    for (sym_id, token) in &grammar.tokens {
-        symbol_metadata.push(SymbolMetadata {
-            name: token.name.clone(),
-            is_visible: !token.name.starts_with('_'),
-            is_named: !matches!(&token.pattern, TokenPattern::String(_)),
-            is_supertype: false,
-            is_terminal: true,
-            is_extra: false,
-            is_fragile: false,
-            symbol_id: *sym_id,
-        });
-    }
-
-    for (symbol_id, name) in &grammar.rule_names {
-        let is_supertype_val = grammar.supertypes.contains(symbol_id);
-        symbol_metadata.push(SymbolMetadata {
-            name: name.clone(),
-            is_visible: true,
-            is_named: true,
-            is_supertype: is_supertype_val,
-            is_terminal: false,
-            is_extra: false,
-            is_fragile: false,
-            symbol_id: *symbol_id,
-        });
-    }
-
-    for external in &grammar.externals {
-        symbol_metadata.push(SymbolMetadata {
-            name: external.name.clone(),
-            is_visible: true,
-            is_named: true,
-            is_supertype: false,
-            is_terminal: true,
-            is_extra: false,
-            is_fragile: false,
-            symbol_id: external.symbol_id,
-        });
-    }
-
+    let mut symbol_metadata = crate::automaton::build_symbol_metadata(grammar);
     symbol_metadata.push(SymbolMetadata {
         name: "_eof".to_string(),
         is_visible: false,

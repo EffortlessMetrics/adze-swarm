@@ -29,7 +29,7 @@ fn assert_node_error_free(node: Node<'_>) {
 
 fn collect_missing_nodes<'tree>(node: Node<'tree>, missing: &mut Vec<Node<'tree>>) {
     if node.is_missing() {
-        missing.push(node.clone());
+        missing.push(node);
     }
 
     for index in 0..node.child_count() {
@@ -67,7 +67,7 @@ fn generated_tree_reports_error_metadata_when_parser_recovers() {
 }
 
 #[test]
-fn generated_tree_reports_zero_width_error_root_as_missing() {
+fn generated_tree_keeps_zero_width_missing_child_under_start_root() {
     let mut parser = Parser::new();
     parser
         .set_language(adze_example::ts_langs::arithmetic())
@@ -80,10 +80,17 @@ fn generated_tree_reports_zero_width_error_root_as_missing() {
 
     assert!(tree.error_count() > 0);
     assert!(tree.has_errors());
-    assert!(root.is_error());
-    assert!(root.is_missing());
+    assert_eq!(root.kind(), "source_file");
+    assert!(!root.is_error());
+    assert!(!root.is_missing());
     assert_eq!(root.byte_range(), 0..0);
     assert!(root.has_error());
+    assert_eq!(root.child_count(), 1);
+    let missing = root.child(0).expect("one missing child at EOF");
+    assert!(missing.is_error());
+    assert!(missing.is_missing());
+    assert_eq!(missing.byte_range(), 0..0);
+    assert!(missing.has_error());
 }
 
 #[test]

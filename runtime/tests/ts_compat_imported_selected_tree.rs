@@ -6,12 +6,8 @@
 //! name and id, alias-visible vs grammar identity, extra/anonymous handling,
 //! and error/missing projection on truncated input.
 //!
-//! Known gap (not pinned here): on truncated input the underlying parser's
-//! partial-error tree (`parser_v4::partial_error_tree`) returns the top stack
-//! node as root, so the recovered root kind is not the start symbol. That
-//! defect lives in parser recovery, not in this compatibility projection;
-//! these tests therefore assert error/missing *facts* on the recovered tree
-//! without asserting its root kind.
+//! The recovered root is the declared start rule. Partial stack nodes and
+//! the missing token at truncated EOF are its children in source order.
 
 #![cfg(all(test, feature = "ts-compat", feature = "pure-rust"))]
 
@@ -233,6 +229,7 @@ fn imported_selected_tree_error_missing_facts_on_truncated_input() {
     let (_lang, tree) = parse_imported("1-");
     let root = tree.root_node();
 
+    assert_eq!(root.kind(), "source_file");
     assert!(tree.has_errors());
     assert!(tree.error_count() > 0);
     assert!(root.has_error());
@@ -295,4 +292,55 @@ fn imported_selected_tree_error_missing_facts_on_truncated_input() {
         root.to_sexp()
     );
     assert_eq!(root.to_sexp(), root.to_sexp());
+}
+
+#[test]
+fn test_unresolved_alias_keeps_id_and_uses_native_grammar_presentation() {
+    use adze::{
+        adze_glr_core::{FirstFollowSets, build_lr1_automaton},
+        adze_ir::{TokenPattern, builder::GrammarBuilder},
+        parser_v4::Parser as NativeParser,
+        ts_compat::Tree,
+    };
+
+    let mut grammar = GrammarBuilder::new("alias_fallback")
+        .token("letter", "a")
+        .rule("expr", vec!["letter"])
+        .start("expr")
+        .build();
+    let (&letter, token) = grammar.tokens.iter_mut().next().unwrap();
+    token.pattern = TokenPattern::String("a".into());
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let alias = SymbolId(65_000);
+    table.alias_sequences = vec![vec![Some(alias)]];
+    // Keep the literal in the grammar while testing the projected extra flag.
+    let meta = table
+        .symbol_metadata
+        .iter_mut()
+        .find(|m| m.symbol_id == letter)
+        .unwrap();
+    meta.is_extra = true;
+    let mut parser = NativeParser::new(grammar.clone(), table.clone(), "alias_fallback".into());
+    let document = parser.parse_document("a").unwrap();
+    let native = document.tree().root().child(0).unwrap();
+    assert_eq!(native.kind_id(), alias);
+    assert_eq!(native.kind_name(), Some("letter"));
+    assert!(!native.is_named());
+    assert!(native.is_extra());
+
+    let tree = Tree::from_document(
+        Arc::new(Language::new("alias_fallback", grammar, table)),
+        &document,
+    );
+    let root = tree.root_node();
+    let child = root.child(0).unwrap();
+    assert_eq!(child.kind_id(), alias.0);
+    assert_eq!(child.grammar_id(), letter.0);
+    assert_eq!(child.kind(), "letter");
+    assert_eq!(child.grammar_name(), "letter");
+    assert_eq!(child.is_named(), native.is_named());
+    assert_eq!(child.is_extra(), native.is_extra());
+    assert_eq!(root.named_child_count(), 0);
+    assert_eq!(root.to_sexp(), "(expr)");
 }
