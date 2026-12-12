@@ -36,6 +36,7 @@ struct CargoPackage {
     // Preserve Cargo metadata's version field/type even though ordering ignores it.
     #[serde(default, rename = "version")]
     _version: String,
+    publish: Option<Vec<String>>,
     #[serde(default)]
     dependencies: Vec<CargoDependency>,
 }
@@ -114,10 +115,14 @@ pub fn run_check() -> Result<()> {
     Ok(())
 }
 
-pub fn run_print() -> Result<()> {
+pub fn run_print(from_workspace: bool) -> Result<()> {
     let root = policy::workspace_root()?;
-    let graph = load_committed(&root)?;
-    for crate_name in &graph.ordered_crates {
+    let ordered = if from_workspace {
+        order_workspace_crates(&load_cargo_metadata(&root)?)?
+    } else {
+        ordered_crate_names(&root)?
+    };
+    for crate_name in ordered {
         println!("{crate_name}");
     }
     Ok(())
@@ -176,12 +181,33 @@ pub fn compute_release_graph(root: &Path) -> Result<ReleaseGraph> {
     })
 }
 
+// The comparison surface is based on Cargo, independent of the ledger. Both
+// selections use the same rules for optional and dev edges and tie breaking.
+fn order_workspace_crates(metadata: &CargoMetadata) -> Result<Vec<String>> {
+    let published: BTreeSet<_> = metadata
+        .packages
+        .iter()
+        .filter(|package| {
+            package
+                .publish
+                .as_ref()
+                .is_none_or(|registries| registries.iter().any(|name| name == "crates.io"))
+        })
+        .map(|package| package.name.clone())
+        .collect();
+    if published.is_empty() {
+        bail!("no crates.io publishable workspace members");
+    }
+    let edges = release_dependency_edges(metadata, &published)?;
+    topo_sort_release(&published, &edges)
+}
+
 fn load_cargo_metadata(root: &Path) -> Result<CargoMetadata> {
     let output = std::process::Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--locked"])
+        .args(["metadata", "--format-version", "1", "--locked", "--no-deps"])
         .current_dir(root)
         .output()
-        .context("running cargo metadata --format-version 1 --locked")?;
+        .context("running cargo metadata --format-version 1 --locked --no-deps")?;
     if !output.status.success() {
         bail!(
             "cargo metadata failed: {}",
@@ -292,7 +318,24 @@ fn render_toml(graph: &ReleaseGraph) -> Result<String> {
 }
 
 fn parse_artifact(text: &str) -> Result<ReleaseGraph> {
-    toml::from_str(text).context("parsing release graph artifact")
+    let graph: ReleaseGraph = toml::from_str(text).context("parsing release graph artifact")?;
+    let mut seen = BTreeSet::new();
+    if graph.ordered_crates.is_empty() {
+        bail!("empty release graph");
+    }
+    for name in &graph.ordered_crates {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            bail!("invalid release crate name: {name:?}");
+        }
+        if !seen.insert(name) {
+            bail!("duplicate release crate: {name}");
+        }
+    }
+    Ok(graph)
 }
 
 #[cfg(test)]
@@ -366,11 +409,13 @@ mod tests {
                 CargoPackage {
                     name: "published-a".to_string(),
                     _version: "0.10.0".to_string(),
+                    publish: None,
                     dependencies: vec![],
                 },
                 CargoPackage {
                     name: "published-b".to_string(),
                     _version: "0.10.0".to_string(),
+                    publish: None,
                     dependencies: vec![CargoDependency {
                         name: "published-a".to_string(),
                         kind: Some(DependencyKind::Single("normal".to_string())),
@@ -380,6 +425,7 @@ mod tests {
                 CargoPackage {
                     name: "published-c".to_string(),
                     _version: "0.10.0".to_string(),
+                    publish: None,
                     dependencies: vec![CargoDependency {
                         name: "dev-only".to_string(),
                         kind: Some(DependencyKind::Single("dev".to_string())),
@@ -405,12 +451,35 @@ mod tests {
     }
 
     #[test]
+    fn test_workspace_order_respects_registries_and_build_dependencies() {
+        let metadata: CargoMetadata = serde_json::from_value(serde_json::json!({
+            "packages": [
+                { "name": "a", "publish": null, "dependencies": [
+                    { "name": "z", "kind": "build" }
+                ] },
+                { "name": "private", "publish": ["internal"] },
+                { "name": "dev", "publish": [] },
+                { "name": "z", "publish": ["internal", "crates.io"], "dependencies": [
+                    { "name": "a", "kind": "dev" }, { "name": "a", "optional": true }
+                ] }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(order_workspace_crates(&metadata).unwrap(), ["z", "a"]);
+    }
+
+    #[test]
     fn workspace_release_graph_matches_ledger_published_scope() {
         let root = policy::workspace_root().expect("workspace root");
         let graph = compute_release_graph(&root).expect("release graph");
         let published = package_boundary::published_package_names(&root).expect("ledger");
 
         assert_eq!(graph.ordered_crates.len(), published.len());
+        let metadata = load_cargo_metadata(&root).expect("workspace metadata");
+        assert_eq!(
+            order_workspace_crates(&metadata).unwrap(),
+            graph.ordered_crates
+        );
         assert_eq!(
             graph
                 .ordered_crates
@@ -436,6 +505,15 @@ mod tests {
 
         assert_eq!(graph.ordered_crates, computed.ordered_crates);
         assert_eq!(graph.ordered_crates.len(), 12);
+    }
+
+    #[test]
+    fn test_graph_refuses_empty_duplicate_or_multiline_crate_names() {
+        let mut graph = load_committed(&policy::workspace_root().unwrap()).unwrap();
+        for names in [vec![], vec![""], vec!["a", "a"], vec!["a\nb"], vec!["a b"]] {
+            graph.ordered_crates = names.into_iter().map(str::to_owned).collect();
+            assert!(parse_artifact(&render_toml(&graph).unwrap()).is_err());
+        }
     }
 
     #[test]

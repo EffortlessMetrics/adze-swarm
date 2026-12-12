@@ -168,6 +168,30 @@ fn load_ledger(root: &Path) -> Result<PackageBoundaryFile> {
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// Check the manifests without requiring a policy ledger or writing reports.
+pub fn check_publish_stance() -> Result<()> {
+    let packages = load_workspace_packages(&workspace_root()?)?;
+    let mut missing = 0;
+    for package in packages.values() {
+        if !package.explicit_publish_declared {
+            eprintln!(
+                "{}/Cargo.toml: missing explicit package.publish",
+                package.path
+            );
+            missing += 1;
+        }
+    }
+    anyhow::ensure!(
+        missing == 0,
+        "{missing} package(s) missing explicit publish metadata"
+    );
+    println!(
+        "Checked {} workspace package(s) for explicit publish metadata.",
+        packages.len()
+    );
+    Ok(())
+}
+
 fn load_workspace_packages(root: &Path) -> Result<BTreeMap<String, WorkspacePackage>> {
     let output = std::process::Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
@@ -210,6 +234,12 @@ fn load_workspace_packages(root: &Path) -> Result<BTreeMap<String, WorkspacePack
             },
         );
     }
+    anyhow::ensure!(
+        !members.is_empty() && packages.len() == members.len(),
+        "incomplete Cargo workspace metadata ({} packages for {} members)",
+        packages.len(),
+        members.len()
+    );
     Ok(packages)
 }
 
@@ -221,7 +251,10 @@ fn manifest_declares_explicit_publish(manifest_path: &Path) -> Result<bool> {
     Ok(doc
         .get("package")
         .and_then(toml::Value::as_table)
-        .is_some_and(|package| package.contains_key("publish")))
+        .and_then(|package| package.get("publish"))
+        // Both forms of workspace inheritance parse as a table. Cargo
+        // metadata alone only exposes the resolved value.
+        .is_some_and(|value| value.is_bool() || value.is_array()))
 }
 
 fn cargo_metadata_publishable(publish: Option<&Vec<String>>) -> bool {

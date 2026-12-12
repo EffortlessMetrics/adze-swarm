@@ -20,18 +20,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-mapfile -t CORE_CRATES < <("${SCRIPT_DIR}/release-graph-crates.sh")
-if [[ ${#CORE_CRATES[@]} -eq 0 ]]; then
-  echo "No release-graph crates found. Run \`cargo xtask generate-release-graph\`." >&2
-  exit 1
-fi
-
-METADATA_JSON="$(cargo metadata --no-deps --format-version 1)"
+cd "$ROOT_DIR"
+graph="$("${SCRIPT_DIR}/release-graph-crates.sh")"
+mapfile -t CORE_CRATES <<<"$graph"
+METADATA_JSON="$(cargo metadata --locked --no-deps --format-version 1)"
+manifests="$(jq -er '.packages[] | [.name, (.manifest_path | gsub("\\\\"; "/"))] | @tsv' <<<"$METADATA_JSON")"
 declare -A CRATE_DIR=()
 while IFS=$'\t' read -r crate manifest_path; do
   [[ -z "$crate" ]] && continue
-  CRATE_DIR["$crate"]="$(dirname "$manifest_path")"
-done < <(jq -r '.packages[] | "\(.name)\t\(.manifest_path)"' <<<"$METADATA_JSON")
+  CRATE_DIR["$crate"]="$(dirname "${manifest_path%$'\r'}")"
+done <<<"$manifests"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -43,14 +41,15 @@ ERRORS=0
 check_crate() {
   local crate="$1"
   local dir="${CRATE_DIR[$crate]:-}"
-  local manifest
+  local manifest listing
+  local previous_errors=$ERRORS
 
   echo ""
   echo "━━━ Checking $crate ━━━"
 
   if [[ -z "$dir" ]]; then
     echo -e "  ${RED}FAIL${NC} crate not found in workspace metadata"
-    ((ERRORS++))
+    ((ERRORS += 1))
     return
   fi
 
@@ -60,7 +59,7 @@ check_crate() {
   # 1. Cargo.toml exists
   if [[ ! -f "$manifest" ]]; then
     echo -e "  ${RED}FAIL${NC} Cargo.toml missing at $manifest"
-    ((ERRORS++))
+    ((ERRORS += 1))
     return
   fi
 
@@ -77,41 +76,43 @@ check_crate() {
   for field in "${required_fields[@]}"; do
     if ! grep -qP "$field" "$manifest"; then
       echo -e "  ${RED}FAIL${NC} missing field matching $field"
-      ((ERRORS++))
+      ((ERRORS += 1))
     fi
   done
 
   # 3. publish = true (not inheriting workspace publish = false)
   if grep -qP '^publish\s*=\s*false' "$manifest"; then
     echo -e "  ${RED}FAIL${NC} publish = false"
-    ((ERRORS++))
+    ((ERRORS += 1))
   elif ! grep -qP '^publish\s*=' "$manifest"; then
     echo -e "  ${YELLOW}WARN${NC} no explicit publish = true (workspace default is publish = false)"
-    ((ERRORS++))
+    ((ERRORS += 1))
   fi
 
   # 4. README exists
   if [[ ! -f "$dir/README.md" ]]; then
     echo -e "  ${RED}FAIL${NC} README.md missing in $dir/"
-    ((ERRORS++))
+    ((ERRORS += 1))
   fi
 
   # 5. LICENSE files exist
   if [[ ! -f "$dir/LICENSE-MIT" ]] && [[ ! -f "$dir/LICENSE" ]]; then
     echo -e "  ${RED}FAIL${NC} no LICENSE-MIT or LICENSE file in $dir/"
-    ((ERRORS++))
+    ((ERRORS += 1))
   fi
 
   # 6. cargo package --list succeeds (metadata-only check, no registry)
-  if cargo package --list --allow-dirty -p "$crate" >/dev/null 2>&1; then
+  if listing="$(cargo package --list --allow-dirty -p "$crate" 2>&1)"; then
     echo -e "  ${GREEN}OK${NC} cargo package --list"
   else
     echo -e "  ${RED}FAIL${NC} cargo package --list"
-    cargo package --list --allow-dirty -p "$crate" 2>&1 | tail -5
-    ((ERRORS++))
+    tail -5 <<<"$listing" >&2
+    ((ERRORS += 1))
   fi
 
-  echo -e "  ${GREEN}OK${NC} metadata check"
+  if [[ $ERRORS -eq $previous_errors ]]; then
+    echo -e "  ${GREEN}OK${NC} metadata check"
+  fi
 }
 
 # If a crate name was passed, check only that one
