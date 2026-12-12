@@ -281,6 +281,7 @@ impl BuildPipeline {
         parse_table: &ParseTable,
         first_follow: &FirstFollowSets,
     ) -> Result<TokenStream> {
+        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table);
         if self.options.compress_tables {
             use adze_tablegen::compress::TableCompressor;
 
@@ -296,11 +297,11 @@ impl BuildPipeline {
                 .compress(parse_table, &token_indices, start_can_be_empty)
                 .map_err(|e| anyhow::anyhow!("Failed to compress tables: {}", e))?;
 
-            Ok(AbiLanguageBuilder::new(&self.grammar, parse_table)
+            Ok(builder
                 .with_compressed_tables(&compressed_tables)
-                .try_generate()?)
+                .try_generate_for_module()?)
         } else {
-            Ok(AbiLanguageBuilder::new(&self.grammar, parse_table).try_generate()?)
+            Ok(builder.try_generate_for_module()?)
         }
     }
 

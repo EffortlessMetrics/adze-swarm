@@ -1,5 +1,20 @@
 //! Smoke tests to ensure both pure-rust and c-backend work correctly
 
+#[cfg(feature = "pure-rust")]
+#[test]
+fn generated_language_entry_points_refer_to_their_own_module() {
+    use adze_example::arithmetic::{generated, grammar};
+
+    // The same parser is included by both the macro and the inspection module.
+    let entry: extern "C" fn() -> *const adze::pure_parser::TSLanguage =
+        grammar::tree_sitter_arithmetic;
+    assert!(std::ptr::eq(entry(), grammar::language()));
+    assert!(std::ptr::eq(
+        generated::tree_sitter_arithmetic(),
+        &generated::LANGUAGE
+    ));
+}
+
 // Pure-Rust backend tests
 #[cfg(feature = "pure-rust")]
 #[test]

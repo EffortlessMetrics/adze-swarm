@@ -1,10 +1,10 @@
 //! FFI Language struct layout and Tree-sitter ABI compatibility tests.
 //!
-//! 64 tests covering:
+//! Tests covering:
 //! 1. ABI version constants (8 tests)
 //! 2. Symbol metadata flag values (8 tests)
 //! 3. Language struct field layout (8 tests)
-//! 4. FFI function naming conventions (8 tests)
+//! 4. FFI function naming and export conventions
 //! 5. Parse table encoding in generated code (8 tests)
 //! 6. Lex mode generation (8 tests)
 //! 7. Symbol name table generation (8 tests)
@@ -391,11 +391,56 @@ fn ffi_external_grammar_function_name() {
 fn ffi_function_marked_no_mangle() {
     let g = simple_grammar();
     let pt = build_table(&g);
-    let code = codegen(&g, &pt);
+    let file: syn::File = syn::parse2(AbiLanguageBuilder::new(&g, &pt).generate())
+        .expect("valid Rust language module");
+    let entry = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Fn(f) if f.sig.ident == "tree_sitter_simple" => Some(f),
+            _ => None,
+        })
+        .expect("language entry point");
+    assert!(matches!(entry.vis, syn::Visibility::Public(_)));
     assert!(
-        code.contains("no_mangle"),
-        "FFI function must be #[no_mangle]"
+        entry.attrs.iter().all(|a| !a.path().is_ident("cfg")),
+        "the export must exist in a normal consumer build"
     );
+    let export: syn::Attribute = syn::parse_quote!(#[unsafe(no_mangle)]);
+    assert!(entry.attrs.contains(&export));
+}
+
+#[test]
+fn ffi_function_name_must_be_an_identifier() {
+    let mut g = simple_grammar();
+    let pt = build_table(&g);
+    for invalid in ["invalid-name", "suffix /* ignored */", "one two", "x)"] {
+        g.name = invalid.to_owned();
+        let builder = AbiLanguageBuilder::new(&g, &pt);
+        assert!(matches!(
+            builder.try_generate(),
+            Err(adze_tablegen::TableGenError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            builder.try_generate_for_module(),
+            Err(adze_tablegen::TableGenError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
+fn unicode_language_name_is_valid_only_for_mangled_entry_points() {
+    let mut g = simple_grammar();
+    g.name = "café".to_owned();
+    let pt = build_table(&g);
+    let builder = AbiLanguageBuilder::new(&g, &pt);
+    assert!(matches!(
+        builder.try_generate(),
+        Err(adze_tablegen::TableGenError::InvalidInput(_))
+    ));
+    let module = builder.try_generate_for_module().unwrap().to_string();
+    assert!(module.contains("tree_sitter_café"));
+    assert!(!module.contains("no_mangle"));
 }
 
 // ============================================================================
