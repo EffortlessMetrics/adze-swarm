@@ -11,7 +11,7 @@ pub(super) fn goto_next_sibling(
         return false;
     };
 
-    let syntax = tree.core.document.syntax();
+    let syntax = tree.document.syntax();
     let next_index = parent.child_index + 1;
     let Some(next) = syntax.child_id(parent.node, next_index) else {
         return false;
@@ -33,7 +33,7 @@ pub(super) fn goto_previous_sibling(
     let Some(previous_index) = parent.child_index.checked_sub(1) else {
         return false;
     };
-    let syntax = tree.core.document.syntax();
+    let syntax = tree.document.syntax();
     let Some(previous) = syntax.child_id(parent.node, previous_index) else {
         return false;
     };

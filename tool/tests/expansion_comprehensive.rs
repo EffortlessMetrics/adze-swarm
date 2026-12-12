@@ -1361,3 +1361,50 @@ fn variant_level_leaf_text_is_the_single_leaf_token() {
         "second variant leaf text emitted as token: {serialized}"
     );
 }
+
+#[test]
+fn test_sole_child_with_skipped_fields_keeps_variant_identity() {
+    let g = grammar_from(
+        r#"
+        #[adze::grammar("metadata")]
+        mod grammar {
+            #[adze::language]
+            pub enum Root {
+                Meta(#[adze::skip(1)] u8, #[adze::leaf(text = "x")] ()),
+                Plain(#[adze::leaf(text = "y")] ()),
+                Pair(#[adze::leaf(text = "z")] (), #[adze::skip(2)] u8, #[adze::leaf(text = "w")] ()),
+            }
+        }
+        "#,
+    );
+    let rules = g["rules"].as_object().unwrap();
+    assert_eq!(rules["Root"]["members"][0]["name"], "Root_Meta");
+    assert!(rules.contains_key("Root_Meta"));
+    assert!(!rules.contains_key("Root_Plain"));
+    assert!(!rules.contains_key("Root_Pair"));
+}
+
+#[test]
+fn test_invalid_declared_field_name_does_not_fall_back_to_the_rust_name() {
+    for attrs in [
+        r#"#[adze::field(7)]"#,
+        r#"#[adze::field("first")] #[adze::field("second")]"#,
+    ] {
+        let err = grammar_err(&format!(
+            r#"
+            #[adze::grammar("renamed")]
+            mod grammar {{
+                #[adze::language]
+                pub struct Label {{
+                    {attrs}
+                    #[adze::leaf(text = "x")] value: String,
+                }}
+            }}
+        "#
+        ));
+        assert!(
+            matches!(err, adze_tool::ToolError::SynError { .. }),
+            "{err}"
+        );
+    }
+}

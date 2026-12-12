@@ -30,3 +30,37 @@ pub fn variant_has_explicit_wrapper(attrs: &[syn::Attribute]) -> bool {
             || attr.path() == &syn::parse_quote!(adze::prec_right)
     })
 }
+
+/// Read the field label shared by grammar emission and named-field extraction.
+/// An invalid declaration must not silently select the Rust identifier.
+pub fn declared_field_name(attrs: &[syn::Attribute]) -> syn::Result<Option<String>> {
+    let mut labels = attrs
+        .iter()
+        .filter(|attr| attr.path() == &syn::parse_quote!(adze::field));
+    let Some(label) = labels.next() else {
+        return Ok(None);
+    };
+    if let Some(duplicate) = labels.next() {
+        return Err(syn::Error::new_spanned(
+            duplicate,
+            "duplicate `#[adze::field]` attribute",
+        ));
+    }
+    Ok(Some(label.parse_args::<syn::LitStr>()?.value()))
+}
+
+/// Whether the constructor supplies this field without consuming a child.
+pub fn is_skipped_field(field: &syn::Field) -> bool {
+    field
+        .attrs
+        .iter()
+        .any(|attr| attr.path() == &syn::parse_quote!(adze::skip))
+}
+
+/// Count children emitted for the constructor, excluding skipped metadata.
+pub fn parsed_field_count(fields: &syn::Fields) -> usize {
+    fields
+        .iter()
+        .filter(|field| !is_skipped_field(field))
+        .count()
+}

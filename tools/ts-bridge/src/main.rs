@@ -30,17 +30,21 @@ fn main() -> anyhow::Result<()> {
     eprintln!("Loading library: {}", path);
     eprintln!("Looking for symbol: {}", sym_name);
 
+    // SAFETY: This CLI accepts trusted grammar libraries, whose initializers
+    // and destructors run in the current process.
     let lib = unsafe {
         Library::new(path).map_err(|e| anyhow::anyhow!("Failed to load library {}: {}", path, e))?
     };
 
+    // SAFETY: The requested symbol must be the grammar's language entry point.
     let lang_fn: Symbol<LangFn> = unsafe {
         lib.get(sym_name.as_bytes())
             .map_err(|e| anyhow::anyhow!("Failed to find symbol '{}': {}", sym_name, e))?
     };
 
     eprintln!("Extracting parse tables...");
-    let data = extract(*lang_fn)?;
+    // SAFETY: The trusted grammar library is still loaded during extraction.
+    let data = unsafe { extract(*lang_fn) }?;
 
     eprintln!("Extracted data:");
     eprintln!("  - {} symbols", data.symbol_count);

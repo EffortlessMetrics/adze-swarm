@@ -484,10 +484,11 @@ fn test_goto_indexing_direct_symbol_id() {
     grammar.set_start_symbol(s_id);
 
     let first_follow = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
-    let table = adze_glr_core::build_lr1_automaton(&grammar, &first_follow)
+    let mut table = adze_glr_core::build_lr1_automaton(&grammar, &first_follow)
         .expect("Failed to build parse table")
         .normalize_eof_to_zero()
         .remap_goto_to_direct_symbol_id(); // Force DirectSymbolId mode to test that code path
+    table.nonterminal_to_index.remove(&s_id);
 
     let mut parser = GLRParser::new(table, grammar);
     parser.reset();

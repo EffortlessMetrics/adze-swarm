@@ -71,7 +71,7 @@ pub fn generate_dashboard_data(input_dir: &Path, output_file: &Path) -> Result<(
 
     // Create dashboard data
     let data = DashboardData {
-        last_updated: chrono::Utc::now().to_rfc3339(),
+        last_updated: jiff::Timestamp::now().to_string(),
         grammar_status,
         performance: PerformanceMetrics {
             parse_speed_mb_per_sec: 145.0,

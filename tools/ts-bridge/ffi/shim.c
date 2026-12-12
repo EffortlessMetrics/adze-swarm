@@ -1,7 +1,6 @@
 #include "shim.h"
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 // Use real Tree-sitter headers
 #include <tree_sitter/api.h>
@@ -30,21 +29,15 @@ void tsb_counts(const TSLanguage* lang,
   *tokc = lang_internal->token_count;
   *extc = lang_internal->external_token_count;
   *lstc = lang_internal->large_state_count;
-
-  // Debug: print entry 92
-  const TSParseActionEntry *entry92 = &lang_internal->parse_actions[92];
-
-  // Debug: print small_parse_table_map
-  uint32_t small_state_count = lang_internal->state_count - lang_internal->large_state_count;
-  for (uint32_t i = 0; i < small_state_count; i++) {
-  }
 }
 
 const char* tsb_symbol_name(const TSLanguage* lang, uint32_t sym) {
+  if (sym >= ts_language_symbol_count(lang)) return NULL;
   return ts_language_symbol_name(lang, (TSSymbol)sym);
 }
 
 TsbSymbolMetadata tsb_symbol_metadata(const TSLanguage* lang, uint32_t sym) {
+  if (sym >= ts_language_symbol_count(lang)) return (TsbSymbolMetadata){0};
   // Access the symbol_metadata array directly from the language struct
   const TSLanguage_Internal* lang_internal = (const TSLanguage_Internal*)lang;
   TSSymbolMetadata meta = lang_internal->symbol_metadata[sym];
@@ -54,46 +47,25 @@ TsbSymbolMetadata tsb_symbol_metadata(const TSLanguage* lang, uint32_t sym) {
   return result;
 }
 
-// Forward declare the internal functions we need
-// These are internal Tree-sitter functions not exposed in the public API
+// Private readers compiled alongside the bridge.
 extern uint32_t ts_language_lookup(const TSLanguage *, TSStateId, TSSymbol);
-extern TSStateId ts_language_next_state(const TSLanguage *, TSStateId, TSSymbol);
 extern const TSParseAction *ts_language_actions(const TSLanguage *, TSStateId, TSSymbol, uint32_t *);
-
-// Iterator functions (defined in language.c but might not be in api.h)
-TSLookaheadIterator *ts_lookahead_iterator_new(const TSLanguage *self, TSStateId state);
-void ts_lookahead_iterator_delete(TSLookaheadIterator *self);
-bool ts_lookahead_iterator_next(TSLookaheadIterator *self);
 
 uint32_t tsb_table_entry(const TSLanguage* lang,
                          uint32_t state, uint32_t symbol,
                          TsbEntryHeader* out_hdr) {
-  TSLookaheadIterator *it = ts_lookahead_iterator_new(lang, (TSStateId)state);
-  if (!it) {
+  const TSLanguage_Internal* table = (const TSLanguage_Internal*)lang;
+  if (state >= table->state_count || symbol >= table->token_count) {
+    *out_hdr = (TsbEntryHeader){0};
     return 0;
   }
 
-  uint32_t result_idx = 0;
-  bool found = false;
-
-  // The iterator is already at the first symbol after new()
-  // because new() calls reset() which calls next().
-  do {
-    if (it->symbol == (TSSymbol)symbol) {
-      const TSLanguage_Internal* lang_internal = (const TSLanguage_Internal*)lang;
-      const TSParseAction *actions_base = (const TSParseAction *)lang_internal->parse_actions;
-      result_idx = (uint32_t)(it->actions - actions_base) - 1;
-
-      out_hdr->count = (uint8_t)it->action_count;
-      out_hdr->reusable = true;
-      out_hdr->action_index = result_idx;
-      found = true;
-      break;
-    }
-  } while (ts_lookahead_iterator_next(it));
-
-  ts_lookahead_iterator_delete(it);
-  return found ? result_idx : 0;
+  // Only terminal columns contain action indices. Looking up one cell
+  // directly also preserves its entire conflict set and reuse flag.
+  uint32_t index = ts_language_lookup(lang, (TSStateId)state, (TSSymbol)symbol);
+  const TSParseActionEntry *entry = &table->parse_actions[index];
+  *out_hdr = (TsbEntryHeader){index, entry->entry.count, entry->entry.reusable};
+  return index;
 }
 
 static inline TsbAction from_ts_action(TSParseAction act) {
@@ -128,47 +100,43 @@ uint32_t tsb_unpack_actions(const TSLanguage* lang,
   // Get the actions from the parse_actions array
   const TSLanguage_Internal* lang_internal = (const TSLanguage_Internal*)lang;
   const TSParseActionEntry *entry = &lang_internal->parse_actions[action_index];
-  const TSParseAction *actions = (const TSParseAction *)(entry + 1);
-
   uint32_t n = count < cap ? count : cap;
+  if (n > entry->entry.count) n = entry->entry.count;
   for (uint32_t i = 0; i < n; i++) {
-    out[i] = from_ts_action(actions[i]);
+    out[i] = from_ts_action(entry[i + 1].action);
   }
 
   return n;
 }
 
 uint32_t tsb_next_state(const TSLanguage* lang, uint32_t state, uint32_t nonterm) {
+  // Public symbol counts include aliases which have no parse-table column.
+  const TSLanguage_Internal* table = (const TSLanguage_Internal*)lang;
+  if (state >= table->state_count || nonterm >= table->symbol_count) return 0;
   return (uint32_t)ts_language_next_state(lang, (TSStateId)state, (TSSymbol)nonterm);
 }
 
 uint32_t tsb_detect_start_symbol(const TSLanguage* lang) {
-  uint32_t symc = ts_language_symbol_count(lang);
   uint32_t stc = ts_language_state_count(lang);
   const TSLanguage_Internal* lang_internal = (const TSLanguage_Internal*)lang;
-  uint32_t tokc = lang_internal->token_count;
-  uint32_t extc = lang_internal->external_token_count;
-  uint32_t term_boundary = tokc + extc;
+  uint32_t symc = lang_internal->symbol_count;
+  uint32_t term_boundary = lang_internal->token_count;
 
-  // Search through states (prioritize 0 and 1 as they are common initial states)
-  for (uint32_t state = 0; state < stc; state++) {
-    for (uint32_t sym = term_boundary; sym < symc; sym++) {
-      TSStateId next_state = ts_language_next_state(lang, (TSStateId)state, (TSSymbol)sym);
-      if (next_state != 0) {
-        uint32_t count = 0;
-        const TSParseAction *actions = ts_language_actions(lang, next_state, 0, &count);
-        for (uint32_t i = 0; i < count; i++) {
-          if (actions[i].type == TSParseActionTypeAccept) {
-            return sym;
-          }
-        }
-      }
+  // Tree-sitter initializes its base stack node at state 1. State 0
+  // handles errors and cannot establish a grammar's initial transition.
+  if (stc <= 1) return 0;
+  for (uint32_t sym = term_boundary; sym < symc; sym++) {
+    TSStateId target = ts_language_next_state(lang, 1, (TSSymbol)sym);
+    if (target == 0 || target >= stc) continue;
+    uint32_t count = 0;
+    const TSParseAction *actions = ts_language_actions(lang, target, 0, &count);
+    for (uint32_t i = 0; i < count; i++) {
+      if (actions[i].type == TSParseActionTypeAccept) return sym;
     }
-    if (state > 10) break; // Don't search too far
   }
 
-  // Fallback to symbol 1 if not found
-  return 1;
+  // Zero is the built-in end token and cannot be a nonterminal.
+  return 0;
 }
 
 // Field map accessors

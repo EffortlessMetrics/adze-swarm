@@ -203,6 +203,376 @@ where
     driver.parse_streaming(input, lexer, None::<NoExtScanner>)
 }
 
+#[test]
+fn batch_insertion_preserves_the_unconsumed_token() {
+    // S -> a b c, input ac. Repairing 'b' must not discard the real 'c'.
+    let forest = parse_tokens(&three_token_table(), &[(1, 0, 1), (3, 1, 2)])
+        .expect("insert the missing middle terminal");
+    let view = forest.view();
+    let [first, missing, real] = view.best_children(view.roots()[0]) else {
+        panic!("the repaired rule has three children");
+    };
+    assert_eq!(view.kind(*first), 1);
+    assert_eq!(view.span(*first).start..view.span(*first).end, 0..1);
+    assert_eq!(view.kind(*missing), 2);
+    assert_eq!(view.span(*missing).start..view.span(*missing).end, 1..1);
+    assert!(view.error_meta(*missing).missing);
+    assert_eq!(view.kind(*real), 3);
+    assert_eq!(view.span(*real).start..view.span(*real).end, 1..2);
+    assert!(!view.error_meta(*real).missing);
+}
+
+#[test]
+fn forked_shifts_work_for_real_and_missing_tokens() {
+    let mut table = two_token_table();
+    for state in [0, 1] {
+        let cell = &mut table.action_table[state][state + 1];
+        *cell = vec![Action::Fork(vec![
+            Action::Error,
+            Action::Fork(cell.clone()),
+        ])];
+    }
+    let batch =
+        parse_tokens(&table, &[(1, 0, 1), (0, 1, 1)]).expect("insert the forked b before EOF");
+    let stream = parse_streaming_with(&table, "a", single_byte_lexer)
+        .expect("shift a and insert b via forks");
+    for forest in [batch, stream] {
+        let view = forest.view();
+        let [real, missing] = view.best_children(view.roots()[0]) else {
+            panic!("expected a real token and a missing one");
+        };
+        assert_eq!(view.kind(*real), 1);
+        assert!(!view.error_meta(*real).missing);
+        assert_eq!(view.span(*real).start..view.span(*real).end, 0..1);
+        assert_eq!(view.kind(*missing), 2);
+        assert!(view.error_meta(*missing).missing);
+        assert_eq!(view.span(*missing).start..view.span(*missing).end, 1..1);
+    }
+}
+
+#[test]
+fn a_failed_insertion_does_not_swallow_the_next_real_token() {
+    let table = two_token_table();
+    let forest = parse_streaming_with(&table, "aλb", |input, pos, _| {
+        let ch = input.get(pos..)?.chars().next()?;
+        Some(NextToken {
+            kind: match ch {
+                'a' => 1,
+                'b' => 2,
+                _ => 99,
+            },
+            start: pos as u32,
+            end: (pos + ch.len_utf8()) as u32,
+        })
+    })
+    .expect("skip only the invalid character");
+    let view = forest.view();
+    let [a, error, b] = view.best_children(view.roots()[0]) else {
+        panic!("expected the two real tokens around one error");
+    };
+    assert_eq!(view.kind(*a), 1);
+    assert!(view.error_meta(*error).is_error);
+    assert_eq!(view.span(*error).start..view.span(*error).end, 1..3);
+    assert_eq!(view.kind(*b), 2);
+    assert!(!view.error_meta(*b).missing);
+    assert_eq!(view.span(*b).start..view.span(*b).end, 3..4);
+    #[cfg(any(feature = "test-api", feature = "test_helpers"))]
+    assert_eq!(forest.debug_error_stats(), (true, 0, 1));
+}
+
+#[test]
+fn relex_after_insertion_cannot_reclaim_already_skipped_extras() {
+    let mut table = two_token_table();
+    table.lex_modes[1].lex_state = 1;
+    let mut calls = Vec::new();
+    let forest = parse_streaming_with(&table, "  b", |input, pos, mode| {
+        calls.push((pos, mode.lex_state));
+        // The initial mode skips spaces. After inserting a, the new mode
+        // would include them in b if the driver rewound to the old cursor.
+        let start = if mode.lex_state == 0 {
+            input.len() - input[pos..].trim_start().len()
+        } else {
+            pos
+        };
+        Some(NextToken {
+            kind: 2,
+            start: start as u32,
+            end: 3,
+        })
+    })
+    .expect("insert the missing a before b");
+    assert_eq!(calls, [(0, 0), (2, 1)]);
+    let view = forest.view();
+    let root = view.roots()[0];
+    let [missing, real] = view.best_children(root) else {
+        panic!("expected missing a and real b");
+    };
+    assert_eq!(view.span(root).start..view.span(root).end, 2..3);
+    assert!(view.error_meta(*missing).missing);
+    assert_eq!(view.span(*missing).start..view.span(*missing).end, 2..2);
+    assert_eq!(view.span(*real).start..view.span(*real).end, 2..3);
+}
+
+#[test]
+fn a_zero_width_marker_after_insertion_leaves_the_next_token_intact() {
+    let mut table = three_token_table();
+    table.lex_modes[1].lex_state = 1;
+    table.lex_modes[2].lex_state = 2;
+    let mut calls = Vec::new();
+    let forest = parse_streaming_with(&table, "  c", |input, pos, mode| {
+        calls.push((pos, mode.lex_state));
+        let start = (input.len() - input[pos..].trim_start().len()) as u32;
+        let marker = mode.lex_state == 1;
+        Some(NextToken {
+            kind: if marker { 2 } else { 3 },
+            start,
+            end: if marker { start } else { start + 1 },
+        })
+    })
+    .expect("insert a, shift the marker, then consume c");
+    assert_eq!(calls, [(0, 0), (2, 1), (2, 2)]);
+    let view = forest.view();
+    let [missing, marker, real] = view.best_children(view.roots()[0]) else {
+        panic!("expected missing a, marker, c");
+    };
+    assert!(view.error_meta(*missing).missing);
+    assert!(!view.error_meta(*marker).missing);
+    assert_eq!(view.span(*marker).start..view.span(*marker).end, 2..2);
+    assert!(!view.error_meta(*real).missing);
+    assert_eq!(view.span(*real).start..view.span(*real).end, 2..3);
+    #[cfg(any(feature = "test-api", feature = "test_helpers"))]
+    assert_eq!(forest.debug_error_stats(), (false, 1, 1));
+}
+
+#[test]
+fn reanchoring_a_repair_after_extras_resets_the_zero_width_budget() {
+    let mut table = three_token_table();
+    // Exhaust the marker budget at byte 0, then request a repair at byte 2.
+    // The new mode must still be able to shift a marker before the real c.
+    table.rules[0].rhs_len = 1024 + 3;
+    table.action_table[0][2] = vec![Action::Shift(StateId(0))];
+    table.action_table[2][1] = vec![Action::Shift(StateId(2))];
+    table.lex_modes[1].lex_state = 1;
+    table.lex_modes[2].lex_state = 2;
+    let mut before = 0;
+    let mut after = 0;
+    let forest = parse_streaming_with(&table, "  c", |_, pos, mode| {
+        let (kind, start, end) = match mode.lex_state {
+            0 => {
+                assert_eq!(pos, 0);
+                before += 1;
+                (if before == 1024 { 1 } else { 2 }, 0, 0)
+            }
+            1 => (3, 2, 3),
+            _ => {
+                assert_eq!(pos, 2);
+                after += 1;
+                if after == 1 { (1, 2, 2) } else { (3, 2, 3) }
+            }
+        };
+        Some(NextToken { kind, start, end })
+    })
+    .expect("the zero-width shift limit is per byte");
+    assert_eq!((before, after), (1024, 2));
+    let view = forest.view();
+    let children = view.best_children(view.roots()[0]);
+    assert_eq!(children.len(), 1027);
+    assert!(view.error_meta(children[1024]).missing);
+    assert!(!view.error_meta(children[1025]).missing);
+    assert_eq!(
+        view.span(children[1026]).start..view.span(children[1026]).end,
+        2..3
+    );
+}
+
+#[test]
+fn repeated_zero_width_markers_stop_without_consuming_the_input() {
+    let mut table = single_token_table();
+    table.action_table[0][1] = vec![Action::Shift(StateId(0))];
+    let mut calls = 0;
+    let result = parse_streaming_with(&table, "é", |_, pos, _| {
+        assert_eq!(pos, 0);
+        calls += 1;
+        assert!(calls < 2048, "a repeating marker must be bounded");
+        Some(NextToken {
+            kind: 1,
+            start: 0,
+            end: 0,
+        })
+    });
+    assert!(matches!(result, Err(GlrError::Lex(message)) if message.contains("zero-width")));
+}
+
+#[test]
+fn streaming_eof_must_be_at_the_physical_end() {
+    let result = parse_streaming_with(&two_token_table(), "ab", |_, pos, _| {
+        Some(NextToken {
+            kind: if pos == 0 { 1 } else { 0 },
+            start: pos as u32,
+            end: 1,
+        })
+    });
+    assert!(matches!(result, Err(GlrError::Lex(_))));
+}
+
+#[test]
+fn batch_eof_cannot_hide_a_real_token() {
+    let result = parse_tokens(&two_token_table(), &[(1, 0, 1), (0, 1, 1), (2, 1, 2)]);
+    assert!(matches!(result, Err(GlrError::Lex(_))));
+}
+
+#[test]
+fn batch_tokens_cannot_run_backwards() {
+    let result = parse_tokens(&two_token_table(), &[(1, 7, 8), (2, 0, 1)]);
+    assert!(matches!(result, Err(GlrError::Lex(_))));
+}
+
+#[test]
+fn reserved_error_id_cannot_be_a_missing_terminal() {
+    let mut table = single_token_table();
+    table.symbol_to_index.remove(&SymbolId(1));
+    table.symbol_to_index.insert(SymbolId(u16::MAX), 1);
+    let result = parse_streaming_with(&table, "", single_byte_lexer);
+    let Err(GlrError::UnexpectedToken(failure)) = result else {
+        panic!("cannot manufacture a missing ERROR symbol");
+    };
+    assert!(failure.expected.is_empty());
+}
+
+#[test]
+fn batch_unexpected_token_keeps_the_original_position_and_expectations() {
+    let result = parse_tokens(&two_token_table(), &[(1, 0, 1), (99, 1, 2)]);
+    let Err(GlrError::UnexpectedToken(error)) = result else {
+        panic!("the unknown token cannot be silently replaced by b");
+    };
+    assert_eq!(error.byte_start..error.byte_end, 1..2);
+    assert_eq!(error.found, Some(SymbolId(99)));
+    assert!(!error.found_is_eof);
+    assert_eq!(error.expected, [SymbolId(2)]);
+}
+
+#[test]
+fn streaming_skip_keeps_real_token_and_whole_utf8_error_chunk() {
+    let mut offsets = Vec::new();
+    let forest = parse_streaming_with(&single_token_table(), "aλ", |input, pos, _| {
+        offsets.push(pos);
+        let ch = input.get(pos..)?.chars().next()?;
+        Some(NextToken {
+            kind: if ch == 'a' { 1 } else { 99 },
+            start: pos as u32,
+            end: (pos + ch.len_utf8()) as u32,
+        })
+    })
+    .expect("retain the error after the complete prefix");
+    assert_eq!(offsets, [0, 1]);
+    let view = forest.view();
+    let root = view.roots()[0];
+    assert_eq!(view.span(root).start..view.span(root).end, 0..3);
+    let [real, error] = view.best_children(root) else {
+        panic!("expected the real token followed by one error chunk");
+    };
+    assert_eq!(view.kind(*real), 1);
+    assert_eq!(view.span(*real).start..view.span(*real).end, 0..1);
+    assert!(!view.error_meta(*real).is_error);
+    assert!(view.error_meta(*error).is_error);
+    assert_eq!(view.span(*error).start..view.span(*error).end, 1..3);
+}
+
+#[test]
+fn oversized_terminal_ids_cannot_alias_a_real_token() {
+    let table = single_token_table();
+    let kind = u32::from(u16::MAX) + 2;
+    assert!(
+        parse_streaming_with(&table, "a", |_, _, _| {
+            Some(NextToken {
+                kind,
+                start: 0,
+                end: 1,
+            })
+        })
+        .is_err()
+    );
+    assert!(parse_tokens(&table, &[(kind, 0, 1)]).is_err());
+}
+
+#[test]
+fn streaming_missing_lookahead_reduces_the_real_prefix_before_inserting() {
+    // S -> N b, N -> a. At EOF after 'a', the candidate 'b' first
+    // triggers a reduction. The reduction must still see the real 'a'.
+    let n = SymbolId(3);
+    let s = SymbolId(4);
+    let mut actions = vec![vec![vec![]; 5]; 5];
+    actions[0][1].push(Action::Shift(StateId(1)));
+    actions[1][2].push(Action::Reduce(RuleId(1)));
+    actions[2][2].push(Action::Shift(StateId(3)));
+    actions[3][0].push(Action::Reduce(RuleId(0)));
+    actions[4][0].push(Action::Accept);
+    let mut gotos = vec![vec![INV; 5]; 5];
+    gotos[0][3] = StateId(2);
+    gotos[0][4] = StateId(4);
+    let rules = vec![
+        ParseRule { lhs: s, rhs_len: 2 },
+        ParseRule { lhs: n, rhs_len: 1 },
+    ];
+    let table = make_table(actions, gotos, rules, s, SymbolId(0), 3);
+    let forest = parse_streaming_with(&table, "a  ", |_, pos, _| {
+        Some(if pos == 0 {
+            NextToken {
+                kind: 1,
+                start: 0,
+                end: 1,
+            }
+        } else {
+            NextToken {
+                kind: 0,
+                start: 3,
+                end: 3,
+            }
+        })
+    })
+    .expect("repair the missing b");
+    let view = forest.view();
+    let root = view.roots()[0];
+    let [prefix, missing] = view.best_children(root) else {
+        panic!("S must contain N and the inserted b");
+    };
+    let real = view.best_children(*prefix)[0];
+    assert_eq!(view.kind(real), 1);
+    assert_eq!(view.span(real).start..view.span(real).end, 0..1);
+    assert!(!view.error_meta(real).missing);
+    assert_eq!(view.kind(*missing), 2);
+    assert_eq!(view.span(*missing).start..view.span(*missing).end, 3..3);
+    assert!(view.error_meta(*missing).missing);
+    assert_eq!(view.span(root).start..view.span(root).end, 0..3);
+}
+
+#[test]
+fn streaming_exhausted_eof_repair_reports_the_first_expected_terminal() {
+    // S -> a b c b needs more insertions than the recovery budget. After
+    // three speculative shifts only 'b' is viable, but the input needs 'a'.
+    let s = SymbolId(4);
+    let mut actions = vec![vec![vec![]; 5]; 6];
+    for (from, token) in [1, 2, 3, 2].into_iter().enumerate() {
+        actions[from][token].push(Action::Shift(StateId(from as u16 + 1)));
+    }
+    actions[4][0].push(Action::Reduce(RuleId(0)));
+    actions[5][0].push(Action::Accept);
+    let mut gotos = vec![vec![INV; 5]; 6];
+    gotos[0][4] = StateId(5);
+    let rules = vec![ParseRule { lhs: s, rhs_len: 4 }];
+    let table = make_table(actions, gotos, rules, s, SymbolId(0), 4);
+    let tokens = [(1, 0, 1), (2, 1, 2), (3, 2, 3), (2, 3, 4)];
+    parse_tokens(&table, &tokens).expect("complete production accepts");
+
+    let result = parse_streaming_with(&table, "", |_, _, _| None);
+    let Err(GlrError::UnexpectedToken(failure)) = result else {
+        panic!("expected a structured EOF failure");
+    };
+    assert!(failure.found_is_eof);
+    assert_eq!(failure.byte_start..failure.byte_end, 0..0);
+    assert_eq!(failure.expected, [SymbolId(1)]);
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // 1. NextToken creation and properties
 // ═══════════════════════════════════════════════════════════════════════

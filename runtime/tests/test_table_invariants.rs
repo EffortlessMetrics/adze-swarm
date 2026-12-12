@@ -166,7 +166,6 @@ fn test_reduce_action_child_count() {
 }
 
 #[test]
-#[ignore = "KNOWN BUG: Accept action handling - Accept action lost during encode/decode roundtrip"]
 fn test_accept_action_existence() {
     use adze_glr_core::Action;
 
@@ -220,7 +219,6 @@ fn test_accept_action_existence() {
 }
 
 #[test]
-#[ignore = "KNOWN BUG: Accept action handling - Accept state shape not preserved after decode"]
 fn test_accept_goto_shape() {
     use adze_glr_core::Action;
 
@@ -269,46 +267,30 @@ fn test_accept_goto_shape() {
     let lang = Box::leak(Box::new(lang));
     let decoded_table = decoder::decode_parse_table(lang);
 
-    // Verify shape after decode
-    let decoded_start_col = *decoded_table
-        .symbol_to_index
-        .get(&decoded_table.start_symbol)
-        .expect("Start symbol not in decoded symbol_to_index");
-
-    // Check if state 0 exists and has enough columns
-    if decoded_table.action_table.is_empty() {
-        panic!("Decoded action table is empty");
+    // Nonterminal columns decode into GOTO, while EOF stays in ACTION.
+    let terminals = parse_table.token_count + parse_table.external_token_count;
+    assert_eq!(decoded_table.state_count, parse_table.state_count);
+    assert_eq!(decoded_table.symbol_count, parse_table.symbol_count);
+    for state in 0..parse_table.state_count {
+        for column in terminals..parse_table.symbol_count {
+            assert_eq!(
+                decoded_table.goto_table[state][column], parse_table.goto_table[state][column],
+                "GOTO changed in state {state}, column {column}"
+            );
+        }
     }
-
-    if decoded_start_col >= decoded_table.action_table[0].len() {
-        // Start symbol column might be beyond the action table width
-        // This can happen if the start symbol is a non-terminal
-        return;
-    }
-
-    let decoded_accept_state = decoded_table.action_table[0][decoded_start_col]
-        .iter()
-        .find_map(|a| {
-            if let Action::Shift(s) = a {
-                Some(*s)
-            } else {
-                None
-            }
-        });
-
-    if let Some(accept_state) = decoded_accept_state {
-        let decoded_eof_col = *decoded_table
-            .symbol_to_index
-            .get(&decoded_table.eof_symbol)
-            .expect("EOF not in decoded symbol_to_index");
-
-        assert!(
-            decoded_table.action_table[accept_state.0 as usize][decoded_eof_col]
-                .iter()
-                .any(|a| matches!(a, Action::Accept)),
-            "Accept state shape not preserved after decode"
-        );
-    }
+    let decoded_accept = decoded_table
+        .goto(decoded_table.initial_state, decoded_table.start_symbol)
+        .expect("decoded GOTO(I0, start)");
+    assert_eq!(
+        decoded_accept, accept_state,
+        "accept state changed during the round trip"
+    );
+    assert_eq!(
+        decoded_table.actions(decoded_accept, decoded_table.eof()),
+        &[Action::Accept],
+        "the decoded goto must accept EOF"
+    );
 }
 
 #[test]
@@ -331,7 +313,8 @@ fn test_eof_column_placement() {
         .symbol_to_index
         .get(&eof)
         .expect("EOF col missing");
-    let _ = eof_col;
+    assert!(eof_col < decoded_table.token_count + decoded_table.external_token_count);
+    assert_eq!(decoded_table.index_to_symbol[eof_col], eof);
 }
 
 #[test]

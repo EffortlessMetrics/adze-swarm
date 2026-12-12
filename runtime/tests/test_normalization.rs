@@ -48,7 +48,6 @@ fn dense_mapping_and_token_boundary_hold() {
 }
 
 #[test]
-#[ignore = "KNOWN BUG: Accept action handling - decoded table missing Accept on EOF"]
 fn decoded_table_has_accept_and_same_sizes() {
     let g = support::json_grammar::build_json_grammar();
     let ff = FirstFollowSets::compute(&g).unwrap();
@@ -101,7 +100,6 @@ fn normalize_perf_smoke() {
 }
 
 #[test]
-#[ignore = "KNOWN BUG: Accept action handling - decoded table missing Accept on EOF"]
 fn expr_round_trip_accepts() {
     let grammar = support::expr_grammar::build_expr_grammar();
     let ff = FirstFollowSets::compute(&grammar).unwrap();
@@ -136,12 +134,8 @@ fn expr_round_trip_accepts() {
     let nt_cols: Vec<_> = (tcols..decoded.symbol_count).collect();
     assert!(!nt_cols.is_empty(), "No nonterminal columns found");
 
-    // Check that some NT column has a Shift action (goto)
-    let has_nt_goto = nt_cols.iter().any(|&col| {
-        decoded
-            .action_table
-            .iter()
-            .any(|row| col < row.len() && row[col].iter().any(|a| matches!(a, Action::Shift(_))))
-    });
-    assert!(has_nt_goto, "No NT gotos found in action table");
+    let accept_state = decoded
+        .goto(decoded.initial_state, decoded.start_symbol)
+        .expect("GOTO(I0, expr)");
+    assert_eq!(decoded.actions(accept_state, eof), &[Action::Accept]);
 }

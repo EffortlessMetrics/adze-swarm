@@ -394,7 +394,7 @@ fn generate_report(results: &[TestResult]) -> Result<()> {
     report.push_str("# Grammar Test Results\n\n");
     report.push_str(&format!(
         "Generated: {}\n\n",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S")
     ));
 
     // Summary

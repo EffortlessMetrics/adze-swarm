@@ -2,21 +2,38 @@ use crate::ffi::{SafeLang, TsbActionKind};
 use crate::schema::*;
 use std::collections::{BTreeMap, HashSet};
 
-const MAX_ACTIONS_PER_CELL: usize = 32;
-
-pub fn extract(
+/// Read the parse tables of a compiled Tree-sitter grammar.
+///
+/// # Safety
+/// The function must be a trusted Tree-sitter language entry point. Its
+/// result must be null or a valid, immutable language for the entire call.
+pub unsafe fn extract(
     language_fn: unsafe extern "C" fn() -> *const crate::ffi::TSLanguage,
 ) -> anyhow::Result<ParseTableData> {
-    SafeLang::assert_abi();
-    let lang = SafeLang(unsafe { language_fn() });
+    // SAFETY: The caller supplies a valid entry point and keeps its library
+    // loaded until all table data has been copied into the result.
+    let lang = unsafe { SafeLang::from_raw(language_fn()) }?;
+    extract_language(&lang)
+}
 
-    let (symc, stc, tokc, extc, lstc) = lang.counts();
+/// Copy the tables of an already checked language.
+pub fn extract_language(lang: &SafeLang<'_>) -> anyhow::Result<ParseTableData> {
+    let (symc, stc, tokc, extc, _) = lang.counts();
 
-    // Width checks to ensure values fit in u16
-    debug_assert!(symc <= u16::MAX as u32, "symbol count {} exceeds u16", symc);
-    debug_assert!(stc <= u16::MAX as u32, "state count {} exceeds u16", stc);
-    debug_assert!(tokc <= u16::MAX as u32, "token count {} exceeds u16", tokc);
-    let term_boundary = tokc + extc;
+    // IDs, including our synthetic EOF (symc), must fit in the wire format.
+    anyhow::ensure!(
+        (1..=u16::MAX as u32).contains(&symc),
+        "invalid symbol count {symc}"
+    );
+    anyhow::ensure!(
+        (1..=u16::MAX as u32).contains(&stc),
+        "invalid state count {stc}"
+    );
+    // The terminal domain includes Tree-sitter's built-in end symbol.
+    anyhow::ensure!(extc < tokc && tokc <= symc, "invalid token counts");
+    // Upstream includes scanner tokens in token_count. The bridge schema
+    // splits them out so their sum is the first nonterminal column.
+    let term_boundary = tokc;
 
     // Symbol metadata (names, visibility, etc.)
     let mut symbols = Vec::with_capacity(symc as usize);
@@ -36,39 +53,24 @@ pub fn extract(
     // (lhs,rhs_len,prod_id) -> rule_id
     let mut rule_ids: BTreeMap<(u16, u16, u16), u16> = BTreeMap::new();
 
-    // First pass: scan terminals
-    // Start with a reasonable buffer, but expand dynamically if needed
-    let mut buf = vec![
-        crate::ffi::TsbAction {
-            kind: TsbActionKind::Accept,
-            state: 0,
-            lhs: 0,
-            rhs_len: 0,
-            dynamic_precedence: 0,
-            production_id: 0,
-            extra: false,
-            repetition: false,
-        };
-        MAX_ACTIONS_PER_CELL
-    ];
+    // Reuse the allocation, growing to fit the full conflict set in a cell.
+    let mut buf = Vec::new();
 
     for state in 0..stc {
-        if state < 10 || state == 30 {}
-        // Actions for terminals
         for sym in 0..term_boundary {
-            if let Some((hdr, idx)) = lang.entry(state, sym) {
-                // ... (rest of buffer logic)
-                let n = lang.unpack(idx, hdr.count, &mut buf);
-                if n == 0 {
-                    continue;
+            if let Some(entry) = lang.entry(state, sym) {
+                let count = usize::from(entry.header().count);
+                if buf.len() < count {
+                    buf.resize(count, crate::ffi::TsbAction::default());
                 }
+                let n = entry.unpack(&mut buf);
+                anyhow::ensure!(
+                    n == count,
+                    "incomplete actions for state {state}, symbol {sym}"
+                );
 
                 let mut seq = Vec::with_capacity(n);
                 for a in &buf[..n] {
-                    if state < 10 || state == 30 {
-                        println!("  sym {}: {:?} (idx {})", sym, a, idx);
-                    }
-                    if a.kind == TsbActionKind::Accept {}
                     match a.kind {
                         TsbActionKind::Shift => {
                             seq.push(Action::Shift {
@@ -78,10 +80,14 @@ pub fn extract(
                             });
                         }
                         TsbActionKind::Reduce => {
-                            // ... (rest of reduce logic)
                             let key = (a.lhs, a.rhs_len, a.production_id);
-                            let next_id = rule_ids.len() as u16;
-                            let rid = *rule_ids.entry(key).or_insert(next_id);
+                            let next_id = rule_ids.len();
+                            let rid = match rule_ids.entry(key) {
+                                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                                std::collections::btree_map::Entry::Vacant(entry) => {
+                                    *entry.insert(u16::try_from(next_id)?)
+                                }
+                            };
                             seq.push(Action::Reduce {
                                 rule: rid,
                                 dyn_prec: a.dynamic_precedence,
@@ -173,39 +179,32 @@ pub fn extract(
         }
     }
 
-    // Derive start symbol: nonterminal from state 0 whose next state accepts EOF
-    let term_boundary = tokc + extc;
+    // Derive the start symbol from a nonterminal whose next state accepts EOF.
     let accept_states: HashSet<u16> = actions
         .iter()
         .filter(|c| c.symbol == eof_symbol && c.actions.iter().any(|a| matches!(a, Action::Accept)))
         .map(|c| c.state)
         .collect();
 
-    let mut start_symbol = 0u16;
-    for g in &gotos {
-        if let Some(ns) = g.next_state {
-            let is_accept = accept_states.contains(&ns);
-            if is_accept {
-                // We found a transition to an accept state.
-                // In Tree-sitter, the start symbol is the nonterminal that
-                // leads to Accept from the initial state (usually state 0 or 1).
-                // We prefer smaller state numbers as they are more likely to be initial.
-                if start_symbol == 0 || g.state < 2 {
-                    start_symbol = g.symbol;
-                    if g.state <= 1 {
-                        break;
-                    } // Good enough
-                }
-            }
-        }
-    }
+    // Only a transition from Tree-sitter's initial state identifies the
+    // start. State 0 is the recovery row.
+    let start_symbol = gotos
+        .iter()
+        .find(|edge| {
+            edge.state == 1
+                && edge
+                    .next_state
+                    .is_some_and(|to| accept_states.contains(&to))
+        })
+        .map(|edge| edge.symbol)
+        .ok_or_else(|| anyhow::anyhow!("no accepting start transition"))?;
 
     Ok(ParseTableData {
         version: 1,
-        ts_language_version: 15,
+        ts_language_version: lang.version(),
         symbol_count,
         state_count: stc,
-        token_count: tokc,
+        token_count: tokc - extc,
         external_token_count: extc,
         eof_symbol,
         start_symbol,

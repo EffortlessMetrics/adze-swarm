@@ -482,6 +482,120 @@ fn reduce_reduce_forest_retains_multiple_roots() {
 }
 
 #[test]
+fn all_eof_paths_retain_both_nested_reduce_reduce_derivations() {
+    use adze_glr_core::ts_lexer::NextToken;
+    type NoScanner = fn(&str, usize, &[bool], LexMode) -> Option<NextToken>;
+
+    let mut table = reduce_reduce_table();
+    table.action_table[1][0] = vec![Action::Fork(vec![
+        Action::Reduce(RuleId(2)),
+        Action::Fork(vec![Action::Reduce(RuleId(3))]),
+    ])];
+    let implicit = parse_with(&table, &[(1, 0, 1)]).expect("implicit EOF");
+    let explicit = parse_with(&table, &[(1, 0, 1), (0, 1, 1)]).expect("explicit EOF");
+    let streaming = Driver::new(&table)
+        .parse_streaming(
+            "a",
+            |_, _, _| {
+                Some(NextToken {
+                    kind: 1,
+                    start: 0,
+                    end: 1,
+                })
+            },
+            None::<NoScanner>,
+        )
+        .expect("streaming EOF");
+    for forest in [implicit, explicit, streaming] {
+        let view = forest.view();
+        let mut derivations = view
+            .roots()
+            .iter()
+            .map(|&root| {
+                let [child] = view.best_children(root) else {
+                    panic!("expected S -> A or S -> B")
+                };
+                view.kind(*child)
+            })
+            .collect::<Vec<_>>();
+        derivations.sort_unstable();
+        assert_eq!(derivations, [3, 4]);
+    }
+}
+
+#[test]
+fn shared_error_chunks_keep_both_prefixes_until_the_suffix_selects_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton, ts_lexer::NextToken};
+    use adze_ir::builder::GrammarBuilder;
+    type NoScanner = fn(&str, usize, &[bool], LexMode) -> Option<NextToken>;
+
+    // Both stacks reach the same LR state after 'b'. A skipped 'x' gives
+    // them the same final forest node, but their prefixes still differ.
+    for distinct in [true, false] {
+        let mut left = vec!["left", "tail", "c"];
+        let mut right = vec!["right", "tail", "c"];
+        if distinct {
+            left.push("d");
+            right.push("e");
+        }
+        let grammar = GrammarBuilder::new("shared_error")
+            .token("a", "a")
+            .token("b", "b")
+            .token("c", "c")
+            .token("d", "d")
+            .token("e", "e")
+            .token("x", "x")
+            .rule("start", left)
+            .rule("start", right)
+            .rule("left", vec!["a"])
+            .rule("right", vec!["a"])
+            .rule("tail", vec!["b"])
+            .start("start")
+            .try_build()?;
+        let table = build_lr1_automaton(&grammar, &FirstFollowSets::compute(&grammar)?)?;
+        let left = u32::from(grammar.find_symbol_by_name("left").ok_or("left")?.0);
+        let right = u32::from(grammar.find_symbol_by_name("right").ok_or("right")?.0);
+        let cases = if distinct {
+            [("abxcd", vec![left]), ("abxce", vec![right])]
+        } else {
+            [("abxc", vec![left, right]), ("abxxc", vec![left, right])]
+        };
+        for (input, expected) in cases {
+            let forest = Driver::new(&table).parse_streaming(
+                input,
+                |s, p, _| {
+                    Some(NextToken {
+                        kind: u32::from(grammar.find_symbol_by_name(s.get(p..p + 1)?)?.0),
+                        start: p as u32,
+                        end: (p + 1) as u32,
+                    })
+                },
+                None::<NoScanner>,
+            )?;
+            #[cfg(any(feature = "test-api", feature = "test_helpers"))]
+            assert_eq!(
+                forest.debug_error_stats(),
+                (true, 0, input.matches('x').count() as u32),
+                "{input}"
+            );
+            let view = forest.view();
+            let mut prefixes = Vec::new();
+            for &root in view.roots() {
+                let children = view.best_children(root);
+                prefixes.push(view.kind(children[0]));
+                let last = *children.last().ok_or("suffix")?;
+                assert!(!view.error_meta(last).missing);
+                assert_eq!(view.span(last).end as usize, input.len());
+            }
+            prefixes.sort_unstable();
+            assert_eq!(prefixes, expected, "{input}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn reduce_reduce_root_span() {
     let table = reduce_reduce_table();
     let forest = parse_with(&table, &[(1, 0, 1)]).unwrap();

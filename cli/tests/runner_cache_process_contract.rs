@@ -180,6 +180,7 @@ fn native_contract(directory: &Path) {
     let spec = runner_cache::RunnerSpec {
         grammar: &grammar,
         module: "fixture",
+        package: "adze-cli-parse-runner",
         cargo_toml: "[package]\nname = \"adze-cli-parse-runner\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n".into(),
         build_rs: "fn main() {}".into(),
         main_rs: FIXTURE_MAIN.into(),

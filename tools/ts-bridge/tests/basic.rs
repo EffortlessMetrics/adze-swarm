@@ -3,6 +3,22 @@
 use ts_bridge::schema::*;
 
 #[test]
+fn null_language_is_rejected_before_table_access() {
+    extern "C" fn null() -> *const ts_bridge::ffi::TSLanguage {
+        std::ptr::null()
+    }
+    // SAFETY: A null return is explicitly supported by extract's contract.
+    let error = unsafe { ts_bridge::extract(null) }.expect_err("reject a null language");
+    assert!(error.to_string().contains("null Tree-sitter language"));
+}
+
+#[test]
+fn bridge_version_has_the_c_entry_point_signature() {
+    let version: extern "C" fn() -> u32 = ts_bridge::rs_ts_bridge_version;
+    assert_eq!(version(), 1);
+}
+
+#[test]
 fn test_schema_serialization() {
     let data = ParseTableData {
         version: 1,

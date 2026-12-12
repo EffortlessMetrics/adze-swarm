@@ -16,7 +16,8 @@ similar = "2.7.0"
 console = "0.16.3"
 walkdir = "2.5.0"
 glob = "0.3.3"
-chrono = "0.4.44"
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+regex.workspace = true
 serde.workspace = true
 adze-tool = { version = "0.10.0", path = "../tool" }
 tempfile.workspace = true

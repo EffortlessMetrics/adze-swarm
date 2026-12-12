@@ -124,7 +124,7 @@ fn to_sexp_serializes_generated_arithmetic_tree() {
 
     assert_eq!(
         tree.root_node().to_sexp(),
-        "(source_file (expression (expression) (expression)))"
+        "(source_file (expression (expression (number)) (expression (number))))"
     );
 }
 
@@ -141,11 +141,11 @@ fn to_sexp_matches_root_and_subtree_contract_for_generated_arithmetic() {
 
     assert_eq!(
         root.to_sexp(),
-        "(source_file (expression (expression) (expression)))"
+        "(source_file (expression (expression (number)) (expression (number))))"
     );
     assert_eq!(
         expression.to_sexp(),
-        "(expression (expression) (expression))"
+        "(expression (expression (number)) (expression (number)))"
     );
 }
 
@@ -166,11 +166,11 @@ fn alias_visible_identity_is_used_in_sexp() {
 
     assert_eq!(
         tree.root_node().to_sexp(),
-        "(source_file (binary_expression (expression) (expression)))"
+        "(source_file (binary_expression (expression (number)) (expression (number))))"
     );
     assert_eq!(
         expression.to_sexp(),
-        "(binary_expression (expression) (expression))"
+        "(binary_expression (expression (number)) (expression (number)))"
     );
 }
 
@@ -189,11 +189,11 @@ fn nested_alias_visible_identity_is_used_in_sexp() {
 
     assert_eq!(
         tree.root_node().to_sexp(),
-        "(source_file (outer_expression (inner_expression) (inner_expression)))"
+        "(source_file (outer_expression (inner_expression (number)) (inner_expression (number))))"
     );
     assert_eq!(
         expression.to_sexp(),
-        "(outer_expression (inner_expression) (inner_expression))"
+        "(outer_expression (inner_expression (number)) (inner_expression (number)))"
     );
 }
 
@@ -214,7 +214,7 @@ fn to_sexp_omits_anonymous_operator_children() {
     assert_eq!(expression.named_child_count(), 2);
     assert_eq!(
         expression.to_sexp(),
-        "(expression (expression) (expression))"
+        "(expression (expression (number)) (expression (number)))"
     );
     assert!(!expression.to_sexp().contains("-"));
 }
@@ -230,7 +230,7 @@ fn to_sexp_includes_field_labels_for_named_children() {
 
     assert_eq!(
         tree.root_node().to_sexp(),
-        "(source_file (expression left: (expression) right: (expression)))"
+        "(source_file (expression left: (expression (number)) right: (expression (number))))"
     );
 }
 
@@ -276,7 +276,7 @@ fn to_sexp_field_labels_round_trip_through_language_field_ids() {
     );
     assert_eq!(
         expression.to_sexp(),
-        "(expression left: (expression) right: (expression))"
+        "(expression left: (expression (number)) right: (expression (number)))"
     );
 }
 
@@ -301,7 +301,7 @@ fn to_sexp_remains_named_only_when_anonymous_child_has_field_id() {
     assert_eq!(expression.field_id_for_child(1).map(|id| id.get()), Some(2));
     assert_eq!(
         expression.to_sexp(),
-        "(expression left: (expression) right: (expression))"
+        "(expression left: (expression (number)) right: (expression (number)))"
     );
     assert!(!expression.to_sexp().contains("operator:"));
     assert!(!expression.to_sexp().contains("-"));

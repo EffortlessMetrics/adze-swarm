@@ -2,14 +2,15 @@ use crate::{Action, SymbolMetadata};
 use adze_ir::*;
 use std::collections::BTreeMap;
 
-pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
+pub(crate) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     let mut symbol_metadata = Vec::new();
 
     for (symbol_id, token) in &grammar.tokens {
+        let visible = !token.name.starts_with('_');
         symbol_metadata.push(SymbolMetadata {
             name: token.name.clone(),
-            is_visible: !token.name.starts_with('_'),
-            is_named: !matches!(&token.pattern, TokenPattern::String(_)),
+            is_visible: visible,
+            is_named: visible && matches!(&token.pattern, TokenPattern::Regex(_)),
             is_supertype: false,
             is_terminal: true,
             is_extra: grammar.extras.contains(symbol_id),
@@ -19,11 +20,17 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     }
 
     for symbol_id in grammar.rules.keys() {
+        let name = grammar
+            .rule_names
+            .get(symbol_id)
+            .cloned()
+            .unwrap_or_else(|| format!("rule_{}", symbol_id.0));
+        let visible = !name.starts_with('_');
         let is_supertype = grammar.supertypes.contains(symbol_id);
         symbol_metadata.push(SymbolMetadata {
-            name: format!("rule_{}", symbol_id.0),
-            is_visible: true,
-            is_named: true,
+            name,
+            is_visible: visible,
+            is_named: visible,
             is_supertype,
             is_terminal: false,
             is_extra: false,
@@ -33,13 +40,14 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     }
 
     for external in &grammar.externals {
+        let visible = !external.name.starts_with('_');
         symbol_metadata.push(SymbolMetadata {
             name: external.name.clone(),
-            is_visible: !external.name.starts_with('_'),
-            is_named: true,
+            is_visible: visible,
+            is_named: visible,
             is_supertype: false,
             is_terminal: true,
-            is_extra: false,
+            is_extra: grammar.extras.contains(&external.symbol_id),
             is_fragile: false,
             symbol_id: external.symbol_id,
         });
@@ -133,6 +141,7 @@ mod tests {
         let meta = build_symbol_metadata(&grammar);
         assert_eq!(meta.len(), 1);
         assert!(!meta[0].is_visible);
+        assert!(!meta[0].is_named);
     }
 
     #[test]
@@ -181,6 +190,23 @@ mod tests {
     }
 
     #[test]
+    fn test_rule_metadata_preserves_declared_names_and_visibility() {
+        let mut grammar = Grammar::new("g".to_owned());
+        for (id, name) in [(7, "expression"), (42, "_pair")] {
+            grammar.rule_names.insert(SymbolId(id), name.to_owned());
+            grammar
+                .rules
+                .insert(SymbolId(id), vec![rule(SymbolId(id), ProductionId(0))]);
+        }
+        let metadata = build_symbol_metadata(&grammar);
+        assert_eq!(metadata[0].name, "expression");
+        assert!(metadata[0].is_visible && metadata[0].is_named);
+        assert_eq!(metadata[1].name, "_pair");
+        assert!(!metadata[1].is_visible);
+        assert!(!metadata[1].is_named);
+    }
+
+    #[test]
     fn build_symbol_metadata_marks_supertype_rules() {
         let mut grammar = Grammar::new("g".to_string());
         grammar
@@ -221,6 +247,7 @@ mod tests {
 
         let meta = build_symbol_metadata(&grammar);
         assert!(!meta[0].is_visible);
+        assert!(!meta[0].is_named);
     }
 
     #[test]

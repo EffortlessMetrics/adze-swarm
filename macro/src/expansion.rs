@@ -170,18 +170,12 @@ fn shape_arity(variant: &Variant) -> Option<usize> {
     if variant_has_explicit_wrapper(&variant.attrs) {
         return None;
     }
-    Some(
-        variant
-            .fields
-            .iter()
-            .filter(|field| {
-                !field
-                    .attrs
-                    .iter()
-                    .any(|attr| attr.path() == &syn::parse_quote!(adze::skip))
-            })
-            .count(),
-    )
+    let count = parsed_field_count(&variant.fields);
+    // A sole child plus skipped metadata is emitted in a named wrapper.
+    if variant.fields.len() > 1 && count == 1 {
+        return None;
+    }
+    Some(count)
 }
 
 fn attrs_have_try_transform(attrs: &[Attribute]) -> bool {
@@ -500,11 +494,15 @@ fn gen_struct_or_variant(
                     }
                     skip_attrs.parse_args::<syn::Expr>()?
                 } else {
-                    let ident_str = field
-                        .ident
-                        .as_ref()
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| (i - skipped).to_string());
+                    // Named fields are looked up by their emitted label, but
+                    // tuple fields are always extracted by semantic position.
+                    let ident_str = match &field.ident {
+                        Some(ident) if cfg!(feature = "pure-rust") => {
+                            declared_field_name(&field.attrs)?.unwrap_or_else(|| ident.to_string())
+                        }
+                        Some(ident) => ident.to_string(),
+                        None => (i - skipped).to_string(),
+                    };
 
                     gen_field(ident_str, field.clone(), mode)?
                 };
@@ -1225,10 +1223,13 @@ mod name_hygiene_1086_tests {
     fn shape_arity_distinguishes_node_children_from_rust_fields() {
         let inline: syn::Variant = syn::parse_quote! { Pair(u8, #[adze::skip(0)] u8, u8) };
         let wrapper: syn::Variant = syn::parse_quote! { #[adze::no_inline] Named(u8, u8) };
+        let single: syn::Variant = syn::parse_quote! { Tag(#[adze::skip(0)] u8, u8) };
         if cfg!(feature = "pure-rust") {
+            assert_eq!(super::shape_arity(&single), None);
             assert_eq!(super::shape_arity(&inline), Some(2));
             assert_eq!(super::shape_arity(&wrapper), None);
         } else {
+            assert_eq!(super::shape_arity(&single), Some(2));
             assert_eq!(super::shape_arity(&inline), Some(3));
             assert_eq!(super::shape_arity(&wrapper), Some(2));
         }

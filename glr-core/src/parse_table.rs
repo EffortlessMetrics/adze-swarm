@@ -89,6 +89,23 @@ pub struct ParseRule {
     pub rhs_len: u16,
 }
 
+impl ParseRule {
+    /// Number of children consumed by a reduction in either automaton.
+    /// The IR encodes an empty alternative as either [] or [Epsilon].
+    pub(crate) fn from_ir(rule: &Rule) -> Result<Self, crate::GLRError> {
+        let width = match rule.rhs.as_slice() {
+            [Symbol::Epsilon] => 0,
+            rhs => rhs.len(),
+        };
+        Ok(Self {
+            lhs: rule.lhs,
+            rhs_len: u16::try_from(width).map_err(|_| {
+                crate::GLRError::StateMachine("Rule RHS length would overflow u16".into())
+            })?,
+        })
+    }
+}
+
 impl Default for ParseTable {
     fn default() -> Self {
         Self {
@@ -299,9 +316,21 @@ impl ParseTable {
     #[inline]
     pub fn goto(&self, state: StateId, nt: SymbolId) -> Option<StateId> {
         let s = state.0 as usize;
-        let &col = self.nonterminal_to_index.get(&nt)?;
-        // Allow "no edge" to be represented as a sentinel (e.g., u16::MAX)
+        let col = match self.goto_indexing {
+            GotoIndexing::NonterminalMap => *self.nonterminal_to_index.get(&nt)?,
+            GotoIndexing::DirectSymbolId => usize::from(nt.0),
+        };
         let ns = *self.goto_table.get(s)?.get(col)?;
+        // A remapped row has zero padding between sparse nonterminals.
+        // Direct producers can have a partial or absent reverse map, so
+        // a real target must not depend on membership in that map.
+        if ns.0 == 0
+            && self.goto_indexing == GotoIndexing::DirectSymbolId
+            && !self.nonterminal_to_index.is_empty()
+            && !self.nonterminal_to_index.contains_key(&nt)
+        {
+            return None;
+        }
         (ns.0 != u16::MAX).then_some(ns)
     }
 

@@ -1,117 +1,77 @@
-use std::io::Write;
-
-use adze::errors::{ParseError, ParseErrorReason};
-use codemap::CodeMap;
-use codemap_diagnostic::{ColorConfig, Diagnostic, Emitter, Level, SpanLabel, SpanStyle};
+//! Read one arithmetic expression per line, or run the examples with --demo.
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::process::ExitCode;
 
 use adze_example::{arithmetic, test_precedence, test_whitespace};
 
-fn convert_parse_error_to_diagnostics(
-    file_span: &codemap::Span,
-    error: &ParseError,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    match &error.reason {
-        ParseErrorReason::MissingToken(tok) => diagnostics.push(Diagnostic {
-            level: Level::Error,
-            message: format!("Missing token: \"{tok}\""),
-            code: Some("S000".to_string()),
-            spans: vec![SpanLabel {
-                span: file_span.subspan(error.start as u64, error.end as u64),
-                style: SpanStyle::Primary,
-                label: Some(format!("missing \"{tok}\"")),
-            }],
-        }),
+const USAGE: &str = "Usage: adze-example [--demo | --help]
+Read one expression per line from stdin. Use integers, - and *.
+  --demo  Show precedence and whitespace examples and exit.";
 
-        ParseErrorReason::UnexpectedToken(tok) => diagnostics.push(Diagnostic {
-            level: Level::Error,
-            message: format!("Unexpected token: \"{tok}\""),
-            code: Some("S000".to_string()),
-            spans: vec![SpanLabel {
-                span: file_span.subspan(error.start as u64, error.end as u64),
-                style: SpanStyle::Primary,
-                label: Some(format!("unexpected \"{tok}\"")),
-            }],
-        }),
-
-        ParseErrorReason::UnexpectedEof => diagnostics.push(Diagnostic {
-            level: Level::Error,
-            message: "Unexpected end of input".to_string(),
-            code: Some("S000".to_string()),
-            spans: vec![SpanLabel {
-                span: file_span.subspan(error.start as u64, error.end as u64),
-                style: SpanStyle::Primary,
-                label: Some("end of input".to_string()),
-            }],
-        }),
-
-        ParseErrorReason::FailedNode(errors) => {
-            if errors.is_empty() {
-                diagnostics.push(Diagnostic {
-                    level: Level::Error,
-                    message: "Failed to parse node".to_string(),
-                    code: Some("S000".to_string()),
-                    spans: vec![SpanLabel {
-                        span: file_span.subspan(error.start as u64, error.end as u64),
-                        style: SpanStyle::Primary,
-                        label: Some("failed".to_string()),
-                    }],
-                })
-            } else {
-                for error in errors {
-                    convert_parse_error_to_diagnostics(file_span, error, diagnostics);
-                }
+fn main() -> io::Result<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(arg) = args.next() {
+        if args.next().is_none() {
+            if arg == "--demo" {
+                test_whitespace::test_whitespace_parsing();
+                test_precedence::test_precedence();
+                return Ok(ExitCode::SUCCESS);
+            }
+            if arg == "--help" || arg == "-h" {
+                println!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
             }
         }
-
-        _ => diagnostics.push(Diagnostic {
-            level: Level::Error,
-            message: error.to_string(),
-            code: Some("S000".to_string()),
-            spans: vec![SpanLabel {
-                span: file_span.subspan(error.start as u64, error.end as u64),
-                style: SpanStyle::Primary,
-                label: Some("parse error".to_string()),
-            }],
-        }),
+        eprintln!("{USAGE}");
+        return Ok(ExitCode::from(2));
     }
-}
 
-fn main() {
-    // Run whitespace tests first
-    test_whitespace::test_whitespace_parsing();
-    println!("\n---\n");
-
-    // Run precedence tests
-    test_precedence::test_precedence();
-    println!("\n---\n");
-
-    let stdin = std::io::stdin();
-
+    let mut stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    let interactive = stdin.is_terminal() && stdout.is_terminal();
+    let mut status = ExitCode::SUCCESS;
+    let mut line = Vec::new();
     loop {
-        print!("> ");
-        std::io::stdout().flush().unwrap();
+        if interactive {
+            write!(stdout, "> ")?;
+            stdout.flush()?;
+        }
 
-        let mut input = String::new();
-        stdin.read_line(&mut input).unwrap();
-        let input = input.trim();
-        if input.is_empty() {
+        line.clear();
+        if stdin.read_until(b'\n', &mut line)? == 0 {
             break;
+        }
+        // Keep leading spaces so byte offsets refer to the original line.
+        let bytes = line
+            .strip_suffix(b"\r\n")
+            .or_else(|| line.strip_suffix(b"\n"))
+            .unwrap_or(&line);
+        let input = match std::str::from_utf8(bytes) {
+            Ok(input) => input,
+            Err(error) => {
+                status = ExitCode::FAILURE;
+                let start = error.valid_up_to();
+                let end = error.error_len().map_or(bytes.len(), |len| start + len);
+                eprintln!("error: invalid UTF-8 at bytes {start}..{end}");
+                continue;
+            }
+        };
+        if input.trim().is_empty() {
+            if interactive {
+                break;
+            }
+            continue;
         }
 
         match arithmetic::grammar::parse(input) {
-            Ok(expr) => println!("{expr:?}"),
-            Err(errs) => {
-                let mut codemap = CodeMap::new();
-                let file_span = codemap.add_file("<input>".to_string(), input.to_string());
-                let mut diagnostics = vec![];
-                for error in errs {
-                    convert_parse_error_to_diagnostics(&file_span.span, &error, &mut diagnostics);
+            Ok(expr) => writeln!(stdout, "{expr:?}")?,
+            Err(errors) => {
+                status = ExitCode::FAILURE;
+                for error in errors {
+                    eprintln!("error: {}", error.display_with_source(input));
                 }
-
-                let mut emitter = Emitter::stderr(ColorConfig::Always, Some(&codemap));
-                emitter.emit(&diagnostics);
             }
-        };
+        }
     }
+    Ok(status)
 }

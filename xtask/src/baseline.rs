@@ -141,7 +141,9 @@ pub fn save_baseline(_sh: &Shell, version: &str) -> Result<()> {
     // Create baseline
     let baseline = Baseline {
         version: version.to_string(),
-        date: chrono::Local::now().to_rfc3339(),
+        date: jiff::Zoned::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         platform: format!(
             "{} {} (Rust {})",
             std::env::consts::OS,

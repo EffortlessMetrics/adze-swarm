@@ -1,15 +1,9 @@
-//! Test JSON parsing with error recovery to verify our EOF and error stats fixes
-#![allow(
-    clippy::unwrap_or_default,
-    clippy::unnecessary_get_then_check,
-    reason = "JSON recovery regression keeps assertions close to the original failure shape"
-)]
+//! Recovery and forest accounting for a JSON subset with sparse symbol IDs.
+#![cfg(any(feature = "test_helpers", feature = "test-api"))]
 
-#[allow(unused_imports)]
 use adze_glr_core::{Driver, FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 
-#[allow(dead_code)]
 fn create_json_grammar() -> Grammar {
     let mut grammar = Grammar::new("json".to_string());
 
@@ -144,357 +138,259 @@ fn create_json_grammar() -> Grammar {
         .rule_names
         .insert(elements_id, "elements".to_string());
 
+    grammar.set_start_symbol(value_id);
+
     // Rules
-    // value → object | array | string | number | true | false | null
-    grammar
-        .rules
-        .entry(value_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::NonTerminal(object_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(0),
-            fields: vec![],
-        });
+    // value → object | array | string | number
+    grammar.add_rule(Rule {
+        lhs: value_id,
+        rhs: vec![Symbol::NonTerminal(object_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(0),
+        fields: vec![],
+    });
 
-    grammar
-        .rules
-        .entry(value_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::NonTerminal(array_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(1),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: value_id,
+        rhs: vec![Symbol::NonTerminal(array_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(1),
+        fields: vec![],
+    });
 
-    grammar
-        .rules
-        .entry(value_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::Terminal(string_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(2),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: value_id,
+        rhs: vec![Symbol::Terminal(string_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(2),
+        fields: vec![],
+    });
 
-    grammar
-        .rules
-        .entry(value_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::Terminal(number_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(3),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: value_id,
+        rhs: vec![Symbol::Terminal(number_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(3),
+        fields: vec![],
+    });
 
     // object → { } | { members }
-    grammar
-        .rules
-        .entry(object_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: object_id,
-            rhs: vec![Symbol::Terminal(lbrace_id), Symbol::Terminal(rbrace_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(4),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: object_id,
+        rhs: vec![Symbol::Terminal(lbrace_id), Symbol::Terminal(rbrace_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(4),
+        fields: vec![],
+    });
 
-    grammar
-        .rules
-        .entry(object_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: object_id,
-            rhs: vec![
-                Symbol::Terminal(lbrace_id),
-                Symbol::NonTerminal(members_id),
-                Symbol::Terminal(rbrace_id),
-            ],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(5),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: object_id,
+        rhs: vec![
+            Symbol::Terminal(lbrace_id),
+            Symbol::NonTerminal(members_id),
+            Symbol::Terminal(rbrace_id),
+        ],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(5),
+        fields: vec![],
+    });
 
     // array → [ ] | [ elements ]
-    grammar
-        .rules
-        .entry(array_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: array_id,
-            rhs: vec![Symbol::Terminal(lbracket_id), Symbol::Terminal(rbracket_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(6),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: array_id,
+        rhs: vec![Symbol::Terminal(lbracket_id), Symbol::Terminal(rbracket_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(6),
+        fields: vec![],
+    });
 
-    grammar
-        .rules
-        .entry(array_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: array_id,
-            rhs: vec![
-                Symbol::Terminal(lbracket_id),
-                Symbol::NonTerminal(elements_id),
-                Symbol::Terminal(rbracket_id),
-            ],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(7),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: array_id,
+        rhs: vec![
+            Symbol::Terminal(lbracket_id),
+            Symbol::NonTerminal(elements_id),
+            Symbol::Terminal(rbracket_id),
+        ],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(7),
+        fields: vec![],
+    });
 
     // member → string : value
-    grammar
-        .rules
-        .entry(member_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: member_id,
-            rhs: vec![
-                Symbol::Terminal(string_id),
-                Symbol::Terminal(colon_id),
-                Symbol::NonTerminal(value_id),
-            ],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(8),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: member_id,
+        rhs: vec![
+            Symbol::Terminal(string_id),
+            Symbol::Terminal(colon_id),
+            Symbol::NonTerminal(value_id),
+        ],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(8),
+        fields: vec![],
+    });
 
     // members → member | member , members
-    grammar
-        .rules
-        .entry(members_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: members_id,
-            rhs: vec![Symbol::NonTerminal(member_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(9),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: members_id,
+        rhs: vec![Symbol::NonTerminal(member_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(9),
+        fields: vec![],
+    });
 
-    grammar
-        .rules
-        .entry(members_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: members_id,
-            rhs: vec![
-                Symbol::NonTerminal(member_id),
-                Symbol::Terminal(comma_id),
-                Symbol::NonTerminal(members_id),
-            ],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(10),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: members_id,
+        rhs: vec![
+            Symbol::NonTerminal(member_id),
+            Symbol::Terminal(comma_id),
+            Symbol::NonTerminal(members_id),
+        ],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(10),
+        fields: vec![],
+    });
 
     // elements → value | value , elements
-    grammar
-        .rules
-        .entry(elements_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: elements_id,
-            rhs: vec![Symbol::NonTerminal(value_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(11),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: elements_id,
+        rhs: vec![Symbol::NonTerminal(value_id)],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(11),
+        fields: vec![],
+    });
 
-    grammar
-        .rules
-        .entry(elements_id)
-        .or_insert_with(Vec::new)
-        .push(Rule {
-            lhs: elements_id,
-            rhs: vec![
-                Symbol::NonTerminal(value_id),
-                Symbol::Terminal(comma_id),
-                Symbol::NonTerminal(elements_id),
-            ],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(12),
-            fields: vec![],
-        });
+    grammar.add_rule(Rule {
+        lhs: elements_id,
+        rhs: vec![
+            Symbol::NonTerminal(value_id),
+            Symbol::Terminal(comma_id),
+            Symbol::NonTerminal(elements_id),
+        ],
+        precedence: None,
+        associativity: None,
+        production_id: ProductionId(12),
+        fields: vec![],
+    });
 
     grammar
 }
 
+fn json_table() -> adze_glr_core::ParseTable {
+    let grammar = create_json_grammar();
+    let first_follow = FirstFollowSets::compute(&grammar).expect("JSON first/follow");
+    build_lr1_automaton(&grammar, &first_follow).expect("JSON LR table")
+}
+
+fn leaves(forest: &adze_glr_core::Forest, root: u32) -> Vec<(u32, u32, u32, bool)> {
+    let view = forest.view();
+    let mut pending = vec![root];
+    let mut result = Vec::new();
+    while let Some(id) = pending.pop() {
+        let children = view.best_children(id);
+        if children.is_empty() {
+            let span = view.span(id);
+            let meta = view.error_meta(id);
+            assert!(!meta.is_error);
+            assert_eq!(meta.cost, u32::from(meta.missing));
+            result.push((view.kind(id), span.start, span.end, meta.missing));
+        } else {
+            pending.extend(children.iter().rev().copied());
+        }
+    }
+    result
+}
+
 #[test]
-#[ignore] // Requires complete JSON grammar implementation
-#[cfg(feature = "test_helpers")]
 fn test_valid_json_clean_forest() {
-    let grammar = create_json_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-
-    let mut driver = Driver::new(&parse_table);
-
-    // Test valid JSON: {}
-    let tokens = vec![
-        (1u32, 0u32, 1u32), // {
-        (2u32, 1u32, 1u32), // }
-    ];
-
-    // Add EOF at the correct symbol ID
-    let eof_symbol = parse_table.eof_symbol.0 as u32;
-    let mut tokens_with_eof = tokens;
-    tokens_with_eof.push((eof_symbol, 2, 0));
-
-    let result = driver.parse_tokens(tokens_with_eof);
-
-    match result {
-        Ok(forest) => {
-            let (has_error, missing, cost) = forest.debug_error_stats();
-            assert_eq!(
-                (has_error, missing, cost),
-                (false, 0, 0),
-                "Valid JSON '{{}}' should have zero error stats"
-            );
-        }
-        Err(e) => panic!("Valid JSON should parse: {}", e),
-    }
+    let table = json_table();
+    let eof = u32::from(table.eof_symbol.0);
+    let forest = Driver::new(&table)
+        .parse_tokens([(1, 0, 1), (2, 1, 2), (eof, 2, 2)])
+        .expect("complete empty object");
+    let [root] = forest.view().roots() else {
+        panic!("expected one JSON value");
+    };
+    assert_eq!(forest.view().kind(*root), u32::from(table.start_symbol.0));
+    assert_eq!(leaves(&forest, *root), [(1, 0, 1, false), (2, 1, 2, false)]);
+    assert_eq!(forest.debug_error_stats(), (false, 0, 0));
 }
 
 #[test]
-#[cfg(feature = "test_helpers")]
 fn test_missing_closing_brace_recovery() {
-    let grammar = create_json_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
+    use adze_glr_core::{LexMode, ts_lexer::NextToken};
+    type NoScanner = fn(&str, usize, &[bool], LexMode) -> Option<NextToken>;
 
-    let mut driver = Driver::new(&parse_table);
-
-    // Test invalid JSON: { (missing })
-    let tokens = vec![
-        (1u32, 0u32, 1u32), // {
-    ];
-
-    // Add EOF
-    let eof_symbol = parse_table.eof_symbol.0 as u32;
-    let mut tokens_with_eof = tokens;
-    tokens_with_eof.push((eof_symbol, 1, 0));
-
-    let result = driver.parse_tokens(tokens_with_eof);
-
-    match result {
-        Ok(forest) => {
-            let (has_error, missing, cost) = forest.debug_error_stats();
-
-            // Should recover by inserting the missing }
-            assert!(
-                has_error || missing > 0 || cost > 0,
-                "Missing '}}' should trigger error recovery. Got: has_error={}, missing={}, cost={}",
-                has_error,
-                missing,
-                cost
-            );
-
-            // Specifically expect 1 missing terminal
-            assert!(
-                missing >= 1,
-                "Expected at least 1 missing terminal ('}}'), got {}",
-                missing
-            );
-        }
-        Err(_) => {
-            // Recovery might fail, which is okay for this malformed input
-        }
+    let table = json_table();
+    let eof = u32::from(table.eof_symbol.0);
+    let explicit = Driver::new(&table)
+        .parse_tokens([(1, 0, 1), (eof, 1, 1)])
+        .expect("insert a closing brace at EOF");
+    let streaming = Driver::new(&table)
+        .parse_streaming(
+            "{",
+            |_, _, _| {
+                Some(NextToken {
+                    kind: 1,
+                    start: 0,
+                    end: 1,
+                })
+            },
+            None::<NoScanner>,
+        )
+        .expect("insert a closing brace at physical EOF");
+    for forest in [explicit, streaming] {
+        let [root] = forest.view().roots() else {
+            panic!("expected exactly one recovered object");
+        };
+        assert_eq!(leaves(&forest, *root), [(1, 0, 1, false), (2, 1, 1, true)]);
+        // Inserting a key was also possible, but that branch never accepted.
+        assert_eq!(forest.debug_error_stats(), (false, 1, 1));
     }
 }
 
 #[test]
-#[cfg(feature = "test_helpers")]
 fn test_trailing_comma_recovery() {
-    let grammar = create_json_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-
-    let mut driver = Driver::new(&parse_table);
-
-    // Test invalid JSON: [1,] (trailing comma)
-    let tokens = vec![
-        (3u32, 0u32, 1u32), // [
-        (8u32, 1u32, 1u32), // number (1)
-        (5u32, 2u32, 1u32), // ,
-        (4u32, 3u32, 1u32), // ]
-    ];
-
-    // Add EOF
-    let eof_symbol = parse_table.eof_symbol.0 as u32;
-    let mut tokens_with_eof = tokens;
-    tokens_with_eof.push((eof_symbol, 4, 0));
-
-    let result = driver.parse_tokens(tokens_with_eof);
-
-    // This grammar might not handle trailing commas correctly,
-    // but we're testing that error recovery stats work
-    match result {
-        Ok(forest) => {
-            let (has_error, missing, _cost) = forest.debug_error_stats();
-            // May or may not have errors depending on grammar
-            println!(
-                "Trailing comma parse: has_error={}, missing={}",
-                has_error, missing
-            );
-        }
-        Err(e) => {
-            println!("Trailing comma failed to parse (expected): {}", e);
-        }
+    let table = json_table();
+    let eof = u32::from(table.eof_symbol.0);
+    // [1,] can be repaired by inserting a string or a number before the
+    // real closing bracket. Keep both parses and charge only their repairs.
+    let forest = Driver::new(&table)
+        .parse_tokens([(3, 0, 1), (8, 1, 2), (5, 2, 3), (4, 3, 4), (eof, 4, 4)])
+        .expect("recover a missing array value");
+    let mut inserted = Vec::new();
+    for &root in forest.view().roots() {
+        let tokens = leaves(&forest, root);
+        let [open, number, comma, missing, close] = tokens.as_slice() else {
+            panic!("expected five leaves, got {tokens:?}");
+        };
+        assert_eq!(*open, (3, 0, 1, false));
+        assert_eq!(*number, (8, 1, 2, false));
+        assert_eq!(*comma, (5, 2, 3, false));
+        assert_eq!(*missing, (missing.0, 3, 3, true));
+        assert_eq!(*close, (4, 3, 4, false));
+        inserted.push(missing.0);
     }
+    inserted.sort_unstable();
+    assert_eq!(inserted, [7, 8]);
+    assert_eq!(forest.debug_error_stats(), (false, 2, 2));
 }
 
 #[test]
-#[cfg(feature = "test_helpers")]
 fn test_eof_not_zero() {
-    // Verify our EOF fix: EOF symbol should not be 0 (ERROR)
-    let grammar = create_json_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-
-    assert_ne!(
-        parse_table.eof_symbol,
-        SymbolId(0),
-        "EOF symbol must not be 0 (ERROR symbol)"
-    );
-
-    assert!(
-        parse_table.eof_symbol.0 as usize
-            >= parse_table.token_count + parse_table.external_token_count,
-        "EOF symbol {} should be >= token_count({}) + external_token_count({})",
-        parse_table.eof_symbol.0,
-        parse_table.token_count,
-        parse_table.external_token_count
-    );
-
-    assert!(
-        parse_table
-            .symbol_to_index
-            .get(&parse_table.eof_symbol)
-            .is_some(),
-        "EOF symbol must be present in symbol_to_index mapping"
-    );
+    let table = json_table();
+    assert_ne!(table.eof_symbol, SymbolId(0));
+    assert!(usize::from(table.eof_symbol.0) >= table.token_count + table.external_token_count);
+    assert!(table.symbol_to_index.contains_key(&table.eof_symbol));
 }

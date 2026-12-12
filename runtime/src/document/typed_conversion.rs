@@ -1,65 +1,60 @@
 //! Conversion helpers from document nodes back into generated pure-parser nodes.
 
-use super::source_position::SourceLineIndex;
 use super::*;
 use std::ffi::CStr;
 
 /// Materialize one flat-record subtree as generated pure-parser nodes.
 ///
-/// This is the flat-record counterpart of the retired recursive
-/// `document_node_to_parsed_node`: same symbol mapping, flags, field
-/// resolution, and byte/point contracts, but resolved from canonical
-/// [`SyntaxTree`] records with one shared line index instead of recursive
-/// walks and per-node prefix rescans. Only the target subtree is
-/// materialized; ancestors and siblings are never converted. Returns `None`
-/// when `root_id` has no record.
+/// Children follow their parent in preorder, so reverse traversal can move
+/// complete children off a stack in source order. Reuse the stored points.
+/// Invalid or inconsistent links return `None` without following a cycle.
 pub(super) fn flat_subtree_to_parsed_node(
     tree: &SyntaxTree,
     language: &LanguageMetadata,
     parsed_language: &crate::pure_parser::TSLanguage,
-    source: &str,
     root_id: NodeId,
 ) -> Option<crate::pure_parser::ParsedNode> {
-    let positions = SourceLineIndex::new(source);
-
-    // Preorder ids of the target subtree on an explicit heap stack.
-    // Preorder numbering makes every subtree contiguous, so a built node's
-    // slot is its id minus the subtree root id.
-    let mut order: Vec<NodeId> = Vec::new();
-    {
-        let mut stack = vec![root_id];
-        while let Some(node_id) = stack.pop() {
-            let record = tree.node_record(node_id)?;
-            order.push(node_id);
-            for child_index in (0..record.edge_range().len()).rev() {
-                stack.push(tree.child_id(node_id, child_index)?);
-            }
-        }
+    let subtree = tree.subtree_range(root_id)?;
+    if tree.links.first()?.incoming.is_some() || tree.root_id() != NodeId::new(0) {
+        return None;
     }
-
-    let base = root_id.as_usize();
-    let mut slots: Vec<Option<crate::pure_parser::ParsedNode>> =
-        (0..order.len()).map(|_| None).collect();
-    for node_id in order.iter().rev() {
-        let record = tree.node_record(*node_id)?;
+    let mut completed: Vec<(NodeId, crate::pure_parser::ParsedNode)> = Vec::new();
+    let end = subtree.end;
+    for index in subtree.rev() {
+        let node_id = NodeId::new(index);
+        let record = tree.node_record(node_id)?;
         let range = record.byte_range();
+        if record.edge_range().len() > completed.len() {
+            return None;
+        }
         let mut children = Vec::with_capacity(record.edge_range().len());
         for child_index in 0..record.edge_range().len() {
-            let child_id = tree.child_id(*node_id, child_index)?;
-            let slot = child_id
-                .as_usize()
-                .checked_sub(base)
-                .and_then(|offset| slots.get_mut(offset))?;
-            children.push(slot.take()?);
+            let (child_id, child) = completed.pop()?;
+            if tree.child_id(node_id, child_index)? != child_id {
+                return None;
+            }
+            children.push(child);
         }
+        // The next unconsumed node is the following sibling of this
+        // subtree or of an ancestor. Its preorder id bounds this subtree.
+        let next = completed.last().map_or(end, |(id, _)| id.as_usize());
+        if tree.subtree_range(node_id)?.end != next {
+            return None;
+        }
+        let field = if node_id == tree.root_id() {
+            None
+        } else {
+            tree.parent_edge_record(node_id)?.field_id()
+        };
         let symbol = table_symbol_for_public_id(parsed_language, record.grammar_id());
         let (is_named, is_extra) = symbol_flags(parsed_language, symbol);
-        let is_empty_error_node =
-            record.grammar_id().0 == 0 && children.is_empty() && range.start == range.end;
-        let start_point = positions.point(range.start);
-        let end_point = positions.point(range.end);
-        *slots.get_mut(node_id.as_usize().checked_sub(base)?)? =
-            Some(crate::pure_parser::ParsedNode {
+        let PointRange {
+            start: start_point,
+            end: end_point,
+        } = record.point_range();
+        completed.push((
+            node_id,
+            crate::pure_parser::ParsedNode {
                 symbol,
                 children,
                 start_byte: range.start,
@@ -73,23 +68,21 @@ pub(super) fn flat_subtree_to_parsed_node(
                     column: end_point.column,
                 },
                 is_extra,
-                is_error: symbol_name(parsed_language, symbol) == Some("ERROR")
-                    || is_empty_error_node
-                    || record.grammar_id().0 == 0,
-                is_missing: is_empty_error_node,
+                is_error: record.flags().is_error()
+                    || symbol_name(parsed_language, symbol) == Some("ERROR"),
+                is_missing: record.flags().is_missing(),
                 is_named,
-                field_id: tree
-                    .parent_edge_record(*node_id)
-                    .and_then(|edge| edge.field_id())
-                    .and_then(|document_field| {
-                        language
-                            .field_name_for_id(document_field.get())
-                            .and_then(|name| field_id_for_name(parsed_language, name))
-                    }),
+                field_id: field.and_then(|id| {
+                    language
+                        .field_name_for_id(id.get())
+                        .and_then(|name| field_id_for_name(parsed_language, name))
+                }),
                 language: Some(parsed_language as *const _),
-            });
+            },
+        ));
     }
-    slots.into_iter().next().flatten()
+    let (id, node) = completed.pop()?;
+    (id == root_id && completed.is_empty()).then_some(node)
 }
 
 fn table_symbol_for_public_id(
@@ -236,25 +229,21 @@ mod tests {
         };
         let source = "12345678";
         let language = conversion_language();
-        let built = build_flat_tree(&root, source, &language, 0);
-        let tree = SyntaxTree {
-            root_id: NodeId::new(0),
-            nodes: built.nodes,
-            edges: built.edges,
-            parents: built.parents,
-        };
+        let tree = build_flat_tree(&root, source, &language, 0);
 
+        let before = index_build_stats();
         let converted = {
             let tables = null_language();
-            flat_subtree_to_parsed_node(&tree, &language, &tables, source, NodeId::new(2))
+            flat_subtree_to_parsed_node(&tree, &language, &tables, NodeId::new(2))
                 .expect("target record exists")
         };
+        assert_eq!(index_build_stats(), before);
         assert_eq!(converted.start_byte, 3);
         assert_eq!(converted.end_byte, 8);
         assert_eq!(converted.children.len(), 1);
         assert_eq!(converted.children[0].start_byte, 3);
         assert_eq!(converted.children[0].end_byte, 8);
-        // Points come from the shared line index, not per-node rescans.
+        // Points come directly from the flat records.
         assert_eq!(converted.start_point.row, 0);
         assert_eq!(converted.start_point.column, 3);
         // No metadata tables: symbol falls back to the public id.
@@ -265,23 +254,43 @@ mod tests {
     fn test_flat_subtree_missing_id_returns_none() {
         let root = leaf(1, 0, 1);
         let language = conversion_language();
-        let built = build_flat_tree(&root, "x", &language, 0);
-        let tree = SyntaxTree {
-            root_id: NodeId::new(0),
-            nodes: built.nodes,
-            edges: built.edges,
-            parents: built.parents,
-        };
+        let tree = build_flat_tree(&root, "x", &language, 0);
         let tables = null_language();
-        assert!(
-            flat_subtree_to_parsed_node(&tree, &language, &tables, "x", NodeId::new(7)).is_none()
-        );
+        assert!(flat_subtree_to_parsed_node(&tree, &language, &tables, NodeId::new(7)).is_none());
+    }
+
+    #[test]
+    fn test_flat_subtree_inconsistent_reverse_links_fail_closed() {
+        let mut root = leaf(1, 0, 2);
+        root.children = vec![leaf(2, 0, 1), leaf(3, 1, 2)];
+        let language = conversion_language();
+        let tree = build_flat_tree(&root, "xy", &language, 0);
+        let tables = null_language();
+        let reject = |broken: &SyntaxTree| {
+            assert!(broken.validate().is_err());
+            assert!(
+                flat_subtree_to_parsed_node(broken, &language, &tables, NodeId::new(0)).is_none()
+            );
+        };
+        let mut broken = tree.clone();
+        broken.links[0].incoming = std::num::NonZeroUsize::new(1);
+        reject(&broken);
+        let mut broken = tree.clone();
+        broken.links[1].incoming = None;
+        reject(&broken);
+        broken.links[1].incoming = broken.links[2].incoming;
+        reject(&broken);
+        let mut broken = tree;
+        broken.links[1].subtree_end = 3;
+        reject(&broken);
+        broken.links[1].subtree_end = usize::MAX;
+        reject(&broken);
     }
 
     #[test]
     fn test_flat_subtree_backward_edge_returns_none() {
         // root(0) > [a(1), b(2)]; corrupt b to point back at a (id 1 < base 2).
-        // `child_id.as_usize() - base` must not wrap/panic on the bad edge.
+        // Conversion must reject an edge outside the recorded subtree.
         let root = ParseNode {
             symbol: SymbolId(1),
             symbol_id: SymbolId(1),
@@ -292,13 +301,7 @@ mod tests {
             children: vec![leaf(1, 0, 1), leaf(1, 1, 2)],
         };
         let language = conversion_language();
-        let built = build_flat_tree(&root, "xy", &language, 0);
-        let mut tree = SyntaxTree {
-            root_id: NodeId::new(0),
-            nodes: built.nodes,
-            edges: built.edges,
-            parents: built.parents,
-        };
+        let mut tree = build_flat_tree(&root, "xy", &language, 0);
         tree.edges.push(EdgeRecord {
             parent_id: NodeId::new(2),
             child_id: NodeId::new(1),
@@ -308,15 +311,13 @@ mod tests {
         });
         tree.nodes[2].edge_range = EdgeRange::new(2, 1);
         let tables = null_language();
-        assert!(
-            flat_subtree_to_parsed_node(&tree, &language, &tables, "xy", NodeId::new(2)).is_none()
-        );
+        assert!(flat_subtree_to_parsed_node(&tree, &language, &tables, NodeId::new(2)).is_none());
     }
 
     #[test]
     fn test_flat_subtree_forward_edge_outside_subtree_returns_none() {
         // root(0) > [m(1), n(2) > c(3)]; corrupt leaf m to point at c.
-        // Walk collects [1, 3] (len 2) but slot index 3 - 1 == 2 is OOB.
+        // The target lies outside the recorded subtree.
         let root = ParseNode {
             symbol: SymbolId(1),
             symbol_id: SymbolId(1),
@@ -338,13 +339,7 @@ mod tests {
             ],
         };
         let language = conversion_language();
-        let built = build_flat_tree(&root, "xy", &language, 0);
-        let mut tree = SyntaxTree {
-            root_id: NodeId::new(0),
-            nodes: built.nodes,
-            edges: built.edges,
-            parents: built.parents,
-        };
+        let mut tree = build_flat_tree(&root, "xy", &language, 0);
         tree.edges.push(EdgeRecord {
             parent_id: NodeId::new(1),
             child_id: NodeId::new(3),
@@ -354,8 +349,6 @@ mod tests {
         });
         tree.nodes[1].edge_range = EdgeRange::new(3, 1);
         let tables = null_language();
-        assert!(
-            flat_subtree_to_parsed_node(&tree, &language, &tables, "xy", NodeId::new(1)).is_none()
-        );
+        assert!(flat_subtree_to_parsed_node(&tree, &language, &tables, NodeId::new(1)).is_none());
     }
 }

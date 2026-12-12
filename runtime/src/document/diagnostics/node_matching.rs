@@ -11,35 +11,24 @@ pub(super) fn related_nodes_for_diagnostic(
     diagnostic: &ParseDiagnostic,
 ) -> Vec<NodeId> {
     let mut related_errors = Vec::new();
-    for node_id in node_ids(tree) {
-        let record = tree.node_record(node_id).expect("flat ids are dense");
-        if record.flags().is_error() && record_range_touches_diagnostic(record, diagnostic) {
-            related_errors.push(node_id);
-        }
-    }
-    if !related_errors.is_empty() {
-        return related_errors;
-    }
-
     let mut best: Option<(NodeId, usize)> = None;
-    for node_id in node_ids(tree) {
-        let record = tree.node_record(node_id).expect("flat ids are dense");
-        if record_covers_diagnostic(record, diagnostic) {
-            let range = record.byte_range();
-            let width = range.end.saturating_sub(range.start);
-            if best
-                .map(|(_, best_width)| width < best_width)
-                .unwrap_or(true)
-            {
-                best = Some((node_id, width));
+    for (index, record) in tree.nodes.iter().enumerate() {
+        let id = NodeId::new(index);
+        if record.flags().is_error() && record_range_touches_diagnostic(record, diagnostic) {
+            related_errors.push(id);
+        } else if related_errors.is_empty() && record_covers_diagnostic(record, diagnostic) {
+            let width = record.byte_range().len();
+            if best.is_none_or(|(_, previous)| width < previous) {
+                best = Some((id, width));
             }
         }
     }
-    best.map(|(node_id, _)| vec![node_id]).unwrap_or_default()
-}
-
-fn node_ids(tree: &SyntaxTree) -> impl Iterator<Item = NodeId> {
-    (0..tree.node_count()).map(NodeId::new)
+    if related_errors.is_empty()
+        && let Some((id, _)) = best
+    {
+        related_errors.push(id);
+    }
+    related_errors
 }
 
 pub(in crate::document) fn is_error_parse_node(node: &ParseNode) -> bool {
@@ -121,13 +110,7 @@ mod tests {
             children: vec![leaf(1, 0, 3), leaf(0, 3, 5), leaf(0, 5, 8)],
         };
         let language = flat_language();
-        let built = build_flat_tree(&root, "12345678", &language, 1);
-        let tree = SyntaxTree {
-            root_id: NodeId::new(0),
-            nodes: built.nodes,
-            edges: built.edges,
-            parents: built.parents,
-        };
+        let tree = build_flat_tree(&root, "12345678", &language, 1);
 
         let diagnostic = diagnostic_for(6, 7);
         assert_eq!(
@@ -149,13 +132,7 @@ mod tests {
             children: vec![leaf(1, 0, 3), leaf(1, 3, 8)],
         };
         let language = flat_language();
-        let built = build_flat_tree(&root, "12345678", &language, 0);
-        let tree = SyntaxTree {
-            root_id: NodeId::new(0),
-            nodes: built.nodes,
-            edges: built.edges,
-            parents: built.parents,
-        };
+        let tree = build_flat_tree(&root, "12345678", &language, 0);
 
         let diagnostic = diagnostic_for(4, 5);
         assert_eq!(

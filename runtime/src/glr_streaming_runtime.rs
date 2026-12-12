@@ -19,9 +19,15 @@ use adze_glr_core::{
     Driver, ForestView, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
     driver::{GlrError, GlrUnexpectedToken},
 };
-use adze_ir::{Grammar, Symbol, SymbolId};
+use adze_ir::{Grammar, SymbolId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+
+mod forest_symbols;
+pub(crate) use forest_symbols::forest_rule_id;
+#[cfg(test)]
+pub(crate) use forest_symbols::match_rule_id;
+use forest_symbols::root_uses_table_symbols;
 
 #[cfg(feature = "external_scanners")]
 use crate::glr_streaming_external_scanner::{
@@ -330,7 +336,7 @@ pub fn materialize_streaming_forest(
         let span = view.span(root_id);
         alternatives.push(AlternativeSummary {
             index,
-            root_symbol: SymbolId(view.kind(root_id) as u16),
+            root_symbol: subtree.node.symbol_id,
             span: span.start as usize..span.end as usize,
             dynamic_precedence: subtree.dynamic_prec,
             in_error: subtree.node.is_error,
@@ -525,6 +531,12 @@ fn forest_view_to_subtree(
         expanded: bool,
     }
 
+    let table_symbols = root_uses_table_symbols(
+        language,
+        parse_table,
+        SymbolId(view.kind(node_id) as u16),
+        view.best_children(node_id).len(),
+    );
     let mut pending = vec![PendingNode {
         id: node_id,
         expanded: false,
@@ -548,16 +560,28 @@ fn forest_view_to_subtree(
 
         let span = view.span(node.id);
         let symbol = SymbolId(view.kind(node.id) as u16);
+        let symbol = if table_symbols {
+            parse_table
+                .symbol_to_index
+                .get(&symbol)
+                .and_then(|&column| u16::try_from(column).ok())
+                .map(SymbolId)
+                .unwrap_or(symbol)
+        } else {
+            symbol
+        };
         let error_meta = view.error_meta(node.id);
         let child_ids = view.best_children(node.id);
         let split_at = built.len().saturating_sub(child_ids.len());
         let child_subtrees = built.split_off(split_at);
 
-        let child_symbols = child_subtrees
-            .iter()
-            .map(|child| child.node.symbol_id)
-            .collect::<Vec<_>>();
-        let rule_id = match_rule_id(parse_table, grammar, symbol, &child_symbols);
+        let rule_id = forest_rule_id(
+            language,
+            parse_table,
+            grammar,
+            symbol,
+            child_subtrees.iter().map(|child| child.node.symbol_id),
+        );
         let dynamic_prec = rule_id
             .and_then(|id| parse_table.dynamic_prec_by_rule.get(id))
             .copied()
@@ -628,55 +652,6 @@ fn fields_for_production(
         }
     }
     fields
-}
-
-fn match_rule_id(
-    parse_table: &ParseTable,
-    grammar: &Grammar,
-    lhs: SymbolId,
-    child_symbols: &[SymbolId],
-) -> Option<usize> {
-    if child_symbols.is_empty() {
-        return parse_table
-            .rules
-            .iter()
-            .enumerate()
-            .find(|(_, rule)| rule.lhs == lhs && rule.rhs_len == 0)
-            .map(|(index, _)| index);
-    }
-
-    for (rule_id, parse_rule) in parse_table.rules.iter().enumerate() {
-        if parse_rule.lhs != lhs || parse_rule.rhs_len as usize != child_symbols.len() {
-            continue;
-        }
-        // Resolve by RuleId identity (#1060): `parse_table.rules` is dense in
-        // RuleId order, so index `rule_id` names `RuleId(rule_id)`.
-        // ProductionId is shareable field/alias metadata and must never
-        // select the rule; rules sharing one slot keep independent behavior.
-        let rule_matches = u16::try_from(rule_id)
-            .ok()
-            .and_then(|id| grammar.rule_by_id(adze_ir::RuleId(id)))
-            .is_some_and(|rule| rule.lhs == lhs && rhs_symbol_ids(&rule.rhs) == child_symbols);
-        if rule_matches {
-            return Some(rule_id);
-        }
-    }
-
-    parse_table
-        .rules
-        .iter()
-        .enumerate()
-        .find(|(_, rule)| rule.lhs == lhs && rule.rhs_len as usize == child_symbols.len())
-        .map(|(index, _)| index)
-}
-
-fn rhs_symbol_ids(rhs: &[Symbol]) -> Vec<SymbolId> {
-    rhs.iter()
-        .filter_map(|symbol| match symbol {
-            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => Some(*id),
-            _ => None,
-        })
-        .collect()
 }
 
 pub(crate) fn glr_error_to_parse_errors(
@@ -816,7 +791,7 @@ fn diagnostic_end_for_byte(source: &[u8], start: usize) -> usize {
 mod tests {
     use super::*;
     use adze_glr_core::ParseRule;
-    use adze_ir::{ProductionId, Rule, RuleId};
+    use adze_ir::{ProductionId, Rule, RuleId, Symbol};
 
     /// Grammar where two `A` alternatives share one production slot (#1060):
     /// RuleId(0): S -> A (prod 5); RuleId(1): A -> a (prod 0);
@@ -865,16 +840,16 @@ mod tests {
         let (table, grammar) = shared_production_fixture();
         // `A -> a` is RuleId(1) even though its production slot is 0.
         assert_eq!(
-            match_rule_id(&table, &grammar, SymbolId(11), &[SymbolId(1)]),
+            match_rule_id(&table, &grammar, SymbolId(11), [SymbolId(1)].into_iter()),
             Some(1)
         );
         // `A -> b` is RuleId(2); first-match production lookup mis-resolves to 1.
         assert_eq!(
-            match_rule_id(&table, &grammar, SymbolId(11), &[SymbolId(2)]),
+            match_rule_id(&table, &grammar, SymbolId(11), [SymbolId(2)].into_iter()),
             Some(2)
         );
         assert_eq!(
-            match_rule_id(&table, &grammar, SymbolId(10), &[SymbolId(11)]),
+            match_rule_id(&table, &grammar, SymbolId(10), [SymbolId(11)].into_iter()),
             Some(0)
         );
     }

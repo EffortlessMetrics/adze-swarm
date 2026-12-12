@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=ffi/shim.c");
     println!("cargo:rerun-if-changed=ffi/shim.h");
+    println!("cargo:rerun-if-changed=ci/vendor/tree_sitter/lib/src/tree_sitter_internal.h");
 
     // Feature flags (exposed to build.rs via env)
     let vendored_rt = std::env::var_os("CARGO_FEATURE_VENDORED_TS_RUNTIME").is_some();
@@ -19,10 +20,14 @@ fn main() {
         for p in lib.include_paths {
             b.include(p);
         }
-        // Still allow building against vendored headers if desired:
+        // The system library exposes the public language API. Compile the
+        // private table readers locally under bridge-specific names.
         println!("cargo:rerun-if-changed=ci/vendor/tree_sitter/api.h");
         println!("cargo:rerun-if-changed=ci/vendor/tree_sitter/parser.h");
-        b.include("ci/vendor");
+        println!("cargo:rerun-if-changed=ci/vendor/tree_sitter/lib/src/lookup.c");
+        b.include("ci/vendor")
+            .define("ts_language_lookup", "tsb_language_lookup")
+            .define("ts_language_actions", "tsb_language_actions");
     } else if vendored_rt || ts_ffi_raw {
         // Use upstream headers + sources
         println!("cargo:rerun-if-changed=ci/vendor/tree_sitter/lib/include/tree_sitter/api.h");
@@ -49,4 +54,13 @@ fn main() {
     }
 
     b.warnings(false).compile("tsb_shim");
+    if link_system {
+        // Private headers accompany the local readers, not the system API.
+        cc::Build::new()
+            .include("ci/vendor/tree_sitter/lib/include")
+            .define("ts_language_lookup", "tsb_language_lookup")
+            .define("ts_language_actions", "tsb_language_actions")
+            .file("ci/vendor/tree_sitter/lib/src/lookup.c")
+            .compile("tsb_lookup");
+    }
 }

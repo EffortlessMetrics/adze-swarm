@@ -190,12 +190,16 @@ fn parse_precedence_output_matches(stdout: &str) -> bool {
         .eq(["Add(Number(1), (), Mul(Number(2), (), Number(3)))"])
 }
 
-fn invalid_input_stderr_contains_diagnostics(stderr: &str) -> bool {
-    // Cargo can also write build and process messages to stderr.
+/// Borrow the exact three parser lines. Cargo progress and process messages
+/// can appear on either side, and the prefix can exceed the excerpt limit.
+fn invalid_input_diagnostic(stderr: &str) -> Option<[&str; 3]> {
     let mut lines = stderr.lines();
-    lines.any(|line| line == r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#)
-        && lines.next() == Some("1 + @")
-        && lines.next() == Some("    ^")
+    let header = lines.find(|line| {
+        *line == r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#
+    })?;
+    let input = lines.next()?;
+    let marker = lines.next()?;
+    (input == "1 + @" && marker == "    ^").then_some([header, input, marker])
 }
 
 pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
@@ -243,7 +247,7 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
             excerpt(&parse_bad.stderr, 1600)
         );
     }
-    if !invalid_input_stderr_contains_diagnostics(&parse_bad.stderr) {
+    if invalid_input_diagnostic(&parse_bad.stderr).is_none() {
         bail!(
             "starter invalid parse stderr missing structured diagnostics: {}",
             excerpt(&parse_bad.stderr, 240)
@@ -254,13 +258,22 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
 }
 
 fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
+    // Only the summary normalizes CRLF to LF. The journal keeps the raw bytes.
+    let diagnostic = match (command.name.as_str(), command.exit_code) {
+        ("starter-parse-invalid", 1) if command.stdout.is_empty() => {
+            invalid_input_diagnostic(&command.stderr)
+        }
+        _ => None,
+    };
     ReceiptCommand {
         name: command.name.clone(),
         argv: command.argv.clone(),
         exit_code: command.exit_code,
         success: command.success(),
         stdout_excerpt: excerpt_option(&command.stdout),
-        stderr_excerpt: excerpt_option(&command.stderr),
+        stderr_excerpt: diagnostic
+            .map(|lines| lines.join("\n"))
+            .or_else(|| excerpt_option(&command.stderr)),
     }
 }
 
@@ -382,10 +395,45 @@ mod tests {
 
     #[test]
     fn invalid_input_stderr_requires_structured_diagnostics() {
-        assert!(invalid_input_stderr_contains_diagnostics(
-            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n"
-        ));
-        assert!(!invalid_input_stderr_contains_diagnostics("panic: boom"));
+        let diagnostic =
+            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n";
+        assert_eq!(
+            invalid_input_diagnostic(diagnostic).unwrap().join("\n"),
+            diagnostic.trim_end()
+        );
+        assert!(invalid_input_diagnostic("panic: boom").is_none());
+        let malformed = diagnostic.replace("    ^", "   ^");
+        assert!(invalid_input_diagnostic(&format!("{malformed}{diagnostic}")).is_none());
+    }
+
+    #[test]
+    fn diagnostic_summary_does_not_mask_failed_commands() {
+        let stderr = "other failure\nunexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^";
+        let mut command = CapturedCommand {
+            name: "starter-parse-invalid".into(),
+            argv: vec![],
+            exit_code: 101,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        let check = |command: &CapturedCommand| {
+            assert_eq!(
+                receipt_command_from_capture(command)
+                    .stderr_excerpt
+                    .as_deref(),
+                Some(command.stderr.as_str())
+            );
+        };
+        check(&command);
+        command.exit_code = 1;
+        command.stdout = "unexpected value".into();
+        check(&command);
+        command.stdout.clear();
+        command.name = "starter-cargo-test".into();
+        check(&command);
+        command.name = "starter-parse-invalid".into();
+        command.stderr = stderr.replace("4..5", "3..4");
+        check(&command);
     }
 
     #[test]

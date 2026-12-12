@@ -45,11 +45,11 @@ fn named_descendant_for_byte_range_skips_anonymous_nodes() {
     let tree = parser.parse(source, None).expect("Parse failed");
     let root = tree.root_node();
 
-    let left_expression = root
+    let left_number = root
         .named_descendant_for_byte_range(0, 1)
-        .expect("left number range should resolve to named expression");
-    assert_eq!(left_expression.kind(), "expression");
-    assert_eq!(left_expression.text(source.as_bytes()), "1");
+        .expect("left number range should resolve to the named number token");
+    assert_eq!(left_number.kind(), "number");
+    assert_eq!(left_number.text(source.as_bytes()), "1");
 
     let operator_parent = root
         .named_descendant_for_byte_range(1, 2)

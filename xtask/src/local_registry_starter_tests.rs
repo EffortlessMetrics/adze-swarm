@@ -1138,13 +1138,45 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
     #[test]
     fn starter_evidence_accepts_lf_and_crlf() {
-        let mut commands = starter_commands();
-        validate_starter_proof(&commands).unwrap();
-        for command in &mut commands {
-            command.stdout = command.stdout.replace('\n', "\r\n");
-            command.stderr = command.stderr.replace('\n', "\r\n");
+        use crate::local_release_receipt::{SourceBinding, build_receipt};
+        use std::path::Path;
+
+        for newline in ["\n", "\r\n"] {
+            let mut commands = starter_commands();
+            // Cargo progress and a long target path can fill the entire
+            // 240-character view before the parser prints its diagnostic.
+            commands[2].stderr = format!(
+                "  Finished {}\n{}error: process exited with status 1\n",
+                "🦀".repeat(260),
+                commands[2].stderr
+            );
+            for command in &mut commands {
+                command.stdout = command.stdout.replace('\n', newline);
+                command.stderr = command.stderr.replace('\n', newline);
+            }
+            validate_starter_proof(&commands).unwrap();
+            let receipt = build_receipt(
+                SourceBinding {
+                    commit: "fixture",
+                    artifacts_dir: Path::new("artifacts"),
+                },
+                "0.10.0",
+                "fixture",
+                "local",
+                &[],
+                Path::new("starter"),
+                &commands,
+            )
+            .unwrap();
+            let json = serde_json::to_value(receipt).unwrap();
+            assert_eq!(
+                json["commands"][2]["stderr_excerpt"],
+                "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^"
+            );
+            assert_eq!(json["commands"][2]["exit_code"], 1);
+            assert_eq!(json["commands"][2]["success"], false);
+            assert_eq!(json["package_first_qualified"], false);
         }
-        validate_starter_proof(&commands).unwrap();
     }
 
     #[test]
