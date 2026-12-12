@@ -600,32 +600,33 @@ fn test_externals_are_terminal() {
 }
 
 #[test]
-fn test_externals_are_named() {
+fn test_external_names_match_declared_visibility() {
     let g = grammar_with_externals();
     let table = build_table(&g);
-    for ext in &g.externals {
-        let found = table
+    // Match the flags in the generated symbol metadata, including hidden
+    // external tokens. The declarations are independent of the table.
+    for (id, name, named) in [(50, "indent", true), (51, "_dedent", false)] {
+        let m = table
             .symbol_metadata
             .iter()
-            .find(|m| m.symbol_id == ext.symbol_id);
-        if let Some(m) = found {
-            assert!(m.is_named, "external '{}' should be named", m.name);
-        }
+            .find(|m| m.symbol_id == SymbolId(id))
+            .expect("each declared external must have metadata");
+        assert_eq!(m.name, name);
+        assert_eq!(m.is_named, named, "{name}");
     }
 }
 
 #[test]
 fn test_external_visibility_by_name() {
-    // Names starting with '_' are hidden, others visible
     let g = grammar_with_externals();
     let table = build_table(&g);
-    let indent_meta = table.symbol_metadata.iter().find(|m| m.name == "indent");
-    let dedent_meta = table.symbol_metadata.iter().find(|m| m.name == "_dedent");
-    if let Some(m) = indent_meta {
-        assert!(m.is_visible, "indent should be visible");
-    }
-    if let Some(m) = dedent_meta {
-        assert!(!m.is_visible, "_dedent should be hidden");
+    for (name, visible) in [("indent", true), ("_dedent", false)] {
+        let m = table
+            .symbol_metadata
+            .iter()
+            .find(|m| m.name == name)
+            .expect("each declared external must have metadata");
+        assert_eq!(m.is_visible, visible, "{name}");
     }
 }
 
@@ -838,22 +839,18 @@ fn test_terminal_name_preserved() {
 }
 
 #[test]
-fn test_nonterminal_name_format() {
-    // Non-terminals get names like "rule_<id>"
-    let g = simple_grammar();
-    let table = build_table(&g);
-    let nt_names: Vec<_> = table
-        .symbol_metadata
-        .iter()
-        .filter(|m| !m.is_terminal)
-        .map(|m| m.name.clone())
-        .collect();
-    for name in &nt_names {
-        assert!(
-            name.starts_with("rule_"),
-            "non-terminal name '{}' should start with 'rule_'",
-            name,
-        );
+fn test_nonterminal_name_preserves_declarations_with_id_fallback() {
+    let mut g = simple_grammar();
+    for expected in ["S", "rule_10"] {
+        let table = build_table(&g);
+        let names: Vec<_> = table
+            .symbol_metadata
+            .iter()
+            .filter(|meta| !meta.is_terminal)
+            .map(|meta| (meta.symbol_id, meta.name.as_str()))
+            .collect();
+        assert_eq!(names, [(SymbolId(10), expected)]);
+        g.rule_names.clear();
     }
 }
 
