@@ -7,7 +7,8 @@ mod symbols;
 
 use self::actions::{add_action_with_conflict, normalize_action_table};
 use self::augmentation::augment_grammar;
-use self::metadata::{build_external_scanner_states, build_symbol_metadata};
+use self::metadata::build_external_scanner_states;
+pub(crate) use self::metadata::build_symbol_metadata;
 use self::precedence::{
     PrecDecision, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
     map_follow_symbol,

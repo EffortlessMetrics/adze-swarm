@@ -61,9 +61,16 @@ mod ts_compat_tests {
         let tree = parser.parse("123", None).expect("Parse should succeed");
         let root = tree.root_node();
 
-        let kind = root.kind();
-        assert_ne!(kind, "node", "Node kind should not be static 'node'");
-        assert_eq!(kind, "number");
+        // The complete reduction is rooted at the declared start rule.
+        // The matched token remains visible as its only child (#1344).
+        assert_eq!(tree.error_count(), 0);
+        assert_eq!(tree.root_kind(), "expression");
+        assert_eq!(root.kind(), "expression");
+        assert_eq!(root.grammar_id(), 2);
+        let number = root.child(0).unwrap();
+        assert_eq!(number.kind(), "number");
+        assert_eq!(number.kind_id(), 1);
+        assert_eq!(number.utf8_text(b"123").unwrap(), "123");
     }
 
     #[test]
@@ -141,8 +148,11 @@ mod ts_compat_tests {
         let tree = parser.parse("123", None).expect("Parse should succeed");
         let root = tree.root_node();
 
-        assert_eq!(root.kind(), "number");
-        assert_eq!(root.child_count(), 0);
+        assert_eq!(root.kind(), "expression");
+        assert_eq!(root.child_count(), 1);
+        let number = root.child(0).unwrap();
+        assert_eq!(number.kind(), "number");
+        assert_eq!(number.child_count(), 0);
     }
 
     #[test]
@@ -156,8 +166,13 @@ mod ts_compat_tests {
         let tree = parser.parse("123", None).expect("Parse should succeed");
         let root = tree.root_node();
 
-        assert_eq!(root.kind(), "number");
-        assert!(root.child(0).is_none(), "leaf child access should be None");
+        let number = root.child(0).expect("expression contains a number");
+        assert_eq!(number.kind(), "number");
+        assert_eq!(number.parent().unwrap().kind_id(), root.kind_id());
+        assert!(
+            number.child(0).is_none(),
+            "leaf child access should be None"
+        );
         assert!(root.child(1).is_none(), "out-of-range child is None");
     }
 
@@ -173,30 +188,11 @@ mod ts_compat_tests {
         let tree = parser.parse("123", None).expect("Parse should succeed");
         let root = tree.root_node();
 
-        // Test that is_error and is_missing methods work and return boolean values
-        let is_error = root.is_error();
-        let is_missing = root.is_missing();
-
-        // These should be boolean values, not panic - test that they're callable
-        let _: bool = is_error; // Ensure it's a boolean type
-        let _: bool = is_missing; // Ensure it's a boolean type
-
-        // Parser-level errors make the root report aggregate error state, but
-        // `is_error` remains local to synthetic ERROR nodes.
-        if tree.error_count() > 0 {
-            assert!(
-                root.has_error(),
-                "Root should report aggregate errors when the tree has errors"
-            );
-            assert!(
-                tree.has_errors(),
-                "Tree should report errors when error_count is nonzero"
-            );
-        }
-
-        // For root node, test that the methods work consistently
-        // The exact values depend on the parser implementation,
-        // but the methods should be callable without panicking
+        assert_eq!(tree.error_count(), 0);
+        assert!(!tree.has_errors());
+        assert!(!root.has_error());
+        assert!(!root.is_error());
+        assert!(!root.is_missing());
     }
 
     #[test]
@@ -246,22 +242,19 @@ mod ts_compat_tests {
             .set_language(language)
             .expect("Failed to set language");
 
-        // Test empty source - this will likely fail to parse, which is expected
-        if let Some(tree) = parser.parse("", None) {
-            let root = tree.root_node();
-
-            assert_eq!(root.start_byte(), 0);
-            assert_eq!(root.end_byte(), 0);
-            assert_eq!(root.byte_range(), 0..0);
-
-            // Empty source with errors should be considered "missing"
-            if tree.error_count() > 0 {
-                assert!(
-                    root.is_missing(),
-                    "Empty source with errors should be missing"
-                );
-            }
-        }
+        let tree = parser.parse("", None).expect("recoverable empty input");
+        let root = tree.root_node();
+        assert_eq!(root.grammar_id(), 2);
+        assert_eq!(root.byte_range(), 0..0);
+        assert_eq!(tree.error_count(), 1);
+        assert!(root.has_error());
+        assert!(!root.is_error());
+        assert!(!root.is_missing());
+        assert_eq!(root.child_count(), 1);
+        let missing = root.child(0).unwrap();
+        assert!(missing.is_error());
+        assert!(missing.is_missing());
+        assert_eq!(missing.byte_range(), 0..0);
     }
 
     #[test]
