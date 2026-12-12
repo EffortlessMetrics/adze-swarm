@@ -146,23 +146,63 @@ fn whitespace_only_input_rejects() {
 // 2. Very long input (≥ 10 MB)
 // ---------------------------------------------------------------------------
 
-#[test]
-#[ignore = "slow: generates ~10 MB input"]
-fn large_input_does_not_crash() {
-    let g = number_add_grammar();
-    let mut parser = build_parser(&g);
+fn assert_streamed_sum(terms: usize, expected_bytes: usize) {
+    let grammar = number_add_grammar();
+    let mut parser = build_parser(&grammar);
 
-    // Five million terms, with one extra digit to reach exactly 10 MB.
-    let repeat = 5_000_000;
-    let mut input = String::with_capacity(repeat * 2);
+    // One two-digit term makes the total exactly 2 * terms bytes.
+    let mut input = String::with_capacity(expected_bytes);
     input.push_str("10");
-    for _ in 1..repeat {
-        input.push('+');
-        input.push('1');
+    for _ in 1..terms {
+        input.push_str("+1");
     }
-    assert_eq!(input.len(), 10_000_000);
+    assert_eq!(input.len(), expected_bytes);
 
-    parse_input(&mut parser, &g, &input).expect("parse the entire expression");
+    // Keep just the current token alongside the parse tree. At full size
+    // collecting the tokens first would retain nearly ten million Strings.
+    let mut lexer = GLRLexer::new(&grammar, input).unwrap();
+    let mut count = 0;
+    let mut end = 0;
+    while let Some(token) = lexer.next_token() {
+        assert_eq!(token.byte_offset, end);
+        assert_eq!(token.byte_length, token.text.len());
+        assert_eq!(
+            token.text,
+            if count == 0 {
+                "10"
+            } else if count % 2 == 1 {
+                "+"
+            } else {
+                "1"
+            }
+        );
+        end += token.byte_length;
+        count += 1;
+        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
+    }
+    assert_eq!(lexer.invalid_span(), None);
+    assert_eq!(count, 2 * terms - 1);
+    assert_eq!(end, expected_bytes);
+
+    parser.process_eof(end);
+    let root = parser.finish().expect("parse the entire expression");
+    assert_eq!(Some(root.node.symbol_id), grammar.start_symbol());
+    assert_eq!(root.node.byte_range, 0..expected_bytes);
+    assert!(!root.node.is_error);
+}
+
+#[test]
+fn streamed_addition_consumes_every_token_and_byte() {
+    // Exercise the same generator and assertions during ordinary test runs.
+    for (terms, bytes) in [(1, 2), (2, 4), (3, 6), (32, 64), (257, 514)] {
+        assert_streamed_sum(terms, bytes);
+    }
+}
+
+#[test]
+#[ignore = "slow: parses 10 MB and retains the full GLR tree"]
+fn large_input_does_not_crash() {
+    assert_streamed_sum(5_000_000, 10_000_000);
 }
 
 // ---------------------------------------------------------------------------
