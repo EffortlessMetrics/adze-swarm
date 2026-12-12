@@ -16,6 +16,57 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Strip a Windows verbatim prefix from a canonicalized path when the
+/// plain spelling resolves to the same location.
+///
+/// `fs::canonicalize` on Windows returns `\\?\C:\...` (or
+/// `\\?\UNC\server\share\...`). External tools such as Git for Windows
+/// translate that spelling when passed a path argument. Verbatim paths can
+/// preserve names plain Win32 parsing normalizes (trailing dots/spaces),
+/// so strip only when the plain form canonicalizes back to the same path.
+pub(crate) fn plain_canonical_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let Some(candidate) = path.to_str().and_then(plain_windows_candidate) else {
+            return path;
+        };
+        if fs::canonicalize(&candidate).ok().as_deref() == Some(path.as_path()) {
+            return candidate;
+        }
+    }
+    path
+}
+
+#[cfg(any(windows, test))]
+fn plain_windows_candidate(verbatim: &str) -> Option<PathBuf> {
+    let plain = if let Some(unc) = verbatim.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        verbatim.strip_prefix(r"\\?\")?.to_owned()
+    };
+    // Rust can canonicalize a long path even if an external tool cannot
+    // open its plain spelling. MAX_PATH includes the terminating NUL.
+    const MAX_PATH: usize = 260;
+    (plain.encode_utf16().count() < MAX_PATH).then(|| PathBuf::from(plain))
+}
+
+#[test]
+fn plain_windows_path_reserves_the_terminator_within_max_path() {
+    for (base, prefix) in [
+        (r"\\?\C:\stage\", r"C:\stage\"),
+        (r"\\?\UNC\server\share\", r"\\server\share\"),
+    ] {
+        // The non-BMP character takes two UTF-16 code units.
+        let tail = "x".repeat(259 - prefix.len() - 2);
+        let short = format!("{base}{tail}🌳");
+        assert_eq!(
+            plain_windows_candidate(&short),
+            Some(PathBuf::from(format!("{prefix}{tail}🌳")))
+        );
+        assert_eq!(plain_windows_candidate(&format!("{short}x")), None);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum EnvironmentChange {
     Set {
@@ -306,8 +357,10 @@ impl CommandJournal {
         }
         semver::Version::parse(&source.selected_version)
             .context("release command source binding requires an exact selected version")?;
-        let artifact_root = fs::canonicalize(artifact_root)
-            .context("canonicalizing retained release artifact root")?;
+        let artifact_root = plain_canonical_path(
+            fs::canonicalize(artifact_root)
+                .context("canonicalizing retained release artifact root")?,
+        );
         let root = artifact_root.join("commands");
         fs::create_dir(&root).context("release command journal must be newly owned")?;
         Ok(Self {
@@ -525,7 +578,7 @@ pub(crate) fn reconcile_observations<T>(
     {
         bail!("{journal_name} observations do not match the complete ordered plan");
     }
-    let commands = fs::canonicalize(root)?.join("commands");
+    let commands = plain_canonical_path(fs::canonicalize(root)?).join("commands");
     // begin() owns a fresh namespace. Reconcile disk, not only the returned
     // handles: an orphan intent or an unrelated entry must not disappear.
     if !fs::symlink_metadata(&commands)?.is_dir() {

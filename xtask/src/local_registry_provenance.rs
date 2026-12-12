@@ -14,6 +14,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use tempfile::TempDir;
 
+use crate::local_release_command::plain_canonical_path;
+
 use super::{
     installed_image::{InstalledImage, receipt_path},
     sha256_hex_file,
@@ -151,19 +153,18 @@ impl Provenance {
         version: &str,
         ordered_crates: &[String],
     ) -> Result<Self> {
-        let source_root = plain_canonical_path(
-            fs::canonicalize(source_root).context("canonicalizing source root")?,
-        );
+        // Compare canonical paths before choosing tool-facing spellings. A
+        // descendant can require a verbatim prefix even if its parent does not.
+        let source_root = fs::canonicalize(source_root).context("canonicalizing source root")?;
         let root = if let Some(requested) = artifacts_out {
             let absolute = if requested.is_absolute() {
                 requested.to_path_buf()
             } else {
                 std::env::current_dir()?.join(requested)
             };
-            let parent = plain_canonical_path(
+            let parent =
                 fs::canonicalize(absolute.parent().context("artifact path has no parent")?)
-                    .context("artifact parent must already exist")?,
-            );
+                    .context("artifact parent must already exist")?;
             let name = absolute
                 .file_name()
                 .context("artifact path has no directory name")?;
@@ -179,17 +180,17 @@ impl Provenance {
                 .prefix("adze-release-artifacts-")
                 .tempdir()
                 .context("creating persistent release artifact directory")?;
-            if plain_canonical_path(fs::canonicalize(owned.path())?).starts_with(&source_root) {
+            let canonical = fs::canonicalize(owned.path())?;
+            if canonical.starts_with(&source_root) {
                 bail!("temporary release artifacts must be outside the source workspace");
             }
-            owned.keep()
+            // Retain the directory and use its canonical path below.
+            let _ = owned.keep();
+            canonical
         };
-        if root.starts_with(&source_root) {
-            bail!("temporary release artifact directory must be outside the source workspace");
-        }
         let result = Self {
-            root,
-            source_root,
+            root: plain_canonical_path(root),
+            source_root: plain_canonical_path(source_root),
             snapshot_inventory: BTreeMap::new(),
             receipt: Receipt {
                 schema_version: "1",
@@ -295,10 +296,12 @@ impl Provenance {
         let gitlinks = source_gitlinks(&self.source_root, &commit)?;
         self.stage("source_snapshot")?;
         let archive_path = self.root.join("source.tar");
+        let archive_file =
+            File::create(&archive_path).context("creating exported source archive")?;
         let status = Command::new("git")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args(["archive", "--format=tar", "--output"])
-            .arg(&archive_path)
+            .args(["archive", "--format=tar"])
+            .stdout(archive_file)
             .arg(&commit)
             .current_dir(&self.source_root)
             .status()
@@ -584,35 +587,6 @@ impl Provenance {
         self.receipt.archive_preparation_complete = true;
         self.stage("archives_prepared")
     }
-}
-
-/// Strip a Windows verbatim prefix from a canonicalized path when the
-/// plain spelling resolves to the same location.
-///
-/// `fs::canonicalize` on Windows returns `\\?\C:\...` (or
-/// `\\?\UNC\server\share\...`). External tools such as Git for Windows
-/// translate that to `//?/C:/...` and fail to open files under it, so a
-/// verbatim evidence root breaks `git archive --output` (and any other
-/// child handed the path) even for ordinary paths. Verbatim paths can
-/// preserve names plain Win32 parsing normalizes (trailing dots/spaces),
-/// so strip only when the plain form canonicalizes back to the same path.
-fn plain_canonical_path(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let rendered = path.to_string_lossy();
-        let plain = if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{unc}")
-        } else if let Some(drive) = rendered.strip_prefix(r"\\?\") {
-            drive.to_string()
-        } else {
-            return path;
-        };
-        let candidate = PathBuf::from(&plain);
-        if fs::canonicalize(&candidate).ok().as_deref() == Some(path.as_path()) {
-            return candidate;
-        }
-    }
-    path
 }
 
 fn path_text(path: &Path) -> Result<String> {
