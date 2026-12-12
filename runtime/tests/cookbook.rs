@@ -204,7 +204,7 @@ fn cookbook_glr_and_ts_compat_recipes_cover_selected_tree_and_ambiguity() {
     assert_eq!(tree.root_node().kind(), "source_file");
     assert_eq!(
         tree.root_node().to_sexp(),
-        "(source_file (expression (expression) (expression)))"
+        "(source_file (expression (expression (number)) (expression (number))))"
     );
 }
 
