@@ -321,28 +321,24 @@ fn test_streaming_batch_accept_clean_corpus() {
     }
 }
 
-/// Hard-malformed corpus: native frontends reject with exact first-failure
-/// agreement. Batch-core rejection is checked only for declared token input.
+/// Lexical failures have no batch token stream. Check driver rejection
+/// and the exact first invalid byte through both generated frontends.
 #[test]
 fn test_routes_reject_hard_malformed_corpus() {
     let corpus: &[(&str, &str, (usize, usize))] = &[
-        ("cnf", "   ", (0, 1)),
         ("cnf", "7 + @", (4, 5)),
         ("cnf", "7\x00+2", (1, 2)),
         ("rr", "y", (0, 1)),
     ];
-    let mut lexical_only_rows = 0;
+    assert_eq!(corpus.len(), 3, "retain all invalid-byte rows");
     for index in replay_order(corpus.len()) {
         let (id, source, span) = corpus[index];
         let label = format!("{id}:{source:?}");
         let language = language_for(id);
-        match batch_input(id, source) {
-            BatchCorpusInput::Tokens(_) => assert!(
-                parse_batch(id, source, language).is_err(),
-                "{label}: batch core rejects"
-            ),
-            BatchCorpusInput::LexicallyInvalid => lexical_only_rows += 1,
-        }
+        assert!(matches!(
+            batch_input(id, source),
+            BatchCorpusInput::LexicallyInvalid
+        ));
         assert!(
             parse_streaming(source, language).is_err(),
             "{label}: streaming rejects"
@@ -356,10 +352,41 @@ fn test_routes_reject_hard_malformed_corpus() {
         assert_eq!(doc.diagnostics()[0].byte_span(), errs[0].0..errs[0].1);
         assert_document_invariants(&doc, source, &label);
     }
+}
+
+/// All three spaces are declared extras. Like empty input, they allow raw
+/// driver recovery, but the missing number belongs at physical EOF (#1252).
+#[test]
+fn test_whitespace_only_input_requires_a_number_at_physical_eof() {
+    use adze::errors::ParseErrorReason;
+    use adze_example::native_failure_facts_1030::grammar;
+
+    let source = "   ";
+    let language = grammar::language();
     assert_eq!(
-        lexical_only_rows, 3,
-        "three invalid-byte rows exercise native frontends, not token-input batch core"
+        adze::__private::engine_dispatch_for_language(language),
+        adze::__private::EngineDispatch::StreamingGlr
     );
+    assert!(parse_batch("cnf", source, language).is_err());
+    assert_eq!(parse_streaming(source, language).unwrap(), (3, 3));
+    let errors = grammar::parse(source).expect_err("missing operand");
+    let doc = grammar::parse_document(source).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Recovered);
+    assert_eq!(doc.diagnostics().len(), 1);
+    let diagnostic = &doc.diagnostics()[0];
+    assert_eq!(diagnostic.byte_span(), 3..3);
+    assert_eq!(diagnostic.found.as_deref(), Some("end of input"));
+    assert_eq!(diagnostic.expected, ["number"]);
+    for rejected in [errors, doc.ast::<grammar::Expr>().unwrap_err()] {
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].byte_span(), 3..3);
+        assert!(matches!(
+            rejected[0].reason,
+            ParseErrorReason::UnexpectedEof
+        ));
+        assert_eq!(rejected[0].expected, ["number"]);
+    }
+    assert_document_invariants(&doc, source, "cnf:whitespace");
 }
 
 /// Truncated/overlong corpus: acceptance oracle (batch + production) rejects.
@@ -409,19 +436,33 @@ fn test_truncated_inputs_never_accept_and_pin_bare_driver_spans() {
 #[test]
 fn test_deterministic_grammar_production_surfaces_agree() {
     use adze_example::typed_ast_contract::grammar::{self, Expr};
-    for (source, expected, nodes) in [
-        ("42", Expr::Number(42), 3),
+    for (source, expected, nodes, extra_spans) in [
+        ("42", Expr::Number(42), 3, vec![]),
         (
             "1 + 2",
             Expr::Add(Box::new(Expr::Number(1)), (), Box::new(Expr::Number(2))),
             10,
+            vec![1..2, 3..4],
         ),
-        ("  7  ", Expr::Number(7), 5),
+        // The grammar declares one extra per whitespace character (\s).
+        ("  7  ", Expr::Number(7), 7, vec![0..1, 1..2, 3..4, 4..5]),
     ] {
         assert_eq!(grammar::parse(source).unwrap(), expected, "{source:?}");
         let doc = grammar::parse_document(source).unwrap();
         assert_eq!(doc.outcome(), ParseOutcome::Complete, "{source:?}");
         assert_eq!(doc.tree().node_count(), nodes, "{source:?} node count");
+        let mut extras = Vec::new();
+        let mut pending = vec![doc.tree().root()];
+        while let Some(node) = pending.pop() {
+            if node.is_extra() {
+                assert_eq!(node.child_count(), 0);
+                extras.push(node.byte_range());
+            }
+            for index in (0..node.child_count()).rev() {
+                pending.push(node.child(index).unwrap());
+            }
+        }
+        assert_eq!(extras, extra_spans, "{source:?} extras in child order");
         assert_eq!(
             doc.ast::<Expr>().unwrap(),
             expected,
