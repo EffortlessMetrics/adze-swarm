@@ -76,7 +76,14 @@ cargo test --manifest-path tools/ts-bridge/Cargo.toml --test basic
 ```bash
 # Enable with-grammars feature for optional grammar-linked tests.
 cargo test --manifest-path tools/ts-bridge/Cargo.toml --features with-grammars -- --nocapture
+
+# Exercise the extracted tables through Adze's batch and streaming GLR drivers.
+./scripts/test-glr-parity.sh
 ```
+
+The script requires all five tests across the four GLR targets to pass. The
+`json-parity` tests run the standalone bridge against the pinned JSON grammar
+and read its output directly. No pre-generated grammar file is required.
 
 ## Architecture
 
