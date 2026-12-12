@@ -568,18 +568,20 @@ fn closure_propagates_lookaheads() {
         .build();
     let (col, _) = build(&mut g);
 
-    let b_sym = g.find_symbol_by_name("b").unwrap();
-    // In state 0 closure, the item for A→·c should carry lookahead b.
-    let a_rule = g.all_rules().find(|r| {
-        let name = g.rule_names.get(&r.lhs);
-        name.map(|n| n == "A").unwrap_or(false)
-    });
-    if let Some(ar) = a_rule {
-        let has_la_b = col.sets[0].items.iter().any(|item| {
-            item.rule_id.0 == ar.production_id.0 && item.position == 0 && item.lookahead == b_sym
-        });
-        assert!(has_la_b, "A→·c should have lookahead b in state 0");
-    }
+    let start_id = g.rule_ids_for_symbol(g.start_symbol().unwrap())[0];
+    let [
+        adze_ir::Symbol::NonTerminal(a),
+        adze_ir::Symbol::Terminal(b),
+    ] = g.rule_by_id(start_id).unwrap().rhs.as_slice()
+    else {
+        panic!("expected S → A b");
+    };
+    assert_eq!(g.tokens[b].name, "b");
+    let a_rule = g.rule_ids_for_symbol(*a)[0];
+    assert!(
+        col.sets[0].items.contains(&LRItem::new(a_rule, 0, *b)),
+        "the initial A item must carry lookahead b"
+    );
 }
 
 // ===========================================================================

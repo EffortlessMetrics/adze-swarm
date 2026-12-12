@@ -356,15 +356,10 @@ fn large_item_set_memory_bounded() {
 
     // Build initial item set and closure
     let mut initial = ItemSet::new(StateId(0));
-    let start_rules = g.get_rules_for_symbol(s).unwrap();
-    for r in start_rules {
-        initial.add_item(adze_glr_core::LRItem::new(
-            RuleId(r.production_id.0),
-            0,
-            SymbolId(0),
-        ));
+    for id in g.rule_ids_for_symbol(s) {
+        initial.add_item(adze_glr_core::LRItem::new(id, 0, SymbolId(0)));
     }
-    let _ = initial.closure(&g, &ff);
+    initial.closure(&g, &ff).unwrap();
 
     // The closure expands A_1 since it's at position 0, so we should see at
     // least the kernel item + the closure-expanded A_1 → • x item

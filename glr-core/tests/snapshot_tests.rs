@@ -65,10 +65,7 @@ fn render_item_set(item_set: &adze_glr_core::ItemSet, grammar: &Grammar) -> Stri
     let mut items: Vec<_> = item_set.items.iter().collect();
     items.sort();
     for item in items {
-        if let Some(rule) = grammar
-            .all_rules()
-            .find(|r| r.production_id.0 == item.rule_id.0)
-        {
+        if let Some(rule) = grammar.rule_by_id(item.rule_id) {
             let lhs_name = grammar
                 .rule_names
                 .get(&rule.lhs)

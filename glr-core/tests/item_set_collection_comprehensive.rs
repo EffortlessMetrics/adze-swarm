@@ -79,8 +79,8 @@ fn lr_item_at_position_zero_is_not_reduce() {
     let _ = g.normalize();
 
     let start = g.start_symbol().unwrap();
-    let rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
-    let item = LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0));
+    let start_id = g.rule_ids_for_symbol(start)[0];
+    let item = LRItem::new(start_id, 0, SymbolId(0));
     assert!(!item.is_reduce_item(&g));
 }
 
@@ -94,8 +94,8 @@ fn lr_item_at_end_is_reduce() {
     let _ = g.normalize();
 
     let start = g.start_symbol().unwrap();
-    let rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
-    let item = LRItem::new(RuleId(rule.production_id.0), 1, SymbolId(0));
+    let start_id = g.rule_ids_for_symbol(start)[0];
+    let item = LRItem::new(start_id, 1, SymbolId(0));
     assert!(item.is_reduce_item(&g));
 }
 
@@ -109,8 +109,8 @@ fn lr_item_next_symbol_at_start() {
     let _ = g.normalize();
 
     let start = g.start_symbol().unwrap();
-    let rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
-    let item = LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0));
+    let start_id = g.rule_ids_for_symbol(start)[0];
+    let item = LRItem::new(start_id, 0, SymbolId(0));
     assert!(item.next_symbol(&g).is_some());
 }
 
@@ -124,8 +124,8 @@ fn lr_item_next_symbol_at_end_is_none() {
     let _ = g.normalize();
 
     let start = g.start_symbol().unwrap();
-    let rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
-    let item = LRItem::new(RuleId(rule.production_id.0), 1, SymbolId(0));
+    let start_id = g.rule_ids_for_symbol(start)[0];
+    let item = LRItem::new(start_id, 1, SymbolId(0));
     assert!(item.next_symbol(&g).is_none());
 }
 
@@ -192,9 +192,9 @@ fn closure_on_terminal_only_rule_adds_nothing() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     let before = set.items.len();
     set.closure(&g, &ff).unwrap();
     assert_eq!(set.items.len(), before);
@@ -212,9 +212,9 @@ fn closure_expands_nonterminal() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let s_rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(s_rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     assert!(set.items.len() >= 2, "closure should add mid→·a");
 }
@@ -230,9 +230,9 @@ fn closure_is_idempotent() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let s_rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(s_rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     let after_first = set.items.clone();
     set.closure(&g, &ff).unwrap();
@@ -255,9 +255,9 @@ fn closure_three_level_chain() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let s_rule = g.get_rules_for_symbol(start).unwrap()[0].clone();
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(s_rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     // start→·mid, mid→·bot, bot→·c = 3 items minimum
     assert!(
@@ -915,17 +915,20 @@ fn lookahead_from_follow_context() {
         .build();
     let (col, _) = build(&mut g);
 
-    let b_sym = g.find_symbol_by_name("b").unwrap();
-    let a_rule = g
-        .all_rules()
-        .find(|r| g.rule_names.get(&r.lhs).is_some_and(|n| n == "A"));
-    if let Some(ar) = a_rule {
-        let has_la = col.sets[0]
-            .items
-            .iter()
-            .any(|i| i.rule_id.0 == ar.production_id.0 && i.position == 0 && i.lookahead == b_sym);
-        assert!(has_la, "A→·c should have lookahead b");
-    }
+    let start_id = g.rule_ids_for_symbol(g.start_symbol().unwrap())[0];
+    let [
+        adze_ir::Symbol::NonTerminal(a),
+        adze_ir::Symbol::Terminal(b),
+    ] = g.rule_by_id(start_id).unwrap().rhs.as_slice()
+    else {
+        panic!("expected S → A b");
+    };
+    assert_eq!(g.tokens[b].name, "b");
+    let a_rule = g.rule_ids_for_symbol(*a)[0];
+    assert!(
+        col.sets[0].items.contains(&LRItem::new(a_rule, 0, *b)),
+        "the initial A item must carry lookahead b"
+    );
 }
 
 #[test]
