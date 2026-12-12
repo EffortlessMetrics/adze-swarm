@@ -314,6 +314,55 @@ fn relex_after_insertion_cannot_reclaim_already_skipped_extras() {
 }
 
 #[test]
+fn a_zero_width_marker_after_insertion_leaves_the_next_token_intact() {
+    let mut table = three_token_table();
+    table.lex_modes[1].lex_state = 1;
+    table.lex_modes[2].lex_state = 2;
+    let mut calls = Vec::new();
+    let forest = parse_streaming_with(&table, "  c", |input, pos, mode| {
+        calls.push((pos, mode.lex_state));
+        let start = (input.len() - input[pos..].trim_start().len()) as u32;
+        let marker = mode.lex_state == 1;
+        Some(NextToken {
+            kind: if marker { 2 } else { 3 },
+            start,
+            end: if marker { start } else { start + 1 },
+        })
+    })
+    .expect("insert a, shift the marker, then consume c");
+    assert_eq!(calls, [(0, 0), (2, 1), (2, 2)]);
+    let view = forest.view();
+    let [missing, marker, real] = view.best_children(view.roots()[0]) else {
+        panic!("expected missing a, marker, c");
+    };
+    assert!(view.error_meta(*missing).missing);
+    assert!(!view.error_meta(*marker).missing);
+    assert_eq!(view.span(*marker).start..view.span(*marker).end, 2..2);
+    assert!(!view.error_meta(*real).missing);
+    assert_eq!(view.span(*real).start..view.span(*real).end, 2..3);
+    #[cfg(any(feature = "test-api", feature = "test_helpers"))]
+    assert_eq!(forest.debug_error_stats(), (false, 1, 1));
+}
+
+#[test]
+fn repeated_zero_width_markers_stop_without_consuming_the_input() {
+    let mut table = single_token_table();
+    table.action_table[0][1] = vec![Action::Shift(StateId(0))];
+    let mut calls = 0;
+    let result = parse_streaming_with(&table, "é", |_, pos, _| {
+        assert_eq!(pos, 0);
+        calls += 1;
+        assert!(calls < 2048, "a repeating marker must be bounded");
+        Some(NextToken {
+            kind: 1,
+            start: 0,
+            end: 0,
+        })
+    });
+    assert!(matches!(result, Err(GlrError::Lex(message)) if message.contains("zero-width")));
+}
+
+#[test]
 fn streaming_eof_must_be_at_the_physical_end() {
     let result = parse_streaming_with(&two_token_table(), "ab", |_, pos, _| {
         Some(NextToken {

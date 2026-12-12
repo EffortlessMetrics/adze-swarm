@@ -268,6 +268,8 @@ impl InsertionCheckpoint {
 impl<'t> Driver<'t> {
     /// Maximum insertions allowed at a single position before forcing skip
     const MAX_INSERTS_PER_POS: u32 = 3;
+    /// Bound a scanner that repeatedly emits a marker without advancing.
+    const MAX_ZERO_WIDTH_SHIFTS_PER_POS: usize = 1024;
     /// Hard cap on the number of active stacks to prevent exponential GLR blow-ups.
     const MAX_ACTIVE_STACKS: usize = 1024;
 
@@ -361,6 +363,10 @@ impl<'t> Driver<'t> {
     /// - Lexes at each position based on active stack states
     /// - Handles multiple lex modes when stacks diverge
     /// - Integrates external scanners when present
+    ///
+    /// A zero-width marker can change the lex mode without consuming input.
+    /// More than 1024 consecutive shifts without advancing the cursor return
+    /// a lexical error.
     pub fn parse_streaming<L, E>(
         &mut self,
         input: &str,
@@ -448,6 +454,7 @@ impl<'t> Driver<'t> {
 
         let mut pos = 0usize;
         let mut inserts_at_pos: u32 = 0;
+        let mut zero_width_shifts = 0;
         let mut eof_expected = None;
         let mut checkpoint: Option<InsertionCheckpoint> = None;
 
@@ -545,6 +552,7 @@ impl<'t> Driver<'t> {
                         original.restore(&mut state, &mut pos);
                         if self.try_skip_character(&mut state, input, &mut pos) {
                             inserts_at_pos = 0;
+                            zero_width_shifts = 0;
                             continue;
                         }
                     }
@@ -741,6 +749,7 @@ impl<'t> Driver<'t> {
                 }
                 if self.try_skip_character(&mut state, input, &mut pos) {
                     inserts_at_pos = 0; // Reset counter after skip
+                    zero_width_shifts = 0;
                     continue;
                 }
 
@@ -791,14 +800,18 @@ impl<'t> Driver<'t> {
                 break;
             }
 
-            // Advance position if we consumed input
+            // A marker can change parser/scanner state without consuming a
+            // character. Re-lex at the same byte and bound a stuck scanner.
             if token_end > pos {
                 pos = token_end;
-                inserts_at_pos = 0; // Reset counter when position advances
-            } else if pos < input.len() {
-                // Ensure we make progress even with zero-width tokens
-                pos += input[pos..].chars().next().map_or(1, char::len_utf8);
-                inserts_at_pos = 0; // Reset counter when position advances
+                zero_width_shifts = 0;
+            } else {
+                zero_width_shifts += 1;
+                if zero_width_shifts > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
+                    return Err(GlrError::Lex(format!(
+                        "too many zero-width tokens at byte {pos}"
+                    )));
+                }
             }
         }
 
@@ -1288,7 +1301,15 @@ impl<'t> Driver<'t> {
         for stk in stacks {
             let top = stk.top_state()?.0;
             let top_node = stk.nodes.last().copied().unwrap_or(usize::MAX);
-            if seen_tops.insert((top, top_node, stk.scanner_snapshot.clone())) {
+            // A skipped character is recorded once for all branches. That
+            // shared node has no parser state and cannot identify a prefix.
+            let shared_error = stk.nodes.len() >= stk.states.len()
+                && state
+                    .forest
+                    .nodes
+                    .get(&top_node)
+                    .is_some_and(|node| node.error_meta.is_error);
+            if shared_error || seen_tops.insert((top, top_node, stk.scanner_snapshot.clone())) {
                 worklist.push_back((stk, ReductionPath::default()));
             }
         }
