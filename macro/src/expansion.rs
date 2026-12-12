@@ -1215,6 +1215,19 @@ mod name_hygiene_1086_tests {
         );
     }
 
+    #[test]
+    fn shape_arity_distinguishes_node_children_from_rust_fields() {
+        let inline: syn::Variant = syn::parse_quote! { Pair(u8, #[adze::skip(0)] u8, u8) };
+        let wrapper: syn::Variant = syn::parse_quote! { #[adze::no_inline] Named(u8, u8) };
+        if cfg!(feature = "pure-rust") {
+            assert_eq!(super::shape_arity(&inline), Some(2));
+            assert_eq!(super::shape_arity(&wrapper), None);
+        } else {
+            assert_eq!(super::shape_arity(&inline), Some(3));
+            assert_eq!(super::shape_arity(&wrapper), Some(2));
+        }
+    }
+
     fn skip_over_for_fields() -> HashSet<&'static str> {
         ["Spanned", "Box", "Option", "Vec"].into_iter().collect()
     }
