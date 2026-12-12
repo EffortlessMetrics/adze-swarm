@@ -152,18 +152,17 @@ fn large_input_does_not_crash() {
     let g = number_add_grammar();
     let mut parser = build_parser(&g);
 
-    // Build "1+1+1+...+1" ≈ 10 MB
+    // Five million terms, with one extra digit to reach exactly 10 MB.
     let repeat = 5_000_000;
     let mut input = String::with_capacity(repeat * 2);
-    input.push('1');
+    input.push_str("10");
     for _ in 1..repeat {
         input.push('+');
         input.push('1');
     }
-    assert!(input.len() >= 10_000_000);
+    assert_eq!(input.len(), 10_000_000);
 
-    // We only care that it doesn't crash or OOM; parse result is not checked.
-    let _ = parse_input(&mut parser, &g, &input);
+    parse_input(&mut parser, &g, &input).expect("parse the entire expression");
 }
 
 // ---------------------------------------------------------------------------
