@@ -16,11 +16,12 @@ display="$(scripts/publish-order.sh)"
 ordered="$(awk '/^[[:space:]]*[0-9]+[.] / {print $2}' <<<"$display")"
 committed="$(awk '{ sub(/\r$/, "") } NF && $1 !~ /^#/ {print}' scripts/release-crates.txt)"
 
+failures=0
 compare_order() {
   if [[ "$graph" != "$2" ]]; then
     echo "Release order differs from print-release-graph in $1" >&2
-    diff -u <(printf '%s\n' "$graph") <(printf '%s\n' "$2") >&2
-    exit 1
+    failures=$((failures + 1))
+    diff -u <(printf '%s\n' "$graph") <(printf '%s\n' "$2") >&2 || return 0
   fi
 }
 compare_order "release-graph-crates.sh" "$helper"
@@ -28,6 +29,11 @@ compare_order "release-surface.sh fixed" "$surface"
 compare_order "release-surface.sh auto" "$auto"
 compare_order "publish-order.sh" "$ordered"
 compare_order "release-crates.txt" "$committed"
+
+if (( failures > 0 )); then
+  echo "Release consumer convergence failed ($failures mismatches)." >&2
+  exit 1
+fi
 
 mapfile -t crates <<<"$graph"
 echo "Release consumer convergence check passed for ${#crates[@]} crate(s)."

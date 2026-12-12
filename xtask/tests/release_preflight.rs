@@ -191,3 +191,91 @@ fn test_package_checks_use_the_selected_member_and_its_resolved_metadata() {
     check(&describe, false, "release graph");
     check(&["check-publishable"], false, "release graph");
 }
+
+#[test]
+fn test_preflight_collects_metadata_errors_before_emitting_a_plan() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers=['alpha','omega']\nresolver='2'\n",
+    )
+    .unwrap();
+    for name in ["alpha", "omega"] {
+        let member = root.path().join(name);
+        fs::create_dir_all(member.join("src")).unwrap();
+        fs::write(member.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            member.join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\npublish=true\n"),
+        )
+        .unwrap();
+    }
+    fs::create_dir(root.path().join("policy")).unwrap();
+    fs::write(root.path().join("policy/release-graph.toml"),
+       "schema_version='1.0'\npolicy='release-graph'\nsource_ledger='policy/package-boundary.toml'\nselection='ledger-published'\ndependency_kinds=['normal', 'build']\nordered_crates=['alpha', 'omega']\n").unwrap();
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(root.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["print-release-graph", "--describe"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    let message = String::from_utf8_lossy(&result.stderr);
+    for name in ["alpha", "omega"] {
+        for key in ["description", "license", "repository", "readme"] {
+            assert!(
+                message.contains(&format!("{name}: missing {key}")),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_order_report_includes_all_divergent_consumers() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    let root = tempfile::tempdir().unwrap();
+    let cargo = root.path().join("cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/bash
+case "$*" in
+  *--from-workspace) printf 'second\nfirst\n' ;;
+  *--describe) printf 'second v1\nfirst v1\n' ;;
+  *) printf 'first\nsecond\n' ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("scripts/check-release-consumers.sh");
+    let result = Command::new(script).env("PATH", path).output().unwrap();
+    assert!(!result.status.success());
+    let message = String::from_utf8_lossy(&result.stderr);
+    for label in [
+        "release-surface.sh auto",
+        "publish-order.sh",
+        "release-crates.txt",
+    ] {
+        assert!(message.contains(label), "{message}");
+    }
+}

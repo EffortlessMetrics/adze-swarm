@@ -26,36 +26,39 @@ fn plan<'a>(
             "{name} is outside the release graph"
         );
     }
-    order
+    let mut packages = Vec::new();
+    let mut findings = Vec::new();
+    for name in order
         .iter()
         .filter(|name| selected.is_none_or(|s| s == *name))
-        .map(|name| {
-            let pkg = metadata
-                .packages
-                .iter()
-                .find(|p| &p.name == name)
-                .with_context(|| format!("{name} is missing from Cargo metadata"))?;
-            for (key, value) in [
-                ("description", &pkg.description),
-                ("license", &pkg.license),
-                ("repository", &pkg.repository),
-            ] {
-                ensure!(
-                    value.as_ref().is_some_and(|v| !v.trim().is_empty()),
-                    "{name}: missing {key}"
-                );
+    {
+        let pkg = metadata
+            .packages
+            .iter()
+            .find(|p| &p.name == name)
+            .with_context(|| format!("{name} is missing from Cargo metadata"))?;
+        for (key, value) in [
+            ("description", &pkg.description),
+            ("license", &pkg.license),
+            ("repository", &pkg.repository),
+        ] {
+            if value.as_ref().is_none_or(|v| v.trim().is_empty()) {
+                findings.push(format!("{name}: missing {key}"));
             }
-            let package = package_boundary::package_table(&pkg.manifest_path)?;
-            ensure!(
-                package_boundary::explicit_publish(&package),
-                "{name}: missing explicit package.publish"
-            );
-            for key in ["name", "version", "edition", "readme"] {
-                ensure!(package.contains_key(key), "{name}: missing {key}");
+        }
+        let package = package_boundary::package_table(&pkg.manifest_path)?;
+        if !package_boundary::explicit_publish(&package) {
+            findings.push(format!("{name}: missing explicit package.publish"));
+        }
+        for key in ["name", "version", "edition", "readme"] {
+            if !package.contains_key(key) {
+                findings.push(format!("{name}: missing {key}"));
             }
-            Ok(pkg)
-        })
-        .collect()
+        }
+        packages.push(pkg);
+    }
+    ensure!(findings.is_empty(), "{}", findings.join("\n"));
+    Ok(packages)
 }
 
 pub(super) fn describe(root: &Path) -> Result<()> {
@@ -101,7 +104,7 @@ pub fn check_publishable(selected: Option<&str>) -> Result<()> {
             "{name}: no LICENSE-MIT or LICENSE file"
         );
         let output = Command::new("cargo")
-            .args(["package", "--list", "--allow-dirty", "-p", name])
+            .args(["package", "--locked", "--list", "--allow-dirty", "-p", name])
             .current_dir(&root)
             .output()
             .with_context(|| format!("listing {name}"))?;

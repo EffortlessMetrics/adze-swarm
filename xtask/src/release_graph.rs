@@ -48,14 +48,6 @@ struct CargoPackage {
     dependencies: Vec<CargoDependency>,
 }
 
-impl CargoPackage {
-    fn permits_crates_io(&self) -> bool {
-        self.publish
-            .as_ref()
-            .is_none_or(|registries| registries.iter().any(|name| name == "crates-io"))
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 struct CargoDependency {
     name: String,
@@ -215,7 +207,7 @@ fn order_workspace_crates(metadata: &CargoMetadata) -> Result<Vec<String>> {
     let published: BTreeSet<_> = metadata
         .packages
         .iter()
-        .filter(|package| package.permits_crates_io())
+        .filter(|package| package_boundary::cargo_metadata_publishable(package.publish.as_deref()))
         .map(|package| package.name.clone())
         .collect();
     if published.is_empty() {
