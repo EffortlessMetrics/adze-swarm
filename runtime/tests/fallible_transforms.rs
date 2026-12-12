@@ -225,3 +225,64 @@ fn with_try_leaf_invalid_present_node_bytes_fail_without_calling_converter() {
         "converter must not be invoked for undecodable leaf text"
     );
 }
+
+#[test]
+fn unit_item_conversions_preserve_token_text_spans_and_counts() {
+    use adze_example::fallible_transforms::units;
+    use std::sync::atomic::Ordering::SeqCst;
+    // This test is the only consumer of the counted grammar in this process.
+    let take_calls = || {
+        (
+            units::VERB_CALLS.swap(0, SeqCst),
+            units::QUESTION_CALLS.swap(0, SeqCst),
+        )
+    };
+    let good = units::Command {
+        verb: units::Verb,
+        mark: units::Mark::Bang,
+    };
+    assert_eq!(units::parse("go!").unwrap(), good);
+    assert_eq!(take_calls(), (1, 0));
+    for (source, span, message, expected_calls) in [
+        ("stop!", 0..4, "unknown verb stop", (1, 0)),
+        ("go?", 2..3, "forbidden mark ?", (1, 1)),
+    ] {
+        let check = |errors: Vec<ParseError>| {
+            assert_eq!(take_calls(), expected_calls);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].byte_span(), span);
+            assert!(
+                matches!(&errors[0].reason, ParseErrorReason::ConversionFailed(s) if s == message),
+                "{errors:?}"
+            );
+        };
+        check(units::parse(source).unwrap_err());
+        let document = units::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), adze::document::ParseOutcome::Complete);
+        assert_eq!(take_calls(), (0, 0));
+        check(document.ast::<units::Command>().unwrap_err());
+    }
+}
+
+// #1086 needs real proc-macro spans. Expanding tokens to a string cannot
+// tell whether the user's type and function still resolve at the call site.
+#[test]
+fn fallible_extraction_resolves_user_type_and_function() {
+    use adze_example::fallible_transforms::{WithLeaf, hygiene};
+
+    let expected = hygiene::Entry {
+        name: WithLeaf("item".to_owned()),
+        count: 42,
+    };
+    assert_eq!(hygiene::parse("item1").unwrap(), expected);
+    let document = hygiene::parse_document("item1").unwrap();
+    assert_eq!(document.ast::<hygiene::Entry>().unwrap(), expected);
+
+    let errors = hygiene::parse("item256").unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].byte_span(), 4..7);
+    assert!(matches!(
+        errors[0].reason,
+        ParseErrorReason::ConversionFailed(_)
+    ));
+}

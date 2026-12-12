@@ -1,6 +1,4 @@
-//! Grammar fixture for #864 fallible leaf transforms: a struct root whose
-//! fields exercise `try_transform` on a numeric leaf and on a custom
-//! domain type, next to a multibyte label token.
+//! Generated fallible conversions on ordinary fields, unit items and user-defined types.
 
 /// Custom domain type produced by a fallible leaf conversion.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,5 +38,70 @@ pub mod grammar {
     struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _ws: (),
+    }
+}
+
+/// Container-level fallible transforms on grammar items without Rust fields.
+#[adze::grammar("unit_transforms")]
+pub mod units {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Number of attempted conversions on the unit struct.
+    pub static VERB_CALLS: AtomicUsize = AtomicUsize::new(0);
+    /// Conversions on the rejecting variant.
+    pub static QUESTION_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Command {
+        pub verb: Verb,
+        pub mark: Mark,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::leaf(pattern = r"[a-z]+", try_transform = |text| {
+        VERB_CALLS.fetch_add(1, Ordering::SeqCst);
+        if text == "go" { Ok(()) } else { Err(format!("unknown verb {text}")) }
+    })]
+    pub struct Verb;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Mark {
+        #[adze::leaf(text = "!")]
+        Bang,
+        #[adze::leaf(text = "?", try_transform = |text| {
+            QUESTION_CALLS.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(format!("forbidden mark {text}"))
+        })]
+        Question,
+    }
+}
+
+/// Ordinary application type, distinct from `adze::WithLeaf`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithLeaf<T>(pub T);
+
+#[adze::grammar("fallible_hygiene")]
+pub mod hygiene {
+    use super::WithLeaf;
+
+    // A call-site parameter named __adze_text would shadow this function.
+    fn __adze_text() -> u16 {
+        41
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub struct Entry {
+        #[adze::leaf(
+            pattern = r"[a-z]+",
+            try_transform = |s| Ok::<_, String>(WithLeaf(s.to_owned()))
+        )]
+        pub name: WithLeaf<String>,
+        #[adze::leaf(
+            pattern = r"\d+",
+            try_transform = |s| s.parse::<u8>().map(|n| u16::from(n) + __adze_text())
+        )]
+        pub count: u16,
     }
 }

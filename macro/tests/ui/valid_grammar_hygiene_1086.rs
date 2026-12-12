@@ -1,4 +1,6 @@
 //! Issue #1086 downstream witness (valid-grammar recipe, NOT compiled by lanes).
+//! The generated pure-Rust parser has an active counterpart in
+//! `runtime/tests/fallible_transforms.rs` via `example/src/fallible_transforms.rs`.
 //!
 //! This file invokes the real `#[adze::grammar]` proc macro (real compiler
 //! spans, not fallback spans) over a grammar module that deliberately reuses
