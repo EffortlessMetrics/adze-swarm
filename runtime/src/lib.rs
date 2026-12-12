@@ -335,6 +335,12 @@ pub trait Extract<Output> {
     /// Associated function type for leaf node extraction.
     type LeafFn: ?Sized;
 
+    /// Whether a positional field can represent absence with an empty
+    /// anonymous child. Only optional fields opt in. Wrappers that preserve
+    /// the field (such as `Spanned` and `Box`) forward the inner setting.
+    #[cfg(feature = "pure-rust")]
+    const OPTIONAL_TUPLE_SLOT: bool = false;
+
     /// Whether this grammar has shift/reduce or reduce/reduce conflicts.
     ///
     /// This constant is set at grammar generation time by analyzing the parse table.
@@ -1073,6 +1079,9 @@ impl Extract<()> for () {
 impl<T: Extract<U>, U> Extract<Option<U>> for Option<T> {
     type LeafFn = T::LeafFn;
 
+    #[cfg(feature = "pure-rust")]
+    const OPTIONAL_TUPLE_SLOT: bool = true;
+
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
         node: Option<crate::tree_sitter::Node>,
@@ -1118,6 +1127,9 @@ impl<T: Extract<U>, U> Extract<Option<U>> for Option<T> {
 
 impl<T: Extract<U>, U> Extract<Box<U>> for Box<T> {
     type LeafFn = T::LeafFn;
+
+    #[cfg(feature = "pure-rust")]
+    const OPTIONAL_TUPLE_SLOT: bool = T::OPTIONAL_TUPLE_SLOT;
 
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
@@ -1222,6 +1234,18 @@ fn repeat_tail_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChil
     RepeatChild::Skip
 }
 
+/// A lowered BLANK has no source bytes, children or named payload.
+/// An empty recovery node still carries information and is never a BLANK.
+#[cfg(feature = "pure-rust")]
+fn is_blank_occurrence(node: &crate::pure_parser::ParsedNode) -> bool {
+    !node.is_named
+        && node.start_byte == node.end_byte
+        && node.children.is_empty()
+        && !node.is_extra
+        && !node.is_error
+        && !node.is_missing
+}
+
 /// Preserve the fielded empty occurrence emitted for an absent optional
 /// repeated element. Named empty values remain present, while unfielded
 /// empty-repeat sentinels are excluded by the child selectors above.
@@ -1230,14 +1254,7 @@ fn repeat_element_input(
     node: &crate::pure_parser::ParsedNode,
     last_idx: usize,
 ) -> (Option<&crate::pure_parser::ParsedNode>, usize) {
-    if node.field_id.is_some()
-        && !node.is_named
-        && node.start_byte == node.end_byte
-        && node.children.is_empty()
-        && !node.is_extra
-        && !node.is_error
-        && !node.is_missing
-    {
+    if node.field_id.is_some() && is_blank_occurrence(node) {
         (None, node.start_byte)
     } else {
         (Some(node), last_idx)
@@ -1546,6 +1563,9 @@ impl<T> Deref for Spanned<T> {
 
 impl<T: Extract<U>, U> Extract<Spanned<U>> for Spanned<T> {
     type LeafFn = T::LeafFn;
+
+    #[cfg(feature = "pure-rust")]
+    const OPTIONAL_TUPLE_SLOT: bool = T::OPTIONAL_TUPLE_SLOT;
 
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
