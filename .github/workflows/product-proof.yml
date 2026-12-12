@@ -58,6 +58,7 @@ env:
     cli/tests/runner_output_contract.rs
     cli/tests/runner_process_contract.rs
     cli/tests/runner_linux_signal_contract.rs
+    cli/tests/runner_warden_contract.rs
     cli/tests/runner_protocol_contract.rs
     cli/tests/runner_cache_process_contract.rs
     cli/tests/runner_windows_process_contract.rs
@@ -307,7 +308,7 @@ jobs:
         run: |
           set -euo pipefail
           source scripts/lib/required-test-output.sh
-          cargo clippy --locked -p adze-cli --bin adze --test runner_process_contract --test runner_output_contract --test runner_protocol_contract --test runner_cache_process_contract --test runner_linux_signal_contract -- -D warnings
+          cargo clippy --locked -p adze-cli --bin adze --test runner_process_contract --test runner_output_contract --test runner_protocol_contract --test runner_cache_process_contract --test runner_linux_signal_contract --test runner_warden_contract -- -D warnings
 
           run_contract() {
             local label="$1" output status
@@ -331,11 +332,15 @@ jobs:
               'Linux signal finalization')
                 printf '%s\n' "$output" | python3 scripts/check-linux-signal-regression.py green --suite signal
                 ;;
+              'Linux descendant warden')
+                printf '%s\n' "$output" | python3 scripts/check-linux-signal-regression.py green --suite warden
+                ;;
             esac
           }
 
           run_contract 'Linux process custody' cargo test --locked -p adze-cli --test runner_process_contract -- --nocapture
           run_contract 'Linux signal finalization' cargo test --locked -p adze-cli --test runner_linux_signal_contract -- --nocapture --test-threads=1
+          run_contract 'Linux descendant warden' cargo test --locked -p adze-cli --test runner_warden_contract -- --nocapture --test-threads=1
           run_contract 'unchanged output interpretation' cargo test --locked -p adze-cli --test runner_output_contract -- --nocapture
           run_contract 'private runner framing' cargo test --locked -p adze-cli --test runner_protocol_contract -- --nocapture
           run_contract 'actual generated tree output' cargo test --locked -p adze-cli --test cli_test test_parse_static_tree_mode_emits_document_backed_tree -- --exact --nocapture

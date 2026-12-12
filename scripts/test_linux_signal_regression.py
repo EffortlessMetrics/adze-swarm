@@ -41,10 +41,12 @@ def synthetic_red() -> tuple[bytes, bytes]:
 
 def synthetic_green(suite: str) -> bytes:
     expected = POLICY["green"][suite]
-    out = f"running {len(expected['passed']) + 1} tests\n"
-    out += f"test {expected['ignored']} ... ignored, explicitly selected subprocess owner\n"
+    ignored = 0 if suite == "warden" else 1
+    out = f"running {len(expected['passed']) + ignored} tests\n"
+    if ignored:
+        out += f"test {expected['ignored']} ... ignored, explicitly selected subprocess owner\n"
     out += "".join(f"test {name} ... ok\n" for name in expected["passed"])
-    out += f"\ntest result: ok. {len(expected['passed'])} passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.42s\n"
+    out += f"\ntest result: ok. {len(expected['passed'])} passed; 0 failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.42s\n"
     return out.encode()
 
 
@@ -245,15 +247,18 @@ class WorkflowControls(unittest.TestCase):
             "cargo clippy --locked -p adze-cli --bin adze "
             "--test runner_process_contract --test runner_output_contract "
             "--test runner_protocol_contract --test runner_cache_process_contract "
-            "--test runner_linux_signal_contract -- -D warnings",
+            "--test runner_linux_signal_contract --test runner_warden_contract -- -D warnings",
             block,
         )
         red = 'python3 scripts/check-linux-signal-regression.py red --expected-sha "$EXPECTED_SHA" --owned-root "$OWNED_ROOT"'
         green = "run_contract 'Linux signal finalization' cargo test --locked -p adze-cli --test runner_linux_signal_contract -- --nocapture --test-threads=1"
+        warden = "run_contract 'Linux descendant warden' cargo test --locked -p adze-cli --test runner_warden_contract -- --nocapture --test-threads=1"
         self.assertIn(red, block)
         self.assertIn(green, block)
+        self.assertEqual(1, block.count(warden))
         self.assertLess(block.index("Prepare locked native dependencies online"), block.index(red))
         self.assertLess(block.index(red), block.index(green))
+        self.assertLess(block.index(green), block.index(warden))
         self.assertIn("EXPECTED_SHA: ${{ github.sha }}", block)
         self.assertIn("      - id: linux_signal_regression\n", block)
         self.assertIn(
@@ -284,9 +289,22 @@ class WorkflowControls(unittest.TestCase):
             "print('synthetic child stderr',file=sys.stderr)\n"
             "raise SystemExit(int(os.environ['SYNTHETIC_STATUS']))\n"
         )
+        labels = {
+            "signal": "Linux signal finalization",
+            "process": "Linux process custody",
+            "warden": "Linux descendant warden",
+        }
+        warden = synthetic_green("warden")
+        first, second = (name.encode() for name in POLICY["green"]["warden"]["passed"][:2])
         cases = [
             ("signal", synthetic_green("signal"), 0, 0),
             ("process", synthetic_green("process"), 0, 0),
+            ("warden", warden, 0, 0),
+            ("warden", warden, 101, 101),
+            ("warden", warden.replace(b"31 passed", b"30 passed"), 0, 1),
+            ("warden", warden.replace(b"0 ignored", b"1 ignored"), 0, 1),
+            ("warden", warden.replace(first, b"different_test"), 0, 1),
+            ("warden", warden.replace(first, second), 0, 1),
             ("signal", synthetic_green("signal"), 37, 37),
             ("signal", synthetic_green("signal"), 101, 101),
             ("signal", b"", 0, 1),
@@ -301,7 +319,7 @@ class WorkflowControls(unittest.TestCase):
                 with self.subTest(suite=suite, status=status, expected=expected):
                     result = subprocess.run(
                         ["bash", "-c", harness], cwd=ROOT,
-                        env={**os.environ, "SYNTHETIC_LABEL": "Linux signal finalization" if suite == "signal" else "Linux process custody",
+                        env={**os.environ, "SYNTHETIC_LABEL": labels[suite],
                              "SYNTHETIC_PYTHON": sys.executable, "SYNTHETIC_CHILD": str(child),
                              "SYNTHETIC_OUTPUT": output.hex(), "SYNTHETIC_STATUS": str(status)},
                         capture_output=True, timeout=10,

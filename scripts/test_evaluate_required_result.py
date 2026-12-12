@@ -257,10 +257,12 @@ class WorkflowWiring(unittest.TestCase):
     def test_static_runner_contract_inputs_select_product_qualification(self) -> None:
         paths = (
             "cli/Cargo.toml",
+            "cli/src/runner_warden.rs",
             "cli/tests/cli_test.rs",
             "cli/tests/runner_output_contract.rs",
             "cli/tests/runner_process_contract.rs",
             "cli/tests/runner_linux_signal_contract.rs",
+            "cli/tests/runner_warden_contract.rs",
             "cli/tests/runner_protocol_contract.rs",
             "cli/tests/runner_cache_process_contract.rs",
             "cli/tests/runner_windows_process_contract.rs",
@@ -826,7 +828,7 @@ if mode == "extra_summary": print(summary)
             "cargo clippy --locked -p adze-cli --bin adze "
             "--test runner_process_contract --test runner_output_contract "
             "--test runner_protocol_contract --test runner_cache_process_contract "
-            "--test runner_linux_signal_contract -- -D warnings",
+            "--test runner_linux_signal_contract --test runner_warden_contract -- -D warnings",
             block,
         )
 
