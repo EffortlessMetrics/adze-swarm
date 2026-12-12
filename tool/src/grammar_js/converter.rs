@@ -12,10 +12,6 @@ use indexmap::IndexMap;
 use indexmap::IndexMap as OrderedMap;
 use std::collections::HashMap;
 
-mod choice_rules;
-mod field_rules;
-mod rule_body;
-
 #[cfg(not(debug_assertions))]
 macro_rules! eprintln {
     ($($arg:tt)*) => {};
@@ -33,6 +29,11 @@ macro_rules! eprintln {
         }
     };
 }
+
+// Child modules inherit the guarded diagnostic macro only after its definition.
+mod choice_rules;
+mod field_rules;
+mod rule_body;
 
 /// RHS symbols plus `(field, position)` pairs produced from a SEQ body.
 type RhsAndFields = (Vec<Symbol>, Vec<(FieldId, usize)>);
