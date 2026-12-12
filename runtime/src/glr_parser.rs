@@ -199,6 +199,9 @@ pub struct GLRParser {
 
     /// Total input length in bytes (set when process_eof is called)
     input_length: usize,
+    /// Only an Accept on this input's EOF establishes completion. A stack of
+    /// length one can also be a terminal awaiting the next lookahead.
+    accepted_eof: bool,
 
     /// Number of tokens deleted in a row for recovery
     deleted_in_row: usize,
@@ -303,6 +306,7 @@ impl GLRParser {
             recovery_state: None,
             vec_wrapper_resolver,
             input_length: 0,
+            accepted_eof: false,
             deleted_in_row: 0,
             inserted_in_row: 0,
             pending_synthetic_tokens: VecDeque::new(),
@@ -375,7 +379,14 @@ impl GLRParser {
     /// * `text` - The text content of the token
     /// * `byte_offset` - The byte position of the token in the input
     pub fn process_token(&mut self, token: SymbolId, text: &str, byte_offset: usize) {
-        // Processing token
+        self.accepted_eof = false;
+        let Some(byte_end) = byte_offset.checked_add(text.len()) else {
+            // An impossible input range cannot be repaired by skipping it.
+            self.stacks.clear();
+            self.pending_stacks.clear();
+            self.pending_synthetic_tokens.clear();
+            return;
+        };
 
         // First process any pending synthetic tokens from recovery
         while let Some(synthetic) = self.pending_synthetic_tokens.pop_front() {
@@ -441,7 +452,7 @@ impl GLRParser {
                     SubtreeNode {
                         symbol_id: token,
                         is_error: false,
-                        byte_range: byte_offset..byte_offset + text.len(),
+                        byte_range: byte_offset..byte_end,
                     },
                     vec![],
                 )),
@@ -480,6 +491,9 @@ impl GLRParser {
                         }
 
                         Action::Accept => {
+                            if token != self.table.eof_symbol {
+                                continue;
+                            }
                             // Collect accepting stacks for aggregation
                             accepted_any = true;
                             accept_stacks.push(stack.clone());
@@ -591,7 +605,7 @@ impl GLRParser {
                                             SubtreeNode {
                                                 symbol_id: token,
                                                 is_error: true,
-                                                byte_range: byte_offset..byte_offset + text.len(),
+                                                byte_range: byte_offset..byte_end,
                                             },
                                             vec![], // No children for deleted token
                                         ));
@@ -605,7 +619,7 @@ impl GLRParser {
                                             node: SubtreeNode {
                                                 symbol_id: token,
                                                 is_error: true,
-                                                byte_range: byte_offset..byte_offset + text.len(),
+                                                byte_range: byte_offset..byte_end,
                                             },
                                             dynamic_prec: 0,
                                             children: vec![],
@@ -640,6 +654,7 @@ impl GLRParser {
         // If we have accepting stacks, use only those
         // This aggregates all accepts for the current token
         if accepted_any {
+            self.accepted_eof = true;
             self.stacks = accept_stacks;
             // Don't process further for this token - we've accepted
             self.pending_stacks.clear();
@@ -1011,12 +1026,18 @@ impl GLRParser {
     }
 
     fn complete_stack_indices(&self) -> Vec<usize> {
+        if !self.accepted_eof {
+            return Vec::new();
+        }
+        let start = self.start_symbol_id();
         self.stacks
             .iter()
             .enumerate()
             .filter_map(|(index, stack)| {
                 let node = stack.nodes.first()?;
-                (stack.nodes.len() == 1 && node.node.byte_range.end == self.input_length)
+                (stack.nodes.len() == 1
+                    && node.node.symbol_id == start
+                    && node.node.byte_range.end == self.input_length)
                     .then_some(index)
             })
             .collect()
@@ -1208,89 +1229,48 @@ impl GLRParser {
 
     /// Get all successful parse alternatives (for ambiguous grammars)
     pub fn finish_all_alternatives(&self) -> Result<Vec<Arc<Subtree>>, String> {
-        debug_glr!(
-            "DEBUG finish_all_alternatives: have {} stacks",
-            self.stacks.len()
-        );
-        #[allow(unused_variables)]
-        #[allow(unused_variables)]
-        for (i, stack) in self.stacks.iter().enumerate() {
-            debug_glr!("Debug stack index: {}", i);
-            debug_glr!(
-                "  Stack {}: {} nodes, state {}",
-                i,
-                stack.nodes.len(),
-                stack.current_state().0
-            );
-            // Print parse tree structure for debugging
-            if stack.nodes.len() == 1 {
-                ParseStack::print_tree_structure(&stack.nodes[0], 0);
-            }
+        let complete = self.complete_stack_indices();
+        if complete.is_empty() {
+            return Err(self.incomplete_parse_message());
         }
-
-        // Collect all successfully parsed stacks
-        let mut entries = Vec::new();
-        for stack in &self.stacks {
-            if stack.nodes.len() == 1 {
-                // Accept if we have exactly one node after EOF processing
-                // This should be the root of the parse tree (the start symbol)
-                let node = &stack.nodes[0];
-                debug_glr!("Debug stack node symbol: {:?}", node.node.symbol_id);
-
-                // CRITICAL: Check that the parse consumed all input
-                if node.node.byte_range.end == self.input_length {
-                    entries.push((
-                        AlternativeSummary {
-                            index: entries.len(),
-                            root_symbol: node.node.symbol_id,
-                            span: node.node.byte_range.clone(),
-                            dynamic_precedence: stack.version.dynamic_prec,
-                            in_error: stack.version.in_error,
-                            cost: stack.version.cost,
-                            node_count: subtree_node_count(node),
-                        },
-                        subtree_selection_key(node),
-                        node.clone(),
-                    ));
-                } else {
-                    debug_glr!(
-                        "DEBUG: Rejecting incomplete stack - ends at byte {} but input is {} bytes",
-                        node.node.byte_range.end,
-                        self.input_length
-                    );
-                }
-            }
+        // No sorting, key materialization or tree traversal is necessary
+        // when only one tree survived.
+        if let [only] = complete.as_slice() {
+            return Ok(vec![self.stacks[*only].nodes[0].clone()]);
+        }
+        let mut entries = Vec::with_capacity(complete.len());
+        for index in complete {
+            let stack = &self.stacks[index];
+            let node = &stack.nodes[0];
+            entries.push((
+                AlternativeSummary {
+                    index: entries.len(),
+                    root_symbol: node.node.symbol_id,
+                    span: node.node.byte_range.clone(),
+                    dynamic_precedence: stack.version.dynamic_prec,
+                    in_error: stack.version.in_error,
+                    cost: stack.version.cost,
+                    node_count: subtree_node_count(node),
+                },
+                subtree_selection_key(node),
+                node.clone(),
+            ));
         }
 
         // Report alternatives in the same canonical order (and with the
         // same exact-duplicate removal) as the ambiguity summary, so a
         // summary `selected` index addresses the same alternative here.
         let (canonical, _) = canonicalize_alternative_entries(entries, None);
-        let alternatives: Vec<Arc<Subtree>> = canonical.into_iter().map(|(_, tree)| tree).collect();
-
-        if alternatives.is_empty() {
-            // If no accepted stack, return error with debugging info
-            let states: Vec<_> = self
-                .stacks
-                .iter()
-                .map(|s| {
-                    let state = s.states.last().copied().unwrap_or(StateId(0));
-                    (
-                        state,
-                        s.nodes.len(),
-                        s.nodes.iter().map(|n| n.node.symbol_id).collect::<Vec<_>>(),
-                    )
-                })
-                .collect();
-            Err(format!("Parse incomplete. Stack states: {:?}", states))
-        } else {
-            debug_glr!("DEBUG: Found {} parse alternatives", alternatives.len());
-            Ok(alternatives)
-        }
+        Ok(canonical.into_iter().map(|(_, tree)| tree).collect())
     }
 
     /// Reset parser state for reuse
     pub fn reset(&mut self) {
+        self.input_length = 0;
+        self.accepted_eof = false;
+        self.pending_synthetic_tokens.clear();
+        self.deleted_in_row = 0;
+        self.inserted_in_row = 0;
         self.stacks.clear();
         let initial_stack = ParseStack::new(StateId(0), self.next_stack_id);
         self.next_stack_id += 1;
@@ -1565,6 +1545,7 @@ impl GLRParser {
 
     /// Restore the GSS state from a snapshot
     pub fn set_gss_state(&mut self, stacks: Vec<ParseStack>) {
+        self.accepted_eof = false;
         self.stacks = stacks;
         self.pending_stacks.clear();
         // Re-populate pending stacks with all current stack indices
@@ -1576,6 +1557,7 @@ impl GLRParser {
     /// Restore GSS state selectively - only restore the most promising stacks
     /// This is a performance optimization for incremental parsing
     pub fn set_gss_state_selective(&mut self, stacks: Vec<ParseStack>) {
+        self.accepted_eof = false;
         if stacks.is_empty() {
             self.stacks = stacks;
             self.pending_stacks.clear();
@@ -1659,6 +1641,7 @@ impl GLRParser {
             return Err("Cannot inject any subtrees in current state".to_string());
         }
 
+        self.accepted_eof = false;
         self.stacks = new_stacks;
         Ok(())
     }
@@ -1709,6 +1692,7 @@ impl GLRParser {
             ));
         }
 
+        self.accepted_eof = false;
         self.stacks = new_stacks;
         Ok(())
     }

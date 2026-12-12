@@ -4,7 +4,28 @@ use super::{GLRParser, ParseStack, actions};
 use crate::subtree::{Subtree, SubtreeNode};
 use adze_glr_core::Action;
 use adze_ir::{RuleId, StateId, Symbol, SymbolId};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+
+/// A zero-width step is local to one derivation. Two different prefixes
+/// can legitimately enter the same nullable suffix on the same lookahead.
+#[derive(Clone, Default)]
+struct EmptySteps(HashMap<(StateId, RuleId), usize>);
+
+impl EmptySteps {
+    fn admit(&mut self, stack: &ParseStack, rule: RuleId) -> bool {
+        let depth = stack.nodes.len();
+        let previous = self
+            .0
+            .entry((stack.current_state(), rule))
+            .or_insert(usize::MAX);
+        if depth >= *previous {
+            return false;
+        }
+        *previous = depth;
+        true
+    }
+}
 
 impl GLRParser {
     /// RHS length for `rule_id`; `None` for rules a malformed table omits.
@@ -24,19 +45,6 @@ impl GLRParser {
         token: SymbolId,
         lookahead_start: usize,
     ) -> Vec<ParseStack> {
-        use std::collections::{HashSet, VecDeque};
-
-        // Track which reductions we've already applied at a given position
-        // to avoid infinite epsilon loops
-        #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
-        struct RedStamp {
-            state: StateId,
-            rule: RuleId,
-            start: usize, // start byte position for precise stamping
-            end: usize,   // end byte position to prevent epsilon re-fires at same position
-        }
-        let mut seen_reductions = HashSet::<RedStamp>::new();
-
         // Discard duplicate tops by identity without ordering by allocation address.
         let mut seen_tops = HashSet::<(u16, usize)>::new(); // (state, top_ptr)
 
@@ -59,48 +67,53 @@ impl GLRParser {
                 .map(|n| Arc::as_ptr(n) as usize)
                 .unwrap_or(stack.id);
             if seen_tops.insert((state.0, top_ptr)) {
-                worklist.push_back(stack);
+                worklist.push_back((stack, EmptySteps::default()));
             }
         }
 
         // Get the column index for the lookahead token
         let symbol_idx = self.table.symbol_to_index.get(&token).copied();
 
-        // Bound cycles and branching, while allowing deterministic
-        // reductions that strictly decrease the number of stack entries.
-        let mut steps = 0usize;
-        const MAX_STEPS: usize = 64;
-        while let Some(mut stack) = worklist.pop_front() {
-            let state = stack.current_state();
-
-            // Empty productions consume no input, but they still require
-            // permission from this lookahead, including at EOF.
-            let action_cell = symbol_idx
-                .map(|idx| actions::choices(self.action_cell(state, idx)))
-                .unwrap_or_default();
-
-            if let [Action::Reduce(rule)] = action_cell.as_slice()
-                && self.rule_rhs_len(*rule).is_some_and(|width| width > 1)
-            {
-                // Pop at least two entries and push one. This path cannot
-                // loop or fork, and needs no copy of the stack prefix.
+        // The work limit bounds conflict expansion. Deterministic steps
+        // do not spend this budget or copy the prefix of a deep stack.
+        let mut conflicts = 0;
+        const MAX_CONFLICTS: usize = 64;
+        'branch: while let Some((mut stack, mut empty_steps)) = worklist.pop_front() {
+            let mut unary_steps = 0;
+            let action_cell = loop {
+                let cell = symbol_idx
+                    .map(|idx| actions::choices(self.action_cell(stack.current_state(), idx)))
+                    .unwrap_or_default();
+                let [Action::Reduce(rule)] = cell.as_slice() else {
+                    break cell;
+                };
+                match self.rule_rhs_len(*rule) {
+                    None => continue 'branch,
+                    Some(0) if !empty_steps.admit(&stack, *rule) => continue 'branch,
+                    Some(1) => {
+                        // A unary reduction leaves the stack below its top
+                        // unchanged. Revisiting a state in this chain would
+                        // repeat the same deterministic step forever.
+                        unary_steps += 1;
+                        if unary_steps > self.table.action_table.len() {
+                            continue 'branch;
+                        }
+                    }
+                    // Empty steps have their own cycle check. Other widths
+                    // strictly decrease stack depth.
+                    _ => unary_steps = 0,
+                }
                 if self
                     .perform_reduction_on_stack(&mut stack, *rule, lookahead_start)
-                    .is_some()
+                    .is_none()
                 {
-                    worklist.push_back(stack);
+                    continue 'branch;
                 }
-                continue;
-            }
-            if steps >= MAX_STEPS {
-                debug_glr!("Reached max closure steps ({})", MAX_STEPS);
-                break;
-            }
-            steps += 1;
+            };
 
             debug_glr!(
                 "DEBUG reduce_closure: Processing state {} for token {} ({} actions)",
-                state.0,
+                stack.current_state().0,
                 token.0,
                 action_cell.len()
             );
@@ -135,43 +148,20 @@ impl GLRParser {
                 shift_stacks.push(stack.clone());
             }
 
-            // Apply each reduce action
-            let mut any_reduction_applied = false;
+            if conflicts >= MAX_CONFLICTS {
+                // Preserve already reachable shifts and accepts even if
+                // another branch exhausted the conflict budget.
+                continue;
+            }
+            conflicts += 1;
             for (rule_id, _) in reduces {
-                // Guard against repeated application at same position (epsilon loop prevention)
-                // Use the parse table to check if this is an epsilon reduction.
-                // A reduce naming a rule the table does not contain cannot be
-                // applied; skip it instead of panicking on the lookup.
                 let Some(rhs_len) = self.rule_rhs_len(rule_id) else {
                     continue;
                 };
-
-                // Only stamp epsilon reductions to prevent loops
-                if rhs_len == 0 {
-                    let (start_byte, end_byte) = if let Some(n) = stack.nodes.last() {
-                        (n.node.byte_range.start, n.node.byte_range.end)
-                    } else {
-                        (lookahead_start, lookahead_start)
-                    };
-                    let stamp = RedStamp {
-                        state: stack.current_state(),
-                        rule: rule_id,
-                        start: start_byte,
-                        end: end_byte,
-                    };
-
-                    if !seen_reductions.insert(stamp) {
-                        debug_glr!(
-                            "  Skipping epsilon re-fire: state {} rule {} at {}..{}",
-                            stamp.state.0,
-                            rule_id.0,
-                            stamp.start,
-                            stamp.end
-                        );
-                        continue;
-                    }
+                let mut history = empty_steps.clone();
+                if rhs_len == 0 && !history.admit(&stack, rule_id) {
+                    continue;
                 }
-                // No stamping for non-epsilon reductions
 
                 debug_glr!("  Applying reduction: rule {}", rule_id.0);
 
@@ -188,37 +178,9 @@ impl GLRParser {
                     continue;
                 }
 
-                // The new top state after GOTO might have more reduces for the same lookahead
-                let new_state = reduced_stack.current_state();
-
-                // Use pointer-based key to match closure-local dedup
-                // For empty stacks, use stack ID to avoid collapsing them
-                let top_ptr = reduced_stack
-                    .nodes
-                    .last()
-                    .map(|n| Arc::as_ptr(n) as usize)
-                    .unwrap_or(reduced_stack.id);
-                let key = (new_state.0, top_ptr);
-
-                if seen_tops.insert(key) {
-                    // This is a new top we haven't explored - add to worklist for cascading
-                    debug_glr!(
-                        "  New top reached: state {} - adding to worklist",
-                        new_state.0
-                    );
-                    worklist.push_back(reduced_stack);
-                    any_reduction_applied = true;
-                } else {
-                    // We've already processed this top - it's saturated
-                    debug_glr!("  Top already seen: state {} - saturated", new_state.0);
-                    saturated_stacks.push(reduced_stack);
-                }
-            }
-
-            // If no reductions were applied from this stack and it has no shift/accept,
-            // then this stack is fully saturated
-            if !any_reduction_applied && !has_shift && !has_accept {
-                saturated_stacks.push(stack);
+                // A reduction constructs a fresh top. Allocation addresses
+                // from discarded branches may already have been reused.
+                worklist.push_back((reduced_stack, history));
             }
         }
 

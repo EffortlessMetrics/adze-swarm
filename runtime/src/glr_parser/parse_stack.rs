@@ -67,21 +67,6 @@ impl ParseStack {
         }
     }
 
-    /// Print tree structure for debugging
-    #[allow(dead_code)]
-    pub(crate) fn print_tree_structure(node: &Arc<Subtree>, indent: usize) {
-        let _prefix = "  ".repeat(indent);
-        debug_glr!(
-            "{}Symbol {}, range {:?}",
-            _prefix,
-            node.node.symbol_id.0,
-            node.node.byte_range
-        );
-        for edge in &node.children {
-            Self::print_tree_structure(&edge.subtree, indent + 1);
-        }
-    }
-
     /// Check if two stacks have structurally equivalent parse trees
     #[allow(dead_code)]
     pub(crate) fn has_equivalent_parse_tree(&self, other: &ParseStack) -> bool {
