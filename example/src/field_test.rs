@@ -11,7 +11,7 @@ pub mod grammar {
             #[adze::field("right")]
             right: Box<Expression>,
         },
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] i32),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
     }
 
     #[derive(PartialEq, Eq, Debug)]
@@ -25,7 +25,7 @@ pub mod grammar {
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
@@ -37,21 +37,34 @@ mod tests {
 
     #[test]
     fn test_field_names() {
-        // This test verifies that field names are properly handled
-        let expr = Expression::Binary {
+        let expected = Expression::Binary {
             left: Box::new(Expression::Number(1)),
             op: BinaryOp::Add(()),
             right: Box::new(Expression::Number(2)),
         };
 
-        // The parser should be able to use field names when parsing
-        match expr {
-            Expression::Binary { left, op, right } => {
-                assert_eq!(*left, Expression::Number(1));
-                assert_eq!(*right, Expression::Number(2));
-                assert_eq!(op, BinaryOp::Add(()));
-            }
-            _ => panic!("Expected binary expression"),
+        let input = "1 + 2";
+        let doc = parse_document(input).unwrap();
+        assert!(doc.diagnostics().is_empty());
+        assert_eq!(parse(input).unwrap(), expected);
+        assert_eq!(doc.ast::<Expression>().unwrap(), expected);
+    }
+
+    #[test]
+    fn test_field_expression_reports_overflow() {
+        use adze::errors::ParseErrorReason;
+
+        let input = "1 + 2147483648";
+        let doc = parse_document(input).unwrap();
+        assert!(doc.diagnostics().is_empty());
+        for result in [parse(input), doc.ast::<Expression>()] {
+            let errors = result.expect_err("overflow");
+            assert_eq!(errors.len(), 1);
+            assert!(matches!(
+                errors[0].reason,
+                ParseErrorReason::ConversionFailed(_)
+            ));
+            assert_eq!(errors[0].byte_span(), 4..14);
         }
     }
 }

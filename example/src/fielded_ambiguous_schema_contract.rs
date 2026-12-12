@@ -6,7 +6,7 @@ pub mod grammar {
     #[adze::language]
     #[derive(Debug, PartialEq, Eq)]
     pub enum Expr {
-        Number(#[adze::leaf(pattern = r"\d+", transform = |value| value.parse().unwrap())] i32),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |value| value.parse::<i32>())] i32),
         Binary {
             #[adze::field("left")]
             left: Box<Expr>,

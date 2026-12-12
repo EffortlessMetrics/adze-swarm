@@ -10,7 +10,7 @@ pub mod grammar {
         pub key: String,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap_or_default())]
+        #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
         pub value: i32,
         #[adze::leaf(text = "}")]
         _close: (),
