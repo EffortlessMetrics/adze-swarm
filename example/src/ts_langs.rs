@@ -74,7 +74,8 @@ pub fn arithmetic() -> Arc<Language> {
             fragile: false,
         },
     );
-    // Whitespace is handled as extra, not a normal token
+    // The lexer handles _whitespace separately from the three input tokens.
+    grammar.extras.push(SymbolId(2));
 
     // Create symbol metadata
     let mut symbol_metadata = Vec::with_capacity(symbol_count);
@@ -86,9 +87,10 @@ pub fn arithmetic() -> Arc<Language> {
             format!("symbol_{}", i)
         };
         let symbol_id = SymbolId(i as u16);
+        let is_extra = grammar.extras.contains(&symbol_id);
         symbol_metadata.push(SymbolMetadata {
             name,
-            is_visible: true,
+            is_visible: !is_extra,
             // The number regex denotes a named token. Literal operators
             // stay anonymous, independent of their position in the table.
             is_named: !is_token
@@ -98,7 +100,7 @@ pub fn arithmetic() -> Arc<Language> {
             is_supertype: false,
             // Additional fields required by GLR core API contracts
             is_terminal: is_token,
-            is_extra: false,   // TODO: determine if this symbol is extra
+            is_extra,
             is_fragile: false, // Not used in this test case
             symbol_id,
         });
@@ -261,7 +263,7 @@ pub fn arithmetic() -> Arc<Language> {
         token_count,
         external_token_count: LANGUAGE.external_token_count as usize,
         lex_modes: vec![],
-        extras: vec![SymbolId(4)], // whitespace
+        extras: grammar.extras.clone(),
         dynamic_prec_by_rule: vec![],
         rule_assoc_by_rule: vec![],
         alias_sequences: vec![],
