@@ -722,3 +722,73 @@ fn test_observed_limit_survives_helper_cleanup_timeout() {
     assert_eq!(obs.stdout.bytes, b"abcd");
     assert_eq!(obs.stderr.bytes, b"err");
 }
+
+#[test]
+fn test_observed_deadline_survives_helper_cleanup_timeout() {
+    let temp = tempfile::tempdir().unwrap();
+    // This helper ignores the deadline control byte and never sends a terminal.
+    let helper = fake_warden(&temp, "#!/bin/sh\nprintf before\nexec sleep 5\n");
+    let limits = WardenPolicy {
+        total_timeout: Duration::from_millis(200),
+        cleanup_timeout: Duration::from_millis(50),
+        ..policy()
+    };
+    let failure = runner_warden::capture_observed(
+        &shell_request("true"),
+        limits,
+        Duration::from_millis(200),
+        &helper,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            failure.cause,
+            WardenError::Deadline {
+                natural_status: None
+            }
+        ),
+        "{failure:?}"
+    );
+    let obs = failure.observation;
+    assert_eq!(
+        obs.stop_requested,
+        Some(runner_warden::StopReason::TotalDeadline)
+    );
+    assert!(matches!(
+        obs.cleanup_problem,
+        Some(WardenError::Protocol(_))
+    ));
+    assert!(obs.helper_reaped && obs.terminal.is_none() && obs.natural_status.is_none());
+    assert_eq!(obs.stdout.bytes, b"before");
+}
+
+#[test]
+fn test_observed_limit_survives_unsuccessful_warden_exit_after_stop() {
+    let temp = tempfile::tempdir().unwrap();
+    // Wait for the explicit stop request before failing cleanup.
+    let helper = fake_warden(
+        &temp,
+        "#!/bin/sh\nprintf abcde\ndd bs=1 count=1 >/dev/null 2>/dev/null\nexit 47\n",
+    );
+    let failure = runner_warden::capture_observed(
+        &shell_request("true"),
+        WardenPolicy {
+            stdout_bytes: 4,
+            ..policy()
+        },
+        Duration::from_millis(200),
+        &helper,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&failure.cause, WardenError::Limit(c) if c == "stdout"),
+        "{failure:?}"
+    );
+    let obs = failure.observation;
+    assert!(matches!(
+        obs.cleanup_problem,
+        Some(WardenError::WardenExit { code: Some(47) })
+    ));
+    assert!(obs.helper_reaped && obs.terminal.is_none());
+    assert_eq!(obs.stdout.bytes, b"abcd");
+}

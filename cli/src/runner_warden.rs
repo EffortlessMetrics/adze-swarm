@@ -1343,8 +1343,15 @@ pub(crate) fn capture_with_warden(
     policy: WardenPolicy,
     warden_exe: &Path,
 ) -> Result<WardenOutput, WardenError> {
-    capture_observed(request, policy, Duration::from_secs(2), warden_exe)
-        .map_err(|failure| failure.cause)
+    capture_observed(request, policy, Duration::from_secs(2), warden_exe).map_err(|failure| {
+        // The single-error CLI has always reported a missing terminal as a
+        // protocol failure. Observed callers retain both the deadline and
+        // the helper's failure to finish cleanup.
+        match (failure.cause, failure.observation.cleanup_problem) {
+            (WardenError::Deadline { .. }, Some(problem @ WardenError::Protocol(_))) => problem,
+            (cause, _) => cause,
+        }
+    })
 }
 
 /// The helper starts the drain clock when it reaps the natural leader.
@@ -1396,23 +1403,35 @@ pub(crate) fn capture_polling(
         cancelled,
         &mut observation,
     )
-    .map_err(|mut cause| {
+    .map_err(|cause| observation.into_failure(cause))
+}
+
+#[cfg(target_os = "linux")]
+impl WardenObservation {
+    fn into_failure(mut self, mut cause: WardenError) -> Box<ObservedFailure> {
         // Once a stop has been requested, a subsequent transport or
         // exhaustion problem is a separate fact, not a new primary cause.
-        if observation.stop_requested == Some(StopReason::Requested) {
-            if !matches!(cause, WardenError::Cancelled) {
-                observation.cleanup_problem = Some(cause);
-                cause = WardenError::Cancelled;
-            } else if observation
-                .terminal
-                .as_ref()
-                .is_some_and(|t| !t.descendants_exhausted)
-            {
-                observation.cleanup_problem = Some(WardenError::NotExhausted);
-            }
+        if let Some(reason) = self.stop_requested
+            && (self.terminal.is_none() || reason == StopReason::Requested)
+            && !matches!(cause, WardenError::Cancelled)
+        {
+            self.cleanup_problem = Some(cause);
+            cause = stop_error(reason, &mut self);
         }
-        Box::new(ObservedFailure { cause, observation })
-    })
+        if self
+            .terminal
+            .as_ref()
+            .is_some_and(|t| !t.descendants_exhausted)
+            && !matches!(cause, WardenError::NotExhausted)
+        {
+            self.cleanup_problem
+                .get_or_insert(WardenError::NotExhausted);
+        }
+        Box::new(ObservedFailure {
+            cause,
+            observation: self,
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1658,14 +1677,7 @@ fn capture_inner(
             }
             Ok(None) => {
                 stop_helper(&mut warden, observation);
-                let timeout = invalid("warden did not exit within its bounded window");
-                if let Some(reason @ (StopReason::StdoutLimit | StopReason::StderrLimit)) =
-                    observation.stop_requested
-                {
-                    observation.cleanup_problem = Some(timeout);
-                    return Err(stop_error(reason, observation));
-                }
-                return Err(timeout);
+                return Err(invalid("warden did not exit within its bounded window"));
             }
             Err(error) => {
                 stop_helper(&mut warden, observation);
@@ -1736,15 +1748,9 @@ fn capture_inner(
     }
     observation.terminal = Some(terminal.clone());
     if !terminal.descendants_exhausted
-        && let Some(reason @ (StopReason::StdoutLimit | StopReason::StderrLimit)) =
-            observation.stop_requested
-        && matches!(
-            terminal.kind,
-            TerminalKind::Stopped(_) | TerminalKind::Natural | TerminalKind::Failed
-        )
+        && let Some(reason) = observation.stop_requested
     {
         observation.natural_status = terminal.leader_raw_status.map(ExitStatus::from_raw);
-        observation.cleanup_problem = Some(WardenError::NotExhausted);
         return Err(stop_error(reason, observation));
     }
     let primary = match terminal.kind {
@@ -1839,6 +1845,53 @@ mod receipt_tests {
             descendants_exhausted: exhausted,
             reaped_descendants: 2,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_read_error_survives_cleanup_timeout() {
+        let obs = WardenObservation {
+            stop_requested: Some(StopReason::ReadFailure),
+            stderr: CapturedChannel {
+                read_error: Some(io::Error::from_raw_os_error(libc::EIO)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let failure = obs.into_failure(invalid("helper timeout"));
+        assert!(matches!(
+            failure.cause,
+            WardenError::Read("stderr", ref e) if e.raw_os_error() == Some(libc::EIO)
+        ));
+        assert!(matches!(
+            failure.observation.cleanup_problem,
+            Some(WardenError::Protocol(ref message)) if message == "helper timeout"
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_deadline_reports_unverified_cleanup_separately() {
+        let obs = WardenObservation {
+            terminal: Some(Terminal {
+                leader_raw_status: None,
+                ..terminal(TerminalKind::Deadline, false)
+            }),
+            ..Default::default()
+        };
+        let failure = obs.into_failure(WardenError::Deadline {
+            natural_status: None,
+        });
+        assert!(matches!(
+            failure.cause,
+            WardenError::Deadline {
+                natural_status: None
+            }
+        ));
+        assert!(matches!(
+            failure.observation.cleanup_problem,
+            Some(WardenError::NotExhausted)
+        ));
     }
 
     #[test]
