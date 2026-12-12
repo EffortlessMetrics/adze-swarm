@@ -962,6 +962,11 @@ fn prepare_install_fixture(
         "version = 4\n\n[[package]]\nname = \"fixture\"\nversion = \"1.0.0\"\n",
     )
     .unwrap();
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() { println!(\"42\"); }\n",
+    )
+    .unwrap();
     pack_fixture(
         fixture.path(),
         &fixture.path().join("input.crate"),
@@ -979,7 +984,7 @@ fn prepare_install_fixture(
         .unwrap();
     let index = sparse_index_file(&evidence.root.join("registry/index"), "fixture");
     fs::create_dir_all(index.parent().unwrap()).unwrap();
-    let valid = json!({"name":"fixture", "vers":"1.0.0", "cksum":prepared.checksum});
+    let valid = json!({"name":"fixture", "vers":"1.0.0", "cksum":prepared.checksum, "deps":[], "features":{}, "yanked":false});
     fs::write(&index, valid.to_string()).unwrap();
     evidence.record_index(prepared.slot, &index).unwrap();
     evidence.archives_prepared().unwrap();
@@ -1127,9 +1132,13 @@ binary.write_bytes(b'fixture')
     assert!(!root.join("install").exists());
 
     fs::write(&archive.download, original).unwrap();
-    let _install = registry
+    // The probe observes the real request but only writes arbitrary bytes to
+    // bin/. An exit-zero process without a compiler artifact is not an install.
+    let err = registry
         .stage_and_install_cli("fixture", "fixture", "1.0.0", probe())
-        .unwrap();
+        .err()
+        .expect("accepted installed bytes without any Cargo build evidence");
+    assert!(format!("{err:#}").contains("compiler artifact"), "{err:#}");
     let (cwd, home, args): (PathBuf, PathBuf, Vec<String>) =
         serde_json::from_slice(&fs::read(launched).unwrap()).unwrap();
     let owned = registry.cargo_home.path().canonicalize().unwrap();
@@ -1155,4 +1164,74 @@ binary.write_bytes(b'fixture')
     let receipt: Value = serde_json::from_slice(&fs::read(root.join(RECEIPT)).unwrap()).unwrap();
     assert_eq!(receipt["verified_install_index"], expected_url);
     assert_eq!(receipt["package_first_qualified"], false);
+}
+
+#[test]
+fn staged_install_matches_cargo_output_and_rechecks_the_retained_image() {
+    let source = source_fixture();
+    let artifacts = tempfile::tempdir().unwrap();
+    let root = artifacts.path().join("evidence");
+    let mut registry =
+        IsolatedRegistry::new_for_release(source.path(), Some(&root), "1.0.0", &["fixture".into()])
+            .unwrap();
+    let (_, package) = prepare_install_fixture(registry.provenance.as_mut().unwrap());
+    registry.published.push(package);
+    registry.activate_http_registry().unwrap();
+    let install = registry.install_cli("fixture", "fixture", "1.0.0").unwrap();
+    let retained = root.join("install/compiler-image.bin");
+    assert_eq!(
+        fs::read(&retained).unwrap(),
+        fs::read(install.binary_path()).unwrap()
+    );
+    let verified: Value =
+        serde_json::from_slice(&fs::read(root.join("install/verified-build.json")).unwrap())
+            .unwrap();
+    assert_eq!(verified["binary_artifact"]["target"]["name"], "fixture");
+    assert_eq!(verified["tracking"]["profile"], "release");
+    assert_eq!(
+        verified["installed"]["sha256"],
+        verified["retained"]["sha256"]
+    );
+    assert_eq!(
+        verified["verified_package_archives"]["fixture"],
+        registry.published[0].checksum
+    );
+    let proof = registry.provenance.as_ref().unwrap();
+    proof.verify_archive_artifacts().unwrap();
+
+    // Cargo's successful exit and unchanged compiler output cannot excuse
+    // modified cached package bytes or an altered extraction.
+    let manifest = Path::new(
+        verified["binary_artifact"]["manifest_path"]
+            .as_str()
+            .unwrap(),
+    );
+    let archive = &proof.receipt.archives[0];
+    let home = registry.cargo_home.path();
+    let verify = || {
+        install_build::verify_package(
+            manifest,
+            home,
+            "fixture-1.0.0",
+            &registry.published[0].checksum,
+            &root.join(&archive.served_members.as_ref().unwrap().path),
+        )
+    };
+    let source = manifest.parent().unwrap();
+    let bucket = source.parent().unwrap().file_name().unwrap();
+    let cache = home
+        .join("registry/cache")
+        .join(bucket)
+        .join("fixture-1.0.0.crate");
+    for path in [cache, source.join("src/main.rs"), source.join("Cargo.lock")] {
+        let original = fs::read(&path).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&path, &changed).unwrap();
+        assert!(verify().is_err(), "accepted changed {}", path.display());
+        fs::write(&path, original).unwrap();
+        verify().unwrap();
+    }
+    fs::write(&retained, b"wrong image").unwrap();
+    assert!(proof.verify_archive_artifacts().is_err());
 }
