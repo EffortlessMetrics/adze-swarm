@@ -301,19 +301,19 @@ impl ParseTable {
         let s = state.0 as usize;
         let col = match self.goto_indexing {
             GotoIndexing::NonterminalMap => *self.nonterminal_to_index.get(&nt)?,
-            GotoIndexing::DirectSymbolId => {
-                // Remapped tables keep the original map for the inverse
-                // conversion. Padding between sparse IDs is not a GOTO.
-                if !self.nonterminal_to_index.is_empty()
-                    && !self.nonterminal_to_index.contains_key(&nt)
-                {
-                    return None;
-                }
-                usize::from(nt.0)
-            }
+            GotoIndexing::DirectSymbolId => usize::from(nt.0),
         };
-        // Allow "no edge" to be represented as a sentinel (e.g., u16::MAX)
         let ns = *self.goto_table.get(s)?.get(col)?;
+        // A remapped row has zero padding between sparse nonterminals.
+        // Direct producers can have a partial or absent reverse map, so
+        // a real target must not depend on membership in that map.
+        if ns.0 == 0
+            && self.goto_indexing == GotoIndexing::DirectSymbolId
+            && !self.nonterminal_to_index.is_empty()
+            && !self.nonterminal_to_index.contains_key(&nt)
+        {
+            return None;
+        }
         (ns.0 != u16::MAX).then_some(ns)
     }
 

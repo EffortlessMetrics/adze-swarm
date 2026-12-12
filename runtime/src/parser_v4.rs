@@ -1067,7 +1067,13 @@ impl Parser {
             return Ok(target);
         }
 
-        // Fallback: use nonterminal_to_index to find the NT column
+        // A missing entry in a separate GOTO table is authoritative.
+        // An ACTION column at the same offset can be an unrelated terminal.
+        if !self.parse_table.goto_table.is_empty() {
+            bail!("No goto for NT {:?} in state {}", symbol, from_state.0);
+        }
+
+        // Legacy combined tables store GOTO transitions as shifts.
         let row = from_state.0 as usize;
         let col = *self
             .parse_table
@@ -1705,6 +1711,25 @@ mod tests {
     use crate::scanners::IndentationScanner;
     use std::cell::RefCell;
     use std::ffi::c_void;
+
+    #[test]
+    fn missing_goto_cannot_borrow_a_terminal_shift() {
+        let lhs = SymbolId(10);
+        let mut table = ParseTable {
+            goto_indexing: adze_glr_core::GotoIndexing::DirectSymbolId,
+            goto_table: vec![vec![StateId(u16::MAX); 11]],
+            nonterminal_to_index: [(lhs, 1)].into(),
+            action_table: vec![vec![vec![], vec![Action::Shift(StateId(2))]]],
+            ..ParseTable::default()
+        };
+        let parser = Parser::new(Grammar::default(), table.clone(), "separate".into());
+        assert!(parser.get_goto_state(StateId(0), lhs).is_err());
+        // Legacy combined tables explicitly encode GOTOs as shifts.
+        table.goto_table.clear();
+        table.goto_indexing = adze_glr_core::GotoIndexing::NonterminalMap;
+        let legacy = Parser::new(Grammar::default(), table, "combined".into());
+        assert_eq!(legacy.get_goto_state(StateId(0), lhs).unwrap(), StateId(2));
+    }
 
     thread_local! {
         static MINIMAL_CUSTOM_LEXER_LANGUAGE: RefCell<Option<Box<TSLanguage>>> =

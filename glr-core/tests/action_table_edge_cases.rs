@@ -343,6 +343,20 @@ fn direct_goto_does_not_require_a_column_map() {
     assert_eq!(table.goto(StateId(1), SymbolId(1)), None);
 }
 
+#[test]
+fn direct_goto_preserves_targets_omitted_from_a_partial_map() {
+    let mut row = vec![StateId(0); 12];
+    row[10] = StateId(2);
+    let table = ParseTable {
+        goto_indexing: GotoIndexing::DirectSymbolId,
+        goto_table: vec![row],
+        nonterminal_to_index: BTreeMap::from([(SymbolId(11), 0)]),
+        ..ParseTable::default()
+    };
+    assert_eq!(table.goto(StateId(0), SymbolId(10)), Some(StateId(2)));
+    assert_eq!(table.goto(StateId(0), SymbolId(1)), None, "padding");
+}
+
 // ===========================================================================
 // 8. remap_goto_to_direct_symbol_id is idempotent
 // ===========================================================================
