@@ -150,3 +150,109 @@ mod tests {
         assert_eq!(parsed._d, Some(()));
     }
 }
+
+/// An optional marker occupies one tuple slot, even when absent.
+#[adze::grammar("optional_tuple_marker")]
+pub mod tuple_marker {
+    use adze::Spanned;
+
+    #[derive(Debug)]
+    #[adze::language]
+    pub enum Expr {
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |s| s.parse::<u8>())] u8),
+        Bracket(
+            #[adze::leaf(text = "[")] (),
+            #[adze::leaf(text = "!")] Spanned<Option<()>>,
+            #[adze::skip(7)] u8,
+            Box<Expr>,
+            #[adze::leaf(text = "]")] (),
+        ),
+    }
+
+    #[adze::extra]
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _ws: (),
+    }
+}
+
+#[adze::grammar("optional_tuple_pair")]
+pub mod tuple_pair {
+    use adze::Spanned;
+
+    #[derive(Debug)]
+    #[adze::language]
+    pub struct Pair(
+        #[adze::leaf(text = "(")] pub (),
+        #[adze::leaf(text = "x", transform = |s| s.to_string())] pub Option<String>,
+        #[adze::leaf(text = "y")] pub Spanned<Option<()>>,
+        #[adze::leaf(text = ")")] pub (),
+    );
+}
+
+#[cfg(all(test, feature = "pure-rust"))]
+mod tuple_tests {
+    use super::{tuple_marker, tuple_pair};
+
+    #[test]
+    fn test_optional_tuple_marker_keeps_absence_location_and_following_value() {
+        use tuple_marker::Expr::{self, *};
+        for (input, value, span) in [
+            ("[1]", None, (1, 1)),
+            ("[!1]", Some(()), (1, 2)),
+            ("[ 1 ]", None, (2, 2)),
+            ("[ ! 1 ]", Some(()), (2, 3)),
+        ] {
+            let document = tuple_marker::parse_document(input).unwrap();
+            assert!(document.diagnostics().is_empty(), "{input}");
+            for tree in [
+                tuple_marker::parse(input).unwrap(),
+                document.ast::<Expr>().unwrap(),
+            ] {
+                let Bracket((), marker, tag, next, ()) = tree else {
+                    panic!("{input}: {tree:?}")
+                };
+                assert_eq!((marker.value, marker.span), (value, span), "{input}");
+                assert_eq!(tag, 7);
+                assert!(matches!(*next, Number(1)), "{input}: {next:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_optional_marker_leaves_conversion_failures_on_the_number() {
+        for (input, span) in [("[256]", 1..4), ("[!256]", 2..5)] {
+            let doc = tuple_marker::parse_document(input).unwrap();
+            assert!(doc.diagnostics().is_empty());
+            for result in [tuple_marker::parse(input), doc.ast::<tuple_marker::Expr>()] {
+                let errors = result.unwrap_err();
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].byte_span(), span);
+                assert!(matches!(
+                    errors[0].reason,
+                    adze::errors::ParseErrorReason::ConversionFailed(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn test_adjacent_infallible_optional_tuple_fields_are_independent() {
+        for (input, x, y, span) in [
+            ("()", None, None, (1, 1)),
+            ("(x)", Some("x"), None, (2, 2)),
+            ("(y)", None, Some(()), (1, 2)),
+            ("(xy)", Some("x"), Some(()), (2, 3)),
+        ] {
+            let doc = tuple_pair::parse_document(input).unwrap();
+            assert!(doc.diagnostics().is_empty(), "{input}");
+            for pair in [
+                tuple_pair::parse(input).unwrap(),
+                doc.ast::<tuple_pair::Pair>().unwrap(),
+            ] {
+                assert_eq!(pair.1.as_deref(), x, "{input}");
+                assert_eq!((pair.2.value, pair.2.span), (y, span), "{input}");
+            }
+        }
+    }
+}

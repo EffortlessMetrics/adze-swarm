@@ -124,6 +124,9 @@ pub struct TreeCursor<'a> {
     node: &'a ParsedNode,
     children: &'a [ParsedNode],
     current_index: usize,
+    // Tuple indices count semantic siblings. Keep the physical index for
+    // field-edge and source lookup without rescanning each prefix.
+    semantic_index: usize,
 }
 
 #[cfg(feature = "pure-rust")]
@@ -134,6 +137,7 @@ impl<'a> TreeCursor<'a> {
             node,
             children: &node.children,
             current_index: 0,
+            semantic_index: 0,
         }
     }
 
@@ -141,6 +145,7 @@ impl<'a> TreeCursor<'a> {
     pub fn goto_first_child(&mut self) -> bool {
         if !self.children.is_empty() {
             self.current_index = 0;
+            self.semantic_index = 0;
             true
         } else {
             false
@@ -150,20 +155,12 @@ impl<'a> TreeCursor<'a> {
     /// Moves the cursor to the next sibling node.
     pub fn goto_next_sibling(&mut self) -> bool {
         if self.current_index + 1 < self.children.len() {
+            self.semantic_index += usize::from(!self.children[self.current_index].is_extra);
             self.current_index += 1;
             true
         } else {
             false
         }
-    }
-
-    /// Tuple slots count only direct semantic children, while the cursor
-    /// retains physical positions for field-edge lookup and source traversal.
-    fn semantic_index(&self) -> usize {
-        self.children[..self.current_index]
-            .iter()
-            .filter(|child| !child.is_extra)
-            .count()
     }
 
     /// Returns the current node.
@@ -235,25 +232,12 @@ pub fn extract_struct_or_variant_try<T>(
     construct_expr(&mut cursor_opt, &mut node.start_byte())
 }
 
-/// Fallible counterpart of [`extract_struct_or_variant`]: conversion
-/// failures from `try_transform` leaves propagate as structured errors.
 #[cfg(feature = "pure-rust")]
-pub fn extract_struct_or_variant_try<T>(
-    node: &ParsedNode,
-    construct_expr: impl Fn(
-        &mut Option<TreeCursor>,
-        &mut usize,
-    ) -> core::result::Result<T, crate::errors::ParseError>,
-) -> core::result::Result<T, crate::errors::ParseError> {
-    let mut cursor = TreeCursor::new(node);
-    let mut cursor_opt = if cursor.goto_first_child() {
-        Some(cursor)
-    } else {
-        None
-    };
-    let mut start_byte = node.start_byte;
-    construct_expr(&mut cursor_opt, &mut start_byte)
-}
+mod fields;
+#[cfg(feature = "pure-rust")]
+pub use fields::{
+    extract_field, extract_field_try, extract_struct_or_variant, extract_struct_or_variant_try,
+};
 
 #[cfg(not(feature = "pure-rust"))]
 pub fn extract_field_try<LT: Extract<T>, T>(
@@ -286,89 +270,6 @@ pub fn extract_field_try<LT: Extract<T>, T>(
     } else {
         LT::try_extract(None, source, *last_idx, closure_ref)
     }
-}
-
-/// Fallible field extraction for pure-rust mode: identical navigation to
-/// [`extract_field`], but leaf conversion failures propagate.
-#[cfg(feature = "pure-rust")]
-pub fn extract_field_try<LT: Extract<T>, T>(
-    cursor_opt: &mut Option<TreeCursor>,
-    source: &[u8],
-    last_idx: &mut usize,
-    field_name: &str,
-    closure_ref: Option<&LT::LeafFn>,
-) -> core::result::Result<T, crate::errors::ParseError> {
-    if let Some(cursor) = cursor_opt.as_mut() {
-        let n = cursor.node();
-        if cursor.children.is_empty() && n.children.is_empty() && cursor.current_index == 0 {
-            *cursor_opt = None;
-            *last_idx = n.end_byte;
-            return LT::try_extract(Some(n), source, *last_idx, closure_ref);
-        }
-
-        loop {
-            let n = cursor.node();
-            if n.is_extra {
-                *last_idx = n.end_byte;
-                if !cursor.goto_next_sibling() {
-                    return LT::try_extract(None, source, *last_idx, closure_ref);
-                }
-                continue;
-            }
-            if field_name
-                .parse::<usize>()
-                .is_ok_and(|idx| idx == cursor.semantic_index())
-            {
-                let out = LT::try_extract(Some(n), source, *last_idx, closure_ref)?;
-                if !cursor.goto_next_sibling() {
-                    *cursor_opt = None;
-                }
-                *last_idx = n.end_byte;
-                return Ok(out);
-            } else if let Some(name) = cursor.field_name() {
-                if name == field_name {
-                    let out = LT::try_extract(Some(n), source, *last_idx, closure_ref)?;
-                    if !cursor.goto_next_sibling() {
-                        *cursor_opt = None;
-                    }
-                    *last_idx = n.end_byte;
-                    return Ok(out);
-                } else {
-                    return LT::try_extract(None, source, *last_idx, closure_ref);
-                }
-            } else {
-                *last_idx = n.end_byte;
-            }
-
-            if !cursor.goto_next_sibling() {
-                return LT::try_extract(None, source, *last_idx, closure_ref);
-            }
-        }
-    } else {
-        LT::try_extract(None, source, *last_idx, closure_ref)
-    }
-}
-
-/// Extracts a struct or variant from a parsed node.
-#[cfg(feature = "pure-rust")]
-pub fn extract_struct_or_variant<T>(
-    node: &ParsedNode,
-    construct_expr: impl Fn(&mut Option<TreeCursor>, &mut usize) -> T,
-) -> T {
-    // Debug output commented out
-    // eprintln!("DEBUG extract_struct_or_variant: node.symbol={}, children={}", node.symbol, node.children.len());
-    // for (i, child) in node.children.iter().enumerate() {
-    //     eprintln!("  child[{}]: symbol={}, field_name={:?}", i, child.symbol, child.field_name);
-    // }
-
-    let mut cursor = TreeCursor::new(node);
-    let mut cursor_opt = if cursor.goto_first_child() {
-        Some(cursor)
-    } else {
-        None
-    };
-    let mut start_byte = node.start_byte;
-    construct_expr(&mut cursor_opt, &mut start_byte)
 }
 
 #[cfg(not(feature = "pure-rust"))]
@@ -398,73 +299,6 @@ pub fn extract_field<LT: Extract<T>, T>(
             } else {
                 // If it's an anonymous node, skip it and continue
                 *last_idx = n.end_byte();
-            }
-
-            if !cursor.goto_next_sibling() {
-                return LT::extract(None, source, *last_idx, closure_ref);
-            }
-        }
-    } else {
-        LT::extract(None, source, *last_idx, closure_ref)
-    }
-}
-
-/// Extracts a field from the current position in the tree.
-#[cfg(feature = "pure-rust")]
-pub fn extract_field<LT: Extract<T>, T>(
-    cursor_opt: &mut Option<TreeCursor>,
-    source: &[u8],
-    last_idx: &mut usize,
-    field_name: &str,
-    closure_ref: Option<&LT::LeafFn>,
-) -> T {
-    if let Some(cursor) = cursor_opt.as_mut() {
-        // Handle special case where a node has no children and represents a single-field struct
-        let n = cursor.node();
-        if cursor.children.is_empty() && n.children.is_empty() && cursor.current_index == 0 {
-            *cursor_opt = None;
-            *last_idx = n.end_byte;
-            return LT::extract(Some(n), source, *last_idx, closure_ref);
-        }
-
-        loop {
-            let n = cursor.node();
-            if n.is_extra {
-                *last_idx = n.end_byte;
-                if !cursor.goto_next_sibling() {
-                    return LT::extract(None, source, *last_idx, closure_ref);
-                }
-                continue;
-            }
-            if field_name
-                .parse::<usize>()
-                .is_ok_and(|idx| idx == cursor.semantic_index())
-            {
-                let out = LT::extract(Some(n), source, *last_idx, closure_ref);
-
-                if !cursor.goto_next_sibling() {
-                    *cursor_opt = None;
-                }
-
-                *last_idx = n.end_byte;
-
-                return out;
-            } else if let Some(name) = cursor.field_name() {
-                if name == field_name {
-                    let out = LT::extract(Some(n), source, *last_idx, closure_ref);
-
-                    if !cursor.goto_next_sibling() {
-                        *cursor_opt = None;
-                    }
-
-                    *last_idx = n.end_byte;
-
-                    return out;
-                } else {
-                    return LT::extract(None, source, *last_idx, closure_ref);
-                }
-            } else {
-                *last_idx = n.end_byte;
             }
 
             if !cursor.goto_next_sibling() {
@@ -3178,6 +3012,78 @@ mod tests {
             is_named: true,
             field_id,
             language: None,
+        }
+    }
+
+    #[test]
+    fn test_tuple_blank_consumes_its_slot_and_preserves_the_insertion_point() {
+        let mut blank = node(2, 3, 3, None, vec![]);
+        blank.is_named = false;
+        let mut extra = node(1, 0, 2, None, vec![]);
+        extra.is_extra = true;
+        let value = node(3, 3, 4, None, vec![]);
+        let root = node(9, 0, 4, None, vec![extra, blank, value]);
+        let mut cursor = Some(TreeCursor::new(&root));
+        let mut at = 0;
+        type Field = crate::Spanned<Box<Option<String>>>;
+        let field =
+            extract_field_try::<Field, Field>(&mut cursor, b"   x", &mut at, "0", None).unwrap();
+        assert_eq!((field.span, *field.value), ((3, 3), None));
+        assert_eq!(at, 3);
+        assert_eq!(
+            extract_field::<String, String>(&mut cursor, b"   x", &mut at, "1", None),
+            "x"
+        );
+        assert_eq!(at, 4);
+        assert!(cursor.is_none());
+    }
+
+    #[test]
+    fn test_tuple_optional_preserves_other_empty_occurrences() {
+        for kind in ["named", "field", "missing", "error", "parent"] {
+            let mut child = node(2, 1, 1, None, vec![]);
+            child.is_named = kind == "named";
+            child.is_error = kind == "error";
+            child.is_missing = kind == "missing";
+            if kind == "field" {
+                child.field_id = Some(1);
+            }
+            if kind == "parent" {
+                child.children.push(node(3, 1, 1, None, vec![]));
+            }
+            let root = node(9, 0, 1, None, vec![child]);
+            let mut cursor = Some(TreeCursor::new(&root));
+            let mut at = 0;
+            assert_eq!(
+                extract_field::<Option<()>, Option<()>>(&mut cursor, b"a", &mut at, "0", None),
+                Some(()),
+                "{kind}"
+            );
+            assert_eq!(at, 1);
+            assert!(cursor.is_none());
+        }
+    }
+
+    #[test]
+    fn test_tuple_cursor_counts_non_extras_once_and_resets_both_indices() {
+        let children = (0..64)
+            .map(|i| {
+                let mut child = node(1, i, i + 1, None, vec![]);
+                child.is_extra = i % 3 == 0;
+                child
+            })
+            .collect();
+        let root = node(9, 0, 64, None, children);
+        let mut cursor = TreeCursor::new(&root);
+        for _ in 0..2 {
+            assert!(cursor.goto_first_child());
+            let mut count = 0;
+            for i in 0..64 {
+                assert_eq!(cursor.node().start_byte, i);
+                assert_eq!(cursor.semantic_index, count);
+                count += usize::from(i % 3 != 0);
+                assert_eq!(cursor.goto_next_sibling(), i < 63);
+            }
         }
     }
 
