@@ -8,7 +8,7 @@ use quote::ToTokens;
 use syn::{Type, parse_str};
 
 fn as_bool(raw: u8) -> bool {
-    raw % 2 == 0
+    raw.is_multiple_of(2)
 }
 
 fn synthetic_type_from_data(data: &[u8]) -> Type {

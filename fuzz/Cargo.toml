@@ -10,17 +10,20 @@ cargo-fuzz = true
 
 [workspace]
 
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
+glr = ["pure-rust", "adze/glr"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
-adze = { path = "../runtime" }
+adze = { path = "../runtime", default-features = false, features = ["external_scanners"] }
 glr-test-support = { path = "../glr-test-support" }
 adze-glr-core = { path = "../glr-core" }
 adze-linecol-core = { path = "../crates/linecol-core" }
-adze-stack-pool-core = { path = "../crates/stack-pool-core" }
-adze-ts-format-core = { path = "../crates/ts-format-core" }
 adze-common = { path = "../common" }
 adze-common-type-ops-core = { path = "../crates/common-type-ops-core" }
-adze-parser-backend-core = { path = "../crates/parser-backend-core" }
+proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = [ "full", "extra-traits" ] }
 

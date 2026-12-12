@@ -1,72 +1,47 @@
 #![no_main]
 
-use adze::*;
+use adze::external_scanner::adapter::TSLexerAdapter;
+use adze::external_scanner::{ExternalScanner, ExternalScannerRuntime, StringScanner};
 use libfuzzer_sys::fuzz_target;
+use std::collections::HashSet;
 
 fuzz_target!(|data: &[u8]| {
-    // Fuzz the external scanner FFI boundary
-    // This is critical for finding memory safety issues
-
-    if data.len() < 4 {
+    let Some((&mask, input)) = data.split_first() else {
+        return;
+    };
+    if input.len() > 10_000 {
         return;
     }
 
-    // Split data into scanner state and input
-    let (state_bytes, input_bytes) = data.split_at(4);
-    let state = u32::from_le_bytes([
-        state_bytes[0],
-        state_bytes[1],
-        state_bytes[2],
-        state_bytes[3],
-    ]);
-
-    // Create a mock external scanner context
-    let mut scanner = MockExternalScanner::new();
-
-    // Fuzz the scanner with random state and input
-    // This should never cause UB, even with malformed input
-    scanner.scan(state, input_bytes);
-
-    // Serialize and deserialize to check round-trip safety
-    let serialized = scanner.serialize();
-    let mut scanner2 = MockExternalScanner::new();
-    scanner2.deserialize(&serialized);
+    // Compare a continuous scan to the runtime restoring state into a
+    // fresh scanner before every token. Vary the enabled symbols by index.
+    let valid = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
+    let ids = [11, 23, 37];
+    let enabled: HashSet<_> = ids
+        .into_iter()
+        .zip(valid)
+        .filter_map(|(id, ok)| ok.then_some(id))
+        .collect();
+    let mut runtime = ExternalScannerRuntime::new(ids.to_vec());
+    let mut continuous = StringScanner::new();
+    let mut remaining = input;
+    while !remaining.is_empty() {
+        let lexer = || {
+            TSLexerAdapter::new(
+                remaining,
+                0,
+                &[0],
+                std::iter::once(0..remaining.len()).collect(),
+            )
+        };
+        let expected = continuous
+            .scan(&mut lexer(), &valid)
+            .map(|result| (result.symbol, result.length));
+        let actual = runtime.scan(&mut StringScanner::new(), &mut lexer(), &enabled);
+        assert_eq!(actual, expected);
+        let Some((index, length)) = actual else { break };
+        assert!(valid[usize::from(index)]);
+        assert!((1..=remaining.len()).contains(&length));
+        remaining = &remaining[length..];
+    }
 });
-
-/// Mock external scanner for fuzzing
-struct MockExternalScanner {
-    state: Vec<u8>,
-}
-
-impl MockExternalScanner {
-    fn new() -> Self {
-        Self { state: Vec::new() }
-    }
-
-    fn scan(&mut self, state: u32, input: &[u8]) {
-        // Bounds check everything
-        if input.len() > 10000 {
-            return; // Avoid DOS
-        }
-
-        // Simulate scanning logic
-        self.state.clear();
-        self.state.extend_from_slice(&state.to_le_bytes());
-
-        for &byte in input.iter().take(100) {
-            if byte == b'\n' {
-                self.state.push(0);
-            } else {
-                self.state.push(byte.wrapping_add(1));
-            }
-        }
-    }
-
-    fn serialize(&self) -> Vec<u8> {
-        self.state.clone()
-    }
-
-    fn deserialize(&mut self, data: &[u8]) {
-        self.state = data.to_vec();
-    }
-}

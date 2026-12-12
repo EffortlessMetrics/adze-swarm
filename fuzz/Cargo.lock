@@ -4,16 +4,14 @@ version = 4
 
 [[package]]
 name = "adze"
-version = "0.8.0-dev"
+version = "0.10.0"
 dependencies = [
+ "adze-bdd-governance-core",
  "adze-glr-core",
  "adze-ir",
  "adze-linecol-core",
  "adze-macro",
- "adze-runtime-governance-api",
- "adze-stack-pool-core",
  "adze-tablegen",
- "adze-ts-format-core",
  "ahash",
  "anyhow",
  "indexmap",
@@ -27,55 +25,22 @@ dependencies = [
 
 [[package]]
 name = "adze-bdd-governance-core"
-version = "0.1.0"
-dependencies = [
- "adze-bdd-governance-reporting-core",
- "adze-bdd-grid-core",
- "adze-feature-policy-core",
-]
-
-[[package]]
-name = "adze-bdd-governance-reporting-core"
-version = "0.1.0"
-dependencies = [
- "adze-bdd-grid-core",
- "adze-feature-policy-core",
- "adze-governance-status-core",
-]
-
-[[package]]
-name = "adze-bdd-grammar-fixtures"
-version = "0.1.0"
-dependencies = [
- "adze-glr-core",
- "adze-ir",
-]
-
-[[package]]
-name = "adze-bdd-grid-core"
-version = "0.1.0"
-dependencies = [
- "adze-bdd-scenario-core",
-]
-
-[[package]]
-name = "adze-bdd-scenario-core"
-version = "0.1.0"
+version = "0.10.0"
 
 [[package]]
 name = "adze-common"
-version = "0.8.0-dev"
+version = "0.10.0"
 dependencies = [
+ "adze-common-type-ops-core",
  "quote",
  "syn 2.0.117",
 ]
 
 [[package]]
-name = "adze-feature-policy-core"
-version = "0.1.0"
+name = "adze-common-type-ops-core"
+version = "0.10.0"
 dependencies = [
- "adze-parser-backend-core",
- "adze-parser-feature-profile-core",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -83,21 +48,20 @@ name = "adze-fuzz"
 version = "0.0.0"
 dependencies = [
  "adze",
- "adze-bdd-grammar-fixtures",
  "adze-common",
+ "adze-common-type-ops-core",
  "adze-glr-core",
  "adze-linecol-core",
- "adze-parser-backend-core",
- "adze-stack-pool-core",
- "adze-ts-format-core",
+ "glr-test-support",
  "libfuzzer-sys",
+ "proc-macro2",
  "quote",
  "syn 2.0.117",
 ]
 
 [[package]]
 name = "adze-glr-core"
-version = "0.8.0-dev"
+version = "0.10.0"
 dependencies = [
  "adze-ir",
  "fixedbitset",
@@ -110,63 +74,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "adze-governance-matrix-contract"
-version = "0.1.0"
-dependencies = [
- "adze-governance-matrix-core",
-]
-
-[[package]]
-name = "adze-governance-matrix-core"
-version = "0.1.0"
-dependencies = [
- "adze-governance-matrix-core-impl",
-]
-
-[[package]]
-name = "adze-governance-matrix-core-impl"
-version = "0.1.0"
-dependencies = [
- "adze-bdd-governance-core",
-]
-
-[[package]]
-name = "adze-governance-metadata"
-version = "0.1.0"
-dependencies = [
- "adze-bdd-grid-core",
- "adze-feature-policy-core",
- "serde",
-]
-
-[[package]]
-name = "adze-governance-runtime-core"
-version = "0.1.0"
-dependencies = [
- "adze-governance-matrix-contract",
- "adze-governance-runtime-reporting",
-]
-
-[[package]]
-name = "adze-governance-runtime-reporting"
-version = "0.1.0"
-dependencies = [
- "adze-governance-matrix-contract",
-]
-
-[[package]]
-name = "adze-governance-status-core"
-version = "0.1.0"
-dependencies = [
- "adze-bdd-grid-core",
- "adze-feature-policy-core",
-]
-
-[[package]]
 name = "adze-ir"
-version = "0.8.0-dev"
+version = "0.10.0"
 dependencies = [
- "anyhow",
  "indexmap",
  "serde",
  "serde_json",
@@ -175,11 +85,11 @@ dependencies = [
 
 [[package]]
 name = "adze-linecol-core"
-version = "0.1.0"
+version = "0.10.0"
 
 [[package]]
 name = "adze-macro"
-version = "0.8.0-dev"
+version = "0.10.0"
 dependencies = [
  "adze-common",
  "proc-macro2",
@@ -188,56 +98,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "adze-parser-backend-core"
-version = "0.1.0"
-
-[[package]]
-name = "adze-parser-feature-profile-core"
-version = "0.1.0"
-dependencies = [
- "adze-parser-backend-core",
-]
-
-[[package]]
 name = "adze-parsetable-metadata"
-version = "0.1.0"
+version = "0.10.0"
 dependencies = [
- "adze-governance-metadata",
+ "adze-bdd-governance-core",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "adze-runtime-governance"
-version = "0.1.0"
-dependencies = [
- "adze-runtime-governance-matrix",
-]
-
-[[package]]
-name = "adze-runtime-governance-api"
-version = "0.1.0"
-dependencies = [
- "adze-runtime-governance",
-]
-
-[[package]]
-name = "adze-runtime-governance-matrix"
-version = "0.1.0"
-dependencies = [
- "adze-governance-runtime-core",
-]
-
-[[package]]
-name = "adze-stack-pool-core"
-version = "0.1.0"
-
-[[package]]
 name = "adze-tablegen"
-version = "0.8.0-dev"
+version = "0.10.0"
 dependencies = [
- "adze-bdd-grid-core",
+ "adze-bdd-governance-core",
  "adze-glr-core",
  "adze-ir",
  "adze-parsetable-metadata",
@@ -246,20 +120,12 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rustc-hash",
- "rustc_version_runtime",
+ "rustc_version",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
  "tree-sitter-c2rust",
-]
-
-[[package]]
-name = "adze-ts-format-core"
-version = "0.1.0"
-dependencies = [
- "adze-glr-core",
- "serde",
 ]
 
 [[package]]
@@ -294,9 +160,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.102"
+version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arbitrary"
@@ -403,9 +269,9 @@ dependencies = [
 
 [[package]]
 name = "crossbeam-epoch"
-version = "0.9.18"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b82ac4a3c2ca9c3460964f020e1402edd5753411d7737aa39c3714ad1b5420e"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -461,6 +327,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d674e81391d1e1ab681a28d99df07927c6d4aa5b027d7da16ba32d1d21ecd99"
 
 [[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -480,6 +352,14 @@ dependencies = [
  "libc",
  "r-efi",
  "wasip2",
+]
+
+[[package]]
+name = "glr-test-support"
+version = "0.1.0"
+dependencies = [
+ "adze-glr-core",
+ "adze-ir",
 ]
 
 [[package]]
@@ -682,16 +562,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustc_version_runtime"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6de8ecd7fad7731f306f69b6e10ec5a3178c61e464dcc06979427aa4cc891145"
-dependencies = [
- "rustc_version",
- "semver",
-]
-
-[[package]]
 name = "rustversion"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -744,10 +614,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
  "indexmap",
  "itoa",
  "memchr",
@@ -1015,3 +886,7 @@ name = "zmij"
 version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
+
+[[patch.unused]]
+name = "adze-tool"
+version = "0.10.0"
