@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         }
         Err(errors) => {
             for error in errors {
-                eprintln!("bytes {}..{}: {error}", error.start, error.end);
+                eprintln!("{error}");
             }
             ExitCode::FAILURE
         }

@@ -16,7 +16,10 @@ fn main() {
             Ok(expression) => println!("  tree: {expression:?}"),
             Err(errors) => {
                 for error in errors {
-                    println!("  conversion at {}..{}: {error}", error.start, error.end);
+                    println!(
+                        "  conversion at {}..{}: {}",
+                        error.start, error.end, error.reason
+                    );
                 }
             }
         }
