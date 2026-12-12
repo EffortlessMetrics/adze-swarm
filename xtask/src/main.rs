@@ -316,7 +316,7 @@ enum Commands {
     PolicyReport,
     /// Require an explicit package.publish value in every workspace manifest.
     CheckPublishStance,
-    /// Check manifest metadata, files and cargo package --list in release order.
+    /// Check package metadata and run cargo package --locked --list with VCS checks.
     CheckPublishable {
         /// Limit the check to this release crate.
         crate_name: Option<String>,

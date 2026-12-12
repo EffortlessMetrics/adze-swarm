@@ -187,6 +187,20 @@ fn test_package_checks_use_the_selected_member_and_its_resolved_metadata() {
     manifest("description='Private'\npublish=['private']");
     check(&single, false, "crates.io");
     manifest(valid);
+
+    // A manifest can be valid while the selected package contains changes
+    // outside the candidate commit. Let Cargo enforce its VCS file checks.
+    assert!(
+        Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    check(&single, false, "--allow-dirty");
+    check(&describe, true, "member v0.1.0 (no workspace deps)");
+
     set_graph("'absent', 'member'");
     check(&describe, false, "release graph");
     check(&["check-publishable"], false, "release graph");

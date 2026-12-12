@@ -104,7 +104,7 @@ pub fn check_publishable(selected: Option<&str>) -> Result<()> {
             "{name}: no LICENSE-MIT or LICENSE file"
         );
         let output = Command::new("cargo")
-            .args(["package", "--locked", "--list", "--allow-dirty", "-p", name])
+            .args(["package", "--locked", "--list", "-p", name])
             .current_dir(&root)
             .output()
             .with_context(|| format!("listing {name}"))?;
