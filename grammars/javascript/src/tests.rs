@@ -1,5 +1,6 @@
 use super::grammar::{
-    self, AssignmentValue, Expression, Literal, PrimaryExpression, Program, Statement, VarKind,
+    self, AssignmentValue, BinaryOperator, Expression, Literal, PrimaryExpression, Program,
+    Statement, VarKind,
 };
 use adze::pure_parser::Parser;
 
@@ -99,11 +100,23 @@ fn test_assignment_keeps_binary_rhs_and_equality_is_an_expression() {
     else {
         panic!("expected a declaration, an assignment and an equality expression");
     };
-    assert!(matches!(
-        write.assignment.right,
-        AssignmentValue::Expression(Expression::Binary(_))
-    ));
-    assert!(matches!(compare.expression, Expression::Binary(_)));
+    assert_eq!(write.assignment.left.name, "x");
+    let AssignmentValue::Expression(Expression::Binary(sum)) = &write.assignment.right else {
+        panic!("expected a binary assignment value");
+    };
+    let Expression::Binary(equality) = &compare.expression else {
+        panic!("expected equality to remain an expression");
+    };
+    assert!(matches!(sum.operator, BinaryOperator::Add(_)));
+    assert!(matches!(equality.operator, BinaryOperator::Equal(_)));
+    assert_eq!(number(&sum.right), "1");
+    assert_eq!(number(&equality.right), "2");
+    for operand in [&sum.left, &equality.left] {
+        let Expression::Primary(PrimaryExpression::Identifier(id)) = operand else {
+            panic!("expected an identifier on the left");
+        };
+        assert_eq!(id.name, "x");
+    }
 }
 
 #[test]
@@ -112,6 +125,8 @@ fn test_invalid_declarations_and_assignment_targets_report_errors() {
         "let x = 12abc;",
         "let x y;",
         "let a = 1 b = 2;",
+        "var a b;",
+        "var ,a;",
         "var a,,b;",
         "var a,;",
         "let ;",
@@ -119,6 +134,9 @@ fn test_invalid_declarations_and_assignment_targets_report_errors() {
         "x = ;",
         "1 = 2;",
         "x + y = z;",
+        "x.y = 2;",
+        "f() = 2;",
+        "let z = x = 2;",
     ] {
         let parsed = parse(source);
         assert!(!parsed.errors.is_empty(), "accepted {source:?}");

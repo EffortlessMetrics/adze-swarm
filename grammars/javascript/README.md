@@ -22,7 +22,11 @@ recovered root on invalid input.
 
 ## Limits
 
-This fixture requires explicit semicolons. It does not implement general
+This fixture requires explicit semicolons. Assignment targets match the
+fixture's `Identifier` token, which does not exclude reserved words. For
+example, the fixture can accept `true = 2;` even though JavaScript rejects it.
+
+It does not implement general
 assignment expressions, member or destructuring targets, automatic semicolon
 insertion, binding checks such as requiring a `const` initializer, or full
 ECMAScript syntax and semantics.
