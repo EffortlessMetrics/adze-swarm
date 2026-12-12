@@ -30,7 +30,7 @@ thiserror = { workspace = true }
 indexmap = { workspace = true }
 rustc-hash = { workspace = true }
 sha2 = "0.10"
-jiff = { workspace = true, features = ["js"] }
+jiff = { workspace = true, features = ["js"], optional = true }
 rustc_version = "0.2.3"
 
 # Tree-sitter backends
@@ -60,6 +60,7 @@ strict_docs = [] # Feature flag for strict documentation enforcement
 strict_api = [] # Feature flag for strict API surface checking
 serialization = [
     "adze-glr-core/serialization",
+    "dep:jiff",
 ] # Enable serialization support (used by runtime2)
 small-table = [] # Test-only feature for compressed table round-trip tests
 incremental_glr = [] # Expose incremental_glr table metadata flag
