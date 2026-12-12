@@ -121,3 +121,11 @@ fn test_invalid_utf8_reports_the_bad_bytes_and_keeps_later_lines() {
         ]
     );
 }
+
+#[test]
+fn test_only_one_line_ending_is_removed() {
+    let output = run(&[], b"1 -\r\r\n");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("bytes 4..4"), "{error}");
+}
