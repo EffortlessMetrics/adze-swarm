@@ -179,6 +179,11 @@ impl<'a> crate::external_scanner::Lexer for TSLexerAdapter<'a> {
         }
     }
 
+    fn skip_bytes(&mut self, n: usize) {
+        self.advance(n);
+        self.start = self.cursor;
+    }
+
     fn mark_end(&mut self) {
         self.mark_end = self.cursor;
     }

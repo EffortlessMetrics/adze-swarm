@@ -55,6 +55,13 @@ pub trait Lexer {
     /// Advance the lexer by n bytes
     fn advance(&mut self, n: usize);
 
+    /// Advance over a prefix outside the emitted token. The total byte
+    /// count returned in ScanResult still includes this prefix. Callers
+    /// that track token spans can record a new start after advancing.
+    fn skip_bytes(&mut self, n: usize) {
+        self.advance(n);
+    }
+
     /// Mark the end of the current token
     fn mark_end(&mut self);
 

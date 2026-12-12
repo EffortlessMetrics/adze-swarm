@@ -169,11 +169,19 @@ impl CExternalScanner {
             return None;
         }
         let index = usize::from(raw.result_symbol);
-        if valid.get(index) != Some(&true) || cursor.length() == 0 {
+        // A marked zero-width token (for instance DEDENT at EOF) can
+        // legitimately advance the parser state. A bare true with no
+        // mark and no token bytes cannot.
+        if valid.get(index) != Some(&true) || (cursor.length() == 0 && cursor.marked_end.is_none())
+        {
             return None;
         }
         let consumed = cursor.end();
-        lexer.advance(consumed);
+        let prefix = cursor.token_start;
+        if prefix > 0 {
+            lexer.skip_bytes(prefix);
+        }
+        lexer.advance(consumed - prefix);
         lexer.mark_end();
         Some((index, consumed))
     }
