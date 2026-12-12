@@ -1,10 +1,18 @@
 // Comprehensive tests for BDD grammar fixtures
-use adze_ir::Associativity;
+use adze_ir::{Associativity, Grammar};
 use glr_test_support::*;
 
 // ---------------------------------------------------------------------------
 // Grammar construction tests
 // ---------------------------------------------------------------------------
+
+fn assert_start(grammar: &Grammar, name: &str) {
+    let expected = grammar.find_symbol_by_name(name).expect("fixture rule");
+    assert_eq!(grammar.explicit_start_symbol(), Some(expected));
+    assert_eq!(grammar.start_symbol(), Some(expected));
+    let table = build_lr1_parse_table(grammar).expect("fixture parse table");
+    assert_eq!(table.start_symbol, expected);
+}
 
 #[test]
 fn dangling_else_grammar_builds() {
@@ -16,7 +24,7 @@ fn dangling_else_grammar_builds() {
 #[test]
 fn dangling_else_has_start_symbol() {
     let g = dangling_else_grammar();
-    assert!(g.start_symbol().is_some());
+    assert_start(&g, "S");
 }
 
 #[test]
@@ -30,26 +38,28 @@ fn dangling_else_has_if_token() {
 fn precedence_arithmetic_left() {
     let g = precedence_arithmetic_grammar(Associativity::Left);
     assert!(!g.rules.is_empty());
-    assert!(g.start_symbol().is_some());
+    assert_start(&g, "Expr");
 }
 
 #[test]
 fn precedence_arithmetic_right() {
     let g = precedence_arithmetic_grammar(Associativity::Right);
     assert!(!g.rules.is_empty());
+    assert_start(&g, "Expr");
 }
 
 #[test]
 fn precedence_arithmetic_none() {
     let g = precedence_arithmetic_grammar(Associativity::None);
     assert!(!g.rules.is_empty());
+    assert_start(&g, "Expr");
 }
 
 #[test]
 fn no_precedence_grammar_builds() {
     let g = no_precedence_grammar();
     assert!(!g.rules.is_empty());
-    assert!(g.start_symbol().is_some());
+    assert_start(&g, "Expr");
 }
 
 // ---------------------------------------------------------------------------
