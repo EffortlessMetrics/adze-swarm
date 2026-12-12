@@ -227,7 +227,6 @@ impl ReductionPath {
 struct GlrState {
     stacks: Vec<ParseStack>,
     forest: ParseForest,
-    next_node_id: usize,
 }
 
 impl<'t> Driver<'t> {
@@ -410,11 +409,11 @@ impl<'t> Driver<'t> {
                 source: input.to_string(),
                 next_node_id: 0,
             },
-            next_node_id: 0,
         };
 
         let mut pos = 0usize;
         let mut inserts_at_pos: u32 = 0;
+        let mut eof_expected = None;
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !state.stacks.is_empty() {
@@ -541,9 +540,16 @@ impl<'t> Driver<'t> {
             };
 
             // Process this token through the GLR parser
-            let token_sym = SymbolId(lookahead.kind as u16);
+            let token_sym = SymbolId(u16::try_from(lookahead.kind).map_err(|_| {
+                GlrError::Lex(format!("terminal ID {} is out of range", lookahead.kind))
+            })?);
             let token_start = lookahead.start as usize;
             let token_end = lookahead.end as usize;
+            if token_start < pos || input.get(token_start..token_end).is_none() {
+                return Err(GlrError::Lex(format!(
+                    "invalid token range {token_start}..{token_end} at byte {pos}"
+                )));
+            }
 
             // A generated lexer may reach EOF only after consuming declared
             // extras. Recovery must insert at that proven physical EOF, not
@@ -689,28 +695,39 @@ impl<'t> Driver<'t> {
                 }
                 state.stacks = restored;
 
+                // Recovery can insert several terminals at EOF. Preserve the
+                // first failing frontier, before any speculative insertion,
+                // so a failed repair reports what the user needed next.
+                if token_sym == self.tables.eof_symbol && token_start == input.len() {
+                    eof_expected.get_or_insert_with(|| {
+                        self.expected_terminals_for_tops(&Self::stack_tops(&state.stacks))
+                    });
+                }
+
                 // Try insertion first, but cap insertions per position
                 if inserts_at_pos < Self::MAX_INSERTS_PER_POS
-                    && self.try_insertion(&mut state, token_sym, pos)?
+                    && self.try_insertion(&mut state, pos)?
                 {
                     inserts_at_pos = inserts_at_pos.saturating_add(1);
                     continue; // Re-lex at current position with new stacks
                 }
 
-                // Otherwise skip one byte as error (forces progress)
-                if self.try_skip_one_byte(&mut state, input, &mut pos) {
+                // Skip a complete character so the next lexer call starts
+                // at a UTF-8 boundary.
+                if self.try_skip_character(&mut state, input, &mut pos) {
                     inserts_at_pos = 0; // Reset counter after skip
                     continue;
                 }
 
                 // If we can't recover, fail
-                let tops = Self::stack_tops(&state.stacks);
                 return Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
                     byte_start: token_start,
                     byte_end: token_end,
                     found: Some(token_sym),
                     found_is_eof: token_sym == self.tables.eof_symbol,
-                    expected: self.expected_terminals_for_tops(&tops),
+                    expected: eof_expected.unwrap_or_else(|| {
+                        self.expected_terminals_for_tops(&Self::stack_tops(&state.stacks))
+                    }),
                 })));
             } else {
                 // Track forks when we have multiple stacks from a single parent
@@ -754,12 +771,20 @@ impl<'t> Driver<'t> {
                 inserts_at_pos = 0; // Reset counter when position advances
             } else if pos < input.len() {
                 // Ensure we make progress even with zero-width tokens
-                pos += 1;
+                pos += input[pos..].chars().next().map_or(1, char::len_utf8);
                 inserts_at_pos = 0; // Reset counter when position advances
             }
         }
 
-        self.complete_eof_phase(state)
+        self.complete_eof_phase(state).map_err(|mut error| {
+            if let GlrError::UnexpectedToken(failure) = &mut error
+                && failure.found_is_eof
+                && let Some(expected) = eof_expected
+            {
+                failure.expected = expected;
+            }
+            error
+        })
     }
 
     fn push_limited_stack(
@@ -816,15 +841,22 @@ impl<'t> Driver<'t> {
                 source: String::new(),
                 next_node_id: 0,
             },
-            next_node_id: 0,
         };
 
-        // Main token loop
-        for (kind, start, end) in tokens.into_iter() {
+        // Peek until the real token shifts. A zero-width repair changes
+        // the stack but consumes none of the supplied input.
+        let mut tokens = tokens.into_iter().peekable();
+        let mut insertions = 0;
+        let mut initial_expected = None;
+        while let Some(&(kind, start, end)) = tokens.peek() {
+            let lookahead = SymbolId(
+                u16::try_from(kind)
+                    .map_err(|_| GlrError::Lex(format!("terminal ID {kind} is out of range")))?,
+            );
+            if start > end {
+                return Err(GlrError::Lex(format!("invalid token range {start}..{end}")));
+            }
             self.last_token_end = self.last_token_end.max(end as usize);
-            // Add debug assert for token width
-            debug_assert!(kind <= u16::MAX as u32, "terminal id overflow");
-            let lookahead = SymbolId(kind as u16);
 
             let prev_stacks = std::mem::take(&mut state.stacks); // Take ownership to avoid clone
             // state.stacks is now empty, ready for filling with new_stacks
@@ -976,20 +1008,28 @@ impl<'t> Driver<'t> {
                 // Restore previous stacks for recovery
                 state.stacks = prev_stacks;
 
-                // Try insertion recovery for token streams (no skip since we can't re-lex)
-                if self.try_insertion(&mut state, lookahead, start as usize)? {
-                    // Continue with recovered stacks
+                // In a supplied stream, reject a wrong first token. After
+                // a viable prefix, try a bounded repair without losing the
+                // token or the expectations from the original frontier.
+                let expected = initial_expected.get_or_insert_with(|| {
+                    self.expected_terminals_for_tops(&Self::stack_tops(&state.stacks))
+                });
+                if (lookahead == self.tables.eof_symbol
+                    || state.stacks.iter().any(|stack| !stack.nodes.is_empty()))
+                    && insertions < Self::MAX_INSERTS_PER_POS
+                    && self.try_insertion(&mut state, start as usize)?
+                {
+                    insertions += 1;
                     continue;
                 }
 
                 // If insertion didn't help, fail
-                let tops = Self::stack_tops(&state.stacks);
                 return Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
                     byte_start: start as usize,
                     byte_end: end as usize,
                     found: Some(lookahead),
                     found_is_eof: lookahead == self.tables.eof_symbol,
-                    expected: self.expected_terminals_for_tops(&tops),
+                    expected: std::mem::take(expected),
                 })));
             } else {
                 if new_stacks.len() > Self::MAX_ACTIVE_STACKS {
@@ -1000,6 +1040,9 @@ impl<'t> Driver<'t> {
                     )));
                 }
                 state.stacks = new_stacks;
+                let _ = tokens.next();
+                insertions = 0;
+                initial_expected = None;
             }
         }
 
@@ -1141,8 +1184,8 @@ impl<'t> Driver<'t> {
         span: (usize, usize),
         meta: crate::parse_forest::ErrorMeta,
     ) -> usize {
-        let id = st.next_node_id;
-        st.next_node_id += 1;
+        let id = st.forest.next_node_id;
+        st.forest.next_node_id += 1;
         st.forest.nodes.insert(
             id,
             ForestNode {
@@ -1175,8 +1218,34 @@ impl<'t> Driver<'t> {
             )));
         }
 
-        // Pop rhs_len nodes/states (states pop rhs_len; bottom state remains)
-        let child_ids: Vec<usize> = stack.nodes.split_off(stack.nodes.len() - rhs_len as usize);
+        // A skipped error chunk has a node but no parser state. Keep those
+        // chunks in source order without counting them as grammar symbols.
+        let mut first_child = stack.nodes.len() - usize::from(rhs_len);
+        if stack.nodes.len() >= stack.states.len() {
+            let mut remaining = rhs_len;
+            first_child = stack.nodes.len();
+            while first_child > 0 {
+                let id = stack.nodes[first_child - 1];
+                let node = st
+                    .forest
+                    .nodes
+                    .get(&id)
+                    .ok_or_else(|| GlrError::Parse(format!("missing forest node {id}")))?;
+                if !node.error_meta.is_error {
+                    if remaining == 0 {
+                        break;
+                    }
+                    remaining -= 1;
+                }
+                first_child -= 1;
+            }
+            if remaining != 0 {
+                return Err(GlrError::Parse(
+                    "reduce underflow after error recovery".into(),
+                ));
+            }
+        }
+        let child_ids = stack.nodes.split_off(first_child);
         let goto_from = *stack
             .states
             .get(stack.states.len() - 1 - rhs_len as usize)
@@ -1217,8 +1286,8 @@ impl<'t> Driver<'t> {
         };
 
         // Build nonterminal node
-        let id = st.next_node_id;
-        st.next_node_id += 1;
+        let id = st.forest.next_node_id;
+        st.forest.next_node_id += 1;
         st.forest.nodes.insert(
             id,
             ForestNode {
@@ -1383,116 +1452,62 @@ impl<'t> Driver<'t> {
     /// Recovery beam width - keep stacks within best_cost + RECOVERY_BEAM
     pub const RECOVERY_BEAM: u32 = 3;
 
-    /// Try inserting a zero-width terminal that is actionable in the top state.
-    /// Returns true if we made progress (i.e., at least one new stack advanced).
-    fn try_insertion(
-        &self,
-        state: &mut GlrState,
-        next_lookahead: SymbolId,
-        pos: usize,
-    ) -> Result<bool, GlrError> {
-        let mut progressed = false;
-        let mut next = Vec::new();
-
-        // Take stacks to avoid clone
+    /// Try one zero-width shift per viable insertion. A candidate can be
+    /// lookahead for several reductions before any state can shift it.
+    /// These reductions must see the original stack, including its last
+    /// real token. The next driver iteration re-lexes the real lookahead.
+    fn try_insertion(&self, state: &mut GlrState, pos: usize) -> Result<bool, GlrError> {
         let stacks = std::mem::take(&mut state.stacks);
-
-        for stk in &stacks {
-            let top = *stk.states.last().expect("GLR stack must never be empty");
-
-            // Find terminals with any real (non-Recover) action from this state
-            // Iterate to terminal_boundary (excludes EOF by definition)
-            for sym_id in 0..self.tables.terminal_boundary() {
-                let sym = SymbolId(sym_id as u16);
-
-                // Skip EOF (redundant now but harmless for clarity)
-                if sym == self.tables.eof_symbol {
+        let mut next = Vec::new();
+        for stack in &stacks {
+            let top = stack.top_state()?;
+            for symbol in self.expected_terminals_for_tops(&[top]) {
+                if symbol == self.tables.eof_symbol {
                     continue;
                 }
-
-                // Skip extras (whitespace/comments) - never insert extras
-                if self.tables.is_extra(sym) {
-                    continue;
-                }
-
-                let acts = self.tables.actions(top, sym);
-
-                // Skip if only has Recover/Error actions
-                if acts
-                    .iter()
-                    .all(|a| matches!(a, Action::Recover | Action::Error))
-                {
-                    continue;
-                }
-
-                // Insert zero-width terminal (missing)
-                let node_id = Self::push_terminal_with_meta_static(
-                    state,
-                    sym,
-                    (pos, pos),
-                    crate::parse_forest::ErrorMeta {
-                        missing: true,
-                        cost: 1,
-                        ..Default::default()
-                    },
-                );
-
-                let mut s2 = stk.clone();
-                s2.nodes.push(node_id);
-
-                // Apply actions as usual (shift/reduce/accept) on this inserted symbol
-                for a in acts {
-                    match *a {
-                        Action::Shift(ns) => {
-                            let mut s3 = s2.clone();
-                            s3.states.push(ns);
-                            s3.error_cost = s3.error_cost.saturating_add(1);
-                            // Run closure with the real lookahead after insertion shift
-                            self.reduce_closure(state, &mut s3, next_lookahead)?;
-                            next.push(s3);
-                            progressed = true;
-                        }
-                        Action::Reduce(rid) => {
-                            let mut s3 = self.reduce_once(state, s2.clone(), rid)?;
-                            // Use real lookahead for closure
-                            self.reduce_closure(state, &mut s3, next_lookahead)?;
-                            s3.error_cost = s3.error_cost.saturating_add(1);
-                            next.push(s3);
-                            progressed = true;
-                        }
-                        Action::Accept => {
-                            // Valid when at EOF; treat as success
-                            let mut s3 = s2.clone();
-                            s3.error_cost = s3.error_cost.saturating_add(1);
-                            next.push(s3);
-                            progressed = true;
-                        }
-                        Action::Recover | Action::Error | Action::Fork(_) => { /* ignore here */ }
+                let ready = self.prepare_token_action_stacks(state, vec![stack.clone()], symbol)?;
+                for candidate in ready {
+                    for action in self.tables.actions(candidate.top_state()?, symbol) {
+                        let Action::Shift(target) = action else {
+                            continue;
+                        };
+                        let node_id = Self::push_terminal_with_meta_static(
+                            state,
+                            symbol,
+                            (pos, pos),
+                            crate::parse_forest::ErrorMeta {
+                                missing: true,
+                                cost: 1,
+                                ..Default::default()
+                            },
+                        );
+                        let mut shifted = candidate.clone();
+                        shifted.nodes.push(node_id);
+                        shifted.states.push(*target);
+                        shifted.pos = pos;
+                        shifted.error_cost = shifted.error_cost.saturating_add(1);
+                        self.push_limited_stack(&mut next, shifted, "inserting a missing token")?;
                     }
                 }
             }
         }
-
-        if progressed {
-            state.stacks = Self::prune_by_cost(next);
-        } else {
-            // Restore stacks if no progress
+        if next.is_empty() {
             state.stacks = stacks;
+            return Ok(false);
         }
-        Ok(progressed)
+        state.stacks = Self::prune_by_cost(next);
+        Ok(true)
     }
 
-    /// If insertion cannot help, consume one byte into an ERROR chunk.
+    /// If insertion cannot help, consume one character into an ERROR chunk.
     #[must_use]
-    fn try_skip_one_byte(&self, state: &mut GlrState, input: &str, pos: &mut usize) -> bool {
-        if *pos < input.len() {
+    fn try_skip_character(&self, state: &mut GlrState, input: &str, pos: &mut usize) -> bool {
+        if let Some(ch) = input.get(*pos..).and_then(|s| s.chars().next()) {
             let start = *pos;
-            *pos += 1;
+            *pos += ch.len_utf8();
 
-            // Create a proper error node outside the grammar's symbol space
+            // Share the forest's ID sequence with shifts and reductions.
             let node_id = state.forest.push_error_chunk((start, *pos));
-            // Keep state's next_node_id in sync
-            state.next_node_id = state.forest.next_node_id;
 
             for stk in &mut state.stacks {
                 stk.nodes.push(node_id);

@@ -10,7 +10,7 @@ fn accept_via_insertion_at_eof_cost_is_one() {
     use std::collections::BTreeMap;
 
     // Minimal grammar: start -> LBRACE RBRACE
-    let mut parse_table = ParseTable {
+    let parse_table = ParseTable {
         action_table: vec![
             // State 0: shift LBRACE to state 1
             vec![
@@ -98,14 +98,26 @@ fn accept_via_insertion_at_eof_cost_is_one() {
 
     let mut driver = Driver::new(&parse_table);
 
-    // Feed tokens: LBRACE then EOF (missing RBRACE)
+    // Input uses symbol IDs. The EOF action is in column 3, but its
+    // symbol ID is 0. Supplying the column would test an unknown token.
+    let eof = u32::from(parse_table.eof().0);
     let result = driver.parse_tokens([
         (1u32, 0u32, 1u32), // LBRACE at position 0-1
-        (3u32, 1u32, 1u32), // EOF at position 1-1
+        (eof, 1u32, 1u32),  // EOF at position 1-1
     ]);
 
     match result {
         Ok(forest) => {
+            let view = forest.view();
+            let [open, close] = view.best_children(view.roots()[0]) else {
+                panic!("expected two brackets");
+            };
+            assert_eq!(view.kind(*open), 1);
+            assert!(!view.error_meta(*open).missing);
+            assert_eq!(view.kind(*close), 2);
+            assert!(view.error_meta(*close).missing);
+            assert_eq!(view.span(*close).start..view.span(*close).end, 1..1);
+
             // Get error stats
             let (has_error, missing, cost) = forest.debug_error_stats();
 

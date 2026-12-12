@@ -219,6 +219,27 @@ fn equal_length_actionable_subset_is_deterministic() {
 }
 
 #[test]
+fn malformed_candidates_cannot_win_by_truncation_or_underflow() {
+    let table = divergent_mode_table();
+    let tops = [StateId(1), StateId(2)];
+    let oversized = u32::from(u16::MAX) + 2;
+    assert!(compatible_stack_indices(&table, &tops, oversized).is_empty());
+    for invalid in [token(oversized, 0, 2), token(1, 2, 1)] {
+        let candidates = [
+            TokenCandidate {
+                token: token(1, 0, 1),
+                origin: CandidateOrigin::Internal,
+            },
+            TokenCandidate {
+                token: invalid,
+                origin: CandidateOrigin::External,
+            },
+        ];
+        assert!(select_global_lexical_candidate(&table, &candidates, &tops).is_err());
+    }
+}
+
+#[test]
 fn candidate_limit_returns_structured_error() {
     let table = divergent_mode_table();
     let stack_tops = vec![StateId(1)];
