@@ -51,17 +51,24 @@ impl GrammarLexer {
         }
     }
 
-    /// Mark certain symbols as skip tokens (like whitespace).
+    /// Skip symbols in first-requested order, then by pattern priority.
     pub fn set_skip_symbols(&mut self, symbols: Vec<SymbolId>) {
         self.skip.clear();
-        for symbol in symbols {
-            self.skip.extend(
-                self.patterns
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, (id, _))| (*id == symbol).then_some(index)),
-            );
+        if symbols.is_empty() {
+            return;
         }
+        // Group each matching pattern once, even with repeated symbol IDs
+        // in both the grammar and the skip list.
+        let mut groups = indexmap::IndexMap::new();
+        for symbol in symbols {
+            groups.entry(symbol).or_insert_with(Vec::new);
+        }
+        for (index, (id, _)) in self.patterns.iter().enumerate() {
+            if let Some(matches) = groups.get_mut(id) {
+                matches.push(index);
+            }
+        }
+        self.skip.extend(groups.into_values().flatten());
     }
 
     /// Get the next token. Returns a zero-width EOF token at or past EOF.
@@ -246,6 +253,24 @@ mod tests {
         // "if" should match as keyword (SymbolId(2)) not identifier (SymbolId(1))
         let token = lexer.next_token(b"if", 0).unwrap();
         assert_eq!(token.symbol, SymbolId(2));
+    }
+
+    #[test]
+    fn test_repeated_skip_ids_keep_each_pattern_once_in_first_requested_order() {
+        let mut lexer = GrammarLexer::new(&[
+            (SymbolId(1), TokenPattern::String("a".into()), 3),
+            (SymbolId(2), TokenPattern::String("ab".into()), 2),
+            (SymbolId(1), TokenPattern::String("x".into()), 1),
+            (SymbolId(3), TokenPattern::String("b".into()), 0),
+        ]);
+        lexer.set_skip_symbols(vec![SymbolId(2), SymbolId(1), SymbolId(2), SymbolId(1)]);
+        assert_eq!(lexer.skip, [1, 0, 2]);
+        assert_eq!(lexer.next_token(b"xab", 0).unwrap().symbol, SymbolId(0));
+
+        lexer.set_skip_symbols(vec![SymbolId(1), SymbolId(2)]);
+        assert_eq!(lexer.next_token(b"xab", 0).unwrap().symbol, SymbolId(3));
+        lexer.set_skip_symbols(vec![]);
+        assert_eq!(lexer.next_token(b"xab", 0).unwrap().symbol, SymbolId(1));
     }
 
     #[test]
