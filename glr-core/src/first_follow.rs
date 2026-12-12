@@ -320,8 +320,10 @@ fn first_of_sequence_static(
 
     for symbol in symbols {
         match symbol {
-            Symbol::Terminal(id) => {
-                result.insert(id.0 as usize);
+            Symbol::Terminal(id) | Symbol::External(id) => {
+                // Callers can append a lookahead above the grammar's largest
+                // symbol. Grow only this result, preserving the nullable prefix.
+                result.grow_and_insert(usize::from(id.0));
                 break;
             }
             Symbol::Epsilon => {
@@ -335,10 +337,6 @@ fn first_of_sequence_static(
                 if !nullable.contains(id.0 as usize) {
                     break;
                 }
-            }
-            Symbol::External(id) => {
-                result.insert(id.0 as usize);
-                break;
             }
             Symbol::Optional(_)
             | Symbol::Repeat(_)
@@ -640,6 +638,45 @@ mod tests {
 
         assert!(sets.is_nullable(nullable));
         assert_set_contains_exactly(&first, &[b]);
+    }
+
+    #[test]
+    fn test_sequence_lookahead_above_grammar_capacity() {
+        let prefix = SymbolId(1);
+        let token = SymbolId(2);
+        let mut grammar = grammar_with_rules([(
+            prefix,
+            "Prefix",
+            vec![vec![Symbol::Terminal(token)], vec![Symbol::Epsilon]],
+        )]);
+        add_token(&mut grammar, token, "x");
+        let sets = FirstFollowSets::compute(&grammar).unwrap();
+        let high = SymbolId(u16::MAX);
+        for lookahead in [Symbol::External(high), Symbol::Terminal(high)] {
+            let first = sets
+                .first_of_sequence(&[Symbol::NonTerminal(prefix), lookahead])
+                .unwrap();
+            assert_set_contains_exactly(&first, &[token, high]);
+        }
+        assert_set_contains_exactly(sets.first(prefix).unwrap(), &[token]);
+    }
+
+    #[test]
+    fn test_closure_lookahead_above_grammar_capacity() {
+        use crate::{ItemSet, LRItem};
+
+        let child = SymbolId(2);
+        let grammar = grammar_with_rules([
+            (SymbolId(1), "S", vec![vec![Symbol::NonTerminal(child)]]),
+            (child, "Child", vec![vec![Symbol::Epsilon]]),
+        ]);
+        let sets = FirstFollowSets::compute(&grammar).unwrap();
+        let mut items = ItemSet::new(StateId(0));
+        let high = SymbolId(u16::MAX);
+        items.add_item(LRItem::new(RuleId(0), 0, high));
+        items.closure(&grammar, &sets).unwrap();
+        assert_eq!(items.items.len(), 2);
+        assert!(items.items.contains(&LRItem::new(RuleId(1), 0, high)));
     }
 
     #[test]
