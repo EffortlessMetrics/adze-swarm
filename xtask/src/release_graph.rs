@@ -52,13 +52,14 @@ impl CargoPackage {
     fn permits_crates_io(&self) -> bool {
         self.publish
             .as_ref()
-            .is_none_or(|registries| registries.iter().any(|name| name == "crates.io"))
+            .is_none_or(|registries| registries.iter().any(|name| name == "crates-io"))
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct CargoDependency {
     name: String,
+    path: Option<std::path::PathBuf>,
     kind: Option<DependencyKind>,
     optional: Option<bool>,
 }
@@ -254,6 +255,14 @@ fn release_dependency_edges(
     published: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut member_paths = BTreeMap::new();
+    for member in &metadata.packages {
+        let dir = member
+            .manifest_path
+            .parent()
+            .with_context(|| format!("missing manifest directory for {}", member.name))?;
+        member_paths.insert(&member.name, dir);
+    }
 
     for package in &metadata.packages {
         if !published.contains(&package.name) {
@@ -267,6 +276,11 @@ fn release_dependency_edges(
                 continue;
             }
             if !published.contains(&dependency.name) || dependency.name == package.name {
+                continue;
+            }
+            // A registry, git or external path dependency may have the same
+            // name as a member. Only the local member creates an ordering edge.
+            if dependency.path.as_deref() != member_paths.get(&dependency.name).copied() {
                 continue;
             }
             edges
@@ -438,8 +452,8 @@ mod tests {
     fn release_dependency_edges_ignore_dev_only_workspace_deps() {
         let metadata = fixture_metadata(serde_json::json!([
             {"name":"published-a"},
-            {"name":"published-b", "dependencies":[{"name":"published-a","kind":"normal"}]},
-            {"name":"published-c", "dependencies":[{"name":"dev-only","kind":"dev"}]}
+            {"name":"published-b", "dependencies":[{"name":"published-a","path":"published-a","kind":"normal"}]},
+            {"name":"published-c", "dependencies":[{"name":"dev-only","path":"dev-only","kind":"dev"}]}
         ]));
         let published: BTreeSet<String> = [
             "published-a".to_string(),
@@ -460,7 +474,8 @@ mod tests {
     fn fixture_metadata(mut packages: serde_json::Value) -> CargoMetadata {
         for package in packages.as_array_mut().unwrap() {
             package["id"] = package["name"].clone();
-            package["manifest_path"] = "Cargo.toml".into();
+            package["manifest_path"] =
+                format!("{}/Cargo.toml", package["name"].as_str().unwrap()).into();
             package["version"] = "0.10.0".into();
             if package["dependencies"].is_null() {
                 package["dependencies"] = serde_json::json!([]);
@@ -477,15 +492,27 @@ mod tests {
     fn test_workspace_order_respects_registries_and_build_dependencies() {
         let metadata = fixture_metadata(serde_json::json!([
                 { "name": "a", "publish": null, "dependencies": [
-                    { "name": "z", "kind": "build" }
+                    { "name": "z", "path": "z", "kind": "build" }
                 ] },
                 { "name": "private", "publish": ["internal"] },
                 { "name": "dev", "publish": [] },
-                { "name": "z", "publish": ["internal", "crates.io"], "dependencies": [
-                    { "name": "a", "kind": "dev" }, { "name": "a", "optional": true }
+                { "name": "z", "publish": ["internal", "crates-io"], "dependencies": [
+                    { "name": "a", "path": "a", "kind": "dev" }, { "name": "a", "path": "a", "optional": true }
                 ] }
         ]));
         assert_eq!(order_workspace_crates(&metadata).unwrap(), ["z", "a"]);
+    }
+
+    #[test]
+    fn test_registry_and_external_path_namesakes_are_not_workspace_dependencies() {
+        let metadata = fixture_metadata(serde_json::json!([
+            {"name":"a", "dependencies":[
+                {"name":"serde", "source":"registry+https://example.com"},
+                {"name":"serde", "path":"vendor/serde"}
+            ]},
+            {"name":"serde", "dependencies":[{"name":"a", "path":"a"}]}
+        ]));
+        assert_eq!(order_workspace_crates(&metadata).unwrap(), ["a", "serde"]);
     }
 
     #[test]

@@ -65,7 +65,7 @@ struct CargoPackage {
     name: String,
     manifest_path: PathBuf,
     /// `None` (JSON null) means unrestricted publish; `Some([])` means
-    /// `publish = false`; `Some(["crates.io"])` means registry-scoped publish.
+    /// `publish = false`; `Some(["crates-io"])` means registry-scoped publish.
     publish: Option<Vec<String>>,
 }
 
@@ -854,7 +854,7 @@ mod tests {
         assert!(cargo_metadata_publishable(None));
         assert!(!cargo_metadata_publishable(Some(&vec![])));
         assert!(cargo_metadata_publishable(Some(&vec![
-            "crates.io".to_string()
+            "crates-io".to_string()
         ])));
     }
 }

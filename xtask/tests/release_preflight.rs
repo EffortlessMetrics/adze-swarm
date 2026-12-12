@@ -18,7 +18,7 @@ fn test_publish_stance_reads_member_manifest_instead_of_inherited_metadata() {
     for (key, explicit) in [
         ("publish = false", true),
         ("publish = true", true),
-        ("publish = ['crates.io']", true),
+        ("publish = ['crates-io']", true),
         ("publish.workspace = true", false),
         ("publish = { workspace = true }", false),
         (
@@ -138,7 +138,7 @@ fn test_package_checks_use_the_selected_member_and_its_resolved_metadata() {
         )
         .unwrap();
     };
-    let valid = "description='Works'\npublish=['crates.io']";
+    let valid = "description='Works'\npublish=['crates-io']";
     manifest(valid);
     assert!(
         Command::new("cargo")
@@ -180,6 +180,10 @@ fn test_package_checks_use_the_selected_member_and_its_resolved_metadata() {
     manifest("publish=true\n[package.metadata]\ndescription='misplaced'");
     check(&single, false, "description");
     check(&describe, false, "description");
+    // The Cargo registry key differs from its web domain. Metadata preserves
+    // either string, but Cargo rejects the dotted name at publish time.
+    manifest("description='Dotted name'\npublish=['crates.io']");
+    check(&describe, false, "crates.io");
     manifest("description='Private'\npublish=['private']");
     check(&single, false, "crates.io");
     manifest(valid);
