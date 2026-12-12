@@ -86,6 +86,7 @@ env:
     scripts/test_local_release_archive.py
     xtask/Cargo.toml
     xtask/src/main.rs
+    xtask/src/executed_proof.rs
     xtask/src/policy.rs
     xtask/src/local_registry.rs
     xtask/src/local_registry_starter.rs
@@ -527,6 +528,10 @@ jobs:
           $passed = @($starterOutput | Where-Object { $_ -cmatch '^test local_registry::starter::tests::[a-z0-9_]+ \.\.\. ok$' })
           if ($passed.Count -ne 19 -or $passed -cnotcontains 'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok') {
             throw "Expected 19 named Windows starter passes, including the native high-bit status control and both whole-run receipt controls; saw $($passed.Count)."
+          }
+          $evidence = @($starterOutput | Where-Object { $_ -cmatch '^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \.\.\. ok$' })
+          if ($evidence.Count -ne 5 -or $evidence -cnotcontains 'test local_registry::starter::tests::receipt::starter_evidence_accepts_lf_and_crlf ... ok') {
+            throw "Expected five Windows starter receipt passes including the line ending control; saw $($evidence.Count)."
           }
 
       - name: Qualify Windows starter receipt export without clobber

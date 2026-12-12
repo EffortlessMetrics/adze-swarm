@@ -322,6 +322,7 @@ class WorkflowWiring(unittest.TestCase):
             "scripts/test_local_release_archive.py",
             "xtask/Cargo.toml",
             "xtask/src/main.rs",
+            "xtask/src/executed_proof.rs",
             "xtask/src/policy.rs",
             "xtask/src/local_registry.rs",
             "xtask/src/local_registry_starter.rs",
@@ -765,6 +766,10 @@ if mode == "extra_summary": print(summary)
                       "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
                       "-or $passed -cnotcontains "
                       "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
+        self.assertIn("$evidence = @($starterOutput | Where-Object { $_ -cmatch "
+                      "'^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \\.\\.\\. ok$' })", block)
+        self.assertIn("if ($evidence.Count -ne 5 -or $evidence -cnotcontains "
+                      "'test local_registry::starter::tests::receipt::starter_evidence_accepts_lf_and_crlf ... ok') {", block)
         self.assertEqual(
             'run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "

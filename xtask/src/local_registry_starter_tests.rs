@@ -866,3 +866,153 @@ fn test_whole_run_receipt_rejects_tamper_and_duplicate() {
     .unwrap();
     assert!(verify_whole_run_receipt(root.path(), "starter", &["only-op"], &obs).is_err());
 }
+
+// Check the transcript accepted by the journal's consumer on both native
+// product lanes, including CRLF output and simulated incomplete captures.
+mod receipt {
+    use super::CapturedCommand;
+    use crate::local_release_receipt::validate_starter_proof;
+
+    fn starter_commands() -> [CapturedCommand; 3] {
+        let command = |name: &str, exit_code, stdout: &str, stderr: &str| CapturedCommand {
+            name: name.into(),
+            argv: vec![],
+            exit_code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        [
+            command(
+                "starter-cargo-test",
+                0,
+                "\
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 3 tests
+test test_parse_document_exposes_recovered_document ... ok
+test test_generated_parser_respects_precedence ... ok
+test test_bad_input_reports_diagnostics ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+",
+                "",
+            ),
+            command(
+                "starter-parse-valid",
+                0,
+                "Add(Number(1), (), Mul(Number(2), (), Number(3)))\n",
+                "",
+            ),
+            command(
+                "starter-parse-invalid",
+                1,
+                "",
+                "    Running `target/debug/examples/parse '1 + @'`\nunexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn starter_evidence_accepts_lf_and_crlf() {
+        let mut commands = starter_commands();
+        validate_starter_proof(&commands).unwrap();
+        for command in &mut commands {
+            command.stdout = command.stdout.replace('\n', "\r\n");
+            command.stderr = command.stderr.replace('\n', "\r\n");
+        }
+        validate_starter_proof(&commands).unwrap();
+    }
+
+    #[test]
+    fn starter_evidence_requires_the_complete_ordered_plan() {
+        let mut commands = starter_commands().to_vec();
+        assert!(validate_starter_proof(&commands[..2]).is_err());
+        commands.swap(1, 2);
+        assert!(validate_starter_proof(&commands).is_err());
+        commands.swap(1, 2);
+        commands.push(commands[1].clone());
+        assert!(validate_starter_proof(&commands).is_err());
+    }
+
+    #[test]
+    fn starter_evidence_requires_the_three_generated_tests_in_one_successful_run() {
+        let mut commands = starter_commands();
+        let original = &commands[0].stdout;
+        for wrong in [
+            String::new(),
+            original.split("running 3 tests").next().unwrap().to_owned(),
+            original.replace(
+                "test_bad_input_reports_diagnostics",
+                "test_generated_parser_respects_precedence",
+            ),
+            original.replace("test_generated_parser_respects_precedence", "placeholder"),
+            original.replace(
+                "test_parse_document_exposes_recovered_document ... ok",
+                "test_parse_document_exposes_recovered_document ... ignored",
+            ),
+            original.replace("3 passed", "2 passed"),
+            original.replace("running 3 tests", "running 2 tests"),
+            original.replace("0 filtered out", "1 filtered out"),
+            original.replace("0 ignored", "1 ignored"),
+            original.replace("finished in 0.02s", "unfinished"),
+            original.repeat(2),
+        ] {
+            commands[0].stdout = wrong;
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted {:?}",
+                commands[0].stdout
+            );
+        }
+    }
+
+    #[test]
+    fn starter_evidence_rejects_wrong_values_and_extra_parse_results() {
+        let mut commands = starter_commands();
+        for wrong in [
+            "Add(Number(1), (), Mul(Number(3), (), Number(2)))",
+            "Mul(Number(1), (), Add(Number(2), (), Number(3)))",
+            "Number(1)\nAdd(Number(1), (), Mul(Number(2), (), Number(3)))",
+        ] {
+            commands[1].stdout = wrong.into();
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted {wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_evidence_rejects_unrelated_failures_and_prefix_success() {
+        let mut commands = starter_commands();
+        let original = &commands[2].stderr;
+        for wrong in [
+            "downloaded 1024 bytes from server".to_owned(),
+            "expected one of: number".to_owned(),
+            original.replace("4..5", "3..4"),
+            original.replace("    ^", "   ^"),
+            original.replace("1 + @\n", "2 + @\n"),
+            original.replace("number", "plus"),
+            original.replace("\"@\"", "\"!\""),
+        ] {
+            commands[2].stderr = wrong;
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted {:?}",
+                commands[2].stderr
+            );
+        }
+        for status in [0, 23, 101] {
+            let mut commands = starter_commands();
+            commands[2].exit_code = status;
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted exit {status}"
+            );
+        }
+        let mut commands = starter_commands();
+        commands[2].stdout = "Number(1)\n".into();
+        assert!(validate_starter_proof(&commands).is_err());
+    }
+}
