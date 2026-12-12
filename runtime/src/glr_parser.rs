@@ -291,21 +291,6 @@ impl GLRParser {
             .map(|rule| rule.rhs_len as usize)
     }
 
-    /// Get a rule by its ID
-    #[allow(dead_code)]
-    fn get_rule(&self, rule_id: RuleId) -> Option<&Rule> {
-        let mut rule_counter = 0;
-        for rules in self.grammar.rules.values() {
-            for rule in rules {
-                if rule_counter == rule_id.0 as usize {
-                    return Some(rule);
-                }
-                rule_counter += 1;
-            }
-        }
-        None
-    }
-
     pub fn new(table: ParseTable, grammar: Grammar) -> Self {
         let initial_stack = ParseStack::new(StateId(0), 0);
 
@@ -481,7 +466,14 @@ impl GLRParser {
                 for action in &action_cell {
                     match action {
                         Action::Shift(new_state) => {
-                            let mut new_stack = stack.clone();
+                            let mut new_stack = if action_cell.len() > 1 {
+                                let fork = stack.fork(self.next_stack_id);
+                                self.next_stack_id += 1;
+                                self.record_runtime_fork();
+                                fork
+                            } else {
+                                stack.clone()
+                            };
                             new_stack.push(
                                 *new_state,
                                 Arc::new(Subtree::new(
@@ -645,12 +637,8 @@ impl GLRParser {
                             new_stacks.push(error_stack);
                         }
 
-                        _ => {
-                            // Unknown action type // Expected: V for Recover
-                            let mut error_stack = stack.clone();
-                            error_stack.version.enter_error();
-                            new_stacks.push(error_stack);
-                        }
+                        // Unknown actions cannot consume input.
+                        _ => continue,
                     }
                 }
             }
@@ -952,7 +940,12 @@ impl GLRParser {
                 self.record_runtime_fork();
 
                 // Apply the reduction (this will pop symbols and push via GOTO)
-                self.perform_reduction_on_stack(&mut reduced_stack, rule_id, lookahead_end);
+                if self
+                    .perform_reduction_on_stack(&mut reduced_stack, rule_id, lookahead_end)
+                    .is_none()
+                {
+                    continue;
+                }
 
                 // The new top state after GOTO might have more reduces for the same lookahead
                 let new_state = reduced_stack.current_state();
@@ -1143,117 +1136,85 @@ impl GLRParser {
         out
     }
 
-    /// Perform a reduction on a specific stack
+    /// Validate an entire reduction before consuming children. A missing
+    /// GOTO must never leave the popped prefix on the worklist.
     fn perform_reduction_on_stack(
-        &mut self,
+        &self,
         stack: &mut ParseStack,
         rule_id: RuleId,
         lookahead_end: usize,
-    ) {
-        debug_glr!(
-            "DEBUG: Performing reduction with rule {} on stack in state {}",
-            rule_id.0,
-            stack.current_state().0
-        );
-        debug_glr!("  Stack has {} nodes before reduction", stack.nodes.len());
-
-        // Perform reduction
-        // Find the rule in the grammar
-        if let Some(rule) = self
-            .grammar
-            .rules
-            .values()
-            .flat_map(|rules| rules.iter())
-            .find(|r| r.production_id.0 == rule_id.0)
-        {
-            debug_glr!(
-                "  Rule: {:?} -> {:?} ({} symbols)",
-                rule.lhs,
-                rule.rhs,
-                rule.rhs.len()
-            );
-            let children = stack.pop(rule.rhs.len());
-            debug_glr!(
-                "  Popped {} children, stack now has {} nodes",
-                children.len(),
-                stack.nodes.len()
-            );
-
-            // Create new subtree for the reduction
-            // For epsilon reductions (empty RHS), use lookahead_end as the position
-            let byte_range = if let (Some(first), Some(last)) = (children.first(), children.last())
-            {
-                // Normal: span from first child start to last child end
-                first.node.byte_range.start..last.node.byte_range.end
-            } else {
-                // Epsilon: zero-width span at the current lookahead end
-                lookahead_end..lookahead_end
-            };
-
-            let node = SubtreeNode {
-                symbol_id: rule.lhs,
-                is_error: false,
-                byte_range,
-            };
-
-            // Apply field mappings to children
-            let children_with_fields = if rule.fields.is_empty() {
-                // No fields, use FIELD_NONE for all children
-                children
-                    .into_iter()
-                    .map(crate::subtree::ChildEdge::new_without_field)
-                    .collect()
-            } else {
-                // Apply field mappings based on rule.fields
-                let mut result = Vec::with_capacity(children.len());
-                for (idx, child) in children.into_iter().enumerate() {
-                    // Find field ID for this child position
-                    let field_id = rule
-                        .fields
-                        .iter()
-                        .find(|(_, pos)| *pos == idx)
-                        .map(|(field_id, _)| field_id.0)
-                        .unwrap_or(crate::subtree::FIELD_NONE);
-
-                    result.push(crate::subtree::ChildEdge::new(child, field_id));
-                }
-                result
-            };
-
-            // Check if this rule has precedence (static or dynamic)
-            let dynamic_prec = match &rule.precedence {
-                Some(adze_ir::PrecedenceKind::Dynamic(prec)) => *prec as i32,
-                Some(adze_ir::PrecedenceKind::Static(prec)) => *prec as i32, // Add support for static precedence
-                None => 0,
-            };
-
-            let subtree = Arc::new(Subtree::with_dynamic_prec_and_fields(
-                node,
-                children_with_fields,
-                dynamic_prec,
-            ));
-
-            // Look up goto state for the nonterminal after reduction
-            let current_state = stack.current_state();
-            if let Some(new_state) = self.goto_next_state(current_state, rule.lhs) {
-                debug_glr!(
-                    "  GOTO: state {} -> state {} for symbol {}",
-                    current_state.0,
-                    new_state.0,
-                    rule.lhs.0
-                );
-                stack.push(new_state, subtree);
-            } else {
-                debug_glr!(
-                    "  ERROR: No GOTO found for symbol {} from state {}",
-                    rule.lhs.0,
-                    current_state.0
-                );
-                // Can't continue with this reduction path
-            }
-        } else {
-            debug_glr!("  ERROR: Rule {} not found in grammar", rule_id.0);
+    ) -> Option<()> {
+        // Rule IDs index the grammar in table order. Multiple rules may
+        // legitimately share the same production metadata slot.
+        let rule = self.grammar.rule_by_id(rule_id)?;
+        let entry = self.table.rules.get(usize::from(rule_id.0))?;
+        let width = match rule.rhs.as_slice() {
+            [Symbol::Epsilon] => 0,
+            rhs if self.can_reduce(stack, rule).ok()? => rhs.len(),
+            _ => return None,
+        };
+        if entry.lhs != rule.lhs || usize::from(entry.rhs_len) != width {
+            return None;
         }
+        let base = *stack.states.iter().rev().nth(width)?;
+        let next = self.goto_next_state(base, rule.lhs)?;
+        let children = stack.pop(width);
+
+        // Create new subtree for the reduction
+        // For epsilon reductions (empty RHS), use lookahead_end as the position
+        let byte_range = if let (Some(first), Some(last)) = (children.first(), children.last()) {
+            // Normal: span from first child start to last child end
+            first.node.byte_range.start..last.node.byte_range.end
+        } else {
+            // Epsilon: zero-width span at the current lookahead end
+            lookahead_end..lookahead_end
+        };
+
+        let node = SubtreeNode {
+            symbol_id: rule.lhs,
+            is_error: false,
+            byte_range,
+        };
+
+        // Apply field mappings to children
+        let children_with_fields = if rule.fields.is_empty() {
+            // No fields, use FIELD_NONE for all children
+            children
+                .into_iter()
+                .map(crate::subtree::ChildEdge::new_without_field)
+                .collect()
+        } else {
+            // Apply field mappings based on rule.fields
+            let mut result = Vec::with_capacity(children.len());
+            for (idx, child) in children.into_iter().enumerate() {
+                // Find field ID for this child position
+                let field_id = rule
+                    .fields
+                    .iter()
+                    .find(|(_, pos)| *pos == idx)
+                    .map(|(field_id, _)| field_id.0)
+                    .unwrap_or(crate::subtree::FIELD_NONE);
+
+                result.push(crate::subtree::ChildEdge::new(child, field_id));
+            }
+            result
+        };
+
+        // Check if this rule has precedence (static or dynamic)
+        let dynamic_prec = match &rule.precedence {
+            Some(adze_ir::PrecedenceKind::Dynamic(prec)) => *prec as i32,
+            Some(adze_ir::PrecedenceKind::Static(prec)) => *prec as i32, // Add support for static precedence
+            None => 0,
+        };
+
+        let subtree = Arc::new(Subtree::with_dynamic_prec_and_fields(
+            node,
+            children_with_fields,
+            dynamic_prec,
+        ));
+
+        stack.push(next, subtree);
+        Some(())
     }
 
     /// Merge stacks that have reached the same state
@@ -1502,14 +1463,14 @@ impl GLRParser {
                     );
                     best_stack_idx = stack_idx;
                 }
-                CompareResult::Tie => {
+                CompareResult::Tie
                     if ambiguity::precedes(
                         &self.stacks[stack_idx].nodes[0],
                         &self.stacks[best_stack_idx].nodes[0],
-                    ) {
-                        best_stack_idx = stack_idx;
-                        reason = SelectionReason::StableStructuralTieBreak;
-                    }
+                    ) =>
+                {
+                    best_stack_idx = stack_idx;
+                    reason = SelectionReason::StableStructuralTieBreak;
                 }
                 _ => {}
             }
