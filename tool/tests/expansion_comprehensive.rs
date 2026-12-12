@@ -878,7 +878,7 @@ fn test_invalid_named_field_is_not_omitted_from_a_valid_prefix() {
     );
     assert!(
         matches!(err, adze_tool::ToolError::GrammarValidation { reason }
-        if reason.contains("Empty patterns") && reason.contains("value"))
+        if reason.contains("Empty patterns") && reason.contains("Pair_value"))
     );
 }
 
