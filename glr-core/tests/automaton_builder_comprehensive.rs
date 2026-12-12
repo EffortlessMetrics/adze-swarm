@@ -841,3 +841,41 @@ fn nested_nonterminals_in_metadata() {
         "nonterminal_to_index must contain 'outer'"
     );
 }
+
+#[test]
+fn test_forward_token_and_external_declarations_shift_both_inputs() {
+    let grammar = GrammarBuilder::new("forward")
+        .rule("ROOT", vec!["WORD", "indent"])
+        .token("WORD", "[a-z]+")
+        .external("indent")
+        .start("ROOT")
+        .try_build()
+        .unwrap();
+    let table = build_table(&grammar);
+    let word = tok_id(&grammar, "WORD");
+    let indent = grammar.externals[0].symbol_id;
+    let [Action::Shift(after_word)] = table.actions(table.initial_state, word) else {
+        panic!("forward token must be shiftable");
+    };
+    assert!(matches!(
+        table.actions(*after_word, indent),
+        [Action::Shift(_)]
+    ));
+    let forest = adze_glr_core::Driver::new(&table)
+        .parse_tokens([(u32::from(word.0), 0, 3), (u32::from(indent.0), 3, 4)])
+        .unwrap();
+    let view = forest.view();
+    let &[root] = view.roots() else {
+        panic!("expected one ROOT")
+    };
+    assert_eq!(
+        view.kind(root),
+        u32::from(grammar.find_symbol_by_name("ROOT").unwrap().0)
+    );
+    let &[first, second] = view.best_children(root) else {
+        panic!("expected both terminals")
+    };
+    assert_eq!(view.kind(first), u32::from(word.0));
+    assert_eq!(view.kind(second), u32::from(indent.0));
+    assert_eq!((view.span(root).start, view.span(root).end), (0, 4));
+}
