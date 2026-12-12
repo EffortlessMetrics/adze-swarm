@@ -751,10 +751,28 @@ fn document_start_symbol(
     language: &'static crate::pure_parser::TSLanguage,
     table: &adze_glr_core::ParseTable,
 ) -> adze_ir::SymbolId {
-    table
-        .grammar
-        .document_start_symbol
-        .unwrap_or_else(|| public_symbol_id_for_index(language, table.start_symbol.0))
+    // Checked producers supply both roles. Bare ABI documents historically
+    // use source_file when present, even when the parser accepts its child.
+    let root = table.grammar.document_start_symbol.unwrap_or_else(|| {
+        table
+            .symbol_metadata
+            .iter()
+            .find(|meta| {
+                !meta.is_terminal
+                    && meta.name == "source_file"
+                    && table.rules.iter().any(|rule| rule.lhs == meta.symbol_id)
+            })
+            .map_or(table.start_symbol, |meta| meta.symbol_id)
+    });
+    // Standalone materializers may pass an execution-aligned table. Resolve
+    // through the column, never by interpreting a public ID as an index.
+    if !language.public_symbol_map.is_null()
+        && let Some(column) = table.symbol_to_index.get(&root)
+        && let Ok(index) = u16::try_from(*column)
+    {
+        return public_symbol_id_for_index(language, index);
+    }
+    root
 }
 
 #[cfg(feature = "pure-rust")]

@@ -79,7 +79,8 @@ fn decode_alias_sequences(
 /// Decode a raw legacy ParseTable.
 ///
 /// A native ABI language has no authoritative start field. This compatibility
-/// entrypoint retains historical inference; checked generated entrypoints use
+/// entrypoint infers the execution start from the accepting GOTO when unique,
+/// then falls back to declared nonterminal names. Checked generated entrypoints use
 /// `NativeLanguageIdentityV1` and never invoke that inference.
 pub fn decode_parse_table(lang: &'static TSLanguage) -> ParseTable {
     decode_parse_table_inner(lang, None)
@@ -134,8 +135,6 @@ fn decode_parse_table_inner(
     let field_names: Vec<String> = grammar.fields.values().cloned().collect();
     grammar.extras = extras.clone();
     let alias_sequences = decode_alias_sequences(lang, &index_to_symbol);
-    let start_symbol = explicit_start.unwrap_or_else(|| select_start_symbol(lang, tcols, &rules));
-    grammar.set_start_symbol(start_symbol);
 
     let mut table = ParseTable {
         action_table,
@@ -149,7 +148,7 @@ fn decode_parse_table_inner(
         nonterminal_to_index,
         goto_indexing: adze_glr_core::GotoIndexing::NonterminalMap,
         eof_symbol,
-        start_symbol,
+        start_symbol: explicit_start.unwrap_or(SymbolId(0)),
         rules,
         grammar,
         initial_state: StateId(0),
@@ -164,6 +163,10 @@ fn decode_parse_table_inner(
         field_map,
     };
 
+    if explicit_start.is_none() {
+        table.start_symbol = infer_legacy_start(&table);
+    }
+    table.grammar.set_start_symbol(table.start_symbol);
     table.detect_goto_indexing();
     table
 }
@@ -563,67 +566,59 @@ fn decode_lex_modes(lang: &TSLanguage) -> Vec<LexMode> {
         .collect()
 }
 
-fn select_start_symbol(lang: &TSLanguage, tcols: usize, rules: &[ParseRule]) -> SymbolId {
-    let is_nt = |sym: SymbolId| sym.0 as usize >= tcols;
-    let lhs_symbols: BTreeSet<SymbolId> = rules.iter().map(|r| r.lhs).collect();
-    let nt_symbols: Vec<_> = lhs_symbols.into_iter().filter(|s| is_nt(*s)).collect();
-    let start = if nt_symbols.is_empty() {
-        SymbolId((tcols + 1) as u16)
-    } else if let Some(source_file) = nt_symbols
+/// Only a bare ABI table lacks the producer's explicit start identity.
+/// Its GOTO rows are still dense here, with zero encoding an absent entry.
+/// Rule LHSs, metadata IDs and the returned start are all public symbols.
+fn infer_legacy_start(table: &ParseTable) -> SymbolId {
+    let initial = table.goto_table.get(usize::from(table.initial_state.0));
+    let mut accepting = table
+        .symbol_metadata
         .iter()
-        .filter(|s| symbol_name(lang, **s).as_deref() == Some("source_file"))
-        .min_by_key(|s| s.0)
-        .copied()
+        .enumerate()
+        .filter_map(|(column, meta)| {
+            if meta.is_terminal {
+                return None;
+            }
+            let &target = initial?.get(column)?;
+            (target.0 != 0
+                && table
+                    .actions(target, table.eof_symbol)
+                    .contains(&Action::Accept))
+            .then_some(meta.symbol_id)
+        });
+    if let Some(start) = accepting.next()
+        && accepting.next().is_none()
     {
-        // Generated grammars always name the augmented start rule
-        // `source_file`; it is the canonical document root regardless of
-        // how the remaining nonterminals are ordered.
-        source_file
-    } else {
-        let fallback = nt_symbols
-            .first()
-            .copied()
-            .unwrap_or(SymbolId((tcols + 1) as u16));
-        let meaningful = nt_symbols
-            .iter()
-            .filter(|s| is_meaningful_start_symbol(lang, **s))
-            .min_by_key(|s| s.0)
-            .copied();
-
-        meaningful.unwrap_or_else(|| {
-            nt_symbols
-                .iter()
-                .max_by_key(|s| s.0)
-                .copied()
-                .unwrap_or(fallback)
-        })
-    };
-
-    debug_assert_ne!(start, SymbolId(0), "start_symbol cannot be ERROR(0)");
-    start
-}
-
-/// Resolve a rule LHS to its generated name. Decoded rule LHS values are
-/// table column indices, and `symbol_names` is indexed by column, so the
-/// lookup is direct. (Document roots use public symbol ids instead; the
-/// two spaces must not be mixed.)
-fn symbol_name(lang: &TSLanguage, symbol: SymbolId) -> Option<String> {
-    let column = symbol.0 as usize;
-    if column >= lang.symbol_count as usize {
-        return None;
+        return start;
     }
 
-    let name_ptr = unsafe { lang.symbol_names.add(column).as_ref() }?;
-
-    // SAFETY: `*name_ptr` is a pointer to a null-terminated C string per TSLanguage contract.
-    let name = unsafe { CStr::from_ptr(*name_ptr as *const c_char) };
-    name.to_str().ok().map(ToOwned::to_owned)
-}
-
-fn is_meaningful_start_symbol(lang: &TSLanguage, symbol: SymbolId) -> bool {
-    symbol_name(lang, symbol)
-        .map(|name| !name.contains("repeat") && !name.starts_with('_'))
-        .unwrap_or(true)
+    // Some legacy tables expose only fragments of the automaton. Preserve
+    // their name-based fallback, looking up names by column exactly once.
+    let lhs: BTreeSet<_> = table.rules.iter().map(|rule| rule.lhs).collect();
+    let mut meaningful = None;
+    let mut fallback = None;
+    for meta in &table.symbol_metadata {
+        if meta.is_terminal || !lhs.contains(&meta.symbol_id) {
+            continue;
+        }
+        if meta.name == "source_file" {
+            return meta.symbol_id;
+        }
+        if !meta.name.starts_with('_') && !meta.name.contains("repeat") {
+            meaningful.get_or_insert(meta.symbol_id);
+        }
+        fallback = Some(meta.symbol_id);
+    }
+    meaningful
+        .or(fallback)
+        .or_else(|| {
+            table
+                .symbol_metadata
+                .iter()
+                .find(|meta| !meta.is_terminal)
+                .map(|meta| meta.symbol_id)
+        })
+        .unwrap_or(SymbolId(0))
 }
 
 /// Decode a TSParseAction into our Action enum
@@ -769,6 +764,21 @@ mod tests {
             rules: SPARSE_RULES.as_ptr(),
             rule_count: 2,
         }))
+    }
+
+    #[test]
+    fn test_legacy_partial_table_falls_back_to_the_public_rule_id() {
+        // One reduction, no accepting transition, and a nonterminal ID
+        // numerically below the terminal count.
+        static IDS: [u16; 3] = [0, 93, 1];
+        let language = Box::leak(Box::new(TSLanguage {
+            public_symbol_map: IDS.as_ptr(),
+            ..*sparse_language()
+        }));
+        let table = decode_parse_table(language);
+        assert_eq!(table.start_symbol, SymbolId(1));
+        assert_eq!(table.grammar.explicit_start_symbol(), Some(SymbolId(1)));
+        assert_eq!(table.rules[0].lhs, table.start_symbol);
     }
 
     #[test]
