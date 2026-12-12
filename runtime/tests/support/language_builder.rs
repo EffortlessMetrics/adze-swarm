@@ -200,8 +200,8 @@ pub fn normalize_table_for_ts(table: &mut ParseTable) {
     }
 }
 
-/// Build a stable action set and return a flat parse_table (indices into `ts_actions`)
-/// GLR cells may contain multiple actions; we export the first one to the TS surface.
+/// Build the dense ABI table. Only terminal columns index the action pool.
+/// Nonterminal columns store GOTO target state IDs directly.
 pub fn encode_actions(parse_table: &ParseTable) -> (Vec<TSParseAction>, Vec<u16>) {
     // 0 = Error
     let mut ts_actions: Vec<TSParseAction> = vec![TSParseAction {
@@ -234,6 +234,13 @@ pub fn encode_actions(parse_table: &ParseTable) -> (Vec<TSParseAction>, Vec<u16>
 
     for s in 0..parse_table.state_count {
         for c in 0..parse_table.index_to_symbol.len() {
+            if c >= parse_table.token_count + parse_table.external_token_count {
+                // The fixture's normalized GOTO rows use the same dense columns.
+                // A missing transition has value zero in the encoded table.
+                let next = parse_table.goto_table[s][c].0;
+                flat.push(if next == u16::MAX { 0 } else { next });
+                continue;
+            }
             let cell = parse_table
                 .action_table
                 .get(s)
