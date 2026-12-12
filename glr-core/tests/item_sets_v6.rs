@@ -304,9 +304,9 @@ fn closure_terminal_kernel_unchanged() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(99));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     let before = set.items.len();
     set.closure(&g, &ff).unwrap();
     assert_eq!(set.items.len(), before, "terminal-only kernel adds nothing");
@@ -323,9 +323,9 @@ fn closure_adds_items_for_nonterminal() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     assert!(set.items.len() >= 2, "closure of S→·A must add A→·x");
 }
@@ -342,9 +342,9 @@ fn closure_double_chain_expands_fully() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     // S→·A, A→·B, B→·y
     assert!(
@@ -366,9 +366,9 @@ fn closure_multiple_alternatives() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     // S→·A, A→·x, A→·y
     assert!(
@@ -388,9 +388,9 @@ fn closure_recursive_rule_does_not_diverge() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     // Must terminate — BTreeSet prevents infinite expansion
     assert!(!set.items.is_empty());
@@ -406,9 +406,9 @@ fn closure_returns_ok() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     assert!(set.closure(&g, &ff).is_ok(), "closure should succeed");
 }
 
@@ -423,9 +423,9 @@ fn closure_idempotent() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     let after_first = set.items.len();
     set.closure(&g, &ff).unwrap();
@@ -449,10 +449,10 @@ fn closure_with_follow_context() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
 
     let start = g.start_symbol().unwrap();
-    let rule = &g.get_rules_for_symbol(start).unwrap()[0];
+    let start_id = g.rule_ids_for_symbol(start)[0];
     let b_sym = g.find_symbol_by_name("b").unwrap();
     let mut set = ItemSet::new(StateId(0));
-    set.add_item(LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0)));
+    set.add_item(LRItem::new(start_id, 0, SymbolId(0)));
     set.closure(&g, &ff).unwrap();
     // At least one closure item should have lookahead == b
     let has_b_la = set.items.iter().any(|i| i.lookahead == b_sym);

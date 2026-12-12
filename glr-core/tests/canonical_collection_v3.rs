@@ -396,7 +396,7 @@ fn closure_reduce_items_at_end_of_rule() {
         for item in &set.items {
             if item.is_reduce_item(&g) {
                 // Reduce items have dot at end; position >= rhs length
-                if let Some(rule) = g.all_rules().find(|r| r.production_id.0 == item.rule_id.0) {
+                if let Some(rule) = g.rule_by_id(item.rule_id) {
                     assert!(
                         item.position >= rule.rhs.len(),
                         "reduce item must have dot at end"

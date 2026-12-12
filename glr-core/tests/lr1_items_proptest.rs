@@ -289,9 +289,9 @@ proptest! {
 #[test]
 fn dot_position_bounded_by_rhs_len() {
     let grammar = grammar_s_to_a();
-    for rule in grammar.all_rules() {
+    for (id, rule) in grammar.all_rules_with_ids() {
         for pos in 0..=rule.rhs.len() {
-            let item = LRItem::new(RuleId(rule.production_id.0), pos, SymbolId(0));
+            let item = LRItem::new(id, pos, SymbolId(0));
             // pos <= rhs.len() is valid (reduce position at end)
             assert!(item.position <= rule.rhs.len());
         }
@@ -838,12 +838,12 @@ fn two_alt_canonical_no_dupes() {
 #[test]
 fn reduce_item_at_rhs_end_for_all_rules() {
     let grammar = grammar_left_recursive();
-    for rule in grammar.all_rules() {
-        let item = LRItem::new(RuleId(rule.production_id.0), rule.rhs.len(), SymbolId(0));
+    for (id, rule) in grammar.all_rules_with_ids() {
+        let item = LRItem::new(id, rule.rhs.len(), SymbolId(0));
         assert!(
             item.is_reduce_item(&grammar),
             "item at end of rule {} should be reduce",
-            rule.production_id.0,
+            id.0,
         );
     }
 }
@@ -855,15 +855,15 @@ fn reduce_item_at_rhs_end_for_all_rules() {
 #[test]
 fn shift_items_have_next_symbol() {
     let grammar = grammar_left_recursive();
-    for rule in grammar.all_rules() {
+    for (id, rule) in grammar.all_rules_with_ids() {
         if rule.rhs.is_empty() {
             continue;
         }
-        let item = LRItem::new(RuleId(rule.production_id.0), 0, SymbolId(0));
+        let item = LRItem::new(id, 0, SymbolId(0));
         assert!(
             item.next_symbol(&grammar).is_some(),
             "item at pos 0 of non-empty rule {} should have next_symbol",
-            rule.production_id.0,
+            id.0,
         );
     }
 }

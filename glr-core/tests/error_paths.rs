@@ -262,14 +262,10 @@ fn no_start_symbol_automaton_errors() {
 // 5. Invalid symbol IDs in grammar rules
 // ════════════════════════════════════════════════════════════════════
 
-#[test]
-fn max_symbol_id_does_not_overflow() {
-    // Use symbol IDs near u16::MAX to test overflow handling.
-    // Grammar::normalize() or FirstFollowSets::compute() may overflow
-    // when allocating auxiliary symbols at max_existing_id + 1000.
+fn high_symbol_grammar(a: SymbolId) -> Grammar {
     let mut grammar = Grammar::new("overflow".into());
-    let s = SymbolId(65530);
-    let a = SymbolId(65531);
+    let s = SymbolId(a.0 - 1);
+    grammar.set_start_symbol(s);
     grammar.tokens.insert(
         a,
         Token {
@@ -291,53 +287,44 @@ fn max_symbol_id_does_not_overflow() {
         }],
     );
 
-    // compute() internally clones and normalizes, which may panic with overflow.
-    // build_lr1_automaton also uses checked_add for EOF assignment.
-    // Either a panic or an Err is acceptable; silent corruption is not.
-    let result = std::panic::catch_unwind(|| {
-        let ff = FirstFollowSets::compute(&grammar)?;
-        build_lr1_automaton(&grammar, &ff)
-    });
-    assert!(
-        result.is_err() || result.unwrap().is_err(),
-        "symbol IDs near u16::MAX should cause overflow error or panic"
-    );
+    grammar
 }
 
 #[test]
 fn symbol_id_at_boundary_still_works() {
-    // Moderate but high symbol IDs: should still succeed
-    let mut grammar = Grammar::new("high_ids".into());
-    let s = SymbolId(1000);
-    let a = SymbolId(1001);
-    grammar.tokens.insert(
-        a,
-        Token {
-            name: "a".into(),
-            pattern: TokenPattern::String("a".into()),
-            fragile: false,
-        },
-    );
-    grammar.rule_names.insert(s, "S".into());
-    grammar.rules.insert(
-        s,
-        vec![Rule {
-            lhs: s,
-            rhs: vec![Symbol::Terminal(a)],
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-            production_id: ProductionId(0),
-        }],
-    );
+    // With no normalization helpers needed, only EOF and the augmented
+    // start require additional IDs. The original 65531 case has room.
+    for token in [1001, 65531, u16::MAX - 2] {
+        let a = SymbolId(token);
+        let grammar = high_symbol_grammar(a);
+        let ff = FirstFollowSets::compute(&grammar).unwrap();
+        let table = build_lr1_automaton(&grammar, &ff).unwrap();
+        assert_eq!(table.eof_symbol, SymbolId(token + 1));
+        assert_eq!(table.start_symbol, SymbolId(token - 1));
+        let [Action::Shift(next)] = table.actions(table.initial_state, a) else {
+            panic!("expected a shift for terminal {token}");
+        };
+        assert_eq!(
+            table.actions(*next, table.eof_symbol),
+            [Action::Reduce(RuleId(0))]
+        );
+    }
+}
 
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let result = build_lr1_automaton(&grammar, &ff);
-    assert!(
-        result.is_ok(),
-        "moderate symbol IDs should work: {:?}",
-        result.err()
-    );
+#[test]
+fn max_symbol_id_does_not_overflow() {
+    for (token, failing_step) in [(u16::MAX - 1, "Augmented start"), (u16::MAX, "EOF")] {
+        let grammar = high_symbol_grammar(SymbolId(token));
+        let ff = FirstFollowSets::compute(&grammar).unwrap();
+        assert!(
+            matches!(
+                build_lr1_automaton(&grammar, &ff),
+                Err(GLRError::StateMachine(message))
+                    if message.contains(failing_step) && message.contains("overflow")
+            ),
+            "expected a typed overflow while assigning {failing_step}"
+        );
+    }
 }
 
 // ════════════════════════════════════════════════════════════════════

@@ -641,10 +641,9 @@ fn prec_unknown_token_returns_none() {
 fn prec_rule_precedence_from_grammar() {
     let g = expr_grammar_with_prec();
     let resolver = StaticPrecedenceResolver::from_grammar(&g);
-    let has_rule_prec = g.all_rules().any(|r| {
-        let rid = RuleId(r.production_id.0);
-        resolver.rule_precedence(rid).is_some()
-    });
+    let has_rule_prec = g
+        .all_rules_with_ids()
+        .any(|(rid, _)| resolver.rule_precedence(rid).is_some());
     assert!(
         has_rule_prec,
         "grammar should have at least one rule with precedence"
@@ -1203,10 +1202,9 @@ fn integration_static_resolver_matches_advanced() {
     let static_plus = static_resolver.token_precedence(plus_id);
     assert!(static_plus.is_some());
 
-    let has_rule_prec = g.all_rules().any(|r| {
-        let rid = RuleId(r.production_id.0);
-        static_resolver.rule_precedence(rid).is_some()
-    });
+    let has_rule_prec = g
+        .all_rules_with_ids()
+        .any(|(rid, _)| static_resolver.rule_precedence(rid).is_some());
     assert!(has_rule_prec);
 }
 

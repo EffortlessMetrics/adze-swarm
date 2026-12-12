@@ -116,6 +116,7 @@ fn arb_small_grammar() -> impl Strategy<Value = Grammar> {
                     prod_counter += 1;
                 }
             }
+            g.set_start_symbol(SymbolId(NT_BASE));
             g
         })
     })
@@ -281,7 +282,7 @@ fn augmented_initial_state_has_augmented_start_item() {
     let initial = &col.sets[0];
     // The initial state should contain an item whose rule_id corresponds to S' → S
     let has_augmented = initial.items.iter().any(|item| {
-        if let Some(r) = g.all_rules().find(|r| r.production_id.0 == item.rule_id.0) {
+        if let Some(r) = g.rule_by_id(item.rule_id) {
             r.lhs == s_prime
         } else {
             false
@@ -309,10 +310,7 @@ fn augmented_initial_item_lookahead_is_eof() {
     let aug_items: Vec<_> = initial
         .items
         .iter()
-        .filter(|item| {
-            g.all_rules()
-                .any(|r| r.production_id.0 == item.rule_id.0 && r.lhs == s_prime)
-        })
+        .filter(|item| g.rule_by_id(item.rule_id).is_some_and(|r| r.lhs == s_prime))
         .collect();
     assert!(!aug_items.is_empty());
     for item in &aug_items {
@@ -411,7 +409,7 @@ fn left_recursive_has_self_referential_items() {
     // At least one state should have an item referencing E on the RHS
     let has_self_ref = col.sets.iter().any(|set| {
         set.items.iter().any(|item| {
-            if let Some(r) = g.all_rules().find(|r| r.production_id.0 == item.rule_id.0) {
+            if let Some(r) = g.rule_by_id(item.rule_id) {
                 r.rhs.contains(&Symbol::NonTerminal(e)) && r.lhs == e
             } else {
                 false
@@ -458,7 +456,7 @@ fn right_recursive_has_self_referential_items() {
 
     let has_self_ref = col.sets.iter().any(|set| {
         set.items.iter().any(|item| {
-            if let Some(r) = g.all_rules().find(|r| r.production_id.0 == item.rule_id.0) {
+            if let Some(r) = g.rule_by_id(item.rule_id) {
                 r.rhs.contains(&Symbol::NonTerminal(e)) && r.lhs == e
             } else {
                 false
@@ -480,11 +478,11 @@ fn closure_on_terminal_only_rule_no_expansion() {
     let mut g = simple_grammar();
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
     let s = SymbolId(NT_BASE);
-    let start_rules = g.get_rules_for_symbol(s).unwrap();
+    let start_rules = g.rule_ids_for_symbol(s);
 
     let mut set = ItemSet::new(StateId(0));
-    for r in start_rules {
-        set.add_item(LRItem::new(RuleId(r.production_id.0), 0, SymbolId(0)));
+    for id in start_rules {
+        set.add_item(LRItem::new(id, 0, SymbolId(0)));
     }
     let before = set.items.len();
     set.closure(&g, &ff).unwrap();
@@ -501,11 +499,11 @@ fn closure_on_nonterminal_expands() {
     let mut g = two_nt_grammar();
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
     let s = SymbolId(NT_BASE);
-    let start_rules = g.get_rules_for_symbol(s).unwrap();
+    let start_rules = g.rule_ids_for_symbol(s);
 
     let mut set = ItemSet::new(StateId(0));
-    for r in start_rules {
-        set.add_item(LRItem::new(RuleId(r.production_id.0), 0, SymbolId(0)));
+    for id in start_rules {
+        set.add_item(LRItem::new(id, 0, SymbolId(0)));
     }
     let before = set.items.len();
     set.closure(&g, &ff).unwrap();
@@ -520,11 +518,11 @@ fn closure_idempotent() {
     let mut g = left_recursive_grammar();
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
     let e = SymbolId(NT_BASE);
-    let start_rules = g.get_rules_for_symbol(e).unwrap();
+    let start_rules = g.rule_ids_for_symbol(e);
 
     let mut set = ItemSet::new(StateId(0));
-    for r in start_rules {
-        set.add_item(LRItem::new(RuleId(r.production_id.0), 0, SymbolId(0)));
+    for id in start_rules {
+        set.add_item(LRItem::new(id, 0, SymbolId(0)));
     }
     set.closure(&g, &ff).unwrap();
     let after_first: BTreeSet<_> = set.items.clone();
@@ -537,21 +535,17 @@ proptest! {
 
     #[test]
     fn closure_idempotent_random(mut g in arb_small_grammar()) {
-        let ff = match FirstFollowSets::compute_normalized(&mut g) {
-            Ok(ff) => ff,
-            Err(_) => return Ok(()),
-        };
-        if let Some(start) = g.start_symbol()
-            && let Some(rules) = g.get_rules_for_symbol(start) {
-                let mut set = ItemSet::new(StateId(0));
-                for r in rules {
-                    set.add_item(LRItem::new(RuleId(r.production_id.0), 0, SymbolId(0)));
-                }
-                let _ = set.closure(&g, &ff);
-                let snapshot: BTreeSet<_> = set.items.clone();
-                let _ = set.closure(&g, &ff);
-                prop_assert_eq!(set.items, snapshot, "closure must be idempotent");
-            }
+        let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
+        let start = g.start_symbol().expect("generated grammar declares N0");
+        let mut set = ItemSet::new(StateId(0));
+        for id in g.rule_ids_for_symbol(start) {
+            set.add_item(LRItem::new(id, 0, SymbolId(0)));
+        }
+        prop_assert!(!set.items.is_empty());
+        set.closure(&g, &ff).unwrap();
+        let snapshot = set.items.clone();
+        set.closure(&g, &ff).unwrap();
+        prop_assert_eq!(set.items, snapshot, "closure must be idempotent");
     }
 }
 
@@ -565,11 +559,11 @@ fn goto_on_terminal_produces_advanced_position() {
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
     let s = SymbolId(NT_BASE);
     let a = SymbolId(1);
-    let start_rules = g.get_rules_for_symbol(s).unwrap();
+    let start_rules = g.rule_ids_for_symbol(s);
 
     let mut set = ItemSet::new(StateId(0));
-    for r in start_rules {
-        set.add_item(LRItem::new(RuleId(r.production_id.0), 0, SymbolId(0)));
+    for id in start_rules {
+        set.add_item(LRItem::new(id, 0, SymbolId(0)));
     }
     set.closure(&g, &ff).unwrap();
 
@@ -580,7 +574,7 @@ fn goto_on_terminal_produces_advanced_position() {
     );
     // All items in the goto set should have position > 0
     for item in &goto_set.items {
-        if let Some(r) = g.all_rules().find(|r| r.production_id.0 == item.rule_id.0)
+        if let Some(r) = g.rule_by_id(item.rule_id)
             && r.lhs == s
         {
             assert!(
@@ -596,11 +590,11 @@ fn goto_on_absent_symbol_is_empty() {
     let mut g = simple_grammar();
     let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
     let s = SymbolId(NT_BASE);
-    let start_rules = g.get_rules_for_symbol(s).unwrap();
+    let start_rules = g.rule_ids_for_symbol(s);
 
     let mut set = ItemSet::new(StateId(0));
-    for r in start_rules {
-        set.add_item(LRItem::new(RuleId(r.production_id.0), 0, SymbolId(0)));
+    for id in start_rules {
+        set.add_item(LRItem::new(id, 0, SymbolId(0)));
     }
     set.closure(&g, &ff).unwrap();
 
@@ -700,10 +694,9 @@ fn two_nt_grammar_closure_includes_derived_items() {
 
     // Some state should reference the A → b rule
     let has_a_rule = col.sets.iter().any(|set| {
-        set.items.iter().any(|item| {
-            g.all_rules()
-                .any(|r| r.production_id.0 == item.rule_id.0 && r.lhs == big_a)
-        })
+        set.items
+            .iter()
+            .any(|item| g.rule_by_id(item.rule_id).is_some_and(|r| r.lhs == big_a))
     });
     assert!(has_a_rule, "collection should contain items from A → b");
 }
@@ -792,8 +785,7 @@ fn simple_grammar_accept_state_reachable() {
             if !item.is_reduce_item(&g) {
                 return false;
             }
-            g.all_rules()
-                .any(|r| r.production_id.0 == item.rule_id.0 && r.lhs == s)
+            g.rule_by_id(item.rule_id).is_some_and(|r| r.lhs == s)
         })
     });
     assert!(
@@ -813,8 +805,7 @@ fn left_recursive_accept_state_reachable() {
             if !item.is_reduce_item(&g) {
                 return false;
             }
-            g.all_rules()
-                .any(|r| r.production_id.0 == item.rule_id.0 && r.lhs == e)
+            g.rule_by_id(item.rule_id).is_some_and(|r| r.lhs == e)
         })
     });
     assert!(
@@ -991,8 +982,8 @@ fn epsilon_grammar_has_reduce_for_epsilon_rule() {
             if item.position != 0 || !item.is_reduce_item(&g) {
                 return false;
             }
-            g.all_rules()
-                .any(|r| r.production_id.0 == item.rule_id.0 && r.lhs == big_a && r.rhs.is_empty())
+            g.rule_by_id(item.rule_id)
+                .is_some_and(|r| r.lhs == big_a && r.rhs.is_empty())
         })
     });
     assert!(
@@ -1137,20 +1128,14 @@ proptest! {
         let (col, _) = build(&mut g);
         // Rules for the start symbol are always reachable and must produce
         // at least one reduce item somewhere in the collection.
-        if let Some(start) = g.start_symbol()
-            && let Some(rules) = g.get_rules_for_symbol(start) {
-                for r in rules {
-                    let has_reduce = col.sets.iter().any(|set| {
-                        set.items.iter().any(|item| {
-                            item.rule_id.0 == r.production_id.0 && item.is_reduce_item(&g)
-                        })
-                    });
-                    prop_assert!(
-                        has_reduce,
-                        "start rule with production_id {} must have a reduce item",
-                        r.production_id.0
-                    );
-                }
-            }
+        let start = g.start_symbol().expect("generated grammar declares N0");
+        let ids = g.rule_ids_for_symbol(start);
+        prop_assert!(!ids.is_empty());
+        for id in ids {
+            let has_reduce = col.sets.iter().any(|set| {
+                set.items.iter().any(|item| item.rule_id == id && item.is_reduce_item(&g))
+            });
+            prop_assert!(has_reduce, "start rule {} must have a reduce item", id.0);
+        }
     }
 }

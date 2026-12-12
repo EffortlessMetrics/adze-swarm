@@ -264,7 +264,7 @@ fn item_set_reduce_items_have_position_at_rhs_end() {
         for item in &set.items {
             if item.is_reduce_item(&g) {
                 // For non-epsilon rules, position should be at the end
-                if let Some(rule) = g.all_rules().find(|r| r.production_id.0 == item.rule_id.0)
+                if let Some(rule) = g.rule_by_id(item.rule_id)
                     && !rule.rhs.is_empty()
                     && !matches!(rule.rhs[0], adze_ir::Symbol::Epsilon)
                 {
