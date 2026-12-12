@@ -1,5 +1,6 @@
 # Adze Adoption Hardening Plan
 
+Artifact ID: `plans/adze-adoption-hardening/implementation-plan.md`
 Status: active
 Owner: runtime/product
 Created: 2026-05-29

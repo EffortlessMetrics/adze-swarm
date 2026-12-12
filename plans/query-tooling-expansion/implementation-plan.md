@@ -1,5 +1,6 @@
 # Query and Tooling Expansion Plan
 
+Artifact ID: `plans/query-tooling-expansion/implementation-plan.md`
 Status: complete
 Owner: runtime/tooling
 Created: 2026-05-20

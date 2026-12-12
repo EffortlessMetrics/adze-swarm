@@ -1,5 +1,6 @@
 # Toolkit Excellence And Adoption Plan
 
+Artifact ID: `plans/toolkit-excellence/implementation-plan.md`
 Status: complete
 Owner: runtime/product
 Created: 2026-05-18

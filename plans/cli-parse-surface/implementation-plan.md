@@ -1,5 +1,6 @@
 # CLI Parse Surface Hardening Plan
 
+Artifact ID: `plans/cli-parse-surface/implementation-plan.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

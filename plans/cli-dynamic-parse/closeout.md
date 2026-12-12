@@ -1,5 +1,6 @@
 # CLI Dynamic Parse Boundary Closeout
 
+Artifact ID: `plans/cli-dynamic-parse/closeout.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

@@ -1,5 +1,6 @@
 # External Scanner Recovery Hardening Plan
 
+Artifact ID: `plans/external-scanner-recovery/implementation-plan.md`
 Status: complete
 Owner: runtime/diagnostics
 Created: 2026-05-20

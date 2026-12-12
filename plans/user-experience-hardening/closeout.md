@@ -1,5 +1,6 @@
 # User Experience Hardening Closeout
 
+Artifact ID: `plans/user-experience-hardening/closeout.md`
 Status: complete
 Owner: droid-factory
 Closed: 2026-05-20

@@ -1,5 +1,6 @@
 # Adze 0.9.0 Contract Convergence Implementation Plan
 
+Artifact ID: `plans/0.9.0/implementation-plan.md`
 Status: complete
 Owner: Adze maintainers
 Created: 2026-05-12

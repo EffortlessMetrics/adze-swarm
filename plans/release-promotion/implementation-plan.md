@@ -1,5 +1,6 @@
 # Release Promotion Readiness Plan
 
+Artifact ID: `plans/release-promotion/implementation-plan.md`
 Status: complete
 Owner: release/product
 Created: 2026-05-19

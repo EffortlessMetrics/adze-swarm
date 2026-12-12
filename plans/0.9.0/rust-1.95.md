@@ -1,5 +1,6 @@
 # 0.9 Rust 1.95 MSRV Bump
 
+Artifact ID: `plans/0.9.0/rust-1.95.md`
 Status: complete
 Owner: release/toolchain
 Created: 2026-05-14

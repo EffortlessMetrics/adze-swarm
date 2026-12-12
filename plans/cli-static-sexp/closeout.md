@@ -1,5 +1,6 @@
 # CLI Static S-Expression Output Closeout
 
+Artifact ID: `plans/cli-static-sexp/closeout.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

@@ -1,5 +1,6 @@
 # CLI Static S-Expression Output Plan
 
+Artifact ID: `plans/cli-static-sexp/implementation-plan.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

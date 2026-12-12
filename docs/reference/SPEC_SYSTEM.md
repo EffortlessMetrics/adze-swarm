@@ -62,28 +62,68 @@ to begin an otherwise specified, independently testable product repair.
 
 ## Current-v2 bootstrap (#916)
 
-The current-v2 bootstrap is checked in under `.allow/` in advisory/shadow
-posture: `.allow/config.toml` (ledger federation), `.allow/profiles/spec-system.toml`
-(`generation = "current-v2"`, no `roots.goals`, no active-goal requirement),
-`.allow/artifacts/doc-artifacts.toml` (imported from `policy/doc-artifacts.toml`
-with artifact identities preserved), and `.allow/imports/` (legacy goals as
-historical evidence only). Parity is checked by
-`cargo run -p xtask -- check-spec-system --mode blocking` alongside the legacy
-`check-doc-artifacts` and `check-active-goal`, which remain enforced until
-#920. Parity covers every artifact field (not only id/kind/path/status/owner),
-the profile must declare a `support_tiers` root and no root may point at a
-goals directory, and mutable-state keys are rejected under suffixed or cased
-spellings (`head_sha`, `worker_id`, `Branch`, …) as well as exact names.
+Use [cargo-allow 0.2.0 at 0d7c1778b09bbdfeca9d5087acc69b46cbf83602](https://github.com/EffortlessMetrics/cargo-allow/tree/0d7c1778b09bbdfeca9d5087acc69b46cbf83602).
+The local and CI entry point requires Bash, Git, Python 3.11+ and the Rust
+toolchain in `rust-toolchain.toml`. Run from the repository root.
 
-Pinned-tool blocker: the locally installed `cargo-allow 0.1.10` generates the
-legacy profile shape (`.allow/goals/active.toml`, `roots.goals`) and rejects
-the legacy `links_to` ledger field, so it does not implement the adopted
-current-v2 contract. Do not run its `init` in this repository. #916 still
-requires selecting and documenting an exact cargo-allow source commit
-containing the 0.2.0 current-v2 contract before `cargo-allow doctor/check/
-worklist --profile spec-system` can be claimed as proof; the xtask parity
-check above is the interim structural proof, not a cargo-allow receipt.
-Next in dependency order: #917 normative requirement blocks.
+```bash
+python3 scripts/test_spec_system_ledger.py
+scripts/spec-system.sh
+scripts/spec-system.sh explain ADZE-SPEC-0011
+cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
+cargo run -q --locked -p xtask -- check-active-goal --mode blocking
+cargo run -q --locked -p xtask -- check-spec-system --mode blocking
+```
+
+The script fetches the fixed revision into `target/cargo-allow/` and builds
+the binary with `cargo build --locked -p cargo-allow --bin cargo-allow`.
+To reuse a clean local checkout at that revision, set
+`ADZE_CARGO_ALLOW_SOURCE` to its absolute path. The script refuses a
+different revision or an edited checkout. A first build needs Git access
+and the pinned dependencies. It never uses a floating installed tool.
+
+The script runs the following operations with the pinned binary. Read
+`doctor.txt`, `spec-system.json`, `spec-system.md` and
+`spec-system-worklist.json` under `target/cargo-allow/`. An advisory exit
+alone cannot establish that any records were parsed. The wrapper checks
+the returned artifact identities and the support table count.
+
+```bash
+cargo-allow doctor --profile spec-system
+cargo-allow check --profile spec-system --mode audit --format json --output target/cargo-allow/spec-system.json
+cargo-allow check --profile spec-system --mode audit --format markdown --output target/cargo-allow/spec-system.md
+cargo-allow worklist --profile spec-system --format json --output target/cargo-allow/spec-system-worklist.json
+```
+
+The [retained preview](../../.allow/imports/spec-system-init-preview.txt)
+is stdout from `cargo-allow init --profile spec-system --dry-run` at this
+revision in an empty temporary directory on 2026-12-12. It exited 0 and
+wrote no files. The repository has adopted the layout with Adze-specific
+[templates](../templates/) and a current-v2 profile. Preserve the existing
+profile when updating the tool.
+
+### Registering an artifact
+
+1. Update the native `policy/doc-artifacts.toml` registry and its lossless
+   import `.allow/artifacts/doc-artifacts.toml` together. Keep historical IDs
+   stable. Include the ID and creation date in the document itself.
+2. Run `python3 scripts/spec_system_ledger.py --write` and review the diff to
+   `.allow/artifacts/cargo-allow.toml`. Both the profile and federation
+   registry select this derived file. The pinned dialect has one link slot
+   per kind. The view takes the first matching link in registry order, maps
+   completed and implemented statuses to `done`, and distinguishes closeouts
+   from implementation plans. The native registry retains all links,
+   milestones, owners, claims and original statuses.
+3. Run the checks above. The profile is advisory. Review every finding and
+   repair item. The existing xtask controls stay enforced pending verified
+   parity and the #920 cutover. They check the complete imported records
+   and guard against mutable work state. The audit reads document structure
+   only. Product proof still needs the recorded commands and their outcomes.
+
+Legacy goals are excluded from the current graph and imported only as
+historical evidence under `.adze/goals/`. There is no live goal root,
+singleton requirement or active manifest in `.allow/`. #917 owns the
+normative requirement blocks.
 
 ## Legacy migration boundary
 

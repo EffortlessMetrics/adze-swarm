@@ -1,5 +1,6 @@
 # CLI Parse Surface Hardening Closeout
 
+Artifact ID: `plans/cli-parse-surface/closeout.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

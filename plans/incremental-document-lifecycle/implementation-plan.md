@@ -1,5 +1,6 @@
 # Incremental Document Lifecycle Hardening Plan
 
+Artifact ID: `plans/incremental-document-lifecycle/implementation-plan.md`
 Status: complete
 Owner: runtime/incremental
 Created: 2026-05-22

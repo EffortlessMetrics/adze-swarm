@@ -1,5 +1,6 @@
 # Product Proof Result Readiness Plan
 
+Artifact ID: `plans/product-proof-result-readiness/implementation-plan.md`
 Status: complete
 Owner: release/product
 Created: 2026-05-21

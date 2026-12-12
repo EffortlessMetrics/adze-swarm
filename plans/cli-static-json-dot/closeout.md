@@ -1,5 +1,6 @@
 # CLI Static JSON And DOT Output Closeout
 
+Artifact ID: `plans/cli-static-json-dot/closeout.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

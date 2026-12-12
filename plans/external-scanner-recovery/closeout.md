@@ -1,5 +1,6 @@
 # External Scanner Recovery Hardening Closeout
 
+Artifact ID: `plans/external-scanner-recovery/closeout.md`
 Status: complete
 Owner: runtime/diagnostics
 Closed: 2026-05-20

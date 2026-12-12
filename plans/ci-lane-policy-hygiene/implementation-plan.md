@@ -1,5 +1,6 @@
 # CI Lane Policy Hygiene
 
+Artifact ID: `plans/ci-lane-policy-hygiene/implementation-plan.md`
 Status: complete
 Owner: release/ci
 Created: 2026-05-21

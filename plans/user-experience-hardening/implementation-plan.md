@@ -1,5 +1,6 @@
 # User Experience Hardening Plan
 
+Artifact ID: `plans/user-experience-hardening/implementation-plan.md`
 Status: active
 Owner: runtime/product
 Created: 2026-05-20

@@ -1,5 +1,6 @@
 # Visualization No-Panic Burn-Down Plan
 
+Artifact ID: `plans/visualization-no-panic/implementation-plan.md`
 Status: complete
 Owner: tooling/policy
 Created: 2026-06-05

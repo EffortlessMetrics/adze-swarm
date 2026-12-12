@@ -1,5 +1,6 @@
 # CLI Dynamic Parse Boundary Hardening Plan
 
+Artifact ID: `plans/cli-dynamic-parse/implementation-plan.md`
 Status: complete
 Owner: cli/product
 Created: 2026-05-21

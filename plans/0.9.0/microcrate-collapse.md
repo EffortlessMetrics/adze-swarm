@@ -1,5 +1,6 @@
 # 0.9 Microcrate To SRP Submodule Transition Plan
 
+Artifact ID: `plans/0.9.0/microcrate-collapse.md`
 Status: complete
 Owner: release/package
 Created: 2026-05-13

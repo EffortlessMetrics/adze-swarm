@@ -1,5 +1,6 @@
 # 0.9 API Foundation Implementation Plan
 
+Artifact ID: `plans/0.9.0/api-foundation.md`
 Status: complete
 Owner: runtime/api
 Created: 2026-05-13

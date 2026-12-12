@@ -1,0 +1,25 @@
+would create .allow/profiles/spec-system.toml
+would create .allow/artifacts/doc-artifacts.toml
+would create docs/proposals/README.md
+would create docs/specs/README.md
+would create docs/adr/README.md
+would create plans/README.md
+would create .allow/imports/README.md
+would create docs/status/SUPPORT_TIERS.md
+would create docs/templates/proposal.md
+would create docs/templates/spec.md
+would create docs/templates/adr.md
+would create docs/templates/implementation-plan.md
+would create docs/templates/plan-item.md
+would create docs/templates/closeout.md
+would create docs/templates/pr-body.md
+
+next steps:
+  cargo-allow audit                  # inventory current exceptions
+  cargo-allow propose                # preview baseline_debt for exceptions this tree already carries
+  cargo-allow check --mode no-new    # enforce no-new-debt (after the tree is receipted or baselined)
+  cargo-allow capabilities           # inspect sensor claims and exclusions
+  cargo-allow vocabulary             # list finding kinds, evidence prefixes, statuses
+  cargo-allow why --kind <kind> --path <path> --line <line>  # diagnose a finding
+  cargo-allow add --update           # receipt a reviewed exception
+  cargo-allow worklist               # see review-due and stale entries
