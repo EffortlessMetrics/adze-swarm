@@ -431,10 +431,82 @@ fn test_normalize_on_empty_grammar_no_panic() {
 fn test_optimize_then_normalize_chain_grammar() {
     let mut grammar = build_chain_grammar();
     run_optimizer(&mut grammar);
-    let _n = grammar.normalize();
-    // After aggressive inlining, the chain may collapse to zero rules.
-    // normalize should still work without panic.
-    let _ = total_rules(&grammar); // no panic is the assertion
+    let rules = grammar.normalize();
+    let start = grammar.start_symbol().unwrap();
+    assert_eq!(grammar.rule_names[&start], "a");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].lhs, start);
+    let [Symbol::Terminal(number)] = rules[0].rhs.as_slice() else {
+        panic!("expected the chain a -> b -> c -> NUMBER to reduce to a -> NUMBER");
+    };
+    assert_eq!(grammar.tokens[number].name, "NUMBER");
+    grammar.validate().unwrap();
+}
+
+#[test]
+fn test_reused_optimizer_reanalyzes_start_after_id_reuse() {
+    let mut optimizer = GrammarOptimizer::new();
+    let mut chain = build_chain_grammar();
+    let old_candidate = chain.find_symbol_by_name("b").unwrap();
+    optimizer.optimize(&mut chain);
+
+    let mut grammar = GrammarBuilder::new("second")
+        .token("word", "x")
+        .token("unused", "y")
+        .rule("root", vec!["word"])
+        .start("root")
+        .build();
+    assert_eq!(grammar.explicit_start_symbol(), Some(old_candidate));
+    optimizer.optimize(&mut grammar);
+    grammar.try_normalize().unwrap();
+    let start = grammar.start_symbol().unwrap();
+    assert_eq!(grammar.rule_names[&start], "root");
+    assert_eq!(grammar.rules[&start].len(), 1);
+    assert_eq!(grammar.tokens.len(), 1);
+}
+
+#[test]
+fn test_eliminating_unit_rule_keeps_start_alternative_sharing_metadata() {
+    let mut grammar = GrammarBuilder::new("shared")
+        .token("word", "x")
+        .rule("root", vec!["empty"])
+        .rule("root", vec!["word"])
+        .rule("empty", vec![])
+        .start("root")
+        .build();
+    // Keep the nullable target out of simple inlining so unit elimination
+    // sees both start alternatives sharing one metadata slot.
+    grammar.document_start_symbol = grammar.find_symbol_by_name("empty");
+    let start = grammar.start_symbol().unwrap();
+    grammar.rules[&start][1].production_id = grammar.rules[&start][0].production_id;
+    grammar.refresh_production_ids().unwrap();
+    grammar.validate().unwrap();
+    let stats = run_optimizer(&mut grammar);
+    assert_eq!(stats.eliminated_unit_rules, 1);
+    let sets = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let start = grammar.start_symbol().unwrap();
+    let word = grammar.tokens.keys().next().unwrap();
+    assert!(sets.is_nullable(start));
+    assert!(sets.first(start).unwrap().contains(usize::from(word.0)));
+}
+
+#[test]
+fn test_start_unit_rule_retains_all_target_alternatives() {
+    let mut grammar = GrammarBuilder::new("choice")
+        .token("word", "x")
+        .rule("root", vec!["item"])
+        .rule("item", vec!["word"])
+        .rule("item", vec![])
+        .start("root")
+        .build();
+    run_optimizer(&mut grammar);
+    let sets = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let start = grammar.start_symbol().unwrap();
+    let word = grammar.tokens.keys().next().unwrap();
+    assert_eq!(grammar.rule_names[&start], "root");
+    assert!(sets.is_nullable(start));
+    assert!(sets.first(start).unwrap().contains(usize::from(word.0)));
+    assert!(sets.follow(start).unwrap().contains(0));
 }
 
 // ===========================================================================

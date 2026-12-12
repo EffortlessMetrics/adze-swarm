@@ -174,6 +174,10 @@ impl GrammarOptimizer {
 
     /// Analyze the grammar to collect information for optimization
     fn analyze_grammar(&mut self, grammar: &Grammar) {
+        // Candidate IDs belong to one grammar before renumbering. A reused
+        // optimizer must never inline a new start based on stale analysis.
+        *self = Self::new();
+
         // Mark start symbol as used
         if let Some(start_symbol) = grammar.start_symbol() {
             self.used_symbols.insert(start_symbol);
@@ -337,6 +341,32 @@ impl GrammarOptimizer {
             }
         }
 
+        // Resolve a whole non-recursive chain before deleting any rules.
+        // Otherwise a -> b -> c -> TOKEN would leave a -> c with c removed.
+        let mut pending = replacements;
+        let mut replacements = HashMap::<SymbolId, Symbol>::new();
+        let mut chain = Vec::new();
+        for id in grammar.rules.keys() {
+            let Some(mut target) = pending.remove(id) else {
+                continue;
+            };
+            chain.push(*id);
+            while let Symbol::NonTerminal(next) = target {
+                if let Some(resolved) = replacements.get(&next) {
+                    target = resolved.clone();
+                    break;
+                }
+                let Some(replacement) = pending.remove(&next) else {
+                    break;
+                };
+                chain.push(next);
+                target = replacement;
+            }
+            for member in chain.drain(..) {
+                replacements.insert(member, target.clone());
+            }
+        }
+
         // Apply replacements
         for rules in grammar.rules.values_mut() {
             for rule in rules.iter_mut() {
@@ -497,34 +527,36 @@ impl GrammarOptimizer {
         let mut new_rules = Vec::new();
         for unit_rule in unit_rules {
             if let Symbol::NonTerminal(target) = &unit_rule.rhs[0] {
-                if let Some(target_rules) = grammar.get_rules_for_symbol(*target) {
-                    for target_rule in target_rules {
-                        // Skip if this would create a terminal production for the start symbol
-                        if Some(unit_rule.lhs) == start_symbol
-                            && target_rule
-                                .rhs
-                                .iter()
-                                .any(|s| matches!(s, Symbol::Terminal(_)))
-                        {
-                            continue;
-                        }
-
-                        // Create new rule A -> γ
-                        let new_rule = Rule {
-                            lhs: unit_rule.lhs,
-                            rhs: target_rule.rhs.clone(),
-                            precedence: target_rule.precedence.or(unit_rule.precedence),
-                            associativity: target_rule.associativity.or(unit_rule.associativity),
-                            fields: target_rule.fields.clone(),
-                            production_id: self.create_new_production_id(grammar),
-                        };
-                        new_rules.push(new_rule);
-                        eliminated += 1;
-                    }
+                let Some(target_rules) = grammar.get_rules_for_symbol(*target) else {
+                    continue;
+                };
+                // Eliminate the unit rule only if every alternative can be
+                // copied. Skipping just the terminal alternatives changes the
+                // language and can remove the start's last production.
+                if target_rules.is_empty()
+                    || (Some(unit_rule.lhs) == start_symbol
+                        && target_rules
+                            .iter()
+                            .any(|rule| rule.rhs.iter().any(|s| matches!(s, Symbol::Terminal(_)))))
+                {
+                    continue;
+                }
+                for target_rule in target_rules {
+                    // Create new rule A -> γ
+                    let new_rule = Rule {
+                        lhs: unit_rule.lhs,
+                        rhs: target_rule.rhs.clone(),
+                        precedence: target_rule.precedence.or(unit_rule.precedence),
+                        associativity: target_rule.associativity.or(unit_rule.associativity),
+                        fields: target_rule.fields.clone(),
+                        production_id: self.create_new_production_id(grammar),
+                    };
+                    new_rules.push(new_rule);
+                    eliminated += 1;
                 }
                 // Remove the unit rule from the appropriate symbol's rules
                 if let Some(symbol_rules) = grammar.rules.get_mut(&unit_rule.lhs) {
-                    symbol_rules.retain(|r| r.production_id != unit_rule.production_id);
+                    symbol_rules.retain(|r| r != &unit_rule);
                     if symbol_rules.is_empty() {
                         grammar.rules.shift_remove(&unit_rule.lhs);
                     }

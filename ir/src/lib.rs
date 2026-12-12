@@ -898,6 +898,9 @@ impl Grammar {
     /// (before or after helper expansion) exceeds the dense `RuleId`
     /// domain; the grammar is left unchanged.
     ///
+    /// Returns [`GrammarError::UnresolvedSymbol`] when the explicit analysis
+    /// start has no production. Grammars without an explicit start are admitted.
+    ///
     /// Normalization is atomic: every fallible exit leaves the grammar
     /// unchanged, including a late allocation failure after nested
     /// rewrites duplicated demand across helper rules (#1059).
@@ -950,6 +953,17 @@ impl Grammar {
     fn normalize_recording_repeat_fields(
         &mut self,
     ) -> Result<Vec<RepeatFieldOrigin>, GrammarError> {
+        // Expansion rebuilds the map from each rule's lhs. A map key
+        // alone cannot establish that the declared start will survive.
+        if let Some(start) = self.explicit_start_symbol()
+            && self
+                .rules
+                .get(&start)
+                .is_none_or(|rules| rules.iter().all(|rule| rule.lhs != start))
+        {
+            return Err(GrammarError::UnresolvedSymbol(start));
+        }
+
         let mut repeat_fields = Vec::new();
         let repeat_fields_ref = &mut repeat_fields;
         // SymbolId(0) is reserved in occupied_symbol_ids, so helpers never
@@ -1419,12 +1433,8 @@ impl Grammar {
     ///
     /// # Panics
     ///
-    /// Panics only when normalization has no room left: the entire
-    /// non-EOF symbol ID space is occupied and a helper cannot be
-    /// allocated, or no free production slot remains for a helper rule.
-    /// Use [`try_normalize`](Self::try_normalize)
-    /// for the typed-error form; this infallible signature is retained for
-    /// the existing consumer base (#978).
+    /// Panics if [`Self::try_normalize`] returns a grammar error. Call that
+    /// method directly to handle invalid input or exhausted IDs.
     pub fn normalize(&mut self) -> Vec<Rule> {
         self.try_normalize()
             .unwrap_or_else(|error| panic!("grammar normalization failed: {error}"))
