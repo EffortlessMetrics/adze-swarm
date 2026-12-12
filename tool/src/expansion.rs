@@ -516,7 +516,8 @@ impl<'a> Precs<'a> {
 /// 3. Precedence attributes: #[prec], #[prec_left], #[prec_right] → do NOT inline (backward compatibility)
 /// 4. Single-field non-leaf wrapper variants: → do NOT inline (preserves
 ///    reduce/reduce variant identity)
-/// 5. Default: → inline (enables GLR conflict preservation)
+/// 5. A field plus skipped metadata still needs a named node for extraction.
+/// 6. Default: → inline (enables GLR conflict preservation)
 fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
     // Explicit no_inline and precedence share extraction's wrapper policy.
     if variant_has_explicit_wrapper(attrs) {
@@ -536,8 +537,28 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
         return false;
     }
 
-    // Rule 5: Default - inline for GLR support
+    // A multi-field constructor with just one parsed child is neither
+    // a direct token variant nor a multi-child shape. Inlining erases the
+    // constructor identity when extraction unwraps the sole child.
+    if fields.len() > 1
+        && fields
+            .iter()
+            .filter(|field| !is_skipped(field))
+            .take(2)
+            .count()
+            == 1
+    {
+        return false;
+    }
+
     true
+}
+
+fn is_skipped(field: &Field) -> bool {
+    field
+        .attrs
+        .iter()
+        .any(|attr| attr.path() == &syn::parse_quote!(adze::skip))
 }
 
 fn is_single_field_non_leaf_variant(attrs: &[Attribute], fields: &Fields) -> bool {
@@ -728,11 +749,7 @@ fn gen_struct_or_variant(
         .iter()
         .enumerate()
         .filter_map(|(i, field)| {
-            if field
-                .attrs
-                .iter()
-                .any(|attr| attr.path() == &syn::parse_quote!(adze::skip))
-            {
+            if is_skipped(field) {
                 None
             } else {
                 // Check if this is a leaf field with text parameter (operator)
