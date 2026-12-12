@@ -35,6 +35,33 @@ adze build src/grammar.rs
 adze build . --output path/to/artifacts
 ```
 
+### Inspecting a project
+
+Run `adze doctor --path <directory-or-Cargo.toml>` to check local setup.
+On Linux and Windows, the CLI runs the Rust and Cargo version probes in
+the selected project with toolchain auto-install disabled. Each probe
+has a five-second limit and bounded output. Doctor checks compiler
+overrides in the environment, ancestor Cargo configuration and Cargo
+home. It reports an incomplete check for overrides or included config
+files whose effect a PATH-only probe cannot establish.
+
+Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
+It checks the selected package and direct dependency versions, including
+the matching Adze runtime and build tool. It recognizes standalone
+projects and explicit workspace members, and checks the starter's
+`default` → `pure-rust` → `adze/pure-rust` forwarding. More complex
+layouts, inherited values and other profiles can produce an incomplete
+report. No dependency resolution, building or lockfile repair takes place.
+The checks do not establish registry availability, transitive resolution,
+effective compiler flags or parser correctness.
+
+Both output formats use exit code 0 for passed checks, 1 for a known
+setup blocker and 2 for incomplete checks or an internal error. Follow the
+next action on each unsuccessful row. Use `--format json` for the
+`adze.doctor.v1` report.
+
+### Generating parsers
+
 `adze build` works outside a Cargo build script and does not need
 `OUT_DIR`. A directory target builds from its `src/lib.rs` entrypoint
 (`src/main.rs`, then `src/grammar.rs`, are fallbacks); a file target builds

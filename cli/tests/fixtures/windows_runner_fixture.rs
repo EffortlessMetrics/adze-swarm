@@ -342,15 +342,34 @@ fn controller(kind: &str, adze: &Path, directory: &Path) -> Result<u32> {
             .spawn()?,
     );
     wait_pid(&directory.join("sibling.pid"))?;
-    let mut child = ChildGuard(
-        Command::new(adze)
-            .arg("parse")
+    let mut cli = Command::new(adze);
+    let doctor = kind == "doctor";
+    let manifest = directory.join("Cargo.toml");
+    let original = "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n";
+    if doctor {
+        fs::copy(
+            directory.join("bin/cargo.exe"),
+            directory.join("bin/rustc.exe"),
+        )?;
+        fs::write(&manifest, original)?;
+        cli.args(["doctor", "--path"]).arg(directory);
+    } else {
+        cli.arg("parse")
             .arg(&grammar)
             .arg(&input)
-            .args(["--output", "document-json"])
-            .current_dir(directory)
+            .args(["--output", "document-json"]);
+    }
+    let mut child = ChildGuard(
+        cli.current_dir(directory)
             .env("PATH", std::env::join_paths(paths)?)
-            .env(MODE, "leader-holds")
+            .env(
+                MODE,
+                if doctor {
+                    "doctor-holds"
+                } else {
+                    "leader-holds"
+                },
+            )
             .env("DESCENDANT_PID", directory.join("descendant.pid"))
             .env("RUNNER_MANIFEST", directory.join("manifest.txt"))
             .stdin(Stdio::null())
@@ -387,6 +406,12 @@ fn controller(kind: &str, adze: &Path, directory: &Path) -> Result<u32> {
     let status = child.wait_bounded()?;
     if is_console {
         assert_eq!(status, 0xc000013a, "cancellation lost its Windows status");
+    }
+    if doctor {
+        assert_eq!(fs::read_to_string(manifest)?, original);
+        assert!(!directory.join("Cargo.lock").exists());
+        assert!(!directory.join("target").exists());
+    } else if is_console {
         let manifest = PathBuf::from(fs::read_to_string(directory.join("manifest.txt"))?);
         assert!(
             !manifest.parent().unwrap().exists(),
@@ -409,10 +434,15 @@ fn run(args: &[OsString], in_job: bool) -> Result<u32> {
     if let Some(mode) = std::env::var_os(MODE) {
         match mode.to_str().unwrap() {
             "raw" => return raw_cargo(args, in_job),
-            "leader-holds" => {
+            "leader-holds" | "doctor-holds" => {
                 assert!(in_job);
                 retain_console_worker()?;
-                fs::write(env_path("RUNNER_MANIFEST")?, args[3].to_str().unwrap())?;
+                if mode == "doctor-holds" {
+                    assert_eq!(args, [OsString::from("--version")]);
+                    assert!(Path::new("Cargo.toml").is_file());
+                } else {
+                    fs::write(env_path("RUNNER_MANIFEST")?, args[3].to_str().unwrap())?;
+                }
                 descendant(&env_path("DESCENDANT_PID")?, "pipes")?;
                 std::thread::sleep(Duration::from_secs(30));
                 return Ok(0);

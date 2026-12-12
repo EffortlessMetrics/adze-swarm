@@ -26,6 +26,7 @@ dynamic = ["libloading"]
 clap.workspace = true
 adze-tool = { version = "0.10.0", path = "../tool" }
 serde.workspace = true
+semver = "1.0"
 serde_json = { workspace = true, features = ["raw_value"] }
 syn = { workspace = true, features = ["visit"] }
 colored = "3.0"

@@ -273,6 +273,9 @@ class WorkflowWiring(unittest.TestCase):
             "cli/Cargo.toml",
             "cli/src/runner_warden.rs",
             "cli/tests/cli_test.rs",
+            "cli/tests/doctor_cli.rs",
+            "cli/tests/doctor_report.rs",
+            "cli/tests/fixtures/doctor_probe.rs",
             "cli/tests/runner_output_contract.rs",
             "cli/tests/runner_process_contract.rs",
             "cli/tests/runner_linux_signal_contract.rs",
@@ -797,7 +800,7 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(14, len(commands))
+        self.assertEqual(16, len(commands))
         targets = [
             "--test runner_windows_process_contract -- --nocapture",
             "--test runner_windows_output_contract -- --nocapture",
@@ -895,6 +898,20 @@ if mode == "extra_summary": print(summary)
             "--test runner_windows_protocol_contract --test runner_cache_process_contract -- -D warnings"
         )
         self.assertIn(clippy, block)
+
+    def test_doctor_requires_complete_native_suites(self) -> None:
+        for platform, job, python, target, count in [
+            ("Linux", "ci-product-stable", "python3", "", 16),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 15),
+        ]:
+            block = self._job_block(".github/workflows/product-proof.yml", job)
+            for suite, expected in [("doctor_cli", count), ("doctor_report", 12)]:
+                invocation = (
+                    f'{python} scripts/run-required-test.py --label "{platform} {suite}" '
+                    f'--expected-tests {expected} -- cargo test --locked -p adze-cli{target} '
+                    f'--test {suite} -- --format pretty --test-threads=1'
+                )
+                self.assertEqual(1, block.count(invocation), invocation)
 
     def test_windows_guard_requires_all_registry_server_outcomes_and_keeps_the_log(self) -> None:
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
