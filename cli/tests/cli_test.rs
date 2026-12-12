@@ -821,21 +821,33 @@ fn test_init_project_supports_cli_stats_and_check_end_to_end() {
 
     let mut check = cargo_bin_cmd!("adze");
     check
+        .env_remove("RUST_LOG")
         .arg("check")
         .arg(&grammar)
         .assert()
         .success()
+        .stderr(predicate::str::contains("Debug:").not())
         .stdout(predicate::str::contains("Grammar syntax is valid"));
 
     let mut stats = cargo_bin_cmd!("adze");
     stats
+        .env_remove("RUST_LOG")
         .arg("stats")
         .arg(&grammar)
         .assert()
         .success()
+        .stderr(predicate::str::contains("Debug:").not())
         .stdout(predicate::str::contains("Grammar statistics"))
         .stdout(predicate::str::contains("States:"))
         .stdout(predicate::str::contains("Conflicts:"));
+
+    cargo_bin_cmd!("adze")
+        .env_remove("RUST_LOG")
+        .arg("build")
+        .arg(temp.path().join(project_name))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Debug:").not());
 }
 
 #[test]

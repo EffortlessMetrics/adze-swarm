@@ -124,13 +124,15 @@ impl GrammarJsConverter {
         lhs: SymbolId,
         name: &str,
     ) -> Result<()> {
-        let lhs_name = self
-            .symbol_names
-            .iter()
-            .find(|(_, id)| **id == lhs)
-            .map(|(n, _)| n.as_str())
-            .unwrap_or("?");
-        eprintln!("Debug: Converting SYMBOL rule: {} -> {}", lhs_name, name);
+        eprintln!(
+            "Debug: Converting SYMBOL rule: {} -> {}",
+            self.symbol_names
+                .iter()
+                .find(|(_, id)| **id == lhs)
+                .map(|(n, _)| n.as_str())
+                .unwrap_or("?"),
+            name
+        );
 
         let &symbol_id = self.symbol_names.get(name).ok_or_else(|| {
             anyhow::anyhow!("Symbol '{name}' referenced but not found in grammar rules")
