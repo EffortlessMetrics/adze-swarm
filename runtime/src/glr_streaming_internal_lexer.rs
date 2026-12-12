@@ -194,12 +194,14 @@ fn lex_once(
     Ok(Some((ts_lexer.result_symbol, end)))
 }
 
+type LexFailurePosition = std::rc::Rc<std::cell::Cell<Option<usize>>>;
+
 /// Build a `Driver::parse_streaming` internal-lexer closure for a generated language.
 pub fn make_generated_internal_streaming_lexer(
     language: &'static TSLanguage,
 ) -> (
     impl FnMut(&str, usize, LexMode) -> Option<NextToken> + 'static,
-    std::rc::Rc<std::cell::Cell<Option<usize>>>,
+    LexFailurePosition,
 ) {
     // The driver-facing closure can only return `Option`, so a lex failure
     // after extras were skipped would lose the exact stall position. Record

@@ -2536,7 +2536,7 @@ fn production_rhs_symbol_ids(rhs: &[adze_ir::Symbol]) -> Vec<adze_ir::SymbolId> 
 }
 
 /// Convert parser_v4::ParseNode to pure_parser::ParsedNode
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[cfg(all(test, feature = "glr", feature = "pure-rust"))]
 fn convert_parse_node_v4_to_pure(
     node: &crate::parser_v4::ParseNode,
     lang: &crate::pure_parser::TSLanguage,
