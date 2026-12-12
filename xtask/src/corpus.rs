@@ -56,7 +56,7 @@ impl CorpusRunner {
         println!("Running corpus tests...");
 
         let mut results = CorpusTestResults {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: jiff::Timestamp::now().to_string(),
             total_grammars: 0,
             passing_grammars: 0,
             failing_grammars: 0,

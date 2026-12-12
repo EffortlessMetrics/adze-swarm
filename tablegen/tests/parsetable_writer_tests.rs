@@ -396,6 +396,10 @@ fn test_metadata_schema_has_all_required_fields() {
         );
     }
 
+    let stamp = generation["timestamp"].as_str().expect("UTC timestamp");
+    assert!(stamp.ends_with('Z'), "{stamp}");
+    assert!(stamp.parse::<jiff::Timestamp>().is_ok(), "{stamp}");
+
     // statistics sub-keys
     let stats = &val["statistics"];
     for key in &[
