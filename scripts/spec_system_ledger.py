@@ -122,6 +122,18 @@ def verify_report(root: Path, report: dict, rows: list[dict], command: str) -> N
     summary = report["summary"]
     if summary["artifacts"] != len(rows) or summary["links"] != len(report["links"]):
         raise ValueError(f"inconsistent {command} inventory totals")
+    kinds = {row["id"]: row["kind"] for row in rows}
+    fields = (*LINKS.values(), "supersedes", "superseded_by")
+    expected = sorted(
+        (row["id"], key, row[key], kinds[row[key]])
+        for row in rows for key in fields if key in row
+    )
+    observed = sorted(
+        (edge["source_id"], edge["field"], edge["target"], edge["target_kind"])
+        for edge in report["links"]
+    )
+    if observed != expected:
+        raise ValueError(f"{command} did not read the expected artifact relationships")
     # cargo-allow reads a single contiguous table. An intervening paragraph
     # once concealed eight more support surfaces from the scanner.
     support = (root / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
@@ -129,7 +141,7 @@ def verify_report(root: Path, report: dict, rows: list[dict], command: str) -> N
     surfaces = [line for line in lines if line.startswith("| ") and not line.startswith("| Surface |")]
     if not surfaces or summary["support_tier_rows"] != len(surfaces):
         raise ValueError(f"{command} did not read all {len(surfaces)} support rows")
-    print(f"{command} scanned {len(rows)} current artifacts and {len(surfaces)} support rows")
+    print(f"{command} scanned {len(rows)} current artifacts, {len(expected)} links and {len(surfaces)} support rows")
 
 
 def main() -> int:

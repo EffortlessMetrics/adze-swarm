@@ -9,6 +9,8 @@ if [[ "$#" != 0 && ( "$#" != 2 || "$1" != explain ) ]]; then
 fi
 
 cd "$(git rev-parse --show-toplevel)"
+# Check before every dispatch and keep explain JSON clean on stdout.
+python3 scripts/spec_system_ledger.py >&2
 revision=0d7c1778b09bbdfeca9d5087acc69b46cbf83602
 upstream=https://github.com/EffortlessMetrics/cargo-allow.git
 out="$PWD/target/cargo-allow"
@@ -47,7 +49,6 @@ if [[ "$#" == 2 ]]; then
   exec "$tool" explain "$2" --profile spec-system --format json
 fi
 
-python3 scripts/spec_system_ledger.py
 "$tool" doctor --profile spec-system | tee "$out/doctor.txt"
 for format in json markdown; do
   suffix="$format"

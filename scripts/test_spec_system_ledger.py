@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import tomllib
@@ -59,13 +62,26 @@ class Projection(unittest.TestCase):
         section = tiers.split("## Feature-to-proof map", 1)[1].split("## How to", 1)[0]
         count = sum(line.startswith("| ") for line in section.splitlines()) - 1
         self.assertGreaterEqual(count, 21)
+        kinds = {r["id"]: r["kind"] for r in self.rows}
+        links = [
+            {"source_id": r["id"], "field": field, "target": target, "target_kind": kinds[target]}
+            for r in self.rows for field, target in r.items()
+            if field.startswith("linked_") or field in ("supersedes", "superseded_by")
+        ]
+        self.assertGreater(len(links), 0)
         report = {
             "profile": "spec-system", "command": "check", "status": "passed",
             "source_tree_root": str(ledger.ROOT),
-            "artifacts": self.rows, "links": [],
-            "summary": {"artifacts": len(self.rows), "links": 0, "support_tier_rows": count},
+            "artifacts": self.rows, "links": links,
+            "summary": {"artifacts": len(self.rows), "links": len(links), "support_tier_rows": count},
         }
         ledger.verify_report(ledger.ROOT, report, self.rows, "check")
+        for bad_links in [[], links[1:], links[1:] + [links[1]],
+                          [dict(links[0], target_kind="wrong"), *links[1:]]]:
+            with self.subTest(length=len(bad_links)), self.assertRaises(ValueError):
+                ledger.verify_report(ledger.ROOT, dict(
+                    report, links=bad_links, summary=dict(report["summary"], links=len(bad_links))
+                ), self.rows, "check")
         for column, value in [
             ("command", "worklist"),
             ("source_tree_root", str(ledger.ROOT.parent)),
@@ -75,6 +91,29 @@ class Projection(unittest.TestCase):
         ]:
             with self.subTest(column=column), self.assertRaises(ValueError):
                 ledger.verify_report(ledger.ROOT, {**report, column: value}, self.rows, "check")
+
+    def test_stale_explain_is_rejected_before_fetch_or_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            (root / "scripts").mkdir()
+            for script in ["spec-system.sh", "spec_system_ledger.py"]:
+                shutil.copy(ledger.ROOT / "scripts" / script, root / "scripts")
+            for name in [ledger.SOURCE, ledger.LEGACY]:
+                path = root / name
+                path.parent.mkdir(parents=True)
+                path.write_text(
+                    'owner="docs"\n[[artifact]]\nid="A"\nkind="spec"\nowner="docs"\n'
+                    'status="accepted"\npath="a.md"\nlinks_to=[]\n', encoding="utf-8")
+            (root / "a.md").write_text("Created: 2026-01-10\n", encoding="utf-8")
+            (root / ledger.OUTPUT).write_text("stale", encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "scripts/spec-system.sh", "explain", "A"], cwd=root, text=True,
+                env={**os.environ, "ADZE_CARGO_ALLOW_SOURCE": str(root / "missing")},
+                capture_output=True, check=False)
+            self.assertNotEqual(0, result.returncode)
+            self.assertEqual("", result.stdout)
+            self.assertIn(f"Stale {ledger.OUTPUT}", result.stderr)
 
     def test_unprojected_native_link_drift_is_detected(self):
         with tempfile.TemporaryDirectory() as directory:
