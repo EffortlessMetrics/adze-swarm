@@ -842,6 +842,68 @@ fn multiple_word_rules_error() {
 }
 
 #[test]
+fn test_duplicate_word_on_recursive_tuple_field_does_not_erase_the_body() {
+    let err = grammar_err(
+        r#"
+        #[adze::grammar("bindings")]
+        mod grammar {
+            #[adze::language]
+            pub enum Expr {
+                Var(#[adze::leaf(pattern = "[a-z]+")] String),
+                Binding(
+                    #[adze::word] #[adze::leaf(pattern = "[a-z]+")] String,
+                    #[adze::leaf(text = "=")] (),
+                    #[adze::word] Box<Expr>,
+                ),
+            }
+        }
+    "#,
+    );
+    assert!(matches!(err, adze_tool::ToolError::MultipleWordRules));
+}
+
+#[test]
+fn test_invalid_named_field_is_not_omitted_from_a_valid_prefix() {
+    let err = grammar_err(
+        r#"
+        #[adze::grammar("prefix")]
+        mod grammar {
+            #[adze::language]
+            pub struct Pair {
+                #[adze::leaf(text = "=")] eq: (),
+                #[adze::leaf(pattern = "")] value: String,
+            }
+        }
+    "#,
+    );
+    assert!(
+        matches!(err, adze_tool::ToolError::GrammarValidation { reason }
+        if reason.contains("Empty patterns") && reason.contains("Pair_value"))
+    );
+}
+
+#[test]
+fn test_invalid_operator_type_survives_precedence_lowering() {
+    let err = grammar_err(
+        r#"
+        #[adze::grammar("expr")]
+        mod grammar {
+            #[adze::language]
+            pub enum Expr {
+                #[adze::prec_left(1)]
+                Binary(Box<Expr>, #[adze::leaf(text = 123)] (), Box<Expr>),
+                Value(#[adze::leaf(text = "x")] ()),
+            }
+        }
+    "#,
+    );
+    assert!(
+        matches!(err, adze_tool::ToolError::ExpectedStringLiteral { context, .. }
+        if context == "text")
+    );
+}
+
+#[test]
 fn multiple_prec_attributes_error() {
     let e = grammar_err(
         r#"
@@ -866,9 +928,6 @@ fn multiple_prec_attributes_error() {
 
 #[test]
 fn empty_pattern_error() {
-    // Empty patterns cause a field-level error that is caught during
-    // struct generation. With a single field, this results in a
-    // StructHasNoFields error since the only field is dropped.
     let e = grammar_err(
         r#"
         #[adze::grammar("ep")]
@@ -881,10 +940,9 @@ fn empty_pattern_error() {
         }
         "#,
     );
-    let msg = format!("{e}");
     assert!(
-        msg.contains("no non-skipped fields") || msg.contains("no fields"),
-        "struct with only an invalid empty-pattern field should have no usable fields: got {msg}"
+        matches!(e, adze_tool::ToolError::GrammarValidation { reason }
+        if reason.contains("Empty patterns") && reason.contains("Root_bad"))
     );
 }
 

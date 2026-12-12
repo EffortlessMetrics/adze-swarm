@@ -804,13 +804,13 @@ fn gen_struct_or_variant(
 
                 if let Some(operator) = inlined_operator {
                     if let Some(field_name) = field_name {
-                        Some(json!({
+                        Some(Ok(json!({
                             "type": "FIELD",
                             "name": field_name,
                             "content": operator
-                        }))
+                        })))
                     } else {
-                        Some(operator)
+                        Some(Ok(operator))
                     }
                 } else {
                     let ident_str = field_name.unwrap_or_else(|| {
@@ -825,25 +825,20 @@ fn gen_struct_or_variant(
                             })
                     });
 
-                    let ident_str_clone = ident_str.clone();
-                    match gen_field_optional(
+                    // Only #[adze::skip] removes a field. Dropping an error
+                    // here would generate a different, shorter production.
+                    Some(gen_field_optional(
                         &path,
                         field,
                         word_rule,
                         out,
                         ident_str,
                         wrapper_relations,
-                    ) {
-                        Ok(result) => Some(result),
-                        Err(e) => {
-                            debug_trace!("Error generating field {}: {:?}", ident_str_clone, e);
-                            None // Skip this field on error
-                        }
-                    }
+                    ))
                 }
             }
         })
-        .collect::<Vec<Value>>();
+        .collect::<ToolResult<Vec<_>>>()?;
 
     let base_rule = match fields {
         Fields::Unit => {
