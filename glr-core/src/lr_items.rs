@@ -313,9 +313,13 @@ impl ItemSetCollection {
 }
 
 fn next_state_id(count: usize) -> Result<StateId, GLRError> {
-    u16::try_from(count)
-        .map(StateId)
-        .map_err(|_| GLRError::StateMachine("State ID overflow in LR(1) collection".into()))
+    // ParseTable::goto reserves u16::MAX for a missing transition.
+    match u16::try_from(count) {
+        Ok(id) if id != u16::MAX => Ok(StateId(id)),
+        _ => Err(GLRError::StateMachine(
+            "State ID overflow in LR(1) collection".into(),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -324,8 +328,12 @@ mod tests {
 
     #[test]
     fn test_state_id_capacity_is_checked_before_narrowing() {
-        let last = usize::from(u16::MAX);
-        assert_eq!(next_state_id(last).unwrap(), StateId(u16::MAX));
+        let last = usize::from(u16::MAX - 1);
+        assert_eq!(next_state_id(last).unwrap(), StateId(u16::MAX - 1));
+        assert!(matches!(
+            next_state_id(last + 2),
+            Err(GLRError::StateMachine(_))
+        ));
         assert!(matches!(
             next_state_id(last + 1),
             Err(GLRError::StateMachine(_))

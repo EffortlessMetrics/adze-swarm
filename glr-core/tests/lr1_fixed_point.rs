@@ -232,6 +232,33 @@ fn test_automaton_checks_rule_capacity_including_the_augmented_start() {
 }
 
 #[test]
+fn test_last_representable_goto_and_missing_edge_sentinel() {
+    // S → aⁿ B, B → a creates n + 4 states. B is the final GOTO.
+    // u16::MAX means "no edge" in ParseTable::goto, even on a valid row.
+    let build = |n| {
+        let mut g = base();
+        let mut rhs = vec![term(1); n];
+        rhs.push(nt(11));
+        add(&mut g, 10, rhs);
+        add(&mut g, 11, vec![term(1)]);
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        build_lr1_automaton(&g, &ff)
+    };
+    let max_states = usize::from(u16::MAX);
+    let table = build(max_states - 4).unwrap();
+    assert_eq!(table.state_count, max_states);
+    assert_eq!(
+        table.goto(StateId(u16::MAX - 3), SymbolId(11)),
+        Some(StateId(u16::MAX - 1))
+    );
+    drop(table);
+    assert!(matches!(
+        build(max_states - 3),
+        Err(GLRError::StateMachine(reason)) if reason.contains("State ID")
+    ));
+}
+
+#[test]
 fn test_automaton_rejects_wide_rules_before_materializing_their_states() {
     let mut g = base();
     add(&mut g, 10, vec![term(1)]);
