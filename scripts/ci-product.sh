@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/required-test-output.sh"
+
 DRY_RUN=false
 if [[ "${1:-}" == "--dry-run" ]]; then
   DRY_RUN=true
@@ -19,7 +21,7 @@ CANARIES=(
   "adze GLR reduce-reduce driver canary|behavior|cargo test -p adze-glr-core --test parser_driver_tests reduce_reduce_parses_despite_conflict -- --exact --nocapture"
   "adze GLR parser_v4 canonical conflict routing|behavior|cargo test -p adze --features \"pure-rust,glr\" --test parser_v4_comprehensive test_parser_v4_rejects_single_action_fork_conflict_before_parsing -- --exact --nocapture"
   "adze GLR dangling-else conflict preservation|behavior|cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test test_dangling_else_conflicts verify_conflict_preservation_behavior -- --exact --nocapture"
-  "adze GLR dangling-else selection gap guardrail|behavior|cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test test_dangling_else_conflicts generated_dangling_else_selection_gap_returns_error_without_panicking -- --exact --nocapture"
+  "adze GLR dangling-else selected tree|behavior|cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test test_dangling_else_conflicts generated_dangling_else_selects_nearest_else_and_records_ambiguity -- --exact --nocapture"
   "adze structured parse diagnostics|behavior|cargo test -p adze --test error_display_tests reporting_parse_with_errors_includes_source_excerpt_after_bad_input --features \"pure-rust,glr\" -- --exact --nocapture"
   "adze multiline parse diagnostic location|behavior|cargo test -p adze --test error_display_tests reporting_parse_with_errors_tracks_multiline_bad_input_location_and_excerpt --features \"pure-rust,glr\" -- --exact --nocapture"
   "adze parse diagnostic byte spans|behavior|cargo test -p adze --test error_display_tests reporting_parse_diagnostics_include_byte_span_for_multiline_bad_input --features \"pure-rust,glr\" -- --exact --nocapture"
@@ -83,7 +85,8 @@ CANARIES=(
   "adze-cli clean-room init dependency smoke|behavior|cargo test -p adze-cli test_init_cargo_toml_references_adze_dependency -- --exact --nocapture"
   "adze-cli check rejects non-grammar rust file|behavior|cargo test -p adze-cli test_check_rejects_file_without_adze_grammar -- --exact --nocapture"
   "adze-cli stats rejects non-grammar rust file|behavior|cargo test -p adze-cli test_stats_rejects_file_without_adze_grammar -- --exact --nocapture"
-  "adze-cli parse unsupported-mode truthfulness|behavior|cargo test -p adze-cli test_parse_static_mode_is_explicitly_unimplemented -- --exact --nocapture"
+  "adze-cli static document projections|behavior|cargo test -p adze-cli test_parse_document_projection_modes_emit_schema_envelopes -- --exact --nocapture"
+  "adze-cli rejects dynamic mode before loading a library|behavior|cargo test -p adze-cli --test cli_test test_parse_dynamic_rejected_before_loading_any_library -- --exact --nocapture"
   "adze-cli parse help output-mode documentation|behavior|cargo test -p adze-cli test_parse_help_documents_available_modes -- --exact --nocapture"
   "adze-tool test rejects corpus without parser|behavior|cargo test -p adze-tool --test cli_test test_test_command_rejects_corpus_without_parser -- --exact --nocapture"
   "golden-tests javascript canary|behavior|cargo test -p adze-golden-tests javascript_canary_expression_golden --features javascript-grammar -- --nocapture"
@@ -109,7 +112,16 @@ for entry in "${CANARIES[@]}"; do
     continue
   fi
 
-  if eval "$cmd"; then
+  # Cargo can exit successfully when a stale filter selects no tests.
+  # Check each behavior command independently, preserving failed commands
+  # and auxiliary targets that legitimately have no matches.
+  status=0
+  output="$(eval "$cmd")" || status=$?
+  printf '%s\n' "$output"
+  if [[ $status -eq 0 && "$proof_type" == behavior ]]; then
+    required_test_output "$output" "$label" || status=$?
+  fi
+  if [[ $status -eq 0 ]]; then
     printf '  -> PASS\n'
   else
     printf '  -> FAIL\n'
