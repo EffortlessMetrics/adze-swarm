@@ -64,15 +64,18 @@ fn test_line_col_empty_lines() {
 fn test_external_scanner_api_handles_eof_and_crlf_at_a_nonzero_offset() {
     let mut adapter = RustLexerAdapter::new(b"a\r\nx", 1);
     let mut lexer = adapter.as_ts_lexer();
-    assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'\r'));
-    (lexer.advance)(&mut lexer, false);
-    assert_eq!((lexer.get_column)(&mut lexer), 0);
-    assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'x'));
-    (lexer.advance)(&mut lexer, false);
-    (lexer.mark_end)(&mut lexer);
-    assert!((lexer.eof)(&lexer));
-    assert_eq!((lexer.lookahead)(&mut lexer), 0);
-    (lexer.advance)(&mut lexer, false);
+    // SAFETY: The local adapter stays live and exclusively used by this table.
+    unsafe {
+        assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'\r'));
+        (lexer.advance)(&mut lexer, false);
+        assert_eq!((lexer.get_column)(&mut lexer), 0);
+        assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'x'));
+        (lexer.advance)(&mut lexer, false);
+        (lexer.mark_end)(&mut lexer);
+        assert!((lexer.eof)(&lexer));
+        assert_eq!((lexer.lookahead)(&mut lexer), 0);
+        (lexer.advance)(&mut lexer, false);
+    }
     assert_eq!(adapter.token_length(), 3);
 }
 
@@ -146,16 +149,19 @@ fn test_column_calculation() {
 fn test_adapter_token_length_excludes_skips_and_speculative_lookahead() {
     let mut adapter = RustLexerAdapter::new(b"hi  abc!", 2);
     let mut lexer = adapter.as_ts_lexer();
-    for _ in 0..2 {
-        (lexer.advance)(&mut lexer, true);
-    }
-    assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'a'));
-    for _ in 0..3 {
+    // SAFETY: The local adapter stays live and exclusively used by this table.
+    unsafe {
+        for _ in 0..2 {
+            (lexer.advance)(&mut lexer, true);
+        }
+        assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'a'));
+        for _ in 0..3 {
+            (lexer.advance)(&mut lexer, false);
+        }
+        (lexer.mark_end)(&mut lexer);
         (lexer.advance)(&mut lexer, false);
+        assert!((lexer.eof)(&lexer));
     }
-    (lexer.mark_end)(&mut lexer);
-    (lexer.advance)(&mut lexer, false);
-    assert!((lexer.eof)(&lexer));
     assert_eq!(adapter.token_length(), 3);
 }
 
@@ -197,15 +203,18 @@ fn test_registered_c_scanner_reads_real_bytes_and_commits_only_a_valid_mark() {
     extern "C" fn scan(_: *mut c_void, lexer: *mut TSLexer, _: *const bool) -> bool {
         // SAFETY: The registry supplies a live TSLexer for this callback.
         let lexer = unsafe { &mut *lexer };
-        if (lexer.get_column)(lexer) != 1 || (lexer.lookahead)(lexer) != u32::from(b'x') {
-            return false;
+        // SAFETY: Calls are serial on the same live table from the registry.
+        unsafe {
+            if (lexer.get_column)(lexer) != 1 || (lexer.lookahead)(lexer) != u32::from(b'x') {
+                return false;
+            }
+            (lexer.advance)(lexer, false);
+            (lexer.mark_end)(lexer);
+            if (lexer.lookahead)(lexer) != u32::from(b'!') {
+                return false;
+            }
+            (lexer.advance)(lexer, false);
         }
-        (lexer.advance)(lexer, false);
-        (lexer.mark_end)(lexer);
-        if (lexer.lookahead)(lexer) != u32::from(b'!') {
-            return false;
-        }
-        (lexer.advance)(lexer, false);
         lexer.result_symbol = 1;
         true
     }

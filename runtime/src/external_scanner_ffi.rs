@@ -1,18 +1,14 @@
-//! FFI bridge for Tree-sitter C external scanners.
-//! This module provides the C ABI-compatible interface for external scanners.
+//! Byte-oriented C callback bridge for Adze external scanners.
+//!
+//! This interface uses Adze's callback table. A scanner compiled for a
+//! different lexer layout needs its own adapter.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
-
-// FFI bridge for Tree-sitter C external scanners
-// This module provides the C ABI-compatible interface for external scanners
 
 mod cursor;
 pub use cursor::RustLexerAdapter;
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_uint};
 
-/// Tree-sitter external scanner function signatures
-/// These match the C API defined in tree-sitter/parser.h
-///
 /// Create a new scanner instance
 pub type CreateFn = extern "C" fn() -> *mut c_void;
 
@@ -29,21 +25,27 @@ pub type SerializeFn = extern "C" fn(payload: *mut c_void, buffer: *mut c_char) 
 /// Deserialize scanner state
 pub type DeserializeFn = extern "C" fn(payload: *mut c_void, buffer: *const c_char, length: c_uint);
 
-/// Tree-sitter lexer interface (matches C struct)
+/// Adze's byte-oriented lexer callbacks.
+///
+/// # Safety
+/// Each callback requires a pointer to its original live table, paired with
+/// the context installed by its creator. The adapter must be stationary,
+/// exclusively borrowed for these serial calls, and alive until the final
+/// callback returns. Never retain either pointer past the scan.
 #[repr(C)]
 pub struct TSLexer {
     /// Current lookahead character (0 if at end)
-    pub lookahead: extern "C" fn(*mut TSLexer) -> u32,
+    pub lookahead: unsafe extern "C" fn(*mut TSLexer) -> u32,
     /// Advance to next character
-    pub advance: extern "C" fn(*mut TSLexer, skip: bool),
+    pub advance: unsafe extern "C" fn(*mut TSLexer, skip: bool),
     /// Mark the end of the current token
-    pub mark_end: extern "C" fn(*mut TSLexer),
+    pub mark_end: unsafe extern "C" fn(*mut TSLexer),
     /// Get the current column
-    pub get_column: extern "C" fn(*mut TSLexer) -> u32,
+    pub get_column: unsafe extern "C" fn(*mut TSLexer) -> u32,
     /// Check if at EOF
-    pub is_at_included_range_start: extern "C" fn(*const TSLexer) -> bool,
+    pub is_at_included_range_start: unsafe extern "C" fn(*const TSLexer) -> bool,
     /// EOF flag
-    pub eof: extern "C" fn(*const TSLexer) -> bool,
+    pub eof: unsafe extern "C" fn(*const TSLexer) -> bool,
     /// Context pointer for storing adapter
     pub context: *mut c_void,
     /// Result symbol to set
@@ -134,7 +136,12 @@ unsafe impl Send for CExternalScanner {}
 unsafe impl Sync for CExternalScanner {}
 
 impl CExternalScanner {
-    /// Create a new C external scanner wrapper
+    /// Create a new C external scanner wrapper.
+    ///
+    /// # Safety
+    /// All callbacks must use this ABI and the same payload type, remain
+    /// callable until destruction and tolerate moving the wrapper between
+    /// threads. Shared access must be safe for the registered callbacks.
     pub unsafe fn new(data: &TSExternalScannerData) -> Option<Self> {
         let create = data.create?;
         let payload = create();
@@ -152,7 +159,12 @@ impl CExternalScanner {
         })
     }
 
-    /// Scan for external tokens
+    /// Scan for external tokens.
+    ///
+    /// # Safety
+    /// The lexer must satisfy the callback contract on [`TSLexer`].
+    /// The mask must contain at least the registered scanner's number of
+    /// external symbols. The scanner must not retain either argument.
     pub unsafe fn scan(&mut self, lexer: &mut TSLexer, valid_symbols: &[bool]) -> bool {
         if let Some(scan_fn) = self.scan {
             scan_fn(self.payload, lexer as *mut TSLexer, valid_symbols.as_ptr())
@@ -161,7 +173,11 @@ impl CExternalScanner {
         }
     }
 
-    /// Serialize scanner state
+    /// Serialize scanner state.
+    ///
+    /// # Safety
+    /// The scanner must write at most 1024 bytes to the supplied buffer
+    /// and must not retain the pointer.
     pub unsafe fn serialize(&self, buffer: &mut Vec<u8>) -> usize {
         if let Some(serialize_fn) = self.serialize {
             // Tree-sitter uses a fixed buffer size of 1024
@@ -182,7 +198,11 @@ impl CExternalScanner {
         }
     }
 
-    /// Deserialize scanner state
+    /// Deserialize scanner state.
+    ///
+    /// # Safety
+    /// The buffer must be a snapshot for this scanner, or an empty reset.
+    /// The scanner must read at most the supplied length and not retain it.
     pub unsafe fn deserialize(&mut self, buffer: &[u8]) {
         if let Some(deserialize_fn) = self.deserialize {
             deserialize_fn(
@@ -197,15 +217,12 @@ impl CExternalScanner {
 impl Drop for CExternalScanner {
     fn drop(&mut self) {
         if let Some(destroy_fn) = self.destroy {
-            #[allow(unused_unsafe)]
-            unsafe {
-                destroy_fn(self.payload);
-            }
+            destroy_fn(self.payload);
         }
     }
 }
 
-/// Properly destroy a boxed TSLexer and its associated adapter
+/// Destroy a boxed lexer table. Its adapter is owned separately.
 ///
 /// # Safety
 /// The caller must ensure that:
@@ -213,13 +230,10 @@ impl Drop for CExternalScanner {
 /// - lexer is not null
 /// - lexer is not used after this call
 pub unsafe fn destroy_lexer(lexer: *mut TSLexer) {
-    unsafe {
-        if !lexer.is_null() {
-            // The adapter was created separately and stored in context
-            // It will be dropped when it goes out of scope
-            // We just need to free the boxed TSLexer itself
-            let _ = Box::from_raw(lexer);
-        }
+    if !lexer.is_null() {
+        // SAFETY: The caller transferred ownership of this Box::into_raw
+        // pointer and will not use or free the table again.
+        drop(unsafe { Box::from_raw(lexer) });
     }
 }
 
@@ -233,10 +247,13 @@ mod tests {
         let mut adapter = RustLexerAdapter::new(input, 0);
 
         let mut lexer = adapter.as_ts_lexer();
-        assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'h'));
-        (lexer.advance)(&mut lexer, false);
-        assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'e'));
-        assert!(!(lexer.eof)(&lexer));
+        // SAFETY: The local adapter remains stationary and exclusively used through this table.
+        unsafe {
+            assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'h'));
+            (lexer.advance)(&mut lexer, false);
+            assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'e'));
+            assert!(!(lexer.eof)(&lexer));
+        }
         assert_eq!(adapter.token_length(), 1);
     }
 }

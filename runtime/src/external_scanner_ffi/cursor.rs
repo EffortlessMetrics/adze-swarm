@@ -82,37 +82,38 @@ impl<S: Source> Cursor<S> {
     // must keep the original cursor live and stationary for the call and
     // invoke the callbacks serially, without retaining the pointers.
     unsafe fn context(lexer: *const TSLexer) -> *mut Self {
+        // SAFETY: The caller passes the live, unmodified table from as_lexer.
         unsafe { (*lexer).context.cast() }
     }
 
-    extern "C" fn lookahead(lexer: *mut TSLexer) -> u32 {
+    unsafe extern "C" fn lookahead(lexer: *mut TSLexer) -> u32 {
         // SAFETY: see the callback contract on context.
         let cursor = unsafe { &*Self::context(lexer) };
         cursor.source.byte(cursor.position).map_or(0, u32::from)
     }
 
-    extern "C" fn advance(lexer: *mut TSLexer, skip: bool) {
+    unsafe extern "C" fn advance(lexer: *mut TSLexer, skip: bool) {
         // SAFETY: see the callback contract on context.
         unsafe { &mut *Self::context(lexer) }.step(skip);
     }
 
-    extern "C" fn mark_end(lexer: *mut TSLexer) {
+    unsafe extern "C" fn mark_end(lexer: *mut TSLexer) {
         // SAFETY: see the callback contract on context.
         let cursor = unsafe { &mut *Self::context(lexer) };
         cursor.marked_end = Some(cursor.position);
     }
 
-    extern "C" fn get_column(lexer: *mut TSLexer) -> u32 {
+    unsafe extern "C" fn get_column(lexer: *mut TSLexer) -> u32 {
         // SAFETY: see the callback contract on context.
         let column = unsafe { (*Self::context(lexer)).column };
         u32::try_from(column).unwrap_or(u32::MAX)
     }
 
-    extern "C" fn at_range_start(_: *const TSLexer) -> bool {
+    unsafe extern "C" fn at_range_start(_: *const TSLexer) -> bool {
         false
     }
 
-    extern "C" fn eof(lexer: *const TSLexer) -> bool {
+    unsafe extern "C" fn eof(lexer: *const TSLexer) -> bool {
         // SAFETY: see the callback contract on context.
         let cursor = unsafe { &*Self::context(lexer) };
         cursor.source.byte(cursor.position).is_none()
