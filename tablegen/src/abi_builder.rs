@@ -1,8 +1,5 @@
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
-//! Builder for ABI-compatible Tree-sitter Language structures.
-
-// ABI-compatible language builder for Tree-sitter
-// This module generates static Language structures that match Tree-sitter's C ABI exactly
+//! Generate static language structures for Adze's native parser ABI.
 
 use crate::compress::CompressedTables;
 use adze_glr_core::ParseTable;
@@ -108,19 +105,50 @@ impl<'a> AbiLanguageBuilder<'a> {
     /// Generate the complete language module, rejecting productions whose
     /// RHS length exceeds [`MAX_ABI_RHS_LENGTH`] before any code is emitted.
     ///
-    /// Orchestrates the SRP-decomposed helpers: diagnostic logging
-    /// (`log_generation_start`, etc.), per-field static-array generators
-    /// (`generate_*` methods), conditional fragment builders
-    /// (`build_external_scanner_pieces`, etc.), and the final
-    /// `TSLanguage` assembly below.
+    /// The generated library exports `tree_sitter_<name>` with C calling
+    /// convention. It returns Adze's native `TSLanguage`. Each export must
+    /// be unique in the linked library and use an ASCII identifier. For
+    /// embedded parsers, use [`Self::try_generate_for_module`].
     pub fn try_generate(&self) -> crate::Result<TokenStream> {
+        self.generate_language(true)
+    }
+
+    /// Generate a Rust module with a module-scoped language entry point.
+    /// Identically named grammars in separate modules can then coexist.
+    pub fn try_generate_for_module(&self) -> crate::Result<TokenStream> {
+        self.generate_language(false)
+    }
+
+    fn generate_language(&self, export_symbol: bool) -> crate::Result<TokenStream> {
         if self.grammar.all_rules().count() > u16::MAX as usize {
             return Err(crate::TableGenError::InvalidInput(
                 "rule count exceeds native ABI capacity",
             ));
         }
         let language_name = &self.grammar.name;
-        let language_fn_ident = quote::format_ident!("tree_sitter_{}", language_name);
+        // IR and JSON inputs need not be Rust identifiers. Validate the
+        // entire name before emitting code. Rust requires ASCII for
+        // unmangled symbols, but accepts Unicode in embedded modules.
+        let name = format!("tree_sitter_{language_name}");
+        let language_fn_ident = match name
+            .parse::<TokenStream>()
+            .ok()
+            .and_then(|ts| ts.into_iter().next())
+        {
+            Some(proc_macro2::TokenTree::Ident(id))
+                if id == name && (!export_symbol || name.is_ascii()) =>
+            {
+                id
+            }
+            _ => {
+                return Err(crate::TableGenError::InvalidInput(
+                    "invalid language function name",
+                ));
+            }
+        };
+        // SAFETY: Standalone consumers reserve this grammar's export name.
+        // Embedded modules keep Rust symbol mangling to avoid collisions.
+        let export = export_symbol.then(|| quote! { #[unsafe(no_mangle)] });
 
         self.log_generation_start(language_name);
         self.log_state0_actions();
@@ -282,16 +310,9 @@ impl<'a> AbiLanguageBuilder<'a> {
                 rule_count: TS_RULES.len() as u16,
             };
 
-            // Export the language function for FFI
-            // Edition-aware attribute toggle (2021 vs 2024)
-            // SAFETY: LANGUAGE is a well-formed static TSLanguage struct initialized
-            // from compile-time-generated tables. Returning a pointer to it is safe
-            // because statics have 'static lifetime and stable addresses.
-            #[cfg(adze_unsafe_attrs)]
-            #[unsafe(no_mangle)]
-            #[cfg(not(adze_unsafe_attrs))]
-            #[no_mangle]
-            pub unsafe extern "C" fn #language_fn_ident() -> *const TSLanguage {
+            /// Return a pointer to this module's static Adze language.
+            #export
+            pub extern "C" fn #language_fn_ident() -> *const TSLanguage {
                 &LANGUAGE as *const TSLanguage
             }
         })

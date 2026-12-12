@@ -842,20 +842,17 @@ fn t67_same_stats_both_modes() {
 // ===========================================================================
 
 #[test]
-fn t68_name_with_hyphens_panics() {
-    // Grammar names with hyphens cause a panic in code generation because
-    // `tree_sitter_my-grammar` is not a valid Rust identifier. This is a
-    // known limitation — the test documents the behaviour.
+fn t68_name_with_hyphens_returns_an_error() {
     let g = GrammarBuilder::new("my-grammar")
         .token("T", "t")
         .rule("source_file", vec!["T"])
         .start("source_file")
         .build();
     let (_d, o) = tmp_opts(true, false);
-    let result = std::panic::catch_unwind(move || build_parser(g, o));
+    let err = build_parser(g, o).expect_err("hyphenated export name");
     assert!(
-        result.is_err(),
-        "hyphenated name should panic during codegen"
+        err.to_string().contains("invalid language function name"),
+        "{err}"
     );
 }
 
