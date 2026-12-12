@@ -19,9 +19,9 @@ case "$(uname -s)" in
     list="nm -gU --defined-only"
     undef="nm -u"
     ;;
-  Linux)  
+  Linux)
     ext="so"
-    list="nm -g --defined-only"
+    list="nm -D -g --defined-only"
     undef="nm -u"
     ;;
   MINGW*|MSYS*|CYGWIN*) 
@@ -91,17 +91,15 @@ if [ -z "$so" ]; then
 fi
 
 echo "→ Checking symbols in $so"
-if [[ "$ext" == "dll" ]]; then
-    # Windows: use the chosen tool to list exports
-    if [[ "$list" == "dumpbin /exports" ]]; then
-        $list "$so" 2>/dev/null | tr -d '\r' | grep -E 'rs_ts_bridge_version|ts_' | head -20 || echo "No matching symbols found"
-    else
-        $list "$so" 2>/dev/null | grep -E 'rs_ts_bridge_version|ts_' | head -20 || echo "No matching symbols found"
-    fi
-else
-    # Unix: use nm
-    $list "$so" 2>/dev/null | grep -E 'rs_ts_bridge_version|ts_' | head -20 || echo "No matching symbols found"
+exports=$($list "$so" | tr -d '\r')
+# Mach-O tools prefix C symbols with an underscore. Require the exact
+# exported name, since a library with all its entry points disabled links too.
+if [[ "$crate" == "ts-bridge" ]] &&
+   ! grep -Eq '(^|[[:space:]])_?rs_ts_bridge_version([[:space:]]|$)' <<<"$exports"; then
+    echo "ERROR: $so does not export rs_ts_bridge_version" >&2
+    exit 1
 fi
+grep -E 'rs_ts_bridge_version|ts_' <<<"$exports" | sed -n '1,20p' || echo "No matching symbols found"
 
 # Check for undefined symbols
 echo ""

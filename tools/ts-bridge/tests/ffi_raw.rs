@@ -6,6 +6,8 @@ use ts_bridge::ffi;
 fn test_raw_ffi_linking() {
     // This test verifies that we can successfully link and call
     // the internal Tree-sitter functions through our shim
+    // SAFETY: The linked grammar owns the static language. All output
+    // pointers refer to local values and the queried IDs are checked below.
     unsafe {
         // Use the Rust crate's exported language - into_raw() returns a function pointer
         // that we need to call to get the actual language pointer
@@ -18,12 +20,16 @@ fn test_raw_ffi_linking() {
         let mut stc = 0u32;
         let mut tokc = 0u32;
         let mut extc = 0u32;
+        let mut lstc = 0u32;
 
-        ffi::tsb_counts(lang, &mut symc, &mut stc, &mut tokc, &mut extc);
+        ffi::tsb_counts(lang, &mut symc, &mut stc, &mut tokc, &mut extc, &mut lstc);
 
         // JSON grammar should have symbols and states
         assert!(symc > 0, "Expected symbols, got {}", symc);
         assert!(stc > 0, "Expected states, got {}", stc);
+        assert!(lstc > 0 && lstc <= stc);
+        assert!(tokc > 1 && tokc < symc);
+        assert_eq!(extc, 0);
 
         // Try to get symbol names for a few symbols
         for i in 0..5.min(symc) {
@@ -40,6 +46,8 @@ fn test_raw_ffi_linking() {
             action_index: 0,
         };
         let entry = ffi::tsb_table_entry(lang, 0, 1, &mut hdr);
+        assert_eq!(entry, hdr.action_index);
+        assert!(hdr.count > 0);
         println!(
             "Entry for state 0, symbol 1: index={}, count={}",
             entry, hdr.count

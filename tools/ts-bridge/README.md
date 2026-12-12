@@ -37,6 +37,13 @@ cargo build --manifest-path tools/ts-bridge/Cargo.toml --no-default-features --f
 ## Usage
 
 ### Extract Parse Tables (dynamic loading)
+
+Load only trusted Tree-sitter grammar libraries. Their native code runs in the
+current process. For the experimental Rust API, raw entry points require
+`unsafe { ts_bridge::extract(entry) }` and the library must stay loaded through
+the call. With `with-grammars`, use `ts_bridge::json_language()` followed by
+`ts_bridge::extract_language(&language)` for the linked JSON grammar.
+
 ```bash
 # Extract from a compiled Tree-sitter grammar library.
 cargo run --manifest-path tools/ts-bridge/Cargo.toml -- path/to/libtree-sitter-json.so output.json tree_sitter_json
@@ -47,6 +54,9 @@ cargo run --manifest-path tools/ts-bridge/Cargo.toml -- path/to/libtree-sitter-j
 # - Action table (for terminals) 
 # - Goto table (for non-terminals)
 # - Start symbol detection
+
+# Or extract the linked JSON grammar directly to stdout.
+cargo run --manifest-path tools/ts-bridge/Cargo.toml --features with-grammars --bin extract-json > output.json
 ```
 
 ### Verify ABI Stability
@@ -86,7 +96,7 @@ The bridge works by:
 
 ### Safety Features
 
-- **Width checks**: All values verified to fit in u16 with debug assertions
+- **Width checks**: Unrepresentable symbol, state and rule IDs fail extraction in both debug and release builds.
 - **Dynamic buffer allocation**: Action buffers expand as needed (no truncation)
 - **ABI guards**: Runtime version checks prevent silent breakage
 
@@ -99,9 +109,8 @@ We pin to Tree-sitter language version 15 and use multiple layers of protection:
 
 ## Buffer Management
 
-- Default: 32 actions per table cell (`MAX_ACTIONS_PER_CELL`)
-- Automatically expands for larger cells (no silent truncation)
-- All buffers properly sized based on actual grammar requirements
+The extractor reuses a buffer across cells and grows it to the action count in
+each header. An incomplete read fails extraction.
 
 ## Important Notes
 

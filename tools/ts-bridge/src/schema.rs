@@ -3,12 +3,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ParseTableData {
     pub version: u32,             // 1
-    pub ts_language_version: u32, // 15
+    pub ts_language_version: u32, // ABI of the extracted grammar
     pub symbol_count: u32,
     pub state_count: u32,
     pub token_count: u32,
     pub external_token_count: u32,
-    pub eof_symbol: u16, // 0
+    pub eof_symbol: u16, // synthetic EOF after the upstream symbol IDs
     pub start_symbol: u16,
     pub symbols: Vec<Symbol>, // All symbol metadata
 
