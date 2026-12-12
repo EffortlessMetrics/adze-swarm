@@ -96,6 +96,16 @@ fn test_fixed_mode_bridge_rejects_an_out_of_mode_operator() {
     let lex_fn = language
         .lex_fn
         .expect("streaming_lex_modes fixture should expose generated lexer");
+    // The union harness can see the operator. This exact input must still
+    // distinguish the legacy state-zero control from that wider search.
+    let tokens = adze::__private::lex_with_language_fn(language, lex_fn, source).unwrap();
+    assert_eq!(
+        tokens
+            .iter()
+            .map(|token| (token.text.as_str(), token.byte_offset))
+            .collect::<Vec<_>>(),
+        [("1", 0), ("+", 1), ("2", 2)]
+    );
     let errors = tokenize_with_fixed_mode_bridge(language, lex_fn, source)
         .expect_err("state-zero mode cannot lex an operator after the initial number");
     assert_eq!(errors.len(), 1);

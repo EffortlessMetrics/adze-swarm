@@ -182,12 +182,14 @@ fn lex_once(
     Ok(Some((ts_lexer.result_symbol, end)))
 }
 
+type LexFailurePosition = std::rc::Rc<std::cell::Cell<Option<usize>>>;
+
 /// Build a `Driver::parse_streaming` internal-lexer closure for a generated language.
 pub fn make_generated_internal_streaming_lexer(
     language: &'static TSLanguage,
 ) -> (
     impl FnMut(&str, usize, LexMode) -> Option<NextToken> + 'static,
-    std::rc::Rc<std::cell::Cell<Option<usize>>>,
+    LexFailurePosition,
 ) {
     // The driver-facing closure can only return `Option`, so a lex failure
     // after extras were skipped would lose the exact stall position. Record
@@ -300,6 +302,29 @@ mod tests {
             rules: ptr::null::<TSRule>(),
             rule_count: 0,
         }
+    }
+
+    #[test]
+    fn fixed_mode_bridge_respects_an_empty_mode_table() {
+        use crate::glr_streaming_lex_contract::fixed_mode_bridge_lex_mode;
+
+        // Keep the pointer non-null so the length check alone must prevent
+        // the sentinel from being read as the first mode.
+        let modes = [TSLexState {
+            lex_state: 7,
+            external_lex_state: 3,
+        }];
+        let mut language = TSLanguage {
+            state_count: 0,
+            lex_modes: modes.as_ptr(),
+            ..stub_language(None)
+        };
+        let empty = fixed_mode_bridge_lex_mode(&language);
+        assert_eq!((empty.lex_state, empty.external_lex_state), (0, 0));
+
+        language.state_count = 1;
+        let first = fixed_mode_bridge_lex_mode(&language);
+        assert_eq!((first.lex_state, first.external_lex_state), (7, 3));
     }
 
     #[test]
