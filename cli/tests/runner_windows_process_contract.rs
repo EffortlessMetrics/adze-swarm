@@ -1021,6 +1021,12 @@ fn test_isolated_ctrl_c_cleans_job_and_unwinds_actual_runner_directory() {
 }
 
 #[test]
+fn test_isolated_ctrl_c_stops_the_actual_doctor_probe_and_its_descendant() {
+    let _serial = serial();
+    controlled_case("doctor");
+}
+
+#[test]
 fn test_isolated_ctrl_break_cleans_job_and_unwinds_actual_runner_directory() {
     let _serial = serial();
     controlled_case("break");

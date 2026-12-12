@@ -55,6 +55,9 @@ env:
     cli/tests/readme_quickstart.rs
     cli/Cargo.toml
     cli/tests/cli_test.rs
+    cli/tests/doctor_cli.rs
+    cli/tests/doctor_report.rs
+    cli/tests/fixtures/doctor_probe.rs
     cli/tests/runner_output_contract.rs
     cli/tests/runner_process_contract.rs
     cli/tests/runner_linux_signal_contract.rs
@@ -354,6 +357,14 @@ jobs:
           run_contract 'actual generated child argv rejection' cargo test --locked -p adze-cli --bin adze generated_runner_argv_tests::test_generated_runner_protocol_args_precede_input_io -- --exact --nocapture
           run_contract 'disabled cache native process and candidate controls' cargo test --locked -p adze-cli --test runner_cache_process_contract -- --nocapture
           run_contract 'direct runner protocol admission' cargo test --locked -p adze-cli --bin adze tests::test_direct_runner_keeps_completed_output_admission -- --exact --nocapture
+
+      - name: Qualify Linux doctor setup checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p adze-cli --test doctor_cli --test doctor_report -- -D warnings
+          python3 scripts/run-required-test.py --label "Linux doctor_cli" --expected-tests 16 -- cargo test --locked -p adze-cli --test doctor_cli -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux doctor_report" --expected-tests 12 -- cargo test --locked -p adze-cli --test doctor_report -- --format pretty --test-threads=1
 
       # #1065 exercises small archive/metadata controls, not a full release install.
       - id: linux_lock_assumption
@@ -679,6 +690,12 @@ jobs:
           name: registry-child-windows-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/registry-child.log
           if-no-files-found: error
+
+      - name: Qualify Windows doctor setup checks
+        run: python scripts/run-required-test.py --label "Windows doctor_cli" --expected-tests 15 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
+
+      - name: Qualify Windows doctor report
+        run: python scripts/run-required-test.py --label "Windows doctor_report" --expected-tests 12 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_report -- --format pretty --test-threads=1
 
   product-proof-result:
     timeout-minutes: 5
