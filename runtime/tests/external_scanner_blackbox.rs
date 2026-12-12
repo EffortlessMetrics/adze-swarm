@@ -1,7 +1,8 @@
-#![cfg(feature = "external_scanners")] // Disable until external scanner is fully implemented
+#![cfg(feature = "external_scanners")]
 
 /// Black-box tests for external scanner functionality
 /// These tests verify the external scanner API behavior from a user perspective
+use adze::external_scanner_ffi::RustLexerAdapter;
 use adze::linecol::LineCol;
 
 #[test]
@@ -59,13 +60,20 @@ fn test_line_col_empty_lines() {
     assert_eq!(tracker.line_start, 3);
 }
 
-/// Test external scanner API through the FFI layer
 #[test]
-#[ignore = "TSLexer is now opaque with function pointers, cannot construct manually"]
-fn test_external_scanner_api_safety() {
-    // This test would need to be rewritten to use the proper FFI constructors
-    // which are not exposed in the public API. The functionality is tested
-    // through actual external scanner usage in other tests.
+fn test_external_scanner_api_handles_eof_and_crlf_at_a_nonzero_offset() {
+    let mut adapter = RustLexerAdapter::new(b"a\r\nx", 1);
+    let mut lexer = adapter.as_ts_lexer();
+    assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'\r'));
+    (lexer.advance)(&mut lexer, false);
+    assert_eq!((lexer.get_column)(&mut lexer), 0);
+    assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'x'));
+    (lexer.advance)(&mut lexer, false);
+    (lexer.mark_end)(&mut lexer);
+    assert!((lexer.eof)(&lexer));
+    assert_eq!((lexer.lookahead)(&mut lexer), 0);
+    (lexer.advance)(&mut lexer, false);
+    assert_eq!(adapter.token_length(), 3);
 }
 
 /// Test the column calculation for various line ending scenarios
@@ -134,17 +142,21 @@ fn test_column_calculation() {
     }
 }
 
-/// Test that the adapter correctly tracks position through advances
-///
-/// Note: This test is commented out as RustLexerAdapter fields are private
-/// and the advance() method is not public. The adapter is tested through
-/// the FFI layer in the tests above.
 #[test]
-#[ignore = "RustLexerAdapter internals are private, tested through FFI layer"]
-fn test_adapter_position_tracking() {
-    // This test would require public access to RustLexerAdapter internals
-    // which are intentionally kept private for safety.
-    // The functionality is tested through the FFI layer instead.
+fn test_adapter_token_length_excludes_skips_and_speculative_lookahead() {
+    let mut adapter = RustLexerAdapter::new(b"hi  abc!", 2);
+    let mut lexer = adapter.as_ts_lexer();
+    for _ in 0..2 {
+        (lexer.advance)(&mut lexer, true);
+    }
+    assert_eq!((lexer.lookahead)(&mut lexer), u32::from(b'a'));
+    for _ in 0..3 {
+        (lexer.advance)(&mut lexer, false);
+    }
+    (lexer.mark_end)(&mut lexer);
+    (lexer.advance)(&mut lexer, false);
+    assert!((lexer.eof)(&lexer));
+    assert_eq!(adapter.token_length(), 3);
 }
 
 /// Test edge cases in line/column handling
@@ -166,4 +178,61 @@ fn test_edge_cases() {
     let tracker = LineCol::at_position(input, 5);
     assert_eq!(tracker.line, 1);
     assert_eq!(tracker.line_start, 5);
+}
+
+#[cfg(feature = "pure-rust")]
+#[test]
+fn test_registered_c_scanner_reads_real_bytes_and_commits_only_a_valid_mark() {
+    use adze::external_scanner::{Lexer, adapter::TSLexerAdapter};
+    use adze::external_scanner_ffi::{TSExternalScannerData, TSLexer};
+    use adze::scanner_registry::ScannerRegistry;
+    use adze_ir::SymbolId;
+    use std::ffi::c_void;
+    use std::ptr;
+
+    extern "C" fn create() -> *mut c_void {
+        ptr::dangling_mut::<u8>().cast()
+    }
+
+    extern "C" fn scan(_: *mut c_void, lexer: *mut TSLexer, _: *const bool) -> bool {
+        // SAFETY: The registry supplies a live TSLexer for this callback.
+        let lexer = unsafe { &mut *lexer };
+        if (lexer.get_column)(lexer) != 1 || (lexer.lookahead)(lexer) != u32::from(b'x') {
+            return false;
+        }
+        (lexer.advance)(lexer, false);
+        (lexer.mark_end)(lexer);
+        if (lexer.lookahead)(lexer) != u32::from(b'!') {
+            return false;
+        }
+        (lexer.advance)(lexer, false);
+        lexer.result_symbol = 1;
+        true
+    }
+
+    let mut registry = ScannerRegistry::new();
+    registry.register_c_scanner(
+        "test",
+        TSExternalScannerData {
+            states: ptr::null(),
+            symbol_map: ptr::null(),
+            create: Some(create),
+            destroy: None,
+            scan: Some(scan),
+            serialize: None,
+            deserialize: None,
+        },
+        vec![SymbolId(7), SymbolId(91)],
+    );
+    let mut scanner = registry.create_scanner("test").unwrap();
+    let input = b"ax!";
+    let mut lexer = TSLexerAdapter::new(input, 1, &[0], std::iter::once(0..input.len()).collect());
+    assert!(scanner.scan(&mut lexer, &[true]).is_none());
+    assert!(scanner.scan(&mut lexer, &[true, false]).is_none());
+    assert_eq!(lexer.lookahead(), Some(b'x'));
+    let token = scanner.scan(&mut lexer, &[false, true]).unwrap();
+    assert_eq!((token.symbol, token.length), (91, 1));
+    assert_eq!(lexer.lookahead(), Some(b'!'));
+    assert_eq!(lexer.column(), 2);
+    assert_eq!(lexer.get_marked_length(), 1);
 }

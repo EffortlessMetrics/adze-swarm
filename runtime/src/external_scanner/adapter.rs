@@ -10,6 +10,8 @@ pub struct TSLexerAdapter<'a> {
     src: &'a [u8],
     /// Current byte position in source
     cursor: usize,
+    /// Byte at which this scan began
+    start: usize,
     /// Position of last marked token end
     mark_end: usize,
     /// Current line number (0-based)
@@ -36,23 +38,30 @@ impl<'a> TSLexerAdapter<'a> {
         src: &'a [u8],
         cursor: usize,
         line_starts: &'a [usize],
-        ranges: Vec<Range<usize>>,
+        mut ranges: Vec<Range<usize>>,
     ) -> Self {
-        // Calculate initial row/col from cursor position
-        let (row, col) = position_to_line_col(src, cursor, line_starts);
-
-        // Find which range contains the cursor
-        let mut next = 0;
-        for (i, range) in ranges.iter().enumerate() {
-            if cursor < range.end {
-                next = i;
-                break;
+        // Never expose bytes from a gap or revisit an earlier part of an
+        // overlapping range. Keep the original order of included ranges.
+        let mut end = 0;
+        ranges.retain_mut(|span| {
+            span.start = span.start.max(end);
+            span.end = span.end.min(src.len());
+            if span.is_empty() {
+                return false;
             }
-        }
+            end = span.end;
+            true
+        });
+        let next = ranges.partition_point(|range| range.end <= cursor);
+        let cursor = ranges
+            .get(next)
+            .map_or(src.len(), |range| cursor.max(range.start));
+        let (row, col) = position_to_line_col(src, cursor, line_starts);
 
         Self {
             src,
             cursor,
+            start: cursor,
             mark_end: cursor,
             row,
             col,
@@ -115,7 +124,9 @@ impl<'a> crate::external_scanner::Lexer for TSLexerAdapter<'a> {
     }
 
     fn advance(&mut self, n: usize) {
-        for _ in 0..n {
+        let mut remaining = n;
+        while remaining > 0 {
+            remaining -= 1;
             // Check if we can advance within current range
             if let Some(range) = self.current_range() {
                 if self.cursor >= range.end {
@@ -129,9 +140,10 @@ impl<'a> crate::external_scanner::Lexer for TSLexerAdapter<'a> {
             if let Some(&byte) = self.src.get(self.cursor) {
                 // Handle CRLF sequences
                 if byte == b'\r' {
-                    if self.src.get(self.cursor + 1) == Some(&b'\n') {
+                    if self.lookahead_n(1) == Some(b'\n') {
                         // CRLF sequence - advance past both
                         self.cursor += 2;
+                        remaining = remaining.saturating_sub(1);
                         self.row += 1;
                         self.col = 0;
                     } else {
@@ -197,8 +209,7 @@ impl<'a> TSLexerAdapter<'a> {
 
     /// Get marked token length
     pub fn get_marked_length(&self) -> usize {
-        self.mark_end
-            .saturating_sub(self.cursor.saturating_sub(self.mark_end))
+        self.mark_end.saturating_sub(self.start)
     }
 }
 
@@ -289,5 +300,27 @@ mod tests {
 
         let adapter2 = TSLexerAdapter::new(input, 6, &line_starts, vec![0..5, 6..11]);
         assert!(adapter2.is_at_included_range_start()); // At start of second range
+    }
+
+    #[test]
+    fn test_cursor_in_gap_moves_to_next_included_byte_and_preserves_mark() {
+        let mut lexer = TSLexerAdapter::new(b"xyABCz", 1, &[0], vec![0..1, 2..5]);
+        assert_eq!(lexer.lookahead(), Some(b'A'));
+        assert!(lexer.is_at_included_range_start());
+        lexer.advance(2);
+        lexer.mark_end();
+        lexer.advance(1);
+        assert_eq!(lexer.get_marked_length(), 2);
+        assert!(lexer.is_eof());
+    }
+
+    #[test]
+    fn test_cursor_stops_at_physical_eof_and_counts_crlf_in_byte_advances() {
+        let mut lexer = TSLexerAdapter::new(b"\r\nb", 0, &[0, 2], vec![0..0, 0..40]);
+        lexer.advance(2);
+        assert_eq!(lexer.lookahead(), Some(b'b'));
+        lexer.advance(1);
+        assert!(lexer.is_eof());
+        assert!(lexer.lookahead_n(usize::MAX).is_none());
     }
 }
