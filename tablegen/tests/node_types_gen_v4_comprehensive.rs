@@ -386,12 +386,35 @@ fn subtypes_absent_when_not_applicable() {
 }
 
 #[test]
-fn children_absent_when_not_applicable() {
+fn children_present_for_rule_with_child() {
+    // Canonical children emission (Gate B): children list named, unfielded
+    // child kinds only. A regex (named) token child must be described.
+    let g = GrammarBuilder::new("named_single")
+        .token("IDENT", r"[a-z]+")
+        .rule("root", vec!["IDENT"])
+        .start("root")
+        .build();
+    let nodes = gen_parsed(&g);
+    let root = find_node(&nodes, "root").expect("root node");
+    let children = root
+        .get("children")
+        .expect("'children' must be present for a rule with a child");
+    assert_eq!(children["multiple"], false);
+    assert_eq!(children["required"], true);
+    assert_eq!(children["types"][0]["type"], "IDENT");
+    assert_eq!(children["types"][0]["named"], true);
+}
+
+#[test]
+fn children_absent_for_anonymous_only_child() {
+    // Anonymous (string-literal) tokens are never listed in `children`;
+    // they appear as top-level {"named":false} entries instead.
+    // `single_rule_grammar` is `root -> "x"` (anonymous string token).
     let nodes = gen_parsed(&single_rule_grammar());
     let root = find_node(&nodes, "root").expect("root node");
     assert!(
         root.get("children").is_none(),
-        "'children' should be absent"
+        "anonymous-only child must not emit 'children': {root}"
     );
 }
 

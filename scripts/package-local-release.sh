@@ -34,6 +34,7 @@ patches=(
   "adze-tablegen=tablegen"
   "adze-tool=tool"
   "adze-bdd-governance-core=crates/bdd-governance-core"
+  "adze-common-type-ops-core=crates/common-type-ops-core"
 )
 
 config_args=()

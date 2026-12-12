@@ -29,8 +29,9 @@ rather than assuming a fixed compression ratio.
 ## Next Release Candidate: 0.10.0
 
 The [0.10.0 product milestone](https://github.com/EffortlessMetrics/adze-swarm/issues/853)
-tracks the remaining acceptance work. This is a candidate plan, not a release
-announcement.
+is the release target: 0.10.0 requires the full #853 freeze. The [promotion
+packet](docs/release/promotion-packet-0.10.0.md) describes a usable-core
+candidate only; it does not satisfy the freeze or authorize a release.
 
 - **Make diagnostics and tooling output useful.** Keep the first parser
   runnable from a checkout, expand the tested grammar and malformed-input

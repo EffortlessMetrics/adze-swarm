@@ -9,12 +9,13 @@
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::fmt;
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::process::Output;
 
 /// Reserved authority boundary for a platform-proved empty execution owner.
 ///
-/// No platform producer is qualified yet. This uninhabited facade deliberately
+/// No platform receipt is bound to a cache owner yet. This uninhabited facade
 /// has no constructor, including under cfg(test); generic Output, exit status,
 /// an error name, pipe EOF and a destructor cannot produce release authority.
 /// The future platform-only producer must bind its private invocation/cleanup
@@ -48,26 +49,15 @@ pub(crate) struct RunnerInvocation {
     pub(crate) environment: Vec<(OsString, OsString)>,
 }
 
-/// The real CLI supplies its actual executable. Integration tests supply the
-/// exact Cargo-built CLI artifact; no environment-controlled bootstrap exists.
+/// Choose custody once, before any cache or build operation.
 pub(crate) struct ProcessRunner {
+    #[cfg(target_os = "linux")]
+    pub(crate) warden: bool,
     #[cfg(windows)]
-    bootstrap: PathBuf,
+    pub(crate) bootstrap: PathBuf,
 }
 
 impl ProcessRunner {
-    pub(crate) fn new(bootstrap: PathBuf) -> Self {
-        #[cfg(windows)]
-        {
-            Self { bootstrap }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = bootstrap;
-            Self {}
-        }
-    }
-
     pub(crate) fn capture(&self, invocation: &RunnerInvocation) -> Result<Output> {
         self.capture_inner(invocation).context(ProcessFailure)
     }
@@ -96,6 +86,35 @@ impl ProcessRunner {
                 &self.bootstrap,
                 crate::runner_windows::CARGO_RUN_POLICY,
             )?)
+        }
+        #[cfg(target_os = "linux")]
+        if self.warden {
+            use crate::runner_process::CARGO_RUN_POLICY;
+            use crate::runner_warden::{self, WardenPolicy, WardenRequest};
+
+            let request = WardenRequest {
+                program: invocation.program.clone(),
+                args: invocation.args.clone(),
+                env: invocation.environment.clone(),
+                cwd: None,
+            };
+            let policy = WardenPolicy {
+                stdout_bytes: CARGO_RUN_POLICY.stdout_bytes,
+                stderr_bytes: CARGO_RUN_POLICY.stderr_bytes,
+                total_timeout: CARGO_RUN_POLICY.total_timeout,
+                cleanup_timeout: CARGO_RUN_POLICY.cleanup_timeout,
+            };
+            let output = runner_warden::capture(&request, policy)?;
+            // This is proof of descendant exhaustion for this invocation,
+            // not an authority to release a durable cache owner.
+            if output.status.success() && output.owned_cleanup_receipt().is_none() {
+                anyhow::bail!("static runner warden custody produced no cleanup receipt");
+            }
+            return Ok(Output {
+                status: output.status,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            });
         }
         #[cfg(not(windows))]
         {

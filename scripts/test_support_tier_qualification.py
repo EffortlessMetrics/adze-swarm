@@ -37,7 +37,7 @@ argv = sys.argv[1:]
 with Path(os.environ["QUALIFICATION_CALLS"]).open("a", encoding="utf-8") as log:
     log.write(json.dumps(argv) + "\n")
 case = os.environ["QUALIFICATION_CASE"]
-validator = "support_tier_proof_commands" in argv
+validator = any(target in argv for target in ("support_tier_proof_commands", "executed_proof", "proof_receipts"))
 summary = os.environ["QUALIFICATION_SUMMARY"]
 if argv[0] == "clippy":
     if (validator and case == "validator_lint") or (not validator and case == "core_lint"):
@@ -46,6 +46,12 @@ if argv[0] == "clippy":
 if argv[0] != "test":
     raise SystemExit(99)
 if validator:
+    if "--list" in argv:
+        listed = int(summary.split(" passed", 1)[0].rsplit(" ", 1)[-1])
+        for index in range(listed):
+            sys.stdout.write(f"validator_regression_{index}: test\n")
+        sys.stdout.write(f"\n{listed} tests, 0 benchmarks\n")
+        raise SystemExit(0)
     if case == "zero":
         summary = summary.replace("15 passed", "0 passed")
     elif case == "ignored":
@@ -86,7 +92,7 @@ if case == "doc_failure" and "--doc" in argv:
 
 class SupportedQualificationControls(unittest.TestCase):
     def run_case(self, case: str):
-        with tempfile.TemporaryDirectory(prefix="adze qualification λ ") as temporary:
+        with tempfile.TemporaryDirectory(prefix="adze qualification λ ", ignore_cleanup_errors=True) as temporary:
             root = Path(temporary)
             (root / "scripts/lib").mkdir(parents=True)
             for relative in (
@@ -99,15 +105,15 @@ class SupportedQualificationControls(unittest.TestCase):
             # production environment switch or bypass is introduced.
             (root / "scripts/test_support_tier_qualification.py").write_text(
                 "import os\nraise SystemExit(23 if os.environ['QUALIFICATION_CASE'] "
-                "== 'contract_failure' else 0)\n", encoding="utf-8"
+                "== 'contract_failure' else 0)\n", encoding="utf-8", newline="\n"
             )
             formatter = root / "scripts/fmt-workspace.sh"
-            formatter.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            formatter.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8", newline="\n")
             formatter.chmod(0o755)
             binary_dir = root / "bin"
             binary_dir.mkdir()
             cargo = binary_dir / "cargo"
-            cargo.write_text(FAKE_CARGO, encoding="utf-8")
+            cargo.write_text(FAKE_CARGO, encoding="utf-8", newline="\n")
             cargo.chmod(0o755)
             calls = root / "cargo-calls.jsonl"
             result = subprocess.run(
@@ -125,12 +131,69 @@ class SupportedQualificationControls(unittest.TestCase):
             recorded = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
             return result, recorded
 
+    def test_receipt_selector_manifest_docs_and_shallow_ranges(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+            def git(*args, cwd=repo):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                     "-c", "commit.gpgSign=false", *args], cwd=cwd, text=True,
+                ).strip()
+
+            git("init", "-q")
+            (repo / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/run-required-test.py", repo / "scripts")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            cargo = root / "cargo"
+            cargo.write_text(FAKE_CARGO, encoding="utf-8")
+            cargo.chmod(0o755)
+            event = root / "event.json"
+            calls = root / "calls.jsonl"
+            expected = [
+                ["test", "--locked", "-p", "xtask", "--test", target, "--", *action]
+                for target in ("executed_proof", "proof_receipts")
+                for action in (["--list"], ["--format", "pretty"])
+            ]
+
+            def check(checkout, base, selected):
+                calls.write_text("")
+                event.write_text(json.dumps({"merge_group": {
+                    "base_sha": base, "head_sha": git("rev-parse", "HEAD", cwd=checkout),
+                }}))
+                subprocess.run(
+                    ["bash", ROOT / "scripts/check-proof-receipt-targets.sh"], cwd=checkout,
+                    env={**os.environ, "GITHUB_EVENT_PATH": str(event),
+                         "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                         "QUALIFICATION_CALLS": str(calls), "QUALIFICATION_CASE": "success",
+                         "QUALIFICATION_SUMMARY": SUMMARY}, check=True, timeout=20,
+                )
+                self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
+                                 expected if selected else [])
+
+            for path in ("tool/Cargo.toml", "crates/common-type-ops-core/Cargo.toml", "tool/README.md"):
+                with self.subTest(path=path):
+                    base = git("rev-parse", "HEAD")
+                    file = repo / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text("fixture\n")
+                    git("add", path)
+                    git("commit", "-qm", path)
+                    check(repo, base, file.name == "Cargo.toml")
+            shallow = root / "shallow"
+            git("clone", "-q", "--depth=1", repo.as_uri(), str(shallow))
+            self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=shallow), "true")
+            check(shallow, base, True)
+
     def test_complete_target_runs_once_and_original_core_commands_survive(self):
         result, calls = self.run_case("success")
         self.assertEqual(result.returncode, 0, result.stdout.decode(errors="replace"))
         self.assertEqual(calls, [
             ["clippy", *CORE, "--all-targets", "--", "-D", "warnings"],
             ["clippy", "--locked", "-p", "xtask", "--lib", "--test", TARGET, "--", "-D", "warnings"],
+            ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--list"],
             ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--nocapture"],
             ["test", *CORE, "--lib", "--tests", "--bins", "--", "--test-threads=2", "--quiet"],
             ["test", "-p", "adze-glr-core", "--features", "serialization", "--doc", "--", "--test-threads=2", "--quiet"],
@@ -142,17 +205,17 @@ class SupportedQualificationControls(unittest.TestCase):
         result, calls = self.run_case("child_nonzero")
         self.assertEqual(result.returncode, 37, result.stdout.decode(errors="replace"))
         self.assertEqual(calls[-1], ["test", "--locked", "-p", "xtask", "--test", TARGET, "--", "--nocapture"])
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
 
     def test_validator_empty_ignored_missing_malformed_truncated_and_failed_refuse(self):
         for case in ("zero", "ignored", "missing", "malformed", "truncated", "failed"):
             with self.subTest(case=case):
                 result, calls = self.run_case(case)
                 self.assertNotEqual(result.returncode, 0, result.stdout.decode(errors="replace"))
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(len(calls), 4)
                 self.assertIn(TARGET, calls[-1])
 
-    def test_validator_requires_one_complete_fifteen_method_suite(self):
+    def test_validator_requires_one_complete_listed_suite(self):
         for case in (
             "partially_ignored", "too_few", "too_many", "ignored_extra",
             "measured_extra", "filtered_extra", "duplicate", "split",
@@ -160,7 +223,7 @@ class SupportedQualificationControls(unittest.TestCase):
             with self.subTest(case=case):
                 result, calls = self.run_case(case)
                 self.assertEqual(result.returncode, 1, result.stdout.decode(errors="replace"))
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(len(calls), 4)
                 self.assertIn(TARGET, calls[-1])
 
     def test_strict_validator_lint_failure_stops_before_execution(self):
@@ -176,7 +239,7 @@ class SupportedQualificationControls(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_original_core_and_doctest_failures_still_propagate(self):
-        for case, status, count in (("core_lint", 29, 1), ("core_failure", 41, 4), ("doc_failure", 43, 5)):
+        for case, status, count in (("core_lint", 29, 1), ("core_failure", 41, 5), ("doc_failure", 43, 6)):
             with self.subTest(case=case):
                 result, calls = self.run_case(case)
                 self.assertEqual(result.returncode, status, result.stdout.decode(errors="replace"))

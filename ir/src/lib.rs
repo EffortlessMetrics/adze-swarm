@@ -53,7 +53,7 @@ pub use field_origin::{OptionalFieldOrigin, OptionalOrigin, SourceRuleId};
 mod repeat_field_origin;
 // Internal producer seam shared with compiler crates, not a supported document API.
 #[doc(hidden)]
-pub use repeat_field_origin::RepeatFieldOrigin;
+pub use repeat_field_origin::{RepeatFieldOrigin, remap_repeat_field_origins};
 
 /// Core grammar representation supporting all Tree-sitter features including GLR
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -121,6 +121,11 @@ pub struct Grammar {
     /// Always serialize this slot as well, including an empty collection.
     #[serde(default)]
     pub optional_field_origins: Vec<OptionalFieldOrigin>,
+    /// Source field occurrences lowered into a recursive repeat carrier,
+    /// retained by normalization. An empty repeat is zero occurrences; it is
+    /// not an Empty/None occurrence. Missing map-based inputs retain empty.
+    #[serde(default)]
+    pub repeat_field_origins: Vec<RepeatFieldOrigin>,
 }
 
 impl Grammar {
@@ -620,6 +625,7 @@ impl Grammar {
             wrapper_token_relations: IndexMap::new(),
             optional_origins: IndexMap::new(),
             optional_field_origins: Vec::new(),
+            repeat_field_origins: Vec::new(),
         }
     }
 
@@ -896,18 +902,23 @@ impl Grammar {
     /// unchanged, including a late allocation failure after nested
     /// rewrites duplicated demand across helper rules (#1059).
     pub fn try_normalize(&mut self) -> Result<Vec<Rule>, GrammarError> {
-        self.normalize_recording_repeat_fields(None)?;
+        self.normalize_recording_repeat_fields()?;
         Ok(self.rules.values().flatten().cloned().collect())
     }
 
     /// Normalize and return allocation-time origins for direct source fields
-    /// on `Repeat(Terminal | NonTerminal | External)`. Composite items,
-    /// RepeatOne, and fields introduced by later rewrites are not covered.
+    /// on `Repeat(item)`. Atomic items and nested composite items
+    /// (`Choice`/`Optional`/`Repeat`/`RepeatOne`/`Sequence` inside `Repeat`)
+    /// are recorded opaquely; recording grants no projection admission.
+    /// Epsilon-only items, `RepeatOne` sites, and fields introduced by
+    /// later rewrites are not covered.
     /// Already-normalized input yields no new origins; an empty result is not
     /// a certificate that the grammar has no repeated fields.
     ///
-    /// The grammar result is identical to [`Self::try_normalize`]. Origins are
-    /// out of band: legacy positional serialization and native rules do not change.
+    /// The grammar result is identical to [`Self::try_normalize`]. The returned
+    /// origins are newly recorded by this invocation; the same records are
+    /// also retained on [`Self::repeat_field_origins`] for later compiler
+    /// stages. Native rules do not change.
     ///
     /// # Errors
     ///
@@ -916,15 +927,31 @@ impl Grammar {
     pub fn try_normalize_with_repeat_field_origins(
         &mut self,
     ) -> Result<Vec<RepeatFieldOrigin>, GrammarError> {
-        let mut origins = Vec::new();
-        self.normalize_recording_repeat_fields(Some(&mut origins))?;
-        Ok(origins)
+        self.normalize_recording_repeat_fields()
+    }
+
+    /// Whether a repeat item can produce at least one child: epsilon-only
+    /// sequences, choices and wrappers expand to no child and cannot
+    /// designate an occurrence. Stacking note: `swarm/compiler-repeatone`
+    /// adds the same predicate for `RepeatOne`; keep one copy on merge.
+    fn repeat_item_has_child(symbol: &Symbol) -> bool {
+        match symbol {
+            Symbol::Epsilon => false,
+            Symbol::Sequence(seq) | Symbol::Choice(seq) => {
+                seq.iter().any(Self::repeat_item_has_child)
+            }
+            Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                Self::repeat_item_has_child(inner)
+            }
+            Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_) => true,
+        }
     }
 
     fn normalize_recording_repeat_fields(
         &mut self,
-        repeat_fields: Option<&mut Vec<RepeatFieldOrigin>>,
-    ) -> Result<(), GrammarError> {
+    ) -> Result<Vec<RepeatFieldOrigin>, GrammarError> {
+        let mut repeat_fields = Vec::new();
+        let repeat_fields_ref = &mut repeat_fields;
         // SymbolId(0) is reserved in occupied_symbol_ids, so helpers never
         // collide with EOF even for legacy grammars using 0 as an LHS (#1059).
         let mut occupied = self.occupied_symbol_ids();
@@ -1042,7 +1069,7 @@ impl Grammar {
             &mut occupied,
             &mut next_aux,
             &mut fresh_production_id,
-            repeat_fields,
+            Some(repeat_fields_ref),
         ) {
             *self = saved;
             return Err(error);
@@ -1062,7 +1089,16 @@ impl Grammar {
             *self = saved;
             return Err(error);
         }
-        Ok(())
+        // Retain newly recorded sites for later stages. An already-normalized
+        // grammar records none here and keeps its earlier retained records;
+        // a later normalization with new sites must accumulate, not replace.
+        let new_origins: Vec<_> = repeat_fields
+            .iter()
+            .filter(|origin| !self.repeat_field_origins.contains(origin))
+            .cloned()
+            .collect();
+        self.repeat_field_origins.extend(new_origins);
+        Ok(repeat_fields)
     }
 
     /// Expand complex symbols pass by pass, rebuilding the rule map until
@@ -1170,13 +1206,12 @@ impl Grammar {
 
                             // Capture at allocation, not by recognizing a normalized
                             // rule or guessing the meaning of its public name.
+                            // Atomic and nested-composite items are both
+                            // recorded opaquely; epsilon-only items record
+                            // nothing. Recording is not projection admission:
+                            // composite items fail closed downstream.
                             if let Some(origins) = repeat_fields.as_deref_mut()
-                                && matches!(
-                                    &*inner,
-                                    Symbol::Terminal(_)
-                                        | Symbol::NonTerminal(_)
-                                        | Symbol::External(_)
-                                )
+                                && Self::repeat_item_has_child(&inner)
                             {
                                 for &(field, _) in rule
                                     .fields

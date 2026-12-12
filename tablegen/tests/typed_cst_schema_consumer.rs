@@ -452,6 +452,7 @@ serde_json = {{ version = "1.0", features = ["preserve_order"] }}
     );
     let expected_tests = [
         "test_explicit_ir_zero_one_several_values_and_spans",
+        "test_repeat_projection_zero_one_several_node_ids_order_and_ranges",
         "test_nullable_values_and_spans_match_retained_independent_cases",
         "test_record_physical_origins_without_assigning_expected_node_ids",
     ];
@@ -463,8 +464,8 @@ serde_json = {{ version = "1.0", features = ["preserve_order"] }}
         );
     }
     assert!(
-        child_stdout.contains("test result: ok. 3 passed; 0 failed; 0 ignored;"),
-        "all three child controls must execute and pass"
+        child_stdout.contains("test result: ok. 4 passed; 0 failed; 0 ignored;"),
+        "all four child controls must execute and pass"
     );
     assert_eq!(
         std::fs::read(fixture.join("Cargo.lock")).unwrap(),

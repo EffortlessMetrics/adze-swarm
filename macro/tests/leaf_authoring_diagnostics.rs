@@ -73,6 +73,40 @@ fn test_authoring_malformed_single_field_variant_leaf_reports_its_source() {
 }
 
 #[test]
+fn test_authoring_unknown_leaf_parameter_is_not_silently_ignored() {
+    let source = numeric_field(r##"#[adze::leaf(pattren = "[0-9]+")]"##);
+    let error = error_on_line(&source, 5);
+    assert!(error.to_string().contains("pattren"), "{error}");
+    assert!(error.to_string().contains("pattern"), "{error}");
+}
+
+#[test]
+fn test_authoring_duplicate_leaf_parameter_is_not_first_wins() {
+    let source = numeric_field(r##"#[adze::leaf(pattern = "[0-9]+", pattern = "[a-z]+")]"##);
+    let error = error_on_line(&source, 5);
+    assert!(error.to_string().contains("duplicate"), "{error}");
+    assert!(error.to_string().contains("pattern"), "{error}");
+}
+
+#[test]
+fn test_authoring_duplicate_transform_is_not_first_wins() {
+    let source = numeric_field(
+        r##"#[adze::leaf(pattern = "[0-9]+", transform = |s: &str| s.len() as u16, transform = |s: &str| 0)]"##,
+    );
+    let error = error_on_line(&source, 5);
+    assert!(error.to_string().contains("duplicate"), "{error}");
+}
+
+#[test]
+fn test_authoring_duplicate_leaf_attribute_is_not_first_wins() {
+    let source = numeric_field(
+        "#[adze::leaf(pattern = \"[0-9]+\")]\n        #[adze::leaf(pattern = \"[a-z]+\")]",
+    );
+    let error = error_on_line(&source, 6);
+    assert!(error.to_string().contains("duplicate"), "{error}");
+}
+
+#[test]
 fn test_authoring_valid_conversion_forms_still_expand() {
     let fallible = numeric_field(
         r##"#[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u16>())]"##,

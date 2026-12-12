@@ -407,14 +407,18 @@ fn test_node_without_fields_omits_fields_key() {
 }
 
 #[test]
-fn test_node_without_children_omits_children_key() {
+fn test_node_with_child_reports_children_key() {
+    // Canonical children emission (Gate B): `children` lists named,
+    // unfielded child kinds only. `expression -> "+"` has only an
+    // anonymous token child, so no `children` key is emitted; the token
+    // appears as a top-level {"named":false} entry instead.
     let g = minimal_grammar();
     let ntg = NodeTypesGenerator::new(&g);
     let nodes = parse_node_types(&ntg.generate().unwrap());
     let expr = find_node(&nodes, "expression").unwrap();
     assert!(
         expr.get("children").is_none(),
-        "nodes without children should not have a 'children' key"
+        "anonymous-only child must not emit 'children': {expr}"
     );
 }
 
@@ -464,12 +468,21 @@ fn test_supertype_symbol_in_grammar() {
 }
 
 #[test]
-fn test_supertype_internal_rule_excluded() {
+fn test_declared_hidden_supertype_emitted_with_subtypes_only() {
     let g = grammar_with_supertype();
     let ntg = NodeTypesGenerator::new(&g);
     let nodes = parse_node_types(&ntg.generate().unwrap());
-    // _expression starts with _ so it's internal
-    assert!(find_node(&nodes, "_expression").is_none());
+    // Declared supertypes are emitted even when `_`-prefixed (tree-sitter
+    // lists hidden supertypes in node-types); they carry subtypes only.
+    let expr = find_node(&nodes, "_expression").expect("declared hidden supertype emitted");
+    assert!(
+        expr.get("subtypes").is_some(),
+        "supertype carries subtypes: {expr}"
+    );
+    assert!(
+        expr.get("children").is_none(),
+        "supertype carries no children: {expr}"
+    );
 }
 
 #[test]

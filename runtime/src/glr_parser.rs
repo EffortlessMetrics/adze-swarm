@@ -76,7 +76,7 @@
 
 use crate::error_recovery::{ErrorRecoveryConfig, ErrorRecoveryState, RecoveryAction};
 use crate::subtree::{Subtree, SubtreeNode};
-use adze_glr_core::{Action, CompareResult, ParseTable, compare_versions};
+use adze_glr_core::{Action, ActionCell, CompareResult, ParseTable, compare_versions};
 use adze_glr_core::{FirstFollowSets, VecWrapperResolver};
 use adze_ir::{Grammar, PrecedenceKind, Rule, Symbol};
 use adze_ir::{RuleId, StateId, SymbolId};
@@ -254,6 +254,39 @@ impl GLRParser {
         }
 
         0 // Error/other
+    }
+
+    /// Bounds-checked ACTION cell for a `(state, column)` pair.
+    ///
+    /// Parse tables are generated artifacts that may be decoded or
+    /// deserialized from untrusted bytes; a malformed table can reference
+    /// states, columns, or rules that do not exist. Such cells are treated
+    /// as empty (no action) so the parse fails through `finish()` instead
+    /// of panicking on an out-of-bounds index.
+    fn action_cell(&self, state: StateId, column: usize) -> &[Action] {
+        self.table
+            .action_table
+            .get(state.0 as usize)
+            .and_then(|row| row.get(column))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Bounds-checked ACTION row for `state`; empty for unknown states.
+    fn action_row(&self, state: StateId) -> &[ActionCell] {
+        self.table
+            .action_table
+            .get(state.0 as usize)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// RHS length for `rule_id`; `None` for rules a malformed table omits.
+    fn rule_rhs_len(&self, rule_id: RuleId) -> Option<usize> {
+        self.table
+            .rules
+            .get(rule_id.0 as usize)
+            .map(|rule| rule.rhs_len as usize)
     }
 
     /// Get a rule by its ID
@@ -440,7 +473,7 @@ impl GLRParser {
             );
 
             if let Some(symbol_idx) = self.table.symbol_to_index.get(&token) {
-                let action_cell = self.table.action_table[state.0 as usize][*symbol_idx].clone();
+                let action_cell = self.action_cell(state, *symbol_idx).to_vec();
 
                 // Debug: Print action cell contents
                 if action_cell.len() > 1 {
@@ -635,8 +668,8 @@ impl GLRParser {
                                         if let Some(&missing_idx) =
                                             self.table.symbol_to_index.get(&missing_token)
                                         {
-                                            let missing_action_cell = &self.table.action_table
-                                                [state.0 as usize][missing_idx];
+                                            let missing_action_cell =
+                                                self.action_cell(state, missing_idx);
                                             // Find shift action in cell
                                             let shift_action = missing_action_cell
                                                 .iter()
@@ -660,8 +693,8 @@ impl GLRParser {
                                                 if let Some(&token_idx) =
                                                     self.table.symbol_to_index.get(&token)
                                                 {
-                                                    let new_action_cell = &self.table.action_table
-                                                        [new_state_id.0 as usize][token_idx];
+                                                    let new_action_cell =
+                                                        self.action_cell(new_state_id, token_idx);
 
                                                     // Try processing each action in the cell
                                                     for action in new_action_cell {
@@ -929,17 +962,16 @@ impl GLRParser {
             // Get actions for this state and lookahead
             // If symbol_idx is None (e.g. EOF not in table), still check for epsilon reductions
             let action_cell = if let Some(idx) = symbol_idx {
-                self.table.action_table[state.0 as usize][idx].clone()
+                self.action_cell(state, idx).to_vec()
             } else {
                 // No specific lookahead - check for epsilon reductions across all columns
                 // This handles EOF and other unmapped symbols
                 let mut all_reduces = Vec::new();
-                for actions in &self.table.action_table[state.0 as usize] {
+                for actions in self.action_row(state) {
                     for action in actions {
                         if let Action::Reduce(rid) = action {
                             // Check if this is an epsilon reduction
-                            let rhs_len = self.table.rules[rid.0 as usize].rhs_len as usize;
-                            if rhs_len == 0 && !all_reduces.contains(action) {
+                            if self.rule_rhs_len(*rid) == Some(0) && !all_reduces.contains(action) {
                                 all_reduces.push(action.clone());
                             }
                         }
@@ -968,17 +1000,17 @@ impl GLRParser {
             // This ensures cascading epsilon reductions complete to the start symbol
             let is_eof = token == self.table.eof_symbol;
             if is_eof {
-                let has_eps_in_col = reduces.iter().any(|(a, _)| {
-                    matches!(a, Action::Reduce(rid) if self.table.rules[rid.0 as usize].rhs_len == 0)
-                });
+                let has_eps_in_col = reduces.iter().any(
+                    |(a, _)| matches!(a, Action::Reduce(rid) if self.rule_rhs_len(*rid) == Some(0)),
+                );
 
                 if !has_eps_in_col {
                     // Include row-wide epsilon reductions, dedup by rule id
                     let mut _added_count = 0;
-                    for actions in &self.table.action_table[state.0 as usize] {
+                    for actions in self.action_row(state) {
                         for a in actions {
                             if let Action::Reduce(rid) = a
-                                && self.table.rules[rid.0 as usize].rhs_len == 0
+                                && self.rule_rhs_len(*rid) == Some(0)
                                 && !reduces
                                     .iter()
                                     .any(|(b, _)| matches!(b, Action::Reduce(r2) if r2.0 == rid.0))
@@ -1025,8 +1057,12 @@ impl GLRParser {
                 };
 
                 // Guard against repeated application at same position (epsilon loop prevention)
-                // Use the parse table to check if this is an epsilon reduction
-                let rhs_len = self.table.rules[rule_id.0 as usize].rhs_len as usize;
+                // Use the parse table to check if this is an epsilon reduction.
+                // A reduce naming a rule the table does not contain cannot be
+                // applied; skip it instead of panicking on the lookup.
+                let Some(rhs_len) = self.rule_rhs_len(rule_id) else {
+                    continue;
+                };
 
                 // Only stamp epsilon reductions to prevent loops
                 if rhs_len == 0 {
@@ -2646,5 +2682,97 @@ mod tests {
                 "run {run}: selected index identifies winner"
             );
         }
+    }
+
+    /// Regression (#879/#1071): a generated parse table that was decoded or
+    /// deserialized from untrusted bytes can reference states, columns, or
+    /// rules that do not exist. Feeding such a table to `GLRParser` must fail
+    /// through `finish()` instead of panicking on an out-of-bounds index
+    /// (previously panicked at the ACTION lookup in the reduce closure).
+    #[test]
+    fn test_glr_malformed_table_references_return_error_not_panic() {
+        fn malformed_table(action: Action) -> ParseTable {
+            let mut table = ParseTable::default();
+            table.symbol_to_index.insert(SymbolId(1), 0);
+            table.action_table = vec![vec![vec![action]]];
+            table
+        }
+
+        for table in [
+            // Shift into a state with no ACTION row.
+            malformed_table(Action::Shift(StateId(999))),
+            // Reduce by a rule the table does not contain.
+            malformed_table(Action::Reduce(RuleId(999))),
+        ] {
+            let mut parser = GLRParser::new(table, Grammar::new("malformed".to_string()));
+            parser.process_token(SymbolId(1), "1", 0);
+            parser.process_token(SymbolId(1), "1", 1);
+            parser.process_eof(2);
+            assert!(parser.finish().is_err());
+        }
+
+        // Symbol map present but no ACTION rows at all, with recovery enabled.
+        let mut empty = ParseTable::default();
+        empty.symbol_to_index.insert(SymbolId(1), 0);
+        let mut parser = GLRParser::new(empty, Grammar::new("empty".to_string()));
+        parser.enable_error_recovery(crate::error_recovery::ErrorRecoveryConfig::default());
+        parser.process_token(SymbolId(1), "1", 0);
+        parser.process_eof(1);
+        assert!(parser.finish().is_err());
+    }
+
+    /// Adversarial review probe: wider malformed references than the
+    /// committed regression above (huge columns/states, forked bad actions,
+    /// oversized RHS, GOTO into a nonexistent state).
+    #[test]
+    fn test_glr_adversarial_malformed_tables_do_not_panic() {
+        fn run(table: ParseTable, grammar: Grammar) {
+            let mut parser = GLRParser::new(table, grammar);
+            parser.enable_error_recovery(crate::error_recovery::ErrorRecoveryConfig::default());
+            parser.process_token(SymbolId(1), "1", 0);
+            parser.process_token(SymbolId(1), "1", 1);
+            parser.process_eof(2);
+            let _ = parser.finish();
+        }
+        let plain = || Grammar::new("adv".to_string());
+        // Column index far beyond the row width.
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 999);
+        t.action_table = vec![vec![vec![Action::Shift(StateId(1))]]];
+        run(t, plain());
+        // Shift to the largest state id.
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 0);
+        t.action_table = vec![vec![vec![Action::Shift(StateId(u16::MAX))]]];
+        run(t, plain());
+        // Fork of two bad actions.
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 0);
+        t.action_table = vec![vec![vec![
+            Action::Shift(StateId(999)),
+            Action::Reduce(RuleId(999)),
+        ]]];
+        run(t, plain());
+        // Reduce whose table RHS length is huge and whose GOTO targets 999.
+        let mut grammar = Grammar::new("adv-goto".to_string());
+        grammar.rules.entry(SymbolId(2)).or_default().push(Rule {
+            lhs: SymbolId(2),
+            rhs: vec![Symbol::Terminal(SymbolId(1))],
+            precedence: None,
+            associativity: None,
+            production_id: adze_ir::ProductionId(0),
+            fields: vec![],
+        });
+        grammar.set_start_symbol(SymbolId(2));
+        let mut t = ParseTable::default();
+        t.symbol_to_index.insert(SymbolId(1), 0);
+        t.action_table = vec![vec![vec![Action::Reduce(RuleId(0))]]];
+        t.rules = vec![adze_glr_core::ParseRule {
+            lhs: SymbolId(2),
+            rhs_len: u16::MAX,
+        }];
+        t.goto_table = vec![vec![StateId(999)]];
+        t.nonterminal_to_index.insert(SymbolId(2), 0);
+        run(t, grammar);
     }
 }

@@ -163,7 +163,7 @@ proptest! {
         prop_assert_eq!(cloned.symbol_id, node.symbol_id);
         prop_assert_eq!(cloned.start_byte, node.start_byte);
         prop_assert_eq!(cloned.end_byte, node.end_byte);
-        prop_assert_eq!(cloned.field_name, node.field_name);
+        prop_assert_eq!(cloned.field_name.as_deref(), node.field_name.as_deref());
     }
 
     #[test]

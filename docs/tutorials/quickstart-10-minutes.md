@@ -1,8 +1,8 @@
 # Build your first parser
 
-Use the CLI from an Adze checkout to generate an arithmetic parser. If `calc`
-already exists, choose an unused project name. Run the commands from the root
-of the checkout, which pins Rust 1.95.0.
+Use the CLI from the [adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm)
+to generate an arithmetic parser. Run the commands from the checkout root, which
+pins Rust 1.95.0. If `calc` already exists, choose an unused project name.
 
 ## Create the project
 

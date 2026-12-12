@@ -282,3 +282,50 @@ fn test_generated_streaming_csv_keeps_its_one_first_stall_diagnostic() {
     );
     assert_clean_csv_after_failure();
 }
+
+#[cfg(feature = "glr")]
+#[test]
+fn test_streaming_invalid_operand_preserves_first_stall_in_both_views() {
+    use adze::decoder::{decode_grammar, decode_parse_table};
+    use adze::glr_streaming_runtime::parse_with_streaming_driver;
+    use adze_example::native_failure_facts_1030::{NATIVE_FAILURE_FACTS_1030_CALLS, grammar};
+    use adze_glr_core::driver::GlrError;
+    use std::sync::atomic::Ordering;
+
+    let source = "12+é";
+    let language = grammar::language();
+    let route = adze::__private::engine_dispatch_for_language(language);
+    assert_eq!(route, EngineDispatch::StreamingGlr);
+    let raw = parse_with_streaming_driver(
+        source,
+        language,
+        decode_parse_table(language),
+        &decode_grammar(language),
+    );
+    let Err(GlrError::UnexpectedToken(stall)) = raw else {
+        panic!("expected the native streaming lexer to reject the operand");
+    };
+    assert_eq!(stall.byte_start..stall.byte_end, 3..3);
+    assert!(!stall.found_is_eof);
+    assert_eq!(stall.found, None);
+
+    NATIVE_FAILURE_FACTS_1030_CALLS.store(0, Ordering::SeqCst);
+    let errors = grammar::parse(source).expect_err("invalid operand");
+    let document = grammar::parse_document(source).expect("retain native diagnostics");
+    assert_eq!(document.outcome(), ParseOutcome::Failed);
+    // Deterministic recovery also reports EOF at 5..5. Streaming stops at é.
+    assert_diagnostic_views::<grammar::Expr>(
+        source,
+        route,
+        &errors,
+        &document,
+        &[ExpectedDiagnostic {
+            span: 3..5,
+            start_point: (0, 3),
+            end_point: (0, 5),
+            found: "é",
+            expected: &["number"],
+        }],
+    );
+    assert_eq!(NATIVE_FAILURE_FACTS_1030_CALLS.load(Ordering::SeqCst), 0);
+}

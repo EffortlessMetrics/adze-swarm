@@ -1,0 +1,12 @@
+schema_version = "1.0"
+owner = "docs/release"
+status = "advisory"
+
+# Ledger federation registry for current-v2 (#916). Advisory/shadow until
+# #919 promotes structural findings after parity; legacy xtask checks in
+# policy/ remain enforced until #920.
+
+[[ledger]]
+id = "doc-artifacts"
+path = ".allow/artifacts/doc-artifacts.toml"
+profile = "spec-system"

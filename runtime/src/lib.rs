@@ -258,7 +258,7 @@ pub use adze_macro::*;
     not(feature = "tree-sitter-c2rust"),
     not(feature = "pure-rust")
 ))]
-pub use tree_sitter;
+pub use tree_sitter_runtime_standard as tree_sitter;
 
 #[cfg(all(feature = "tree-sitter-c2rust", not(feature = "pure-rust")))]
 pub use tree_sitter_runtime_c2rust as tree_sitter;

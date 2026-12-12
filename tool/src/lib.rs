@@ -1101,14 +1101,14 @@ mod traced_failure_tests {
                 .inputs
                 .files
                 .iter()
-                .any(|path| path.canonicalize().ok().as_ref() == Some(&child))
+                .any(|path| path.canonicalize().ok() == child.canonicalize().ok())
         );
         assert!(
             traced
                 .inputs
                 .directories
                 .iter()
-                .any(|path| path.canonicalize().ok().as_ref() == Some(&external))
+                .any(|path| path.canonicalize().ok() == external.canonicalize().ok())
         );
     }
 

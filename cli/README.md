@@ -26,6 +26,8 @@ cargo run --example parse -- "1 + 2 * 3"
 Other useful commands:
 
 ```bash
+adze doctor --path .
+adze doctor --path . --format json
 adze check src/grammar.rs
 adze stats src/grammar.rs
 adze build .

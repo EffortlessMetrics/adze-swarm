@@ -42,7 +42,11 @@ pub enum ParseError {
 }
 
 /// A node in the parse tree
-#[derive(Debug, Clone)]
+///
+/// Cloning and dropping traverse iteratively so a deep selected tree
+/// (for example a long left-associative chain from the streaming GLR
+/// owner) does not consume call-stack depth proportional to its depth.
+#[derive(Debug)]
 pub struct ParseNode {
     pub symbol: SymbolId,
     pub symbol_id: SymbolId, // Keep both for compatibility
@@ -51,6 +55,46 @@ pub struct ParseNode {
     pub field_name: Option<String>,
     pub alias_symbol_id: Option<SymbolId>,
     pub children: Vec<ParseNode>,
+}
+
+impl Clone for ParseNode {
+    fn clone(&self) -> Self {
+        let mut frames = vec![(self, Vec::with_capacity(self.children.len()))];
+        loop {
+            let (node, child_index) = {
+                let (node, children) = frames.last().expect("root frame exists");
+                (*node, children.len())
+            };
+            if let Some(child) = node.children.get(child_index) {
+                frames.push((child, Vec::with_capacity(child.children.len())));
+                continue;
+            }
+            let (node, children) = frames.pop().expect("completed frame exists");
+            let cloned = Self {
+                symbol: node.symbol,
+                symbol_id: node.symbol_id,
+                start_byte: node.start_byte,
+                end_byte: node.end_byte,
+                field_name: node.field_name.clone(),
+                alias_symbol_id: node.alias_symbol_id,
+                children,
+            };
+            if let Some((_, siblings)) = frames.last_mut() {
+                siblings.push(cloned);
+            } else {
+                return cloned;
+            }
+        }
+    }
+}
+
+impl Drop for ParseNode {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(mut node) = pending.pop() {
+            pending.append(&mut node.children);
+        }
+    }
 }
 
 /// Parser state for incremental parsing
@@ -443,24 +487,105 @@ impl Parser {
         }
     }
 
+    /// Deterministic start symbol for a partial tree: explicit grammar
+    /// start, then the parse table's start, then the grammar's start,
+    /// then the first rule's LHS.
+    /// `SymbolId(0)` is EOF/ERROR and is never a valid root.
+    fn partial_root_symbol(&self) -> Option<SymbolId> {
+        if let Some(start) = self
+            .grammar
+            .explicit_start_symbol()
+            .filter(|symbol| symbol.0 != 0)
+        {
+            return Some(start);
+        }
+        if self.parse_table.start_symbol.0 != 0 {
+            return Some(self.parse_table.start_symbol);
+        }
+        if let Some(start) = self.grammar.start_symbol().filter(|symbol| symbol.0 != 0) {
+            return Some(start);
+        }
+        self.parse_table
+            .rules
+            .first()
+            .map(|rule| rule.lhs)
+            .filter(|symbol| symbol.0 != 0)
+            .or_else(|| {
+                self.grammar
+                    .all_rules()
+                    .next()
+                    .map(|rule| rule.lhs)
+                    .filter(|symbol| symbol.0 != 0)
+            })
+    }
+
     fn partial_error_tree(
+        &self,
         node_stack: &mut Vec<ParseNode>,
         lookahead: SymbolId,
+        eof_symbol: SymbolId,
         current_position: usize,
         input_len: usize,
     ) -> ParseNode {
-        let had_partial_context = node_stack.len() > 1;
-        let Some(mut node) = node_stack.pop() else {
-            return Self::synthetic_missing_node(current_position);
+        let is_truncated = lookahead == eof_symbol && current_position >= input_len;
+        // Stack order is bottom-to-top; preserve every partial node in order.
+        let mut nodes = std::mem::take(node_stack);
+        let Some(start) = self.partial_root_symbol() else {
+            // No identifiable start: retain the previous top-node behaviour.
+            let Some(mut node) = nodes.pop() else {
+                return Self::synthetic_missing_node(current_position);
+            };
+            if is_truncated && !nodes.is_empty() {
+                node.end_byte = node.end_byte.max(current_position);
+                node.children
+                    .push(Self::synthetic_missing_node(current_position));
+            }
+            return node;
         };
 
-        if had_partial_context && lookahead.0 == 0 && current_position >= input_len {
-            node.end_byte = node.end_byte.max(current_position);
-            node.children
-                .push(Self::synthetic_missing_node(current_position));
+        if nodes.is_empty() {
+            return ParseNode {
+                symbol: start,
+                symbol_id: start,
+                start_byte: current_position,
+                end_byte: current_position,
+                field_name: None,
+                alias_symbol_id: None,
+                children: vec![Self::synthetic_missing_node(current_position)],
+            };
         }
 
-        node
+        if nodes.len() == 1 && nodes[0].symbol == start {
+            let mut node = nodes.remove(0);
+            if is_truncated {
+                node.end_byte = node.end_byte.max(current_position);
+                node.children
+                    .push(Self::synthetic_missing_node(current_position));
+            }
+            return node;
+        }
+
+        let start_byte = nodes
+            .first()
+            .map(|node| node.start_byte)
+            .unwrap_or(current_position);
+        let mut end_byte = nodes
+            .last()
+            .map(|node| node.end_byte)
+            .unwrap_or(current_position);
+        if is_truncated {
+            end_byte = end_byte.max(current_position);
+            nodes.push(Self::synthetic_missing_node(current_position));
+        }
+        ParseNode {
+            symbol: start,
+            symbol_id: start,
+            start_byte,
+            end_byte,
+            field_name: None,
+            alias_symbol_id: None,
+            children: nodes,
+        }
     }
 
     /// Internal parsing implementation shared by parse() and parse_tree()
@@ -545,7 +670,7 @@ impl Parser {
             let token = if current_position >= input_bytes.len() {
                 // We're at EOF
                 LexerToken {
-                    symbol: SymbolId(0), // EOF symbol
+                    symbol: self.parse_table.eof_symbol,
                     text: vec![],
                     start: current_position,
                     end: current_position,
@@ -724,9 +849,10 @@ impl Parser {
                     // A real implementation would do error recovery
                     error_count += 1;
 
-                    let error_node = Self::partial_error_tree(
+                    let error_node = self.partial_error_tree(
                         &mut node_stack,
                         lookahead,
+                        self.parse_table.eof_symbol,
                         current_position,
                         input_bytes.len(),
                     );
@@ -738,9 +864,10 @@ impl Parser {
                     // Handle Recover action - treat as error for now
                     error_count += 1;
 
-                    let recovery_node = Self::partial_error_tree(
+                    let recovery_node = self.partial_error_tree(
                         &mut node_stack,
                         lookahead,
+                        self.parse_table.eof_symbol,
                         current_position,
                         input_bytes.len(),
                     );
@@ -761,9 +888,10 @@ impl Parser {
                     // Unknown action type // Expected: V for Recover
                     error_count += 1;
 
-                    let error_node = Self::partial_error_tree(
+                    let error_node = self.partial_error_tree(
                         &mut node_stack,
                         lookahead,
+                        self.parse_table.eof_symbol,
                         current_position,
                         input_bytes.len(),
                     );

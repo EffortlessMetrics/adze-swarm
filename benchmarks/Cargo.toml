@@ -20,6 +20,10 @@ stack_optimization = { classification = "infrastructure", status = "active", fix
 arena_vs_box_allocation = { classification = "infrastructure", status = "active", fixture_family = "synthetic_infrastructure", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)" }
 core_baselines = { classification = "build_pipeline", status = "active", fixture_family = "synthetic_build_pipeline", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)" }
 
+[[bin]]
+name = "perf_runner"
+path = "src/bin/perf_runner.rs"
+
 [[bench]]
 name = "parse_bench"
 harness = false
@@ -67,6 +71,9 @@ adze-tablegen = { path = "../tablegen" }
 tree-sitter = "0.20"
 criterion.workspace = true
 indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

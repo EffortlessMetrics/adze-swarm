@@ -5,7 +5,10 @@
 
 #[cfg(test)]
 use crate::Token;
-use crate::{Grammar, ProductionId, Rule, Symbol, SymbolId, TokenPattern};
+use crate::{
+    Grammar, ProductionId, RepeatFieldOrigin, Rule, Symbol, SymbolId, TokenPattern,
+    remap_repeat_field_origins,
+};
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
@@ -64,8 +67,35 @@ impl GrammarOptimizer {
         }
     }
 
+    /// Optimize a grammar, remapping caller-held repeat-field origins.
+    ///
+    /// Repeat-field origins live with the caller (see
+    /// [`Grammar::try_normalize_with_repeat_field_origins`]), so the stored
+    /// optional origins remapped through `remap_compiler_identity` have no
+    /// counterpart inside the grammar for them. This entry point applies the
+    /// same remaps at each symbol-rewriting pass and, at renumbering, the
+    /// [`remap_repeat_field_origins`] remap mirroring that stored-origin
+    /// handling. Origins whose site no longer matches the optimized grammar
+    /// (for example a helper rewritten by left-recursion elimination) are
+    /// dropped rather than left stale.
+    pub fn optimize_with_repeat_field_origins(
+        &mut self,
+        grammar: &mut Grammar,
+        origins: &mut Vec<RepeatFieldOrigin>,
+    ) -> OptimizationStats {
+        self.optimize_inner(grammar, Some(origins))
+    }
+
     /// Optimize a grammar by applying all optimization passes
     pub fn optimize(&mut self, grammar: &mut Grammar) -> OptimizationStats {
+        self.optimize_inner(grammar, None)
+    }
+
+    fn optimize_inner(
+        &mut self,
+        grammar: &mut Grammar,
+        mut repeat_origins: Option<&mut Vec<RepeatFieldOrigin>>,
+    ) -> OptimizationStats {
         let mut stats = OptimizationStats::default();
 
         // Check source_file status after each optimization
@@ -93,10 +123,10 @@ impl GrammarOptimizer {
         stats.removed_unused_symbols = self.remove_unused_symbols(grammar);
         check_source_file(grammar, "remove_unused_symbols");
 
-        stats.inlined_rules = self.inline_simple_rules(grammar);
+        stats.inlined_rules = self.inline_simple_rules(grammar, repeat_origins.as_deref_mut());
         check_source_file(grammar, "inline_simple_rules");
 
-        stats.merged_tokens = self.merge_equivalent_tokens(grammar);
+        stats.merged_tokens = self.merge_equivalent_tokens(grammar, repeat_origins.as_deref_mut());
         check_source_file(grammar, "merge_equivalent_tokens");
 
         stats.optimized_left_recursion = self.optimize_left_recursion(grammar);
@@ -106,8 +136,12 @@ impl GrammarOptimizer {
         check_source_file(grammar, "eliminate_unit_rules");
 
         // Phase 3: Cleanup
-        self.renumber_symbols(grammar);
+        let old_to_new = self.renumber_symbols(grammar);
         check_source_file(grammar, "renumber_symbols");
+        if let Some(origins) = repeat_origins {
+            remap_repeat_field_origins(origins, &old_to_new);
+            retain_consistent_repeat_origins(grammar, origins);
+        }
 
         // Infallible boundary: an over-capacity grammar keeps its prior map.
         let _ = grammar.refresh_production_ids();
@@ -274,7 +308,11 @@ impl GrammarOptimizer {
     }
 
     /// Inline simple rules that just reference another symbol
-    fn inline_simple_rules(&mut self, grammar: &mut Grammar) -> usize {
+    fn inline_simple_rules(
+        &mut self,
+        grammar: &mut Grammar,
+        repeat_origins: Option<&mut Vec<RepeatFieldOrigin>>,
+    ) -> usize {
         // Process inlinable rules
 
         let mut inlined = 0;
@@ -324,6 +362,21 @@ impl GrammarOptimizer {
                 origin.present = replacement.clone();
             }
         }
+        if let Some(origins) = repeat_origins {
+            origins.retain_mut(|origin| {
+                if replacements.contains_key(&origin.source_rule.owner)
+                    || replacements.contains_key(&origin.helper)
+                {
+                    return false;
+                }
+                if let Symbol::NonTerminal(id) = &origin.item
+                    && let Some(replacement) = replacements.get(id)
+                {
+                    origin.item = replacement.clone();
+                }
+                true
+            });
+        }
         // Remove inlined rules
         for id in replacements.keys() {
             grammar.rules.shift_remove(id);
@@ -334,7 +387,11 @@ impl GrammarOptimizer {
     }
 
     /// Merge tokens with identical patterns
-    fn merge_equivalent_tokens(&mut self, grammar: &mut Grammar) -> usize {
+    fn merge_equivalent_tokens(
+        &mut self,
+        grammar: &mut Grammar,
+        repeat_origins: Option<&mut Vec<RepeatFieldOrigin>>,
+    ) -> usize {
         let mut merged = 0;
         let mut pattern_to_id: HashMap<String, SymbolId> = HashMap::new();
         let mut replacements: HashMap<SymbolId, SymbolId> = HashMap::new();
@@ -370,6 +427,11 @@ impl GrammarOptimizer {
 
         for origin in grammar.optional_origins.values_mut() {
             self.renumber_symbol(&mut origin.present, &replacements);
+        }
+        if let Some(origins) = repeat_origins {
+            for origin in origins.iter_mut() {
+                self.renumber_symbol(&mut origin.item, &replacements);
+            }
         }
         // Remove duplicate tokens
         for old_id in replacements.keys() {
@@ -713,8 +775,8 @@ impl GrammarOptimizer {
         }
     }
 
-    /// Renumber symbols to be contiguous
-    fn renumber_symbols(&mut self, grammar: &mut Grammar) {
+    /// Renumber symbols to be contiguous, returning the old-to-new map.
+    fn renumber_symbols(&mut self, grammar: &mut Grammar) -> HashMap<SymbolId, SymbolId> {
         let mut old_to_new: HashMap<SymbolId, SymbolId> = HashMap::new();
         let mut next_id = 1u16; // 0 is reserved for EOF
 
@@ -937,7 +999,32 @@ impl GrammarOptimizer {
         debug_trace!("  New extras: {:?}", grammar.extras);
 
         crate::compiler_identity::remap_compiler_identity(grammar, &old_to_new);
+        old_to_new
     }
+}
+
+/// Drop repeat-field origins whose recorded site no longer matches the
+/// grammar, instead of leaving them stale after a structural pass.
+fn retain_consistent_repeat_origins(grammar: &Grammar, origins: &mut Vec<RepeatFieldOrigin>) {
+    origins.retain(|origin| {
+        let site_matches = grammar
+            .rules
+            .get(&origin.source_rule.owner)
+            .and_then(|rules| rules.get(origin.source_rule.alternative))
+            .is_some_and(|rule| {
+                rule.rhs.get(origin.lowered_rhs_position)
+                    == Some(&Symbol::NonTerminal(origin.helper))
+            });
+        let helper_matches = grammar.rules.get(&origin.helper).is_some_and(|rules| {
+            rules.get(origin.recursive_alternative).is_some_and(|rule| {
+                rule.rhs == [Symbol::NonTerminal(origin.helper), origin.item.clone()]
+            }) && rules
+                .get(origin.empty_alternative)
+                .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon])
+                && origin.recursive_alternative != origin.empty_alternative
+        });
+        site_matches && helper_matches
+    });
 }
 
 /// Statistics about optimizations performed

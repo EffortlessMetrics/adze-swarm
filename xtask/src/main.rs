@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use xshell::Shell;
 
+mod api_snapshot;
 mod badges;
 mod baseline;
 mod bench;
@@ -177,6 +178,24 @@ enum Commands {
         /// Receipt profile to print.
         #[arg(long, value_enum, default_value = "product-smoke")]
         profile: PerfReceiptProfile,
+        /// Actually run correctness oracle + timed product paths and emit a JSON receipt.
+        #[arg(long)]
+        run: bool,
+        /// Write the JSON receipt to this path (only with --run).
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+        /// Runner class recorded in the receipt (e.g. developer-workstation, cx53).
+        #[arg(long, default_value = "developer-workstation")]
+        runner_class: String,
+        /// Timed iterations per case (only with --run).
+        #[arg(long, default_value = "30")]
+        iterations: u32,
+        /// Warmup iterations per case (only with --run).
+        #[arg(long, default_value = "3")]
+        warmup: u32,
+        /// Baseline receipt JSON to compare against (advisory, only with --run).
+        #[arg(long)]
+        compare: Option<std::path::PathBuf>,
     },
     /// Run local environment doctor checks (toolchain, targets, workspace)
     Doctor,
@@ -381,6 +400,12 @@ enum Commands {
         #[arg(long, default_value = "blocking")]
         mode: String,
     },
+    /// Validate .allow current-v2 bootstrap parity with legacy doc-artifacts (#916).
+    CheckSpecSystem {
+        /// Operating mode: advisory (warnings only) | blocking (fail on errors).
+        #[arg(long, default_value = "blocking")]
+        mode: String,
+    },
     /// Cheap merge-queue admission (#1026): emit/validate/revoke admission records.
     QueueAdmission {
         #[command(subcommand)]
@@ -412,6 +437,21 @@ enum Commands {
         /// Receipt JSON file(s) to attach (repeatable).
         #[arg(long = "receipt")]
         receipts: Vec<std::path::PathBuf>,
+    },
+    /// Generate or check a machine-readable `adze` public-API snapshot (#1072).
+    ///
+    /// Without `--check`, writes the snapshot for `--profile`.
+    /// With `--check`, regenerates and fails on any diff vs the baseline.
+    ApiSnapshot {
+        /// Feature profile: default|native-glr|serialization|ts-compat|tree-sitter-standard|tree-sitter-c2rust.
+        #[arg(long, default_value = "default")]
+        profile: String,
+        /// Snapshot/baseline path (default: docs/status/api-snapshot/adze-<profile>.json).
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+        /// Diff mode: fail on unintentional public-API change.
+        #[arg(long)]
+        check: bool,
     },
     /// Compute the CI plan for the current PR (LEM + lane selection).
     ///
@@ -558,12 +598,16 @@ enum ProofAction {
         /// Unused receipt JSON path (defaults to <out>/proof-receipt.json).
         #[arg(long)]
         ledger: Option<std::path::PathBuf>,
-        /// Override the exercised `cargo test ...` command.
+        /// Override the exercised `cargo test ...` command. Uncaptured runs retain diagnostics and use libtest --logfile for named outcomes.
+        /// Captured runs require complete libtest stdout outcomes.
         #[arg(long)]
         command: Option<String>,
     },
     /// Re-check a saved attempt, not the outcome of a newer run.
     Validate {
+        /// Require a pre-run inventory of selected ignored IDs for each executable.
+        #[arg(long)]
+        require_ignore_intent: bool,
         /// Receipt JSON path.
         #[arg(long)]
         receipt: Option<std::path::PathBuf>,
@@ -764,8 +808,26 @@ fn run_cli() -> Result<()> {
         } => {
             baseline::compare_baseline(&sh, &baseline_version, threshold)?;
         }
-        Commands::PerfReceipt { profile } => {
-            perf_receipt::run(profile.into())?;
+        Commands::PerfReceipt {
+            profile,
+            run,
+            output,
+            runner_class,
+            iterations,
+            warmup,
+            compare,
+        } => {
+            perf_receipt::run(
+                profile.into(),
+                &perf_receipt::RunOptions {
+                    run,
+                    output,
+                    runner_class,
+                    iterations,
+                    warmup,
+                    compare,
+                },
+            )?;
         }
         Commands::Lint {
             fix,
@@ -871,6 +933,9 @@ fn run_cli() -> Result<()> {
         Commands::CheckActiveGoal { mode } => {
             policy::active_goal::run(&mode)?;
         }
+        Commands::CheckSpecSystem { mode } => {
+            policy::spec_system::run(&mode)?;
+        }
         Commands::QueueAdmission { action } => match *action {
             QueueAdmissionAction::Emit {
                 repository,
@@ -934,12 +999,24 @@ fn run_cli() -> Result<()> {
                     proof::run_stable_canary(&out, ledger.as_deref(), command.as_deref())?;
                 println!("proof receipt: {}", written.display());
             }
-            ProofAction::Validate { receipt, ledger } => {
+            ProofAction::Validate {
+                receipt,
+                ledger,
+                require_ignore_intent,
+            } => {
                 let path = receipt
                     .or(ledger)
                     .ok_or_else(|| anyhow::anyhow!("--receipt (or --ledger) is required"))?;
-                proof::validate_receipt_file(&path)?;
-                println!("proof receipt valid: {}", path.display());
+                if require_ignore_intent {
+                    proof::validate_receipt_with_mode(&path, true)?;
+                    println!(
+                        "proof receipt valid with listed ignore intent: {}",
+                        path.display()
+                    );
+                } else {
+                    proof::validate_receipt_file(&path)?;
+                    println!("proof receipt valid: {}", path.display());
+                }
             }
         },
         Commands::PromotionPacket {
@@ -958,6 +1035,19 @@ fn run_cli() -> Result<()> {
                 check,
                 receipts,
             })?;
+        }
+        Commands::ApiSnapshot {
+            profile,
+            output,
+            check,
+        } => {
+            let root = policy::workspace_root()?;
+            api_snapshot::run(
+                &root,
+                api_snapshot::Profile::parse(&profile)?,
+                output,
+                check,
+            )?;
         }
         Commands::CiPlan {
             base,

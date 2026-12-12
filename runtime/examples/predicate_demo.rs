@@ -23,6 +23,7 @@ fn main() {
                 start_byte: 0,
                 end_byte: 5,
                 field_name: None,
+                alias_symbol_id: None,
             },
             ParseNode {
                 symbol: SymbolId(1),    // identifier
@@ -31,6 +32,7 @@ fn main() {
                 start_byte: 6,
                 end_byte: 11,
                 field_name: None,
+                alias_symbol_id: None,
             },
             ParseNode {
                 symbol: SymbolId(1),    // identifier
@@ -39,6 +41,7 @@ fn main() {
                 start_byte: 12,
                 end_byte: 16,
                 field_name: None,
+                alias_symbol_id: None,
             },
             ParseNode {
                 symbol: SymbolId(1),    // identifier
@@ -47,11 +50,13 @@ fn main() {
                 start_byte: 17,
                 end_byte: 22,
                 field_name: None,
+                alias_symbol_id: None,
             },
         ],
         start_byte: 0,
         end_byte: 22,
         field_name: None,
+        alias_symbol_id: None,
     };
 
     // Create predicate context with source text
@@ -60,7 +65,7 @@ fn main() {
     // Example 1: #eq? predicate with value
     println!("=== Testing #eq? predicate with value ===");
     let mut captures = HashMap::new();
-    captures.insert(0, tree.children[0].clone()); // "hello"
+    captures.insert(0, vec![tree.children[0].clone()]); // "hello"
 
     let eq_pred = Predicate::Eq {
         capture1: 0,
@@ -73,7 +78,7 @@ fn main() {
 
     // Example 2: #eq? predicate between captures
     println!("\n=== Testing #eq? predicate between captures ===");
-    captures.insert(1, tree.children[3].clone()); // also "hello"
+    captures.insert(1, vec![tree.children[3].clone()]); // also "hello"
 
     let eq_captures_pred = Predicate::Eq {
         capture1: 0,
@@ -87,7 +92,7 @@ fn main() {
     // Example 3: #match? predicate
     println!("\n=== Testing #match? predicate ===");
     captures.clear();
-    captures.insert(0, tree.children[1].clone()); // "world"
+    captures.insert(0, vec![tree.children[1].clone()]); // "world"
 
     let match_pred = Predicate::Match {
         capture: 0,

@@ -75,6 +75,9 @@ dependencies = [
  "criterion",
  "indexmap",
  "insta",
+ "serde",
+ "serde_json",
+ "sha2",
  "tree-sitter 0.20.10",
 ]
 
@@ -99,6 +102,7 @@ dependencies = [
  "sha2",
  "syn 2.0.117",
  "tempfile",
+ "toml 0.8.23",
  "walkdir",
  "windows-sys 0.61.2",
 ]
@@ -176,6 +180,7 @@ name = "adze-golden-tests"
 version = "0.1.0"
 dependencies = [
  "adze",
+ "adze-go",
  "adze-javascript",
  "adze-python",
  "adze-tool",
@@ -3497,6 +3502,7 @@ dependencies = [
  "console",
  "glob",
  "globset",
+ "libc",
  "proc-macro2",
  "quote",
  "semver 1.0.28",

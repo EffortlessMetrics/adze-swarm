@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+mod doctor;
+mod doctor_report;
 mod grammar_analysis;
 mod runner_cache;
 mod runner_cache_io;
@@ -15,6 +17,10 @@ mod runner_output;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
+// Warden custody is Linux-only; on other platforms its entry points are
+// stubs, so the shared protocol/codec surface is dead there by design.
+#[allow(dead_code)]
+mod runner_warden;
 #[cfg(windows)]
 mod runner_windows;
 #[cfg(windows)]
@@ -114,6 +120,22 @@ pub(crate) enum Commands {
 
     /// Show version information
     Version,
+
+    /// Run read-only setup diagnostics for a project (never builds, installs, or writes files)
+    Doctor {
+        /// Path to the project directory or its Cargo.toml (defaults to the current directory)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: DoctorOutputFormat,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub(crate) enum DoctorOutputFormat {
+    Text,
+    Json,
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]
@@ -155,6 +177,16 @@ impl OutputFormat {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = runner_warden::bootstrap_if_requested() {
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("error: descendant warden failed: {error}");
+                std::process::exit(runner_warden::WARDEN_SETUP_EXIT);
+            }
+        }
+    }
     #[cfg(windows)]
     if let Some(result) = runner_windows::bootstrap_if_requested() {
         match result {
@@ -224,6 +256,13 @@ fn run_cli() -> Result<()> {
         Commands::Check { grammar } => check_grammar(&grammar)?,
         Commands::Stats { grammar } => show_stats(&grammar)?,
         Commands::Version => print_version(),
+        Commands::Doctor { path, format } => {
+            let format = match format {
+                DoctorOutputFormat::Text => doctor::DoctorFormat::Text,
+                DoctorOutputFormat::Json => doctor::DoctorFormat::Json,
+            };
+            std::process::exit(i32::from(doctor::run_doctor(&path, format)));
+        }
     }
 
     Ok(())
@@ -953,11 +992,20 @@ fn run_static_parse_runner(
     }
 
     let module = single_top_level_grammar_module(&grammar)?;
-    #[cfg(windows)]
-    let bootstrap = std::env::current_exe().context(runner_invocation::ProcessFailure)?;
-    #[cfg(not(windows))]
-    let bootstrap = PathBuf::new(); // ProcessRunner needs an executable only on Windows.
-    let process = runner_invocation::ProcessRunner::new(bootstrap);
+    let process = runner_invocation::ProcessRunner {
+        #[cfg(windows)]
+        bootstrap: std::env::current_exe().context(runner_invocation::ProcessFailure)?,
+        #[cfg(target_os = "linux")]
+        warden: {
+            let mode = std::env::var_os(runner_warden::CUSTODY_ENV);
+            let mode = mode
+                .as_deref()
+                .map(|value| value.to_str().context("invalid ADZE_RUNNER_CUSTODY"))
+                .transpose()?;
+            runner_warden::custody_path(mode)
+                .with_context(|| format!("static runner custody for {}", grammar.display()))?
+        },
+    };
     let spec = runner_cache::RunnerSpec {
         grammar: &grammar,
         module: &module,
@@ -1723,13 +1771,28 @@ fn test_grammar(path: &Path, update: bool) -> Result<()> {
 fn generate_docs(grammar: &Path, output: Option<PathBuf>) -> Result<()> {
     println!("{} Generating documentation...", "📚".blue());
 
+    // Validate before any write so invalid or non-grammar input exits
+    // nonzero and an existing output file is preserved untouched.
+    analyze_grammar_file(grammar, false)?;
+
+    if let Some(output_path) = &output
+        && output_path.exists()
+        && fs::canonicalize(output_path).ok() == fs::canonicalize(grammar).ok()
+    {
+        anyhow::bail!(
+            "refusing to write documentation to {}: it is the grammar file itself, which was preserved",
+            output_path.display()
+        );
+    }
+
     let content = fs::read_to_string(grammar)?;
 
     // Simple doc generation - extract doc comments
     let mut docs = String::from("# Grammar Documentation\n\n");
 
     for line in content.lines() {
-        if line.trim().starts_with("///") {
+        let line = line.trim_start();
+        if line.starts_with("///") {
             docs.push_str(line.trim_start_matches("///").trim());
             docs.push('\n');
         }
@@ -1932,7 +1995,10 @@ mod tests {
     fn test_direct_runner_keeps_completed_output_admission() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        let process = super::runner_invocation::ProcessRunner::new(std::path::PathBuf::new());
+        let process = super::runner_invocation::ProcessRunner {
+            #[cfg(target_os = "linux")]
+            warden: false,
+        };
         let executable = temp.path().join("runner");
         let input = temp.path().join("input λ.txt");
         std::fs::write(&input, "x").unwrap();

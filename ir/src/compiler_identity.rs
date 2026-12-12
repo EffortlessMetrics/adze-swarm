@@ -100,9 +100,15 @@ pub fn remap_compiler_identity(grammar: &mut Grammar, old_to_new: &HashMap<Symbo
         origin.helper = helper;
         true
     });
+    grammar
+        .repeat_field_origins
+        .retain_mut(|origin| origin.remap_symbols(old_to_new));
 }
 
-fn remap_origin_symbol(symbol: &mut crate::Symbol, mapping: &HashMap<SymbolId, SymbolId>) {
+pub(crate) fn remap_origin_symbol(
+    symbol: &mut crate::Symbol,
+    mapping: &HashMap<SymbolId, SymbolId>,
+) {
     use crate::Symbol;
     match symbol {
         Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {

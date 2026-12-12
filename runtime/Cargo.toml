@@ -13,7 +13,17 @@ readme = "README.md"
 publish = true
 keywords = ["parsing", "codegen", "grammar", "tree-sitter", "glr"]
 categories = ["development-tools", "parsing"]
-include = ["Cargo.toml", "LICENSE*", "README*", "src/**", "build.rs", "benches/**", "examples/**"]
+include = [
+    "Cargo.toml", "LICENSE*", "README*", "src/**", "build.rs", "benches/**", "examples/**",
+    # These checkout examples use path-only dev-dependencies on workspace grammars.
+    "!examples/diagnostics_recovery.rs",
+    "!examples/external_scanner_demo.rs",
+    "!examples/glr_ambiguity.rs",
+    "!examples/lang_probe.rs",
+    # This demo's real code uses the development-only runtime2 crate behind a
+    # feature the adze crate does not declare, so it can only print a stub.
+    "!examples/incremental_demo.rs",
+]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -32,7 +42,7 @@ simd = ["pure-rust"]
 serialization = ["serde", "serde_json", "adze-glr-core/serialization"] # Enable tree serialization
 incremental_glr = [] # Enable GLR incremental parsing support
 debug_glr = [] # Enable debug output for GLR parser
-ts-compat = ["adze-example/ts-compat"] # Enable Tree-sitter compatibility API
+ts-compat = ["pure-rust", "adze-example/ts-compat"] # Enable Tree-sitter compatibility API (document-backed; requires the pure-Rust document substrate)
 debug_incremental = [] # Enable debug output for incremental parsing
 experimental_examples = [] # Enable experimental examples that use internal APIs
 json_example = [] # Enable JSON parser example (separate from other examples)

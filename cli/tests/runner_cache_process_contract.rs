@@ -18,6 +18,10 @@ mod runner_invocation;
 mod runner_process;
 #[path = "../src/runner_protocol.rs"]
 mod runner_protocol;
+#[cfg(target_os = "linux")]
+#[path = "../src/runner_warden.rs"]
+#[allow(dead_code)] // Bootstrap is exercised by launching the actual CLI.
+mod runner_warden;
 #[cfg(windows)]
 #[path = "../src/runner_windows.rs"]
 mod runner_windows;
@@ -141,7 +145,12 @@ fn native_contract(directory: &Path) {
         cli.display()
     );
     eprintln!("native cache bootstrap: {}", cli.display());
-    let process = ProcessRunner::new(cli);
+    let process = ProcessRunner {
+        #[cfg(windows)]
+        bootstrap: cli,
+        #[cfg(target_os = "linux")]
+        warden: false,
+    };
     #[cfg(windows)]
     assert!(runner_windows::bootstrap_if_requested().is_none());
 
@@ -383,5 +392,74 @@ fn test_cache_process_custody_preserves_refusal_and_owned_publication() {
     eprintln!(
         "retained unqualified native cache ownership fixture: {}",
         retained.display()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_fresh_runner_preserves_explicit_linux_warden_selection() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    // Exercise the real CLI parent and its pre-clap warden bootstrap. This
+    // fixture checks transport, inherited cwd and ordered argv, not parsing.
+    let root = tempfile::tempdir().unwrap();
+    let cargo = root.path().join("cargo");
+    let grammar = root.path().join("grammar.rs");
+    let input = root.path().join("input λ.txt");
+    std::fs::write(&grammar, "#[adze::grammar(\"fixture\")] mod grammar {}").unwrap();
+    std::fs::write(&input, "x").unwrap();
+    std::fs::write(
+        &cargo,
+        format!(
+            r#"#!/bin/sh
+set -eu
+test "$ADZE_USE_PURE_RUST" = 1
+test "$PWD" = "$ROOT"
+test "$#" = 8
+test "$1" = run
+test "$2" = --quiet
+test "$3" = --manifest-path
+test -f "$4"
+test "$5" = --
+test "$6" = "$ROOT/input λ.txt"
+test "$7" = ambiguity-json
+test "$8" = --adze-static-runner-protocol=2
+/bin/cat "/proc/$PPID/cmdline" > parent
+echo invoked >> called
+printf '%s\n%s' '{{"protocol":"adze.static-runner","version":2,"operation":"ambiguity-json","terminal":"output","payload_bytes":{}}}' '{PAYLOAD}'
+"#,
+            PAYLOAD.len()
+        ),
+    ).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut parse = Command::new(env!("CARGO_BIN_EXE_adze"));
+    parse
+        .current_dir(root.path())
+        .env("PATH", root.path())
+        .env("ROOT", root.path())
+        .arg("parse")
+        .arg(&grammar)
+        .arg(&input)
+        .args(["--output", "ambiguity-json"]);
+    let refused = parse
+        .env("ADZE_RUNNER_CUSTODY", "invalid")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("unknown ADZE_RUNNER_CUSTODY"),
+        "{refused:?}"
+    );
+    assert!(!root.path().join("called").exists());
+    let output = parse.env("ADZE_RUNNER_CUSTODY", "warden").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, PAYLOAD.as_bytes());
+    let parent = std::fs::read(root.path().join("parent")).unwrap();
+    let mode = parent.split(|byte| *byte == 0).nth(1).unwrap();
+    assert!(mode.starts_with(b"__adze_warden_"), "{mode:?}");
+    assert_eq!(
+        std::fs::read(root.path().join("called")).unwrap(),
+        b"invoked\n"
     );
 }

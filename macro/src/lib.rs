@@ -81,6 +81,9 @@ pub fn extra(
 /// `Result<T, E>`, and a failure becomes a structured parse diagnostic over
 /// the token's byte range instead of panicking. Specifying both `transform`
 /// and `try_transform` on one leaf is a compile-time error.
+/// Unknown or duplicated leaf parameters (for example a misspelled
+/// `pattren`) are also compile-time errors pointing at the offending
+/// parameter, rather than being silently ignored.
 ///
 /// The attribute can also be applied to a struct or enum variant with no fields.
 ///

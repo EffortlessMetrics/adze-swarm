@@ -72,6 +72,7 @@ snap:
 # ci-supported command targets change.
 ci-supported:
     ./scripts/ci-supported.sh
+    @if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then bash scripts/check-proof-receipt-targets.sh; fi
 
 # Candidate product lane for README Stable claims. This is advisory until
 # branch protection explicitly promotes it.

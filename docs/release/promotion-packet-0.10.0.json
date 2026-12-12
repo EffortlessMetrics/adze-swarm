@@ -5,10 +5,10 @@
   "candidate_status": "usable-core candidate, #853 not complete",
   "claim_boundary": "Evidence assembly only; not a selection, promotion, or publication decision.",
   "selected_candidate": {
-    "commit": "e0c2a316f158eb33732623dd7198de421c26bf7f",
-    "tree": "1d7d3030fbc7bb56c63eb2e56034b73fd66ef438"
+    "commit": "b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd",
+    "tree": "3dad1ead7461dff6bcecc1130edbc4b31d83eaa2"
   },
-  "packet_commit": "0451427cc2dabf24b15e102e27368d2938f6569c",
+  "packet_commit": "b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd",
   "public_target": {
     "commit": "6263c6a80046d13fb98e3ad319dfe726f32f1010",
     "tree": "565e5ea130a18cb3afcd2bbc03156de228cb8cba"
@@ -75,7 +75,7 @@
       "version": "0.10.0"
     }
   ],
-  "cargo_lock_sha256": "7d78a208a886be91c5f3ddb0a77c3b5fc54efb33bd13936aafc1b24df36185f8",
+  "cargo_lock_sha256": "7ecec53ba37c7d26bddb80aba4f9c2cd028273a25d9ae7a8fdc485031ea8f0c1",
   "receipts": [],
   "non_claims": [
     "This packet does not authorize promotion or publication; #325 still owns authorization.",

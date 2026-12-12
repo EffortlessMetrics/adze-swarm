@@ -1,6 +1,5 @@
 ---
 source: tablegen/tests/snapshot_codegen.rs
-assertion_line: 202
 expression: json
 ---
 [
@@ -10,7 +9,12 @@ expression: json
     "children": {
       "multiple": false,
       "required": true,
-      "types": []
+      "types": [
+        {
+          "type": "number",
+          "named": true
+        }
+      ]
     }
   },
   {

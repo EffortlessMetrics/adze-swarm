@@ -152,7 +152,7 @@ fn test_matching_normalized_shapes_and_ids_cannot_create_a_producer_record() {
     );
 }
 #[test]
-fn test_no_invented_origins_for_unfielded_composite_or_non_source_helpers() {
+fn test_no_invented_origins_for_unfielded_or_non_source_helpers() {
     let mut g = Grammar::new("unsupported".into());
     g.fields.insert(FieldId(1), "xs".into());
     add(
@@ -167,10 +167,132 @@ fn test_no_invented_origins_for_unfielded_composite_or_non_source_helpers() {
         vec![(FieldId(1), 1), (FieldId(1), 2), (FieldId(1), 3)],
         0,
     );
+    // Only the directly fielded Repeat(Sequence..) site at source position 1
+    // records (composite, opaquely). The unfielded repeat at 0, the RepeatOne
+    // at 2, and the repeat nested inside a sequence at 3 do not.
+    let sites = g.try_normalize_with_repeat_field_origins().unwrap();
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].source_rhs_position(), 1);
+    assert!(sites[0].is_nested_composite());
+}
+
+#[test]
+fn test_nested_composite_items_inside_repeat_are_producer_recorded() {
+    // Choice / Optional / Repeat / RepeatOne inside Repeat: the item is
+    // composite, but the site is still a direct fielded Repeat site and
+    // must be recorded opaquely (rev4 projection admission is separate).
+    for item in [
+        Symbol::Choice(vec![term(1), named(11)]),
+        Symbol::Optional(Box::new(term(1))),
+        Symbol::Repeat(Box::new(term(1))),
+        Symbol::RepeatOne(Box::new(term(1))),
+    ] {
+        let mut g = Grammar::new("nested-composite".into());
+        g.fields.insert(FieldId(1), "xs".into());
+        add(
+            &mut g,
+            10,
+            vec![repeat(item.clone())],
+            vec![(FieldId(1), 0)],
+            0,
+        );
+        add(&mut g, 11, vec![term(9)], vec![], 1);
+        let sites = g.try_normalize_with_repeat_field_origins().unwrap();
+        let [site] = sites.as_slice() else {
+            panic!("one nested-composite site for {item:?}, got {sites:?}")
+        };
+        assert_eq!(site.item(), &item, "item preserved opaquely for {item:?}");
+        assert!(
+            site.is_nested_composite(),
+            "composite item classified: {item:?}"
+        );
+        assert_eq!(
+            g.rules[&site.helper()][site.empty_alternative()].rhs,
+            [Symbol::Epsilon]
+        );
+    }
+    // An epsilon-only composite item cannot designate an occurrence.
+    let mut g = Grammar::new("nested-epsilon".into());
+    g.fields.insert(FieldId(1), "xs".into());
+    add(
+        &mut g,
+        10,
+        vec![repeat(Symbol::Choice(vec![Symbol::Epsilon]))],
+        vec![(FieldId(1), 0)],
+        0,
+    );
     assert!(
         g.try_normalize_with_repeat_field_origins()
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn test_repeat_origins_are_retained_on_grammar_and_survive_round_trip() {
+    let mut plain = fixture();
+    plain.try_normalize().unwrap();
+    assert_eq!(plain.repeat_field_origins.len(), 1);
+    let site = &plain.repeat_field_origins[0];
+    assert_eq!(site.helper(), SymbolId(1011));
+    assert_eq!(site.item(), &named(11));
+    // A second normalization records no new sites but must not erase the
+    // retained producer record (unlike the out-of-band return above).
+    assert!(
+        plain
+            .try_normalize_with_repeat_field_origins()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(plain.repeat_field_origins.len(), 1);
+    let serialized = serde_json::to_string(&plain).unwrap();
+    let roundtrip: Grammar = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(roundtrip.repeat_field_origins, plain.repeat_field_origins);
+    // Map-based legacy input without the slot retains rules and no origins.
+    let mut legacy = serde_json::to_value(&plain).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("repeat_field_origins");
+    let legacy: Grammar = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy.rules, plain.rules);
+    assert!(legacy.repeat_field_origins.is_empty());
+}
+
+#[test]
+fn test_retained_origins_survive_later_normalization_with_new_repeat_site() {
+    let mut g = fixture();
+    g.try_normalize().unwrap();
+    assert_eq!(g.repeat_field_origins.len(), 1);
+    let first_helper = g.repeat_field_origins[0].helper();
+    // Add a second fielded repeat owner after the first normalization and
+    // normalize again: the previously retained record must not be replaced
+    // by only the newly recorded site.
+    g.fields.insert(FieldId(2), "more".into());
+    add(
+        &mut g,
+        20,
+        vec![repeat(named(11))],
+        vec![(FieldId(2), 0)],
+        5,
+    );
+    let new_sites = g.try_normalize_with_repeat_field_origins().unwrap();
+    assert_eq!(new_sites.len(), 1);
+    assert_eq!(
+        g.repeat_field_origins.len(),
+        2,
+        "retained origins must accumulate, not be overwritten: {:?}",
+        g.repeat_field_origins
+    );
+    assert!(
+        g.repeat_field_origins
+            .iter()
+            .any(|site| site.helper() == first_helper && site.field() == FieldId(1))
+    );
+    assert!(
+        g.repeat_field_origins
+            .iter()
+            .any(|site| site.field() == FieldId(2))
     );
 }
 

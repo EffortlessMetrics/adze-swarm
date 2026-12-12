@@ -617,11 +617,6 @@ impl<'a> SExpressionSerializer<'a> {
         } else {
             // Internal node
             result.push('(');
-
-            if let Some(field_id) = node.field_id {
-                result.push_str(&format!("field_{}: ", field_id));
-            }
-
             result.push_str(node.kind());
 
             if self.include_positions {
@@ -638,6 +633,9 @@ impl<'a> SExpressionSerializer<'a> {
             if cursor.goto_first_child() {
                 loop {
                     result.push(' ');
+                    if let Some(field_id) = cursor.node().field_id {
+                        result.push_str(&format!("field_{}: ", field_id));
+                    }
                     result.push_str(&self.serialize_node(cursor.node()));
 
                     if !cursor.goto_next_sibling() {
@@ -664,11 +662,6 @@ impl<'a> SExpressionSerializer<'a> {
         } else {
             // Internal node
             result.push('(');
-
-            if let Some(field_name) = node.field_name() {
-                result.push_str(&format!("{}: ", field_name));
-            }
-
             result.push_str(node.kind());
 
             if self.include_positions {
@@ -685,6 +678,9 @@ impl<'a> SExpressionSerializer<'a> {
             if cursor.goto_first_child() {
                 loop {
                     result.push(' ');
+                    if let Some(field_name) = cursor.field_name() {
+                        result.push_str(&format!("{}: ", field_name));
+                    }
                     result.push_str(&self.serialize_node(&cursor.node()));
 
                     if !cursor.goto_next_sibling() {
@@ -709,6 +705,219 @@ pub struct BinaryFormat {
     pub field_names: Vec<String>,
     /// Binary tree data
     pub tree_data: Vec<u8>,
+}
+
+/// Error returned when a [`BinaryFormat`] payload cannot be decoded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BinaryDecodeError {
+    /// The tree data is empty, so there is no root node to decode.
+    #[error("binary tree data is empty")]
+    EmptyInput,
+    /// The tree data ended before a complete node could be read.
+    #[error(
+        "binary tree data is truncated at byte {offset}: needed {needed} byte(s), {remaining} remaining"
+    )]
+    Truncated {
+        /// Byte offset at which reading failed.
+        offset: usize,
+        /// Number of bytes required for the field being read.
+        needed: usize,
+        /// Number of bytes remaining at `offset`.
+        remaining: usize,
+    },
+    /// A node referenced a type id absent from `node_types`.
+    #[error("unknown binary node type id {0}")]
+    UnknownNodeType(u16),
+    /// A node referenced a field id absent from `field_names`.
+    #[error("unknown binary field name id {0}")]
+    UnknownFieldName(u16),
+    /// A node carried flag bits the encoder never writes.
+    #[error("unknown binary node flags 0x{0:02x}")]
+    UnknownFlags(u8),
+    /// Bytes remained after the root node was decoded.
+    #[error("binary tree data has {0} trailing byte(s) after the root node")]
+    TrailingBytes(usize),
+    /// A node claimed a byte range whose end precedes its start.
+    #[error("binary node has invalid byte range {start}..{end}")]
+    InvalidByteRange {
+        /// Start byte offset of the node.
+        start: usize,
+        /// End byte offset of the node.
+        end: usize,
+    },
+    /// The tree nested deeper than the decoder allows.
+    #[error("binary tree nesting exceeds the maximum depth of {0}")]
+    DepthLimitExceeded(usize),
+}
+
+/// Maximum nesting depth accepted by [`BinaryFormat::deserialize`].
+///
+/// Decoding itself is iterative, but the decoded [`SerializedNode`] tree
+/// drops recursively, so an unbounded crafted payload could overflow the
+/// call stack when the returned tree is dropped. The cap keeps decode and
+/// drop within a stack budget verified well below the overflow point,
+/// while staying far above depths the recursive encoder can produce.
+const MAX_BINARY_TREE_DEPTH: usize = 4096;
+
+impl BinaryFormat {
+    /// Decode this binary format back into a [`SerializedNode`] tree.
+    ///
+    /// This is the inverse of [`BinarySerializer::serialize_tree`] for every
+    /// field the binary layout stores: node kind, named/error/missing flags,
+    /// field name, byte range, and children. Row/column positions and leaf
+    /// text are not stored in the layout, so decoded nodes report
+    /// `(0, 0)` positions and `text: None` rather than fabricated values.
+    ///
+    /// Under the pure-Rust backend the encoder writes the raw language
+    /// field id (and never populates `field_names`), so decoded field names
+    /// use the same `field_<id>` placeholder as [`TreeSerializer`]; under
+    /// the tree-sitter backends the id indexes `field_names`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BinaryDecodeError`] for empty, truncated, or trailing
+    /// data, for unknown node-type/field ids or flag bits, for a node byte
+    /// range whose end precedes its start, and for nesting deeper than
+    /// `MAX_BINARY_TREE_DEPTH`. Decoding is iterative, but the returned
+    /// tree drops recursively, so depth is capped rather than heap-bound.
+    pub fn deserialize(&self) -> Result<SerializedNode, BinaryDecodeError> {
+        if self.tree_data.is_empty() {
+            return Err(BinaryDecodeError::EmptyInput);
+        }
+        let mut reader = BinaryReader {
+            data: &self.tree_data,
+            offset: 0,
+        };
+        // Each frame owns a node whose children are still being read;
+        // `remaining` counts children not yet started.
+        struct Frame {
+            node: SerializedNode,
+            remaining: usize,
+        }
+        let (root, root_children) = self.read_node_header(&mut reader)?;
+        let mut stack = vec![Frame {
+            node: root,
+            remaining: root_children,
+        }];
+        let root = loop {
+            let top = stack.last_mut().expect("stack holds the root frame");
+            if top.remaining == 0 {
+                let completed = stack.pop().expect("frame exists").node;
+                match stack.last_mut() {
+                    Some(parent) => parent.node.children.push(completed),
+                    None => break completed,
+                }
+                continue;
+            }
+            top.remaining -= 1;
+            if stack.len() >= MAX_BINARY_TREE_DEPTH {
+                return Err(BinaryDecodeError::DepthLimitExceeded(MAX_BINARY_TREE_DEPTH));
+            }
+            let (node, child_count) = self.read_node_header(&mut reader)?;
+            stack.push(Frame {
+                node,
+                remaining: child_count,
+            });
+        };
+        let trailing = self.tree_data.len() - reader.offset;
+        if trailing > 0 {
+            return Err(BinaryDecodeError::TrailingBytes(trailing));
+        }
+        Ok(root)
+    }
+
+    fn read_node_header(
+        &self,
+        reader: &mut BinaryReader<'_>,
+    ) -> Result<(SerializedNode, usize), BinaryDecodeError> {
+        let type_id = reader.read_u16()?;
+        let kind = self
+            .node_types
+            .get(usize::from(type_id))
+            .ok_or(BinaryDecodeError::UnknownNodeType(type_id))?
+            .clone();
+        let flags = reader.read_u8()?;
+        if flags & !0x0F != 0 {
+            return Err(BinaryDecodeError::UnknownFlags(flags));
+        }
+        let field_name = if flags & 0x08 != 0 {
+            let field_id = reader.read_u16()?;
+            Some(self.decode_field_name(field_id)?)
+        } else {
+            None
+        };
+        let start_byte = usize::try_from(reader.read_u32()?).unwrap_or(usize::MAX);
+        let end_byte = usize::try_from(reader.read_u32()?).unwrap_or(usize::MAX);
+        if end_byte < start_byte {
+            return Err(BinaryDecodeError::InvalidByteRange {
+                start: start_byte,
+                end: end_byte,
+            });
+        }
+        let child_count = usize::from(reader.read_u16()?);
+        let node = SerializedNode {
+            kind,
+            is_named: flags & 0x01 != 0,
+            field_name,
+            start_position: (0, 0),
+            end_position: (0, 0),
+            start_byte,
+            end_byte,
+            text: None,
+            children: Vec::new(),
+            is_error: flags & 0x02 != 0,
+            is_missing: flags & 0x04 != 0,
+        };
+        Ok((node, child_count))
+    }
+
+    #[cfg(feature = "pure-rust")]
+    fn decode_field_name(&self, field_id: u16) -> Result<String, BinaryDecodeError> {
+        Ok(format!("field_{field_id}"))
+    }
+
+    #[cfg(not(feature = "pure-rust"))]
+    fn decode_field_name(&self, field_id: u16) -> Result<String, BinaryDecodeError> {
+        self.field_names
+            .get(usize::from(field_id))
+            .cloned()
+            .ok_or(BinaryDecodeError::UnknownFieldName(field_id))
+    }
+}
+
+struct BinaryReader<'a> {
+    data: &'a [u8],
+    offset: usize,
+}
+
+impl BinaryReader<'_> {
+    fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], BinaryDecodeError> {
+        let remaining = self.data.len() - self.offset;
+        if remaining < N {
+            return Err(BinaryDecodeError::Truncated {
+                offset: self.offset,
+                needed: N,
+                remaining,
+            });
+        }
+        let bytes: [u8; N] = self.data[self.offset..self.offset + N]
+            .try_into()
+            .expect("slice length matches the const generic length");
+        self.offset += N;
+        Ok(bytes)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, BinaryDecodeError> {
+        Ok(self.read_bytes::<1>()?[0])
+    }
+
+    fn read_u16(&mut self) -> Result<u16, BinaryDecodeError> {
+        Ok(u16::from_le_bytes(self.read_bytes::<2>()?))
+    }
+
+    fn read_u32(&mut self) -> Result<u32, BinaryDecodeError> {
+        Ok(u32::from_le_bytes(self.read_bytes::<4>()?))
+    }
 }
 
 /// Binary serializer for compact storage
@@ -1017,6 +1226,52 @@ mod tests {
 
         assert_eq!(rendered, "\"\"");
         assert_eq!(parse_sexpr(&rendered).unwrap(), SExpr::atom(""));
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn sexpr_field_label_precedes_child_parens_not_inside() {
+        // Canonical tree-sitter form is `field: (Kind ...)`, as emitted by
+        // ts_compat::Node::write_sexp, not `(field: Kind ...)`.
+        let source = b"ab";
+        let inner_leaf = Node::builder(0, vec![], 0, 1).build();
+        let fielded_internal = Node::builder(5, vec![inner_leaf], 0, 1)
+            .field_id(Some(3))
+            .build();
+        let fielded_leaf = Node::builder(0, vec![], 1, 2).field_id(Some(4)).build();
+        let parent = Node::builder(5, vec![fielded_internal, fielded_leaf], 0, 2).build();
+
+        let rendered = SExpressionSerializer::new(source).serialize_node(&parent);
+
+        assert_eq!(
+            rendered,
+            "(Expression field_3: (Expression \"a\") field_4: \"b\")"
+        );
+        assert!(!rendered.contains("(field_"));
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn sexpr_field_label_omitted_for_root_and_nested_children() {
+        // The entry-point node has no parent, so its own field_id is never
+        // emitted; labels belong to children at every depth.
+        let source = b"abcd";
+        let leaf = Node::builder(0, vec![], 0, 1).field_id(Some(9)).build();
+        let mid = Node::builder(5, vec![leaf], 0, 1).field_id(Some(3)).build();
+        let root = Node::builder(5, vec![mid], 0, 4).field_id(Some(7)).build();
+
+        let rendered = SExpressionSerializer::new(source).serialize_node(&root);
+        assert_eq!(
+            rendered,
+            "(Expression field_3: (Expression field_9: \"a\"))"
+        );
+        assert!(!rendered.contains("field_7"));
+
+        let positioned = SExpressionSerializer::new(source)
+            .with_positions()
+            .serialize_node(&root);
+        assert!(positioned.contains("field_3: (Expression"), "{positioned}");
+        assert!(!positioned.contains("(field_"), "{positioned}");
     }
 
     #[test]

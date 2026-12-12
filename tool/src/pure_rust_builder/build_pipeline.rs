@@ -141,6 +141,38 @@ impl BuildPipeline {
                 });
             }
         }
+        let leaf_id = |target: &Symbol| -> Option<u16> {
+            match target {
+                Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => Some(id.0),
+                _ => None,
+            }
+        };
+        let mut child_facts = Vec::new();
+        for (owner, fact) in adze_tablegen::field_schema::child_semantics_for_grammar(&self.grammar)
+        {
+            let owner = owner.0;
+            let required = fact.required;
+            let multiple = fact.multiple;
+            let targets: Vec<_> = fact.targets.iter().filter_map(leaf_id).collect();
+            child_facts.push(quote::quote! {
+                ::adze::generated_schema::GeneratedChildFact {
+                    owner: #owner, required: #required, multiple: #multiple,
+                    targets: &[#(#targets),*],
+                }
+            });
+        }
+        let mut subtype_facts = Vec::new();
+        for (supertype, targets) in
+            adze_tablegen::field_schema::subtype_semantics_for_grammar(&self.grammar)
+        {
+            let supertype = supertype.0;
+            let targets: Vec<_> = targets.iter().filter_map(leaf_id).collect();
+            subtype_facts.push(quote::quote! {
+                ::adze::generated_schema::GeneratedSubtypeFact {
+                    supertype: #supertype, targets: &[#(#targets),*],
+                }
+            });
+        }
         let mut schema_fields: Vec<_> = self.grammar.fields.values().collect();
         schema_fields.sort();
         let schema_revision = adze_tablegen::field_schema::FIELD_SCHEMA_REVISION;
@@ -156,6 +188,8 @@ impl BuildPipeline {
                         public_symbols: PUBLIC_SYMBOL_MAP,
                         field_names: &[#(#schema_fields),*],
                         facts: &[#(#schema_facts),*],
+                        children: &[#(#child_facts),*],
+                        subtypes: &[#(#subtype_facts),*],
                     },
                 };
         };
@@ -176,8 +210,19 @@ impl BuildPipeline {
                         }
                         None => quote::quote!(None),
                     };
+                    let repeat = match field.repeat {
+                        Some(repeat) => {
+                            let helper = repeat.helper.0;
+                            let recursive = repeat.recursive_alternative;
+                            let empty = repeat.empty_alternative;
+                            quote::quote!(Some(::adze::generated_schema::GeneratedRepeatCarrier {
+                                helper: #helper, recursive_alternative: #recursive, empty_alternative: #empty,
+                            }))
+                        }
+                        None => quote::quote!(None),
+                    };
                     quote::quote!(::adze::generated_schema::GeneratedFieldOccurrence {
-                        name: #name, position: #position, target: #target, optional: #optional,
+                        name: #name, position: #position, target: #target, optional: #optional, repeat: #repeat,
                     })
                 });
                 quote::quote!(::adze::generated_schema::GeneratedOwnerProjection {
