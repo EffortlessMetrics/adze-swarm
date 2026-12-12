@@ -171,3 +171,60 @@ fn test_fallible_cache_accessor_preserves_cached_import_and_caches_only_success(
     ));
     assert!(oversized.symbol_registry.is_none());
 }
+
+#[test]
+fn test_export_preserves_forward_order_and_sorts_reverse_maps_by_numeric_id() {
+    use indexmap::IndexMap;
+
+    // A legacy writer can emit lookup maps in any order. Use an independent
+    // wire representation so even a consistently wrong ordering is visible.
+    #[derive(serde::Serialize)]
+    struct Wire {
+        symbols: IndexMap<String, SymbolId>,
+        ids: IndexMap<SymbolId, String>,
+        metadata: IndexMap<SymbolId, SymbolMetadata>,
+        next_id: u16,
+    }
+    let mut wire = Wire {
+        symbols: IndexMap::new(),
+        ids: IndexMap::new(),
+        metadata: IndexMap::new(),
+        next_id: 0,
+    };
+    for value in [0, 20, 11, 4, 13, 1, 9, 8, 30, 99, 12, 2, 21, 300, u16::MAX] {
+        let name = if value == 0 {
+            "end".into()
+        } else {
+            format!("name-{value}")
+        };
+        let id = SymbolId(value);
+        wire.symbols.insert(name.clone(), id);
+        wire.ids.insert(id, name);
+        wire.metadata.insert(
+            id,
+            SymbolMetadata {
+                terminal: value % 2 == 0,
+                ..metadata()
+            },
+        );
+    }
+    wire.ids.reverse();
+    let json: SymbolRegistry = serde_json::from_slice(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    wire.metadata.reverse();
+    let binary: SymbolRegistry =
+        postcard::from_bytes(&postcard::to_stdvec(&wire).unwrap()).unwrap();
+    assert_eq!(json, binary);
+
+    wire.ids.sort_keys();
+    wire.metadata.sort_keys();
+    for registry in [&json, &binary] {
+        assert_eq!(
+            serde_json::to_string(registry).unwrap(),
+            serde_json::to_string(&wire).unwrap()
+        );
+        assert_eq!(
+            postcard::to_stdvec(registry).unwrap(),
+            postcard::to_stdvec(&wire).unwrap()
+        );
+    }
+}
