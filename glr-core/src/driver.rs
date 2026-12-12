@@ -133,22 +133,17 @@ where
     }
 }
 
-fn reduce_actions_for(actions: &[Action]) -> Vec<RuleId> {
-    let mut reduce_rules = Vec::new();
-    for action in actions {
-        match *action {
-            Action::Reduce(rid) => reduce_rules.push(rid),
-            Action::Fork(ref xs) => {
-                for nested in xs {
-                    if let Action::Reduce(rid) = *nested {
-                        reduce_rules.push(rid);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    reduce_rules
+fn reduce_actions_for(actions: &[Action]) -> impl Iterator<Item = RuleId> + '_ {
+    actions
+        .iter()
+        .flat_map(|action| match action {
+            Action::Fork(xs) => xs.as_slice(),
+            other => std::slice::from_ref(other),
+        })
+        .filter_map(|action| match action {
+            Action::Reduce(rid) => Some(*rid),
+            _ => None,
+        })
 }
 
 /// GLR parser driver that executes the parsing algorithm
@@ -183,6 +178,48 @@ impl ParseStack {
             .last()
             .copied()
             .ok_or_else(|| GlrError::Parse("Empty parse stack: no state available".to_string()))
+    }
+}
+
+/// Reduction history of a single branch on one fixed lookahead. Every reduce
+/// allocates a new forest node, so node identity cannot detect a stalled path.
+#[derive(Clone, Default)]
+struct ReductionPath {
+    visits: SmallVec<[(usize, StateId); 4]>,
+}
+
+impl ReductionPath {
+    fn observe(&mut self, stack: &ParseStack, lookahead: SymbolId) -> Result<(), GlrError> {
+        let top = stack.top_state()?;
+        let depth = stack.states.len() - 1;
+        while self.visits.last().is_some_and(|&(d, _)| d > depth) {
+            self.visits.pop();
+        }
+
+        // At equal depth the prefix below the top has not changed since
+        // these visits. Returning to the same top repeats the whole LR stack.
+        let repeated = self
+            .visits
+            .iter()
+            .rev()
+            .take_while(|&&(d, _)| d == depth)
+            .any(|&(_, state)| state == top);
+        // Every surviving frame from the shallowest visit up was itself
+        // the top on this path. If the current top repeats one, the intervening
+        // reductions can replay indefinitely without inspecting its predecessor.
+        // Check the live frames only: a unary reduction can replace a frame.
+        let growing = self
+            .visits
+            .first()
+            .is_some_and(|&(base, _)| stack.states[base..depth].contains(&top));
+        if repeated || growing {
+            return Err(GlrError::Parse(format!(
+                "parse aborted: reduction cycle in state {} on lookahead {} at byte {}",
+                top.0, lookahead.0, stack.pos
+            )));
+        }
+        self.visits.push((depth, top));
+        Ok(())
     }
 }
 
@@ -731,14 +768,19 @@ impl<'t> Driver<'t> {
         stack: ParseStack,
         context: &str,
     ) -> Result<(), GlrError> {
-        if stacks.len() >= Self::MAX_ACTIVE_STACKS {
+        Self::check_stack_capacity(stacks.len(), context)?;
+        stacks.push(stack);
+        Ok(())
+    }
+
+    fn check_stack_capacity(active: usize, context: &str) -> Result<(), GlrError> {
+        if active >= Self::MAX_ACTIVE_STACKS {
             return Err(GlrError::Parse(format!(
                 "parse aborted: active stack limit ({}) exceeded while {}",
                 Self::MAX_ACTIVE_STACKS,
                 context,
             )));
         }
-        stacks.push(stack);
         Ok(())
     }
 
@@ -1226,36 +1268,41 @@ impl<'t> Driver<'t> {
             let top = stk.top_state()?.0;
             let top_node = stk.nodes.last().copied().unwrap_or(usize::MAX);
             if seen_tops.insert((top, top_node, stk.scanner_snapshot.clone())) {
-                worklist.push_back(stk);
+                worklist.push_back((stk, ReductionPath::default()));
             }
         }
 
-        while let Some(stk) = worklist.pop_front() {
+        while let Some((stk, mut path)) = worklist.pop_front() {
             let top = stk.top_state()?;
             let pre_actions = self.tables.actions(top, lookahead);
             let has_shift = pre_actions
                 .iter()
                 .any(|action| matches!(action, Action::Shift(_)));
-            let reduce_rules = reduce_actions_for(pre_actions);
+            let mut reduce_rules = reduce_actions_for(pre_actions).peekable();
 
             if has_shift {
                 shift_preserves.push(stk.clone());
             }
 
-            if reduce_rules.is_empty() {
+            if reduce_rules.peek().is_none() {
                 if !has_shift {
                     saturated.push(stk);
                 }
                 continue;
             }
 
+            path.observe(&stk, lookahead)?;
             let mut any_reduction_applied = false;
             for rid in reduce_rules {
+                Self::check_stack_capacity(
+                    worklist.len() + saturated.len() + shift_preserves.len(),
+                    "expanding reduction branches",
+                )?;
                 let reduced = self.reduce_once(state, stk.clone(), rid)?;
                 let new_top = reduced.top_state()?.0;
                 let top_node = reduced.nodes.last().copied().unwrap_or(usize::MAX);
                 if seen_tops.insert((new_top, top_node, reduced.scanner_snapshot.clone())) {
-                    worklist.push_back(reduced);
+                    worklist.push_back((reduced, path.clone()));
                     any_reduction_applied = true;
                 } else {
                     saturated.push(reduced);
@@ -1282,28 +1329,38 @@ impl<'t> Driver<'t> {
         stacks: Vec<ParseStack>,
         lookahead: SymbolId,
     ) -> Result<Vec<ParseStack>, GlrError> {
-        let mut frontier = stacks;
+        let mut frontier: Vec<_> = stacks
+            .into_iter()
+            .map(|stack| (stack, ReductionPath::default()))
+            .collect();
         loop {
             let mut next = Vec::new();
             let mut progressed = false;
 
-            for stk in frontier {
-                let state = *stk.states.last().expect("GLR stack must never be empty");
-                let reduce_rules = reduce_actions_for(self.tables.actions(state, lookahead));
+            let mut pending = frontier.into_iter();
+            while let Some((stk, mut path)) = pending.next() {
+                let state = stk.top_state()?;
+                let mut reduce_rules =
+                    reduce_actions_for(self.tables.actions(state, lookahead)).peekable();
 
-                if reduce_rules.is_empty() {
-                    next.push(stk);
+                if reduce_rules.peek().is_none() {
+                    next.push((stk, path));
                     continue;
                 }
 
+                path.observe(&stk, lookahead)?;
                 progressed = true;
                 for rid in reduce_rules {
-                    next.push(self.reduce_once(st, stk.clone(), rid)?);
+                    Self::check_stack_capacity(
+                        pending.len() + next.len(),
+                        "expanding reduction branches",
+                    )?;
+                    next.push((self.reduce_once(st, stk.clone(), rid)?, path.clone()));
                 }
             }
 
             if !progressed {
-                return Ok(next);
+                return Ok(next.into_iter().map(|(stack, _)| stack).collect());
             }
             frontier = next;
         }

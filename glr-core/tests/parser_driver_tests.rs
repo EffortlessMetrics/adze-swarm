@@ -786,3 +786,171 @@ fn glr_error_display_other() {
     let err = GlrError::Other("misc".into());
     assert!(err.to_string().contains("misc"));
 }
+
+// At either lookahead, reducing the empty rule at state 0 leads directly
+// back to 0. A second branch reaches a deliberate underflow in state 1, so
+// a regression in cycle detection fails this test without hanging the runner.
+fn cyclic_reduction_table() -> ParseTable {
+    let branch = vec![Action::Reduce(RuleId(0)), Action::Reduce(RuleId(1))];
+    let trap = vec![Action::Reduce(RuleId(2))];
+    make_table(
+        vec![
+            vec![branch.clone(), branch, vec![], vec![]],
+            vec![trap.clone(), trap, vec![], vec![]],
+        ],
+        vec![vec![INV, INV, StateId(0), StateId(1)], vec![INV; 4]],
+        vec![
+            ParseRule {
+                lhs: SymbolId(2),
+                rhs_len: 0,
+            },
+            ParseRule {
+                lhs: SymbolId(3),
+                rhs_len: 0,
+            },
+            ParseRule {
+                lhs: SymbolId(3),
+                rhs_len: 2,
+            },
+        ],
+        SymbolId(3),
+        SymbolId(0),
+        2,
+    )
+}
+
+#[test]
+fn reduction_cycle_before_token_is_refused() {
+    let table = cyclic_reduction_table();
+    let mut driver = Driver::new(&table);
+    let result = driver.parse_tokens([(1, 0, 1)]);
+    assert!(
+        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 1"))
+    );
+}
+
+#[test]
+fn reduction_cycle_in_streaming_lexer_is_refused() {
+    use adze_glr_core::ts_lexer::NextToken;
+    let table = cyclic_reduction_table();
+    let result = Driver::new(&table).parse_streaming(
+        "z",
+        |_, pos, _| {
+            (pos == 0).then_some(NextToken {
+                kind: 1,
+                start: 0,
+                end: 1,
+            })
+        },
+        None::<fn(&str, usize, &[bool], _) -> _>,
+    );
+    assert!(
+        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 1"))
+    );
+}
+
+#[test]
+fn reduction_cycle_at_eof_is_refused() {
+    let result = parse_with(&cyclic_reduction_table(), &[]);
+    assert!(
+        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 0"))
+    );
+}
+
+#[test]
+fn reduction_unary_cycle_is_refused_without_stack_growth() {
+    let mut table = cyclic_reduction_table();
+    // Shift to state 0, then let the first branch replace its top with
+    // the same state forever. Keep the sibling underflow as a fail-safe.
+    table.action_table[0][1] = vec![Action::Shift(StateId(0))];
+    table.rules[0].rhs_len = 1;
+    table.rules[2].rhs_len = 3;
+    let result = parse_with(&table, &[(1, 0, 1)]);
+    assert!(
+        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 0"))
+    );
+}
+
+#[test]
+fn reduction_forks_obey_the_active_stack_limit_before_shift_or_eof() {
+    let mut table = cyclic_reduction_table();
+    table.action_table[1][0] = vec![Action::Accept];
+    table.action_table[1][1] = vec![Action::Shift(StateId(1))];
+    for col in 0..=1 {
+        table.action_table[0][col] = vec![Action::Fork(vec![Action::Reduce(RuleId(1)); 1025])];
+    }
+    for input in [vec![], vec![(1, 0, 1)]] {
+        let result = parse_with(&table, &input);
+        assert!(
+            matches!(result, Err(GlrError::Parse(reason)) if reason.contains("active stack limit") && reason.contains("reduction"))
+        );
+    }
+}
+
+#[test]
+fn reduction_revisiting_a_replaced_frame_can_make_progress() {
+    // ε → state 1, unary → 2, ε → 1, unary → 3, binary → 4.
+    // The two visits to state 1 see different predecessors for the unary GOTO.
+    let mut rows = vec![vec![vec![]; 5]; 5];
+    for (state, rule) in [0, 1, 0, 2].into_iter().enumerate() {
+        rows[state][0].push(Action::Reduce(RuleId(rule)));
+    }
+    rows[4][0].push(Action::Accept);
+    let mut gotos = vec![vec![INV; 5]; 5];
+    gotos[0][2] = StateId(1);
+    gotos[0][3] = StateId(2);
+    gotos[2][2] = StateId(1);
+    gotos[2][3] = StateId(3);
+    gotos[0][4] = StateId(4);
+    let table = make_table(
+        rows,
+        gotos,
+        vec![
+            ParseRule {
+                lhs: SymbolId(2),
+                rhs_len: 0,
+            },
+            ParseRule {
+                lhs: SymbolId(3),
+                rhs_len: 1,
+            },
+            ParseRule {
+                lhs: SymbolId(4),
+                rhs_len: 2,
+            },
+        ],
+        SymbolId(4),
+        SymbolId(0),
+        2,
+    );
+    let forest = parse_with(&table, &[]).unwrap();
+    let view = forest.view();
+    let root = view.roots()[0];
+    assert_eq!(view.kind(root), 4);
+    assert_eq!(view.best_children(root).len(), 2);
+}
+
+#[test]
+fn reduction_long_productive_eof_unwind_is_not_a_cycle() {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    let mut grammar = GrammarBuilder::new("right_recursive")
+        .token("z", "z")
+        .rule("S", vec!["z", "S"])
+        .rule("S", vec![])
+        .start("S")
+        .build();
+    let z = grammar.find_symbol_by_name("z").unwrap().0 as u32;
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let n = 1500;
+    let forest = Driver::new(&table)
+        .parse_tokens((0..n).map(|i| (z, i, i + 1)))
+        .unwrap();
+    let view = forest.view();
+    let root = view.roots()[0];
+    assert_eq!(view.kind(root), u32::from(table.start_symbol.0));
+    assert_eq!(view.span(root).start, 0);
+    assert_eq!(view.span(root).end, n);
+}
