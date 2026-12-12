@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-fn run(args: &[&str], input: &str) -> Output {
+fn run(args: &[&str], input: impl AsRef<[u8]>) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_adze-example"))
         .args(args)
         .stdin(Stdio::piped())
@@ -16,7 +16,7 @@ fn run(args: &[&str], input: &str) -> Output {
         .stdin
         .take()
         .unwrap()
-        .write_all(input.as_bytes())
+        .write_all(input.as_ref())
         .unwrap();
     child.wait_with_output().unwrap()
 }
@@ -42,7 +42,7 @@ fn test_pipe_emits_one_tree_per_expression_without_a_prompt() {
 #[test]
 fn test_pipe_reports_errors_and_continues_with_a_fresh_parser() {
     for input in ["1 -", "1 + 2", "2147483648", "2 * λ", "🙂"] {
-        let output = run(&[], &format!("{input}\n17\n"));
+        let output = run(&[], format!("{input}\n17\n"));
         assert_eq!(output.status.code(), Some(1), "{input:?}: {output:?}");
         assert_eq!(
             String::from_utf8(output.stdout).unwrap().trim(),
@@ -98,4 +98,26 @@ fn test_usage_and_invalid_options() {
         assert!(output.stdout.is_empty());
         assert!(String::from_utf8(output.stderr).unwrap().contains("Usage"));
     }
+}
+
+#[test]
+fn test_invalid_utf8_reports_the_bad_bytes_and_keeps_later_lines() {
+    let output = run(&[], b"1\n  \xff\n2\r\n42 \xe2\x82\r\n3\n\xf0\x9f");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["Number(1)", "Number(2)", "Number(3)"]
+    );
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        [
+            "error: invalid UTF-8 at bytes 2..3",
+            "error: invalid UTF-8 at bytes 3..5",
+            "error: invalid UTF-8 at bytes 0..2",
+        ]
+    );
 }

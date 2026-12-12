@@ -30,7 +30,7 @@ fn main() -> io::Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let interactive = stdin.is_terminal() && stdout.is_terminal();
     let mut status = ExitCode::SUCCESS;
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         if interactive {
             write!(stdout, "> ")?;
@@ -38,11 +38,24 @@ fn main() -> io::Result<ExitCode> {
         }
 
         line.clear();
-        if stdin.read_line(&mut line)? == 0 {
+        if stdin.read_until(b'\n', &mut line)? == 0 {
             break;
         }
         // Keep leading spaces so byte offsets refer to the original line.
-        let input = line.trim_end_matches(['\r', '\n']);
+        let bytes = line
+            .strip_suffix(b"\r\n")
+            .or_else(|| line.strip_suffix(b"\n"))
+            .unwrap_or(&line);
+        let input = match std::str::from_utf8(bytes) {
+            Ok(input) => input,
+            Err(error) => {
+                status = ExitCode::FAILURE;
+                let start = error.valid_up_to();
+                let end = error.error_len().map_or(bytes.len(), |len| start + len);
+                eprintln!("error: invalid UTF-8 at bytes {start}..{end}");
+                continue;
+            }
+        };
         if input.trim().is_empty() {
             if interactive {
                 break;

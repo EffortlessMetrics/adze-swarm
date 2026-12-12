@@ -17,8 +17,9 @@ has higher precedence, so the first expression produces
 Run without arguments for one expression per line. In a terminal, enter a blank
 line to finish. Piped input skips blank lines and prints one tree per successful
 parse. Errors go to standard error with byte offsets relative to the original
-line. Remaining lines still run. The exit code is 1 if any expression failed
-and 2 for invalid options.
+line. An invalid UTF-8 sequence reports its byte range and skips that line.
+Remaining lines still run. The exit code is 1 if any line failed and 2 for
+invalid options.
 
 The four standalone programs cover syntax trees (`test_arithmetic_pure`),
 reusing a parser after a syntax error (`test_pure_rust_parser`), the difference
