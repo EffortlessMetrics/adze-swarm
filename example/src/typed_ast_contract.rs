@@ -97,10 +97,18 @@ pub mod single {
             #[adze::skip(4)] usize,
         ),
         Named {
+            #[adze::field("body")]
             #[adze::leaf(text = "n", transform = |s| s.to_string())]
             label: String,
             #[adze::skip(5)]
             tag: u8,
+        },
+        Count {
+            #[adze::skip(9)]
+            tag: u8,
+            #[adze::field("amount")]
+            #[adze::leaf(text = "#", try_transform = |s| s.parse::<u8>())]
+            value: u8,
         },
         Plain(#[adze::leaf(text = "+")] ()),
     }
@@ -115,6 +123,13 @@ pub mod string_atom {
             #[adze::skip(1)] usize,
             #[adze::leaf(pattern = r"[a-z]+", transform = |s| s.to_string())] String,
         ),
+        Label {
+            #[adze::skip(2)]
+            tag: u8,
+            #[adze::field("body")]
+            #[adze::leaf(text = "@", transform = |s| s.to_string())]
+            title: String,
+        },
         End(#[adze::leaf(text = ".")] ()),
     }
 }
@@ -155,6 +170,31 @@ mod single_tests {
             let errors = result.unwrap_err();
             assert_eq!(errors.len(), 1);
             assert_eq!(errors[0].byte_span(), 0..3);
+            assert!(matches!(
+                errors[0].reason,
+                adze::errors::ParseErrorReason::ConversionFailed(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_renamed_sole_field_preserves_text_and_conversion_spans() {
+        use string_atom::Atom;
+        let doc = string_atom::parse_document("@").unwrap();
+        assert!(doc.diagnostics().is_empty());
+        let expected = Atom::Label {
+            tag: 2,
+            title: "@".to_string(),
+        };
+        assert_eq!(doc.ast::<Atom>().unwrap(), expected);
+        assert_eq!(string_atom::parse("@").unwrap(), expected);
+
+        let doc = single::parse_document("#").unwrap();
+        assert!(doc.diagnostics().is_empty());
+        for result in [doc.ast::<single::Atom>(), single::parse("#")] {
+            let errors = result.unwrap_err();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), 0..1);
             assert!(matches!(
                 errors[0].reason,
                 adze::errors::ParseErrorReason::ConversionFailed(_)

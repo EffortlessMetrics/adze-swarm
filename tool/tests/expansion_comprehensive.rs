@@ -1383,3 +1383,28 @@ fn test_sole_child_with_skipped_fields_keeps_variant_identity() {
     assert!(!rules.contains_key("Root_Plain"));
     assert!(!rules.contains_key("Root_Pair"));
 }
+
+#[test]
+fn test_invalid_declared_field_name_does_not_fall_back_to_the_rust_name() {
+    for attrs in [
+        r#"#[adze::field(7)]"#,
+        r#"#[adze::field("first")] #[adze::field("second")]"#,
+    ] {
+        let err = grammar_err(&format!(
+            r#"
+            #[adze::grammar("renamed")]
+            mod grammar {{
+                #[adze::language]
+                pub struct Label {{
+                    {attrs}
+                    #[adze::leaf(text = "x")] value: String,
+                }}
+            }}
+        "#
+        ));
+        assert!(
+            matches!(err, adze_tool::ToolError::SynError { .. }),
+            "{err}"
+        );
+    }
+}

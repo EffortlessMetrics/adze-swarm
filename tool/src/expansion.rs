@@ -540,25 +540,7 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
     // A multi-field constructor with just one parsed child is neither
     // a direct token variant nor a multi-child shape. Inlining erases the
     // constructor identity when extraction unwraps the sole child.
-    if fields.len() > 1
-        && fields
-            .iter()
-            .filter(|field| !is_skipped(field))
-            .take(2)
-            .count()
-            == 1
-    {
-        return false;
-    }
-
-    true
-}
-
-fn is_skipped(field: &Field) -> bool {
-    field
-        .attrs
-        .iter()
-        .any(|attr| attr.path() == &syn::parse_quote!(adze::skip))
+    !(fields.len() > 1 && parsed_field_count(fields) == 1)
 }
 
 fn is_single_field_non_leaf_variant(attrs: &[Attribute], fields: &Fields) -> bool {
@@ -749,7 +731,7 @@ fn gen_struct_or_variant(
         .iter()
         .enumerate()
         .filter_map(|(i, field)| {
-            if is_skipped(field) {
+            if is_skipped_field(field) {
                 None
             } else {
                 // Check if this is a leaf field with text parameter (operator)
@@ -767,11 +749,10 @@ fn gen_struct_or_variant(
                     }
                 });
 
-                let field_name = field
-                    .attrs
-                    .iter()
-                    .find(|attr| attr.path() == &syn::parse_quote!(adze::field))
-                    .and_then(|attr| attr.parse_args::<syn::LitStr>().ok().map(|lit| lit.value()));
+                let field_name = match declared_field_name(&field.attrs) {
+                    Ok(name) => name,
+                    Err(err) => return Some(Err(err.into())),
+                };
 
                 // Try to inline operator fields for precedence (only if this variant has precedence)
                 let inlined_operator = if is_operator_field && has_precedence {
