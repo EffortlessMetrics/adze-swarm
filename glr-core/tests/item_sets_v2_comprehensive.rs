@@ -306,21 +306,30 @@ fn item_set_shift_items_have_next_symbol() {
 fn item_set_all_items_have_valid_rule_ids() {
     let mut g = GrammarBuilder::new("ip6")
         .token("a", "a")
+        .token("b", "b")
         .rule("S", vec!["a"])
+        .rule("S", vec!["b"])
         .start("S")
         .build();
+    // Dense rules 0 and 1 share metadata outside the rule ID range.
+    let start = g.start_symbol().unwrap();
+    for rule in &mut g.rules[&start] {
+        rule.production_id = adze_ir::ProductionId(5);
+    }
+    g.refresh_production_ids().unwrap();
     let (col, _) = build(&mut g);
 
-    let all_prod_ids: BTreeSet<u16> = g.all_rules().map(|r| r.production_id.0).collect();
+    let mut reductions = BTreeSet::new();
     for set in &col.sets {
         for item in &set.items {
-            assert!(
-                all_prod_ids.contains(&item.rule_id.0),
-                "item rule_id {} not found in grammar productions",
-                item.rule_id.0
-            );
+            let rule = g.rule_by_id(item.rule_id).expect("item has a syntax rule");
+            assert_eq!(rule.production_id, adze_ir::ProductionId(5));
+            if item.is_reduce_item(&g) {
+                reductions.insert(item.rule_id);
+            }
         }
     }
+    assert_eq!(reductions, BTreeSet::from([RuleId(0), RuleId(1)]));
 }
 
 #[test]
