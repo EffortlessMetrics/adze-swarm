@@ -186,15 +186,16 @@ pub fn extract_language(lang: &SafeLang<'_>) -> anyhow::Result<ParseTableData> {
         .map(|c| c.state)
         .collect();
 
-    // Tree-sitter starts at state 1. Prefer that row over the error state
-    // and other rows that can also have a transition to an accepting state.
+    // Only a transition from Tree-sitter's initial state identifies the
+    // start. State 0 is the recovery row.
     let start_symbol = gotos
         .iter()
-        .filter(|edge| {
-            edge.next_state
-                .is_some_and(|to| accept_states.contains(&to))
+        .find(|edge| {
+            edge.state == 1
+                && edge
+                    .next_state
+                    .is_some_and(|to| accept_states.contains(&to))
         })
-        .min_by_key(|edge| (edge.state != 1, edge.state))
         .map(|edge| edge.symbol)
         .ok_or_else(|| anyhow::anyhow!("no accepting start transition"))?;
 

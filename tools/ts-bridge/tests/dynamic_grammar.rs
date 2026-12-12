@@ -22,6 +22,19 @@ fn dynamic_grammar_preserves_conflicts_and_rejects_invalid_tables() {
         .expect("compile the test grammar");
     assert!(built.success());
 
+    // Check the shim separately from the Rust implementation in the CLI.
+    // SAFETY: We compiled this fixture above. Both named functions return
+    // valid ABI-15 tables and the library outlives each borrow.
+    unsafe {
+        type Entry = unsafe extern "C" fn() -> *const ts_bridge::ffi::TSLanguage;
+        let lib = libloading::Library::new(&library).unwrap();
+        for (name, start) in [("tree_sitter_conflicts", 3), ("tree_sitter_no_start", 0)] {
+            let entry = lib.get::<Entry>(name.as_bytes()).unwrap();
+            let lang = ts_bridge::ffi::SafeLang::from_raw(entry()).unwrap();
+            assert_eq!(lang.detect_start_symbol(), start);
+        }
+    }
+
     let extract = |name: &str| {
         let path = tmp.join(format!("{name}-{}.json", std::process::id()));
         let output = Command::new(env!("CARGO_BIN_EXE_ts-bridge"))

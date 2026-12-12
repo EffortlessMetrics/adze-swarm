@@ -122,20 +122,16 @@ uint32_t tsb_detect_start_symbol(const TSLanguage* lang) {
   uint32_t symc = lang_internal->symbol_count;
   uint32_t term_boundary = lang_internal->token_count;
 
-  // Check the initial state before the error state, then the remaining rows.
-  for (uint32_t i = 0; i < stc; i++) {
-    uint32_t state = (stc > 1 && i < 2) ? (1 - i) : i;
-    for (uint32_t sym = term_boundary; sym < symc; sym++) {
-      TSStateId next_state = ts_language_next_state(lang, (TSStateId)state, (TSSymbol)sym);
-      if (next_state != 0) {
-        uint32_t count = 0;
-        const TSParseAction *actions = ts_language_actions(lang, next_state, 0, &count);
-        for (uint32_t i = 0; i < count; i++) {
-          if (actions[i].type == TSParseActionTypeAccept) {
-            return sym;
-          }
-        }
-      }
+  // Tree-sitter initializes its base stack node at state 1. State 0
+  // handles errors and cannot establish a grammar's initial transition.
+  if (stc <= 1) return 0;
+  for (uint32_t sym = term_boundary; sym < symc; sym++) {
+    TSStateId target = ts_language_next_state(lang, 1, (TSSymbol)sym);
+    if (target == 0 || target >= stc) continue;
+    uint32_t count = 0;
+    const TSParseAction *actions = ts_language_actions(lang, target, 0, &count);
+    for (uint32_t i = 0; i < count; i++) {
+      if (actions[i].type == TSParseActionTypeAccept) return sym;
     }
   }
 

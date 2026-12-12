@@ -72,7 +72,6 @@ pub fn unified_json_language() -> Result<&'static TSLanguage, anyhow::Error> {
     let symbol_count = data.symbol_count as usize;
     let mut table = ParseTable {
         action_table: vec![vec![Vec::new(); symbol_count]; state_count],
-        // The TS encoder below uses zero for an absent transition.
         goto_table: vec![vec![StateId(0); symbol_count]; state_count],
         symbol_metadata: Vec::with_capacity(symbol_count),
         state_count,
@@ -93,7 +92,7 @@ pub fn unified_json_language() -> Result<&'static TSLanguage, anyhow::Error> {
         eof_symbol: SymbolId(data.eof_symbol),
         start_symbol: SymbolId(document_id.unwrap_or(data.start_symbol)), // Use document symbol if found
         grammar: grammar.clone(),
-        initial_state: StateId(1), // State zero is Tree-sitter's recovery state.
+        initial_state: StateId(0),
         token_count: data.token_count as usize,
         external_token_count: data.external_token_count as usize,
         lex_modes: vec![
@@ -148,7 +147,7 @@ pub fn unified_json_language() -> Result<&'static TSLanguage, anyhow::Error> {
             symbol_id: eof_sid,
         });
         table.symbol_to_index.insert(eof_sid, eof_index);
-        table.index_to_symbol.push(eof_sid);
+        // Note: don't push to index_to_symbol since it should maintain symbol_count size
     }
 
     for cell in &data.actions {
@@ -176,9 +175,6 @@ pub fn unified_json_language() -> Result<&'static TSLanguage, anyhow::Error> {
         let row = &mut table.action_table[cell.state as usize][sym as usize];
         for a in &cell.actions {
             row.push(match a {
-                // Tree-sitter skips repetition shifts during normal parsing.
-                TsAction::Shift { rep: true, .. } => continue,
-                TsAction::Shift { extra: true, .. } => Action::Shift(StateId(cell.state)),
                 TsAction::Shift { state, .. } => Action::Shift(StateId(*state)),
                 TsAction::Reduce { rule, .. } => Action::Reduce(adze_ir::RuleId(*rule)),
                 TsAction::Accept => Action::Accept,

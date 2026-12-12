@@ -36,10 +36,16 @@ static const TSLanguage language = {
 const TSLanguage *tree_sitter_conflicts(void) { return &language; }
 
 const TSLanguage *tree_sitter_no_start(void) {
-    static const uint16_t empty[3][4] = {0};
+    // Only the recovery row reaches Accept. Scanning all rows would
+    // misidentify the root even though the initial row cannot reach it.
+    static const uint16_t recovery_only[3][4] = {
+        [0] = { [3] = 2 },
+        [1] = { [2] = 1 },
+        [2] = { [0] = 37 },
+    };
     static TSLanguage no_start;
     no_start = language;
-    no_start.parse_table = &empty[0][0];
+    no_start.parse_table = &recovery_only[0][0];
     return &no_start;
 }
 

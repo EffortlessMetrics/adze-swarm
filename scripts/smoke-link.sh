@@ -16,7 +16,7 @@ fi
 case "$(uname -s)" in
   Darwin) 
     ext="dylib"
-    list="nm -gU --defined-only"
+    list="nm -gU"
     undef="nm -u"
     ;;
   Linux)
@@ -28,6 +28,8 @@ case "$(uname -s)" in
     ext="dll"
     # Try multiple tools in order of preference
     if command -v dumpbin >/dev/null 2>&1; then
+      # Keep Git Bash from treating dumpbin switches as absolute paths.
+      export MSYS2_ARG_CONV_EXCL="/exports;/imports"
       list="dumpbin /exports"
       undef="dumpbin /imports"
     elif command -v llvm-objdump >/dev/null 2>&1; then
