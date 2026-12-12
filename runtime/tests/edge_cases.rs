@@ -146,24 +146,154 @@ fn whitespace_only_input_rejects() {
 // 2. Very long input (≥ 10 MB)
 // ---------------------------------------------------------------------------
 
-#[test]
-#[ignore = "slow: generates ~10 MB input"]
-fn large_input_does_not_crash() {
-    let g = number_add_grammar();
-    let mut parser = build_parser(&g);
-
-    // Build "1+1+1+...+1" ≈ 10 MB
-    let repeat = 5_000_000;
-    let mut input = String::with_capacity(repeat * 2);
-    input.push('1');
-    for _ in 1..repeat {
-        input.push('+');
-        input.push('1');
+/// Root endpoints alone cannot detect a skipped interior "+1". Walk the
+/// selected children iteratively so the stress case is independent of depth.
+fn assert_sum_tree(root: &adze::subtree::Subtree, terms: usize, bytes: usize) {
+    let mut pending = vec![root];
+    let mut end = 0;
+    let mut count = 0;
+    while let Some(tree) = pending.pop() {
+        let node = &tree.node;
+        assert!(!node.is_error);
+        assert_eq!(node.byte_range.start, end);
+        match tree.children.as_slice() {
+            [] => {
+                let number = count % 2 == 0;
+                assert_eq!(node.symbol_id, SymbolId(if number { 1 } else { 2 }));
+                end += if count == 0 {
+                    bytes - (terms - 1) * 2
+                } else {
+                    1
+                };
+                assert_eq!(node.byte_range.end, end);
+                count += 1;
+            }
+            [leaf] => {
+                assert_eq!(node.symbol_id, SymbolId(10));
+                assert_eq!(leaf.subtree.node.symbol_id, SymbolId(1));
+                assert_eq!(node.byte_range, leaf.subtree.node.byte_range);
+                pending.push(&leaf.subtree);
+            }
+            [left, op, right] => {
+                assert_eq!(node.symbol_id, SymbolId(10));
+                assert_eq!(left.subtree.node.symbol_id, SymbolId(10));
+                assert_eq!(op.subtree.node.symbol_id, SymbolId(2));
+                assert_eq!(right.subtree.node.symbol_id, SymbolId(10));
+                assert_eq!(node.byte_range.end, right.subtree.node.byte_range.end);
+                pending.push(&right.subtree);
+                pending.push(&op.subtree);
+                pending.push(&left.subtree);
+            }
+            _ => panic!("unexpected addition production"),
+        }
     }
-    assert!(input.len() >= 10_000_000);
+    assert_eq!((count, end), (terms * 2 - 1, bytes));
+}
 
-    // We only care that it doesn't crash or OOM; parse result is not checked.
-    let _ = parse_input(&mut parser, &g, &input);
+fn assert_ambiguous_sum(nested: bool) {
+    use adze_glr_core::Action;
+
+    let grammar = number_add_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let conflict = table
+        .action_table
+        .iter_mut()
+        .flatten()
+        .find(|cell| cell.len() > 1)
+        .unwrap();
+    if nested {
+        let choices = std::mem::take(conflict);
+        conflict.push(Action::Fork(vec![Action::Fork(choices)]));
+    }
+    let mut parser = GLRParser::new(table, grammar.clone());
+    // Distinct binary trees for 3 and 4 terms. Larger inputs may pack
+    // alternatives, but no retained parse may drop a real input token.
+    for (input, terms, expected) in [
+        ("1+1+1", 3, Some(2)),
+        ("1+1+1+1", 4, Some(5)),
+        ("1+1+1+1+1", 5, None),
+    ] {
+        parse_input(&mut parser, &grammar, input).unwrap();
+        let selected = parser.finish().unwrap();
+        let alternatives = parser.finish_all_alternatives().unwrap();
+        assert_sum_tree(&selected, terms, input.len());
+        for tree in &alternatives {
+            assert_sum_tree(tree, terms, input.len());
+        }
+        if let Some(expected) = expected {
+            assert_eq!(alternatives.len(), expected);
+        }
+    }
+}
+
+#[test]
+fn shift_reduce_branches_cover_the_same_input() {
+    assert_ambiguous_sum(false);
+}
+
+#[test]
+fn nested_forks_cover_the_same_input() {
+    assert_ambiguous_sum(true);
+}
+
+fn assert_streamed_sum(terms: usize, expected_bytes: usize) {
+    let grammar = number_add_grammar();
+    let mut parser = build_parser(&grammar);
+
+    // One two-digit term makes the total exactly 2 * terms bytes.
+    let mut input = String::with_capacity(expected_bytes);
+    input.push_str("10");
+    for _ in 1..terms {
+        input.push_str("+1");
+    }
+    assert_eq!(input.len(), expected_bytes);
+
+    // Keep just the current token alongside the parse tree. At full size
+    // collecting the tokens first would retain nearly ten million Strings.
+    let mut lexer = GLRLexer::new(&grammar, input).unwrap();
+    let mut count = 0;
+    let mut end = 0;
+    while let Some(token) = lexer.next_token() {
+        assert_eq!(token.byte_offset, end);
+        assert_eq!(token.byte_length, token.text.len());
+        assert_eq!(
+            token.text,
+            if count == 0 {
+                "10"
+            } else if count % 2 == 1 {
+                "+"
+            } else {
+                "1"
+            }
+        );
+        end += token.byte_length;
+        count += 1;
+        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
+    }
+    assert_eq!(lexer.invalid_span(), None);
+    assert_eq!(count, 2 * terms - 1);
+    assert_eq!(end, expected_bytes);
+
+    parser.process_eof(end);
+    let root = parser.finish().expect("parse the entire expression");
+    assert_eq!(Some(root.node.symbol_id), grammar.start_symbol());
+    assert_eq!(root.node.byte_range, 0..expected_bytes);
+    assert_sum_tree(&root, terms, expected_bytes);
+}
+
+#[test]
+fn streamed_addition_consumes_every_token_and_byte() {
+    // Exercise the same generator and assertions during ordinary test runs.
+    for (terms, bytes) in [(1, 2), (2, 4), (3, 6), (32, 64), (257, 514)] {
+        assert_streamed_sum(terms, bytes);
+    }
+}
+
+#[test]
+#[ignore = "slow: parses 10 MB and retains the full GLR tree"]
+fn large_input_does_not_crash() {
+    assert_streamed_sum(5_000_000, 10_000_000);
 }
 
 // ---------------------------------------------------------------------------
@@ -567,19 +697,77 @@ fn trailing_operator_rejects() {
 }
 
 #[test]
-fn leading_operator_handled() {
-    // GLR parsers may accept or reject depending on error recovery; just don't panic.
+fn leading_operator_rejects_without_recovery() {
     let g = number_add_grammar();
     let mut parser = build_parser(&g);
-    let _ = parse_input(&mut parser, &g, "+1");
+    assert!(parse_input(&mut parser, &g, "+1").is_err());
+
+    parser.enable_error_recovery(Default::default());
+    parse_input(&mut parser, &g, "+1").unwrap();
+    assert!(parser.finish().unwrap().node.is_error);
 }
 
 #[test]
-fn double_operator_handled() {
-    // GLR parsers may accept or reject depending on error recovery; just don't panic.
+fn double_operator_rejects_without_recovery() {
     let g = number_add_grammar();
     let mut parser = build_parser(&g);
-    let _ = parse_input(&mut parser, &g, "1++2");
+    assert!(parse_input(&mut parser, &g, "1++2").is_err());
+    assert!(parser.finish_all_alternatives().is_err());
+    parse_input(&mut parser, &g, "1+2").unwrap();
+    assert_sum_tree(&parser.finish().unwrap(), 2, 3);
+}
+
+#[test]
+fn unmapped_lookahead_cannot_be_silently_skipped() {
+    let mut parser = build_parser(&number_add_grammar());
+    parser.process_token(SymbolId(1), "1", 0);
+    parser.process_token(SymbolId(u16::MAX), "?", 1);
+    parser.process_token(SymbolId(2), "+", 2);
+    parser.process_token(SymbolId(1), "2", 3);
+    parser.process_eof(4);
+    assert!(parser.finish().is_err());
+}
+
+#[test]
+fn reductions_use_rule_indices_even_when_productions_share_a_slot() {
+    let mut g = number_add_grammar();
+    for rule in g.rules.values_mut().flatten() {
+        rule.production_id = ProductionId(7);
+    }
+    let mut parser = build_parser(&g);
+    parse_input(&mut parser, &g, "1+2+3").unwrap();
+    assert_sum_tree(&parser.finish().unwrap(), 3, 5);
+}
+
+#[test]
+fn invalid_reductions_do_not_create_or_drop_children() {
+    use adze_glr_core::Action;
+    use adze_ir::RuleId;
+
+    let grammar = number_add_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let num = table.symbol_to_index[&SymbolId(1)];
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    let [Action::Shift(next)] = table.action_table[0][num].as_slice() else {
+        panic!("expected initial shift");
+    };
+    let state = usize::from(next.0);
+
+    // Reducing the three-child sum with a single terminal must fail.
+    let mut short = table.clone();
+    short.action_table[state][eof] = vec![Action::Reduce(RuleId(1))];
+    let mut parser = GLRParser::new(short, grammar.clone());
+    assert!(parse_input(&mut parser, &grammar, "1").is_err());
+
+    // A reduction without a GOTO must not restart at the pre-pop state
+    // and shift a second digit while forgetting the first one.
+    table.action_table[state][num] = vec![Action::Reduce(RuleId(0))];
+    table.goto_table[0].clear();
+    let mut parser = GLRParser::new(table, grammar);
+    parser.process_token(SymbolId(1), "1", 0);
+    parser.process_token(SymbolId(1), "2", 1);
+    assert_eq!(parser.stack_count(), 0);
 }
 
 #[test]
