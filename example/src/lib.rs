@@ -43,4 +43,4 @@ pub mod native_extra_provenance_1191;
 pub mod ts_langs;
 
 #[cfg(all(test, feature = "pure-rust"))]
-mod character_classes;
+pub mod character_classes;
