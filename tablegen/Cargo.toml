@@ -30,7 +30,7 @@ thiserror = { workspace = true }
 indexmap = { workspace = true }
 rustc-hash = { workspace = true }
 sha2 = "0.10"
-chrono = "0.4"
+jiff = { workspace = true, features = ["js"] }
 rustc_version = "0.2.3"
 
 # Tree-sitter backends

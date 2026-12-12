@@ -163,7 +163,7 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
     let source_time = parse_timestamp(&source_time_raw)
         .with_context(|| format!("parsing source commit timestamp {source_time_raw}"))?;
 
-    let generation_time = chrono::Utc::now();
+    let generation_time = jiff::Timestamp::now();
     let mut receipts = Vec::new();
     for path in &args.receipts {
         let text = std::fs::read_to_string(path)
@@ -278,17 +278,17 @@ pub fn ensure_version_matches(version: &str, entries: &[ReleaseCrateEntry]) -> R
 fn validate_receipt(
     receipt: &Receipt,
     source_commit: &str,
-    source_time: chrono::DateTime<chrono::Utc>,
+    source_time: jiff::Timestamp,
 ) -> Result<()> {
-    validate_receipt_at(receipt, source_commit, source_time, chrono::Utc::now())
+    validate_receipt_at(receipt, source_commit, source_time, jiff::Timestamp::now())
 }
 
 /// Validate one receipt against the selected source and explicit generation time.
 pub fn validate_receipt_at(
     receipt: &Receipt,
     source_commit: &str,
-    source_time: chrono::DateTime<chrono::Utc>,
-    generation_time: chrono::DateTime<chrono::Utc>,
+    source_time: jiff::Timestamp,
+    generation_time: jiff::Timestamp,
 ) -> Result<()> {
     if receipt.source_commit != source_commit {
         bail!(
@@ -310,15 +310,15 @@ pub fn validate_receipt_at(
             receipt.name,
             receipt.timestamp_utc,
             source_commit,
-            source_time.to_rfc3339()
+            source_time
         );
     }
-    if ts > generation_time + chrono::Duration::hours(24) {
+    if ts.duration_since(generation_time) > jiff::SignedDuration::from_hours(24) {
         bail!(
             "receipt `{}` timestamp {} is more than 24h in the future relative to generation time {}",
             receipt.name,
             receipt.timestamp_utc,
-            generation_time.to_rfc3339()
+            generation_time
         );
     }
     validate_artifact(&receipt.name, &receipt.artifact)?;
@@ -571,10 +571,21 @@ pub fn parse_manifest_version(manifest: &str, workspace_version: Option<&str>) -
     bail!("unsupported [package] version shape in manifest")
 }
 
-fn parse_timestamp(raw: &str) -> Result<chrono::DateTime<chrono::Utc>> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(raw.trim())
-        .with_context(|| format!("not an RFC3339 timestamp: {raw:?}"))?;
-    Ok(parsed.with_timezone(&chrono::Utc))
+fn parse_timestamp(raw: &str) -> Result<jiff::Timestamp> {
+    let stamp = raw.trim();
+    // Temporal permits reduced precision, optional separators and zone
+    // annotations. Receipts require full seconds and an RFC 3339 offset.
+    let rfc3339 = regex::Regex::new(concat!(
+        r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ]",
+        r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?",
+        r"(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$",
+    ))?;
+    if !rfc3339.is_match(stamp) {
+        bail!("not an RFC3339 timestamp: {raw:?}");
+    }
+    stamp
+        .parse()
+        .with_context(|| format!("not an RFC3339 timestamp: {raw:?}"))
 }
 
 fn ensure_commit_available(root: &Path, sha: &str) -> Result<()> {
@@ -865,7 +876,36 @@ pub fn sha256_hex(data: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    fn source_time() -> chrono::DateTime<chrono::Utc> {
+    #[test]
+    fn timestamp_requires_full_seconds_and_explicit_rfc3339_offset() {
+        let utc = parse_timestamp("2026-10-30T21:29:37.125Z").unwrap();
+        for valid in [
+            "2026-10-30T23:29:37.125+02:00",
+            "2026-10-30 20:29:37.125-01:00",
+            "2026-10-30t21:29:37.125z",
+        ] {
+            assert_eq!(parse_timestamp(valid).unwrap(), utc, "{valid}");
+        }
+        for invalid in [
+            "2026-10-30",
+            "2026-10-30T21:29Z",
+            "2026-10-30T21:29:37",
+            "2026-10-30T21:29:37Z[UTC]",
+            "2026-10-30T21:29:37+0000",
+            "2026-10-30T21:29:37+00:00:05",
+            "2026-10-30T21:29:37,125Z",
+            "2026-02-30T21:29:37Z",
+            "2026-10-30T21:29:37+24:00",
+            "2026-10-30T21:29:37-00:60",
+            "2026-10-30T21:29:37+01:00:00",
+            "2026-10-30T21:29:37Z[Etc/UTC]",
+            "20261030T212937Z",
+        ] {
+            assert!(parse_timestamp(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    fn source_time() -> jiff::Timestamp {
         parse_timestamp("2026-10-30T21:29:37Z").expect("ts")
     }
 
@@ -1029,7 +1069,7 @@ mod tests {
         assert!(diffs[0].ends_with("committed.md"));
     }
 
-    fn gen_time() -> chrono::DateTime<chrono::Utc> {
+    fn gen_time() -> jiff::Timestamp {
         parse_timestamp("2026-10-30T22:30:00Z").expect("gen")
     }
 

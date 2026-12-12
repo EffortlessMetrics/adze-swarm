@@ -417,19 +417,32 @@ fn toml_string_literal(s: &str) -> String {
     out
 }
 
+fn utc_today() -> jiff::civil::Date {
+    jiff::tz::Offset::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+}
+
+fn default_expiry_on(today: jiff::civil::Date) -> String {
+    today
+        .checked_add(jiff::Span::new().months(6))
+        .unwrap_or(today)
+        .to_string()
+}
+
 fn default_expiry() -> String {
-    let today = chrono::Utc::now().date_naive();
-    let plus_six_months = today
-        .checked_add_months(chrono::Months::new(6))
-        .unwrap_or(today);
-    plus_six_months.format("%Y-%m-%d").to_string()
+    default_expiry_on(utc_today())
+}
+
+fn is_expired_on(expires: &str, today: jiff::civil::Date) -> bool {
+    match jiff::civil::Date::strptime("%Y-%m-%d", expires) {
+        Ok(date) => date < today,
+        Err(_) => true,
+    }
 }
 
 fn is_expired(expires: &str) -> bool {
-    match chrono::NaiveDate::parse_from_str(expires, "%Y-%m-%d") {
-        Ok(date) => date < chrono::Utc::now().date_naive(),
-        Err(_) => true,
-    }
+    is_expired_on(expires, utc_today())
 }
 
 #[derive(Debug, Default)]
@@ -1087,10 +1100,21 @@ mod tests {
 
     #[test]
     fn test_expiry_is_six_months_out() {
-        let s = default_expiry();
-        let parsed = chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d").unwrap();
-        let today = chrono::Utc::now().date_naive();
-        assert!(parsed > today);
+        use jiff::civil::date;
+
+        assert_eq!(default_expiry_on(date(2023, 8, 31)), "2024-02-29");
+        assert_eq!(default_expiry_on(date(2024, 8, 31)), "2025-02-28");
+        assert_eq!(default_expiry_on(date(2026, 4, 3)), "2026-10-03");
+    }
+
+    #[test]
+    fn expiry_includes_the_last_utc_day_and_rejects_malformed_dates() {
+        let today = jiff::civil::date(2026, 12, 31);
+        assert!(!is_expired_on("2026-12-31", today));
+        assert!(!is_expired_on("2027-01-01", today));
+        for expired in ["2026-12-30", "2027-02-29", "2027-01-01T00:00:00Z", ""] {
+            assert!(is_expired_on(expired, today), "{expired:?}");
+        }
     }
 
     #[test]

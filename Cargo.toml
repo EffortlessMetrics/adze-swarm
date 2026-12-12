@@ -73,6 +73,7 @@ serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.10.9"
 proptest = "1.4"
 insta = "1.39"
+jiff = { version = "0.2.24", default-features = false, features = ["std"] }
 criterion = { version = "0.8.2", features = ["html_reports"] }
 toml_edit = "0.22"
 thiserror = "2.0"

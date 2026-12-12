@@ -110,7 +110,7 @@ impl<'a> ParsetableWriter<'a> {
                 language: grammar.name.clone(),
             },
             generation: GenerationInfo {
-                timestamp: chrono::Utc::now().to_rfc3339(),
+                timestamp: jiff::Timestamp::now().to_string(),
                 tool_version: env!("CARGO_PKG_VERSION").to_string(),
                 rust_version: rustc_version::version()
                     .map(|version| version.to_string())
