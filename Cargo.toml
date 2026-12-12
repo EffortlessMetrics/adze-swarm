@@ -74,6 +74,7 @@ sha2 = "0.10.9"
 proptest = "1.4"
 insta = "1.39"
 criterion = { version = "0.8.2", features = ["html_reports"] }
+toml_edit = "0.22"
 thiserror = "2.0"
 syn = { version = "2", features = ["full", "extra-traits"] }
 quote = "1"
