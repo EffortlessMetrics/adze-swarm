@@ -157,7 +157,7 @@ fn test_utf8_eof_and_nul_comments_preserve_exact_numeric_and_extra_ranges() {
         (
             "#λ\n17 #β\n",
             4..6,
-            vec![0..3, 7..10],
+            &[0..3, 7..10][..],
             Point { row: 1, column: 0 },
             Point { row: 1, column: 2 },
             Point { row: 2, column: 0 },
@@ -165,7 +165,7 @@ fn test_utf8_eof_and_nul_comments_preserve_exact_numeric_and_extra_ranges() {
         (
             "17#尾",
             0..2,
-            vec![2..6],
+            std::slice::from_ref(&(2..6)),
             Point { row: 0, column: 0 },
             Point { row: 0, column: 2 },
             Point { row: 0, column: 6 },
@@ -173,7 +173,7 @@ fn test_utf8_eof_and_nul_comments_preserve_exact_numeric_and_extra_ranges() {
         (
             "17# a\0b",
             0..2,
-            vec![2..7],
+            std::slice::from_ref(&(2..7)),
             Point { row: 0, column: 0 },
             Point { row: 0, column: 2 },
             Point { row: 0, column: 7 },

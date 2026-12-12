@@ -7,11 +7,17 @@ pub mod grammar {
         _keyword: (),
         #[adze::word]
         #[adze::leaf(pattern = r"[a-z_]+", transform = |v| v.to_string())]
-        pub(super) _word: String,
+        _word: String,
+    }
+
+    impl Words {
+        pub fn word(&self) -> &str {
+            &self._word
+        }
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
@@ -32,7 +38,7 @@ mod tests {
     #[test]
     fn words_keyword_boundary() {
         for word in ["iffy", "hello_world", "___"] {
-            assert_eq!(grammar::parse(&format!("if {word}")).unwrap()._word, word);
+            assert_eq!(grammar::parse(&format!("if {word}")).unwrap().word(), word);
         }
         assert!(grammar::parse("ifhello").is_err());
     }
@@ -53,7 +59,7 @@ mod tests {
     fn words_special_inputs() {
         assert!(grammar::parse("hello").is_err());
         for word in ["abcdefghijklmnop", "a"] {
-            assert_eq!(grammar::parse(&format!("if {word}")).unwrap()._word, word);
+            assert_eq!(grammar::parse(&format!("if {word}")).unwrap().word(), word);
         }
     }
 }

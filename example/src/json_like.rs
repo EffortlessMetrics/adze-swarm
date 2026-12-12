@@ -10,7 +10,7 @@ pub mod grammar {
             #[adze::leaf(text = ",")]
             ()
         )]
-        pub(super) entries: Vec<Entry>,
+        pub entries: Vec<Entry>,
         #[adze::leaf(text = "}")]
         _close: (),
     }
@@ -18,15 +18,15 @@ pub mod grammar {
     #[derive(Debug)]
     pub struct Entry {
         #[adze::leaf(pattern = r#""[^"]*""#, transform = |v| v[1..v.len()-1].to_string())]
-        pub(super) key: String,
+        pub key: String,
         #[adze::leaf(text = ":")]
-        _colon: (),
+        pub _colon: (),
         #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
-        pub(super) value: i32,
+        pub value: i32,
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }

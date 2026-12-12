@@ -1,12 +1,9 @@
 /// Test that verifies state 0 has token actions after desugaring
 /// This test ensures the "state 0 bug" is fixed where pattern wrappers
 /// prevented the parser from accepting any input.
-
 #[cfg(feature = "pure-rust")]
 #[test]
 fn test_state0_has_token_actions() {
-    use std::sync::Once;
-
     // Import the symbols from the arithmetic module
     use adze_example::arithmetic::{LANGUAGE, SMALL_PARSE_TABLE, SMALL_PARSE_TABLE_MAP};
 
@@ -28,15 +25,15 @@ fn test_state0_has_token_actions() {
         "State 0 should have at least one entry"
     );
     assert!(
-        state0_entries.len() % 2 == 0,
+        state0_entries.len().is_multiple_of(2),
         "State 0 entries should be pairs"
     );
 
     // Check if any entry is a token (symbol_index < token_count)
     let mut has_token_action = false;
-    for i in (0..state0_entries.len()).step_by(2) {
-        let symbol_index = state0_entries[i];
-        let action = state0_entries[i + 1];
+    for entry in state0_entries.chunks_exact(2) {
+        let symbol_index = entry[0];
+        let action = entry[1];
 
         // Tokens have indices less than token_count
         if symbol_index < lang.token_count as u16 {
@@ -44,7 +41,7 @@ fn test_state0_has_token_actions() {
 
             // Verify it's a shift action (action < 0x8000 means shift)
             assert!(
-                action < 0x8000,
+                action < 0x8000 && u32::from(action) < lang.state_count,
                 "Token {} in state 0 should have a shift action, got {:04x}",
                 symbol_index,
                 action
@@ -57,59 +54,26 @@ fn test_state0_has_token_actions() {
         "State 0 must have at least one token action to accept input. \
          This indicates the pattern wrapper desugaring didn't work."
     );
-
-    // Print state 0 info once for debugging (using Once to avoid spam)
-    static PRINT_ONCE: Once = Once::new();
-    PRINT_ONCE.call_once(|| {
-        println!("State 0 validation passed:");
-        println!("  - Token count: {}", lang.token_count);
-        println!("  - State 0 has {} entries", state0_entries.len() / 2);
-
-        for i in (0..state0_entries.len()).step_by(2) {
-            let symbol = state0_entries[i];
-            let action = state0_entries[i + 1];
-            if symbol < lang.token_count as u16 {
-                println!(
-                    "  - Token {} -> action 0x{:04x} (shift to state {})",
-                    symbol,
-                    action,
-                    action & 0x7FFF
-                );
-            }
-        }
-    });
 }
 
-/// Integration test: parse arithmetic expression
 #[cfg(feature = "pure-rust")]
 #[test]
 fn test_parse_arithmetic_expression() {
-    // Import the symbols from the arithmetic module
-    use adze_example::arithmetic::{LANGUAGE, SMALL_PARSE_TABLE};
+    use adze_example::arithmetic::{
+        LANGUAGE, SMALL_PARSE_TABLE,
+        grammar::{self, Expression::*},
+    };
 
-    // For now, just validate that the parser compiles and the language structure is valid
-    let lang = &LANGUAGE;
+    assert!(LANGUAGE.token_count > 0);
+    assert!(LANGUAGE.state_count > 0);
+    assert!(LANGUAGE.symbol_count > 0);
+    assert!(!SMALL_PARSE_TABLE.is_empty());
 
-    // Basic validation
-    assert!(lang.token_count > 0, "Language should have tokens");
-    assert!(lang.state_count > 0, "Language should have states");
-    assert!(lang.symbol_count > 0, "Language should have symbols");
-
-    // Verify state 0 specifically has the expected structure
-    let parse_table_data = SMALL_PARSE_TABLE;
-
-    // Check that parse table has data
-    assert!(
-        !parse_table_data.is_empty(),
-        "Parse table should not be empty"
-    );
-
-    println!("Arithmetic parser validation passed:");
-    println!("  - Token count: {}", lang.token_count);
-    println!("  - State count: {}", lang.state_count);
-    println!("  - Symbol count: {}", lang.symbol_count);
-
-    // Note: Full parsing with adze::Parser would require implementing
-    // the full pure-rust parser runtime, which is beyond this test's scope.
-    // The key validation is that state 0 now has token actions (tested above).
+    let input = "1 - 2 * 3";
+    let document = grammar::parse_document(input).unwrap();
+    assert!(document.diagnostics().is_empty());
+    let product = Mul(Box::new(Number(2)), (), Box::new(Number(3)));
+    let expected = Sub(Box::new(Number(1)), (), Box::new(product));
+    assert_eq!(document.ast::<grammar::Expression>().unwrap(), expected);
+    assert_eq!(grammar::parse(input).unwrap(), expected);
 }

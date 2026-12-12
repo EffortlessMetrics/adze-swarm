@@ -7,17 +7,17 @@ pub mod grammar {
         #[adze::leaf(text = "{")]
         _open: (),
         #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |v| v.to_string())]
-        key: String,
+        pub key: String,
         #[adze::leaf(text = ":")]
         _colon: (),
         #[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap_or_default())]
-        value: i32,
+        pub value: i32,
         #[adze::leaf(text = "}")]
         _close: (),
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }

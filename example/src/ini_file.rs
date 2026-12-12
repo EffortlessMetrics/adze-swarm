@@ -7,7 +7,7 @@ pub mod grammar {
     #[adze::language]
     #[derive(Debug)]
     pub struct IniFile {
-        entries: Vec<Entry>,
+        pub entries: Vec<Entry>,
     }
 
     /// Each entry is a section header, key=value pair, or comment
@@ -24,7 +24,7 @@ pub mod grammar {
         #[adze::leaf(text = "[")]
         _open: (),
         #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |v| v.to_string())]
-        name: String,
+        pub name: String,
         #[adze::leaf(text = "]")]
         _close: (),
     }
@@ -33,22 +33,22 @@ pub mod grammar {
     #[derive(Debug)]
     pub struct Pair {
         #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |v| v.to_string())]
-        key: String,
+        pub key: String,
         #[adze::leaf(text = "=")]
-        _eq: (),
+        pub _eq: (),
         #[adze::leaf(pattern = r"[^\n\r]+", transform = |v| v.to_string())]
-        value: String,
+        pub value: String,
     }
 
     /// Comment line starting with # or ;
     #[derive(Debug)]
     pub struct Comment {
         #[adze::leaf(pattern = r"[#;][^\n\r]*", transform = |v| v.to_string())]
-        text: String,
+        pub text: String,
     }
 
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
