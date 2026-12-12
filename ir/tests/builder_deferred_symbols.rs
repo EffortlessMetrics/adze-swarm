@@ -51,3 +51,32 @@ fn test_token_single_slash_is_a_literal_delimited_patterns_stay_regexes() {
         TokenPattern::Regex("[0-9]+".into())
     );
 }
+
+#[test]
+fn test_explicit_rule_and_external_each_take_priority_over_token_placeholders() {
+    for early in [true, false] {
+        let placeholders = |b: GrammarBuilder| b.token("A", "a").token("indent", " ");
+        let mut builder = GrammarBuilder::new("placeholders");
+        if early {
+            builder = placeholders(builder);
+        }
+        builder = builder
+            .rule("root", vec!["A", "indent"])
+            .rule("A", vec!["word"])
+            .token("word", "[a-z]+")
+            .external("indent");
+        if !early {
+            builder = placeholders(builder);
+        }
+        let grammar = builder.start("root").try_build().unwrap();
+        let root = grammar.start_symbol().unwrap();
+        let lhs = grammar.find_symbol_by_name("A").unwrap();
+        let external = grammar.externals[0].symbol_id;
+        assert_eq!(
+            grammar.rules[&root][0].rhs,
+            [Symbol::NonTerminal(lhs), Symbol::External(external)]
+        );
+        assert!(grammar.rules.contains_key(&lhs));
+        assert!(grammar.tokens.contains_key(&external));
+    }
+}
