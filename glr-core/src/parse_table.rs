@@ -299,7 +299,19 @@ impl ParseTable {
     #[inline]
     pub fn goto(&self, state: StateId, nt: SymbolId) -> Option<StateId> {
         let s = state.0 as usize;
-        let &col = self.nonterminal_to_index.get(&nt)?;
+        let col = match self.goto_indexing {
+            GotoIndexing::NonterminalMap => *self.nonterminal_to_index.get(&nt)?,
+            GotoIndexing::DirectSymbolId => {
+                // Remapped tables keep the original map for the inverse
+                // conversion. Padding between sparse IDs is not a GOTO.
+                if !self.nonterminal_to_index.is_empty()
+                    && !self.nonterminal_to_index.contains_key(&nt)
+                {
+                    return None;
+                }
+                usize::from(nt.0)
+            }
+        };
         // Allow "no edge" to be represented as a sentinel (e.g., u16::MAX)
         let ns = *self.goto_table.get(s)?.get(col)?;
         (ns.0 != u16::MAX).then_some(ns)

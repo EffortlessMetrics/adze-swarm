@@ -316,12 +316,31 @@ fn goto_remap_roundtrip() {
     // Remap to DirectSymbolId
     let table_direct = table.clone().remap_goto_to_direct_symbol_id();
     assert_eq!(table_direct.goto_indexing, GotoIndexing::DirectSymbolId);
+    for s in 0..table.state_count {
+        let state = StateId(s as u16);
+        assert_eq!(table_direct.goto(state, s_sym), table.goto(state, s_sym));
+        assert_eq!(table_direct.goto(state, SymbolId(1)), None, "terminal");
+        assert_eq!(table_direct.goto(state, table.eof_symbol), None, "EOF");
+    }
 
     // Remap back to NonterminalMap
     let table_back = table_direct.remap_goto_to_nonterminal_map();
     assert_eq!(table_back.goto_indexing, GotoIndexing::NonterminalMap);
     let restored = table_back.goto(table_back.initial_state, s_sym);
     assert_eq!(orig, restored, "roundtrip must preserve goto values");
+}
+
+#[test]
+fn direct_goto_does_not_require_a_column_map() {
+    let table = ParseTable {
+        goto_indexing: GotoIndexing::DirectSymbolId,
+        goto_table: vec![vec![StateId(u16::MAX), StateId(0)]],
+        ..ParseTable::default()
+    };
+    assert_eq!(table.goto(StateId(0), SymbolId(0)), None);
+    assert_eq!(table.goto(StateId(0), SymbolId(1)), Some(StateId(0)));
+    assert_eq!(table.goto(StateId(0), SymbolId(2)), None);
+    assert_eq!(table.goto(StateId(1), SymbolId(1)), None);
 }
 
 // ===========================================================================

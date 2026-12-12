@@ -519,6 +519,43 @@ mod point_calculation_tests {
     }
 
     #[test]
+    fn sparse_start_id_agrees_in_both_goto_layouts() -> Result<(), String> {
+        let language = create_unicode_language();
+        let table = &language.table;
+        let start = table.start_symbol;
+        assert!(usize::from(start.0) >= table.goto_table[0].len());
+        let expected = table
+            .goto(table.initial_state, start)
+            .ok_or("missing start transition")?;
+        assert_ne!(expected.0, 0);
+        for table in [
+            table.clone(),
+            table.clone().remap_goto_to_direct_symbol_id(),
+        ] {
+            assert_eq!(table.goto(table.initial_state, start), Some(expected));
+            let mut parser = Parser::new();
+            parser.set_language(Arc::new(Language::new(
+                "unicode",
+                language.grammar.clone(),
+                table,
+            )))?;
+            let tree = parser
+                .parse("日本語", None)
+                .ok_or("failed to parse CJK text")?;
+            assert!(!tree.has_errors());
+            let root = tree.root_node();
+            assert_eq!(root.grammar_id(), start.0);
+            assert_eq!(root.start_position(), Point { row: 0, column: 0 });
+            assert_eq!(root.end_position(), Point { row: 0, column: 9 });
+            let token = root.child(0).ok_or("missing identifier")?;
+            assert_eq!(token.grammar_id(), 1);
+            assert_eq!(token.kind(), "id");
+            assert_eq!(token.byte_range(), 0..9);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn point_multiline_with_cjk() {
         let language = create_unicode_language();
         let mut parser = Parser::new();
