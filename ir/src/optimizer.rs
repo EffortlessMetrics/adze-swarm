@@ -38,13 +38,10 @@ pub struct GrammarOptimizer {
     inlinable_rules: HashSet<SymbolId>,
     /// Track left-recursive rules for special handling
     left_recursive_rules: HashSet<SymbolId>,
-    /// Track the source_file symbol ID to prevent inlining
-    source_file_id: Option<SymbolId>,
-    /// Explicit compiler-identity start symbol (#862)
-    explicit_start_id: Option<SymbolId>,
-    document_start_id: Option<SymbolId>,
-    /// Explicit wrapper nonterminals that must survive inlining (#862)
-    wrapper_nonterminals: HashSet<SymbolId>,
+    /// Identities referenced independently of a rule's RHS.
+    protected_symbols: HashSet<SymbolId>,
+    /// These rules have stored alternative ordinals and RHS positions.
+    optional_sites: HashSet<SymbolId>,
 }
 
 impl Default for GrammarOptimizer {
@@ -60,24 +57,18 @@ impl GrammarOptimizer {
             used_symbols: HashSet::new(),
             inlinable_rules: HashSet::new(),
             left_recursive_rules: HashSet::new(),
-            source_file_id: None,
-            explicit_start_id: None,
-            document_start_id: None,
-            wrapper_nonterminals: HashSet::new(),
+            protected_symbols: HashSet::new(),
+            optional_sites: HashSet::new(),
         }
     }
 
     /// Optimize a grammar, remapping caller-held repeat-field origins.
     ///
-    /// Repeat-field origins live with the caller (see
-    /// [`Grammar::try_normalize_with_repeat_field_origins`]), so the stored
-    /// optional origins remapped through `remap_compiler_identity` have no
-    /// counterpart inside the grammar for them. This entry point applies the
-    /// same remaps at each symbol-rewriting pass and, at renumbering, the
-    /// [`remap_repeat_field_origins`] remap mirroring that stored-origin
-    /// handling. Origins whose site no longer matches the optimized grammar
+    /// [`Grammar::try_normalize_with_repeat_field_origins`] returns a copy
+    /// of the recorded sites. Apply the same remaps to the caller's copy
+    /// and the stored origins. Sites that no longer match the optimized grammar
     /// (for example a helper rewritten by left-recursion elimination) are
-    /// dropped rather than left stale.
+    /// dropped.
     pub fn optimize_with_repeat_field_origins(
         &mut self,
         grammar: &mut Grammar,
@@ -115,7 +106,9 @@ impl GrammarOptimizer {
             }
         };
 
-        // Phase 1: Analysis
+        // Symbol IDs belong to this grammar. Reusing an optimizer must not
+        // carry inline candidates or protected roots from an earlier call.
+        *self = Self::new();
         self.analyze_grammar(grammar);
         check_source_file(grammar, "analysis");
 
@@ -138,6 +131,9 @@ impl GrammarOptimizer {
         // Phase 3: Cleanup
         let old_to_new = self.renumber_symbols(grammar);
         check_source_file(grammar, "renumber_symbols");
+        let mut stored = std::mem::take(&mut grammar.repeat_field_origins);
+        retain_consistent_repeat_origins(grammar, &mut stored);
+        grammar.repeat_field_origins = stored;
         if let Some(origins) = repeat_origins {
             remap_repeat_field_origins(origins, &old_to_new);
             retain_consistent_repeat_origins(grammar, origins);
@@ -174,108 +170,78 @@ impl GrammarOptimizer {
 
     /// Analyze the grammar to collect information for optimization
     fn analyze_grammar(&mut self, grammar: &Grammar) {
-        // Candidate IDs belong to one grammar before renumbering. A reused
-        // optimizer must never inline a new start based on stale analysis.
-        *self = Self::new();
-
-        // Mark start symbol as used
-        if let Some(start_symbol) = grammar.start_symbol() {
-            self.used_symbols.insert(start_symbol);
-        }
-        if let Some(explicit_start) = grammar.explicit_start_symbol() {
-            self.explicit_start_id = Some(explicit_start);
-            self.used_symbols.insert(explicit_start);
-        }
-        self.document_start_id = grammar.document_start_symbol;
-        if let Some(document_start) = grammar.document_start_symbol {
-            self.used_symbols.insert(document_start);
-        }
-        for (wrapper, token) in &grammar.wrapper_token_relations {
-            self.wrapper_nonterminals.insert(*wrapper);
-            self.used_symbols.insert(*wrapper);
-            self.used_symbols.insert(*token);
-        }
-
-        // Always mark source_file as used if it exists (Tree-sitter compatibility)
-        if let Some(source_file_id) = grammar.find_symbol_by_name("source_file") {
-            self.source_file_id = Some(source_file_id);
-            self.used_symbols.insert(source_file_id);
-
-            // Also mark symbols referenced by source_file
-            if let Some(rules) = grammar.rules.get(&source_file_id) {
-                for rule in rules {
-                    for symbol in &rule.rhs {
-                        match symbol {
-                            Symbol::NonTerminal(id) => {
-                                self.used_symbols.insert(*id);
-                            }
-                            Symbol::Terminal(id) => {
-                                self.used_symbols.insert(*id);
-                            }
-                            _ => {
-                                // Other symbol types don't directly reference IDs that need marking
-                            }
-                        }
-                    }
-                }
+        // References from the lexer and parse metadata are as real as
+        // references from rule bodies. Keep their identities through both
+        // unit-rule inlining and equivalent-token merging.
+        self.protected_symbols
+            .extend(grammar.explicit_start_symbol());
+        self.protected_symbols.extend(grammar.document_start_symbol);
+        self.protected_symbols
+            .extend(grammar.find_symbol_by_name("source_file"));
+        self.protected_symbols.extend(grammar.word_token);
+        self.protected_symbols.extend(&grammar.extras);
+        self.protected_symbols.extend(&grammar.supertypes);
+        // A scanner token or a rule placeholder can share its ID with a
+        // token. Merging or inlining it would redirect a different kind of
+        // reference while leaving the declaration at the original ID.
+        self.protected_symbols
+            .extend(grammar.externals.iter().map(|token| token.symbol_id));
+        self.protected_symbols.extend(
+            grammar
+                .rules
+                .keys()
+                .copied()
+                .filter(|id| grammar.tokens.contains_key(id)),
+        );
+        self.optional_sites.extend(grammar.optional_origins.keys());
+        self.optional_sites.extend(
+            grammar
+                .optional_field_origins
+                .iter()
+                .map(|site| site.source_rule.owner),
+        );
+        self.protected_symbols.extend(&self.optional_sites);
+        for origin in grammar.optional_origins.values() {
+            if let Symbol::NonTerminal(id) = origin.present {
+                self.protected_symbols.insert(id);
             }
         }
-
-        // Also mark all rule LHS as used (they define the symbols)
-        for symbol_id in grammar.rules.keys() {
-            self.used_symbols.insert(*symbol_id);
+        self.protected_symbols
+            .extend(grammar.lexical_metadata.keys());
+        self.protected_symbols
+            .extend(grammar.wrapper_token_relations.keys());
+        self.protected_symbols
+            .extend(grammar.wrapper_token_relations.values());
+        for conflict in &grammar.conflicts {
+            self.protected_symbols.extend(&conflict.symbols);
         }
+        for precedence in &grammar.precedences {
+            self.protected_symbols.extend(&precedence.symbols);
+        }
+        self.used_symbols.extend(&self.protected_symbols);
+        self.used_symbols.extend(grammar.rules.keys());
 
-        // Analyze all rules
-        for rules in grammar.rules.values() {
-            for rule in rules {
-                // Mark symbols used in productions
-                for symbol in &rule.rhs {
-                    match symbol {
-                        Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
-                            self.used_symbols.insert(*id);
-                        }
-                        Symbol::Optional(inner)
-                        | Symbol::Repeat(inner)
-                        | Symbol::RepeatOne(inner) => {
-                            self.mark_used_in_symbol(inner);
-                        }
-                        Symbol::Choice(choices) => {
-                            for s in choices {
-                                self.mark_used_in_symbol(s);
-                            }
-                        }
-                        Symbol::Sequence(seq) => {
-                            for s in seq {
-                                self.mark_used_in_symbol(s);
-                            }
-                        }
-                        Symbol::Epsilon => {}
-                    }
-                }
-
-                // Check if rule is inlinable (simple, non-recursive)
-                // Never inline source_file or explicit compiler-identity symbols
-                if rule.rhs.len() == 1
-                    && !self.is_recursive_rule(rule, grammar)
-                    && Some(rule.lhs) != self.source_file_id
-                    && Some(rule.lhs) != self.explicit_start_id
-                    && Some(rule.lhs) != self.document_start_id
-                    && !self.wrapper_nonterminals.contains(&rule.lhs)
-                {
-                    self.inlinable_rules.insert(rule.lhs);
-                } else if Some(rule.lhs) == self.source_file_id && rule.rhs.len() == 1 {
-                    // source_file is not inlinable
-                }
-
-                // Check for left recursion
-                if self.is_left_recursive(rule) {
-                    self.left_recursive_rules.insert(rule.lhs);
-                }
+        for rule in grammar.all_rules() {
+            for symbol in &rule.rhs {
+                self.mark_used_in_symbol(symbol);
+            }
+            // A substitution cannot carry rule-level metadata to a new site.
+            if matches!(
+                rule.rhs.as_slice(),
+                [Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_)]
+            ) && rule.fields.is_empty()
+                && rule.precedence.is_none()
+                && rule.associativity.is_none()
+                && !grammar.alias_sequences.contains_key(&rule.production_id)
+                && !self.protected_symbols.contains(&rule.lhs)
+                && !self.is_recursive_rule(rule, grammar)
+            {
+                self.inlinable_rules.insert(rule.lhs);
+            }
+            if self.is_left_recursive(rule) {
+                self.left_recursive_rules.insert(rule.lhs);
             }
         }
-
-        // Note: We don't mark tokens as used here - they need to be referenced in rules
     }
 
     /// Remove symbols that are never referenced
@@ -317,34 +283,25 @@ impl GrammarOptimizer {
         grammar: &mut Grammar,
         repeat_origins: Option<&mut Vec<RepeatFieldOrigin>>,
     ) -> usize {
-        // Process inlinable rules
-
         let mut inlined = 0;
-        let mut replacements = HashMap::new();
-
-        // Find rules to inline
-        for (symbol_id, rules) in &grammar.rules {
-            if self.inlinable_rules.contains(symbol_id) {
-                // Only inline if all rules for this symbol have exactly one RHS symbol
-                if rules.len() == 1
-                    && rules[0].rhs.len() == 1
-                    && let Some(target) = rules[0].rhs.first()
-                {
-                    replacements.insert(*symbol_id, target.clone());
-                }
-            } else if Some(*symbol_id) == self.source_file_id {
-                // source_file is not inlined
-            } else if Some(*symbol_id) == self.explicit_start_id {
-                // explicit start is not inlined
-            } else if self.wrapper_nonterminals.contains(symbol_id) {
-                // explicit wrapper nonterminals are not inlined
-            }
-        }
-
         // Resolve a whole non-recursive chain before deleting any rules.
         // Otherwise a -> b -> c -> TOKEN would leave a -> c with c removed.
-        let mut pending = replacements;
-        let mut replacements = HashMap::<SymbolId, Symbol>::new();
+        let mut pending: HashMap<_, _> = grammar
+            .rules
+            .iter()
+            .filter_map(|(&id, rules)| {
+                let [rule] = rules.as_slice() else {
+                    return None;
+                };
+                let [target] = rule.rhs.as_slice() else {
+                    return None;
+                };
+                self.inlinable_rules
+                    .contains(&id)
+                    .then(|| (id, target.clone()))
+            })
+            .collect();
+        let mut replacements = IndexMap::<SymbolId, Symbol>::new();
         let mut chain = Vec::new();
         for id in grammar.rules.keys() {
             let Some(mut target) = pending.remove(id) else {
@@ -367,43 +324,49 @@ impl GrammarOptimizer {
             }
         }
 
-        // Apply replacements
-        for rules in grammar.rules.values_mut() {
-            for rule in rules.iter_mut() {
-                let mut modified = false;
-                for symbol in &mut rule.rhs {
-                    if let Symbol::NonTerminal(id) = symbol
-                        && let Some(replacement) = replacements.get(id)
-                    {
-                        *symbol = replacement.clone();
-                        modified = true;
+        // A caller may optimize before normalization. Rewrite references in
+        // every branch before dropping the old rule bucket.
+        fn substitute(symbol: &mut Symbol, replacements: &IndexMap<SymbolId, Symbol>) -> bool {
+            match symbol {
+                Symbol::NonTerminal(id) => {
+                    let Some(target) = replacements.get(id) else {
+                        return false;
+                    };
+                    *symbol = target.clone();
+                    true
+                }
+                Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                    substitute(inner, replacements)
+                }
+                Symbol::Choice(items) | Symbol::Sequence(items) => {
+                    let mut changed = false;
+                    for item in items {
+                        changed |= substitute(item, replacements);
                     }
+                    changed
                 }
-                if modified {
-                    inlined += 1;
-                }
+                _ => false,
             }
         }
 
-        for origin in grammar.optional_origins.values_mut() {
-            if let Symbol::NonTerminal(id) = &origin.present
-                && let Some(replacement) = replacements.get(id)
-            {
-                origin.present = replacement.clone();
+        for rule in grammar.rules.values_mut().flatten() {
+            let mut modified = false;
+            for symbol in &mut rule.rhs {
+                modified |= substitute(symbol, &replacements);
             }
+            inlined += usize::from(modified);
         }
-        if let Some(origins) = repeat_origins {
+        for origin in grammar.optional_origins.values_mut() {
+            substitute(&mut origin.present, &replacements);
+        }
+        for origins in std::iter::once(&mut grammar.repeat_field_origins).chain(repeat_origins) {
             origins.retain_mut(|origin| {
                 if replacements.contains_key(&origin.source_rule.owner)
                     || replacements.contains_key(&origin.helper)
                 {
                     return false;
                 }
-                if let Symbol::NonTerminal(id) = &origin.item
-                    && let Some(replacement) = replacements.get(id)
-                {
-                    origin.item = replacement.clone();
-                }
+                substitute(&mut origin.item, &replacements);
                 true
             });
         }
@@ -422,43 +385,33 @@ impl GrammarOptimizer {
         grammar: &mut Grammar,
         repeat_origins: Option<&mut Vec<RepeatFieldOrigin>>,
     ) -> usize {
-        let mut merged = 0;
-        let mut pattern_to_id: HashMap<String, SymbolId> = HashMap::new();
-        let mut replacements: HashMap<SymbolId, SymbolId> = HashMap::new();
+        let mut pattern_to_id = HashMap::new();
+        let mut replacements = HashMap::new();
 
-        // Find equivalent tokens
-        for (id, token) in &grammar.tokens {
-            let pattern_str = match &token.pattern {
-                TokenPattern::String(s) => s.clone(),
-                TokenPattern::Regex(r) => r.clone(),
+        for (&id, token) in &grammar.tokens {
+            if self.protected_symbols.contains(&id) {
+                continue;
+            }
+            let text = match &token.pattern {
+                TokenPattern::String(text) | TokenPattern::Regex(text) => text,
             };
-
-            if let Some(&existing_id) = pattern_to_id.get(&pattern_str) {
-                // Found duplicate
-                replacements.insert(*id, existing_id);
-                merged += 1;
-            } else {
-                pattern_to_id.insert(pattern_str, *id);
+            // A literal dot and the regex "." are different lexemes.
+            let key = (std::mem::discriminant(&token.pattern), text, token.fragile);
+            let original = *pattern_to_id.entry(key).or_insert(id);
+            if original != id {
+                replacements.insert(id, original);
             }
         }
 
-        // Apply replacements in rules
-        for rules in grammar.rules.values_mut() {
-            for rule in rules.iter_mut() {
-                for symbol in &mut rule.rhs {
-                    if let Symbol::Terminal(id) = symbol
-                        && let Some(&new_id) = replacements.get(id)
-                    {
-                        *symbol = Symbol::Terminal(new_id);
-                    }
-                }
+        for rule in grammar.rules.values_mut().flatten() {
+            for symbol in &mut rule.rhs {
+                self.renumber_symbol(symbol, &replacements);
             }
         }
-
         for origin in grammar.optional_origins.values_mut() {
             self.renumber_symbol(&mut origin.present, &replacements);
         }
-        if let Some(origins) = repeat_origins {
+        for origins in std::iter::once(&mut grammar.repeat_field_origins).chain(repeat_origins) {
             for origin in origins.iter_mut() {
                 self.renumber_symbol(&mut origin.item, &replacements);
             }
@@ -468,114 +421,190 @@ impl GrammarOptimizer {
             grammar.tokens.shift_remove(old_id);
         }
 
-        merged
+        replacements.len()
     }
 
     /// Optimize left-recursive rules by transforming them
     fn optimize_left_recursion(&mut self, grammar: &mut Grammar) -> usize {
-        let mut optimized = 0;
-
-        // For each left-recursive rule, transform it
-        // A -> A α | β becomes:
-        // A -> β A'
-        // A' -> α A' | ε
-        let left_recursive: Vec<_> = self.left_recursive_rules.iter().cloned().collect();
-
-        for symbol in left_recursive {
-            if let Some(rules) = self.extract_rules_for_symbol(grammar, symbol) {
-                let (recursive_rules, base_rules) = self.partition_recursive_rules(&rules, symbol);
-
-                if !recursive_rules.is_empty() && !base_rules.is_empty() {
-                    // Create new symbol for the recursive part
-                    let new_symbol = self.create_new_symbol(grammar);
-
-                    // Transform the rules
-                    self.transform_left_recursion(
-                        grammar,
-                        symbol,
-                        new_symbol,
-                        recursive_rules,
-                        base_rules,
-                    );
-
-                    optimized += 1;
-                }
-            }
+        if self.left_recursive_rules.is_empty() {
+            return 0;
         }
 
+        // Helpers share the full symbol space (including external tokens),
+        // and transformed RHSs need fresh metadata slots. A sparse grammar
+        // can already occupy u16::MAX while many lower IDs remain free.
+        let occupied = grammar.occupied_symbol_ids();
+        let mut symbols = (1..=u16::MAX)
+            .filter(|&id| !occupied[usize::from(id)])
+            .map(SymbolId);
+        let mut productions = vec![false; usize::from(u16::MAX) + 1];
+        let mut rule_count = 0;
+        for rule in grammar.all_rules() {
+            rule_count += 1;
+            productions[usize::from(rule.production_id.0)] = true;
+        }
+        for id in grammar.alias_sequences.keys() {
+            productions[usize::from(id.0)] = true;
+        }
+        let mut slots = (0..=u16::MAX)
+            .filter(|&id| !productions[usize::from(id)])
+            .map(ProductionId);
+        let mut left_recursive: Vec<_> = self.left_recursive_rules.iter().copied().collect();
+        left_recursive.sort_unstable();
+        let mut names: HashSet<_> = grammar
+            .rule_names
+            .values()
+            .chain(grammar.tokens.values().map(|token| &token.name))
+            .chain(grammar.externals.iter().map(|token| &token.name))
+            .cloned()
+            .collect();
+
+        let mut optimized = 0;
+        for symbol in left_recursive {
+            if self.optional_sites.contains(&symbol) {
+                continue;
+            }
+            let Some(rules) = grammar.get_rules_for_symbol(symbol) else {
+                continue;
+            };
+            // Positional aliases cannot be copied across this RHS rewrite.
+            if rules
+                .iter()
+                .any(|r| grammar.alias_sequences.contains_key(&r.production_id))
+            {
+                continue;
+            }
+            let (mut recursive, mut base) = self.partition_recursive_rules(rules, symbol);
+            if recursive.is_empty()
+                || base.is_empty()
+                || base
+                    .iter()
+                    .any(|rule| rule.rhs == [Symbol::Epsilon] && !rule.fields.is_empty())
+                || recursive
+                    .iter()
+                    .any(|r| r.rhs.len() == 1 || r.fields.iter().any(|(_, index)| *index == 0))
+            {
+                // Dropping the leading self-reference would erase this field
+                // or produce a helper that immediately recurses on itself.
+                continue;
+            }
+            // Reserve everything before modifying the grammar. On exhaustion
+            // this optional pass leaves the original rules intact.
+            let Some(helper) = symbols.next() else { break };
+            let fresh: Vec<_> = slots.by_ref().take(rules.len() + 1).collect();
+            let Some((&epsilon_id, assigned)) = fresh.split_last() else {
+                break;
+            };
+            if assigned.len() != rules.len() || rule_count > usize::from(u16::MAX) {
+                break;
+            }
+            for (rule, &id) in base.iter_mut().chain(&mut recursive).zip(assigned) {
+                rule.production_id = id;
+            }
+            // The registry identifies symbols by name. Preserve a user's
+            // existing <rule>__rec even when the helper ID itself is fresh.
+            if let Some(name) = grammar.rule_names.get(&symbol) {
+                let stem = format!("{name}__rec");
+                let mut candidate = stem.clone();
+                let mut suffix = 0;
+                while !names.insert(candidate.clone()) {
+                    suffix += 1;
+                    candidate = format!("{stem}_{suffix}");
+                }
+                grammar.rule_names.insert(helper, candidate);
+            }
+            self.transform_left_recursion(grammar, symbol, helper, recursive, base, epsilon_id);
+            rule_count += 1;
+            optimized += 1;
+        }
         optimized
     }
 
     /// Eliminate unit rules (A -> B)
     fn eliminate_unit_rules(&mut self, grammar: &mut Grammar) -> usize {
-        let mut eliminated = 0;
-        let mut unit_rules = Vec::new();
+        let start = grammar.start_symbol();
+        let mut changes = Vec::new();
+        let mut rule_count = grammar.all_rules().count();
 
-        // Get the start symbol to prevent creating terminal productions for it
-        let start_symbol = grammar.start_symbol();
-
-        // Find unit rules
-        for rule in grammar.all_rules() {
-            if rule.rhs.len() == 1
-                && let Symbol::NonTerminal(_) = &rule.rhs[0]
+        // Plan against the original alternatives. A production ID names a
+        // metadata slot and may be shared by unrelated rules, so replace a
+        // particular alternative by position, never by production ID.
+        for (&lhs, rules) in &grammar.rules {
+            if self.optional_sites.contains(&lhs)
+                || grammar.wrapper_token_relations.contains_key(&lhs)
             {
-                unit_rules.push(rule.clone());
+                continue;
             }
-        }
-
-        // For each unit rule A -> B, add rules A -> γ for each B -> γ
-        let mut new_rules = Vec::new();
-        for unit_rule in unit_rules {
-            if let Symbol::NonTerminal(target) = &unit_rule.rhs[0] {
-                let Some(target_rules) = grammar.get_rules_for_symbol(*target) else {
+            for (index, unit) in rules.iter().enumerate() {
+                let [Symbol::NonTerminal(target)] = unit.rhs.as_slice() else {
                     continue;
                 };
-                // Eliminate the unit rule only if every alternative can be
-                // copied. Skipping just the terminal alternatives changes the
-                // language and can remove the start's last production.
-                if target_rules.is_empty()
-                    || (Some(unit_rule.lhs) == start_symbol
-                        && target_rules
+                let Some(alternatives) = grammar.get_rules_for_symbol(*target) else {
+                    continue;
+                };
+                // An expansion must preserve every alternative. In particular,
+                // a start rule cannot absorb terminal productions, and fields
+                // or aliases on a unit edge cannot be copied onto a new RHS.
+                if *target == lhs
+                    || alternatives.is_empty()
+                    || grammar.optional_origins.contains_key(target)
+                    || unit.precedence.is_some()
+                    || unit.associativity.is_some()
+                    || !unit.fields.is_empty()
+                    || grammar.alias_sequences.contains_key(&unit.production_id)
+                    || self.is_recursive_rule(unit, grammar)
+                    || (start == Some(lhs)
+                        && alternatives
                             .iter()
                             .any(|rule| rule.rhs.iter().any(|s| matches!(s, Symbol::Terminal(_)))))
                 {
                     continue;
                 }
-                for target_rule in target_rules {
-                    // Create new rule A -> γ
-                    let new_rule = Rule {
-                        lhs: unit_rule.lhs,
-                        rhs: target_rule.rhs.clone(),
-                        precedence: target_rule.precedence.or(unit_rule.precedence),
-                        associativity: target_rule.associativity.or(unit_rule.associativity),
-                        fields: target_rule.fields.clone(),
-                        production_id: self.create_new_production_id(grammar),
-                    };
-                    new_rules.push(new_rule);
-                    eliminated += 1;
+                let expanded_count = rule_count + alternatives.len() - 1;
+                if expanded_count > usize::from(u16::MAX) + 1 {
+                    continue;
                 }
-                // Remove the unit rule from the appropriate symbol's rules
-                if let Some(symbol_rules) = grammar.rules.get_mut(&unit_rule.lhs) {
-                    symbol_rules.retain(|r| r != &unit_rule);
-                    if symbol_rules.is_empty() {
-                        grammar.rules.shift_remove(&unit_rule.lhs);
-                    }
-                }
+                rule_count = expanded_count;
+                let expansion: Vec<_> = alternatives
+                    .iter()
+                    .map(|rule| Rule {
+                        lhs,
+                        // Reuse the metadata slot of the unchanged RHS.
+                        ..rule.clone()
+                    })
+                    .collect();
+                changes.push((lhs, index, expansion));
             }
         }
 
-        // Add all new rules
-        for rule in new_rules {
-            grammar.add_rule(rule);
+        // Replacing in reverse order keeps earlier alternative indices valid.
+        let eliminated = changes.len();
+        for (lhs, index, expansion) in changes.into_iter().rev() {
+            grammar.rules[&lhs].splice(index..=index, expansion);
         }
-
         eliminated
     }
 
-    /// Check if a rule is recursive
+    /// Follow nested references without consuming a call frame per rule.
     fn is_recursive_rule(&self, rule: &Rule, grammar: &Grammar) -> bool {
         let mut visited = HashSet::new();
-        self.contains_symbol_recursive(&rule.rhs, rule.lhs, grammar, &mut visited)
+        let mut work: Vec<_> = rule.rhs.iter().collect();
+        while let Some(symbol) = work.pop() {
+            match symbol {
+                Symbol::NonTerminal(id) if *id == rule.lhs => return true,
+                Symbol::NonTerminal(id) if visited.insert(*id) => {
+                    if let Some(rules) = grammar.rules.get(id) {
+                        work.extend(rules.iter().flat_map(|rule| &rule.rhs));
+                    }
+                }
+                Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                    work.push(inner);
+                }
+                Symbol::Choice(items) | Symbol::Sequence(items) => work.extend(items),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Check if a rule is left-recursive
@@ -585,40 +614,6 @@ impl GrammarOptimizer {
         } else {
             false
         }
-    }
-
-    /// Recursively check if symbols contain a target symbol
-    fn contains_symbol_recursive(
-        &self,
-        symbols: &[Symbol],
-        target: SymbolId,
-        grammar: &Grammar,
-        visited: &mut HashSet<SymbolId>,
-    ) -> bool {
-        for symbol in symbols {
-            match symbol {
-                Symbol::NonTerminal(id) if *id == target => return true,
-                Symbol::NonTerminal(id) if !visited.contains(id) => {
-                    visited.insert(*id);
-
-                    // Check all rules for this non-terminal
-                    if let Some(rules) = grammar.get_rules_for_symbol(*id) {
-                        for rule in rules {
-                            if self.contains_symbol_recursive(&rule.rhs, target, grammar, visited) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    /// Extract all rules for a given symbol
-    fn extract_rules_for_symbol(&self, grammar: &Grammar, symbol: SymbolId) -> Option<Vec<Rule>> {
-        grammar.get_rules_for_symbol(symbol).cloned()
     }
 
     /// Partition rules into recursive and non-recursive
@@ -645,32 +640,6 @@ impl GrammarOptimizer {
         (recursive, non_recursive)
     }
 
-    /// Create a new unique symbol ID
-    fn create_new_symbol(&self, grammar: &Grammar) -> SymbolId {
-        let max_id = grammar
-            .rules
-            .keys()
-            .chain(grammar.tokens.keys())
-            .map(|id| id.0)
-            .max()
-            .unwrap_or(0);
-
-        SymbolId(max_id + 1)
-    }
-
-    /// Create a new unique production ID
-    fn create_new_production_id(&self, grammar: &Grammar) -> ProductionId {
-        let max_id = grammar
-            .rules
-            .values()
-            .flat_map(|rules| rules.iter())
-            .map(|r| r.production_id.0)
-            .max()
-            .unwrap_or(0);
-
-        ProductionId(max_id + 1)
-    }
-
     /// Transform left-recursive rules
     fn transform_left_recursion(
         &mut self,
@@ -679,6 +648,7 @@ impl GrammarOptimizer {
         new_symbol: SymbolId,
         recursive_rules: Vec<Rule>,
         base_rules: Vec<Rule>,
+        epsilon_id: ProductionId,
     ) {
         // Remove all original rules for the symbol using the current Grammar APIs
         grammar.rules.shift_remove(&original_symbol);
@@ -693,16 +663,14 @@ impl GrammarOptimizer {
             }
         }
 
-        // Give the new symbol a readable name if possible
-        if let Some(name) = grammar.rule_names.get(&original_symbol).cloned() {
-            grammar
-                .rule_names
-                .insert(new_symbol, format!("{}__rec", name));
-        }
-
         // Add transformed base rules: A -> β A'
         for base_rule in base_rules {
-            let mut new_rhs = base_rule.rhs.clone();
+            let mut new_rhs = base_rule.rhs;
+            // An explicit epsilon denotes the entire empty production.
+            // Keeping it in front of a helper would block LR closure.
+            if new_rhs == [Symbol::Epsilon] {
+                new_rhs.clear();
+            }
             new_rhs.push(Symbol::NonTerminal(new_symbol));
 
             let new_rule = Rule {
@@ -711,7 +679,7 @@ impl GrammarOptimizer {
                 precedence: base_rule.precedence,
                 associativity: base_rule.associativity,
                 fields: base_rule.fields,
-                production_id: self.create_new_production_id(grammar),
+                production_id: base_rule.production_id,
             };
 
             grammar.add_rule(new_rule);
@@ -741,7 +709,7 @@ impl GrammarOptimizer {
                 precedence: recursive_rule.precedence,
                 associativity: recursive_rule.associativity,
                 fields: adjusted_fields,
-                production_id: self.create_new_production_id(grammar),
+                production_id: recursive_rule.production_id,
             };
 
             grammar.add_rule(new_rule);
@@ -754,7 +722,7 @@ impl GrammarOptimizer {
             precedence: None,
             associativity: None,
             fields: Vec::new(),
-            production_id: self.create_new_production_id(grammar),
+            production_id: epsilon_id,
         };
 
         grammar.add_rule(epsilon_rule);
@@ -810,7 +778,6 @@ impl GrammarOptimizer {
     /// Renumber symbols to be contiguous, returning the old-to-new map.
     fn renumber_symbols(&mut self, grammar: &mut Grammar) -> HashMap<SymbolId, SymbolId> {
         let mut old_to_new: HashMap<SymbolId, SymbolId> = HashMap::new();
-        let mut next_id = 1u16; // 0 is reserved for EOF
 
         // Renumber symbols to be contiguous while preserving parse table ordering
 
@@ -903,27 +870,23 @@ impl GrammarOptimizer {
         debug_trace!("  Non-terminals: {:?}", non_terminal_vec);
         debug_trace!("  Externals: {:?}", external_vec);
 
-        for old_id in token_vec {
-            if let std::collections::hash_map::Entry::Vacant(e) = old_to_new.entry(old_id) {
-                e.insert(SymbolId(next_id));
-                debug_trace!("  Token {:?} -> {:?}", old_id, SymbolId(next_id));
-                next_id += 1;
-            }
-        }
-
-        for old_id in non_terminal_vec {
-            if let std::collections::hash_map::Entry::Vacant(e) = old_to_new.entry(old_id) {
-                e.insert(SymbolId(next_id));
-                debug_trace!("  Non-terminal {:?} -> {:?}", old_id, SymbolId(next_id));
-                next_id += 1;
-            }
-        }
-
-        for old_id in external_vec {
-            if let std::collections::hash_map::Entry::Vacant(e) = old_to_new.entry(old_id) {
-                e.insert(SymbolId(next_id));
-                debug_trace!("  External {:?} -> {:?}", old_id, SymbolId(next_id));
-                next_id += 1;
+        // Zero is reserved for EOF. The last usable symbol is valid even
+        // when incrementing past it would overflow a u16 counter.
+        let mut available = 1..=u16::MAX;
+        for old_id in token_vec
+            .into_iter()
+            .chain(non_terminal_vec)
+            .chain(external_vec)
+        {
+            if let std::collections::hash_map::Entry::Vacant(entry) = old_to_new.entry(old_id) {
+                let Some(id) = available.next() else {
+                    // Invalid input occupying all 65,536 IDs cannot be packed
+                    // while reserving EOF. Preserve the caller's numbering.
+                    return (0..=u16::MAX)
+                        .map(|id| (SymbolId(id), SymbolId(id)))
+                        .collect();
+                };
+                entry.insert(SymbolId(id));
             }
         }
 
@@ -972,12 +935,28 @@ impl GrammarOptimizer {
         // Update grammar rules
         grammar.rules = new_rules;
 
-        // Update source_file_id if it was renumbered
-        if let Some(sf_id) = self.source_file_id
-            && let Some(&new_id) = old_to_new.get(&sf_id)
+        // The old registry describes pre-optimization symbols. It will be
+        // rebuilt lazily from the rewritten grammar.
+        grammar.symbol_registry = None;
+        grammar.word_token = grammar
+            .word_token
+            .and_then(|id| old_to_new.get(&id).copied());
+        grammar.lexical_metadata = grammar
+            .lexical_metadata
+            .drain(..)
+            .filter_map(|(id, metadata)| old_to_new.get(&id).map(|&new| (new, metadata)))
+            .collect();
+        for ids in grammar
+            .conflicts
+            .iter_mut()
+            .map(|c| &mut c.symbols)
+            .chain(grammar.precedences.iter_mut().map(|p| &mut p.symbols))
         {
-            // Update source_file_id
-            self.source_file_id = Some(new_id);
+            for id in ids {
+                if let Some(&new) = old_to_new.get(id) {
+                    *id = new;
+                }
+            }
         }
 
         // Update rule_names
@@ -1345,10 +1324,10 @@ mod tests {
 
         let mut optimizer = GrammarOptimizer::new();
         optimizer.analyze_grammar(&grammar);
-        let rules = optimizer.extract_rules_for_symbol(&grammar, a).unwrap();
-        let (recursive, base) = optimizer.partition_recursive_rules(&rules, a);
-        let new_symbol = optimizer.create_new_symbol(&grammar);
-        optimizer.transform_left_recursion(&mut grammar, a, new_symbol, recursive, base);
+        assert_eq!(optimizer.optimize_left_recursion(&mut grammar), 1);
+        let new_symbol = grammar
+            .find_symbol_by_name("A__rec")
+            .expect("recursion helper");
 
         // Verify base rule was rewritten
         let b_id = grammar
