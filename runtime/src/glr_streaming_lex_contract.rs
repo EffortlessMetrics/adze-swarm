@@ -7,6 +7,7 @@
 
 use adze_glr_core::{LexMode, ParseTable};
 use adze_ir::{Grammar, StateId};
+#[cfg(feature = "runtime-e2e")]
 use core::ffi::c_void;
 use std::collections::BTreeSet;
 
@@ -190,7 +191,7 @@ pub fn external_scanner_mask_union_covers_active_stacks(
 
 /// Lex mode selected by the current fixed-mode pretokenization bridge.
 pub fn fixed_mode_bridge_lex_mode(language: &TSLanguage) -> TSLexState {
-    if language.lex_modes.is_null() {
+    if language.lex_modes.is_null() || language.state_count == 0 {
         return TSLexState {
             lex_state: 0,
             external_lex_state: 0,
@@ -209,7 +210,12 @@ pub fn tokenize_with_fixed_mode_bridge(
     lex_fn: unsafe extern "C" fn(*mut c_void, TSLexState) -> bool,
     source: &[u8],
 ) -> Result<Vec<crate::glr_lexer::TokenWithPosition>, Vec<crate::errors::ParseError>> {
-    crate::__private::lex_with_language_fn(language, lex_fn, source)
+    crate::__private::pretokenize_with_modes(
+        language,
+        lex_fn,
+        source,
+        &[fixed_mode_bridge_lex_mode(language)],
+    )
 }
 
 #[cfg(test)]

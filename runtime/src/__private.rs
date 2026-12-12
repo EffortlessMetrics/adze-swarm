@@ -2140,7 +2140,7 @@ pub fn align_true_glr_parse_table_to_language_symbols(
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust", feature = "runtime-e2e"))]
-/// Whole-input state-0 pretokenization harness for `runtime-e2e` characterization only.
+/// Whole-input pretokenization over all distinct generated lexer modes for `runtime-e2e`.
 ///
 /// Supported true-GLR production routes use the streaming driver or return an explicit
 /// error; they never call this helper (#892).
@@ -2148,6 +2148,45 @@ pub fn lex_with_language_fn(
     language: &'static crate::pure_parser::TSLanguage,
     lex_fn: unsafe extern "C" fn(*mut core::ffi::c_void, crate::pure_parser::TSLexState) -> bool,
     source: &[u8],
+) -> core::result::Result<Vec<crate::glr_lexer::TokenWithPosition>, Vec<crate::errors::ParseError>>
+{
+    // Generated lexers can restrict an operator to particular parser states.
+    // This harness tries every distinct mode, regardless of active stacks,
+    // and chooses the longest match with the lowest symbol ID on ties.
+    let lex_modes = {
+        let mut modes = Vec::new();
+        if !language.lex_modes.is_null() {
+            // SAFETY: generated languages provide one lex mode per parser
+            // state (`state_count` entries).
+            let count = language.state_count as usize;
+            for index in 0..count {
+                let mode = unsafe { *language.lex_modes.add(index) };
+                if !modes.iter().any(|seen: &crate::pure_parser::TSLexState| {
+                    seen.lex_state == mode.lex_state
+                        && seen.external_lex_state == mode.external_lex_state
+                }) {
+                    modes.push(mode);
+                }
+            }
+        }
+        if modes.is_empty() {
+            modes.push(crate::pure_parser::TSLexState {
+                lex_state: 0,
+                external_lex_state: 0,
+            });
+        }
+        modes
+    };
+
+    pretokenize_with_modes(language, lex_fn, source, &lex_modes)
+}
+
+#[cfg(all(feature = "glr", feature = "pure-rust", feature = "runtime-e2e"))]
+pub(crate) fn pretokenize_with_modes(
+    language: &'static crate::pure_parser::TSLanguage,
+    lex_fn: unsafe extern "C" fn(*mut core::ffi::c_void, crate::pure_parser::TSLexState) -> bool,
+    source: &[u8],
+    lex_modes: &[crate::pure_parser::TSLexState],
 ) -> core::result::Result<Vec<crate::glr_lexer::TokenWithPosition>, Vec<crate::errors::ParseError>>
 {
     use crate::lex::TsLexer;
@@ -2208,40 +2247,6 @@ pub fn lex_with_language_fn(
 
     let mut tokens = Vec::new();
     let mut position = 0usize;
-    // State-aware lex driving (#892): post-#943 generated lexers partition
-    // tokens across lex states (one `lex_modes` entry per parser state; e.g.
-    // `+` is only reachable in state 1), so a single state-0 pass cannot lex
-    // multi-state grammars. The production route (`pure_parser::lex_token`)
-    // drives `lex_fn` with the current parser state's mode at each position;
-    // this parser-independent harness instead tries every distinct lex mode
-    // at each position and keeps the maximal munch (longest match, then
-    // lowest symbol, mirroring the generated lexers' internal `better_match`
-    // over the priority-opaque `lex_fn` ABI). That union is exactly the set
-    // of tokens production could accept from any active stack.
-    let lex_modes = {
-        let mut modes = Vec::new();
-        if !language.lex_modes.is_null() {
-            // SAFETY: generated languages provide one lex mode per parser
-            // state (`state_count` entries).
-            let count = language.state_count as usize;
-            for index in 0..count {
-                let mode = unsafe { *language.lex_modes.add(index) };
-                if !modes.iter().any(|seen: &crate::pure_parser::TSLexState| {
-                    seen.lex_state == mode.lex_state
-                        && seen.external_lex_state == mode.external_lex_state
-                }) {
-                    modes.push(mode);
-                }
-            }
-        }
-        if modes.is_empty() {
-            modes.push(crate::pure_parser::TSLexState {
-                lex_state: 0,
-                external_lex_state: 0,
-            });
-        }
-        modes
-    };
 
     while position < source.len() {
         while position < source.len() && matches!(source[position], b' ' | b'\t' | b'\n' | b'\r') {
@@ -2253,7 +2258,7 @@ pub fn lex_with_language_fn(
 
         let start = position;
         let mut best: Option<(u16, usize)> = None;
-        for lex_mode in &lex_modes {
+        for lex_mode in lex_modes {
             let mut backing = Backing {
                 input: source,
                 pos: position,
