@@ -42,3 +42,39 @@ pub mod grammar {
         _ws: (),
     }
 }
+
+/// Container-level fallible transforms on grammar items without Rust fields.
+#[adze::grammar("unit_transforms")]
+pub mod units {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Number of attempted conversions on the unit struct.
+    pub static VERB_CALLS: AtomicUsize = AtomicUsize::new(0);
+    /// Conversions on the rejecting variant.
+    pub static QUESTION_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Command {
+        pub verb: Verb,
+        pub mark: Mark,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::leaf(pattern = r"[a-z]+", try_transform = |text| {
+        VERB_CALLS.fetch_add(1, Ordering::SeqCst);
+        if text == "go" { Ok(()) } else { Err(format!("unknown verb {text}")) }
+    })]
+    pub struct Verb;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Mark {
+        #[adze::leaf(text = "!")]
+        Bang,
+        #[adze::leaf(text = "?", try_transform = |text| {
+            QUESTION_CALLS.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(format!("forbidden mark {text}"))
+        })]
+        Question,
+    }
+}
