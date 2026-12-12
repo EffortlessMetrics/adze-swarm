@@ -849,6 +849,13 @@ mod bounds {
         assert_eq!(obs.stderr(), b"err");
         let record = json(&root.path().join("commands/00000001/completion.json"));
         assert!(record["observed_failure"].is_null());
+        for channel in ["stdout", "stderr"] {
+            assert_eq!(record[channel]["capture_limit_exceeded"], false);
+            assert_eq!(
+                record[channel]["observed_bytes"],
+                record[channel]["retained_bytes"]
+            );
+        }
         let backend = if cfg!(windows) {
             "bounded_windows_job_capture"
         } else {
@@ -869,7 +876,19 @@ mod bounds {
             );
             let record = failure(root.path(), result, channel);
             assert!(record["natural_status"].is_null());
+            let other = if fd == 1 { "stderr" } else { "stdout" };
             assert_eq!(record[channel]["retained_bytes"], retained);
+            assert_eq!(record[channel]["observed_bytes"], retained + 1);
+            assert_eq!(record[channel]["capture_limit_exceeded"], true);
+            assert_eq!(record[other]["capture_limit_exceeded"], false);
+            assert_eq!(record[channel]["truncated_by_journal"], false);
+            assert_eq!(record["custody_evidence"], "unknown_pending_backend_report");
+            let backend = if cfg!(windows) {
+                "bounded_windows_job_capture"
+            } else {
+                "bounded_linux_process_group_capture"
+            };
+            assert_eq!(record["capture_enforcement_evidence"], backend);
             assert_eq!(
                 fs::read(root.path().join(format!("commands/00000001/{channel}.bin"))).unwrap(),
                 &([255, 0, 1, 2][..retained])

@@ -427,7 +427,14 @@ pub(crate) struct PendingCommand {
     intent_time: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureLimit {
+    Stdout,
+    Stderr,
+}
+
 pub(crate) struct CommandObservation {
+    pub(crate) capture_limit: Option<CaptureLimit>,
     pub(crate) natural_status: Option<ExitStatus>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -442,6 +449,7 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: None,
+            capture_limit: None,
             capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
@@ -457,6 +465,7 @@ impl CommandObservation {
             stdout,
             stderr,
             failure: Some(error),
+            capture_limit: None,
             capture_enforcement_evidence: "unknown_pending_backend_report",
         }
     }
@@ -502,6 +511,7 @@ struct OutputArtifact {
     observed_bytes: usize,
     retained_bytes: usize,
     sha256: String,
+    capture_limit_exceeded: bool,
     truncated_by_journal: bool,
 }
 
@@ -853,11 +863,13 @@ impl PendingCommand {
             "stdout.bin",
             &observation.stdout,
             self.request.policy.stdout_bytes,
+            observation.capture_limit == Some(CaptureLimit::Stdout),
         )?;
         let stderr = self.write_output(
             "stderr.bin",
             &observation.stderr,
             self.request.policy.stderr_bytes,
+            observation.capture_limit == Some(CaptureLimit::Stderr),
         )?;
         let exceeds_policy = stdout.truncated_by_journal || stderr.truncated_by_journal;
         let mut artifacts = vec![
@@ -909,12 +921,22 @@ impl PendingCommand {
         Ok(artifacts)
     }
 
-    fn write_output(&self, name: &str, raw: &[u8], limit: usize) -> Result<OutputArtifact> {
+    fn write_output(
+        &self,
+        name: &str,
+        raw: &[u8],
+        limit: usize,
+        capture_limit_exceeded: bool,
+    ) -> Result<OutputArtifact> {
         let retained = &raw[..raw.len().min(limit)];
         write_exclusive(&self.directory.join(name), retained)?;
         Ok(OutputArtifact {
             path: format!("commands/{:08}/{name}", self.id),
-            observed_bytes: raw.len(),
+            // Both backends request at most one byte beyond the remaining
+            // budget. That probe byte was read and discarded before journaling.
+            // This counts bytes actually read, never the total child output.
+            observed_bytes: raw.len() + usize::from(capture_limit_exceeded),
+            capture_limit_exceeded,
             retained_bytes: retained.len(),
             sha256: sha256(retained),
             truncated_by_journal: retained.len() != raw.len(),

@@ -369,11 +369,31 @@ jobs:
               return "$status"
             fi
             required_test_output "$output" "$label"
+            release_output="$output"
+          }
+
+          require_linux_capture() {
+            local expected
+            local -a cases=(
+              'test local_registry::starter::tests::bounds::test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit ... ok'
+              'test local_registry::starter::tests::bounds::test_capture_limits_each_pipe_before_the_writer_finishes ... ok'
+              'test local_registry::starter::tests::bounds::test_capture_deadline_interrupts_a_silent_writer ... ok'
+              'test local_registry::starter::tests::bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe ... ok'
+              'test local_registry::starter::tests::bounds::test_capture_keeps_both_the_limit_and_recording_failure ... ok'
+              'test local_registry::starter::tests::bounds::test_capture_records_cancellation_before_relay ... ok'
+            )
+            for expected in "${cases[@]}"; do
+              if [[ "$(grep -Fxc -- "$expected" <<< "$1")" != 1 ]]; then
+                printf 'Expected exactly one Linux capture pass for %s\n' "$expected" >&2
+                return 1
+              fi
+            done
           }
 
           # Tiny Git/tar/Cargo controls only. The full selected release graph
           # and installed Linux/Windows journey remain separate candidate proof.
-          run_release_contract 'source archive index and existing registry controls' cargo test --locked -p xtask --bin xtask local_registry:: -- --nocapture
+          run_release_contract 'source archive index and existing registry controls' cargo test --locked -p xtask --bin xtask local_registry:: -- --format pretty
+          require_linux_capture "$release_output"
           run_release_contract 'local release planning' cargo test --locked -p xtask --bin xtask local_release_install:: -- --nocapture
           run_release_contract 'local release receipt boundaries' cargo test --locked -p xtask --bin xtask local_release_receipt:: -- --nocapture
           run_release_contract 'Linux release command journal data' cargo test --locked -p xtask --test local_release_command_contract -- --nocapture

@@ -362,12 +362,39 @@ class WorkflowWiring(unittest.TestCase):
     def test_local_release_controls_remain_small_guarded_selected_proof(self) -> None:
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
         self.assertIn("outputs.run_stable == 'true' && github.event_name != 'pull_request'", block)
-        for selector in ("local_registry::", "local_release_install::", "local_release_receipt::"):
+        for selector in ("local_release_install::", "local_release_receipt::"):
             self.assertIn(f"cargo test --locked -p xtask --bin xtask {selector} -- --nocapture", block)
         self.assertIn('required_test_output "$output" "$label"', block)
         self.assertIn("python3 scripts/test_local_release_archive.py", block)
         self.assertNotIn("verify-local-release-install", block)
         self.assertNotIn("continue-on-error", block)
+
+    def test_linux_requires_every_native_capture_boundary_once(self) -> None:
+        linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
+        self.assertEqual(1, linux.count('require_linux_capture "$release_output"'))
+        guard = linux.split("require_linux_capture() {", 1)[1].split("\n          }", 1)[0]
+        script = 'set -euo pipefail\nrequire_linux_capture() {' + guard + '\n}\nrequire_linux_capture "$1"'
+        names = (
+            "test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
+            "test_capture_limits_each_pipe_before_the_writer_finishes",
+            "test_capture_deadline_interrupts_a_silent_writer",
+            "test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
+            "test_capture_keeps_both_the_limit_and_recording_failure",
+            "test_capture_records_cancellation_before_relay",
+        )
+        passes = [f"test local_registry::starter::tests::bounds::{name} ... ok" for name in names]
+
+        def accepted(lines: list[str]) -> bool:
+            output = "\n".join([*lines, "test unrelated ... ok", "test result: ok. 7 passed; 0 failed;"])
+            return subprocess.run(
+                ["bash", "-c", script, "guard", output], capture_output=True, check=False
+            ).returncode == 0
+
+        self.assertTrue(accepted(passes))
+        for case in passes:
+            with self.subTest(case=case):
+                self.assertFalse(accepted([line for line in passes if line != case]))
+                self.assertFalse(accepted([*passes, case]))
 
     def test_windows_runs_each_native_journal_capture_boundary(self) -> None:
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
@@ -419,7 +446,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_actual_cargo_lock_fixture_is_selected_and_retains_owned_artifacts(self) -> None:
         linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
         windows = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
-        self.assertEqual(1, linux.count("cargo test --locked -p xtask --bin xtask local_registry:: -- --nocapture"))
+        self.assertEqual(1, linux.count("cargo test --locked -p xtask --bin xtask local_registry:: -- --format pretty"))
         self.assertIn("cargo clippy --locked -p xtask --bin xtask --tests -- -D warnings", linux)
         target = (
             "local_registry::provenance::tests::lock_fixture::"
