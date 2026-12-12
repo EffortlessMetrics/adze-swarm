@@ -797,7 +797,7 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(13, len(commands))
+        self.assertEqual(14, len(commands))
         targets = [
             "--test runner_windows_process_contract -- --nocapture",
             "--test runner_windows_output_contract -- --nocapture",
@@ -895,6 +895,44 @@ if mode == "extra_summary": print(summary)
             "--test runner_windows_protocol_contract --test runner_cache_process_contract -- -D warnings"
         )
         self.assertIn(clippy, block)
+
+    def test_windows_guard_requires_all_registry_server_outcomes_and_keeps_the_log(self) -> None:
+        block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
+        command = (
+            'python scripts/run-required-test.py --label "Windows registry child cleanup" '
+            '-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask '
+            '-- local_registry::tests::test_http_server_ --format pretty --test-threads=1 '
+            '| Tee-Object -FilePath "$env:RUNNER_TEMP/registry-child.log"'
+        )
+        self.assertEqual(1, block.count(command + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"))
+        expected = (
+            "test_http_server_eof_classification_uses_reaped_status",
+            "test_http_server_nonzero_exit_retains_real_status_and_stderr",
+            "test_http_server_malformed_and_zero_ports_fail_closed",
+            "test_http_server_oversized_unterminated_port_line_is_bounded",
+            "test_http_server_premature_eof_is_distinct_from_timeout_and_nonzero",
+            "test_http_server_no_handshake_timeout_is_bounded",
+            "test_http_server_drains_and_caps_stderr_before_protocol_failure",
+            "test_http_server_only_missing_executable_uses_fallback",
+            "test_http_server_started_failure_never_tries_fallback",
+            "test_http_server_success_and_early_guard_drop_reap_owned_child",
+            "test_http_server_config_write_failure_allows_successful_retry",
+            "test_http_server_space_unicode_path_serves_selected_root_on_windows",
+        )
+        self.assertIn(
+            "$expectedServerPasses = @(\n"
+            + "".join(f"            'test local_registry::tests::{name} ... ok'\n" for name in expected)
+            + "          )",
+            block,
+        )
+        self.assertIn('$serverOutput = Get-Content -LiteralPath "$env:RUNNER_TEMP/registry-child.log"', block)
+        self.assertIn("$serverPassed = @($serverOutput | Where-Object { $_ -cmatch '^test [a-z0-9_:]+ \\.\\.\\. ok$' })", block)
+        self.assertIn('$missingServerPasses = @($expectedServerPasses | Where-Object { $serverPassed -cnotcontains $_ })', block)
+        self.assertIn('if ($serverPassed.Count -ne $expectedServerPasses.Count -or $missingServerPasses.Count -ne 0) {', block)
+        self.assertIn("id: windows_registry_child", block)
+        self.assertIn("if: always() && steps.windows_registry_child.outcome != 'skipped'", block)
+        self.assertIn("name: registry-child-windows-${{ github.run_id }}-${{ github.run_attempt }}", block)
+        self.assertIn("path: ${{ runner.temp }}/registry-child.log\n          if-no-files-found: error", block)
 
     def test_linux_selects_native_cache_and_direct_runner_controls(self) -> None:
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")

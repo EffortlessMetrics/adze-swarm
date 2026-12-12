@@ -646,6 +646,40 @@ jobs:
             throw "Expected all named Windows install passes exactly once; saw $($imagePassed.Count), missing: $missingImagePasses."
           }
 
+      - name: Qualify Windows registry server shutdown
+        id: windows_registry_child
+        run: |
+          python scripts/run-required-test.py --label "Windows registry child cleanup" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask -- local_registry::tests::test_http_server_ --format pretty --test-threads=1 | Tee-Object -FilePath "$env:RUNNER_TEMP/registry-child.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $serverOutput = Get-Content -LiteralPath "$env:RUNNER_TEMP/registry-child.log"
+          $expectedServerPasses = @(
+            'test local_registry::tests::test_http_server_eof_classification_uses_reaped_status ... ok'
+            'test local_registry::tests::test_http_server_nonzero_exit_retains_real_status_and_stderr ... ok'
+            'test local_registry::tests::test_http_server_malformed_and_zero_ports_fail_closed ... ok'
+            'test local_registry::tests::test_http_server_oversized_unterminated_port_line_is_bounded ... ok'
+            'test local_registry::tests::test_http_server_premature_eof_is_distinct_from_timeout_and_nonzero ... ok'
+            'test local_registry::tests::test_http_server_no_handshake_timeout_is_bounded ... ok'
+            'test local_registry::tests::test_http_server_drains_and_caps_stderr_before_protocol_failure ... ok'
+            'test local_registry::tests::test_http_server_only_missing_executable_uses_fallback ... ok'
+            'test local_registry::tests::test_http_server_started_failure_never_tries_fallback ... ok'
+            'test local_registry::tests::test_http_server_success_and_early_guard_drop_reap_owned_child ... ok'
+            'test local_registry::tests::test_http_server_config_write_failure_allows_successful_retry ... ok'
+            'test local_registry::tests::test_http_server_space_unicode_path_serves_selected_root_on_windows ... ok'
+          )
+          $serverPassed = @($serverOutput | Where-Object { $_ -cmatch '^test [a-z0-9_:]+ \.\.\. ok$' })
+          $missingServerPasses = @($expectedServerPasses | Where-Object { $serverPassed -cnotcontains $_ })
+          if ($serverPassed.Count -ne $expectedServerPasses.Count -or $missingServerPasses.Count -ne 0) {
+            throw "Expected every Windows registry cleanup control once. Saw $($serverPassed.Count). Missing $missingServerPasses."
+          }
+
+      - name: Retain Windows registry shutdown results
+        if: always() && steps.windows_registry_child.outcome != 'skipped'
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: registry-child-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/registry-child.log
+          if-no-files-found: error
+
   product-proof-result:
     timeout-minutes: 5
     name: Product Proof Result

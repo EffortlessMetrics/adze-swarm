@@ -89,6 +89,8 @@ pub struct IsolatedRegistry {
     crate_dir: PathBuf,
     published: Vec<PublishedCrate>,
     http_server: Option<(HttpServer, u16)>,
+    #[cfg(test)]
+    last_started: Option<tests::ChildObservation>,
     provenance: Option<provenance::Provenance>,
 }
 
@@ -121,6 +123,8 @@ impl IsolatedRegistry {
             crate_dir,
             published: Vec::new(),
             http_server: None,
+            #[cfg(test)]
+            last_started: None,
             provenance: None,
         })
     }
@@ -347,6 +351,12 @@ impl IsolatedRegistry {
             registry_root
         };
         let (child, port) = start_http_server(registry_root)?;
+        #[cfg(test)]
+        {
+            // Retain an independent witness even when a config write fails
+            // before ownership can be transferred to the registry.
+            self.last_started = Some(tests::ChildObservation::capture(&child.child));
+        }
         let prefix = if self.provenance.is_some() {
             "/verified"
         } else {
@@ -999,6 +1009,8 @@ impl ServerShutdown {
 
 #[derive(Debug)]
 struct ServerStartupError {
+    #[cfg(test)]
+    observation: tests::ChildObservation,
     program: std::ffi::OsString,
     pid: u32,
     problem: ServerStartupProblem,
@@ -1136,6 +1148,8 @@ impl HttpServer {
         problem: ServerStartupProblem,
     ) -> anyhow::Error {
         let pid = self.child.id();
+        #[cfg(test)]
+        let observation = tests::ChildObservation::capture(&self.child);
         let shutdown = self.shutdown();
         let stderr = self
             .stderr
@@ -1143,6 +1157,8 @@ impl HttpServer {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         ServerStartupError {
+            #[cfg(test)]
+            observation,
             program,
             pid,
             problem: shutdown.classify(problem),
@@ -2719,30 +2735,103 @@ binary.write_text('installed fixture')
         let error = error
             .downcast::<ServerStartupError>()
             .expect("structured started-child failure");
-        assert_child_reaped(error.pid);
+        assert_failed_child_reaped(&error);
         error
     }
 
-    fn assert_child_reaped(pid: u32) {
-        #[cfg(target_os = "linux")]
-        {
-            // Query the child relationship through the same process API as
-            // Child::wait. /proc may describe a different PID namespace.
-            unsafe extern "C" {
-                fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    // Keep the original Windows process object alive across Child::wait
+    // and drop. Reopening a recycled numeric PID could inspect another child.
+    #[derive(Debug)]
+    pub(super) struct ChildObservation {
+        pid: u32,
+        #[cfg(windows)]
+        handle: std::os::windows::io::OwnedHandle,
+    }
+
+    impl ChildObservation {
+        pub(super) fn capture(child: &Child) -> Self {
+            #[cfg(windows)]
+            use std::os::windows::io::AsHandle;
+            Self {
+                pid: child.id(),
+                #[cfg(windows)]
+                handle: child
+                    .as_handle()
+                    .try_clone_to_owned()
+                    .expect("duplicate child handle"),
             }
-            let mut status = 0;
-            // SAFETY: status is writable; WNOHANG (1 on Linux) never blocks.
-            let result = unsafe { waitpid(pid as i32, &mut status, 1) };
-            assert_eq!(result, -1, "owned child {pid} was not already reaped");
+        }
+
+        #[cfg(windows)]
+        fn handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::GetProcessId;
+            let handle = self.handle.as_raw_handle();
+            // SAFETY: the owned process handle lives through the call.
+            assert_eq!(unsafe { GetProcessId(handle) }, self.pid);
+            handle
+        }
+
+        #[cfg(windows)]
+        fn assert_running(&self) {
+            use windows_sys::Win32::{
+                Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
+            };
+            // SAFETY: self owns the duplicated process handle.
             assert_eq!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(10),
-                "ECHILD establishes the child was already reaped"
+                unsafe { WaitForSingleObject(self.handle(), 0) },
+                WAIT_TIMEOUT
             );
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = pid;
+
+        fn assert_reaped(&self, expected: Option<std::process::ExitStatus>) {
+            #[cfg(unix)]
+            {
+                // The OS must have no waitable child left, including a zombie.
+                let mut status = 0;
+                // SAFETY: status is writable, WNOHANG never blocks.
+                let result = unsafe { libc::waitpid(self.pid as _, &mut status, libc::WNOHANG) };
+                let error = std::io::Error::last_os_error();
+                assert_eq!(
+                    result, -1,
+                    "owned child {} was not already reaped",
+                    self.pid
+                );
+                assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+                // Unix has consumed the exit status in wait().
+                let _ = expected;
+            }
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::{
+                    Foundation::WAIT_OBJECT_0,
+                    System::Threading::{GetExitCodeProcess, WaitForSingleObject},
+                };
+                let handle = self.handle();
+                // SAFETY: the duplicated process handle is live and code is writable.
+                let mut code = 0;
+                let waited = unsafe { WaitForSingleObject(handle, 0) };
+                assert_eq!(
+                    waited, WAIT_OBJECT_0,
+                    "child {} still running or wait failed",
+                    self.pid
+                );
+                // SAFETY: handle refers to the signalled child, and code is writable.
+                assert_ne!(unsafe { GetExitCodeProcess(handle, &mut code) }, 0);
+                if let Some(status) = expected {
+                    assert_eq!(status.code(), Some(code as i32), "shutdown status mismatch");
+                }
+            }
+            #[cfg(not(any(unix, windows)))]
+            panic!("no native child observation for this platform");
+        }
+    }
+
+    fn assert_failed_child_reaped(error: &ServerStartupError) {
+        assert_eq!(error.pid, error.observation.pid);
+        assert!(error.status.is_some(), "{error}");
+        assert!(error.cleanup_error.is_none(), "{error}");
+        error.observation.assert_reaped(error.status);
     }
 
     #[test]
@@ -2873,9 +2962,9 @@ binary.write_text('installed fixture')
         )
         .unwrap();
         assert_eq!(port, 12345);
-        let pid = server.child.id();
+        let observation = ChildObservation::capture(&server.child);
         drop(server);
-        assert_child_reaped(pid);
+        observation.assert_reaped(None);
     }
 
     #[test]
@@ -2901,7 +2990,7 @@ binary.write_text('installed fixture')
         assert_eq!(error.status.unwrap().code(), Some(19));
         assert_eq!(error.stderr.bytes, b"primary failed");
         assert!(!marker.exists());
-        assert_child_reaped(error.pid);
+        assert_failed_child_reaped(&error);
     }
 
     #[test]
@@ -2913,11 +3002,13 @@ binary.write_text('installed fixture')
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let child = command.spawn().unwrap();
-        let pid = child.id();
+        let observation = ChildObservation::capture(&child);
         let (server, receiver) = HttpServer::new(child, server_test_limits()).unwrap();
+        #[cfg(windows)]
+        observation.assert_running();
         drop(receiver); // Startup cancellation while the owner is still live.
         drop(server);
-        assert_child_reaped(pid);
+        observation.assert_reaped(None);
 
         let (server, port) = start_server_commands([
             fake_server_command("import sys,time; print(12345,flush=True); sys.stdout.write('x'*200000); sys.stdout.flush(); sys.stderr.write('stdout drained'); sys.stderr.flush(); time.sleep(10)"),
@@ -2937,9 +3028,9 @@ binary.write_text('installed fixture')
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let pid = server.child.id();
+        let observation = ChildObservation::capture(&server.child);
         drop(server);
-        assert_child_reaped(pid);
+        observation.assert_reaped(None);
     }
 
     #[cfg(unix)]
@@ -2977,12 +3068,12 @@ binary.write_text('installed fixture')
         fs::create_dir(&root).unwrap();
         fs::write(root.join("sentinel.txt"), b"native selected root").unwrap();
         let (server, port) = start_http_server(&root).unwrap();
-        let pid = server.child.id();
+        let observation = ChildObservation::capture(&server.child);
         let response = registry_http_get(port, "/sentinel.txt");
         assert!(response.starts_with("HTTP/1.0 200"), "{response}");
         assert!(response.ends_with("native selected root"), "{response}");
         drop(server);
-        assert_child_reaped(pid);
+        observation.assert_reaped(None);
     }
 
     fn registry_http_get(port: u16, path: &str) -> String {
@@ -3019,6 +3110,12 @@ binary.write_text('installed fixture')
                 .activate_http_registry()
                 .expect_err("blocked config file must fail");
             assert!(error.to_string().contains("writing"), "{error:#}");
+            assert!(registry.http_server.is_none());
+            registry
+                .last_started
+                .take()
+                .expect("child started before config error")
+                .assert_reaped(None);
             fs::remove_dir(&blocker).unwrap();
 
             let index_url = registry
@@ -3028,7 +3125,7 @@ binary.write_text('installed fixture')
                 .http_server
                 .as_ref()
                 .expect("successful activation owns server");
-            let pid = server.0.child.id();
+            let observation = ChildObservation::capture(&server.0.child);
             let port = index_url
                 .strip_prefix("sparse+http://127.0.0.1:")
                 .unwrap()
@@ -3046,7 +3143,7 @@ binary.write_text('installed fixture')
                 fs::read_to_string(registry.cargo_home.path().join("config.toml")).unwrap();
             assert!(cargo_config.contains(&index_url));
             drop(registry);
-            assert_child_reaped(pid);
+            observation.assert_reaped(None);
         }
     }
 
@@ -3064,12 +3161,12 @@ binary.write_text('installed fixture')
         fs::write(root.join("sentinel.txt"), b"selected registry root").expect("registry sentinel");
 
         let (child, port) = start_http_server(&root).expect("path is data, not Python source");
-        let pid = child.child.id();
+        let observation = ChildObservation::capture(&child.child);
         let response = registry_http_get(port, "/sentinel.txt");
         assert!(response.starts_with("HTTP/1.0 200"), "{response}");
         assert!(response.ends_with("selected registry root"), "{response}");
         drop(child);
-        assert_child_reaped(pid);
+        observation.assert_reaped(None);
     }
 
     #[cfg(unix)]
@@ -3081,12 +3178,12 @@ binary.write_text('installed fixture')
         fs::write(root.join("sentinel.txt"), b"selected registry root").expect("registry sentinel");
 
         let (child, port) = start_http_server(&root).expect("path is data, not Python source");
-        let pid = child.child.id();
+        let observation = ChildObservation::capture(&child.child);
         let response = registry_http_get(port, "/sentinel.txt");
         assert!(response.starts_with("HTTP/1.0 200"), "{response}");
         assert!(response.ends_with("selected registry root"), "{response}");
         drop(child);
-        assert_child_reaped(pid);
+        observation.assert_reaped(None);
     }
 
     #[test]
