@@ -463,3 +463,101 @@ printf '%s\n%s' '{{"protocol":"adze.static-runner","version":2,"operation":"ambi
         b"invoked\n"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_warden_cancellation_reaps_detached_descendant_before_cli_signal_relay() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::fs;
+    use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+
+    struct ReapOnDrop(Child);
+    impl Drop for ReapOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    for (signal, raw) in [(Signal::INT, libc::SIGINT), (Signal::TERM, libc::SIGTERM)] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let cargo = root.join("cargo");
+        fs::write(root.join("input"), "x").unwrap();
+        fs::write(
+            root.join("grammar.rs"),
+            "#[adze::grammar(\"fixture\")] mod grammar {}",
+        )
+        .unwrap();
+        // Leave the leader's process group before notifying the test. Only
+        // the live subreaper can find and reap this detached descendant.
+        fs::write(
+            &cargo,
+            r#"#!/bin/sh
+set -eu
+printf '%s' "$4" > manifest
+printf '%s' "$$" > leader
+/usr/bin/setsid /bin/sh -c 'echo $$ > detached; : > ready; exec /bin/sleep 20' &
+wait
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cli = ReapOnDrop(
+            Command::new(env!("CARGO_BIN_EXE_adze"))
+                .current_dir(root)
+                .env("PATH", root)
+                .env("TMPDIR", root)
+                .env("ADZE_RUNNER_CUSTODY", "warden")
+                .args(["parse", "grammar.rs", "input", "--output", "document-json"])
+                .stdout(fs::File::create(root.join("stdout")).unwrap())
+                .stderr(fs::File::create(root.join("stderr")).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        while !root.join("ready").exists() {
+            assert!(
+                Instant::now() < end && cli.0.try_wait().unwrap().is_none(),
+                "fixture did not start"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        kill_process(Pid::from_child(&cli.0), signal).unwrap();
+        let status = loop {
+            if let Some(status) = cli.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < end, "warden cancellation did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            status.signal() == Some(raw) || status.code() == Some(128 + raw),
+            "{status}"
+        );
+        for target in ["detached", "leader"] {
+            let pid: i32 = fs::read_to_string(root.join(target))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "{target} was not reaped"
+            );
+        }
+        let manifest = PathBuf::from(fs::read_to_string(root.join("manifest")).unwrap());
+        assert!(
+            !manifest.parent().unwrap().exists(),
+            "temporary runner survived cancellation"
+        );
+        assert!(fs::read(root.join("stdout")).unwrap().is_empty());
+        assert!(
+            fs::read_to_string(root.join("stderr"))
+                .unwrap()
+                .contains("cancellation")
+        );
+    }
+}

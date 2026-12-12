@@ -203,6 +203,11 @@ fn main() -> Result<()> {
         && let Some(signal) = error
             .downcast_ref::<runner_process::CaptureError>()
             .and_then(runner_process::CaptureError::cancellation)
+            .or_else(|| {
+                error
+                    .downcast_ref::<runner_process::Cancellation>()
+                    .copied()
+            })
     {
         // run_cli has unwound its runner/tempdir owners; the capture
         // boundary restored dispositions after bounded child cleanup.
