@@ -953,8 +953,13 @@ impl Grammar {
     fn normalize_recording_repeat_fields(
         &mut self,
     ) -> Result<Vec<RepeatFieldOrigin>, GrammarError> {
+        // Expansion rebuilds the map from each rule's lhs. A map key
+        // alone cannot establish that the declared start will survive.
         if let Some(start) = self.explicit_start_symbol()
-            && self.rules.get(&start).is_none_or(Vec::is_empty)
+            && self
+                .rules
+                .get(&start)
+                .is_none_or(|rules| rules.iter().all(|rule| rule.lhs != start))
         {
             return Err(GrammarError::UnresolvedSymbol(start));
         }

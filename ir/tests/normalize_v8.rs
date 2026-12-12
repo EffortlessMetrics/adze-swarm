@@ -1,3 +1,4 @@
+use adze_ir::GrammarError;
 use adze_ir::builder::GrammarBuilder;
 #[allow(unused_imports)]
 use adze_ir::{Associativity, Grammar, Rule, Symbol, SymbolId};
@@ -8,10 +9,23 @@ use adze_ir::{Associativity, Grammar, Rule, Symbol, SymbolId};
 
 #[test]
 fn norm_basic_empty_grammar_normalizes() {
-    let mut grammar = GrammarBuilder::new("empty").start("s").build();
+    let mut grammar = GrammarBuilder::new("empty").build();
     let normalized = grammar.normalize();
     assert_eq!(grammar.name, "empty");
-    assert!(normalized.is_empty() || !normalized.is_empty());
+    assert!(normalized.is_empty());
+    assert!(grammar.explicit_start_symbol().is_none());
+}
+
+#[test]
+fn norm_basic_empty_grammar_cannot_resolve_a_declared_start() {
+    let mut grammar = GrammarBuilder::new("empty").start("s").build();
+    let start = grammar.explicit_start_symbol().unwrap();
+    let before = grammar.clone();
+    assert!(matches!(
+        grammar.try_normalize(),
+        Err(GrammarError::UnresolvedSymbol(id)) if id == start
+    ));
+    assert_eq!(grammar, before);
 }
 
 #[test]

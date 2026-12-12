@@ -35,6 +35,29 @@ fn explicit_start_without_a_rule_fails_before_rewriting() {
 }
 
 #[test]
+fn start_bucket_must_contain_a_production_for_the_declared_symbol() {
+    let mut grammar = grammar("other");
+    let requested = grammar.explicit_start_symbol().unwrap();
+    let root = grammar.find_symbol_by_name("root").unwrap();
+    // A manually built or deserialized grammar can key a rule by the wrong
+    // symbol. Rebuilding the map by rule.lhs would silently lose this start.
+    let misplaced = grammar.rules.shift_remove(&root).unwrap();
+    grammar.rules.insert(requested, misplaced);
+    let before = grammar.clone();
+
+    assert!(matches!(
+        grammar.try_normalize(),
+        Err(GrammarError::UnresolvedSymbol(id)) if id == requested
+    ));
+    assert_eq!(grammar, before);
+    assert!(matches!(
+        FirstFollowSets::compute_normalized(&mut grammar),
+        Err(GLRError::GrammarError(GrammarError::UnresolvedSymbol(id))) if id == requested
+    ));
+    assert_eq!(grammar, before);
+}
+
+#[test]
 fn explicit_and_legacy_starts_accept_the_same_word() {
     let mut grammar = grammar("root");
     let root = grammar.explicit_start_symbol().unwrap();

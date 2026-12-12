@@ -517,12 +517,7 @@ mod tests {
 
     #[test]
     fn test_first_follow_max_lhs_and_rhs_only_ids_do_not_overflow_capacity() {
-        // The LHS stays 1000 below u16::MAX: compute() clones and normalizes
-        // the grammar first, and Grammar::normalize's auxiliary-ID counter
-        // (`max_id + 1000`, owned by #978) overflows at the exact maximum
-        // before FIRST/FOLLOW capacity is even established. The token below
-        // still exercises the near-maximum capacity domain.
-        let max_lhs = SymbolId(u16::MAX - 1000);
+        let max_lhs = SymbolId(u16::MAX);
         let low = SymbolId(1);
         let rhs_only = SymbolId(u16::MAX - 2);
         let mut grammar = grammar_with_rules([
@@ -539,6 +534,14 @@ mod tests {
             !sets.first(low).unwrap().contains(low.0 as usize),
             "high IDs must not alias low IDs through wraparound"
         );
+
+        // The highest ID is also a valid explicit start. Only its FOLLOW
+        // set should be seeded, even though the low rule was inserted first.
+        grammar.set_start_symbol(max_lhs);
+        let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+        assert_set_contains_exactly(sets.first(max_lhs).unwrap(), &[rhs_only]);
+        assert_set_contains_exactly(sets.follow(max_lhs).unwrap(), &[SymbolId(0)]);
+        assert_set_contains_exactly(sets.follow(low).unwrap(), &[]);
     }
 
     #[test]
