@@ -1,46 +1,36 @@
-// Test the pure-Rust parser runtime
+//! Smoke-test language initialization and reuse after a syntax error.
 #[cfg(feature = "pure-rust")]
 fn main() {
-    println!("Testing pure-Rust arithmetic parser...");
+    use adze::pure_parser::Parser;
+    use adze_example::arithmetic::LANGUAGE;
 
-    // Get the language from generated code
-    let language = unsafe { &LANGUAGE };
-
-    println!(
-        "Language: symbol_count={}, state_count={}",
-        language.symbol_count, language.state_count
-    );
-
-    // Test parsing "42"
-    let input = "42";
-    println!("\nParsing: '{}'", input);
-
-    // Create parser
-    let mut parser = adze::pure_parser::Parser::new();
-    parser.set_language(language);
-
-    let result = parser.parse_string(input);
-
-    if let Some(root) = result.root {
-        println!("Success! Parsed tree with root: {:?}", root);
-    } else if !result.errors.is_empty() {
-        println!("Failed to parse with errors:");
-        for error in &result.errors {
-            println!("  - {:?}", error);
+    let mut parser = Parser::new();
+    parser
+        .set_language(&LANGUAGE)
+        .expect("valid arithmetic language");
+    for input in ["42", "1 -", "3 * 4"] {
+        let result = parser.parse_string(input);
+        if input == "1 -" {
+            assert!(
+                !result.errors.is_empty(),
+                "missing operand was silently accepted"
+            );
+            println!("{input:?} produced {} diagnostic(s)", result.errors.len());
+        } else {
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            let root = result.root.expect("valid input should produce a tree");
+            assert_eq!((root.start_byte, root.end_byte), (0, input.len()));
+            println!(
+                "{input:?} produced {} at {}..{}",
+                root.kind(),
+                root.start_byte,
+                root.end_byte
+            );
         }
-    } else {
-        println!("Failed to parse: no root node and no errors");
     }
 }
 
 #[cfg(not(feature = "pure-rust"))]
 fn main() {
-    println!("This example requires the 'pure-rust' feature");
+    eprintln!("Enable the pure-rust feature to test parser reuse.");
 }
-
-// Include generated parser
-#[cfg(feature = "pure-rust")]
-include!(concat!(
-    env!("OUT_DIR"),
-    "/grammar_arithmetic/parser_arithmetic.rs"
-));
