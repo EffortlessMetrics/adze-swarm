@@ -1,12 +1,11 @@
-//! Native parse document alpha.
+//! Native parse documents and borrowed views over the selected syntax tree.
 //!
-//! This module is the first implementation slice of the `AdzeDocument`
-//! contract. It intentionally exposes only the current parser tree, source
-//! text, basic diagnostics, and metadata. Richer projections such as full typed
-//! CST generation and GLR forest summaries are future slices.
+//! A document snapshot owns source, syntax, language, diagnostics and
+//! ambiguity facts. Cloning a document shares that immutable snapshot.
 
 use crate::parser_v4::ParseNode;
 use adze_glr_core::{ParseTable, SymbolMetadata as TableSymbolMetadata};
+use std::sync::Arc;
 
 mod changed_ranges;
 mod field_projection;
@@ -16,6 +15,7 @@ mod diagnostics;
 mod json_projection;
 mod runtime_metadata;
 mod source_position;
+mod syntax_tree;
 mod tree_builder;
 mod typed_ast;
 mod typed_conversion;
@@ -32,7 +32,7 @@ pub(crate) use source_position::SourceLineIndex;
 #[cfg(test)]
 pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
-use tree_builder::{build_flat_tree, insert_symbol};
+use tree_builder::build_flat_tree;
 use typed_ast::TypedAstExtractionTarget;
 pub use typed_ast::{Provenance, SyntheticReason, TypedAst};
 use typed_conversion::flat_subtree_to_parsed_node;
@@ -91,17 +91,19 @@ impl ParseOutcome {
 /// reparsing or constructing a separate parse truth.
 #[derive(Clone, Debug)]
 pub struct AdzeDocument {
-    source: String,
-    projection: field_projection::ProjectionIndex,
-    // No persistent recursive tree: the selected tree lives only as flat
-    // records in `syntax`. The `root` construction parameter is consumed
-    // once by `SyntaxTree::from_parse_root` and dropped.
-    syntax: SyntaxTree,
-    language: LanguageMetadata,
-    diagnostics: Vec<ParseDiagnostic>,
-    ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
+    snapshot: Arc<DocumentSnapshot>,
     metadata: ParseMetadata,
     pure_language: Option<&'static crate::pure_parser::TSLanguage>,
+}
+
+#[derive(Clone, Debug)]
+struct DocumentSnapshot {
+    source: String,
+    syntax: SyntaxTree,
+    language: LanguageMetadata,
+    projection: field_projection::ProjectionIndex,
+    diagnostics: Vec<ParseDiagnostic>,
+    ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
 }
 
 impl AdzeDocument {
@@ -125,11 +127,11 @@ impl AdzeDocument {
             runtime.grammar,
             runtime.parse_table,
         );
-        let syntax = SyntaxTree::from_parse_root(&root, source, &language, error_count);
+        let syntax = build_flat_tree(&root, source, &language, error_count);
+        drop(root);
         let diagnostics = build_diagnostics(&syntax, error_count, source);
         Self::from_parse_result_with_built_parts(
             source,
-            root,
             error_count,
             runtime,
             language,
@@ -170,10 +172,10 @@ impl AdzeDocument {
             runtime.parse_table,
             runtime.field_schema,
         );
-        let syntax = SyntaxTree::from_parse_root(&root, source, &language, error_count);
+        let syntax = build_flat_tree(&root, source, &language, error_count);
+        drop(root);
         Self::from_parse_result_with_built_parts(
             source,
-            root,
             error_count,
             runtime,
             language,
@@ -183,10 +185,8 @@ impl AdzeDocument {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn from_parse_result_with_built_parts(
         source: &str,
-        root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
         language: LanguageMetadata,
@@ -196,20 +196,15 @@ impl AdzeDocument {
     ) -> Self {
         let mut diagnostics = diagnostics;
         attach_related_nodes(&syntax, &mut diagnostics);
-        // Flat construction has consumed the facts above. Dispose of its
-        // temporary recursive input iteratively as well; a long valid LR
-        // unwind must not overflow the call stack while returning a document.
-        let mut pending = vec![root];
-        while let Some(mut node) = pending.pop() {
-            pending.append(&mut node.children);
-        }
         let mut document = Self {
-            source: source.to_string(),
-            projection: field_projection::ProjectionIndex::default(),
-            syntax,
-            language,
-            diagnostics,
-            ambiguities,
+            snapshot: Arc::new(DocumentSnapshot {
+                source: source.to_owned(),
+                projection: field_projection::ProjectionIndex::default(),
+                syntax,
+                language,
+                diagnostics,
+                ambiguities,
+            }),
             metadata: ParseMetadata::new(error_count),
             pure_language: runtime.pure_language,
         };
@@ -234,7 +229,7 @@ impl AdzeDocument {
 
     /// Return language metadata recorded for this document.
     pub fn language(&self) -> &LanguageMetadata {
-        &self.language
+        &self.snapshot.language
     }
 
     /// Validate every field-carrying edge against canonical field facts.
@@ -246,18 +241,18 @@ impl AdzeDocument {
     /// [`FieldValidationError`] instead of degrading into silent empty
     /// results downstream. See [`SyntaxTree::validate_fields`].
     pub fn validate_fields(&self) -> Result<(), FieldValidationError> {
-        self.syntax.validate_fields(&self.language)
+        self.syntax().validate_fields(self.language())
     }
 
     /// Validate every unfielded child edge against canonical child facts
     /// (node-types `children`, including repeat carriers).
     pub fn validate_children(&self) -> Result<(), ChildValidationError> {
-        self.syntax.validate_children(&self.language)
+        self.syntax().validate_children(self.language())
     }
 
     /// Return structured diagnostics recorded for this parse.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
-        &self.diagnostics
+        &self.snapshot.diagnostics
     }
 
     /// Return the explicit outcome of the parse that produced this document.
@@ -270,24 +265,15 @@ impl AdzeDocument {
     /// parse. Missing-token nodes still count as trustworthy content, so
     /// unexpected-EOF documents with a real grammar root are `Recovered`.
     pub fn outcome(&self) -> ParseOutcome {
-        // Error/missing node facts force a non-Complete outcome even if a
-        // producer failed to record diagnostics/counts (#898).
-        let has_syntax_error = self
-            .syntax
-            .nodes
-            .iter()
-            .any(|record| record.flags().is_error() || record.flags().is_missing());
-        if self.diagnostics.is_empty()
-            && self.metadata.error_count == 0
-            && !has_syntax_error
-            && !self.tree().has_errors()
-        {
+        // The root's aggregate flag includes error and missing descendants,
+        // even when the producer did not supply a diagnostic or error count.
+        if self.diagnostics().is_empty() && !self.tree().has_errors() {
             return ParseOutcome::Complete;
         }
 
         // The root wrapper (index 0) is document structure, not content.
         let has_trustworthy_content = self
-            .syntax
+            .syntax()
             .nodes
             .iter()
             .skip(1)
@@ -306,7 +292,7 @@ impl AdzeDocument {
     /// `parse_document()` routes through the true-GLR runtime. Conflict-free
     /// documents return an empty slice.
     pub fn ambiguities(&self) -> &[crate::glr_parser::AmbiguitySummary] {
-        &self.ambiguities
+        &self.snapshot.ambiguities
     }
 
     /// Return the canonical flat selected-tree records.
@@ -314,9 +300,8 @@ impl AdzeDocument {
     /// Compatibility projections (notably ts-compat) and the query matcher
     /// resolve traversal, ranges, and flags from these facts instead of
     /// cloning or searching a recursive tree.
-    #[cfg(any(feature = "ts-compat", feature = "query"))]
     pub(crate) fn syntax(&self) -> &SyntaxTree {
-        &self.syntax
+        &self.snapshot.syntax
     }
 
     /// Return parse metadata recorded for this document.
@@ -342,12 +327,12 @@ impl AdzeDocument {
 
     /// Return the original source text.
     pub fn source_text(&self) -> &str {
-        &self.source
+        &self.snapshot.source
     }
 
     /// Return the original source bytes.
     pub fn source_bytes(&self) -> &[u8] {
-        self.source.as_bytes()
+        self.snapshot.source.as_bytes()
     }
 
     /// Return a UTF-8 source slice for a byte range.
@@ -355,7 +340,7 @@ impl AdzeDocument {
     /// Returns `None` if the range is outside the document source or does not
     /// align to UTF-8 character boundaries.
     pub fn source_slice(&self, range: Range<usize>) -> Option<&str> {
-        self.source.get(range)
+        self.snapshot.source.get(range)
     }
 
     /// Return conservative changed byte ranges between this document and a
@@ -366,7 +351,7 @@ impl AdzeDocument {
     /// range that changed, but does not claim node reuse, stable cross-document
     /// node identity, or incremental performance.
     pub fn changed_ranges(&self, newer: &Self) -> impl Iterator<Item = Range<usize>> {
-        conservative_changed_ranges(&self.source, &newer.source).into_iter()
+        conservative_changed_ranges(&self.snapshot.source, &newer.snapshot.source).into_iter()
     }
 
     /// Return a schema-versioned JSON value for this native document.
@@ -480,7 +465,8 @@ impl AdzeDocument {
         &self,
         node_id: NodeId,
     ) -> impl Iterator<Item = &ParseDiagnostic> + '_ {
-        self.diagnostics
+        self.snapshot
+            .diagnostics
             .iter()
             .filter(move |diagnostic| diagnostic.related_nodes.contains(&node_id))
     }
@@ -511,17 +497,20 @@ impl AdzeDocument {
         let language = self.typed_ast_language()?;
 
         // Convert only the extraction-target subtree from flat records: no
-        // path replay, no full-root conversion, one shared line index.
+        // path replay, full-root conversion, or additional source scan.
         let extraction_target = self.typed_ast_extraction_target();
         let target_id = extraction_target
             .child_index
-            .and_then(|child_index| self.syntax.child_id(self.syntax.root_id(), child_index))
-            .unwrap_or_else(|| self.syntax.root_id());
+            .and_then(|child_index| {
+                self.snapshot
+                    .syntax
+                    .child_id(self.snapshot.syntax.root_id(), child_index)
+            })
+            .unwrap_or_else(|| self.snapshot.syntax.root_id());
         let Some(parsed_target) = flat_subtree_to_parsed_node(
-            &self.syntax,
+            &self.snapshot.syntax,
             self.language(),
             language,
-            &self.source,
             target_id,
         ) else {
             return Err(vec![crate::errors::ParseError {
@@ -564,13 +553,9 @@ impl AdzeDocument {
         T: crate::Extract<T>,
     {
         let language = self.typed_ast_language()?;
-        let Some(parsed_node) = flat_subtree_to_parsed_node(
-            &self.syntax,
-            self.language(),
-            language,
-            &self.source,
-            node_id,
-        ) else {
+        let Some(parsed_node) =
+            flat_subtree_to_parsed_node(&self.snapshot.syntax, self.language(), language, node_id)
+        else {
             return Err(vec![crate::errors::ParseError {
                 reason: crate::errors::ParseErrorReason::UnexpectedToken(format!(
                     "typed AST extraction node {} does not exist in document",
@@ -625,8 +610,9 @@ impl AdzeDocument {
     fn typed_ast_language(
         &self,
     ) -> Result<&'static crate::pure_parser::TSLanguage, Vec<crate::errors::ParseError>> {
-        if !self.diagnostics.is_empty() {
+        if !self.snapshot.diagnostics.is_empty() {
             return Err(self
+                .snapshot
                 .diagnostics
                 .iter()
                 .map(ParseDiagnostic::to_parse_error)
@@ -639,6 +625,7 @@ impl AdzeDocument {
         let outcome = self.outcome();
         if outcome != ParseOutcome::Complete {
             let mut errors: Vec<_> = self
+                .snapshot
                 .syntax
                 .nodes
                 .iter()
@@ -655,8 +642,8 @@ impl AdzeDocument {
                                 "error syntax in recovered document".to_string(),
                             )
                         },
-                        start: range.start.min(self.source.len()),
-                        end: range.end.min(self.source.len()),
+                        start: range.start.min(self.snapshot.source.len()),
+                        end: range.end.min(self.snapshot.source.len()),
                         expected: Vec::new(),
                     }
                 })
@@ -719,189 +706,24 @@ impl NodeId {
     }
 }
 
-/// Direct selected-tree storage for an [`AdzeDocument`].
-///
-/// This is the alpha v2 storage layer behind the borrowed [`AdzeTree`] view.
-/// It records document-local node and edge facts directly so future typed CST,
-/// diagnostics, JSON, and Tree-sitter compatibility projections do not need to
-/// infer structure from recursive tree path replay.
+/// Canonical selected-tree storage for an [`AdzeDocument`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyntaxTree {
     root_id: NodeId,
     nodes: Vec<NodeRecord>,
     edges: Vec<EdgeRecord>,
-    parents: Vec<Option<NodeId>>,
+    links: Vec<NodeLinks>,
+}
+
+// Two words per node, replacing the old Option<NodeId> parent table.
+// Incoming edges are one-based so the root's None occupies no extra space.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct NodeLinks {
+    incoming: Option<std::num::NonZeroUsize>,
+    subtree_end: usize,
 }
 
 impl SyntaxTree {
-    /// Build canonical flat node/edge/parent records directly from one
-    /// selected parse tree.
-    ///
-    /// Construction uses explicit heap traversal frames (no recursion) and a
-    /// single document-local line index. Every child of every visited node
-    /// yields exactly one edge; nothing is silently dropped. The `root`
-    /// construction parameter is consumed once here and dropped: no
-    /// persistent recursive tree is retained (retirement completed under
-    /// #900b/#860; #901 tracks consumer migration only).
-    fn from_parse_root(
-        root: &ParseNode,
-        source: &str,
-        language: &LanguageMetadata,
-        error_count: usize,
-    ) -> Self {
-        let built = build_flat_tree(root, source, language, error_count);
-
-        let tree = Self {
-            root_id: NodeId::new(0),
-            nodes: built.nodes,
-            edges: built.edges,
-            parents: built.parents,
-        };
-        debug_assert!(
-            tree.validate().is_ok(),
-            "document SyntaxTree construction must produce symmetric node/edge/parent records"
-        );
-        tree
-    }
-
-    /// Return the document-local root node id.
-    pub fn root_id(&self) -> NodeId {
-        self.root_id
-    }
-
-    /// Return the number of direct node records in this tree.
-    pub fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-
-    /// Return the number of direct parent-to-child edge records.
-    pub fn edge_count(&self) -> usize {
-        self.edges.len()
-    }
-
-    /// Return the direct record for a document-local node id.
-    pub fn node_record(&self, node_id: NodeId) -> Option<&NodeRecord> {
-        self.nodes.get(node_id.as_usize())
-    }
-
-    /// Return the direct record for an edge index.
-    pub fn edge_record(&self, edge_index: usize) -> Option<&EdgeRecord> {
-        self.edges.get(edge_index)
-    }
-
-    /// Return the parent id for a document-local node id.
-    pub fn parent_id(&self, node_id: NodeId) -> Option<NodeId> {
-        self.parents.get(node_id.as_usize()).copied().flatten()
-    }
-
-    /// Return a child edge record by parent node id and child index.
-    pub fn child_edge_record(&self, parent_id: NodeId, child_index: usize) -> Option<&EdgeRecord> {
-        let parent = self.node_record(parent_id)?;
-        self.edges
-            .get(parent.edge_range().get(child_index)?)
-            .filter(|edge| edge.parent_id == parent_id && edge.child_index == child_index)
-    }
-
-    /// Return the edge record connecting a parent to a child, if one exists.
-    pub fn parent_edge_record(&self, child_id: NodeId) -> Option<&EdgeRecord> {
-        let parent_id = self.parent_id(child_id)?;
-        let parent = self.node_record(parent_id)?;
-        self.edges[parent.edge_range().as_range()]
-            .iter()
-            .find(|edge| edge.child_id == child_id)
-    }
-
-    /// Return the child node id for a parent id and child index.
-    pub fn child_id(&self, parent_id: NodeId, child_index: usize) -> Option<NodeId> {
-        self.child_edge_record(parent_id, child_index)
-            .map(|edge| edge.child_id)
-    }
-
-    /// Return the next sibling id in source order, if one exists.
-    pub fn next_sibling_id(&self, node_id: NodeId) -> Option<NodeId> {
-        let edge = self.parent_edge_record(node_id)?;
-        self.child_id(edge.parent_id, edge.child_index.checked_add(1)?)
-    }
-
-    /// Return the previous sibling id in source order, if one exists.
-    pub fn prev_sibling_id(&self, node_id: NodeId) -> Option<NodeId> {
-        let edge = self.parent_edge_record(node_id)?;
-        self.child_id(edge.parent_id, edge.child_index.checked_sub(1)?)
-    }
-
-    /// Validate flat node, edge, and parent records for structural symmetry.
-    ///
-    /// This checks that every edge points at a valid node record, every
-    /// parent edge range is contiguous and fully populated in child order,
-    /// every non-root node has a symmetric parent relation, and every node
-    /// except the root appears as a child exactly once. Construction runs
-    /// this in debug and test builds; consumers can call it on checked paths.
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.parents.len() != self.nodes.len() {
-            return Err("parent table length must match node record length");
-        }
-        if self.node_record(self.root_id).is_none() {
-            return Err("root id must point at a node record");
-        }
-        if self.parent_id(self.root_id).is_some() {
-            return Err("root node must not have a parent");
-        }
-        let mut child_seen = vec![false; self.nodes.len()];
-        for (node_id, record) in self.nodes.iter().enumerate() {
-            let range = record.edge_range().as_range();
-            if range.end > self.edges.len() {
-                return Err("node edge range must stay within edge records");
-            }
-            for (offset, edge) in self.edges[range].iter().enumerate() {
-                if edge.parent_id.as_usize() != node_id || edge.child_index != offset {
-                    return Err("edge records must be contiguous per parent in child order");
-                }
-                if self.node_record(edge.child_id).is_none() {
-                    return Err("every edge must point at a valid node record");
-                }
-                if self
-                    .parents
-                    .get(edge.child_id.as_usize())
-                    .copied()
-                    .flatten()
-                    != Some(NodeId::new(node_id))
-                {
-                    return Err("every edge must agree with the child parent relation");
-                }
-                if child_seen[edge.child_id.as_usize()] {
-                    return Err("every non-root node must appear as a child exactly once");
-                }
-                child_seen[edge.child_id.as_usize()] = true;
-            }
-        }
-        for (node_id, parent) in self.parents.iter().enumerate() {
-            if node_id == self.root_id.as_usize() {
-                continue;
-            }
-            let Some(parent_id) = parent else {
-                return Err("every non-root node must have a parent");
-            };
-            if self.node_record(*parent_id).is_none() {
-                return Err("every parent id must point at a node record");
-            }
-            if self
-                .parent_edge_record(NodeId::new(node_id))
-                .map(|edge| edge.parent_id)
-                != Some(*parent_id)
-            {
-                return Err("every non-root parent relation must resolve a connecting edge");
-            }
-        }
-        if child_seen
-            .iter()
-            .enumerate()
-            .any(|(index, seen)| index != self.root_id.as_usize() && !seen)
-        {
-            return Err("every non-root node must appear as a child exactly once");
-        }
-        Ok(())
-    }
-
     /// Validate every field-carrying edge against canonical field facts.
     ///
     /// This is the first genuine consumer of
@@ -1112,7 +934,7 @@ impl EdgeRange {
 
     /// Return the exclusive end edge index.
     pub fn end(self) -> usize {
-        self.start + self.len
+        self.start.saturating_add(self.len)
     }
 
     /// Return this edge range as a standard Rust range.
@@ -1395,51 +1217,41 @@ impl LanguageMetadata {
         parse_table: &ParseTable,
         schema: DocumentFieldSchema,
     ) -> Self {
-        let mut symbols = Vec::new();
+        let mut symbols = BTreeMap::new();
 
         for metadata in &parse_table.symbol_metadata {
-            insert_symbol(&mut symbols, NodeKind::from_table_metadata(metadata));
+            let kind = NodeKind::from_table_metadata(metadata);
+            symbols.insert(kind.symbol_id, kind);
         }
 
         for (symbol_id, name) in &grammar.rule_names {
-            if !symbols.iter().any(|symbol| symbol.symbol_id == *symbol_id) {
+            symbols.entry(*symbol_id).or_insert_with(|| {
                 let is_terminal = grammar.tokens.contains_key(symbol_id);
-                insert_symbol(
-                    &mut symbols,
-                    NodeKind {
-                        symbol_id: *symbol_id,
-                        name: name.clone(),
-                        is_visible: !name.starts_with('_'),
-                        is_named: !is_terminal,
-                        is_supertype: grammar.supertypes.contains(symbol_id),
-                        is_terminal,
-                        is_extra: grammar.extras.contains(symbol_id),
-                    },
-                );
-            }
+                NodeKind {
+                    symbol_id: *symbol_id,
+                    name: name.clone(),
+                    is_visible: !name.starts_with('_'),
+                    is_named: !is_terminal,
+                    is_supertype: grammar.supertypes.contains(symbol_id),
+                    is_terminal,
+                    is_extra: grammar.extras.contains(symbol_id),
+                }
+            });
         }
 
         for (symbol_id, token) in &grammar.tokens {
-            if !symbols.iter().any(|symbol| symbol.symbol_id == *symbol_id) {
-                insert_symbol(
-                    &mut symbols,
-                    NodeKind {
-                        symbol_id: *symbol_id,
-                        name: token.name.clone(),
-                        is_visible: !token.name.starts_with('_'),
-                        // Match generated symbol metadata: regex tokens are
-                        // named, string-literal tokens are anonymous.
-                        is_named: matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
-                            && !token.name.starts_with('_'),
-                        is_supertype: grammar.supertypes.contains(symbol_id),
-                        is_terminal: true,
-                        is_extra: grammar.extras.contains(symbol_id),
-                    },
-                );
-            }
+            symbols.entry(*symbol_id).or_insert_with(|| NodeKind {
+                symbol_id: *symbol_id,
+                name: token.name.clone(),
+                is_visible: !token.name.starts_with('_'),
+                is_named: matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
+                    && !token.name.starts_with('_'),
+                is_supertype: grammar.supertypes.contains(symbol_id),
+                is_terminal: true,
+                is_extra: grammar.extras.contains(symbol_id),
+            });
         }
-
-        symbols.sort_by_key(|symbol| symbol.symbol_id.0);
+        let symbols = symbols.into_values().collect();
 
         // Canonical per-node field facts, resolved once per language through
         // the same schema the table generator consumes. Targets keep their
@@ -1589,9 +1401,11 @@ impl LanguageMetadata {
 
     /// Return metadata for a symbol id.
     pub fn symbol(&self, symbol_id: SymbolId) -> Option<&NodeKind> {
-        self.symbols
-            .iter()
-            .find(|symbol| symbol.symbol_id == symbol_id)
+        let index = self
+            .symbols
+            .binary_search_by_key(&symbol_id, NodeKind::symbol_id)
+            .ok()?;
+        self.symbols.get(index)
     }
 
     /// Return the display name for a symbol id.
@@ -1995,17 +1809,17 @@ impl<'doc> AdzeTree<'doc> {
 
     /// Return the root node id.
     pub fn root_id(&self) -> NodeId {
-        self.document.syntax.root_id()
+        self.document.syntax().root_id()
     }
 
     /// Return the number of indexed nodes in this tree.
     pub fn node_count(&self) -> usize {
-        self.document.syntax.node_count()
+        self.document.syntax().node_count()
     }
 
     /// Return the number of direct parent-to-child edges in this tree.
     pub fn edge_count(&self) -> usize {
-        self.document.syntax.edge_count()
+        self.document.syntax().edge_count()
     }
 
     /// Validate flat node, edge, and parent records for structural symmetry.
@@ -2014,17 +1828,17 @@ impl<'doc> AdzeTree<'doc> {
     /// every edge points at a valid node and every non-root parent relation
     /// is symmetric.
     pub fn validate_structure(&self) -> Result<(), &'static str> {
-        self.document.syntax.validate()
+        self.document.syntax().validate()
     }
 
     /// Return the direct selected-tree record for a node id.
     pub fn node_record(&self, node_id: NodeId) -> Option<&'doc NodeRecord> {
-        self.document.syntax.node_record(node_id)
+        self.document.syntax().node_record(node_id)
     }
 
     /// Return the direct selected-tree record for an edge index.
     pub fn edge_record(&self, edge_index: usize) -> Option<&'doc EdgeRecord> {
-        self.document.syntax.edge_record(edge_index)
+        self.document.syntax().edge_record(edge_index)
     }
 
     /// Return a node by document-local id.
@@ -2032,10 +1846,13 @@ impl<'doc> AdzeTree<'doc> {
     /// This resolves directly from flat [`SyntaxTree`] records; it never
     /// replays a root-to-node child path.
     pub fn node(&self, node_id: NodeId) -> Option<AdzeNode<'doc>> {
-        self.document.syntax.node_record(node_id).map(|_| AdzeNode {
-            document: self.document,
-            id: node_id,
-        })
+        self.document
+            .syntax()
+            .node_record(node_id)
+            .map(|_| AdzeNode {
+                document: self.document,
+                id: node_id,
+            })
     }
 
     /// Return the root node.
@@ -2048,13 +1865,7 @@ impl<'doc> AdzeTree<'doc> {
 
     /// Return whether this tree has parser errors.
     pub fn has_errors(&self) -> bool {
-        self.document.metadata.error_count > 0
-            || self
-                .document
-                .syntax
-                .nodes
-                .iter()
-                .any(|record| record.flags().is_error() || record.flags().is_missing())
+        self.root().has_error()
     }
 
     /// Return the number of parser recovery/error events.
@@ -2083,14 +1894,14 @@ impl<'doc> AdzeNode<'doc> {
     /// Return this node's direct selected-tree record.
     pub fn record(&self) -> &'doc NodeRecord {
         self.document
-            .syntax
+            .syntax()
             .node_record(self.id)
             .expect("AdzeNode ids are created only from indexed document records")
     }
 
     /// Return this node's parent id, if it is not the root.
     pub fn parent_id(&self) -> Option<NodeId> {
-        self.document.syntax.parent_id(self.id)
+        self.document.syntax().parent_id(self.id)
     }
 
     /// Return this node's parent, if it is not the root.
@@ -2102,7 +1913,7 @@ impl<'doc> AdzeNode<'doc> {
     /// Return the edge that connects this node to its parent.
     pub fn parent_edge(&self) -> Option<AdzeEdge<'doc>> {
         self.document
-            .syntax
+            .syntax()
             .parent_edge_record(self.id)
             .map(|record| AdzeEdge {
                 document: self.document,
@@ -2112,12 +1923,12 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return metadata for this node's kind, when known.
     pub fn kind(&self) -> Option<&'doc NodeKind> {
-        self.document.language.symbol(self.symbol_id())
+        self.document.language().symbol(self.symbol_id())
     }
 
     fn visible_kind(&self) -> Option<&'doc NodeKind> {
         let visible_id = self.identity().visible_id();
-        self.document.language.symbol(visible_id)
+        self.document.language().symbol(visible_id)
     }
 
     /// Return this node's native identity.
@@ -2127,12 +1938,12 @@ impl<'doc> AdzeNode<'doc> {
     /// aliases without losing the original grammar symbol.
     pub fn identity(&self) -> NodeIdentity<'doc> {
         let record = self.record();
-        let grammar_kind = self.document.language.symbol(record.grammar_id());
+        let grammar_kind = self.document.language().symbol(record.grammar_id());
         let grammar_name = grammar_kind.map(NodeKind::name);
         let grammar_is_named = grammar_kind.map(NodeKind::is_named).unwrap_or(false);
         let alias_kind = record
             .alias_symbol_id()
-            .and_then(|alias_symbol_id| self.document.language.symbol(alias_symbol_id));
+            .and_then(|alias_symbol_id| self.document.language().symbol(alias_symbol_id));
         let visible_kind = alias_kind.or(grammar_kind);
         let visible_id = record.visible_id();
         let visible_name = visible_kind.map(NodeKind::name);
@@ -2234,7 +2045,7 @@ impl<'doc> AdzeNode<'doc> {
     /// This reads the node's contiguous flat edge range; it never touches
     /// recursive tree storage.
     pub fn child_edge(&self, index: usize) -> Option<AdzeEdge<'doc>> {
-        let record = self.document.syntax.child_edge_record(self.id, index)?;
+        let record = self.document.syntax().child_edge_record(self.id, index)?;
         Some(AdzeEdge {
             document: self.document,
             record,
@@ -2246,7 +2057,7 @@ impl<'doc> AdzeNode<'doc> {
         let range = self.record().edge_range().as_range();
         range.filter_map(|edge_index| {
             self.document
-                .syntax
+                .syntax()
                 .edge_record(edge_index)
                 .map(|record| AdzeEdge {
                     document: self.document,
@@ -2286,20 +2097,20 @@ impl<'doc> AdzeNode<'doc> {
     /// Return this node's child index within its parent, if it is not the root.
     pub fn child_index(&self) -> Option<usize> {
         self.document
-            .syntax
+            .syntax()
             .parent_edge_record(self.id)
             .map(|record| record.child_index())
     }
 
     /// Return the next sibling in source order, if one exists.
     pub fn next_sibling(&self) -> Option<AdzeNode<'doc>> {
-        let sibling_id = self.document.syntax.next_sibling_id(self.id)?;
+        let sibling_id = self.document.syntax().next_sibling_id(self.id)?;
         self.document.tree().node(sibling_id)
     }
 
     /// Return the previous sibling in source order, if one exists.
     pub fn prev_sibling(&self) -> Option<AdzeNode<'doc>> {
-        let sibling_id = self.document.syntax.prev_sibling_id(self.id)?;
+        let sibling_id = self.document.syntax().prev_sibling_id(self.id)?;
         self.document.tree().node(sibling_id)
     }
 
@@ -2358,7 +2169,7 @@ impl<'doc> AdzeNode<'doc> {
     pub fn diagnostics(&self) -> impl Iterator<Item = &'doc ParseDiagnostic> + 'doc {
         let node_id = self.id;
         self.document
-            .diagnostics
+            .diagnostics()
             .iter()
             .filter(move |diagnostic| diagnostic.related_nodes.contains(&node_id))
     }
@@ -2791,7 +2602,7 @@ mod tests {
         assert_eq!(document.outcome(), ParseOutcome::Recovered);
         assert!(
             document
-                .syntax
+                .syntax()
                 .nodes
                 .iter()
                 .all(|record| !record.flags().is_error() && !record.flags().is_missing())
@@ -3194,7 +3005,7 @@ mod tests {
         assert!(children[2].next_sibling().is_none());
 
         let syntax_ids: Vec<Option<NodeId>> = (0..3)
-            .map(|index| document.syntax.child_id(expression.node_id(), index))
+            .map(|index| document.syntax().child_id(expression.node_id(), index))
             .collect();
         assert_eq!(
             syntax_ids,
@@ -3204,15 +3015,21 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            document.syntax.next_sibling_id(children[0].node_id()),
+            document.syntax().next_sibling_id(children[0].node_id()),
             Some(children[1].node_id())
         );
         assert_eq!(
-            document.syntax.prev_sibling_id(children[2].node_id()),
+            document.syntax().prev_sibling_id(children[2].node_id()),
             Some(children[1].node_id())
         );
-        assert_eq!(document.syntax.next_sibling_id(children[2].node_id()), None);
-        assert_eq!(document.syntax.prev_sibling_id(children[0].node_id()), None);
+        assert_eq!(
+            document.syntax().next_sibling_id(children[2].node_id()),
+            None
+        );
+        assert_eq!(
+            document.syntax().prev_sibling_id(children[0].node_id()),
+            None
+        );
     }
 
     #[test]
@@ -3220,19 +3037,59 @@ mod tests {
         let document = wide_document("1-2");
         assert_eq!(document.tree().validate_structure(), Ok(()));
 
-        let mut truncated = document.syntax.clone();
+        let mut truncated = document.syntax().clone();
         truncated.nodes.pop();
         assert!(
             truncated.validate().is_err(),
             "dropping a node record must break edge/parent symmetry"
         );
 
-        let mut unparented = document.syntax.clone();
-        unparented.parents[2] = None;
+        let mut unparented = document.syntax().clone();
+        unparented.links[2].incoming = None;
         assert!(
             unparented.validate().is_err(),
             "clearing a non-root parent must fail validation"
         );
+    }
+
+    #[test]
+    fn test_flat_validation_rejects_unused_edges_and_non_preorder_ids() {
+        let document = wide_document("1-2");
+        let mut unused = document.syntax().clone();
+        unused.edges.push(unused.edges[0].clone());
+        assert!(unused.validate().is_err(), "every edge must be owned");
+
+        let mut swapped = document.syntax().clone();
+        // Both children still have the right parent, but flat offsets no
+        // longer encode the preorder that subtree projections depend on.
+        swapped.edges[1].child_id = NodeId::new(3);
+        swapped.edges[2].child_id = NodeId::new(2);
+        assert!(swapped.validate().is_err(), "siblings must be in preorder");
+    }
+
+    #[test]
+    fn test_flat_validation_rejects_overflow_without_panicking() {
+        let document = wide_document("1-2");
+        let mut broken = document.syntax().clone();
+        broken.nodes[1].edge_range = EdgeRange::new(usize::MAX, 3);
+        assert!(broken.validate().is_err());
+        assert!(broken.parent_edge_record(NodeId::new(2)).is_none());
+    }
+
+    #[test]
+    fn test_document_clones_share_immutable_source_and_tree() {
+        let document = wide_document("1-2");
+        let other = document.clone();
+        assert!(std::ptr::eq(document.source_text(), other.source_text()));
+        assert!(std::ptr::eq(
+            document.tree().root().record(),
+            other.tree().root().record()
+        ));
+        assert!(std::ptr::eq(document.language(), other.language()));
+        drop(document);
+        let expression = other.tree().root().child(0).unwrap();
+        assert_eq!(expression.child(2).unwrap().utf8_text().unwrap(), "2");
+        assert_eq!(expression.field_name_for_child(2), Some("right"));
     }
 
     fn schema_test_grammar() -> Grammar {
@@ -3853,7 +3710,7 @@ mod tests {
             assert!(document.tree().validate_structure().is_ok());
             assert!(document.diagnostics().is_empty());
             let fact = document
-                .language
+                .language()
                 .field_semantics(SymbolId(10), "value")
                 .unwrap();
             assert!(fact.required);
@@ -3897,7 +3754,7 @@ mod tests {
     fn test_validate_fields_rejects_direct_wrong_target() {
         let document = direct_schema_document(vec![schema_leaf(1, 0, 1, "value")]);
         let fact = document
-            .language
+            .language()
             .field_semantics(SymbolId(10), "value")
             .unwrap();
         assert_eq!(fact.target_kinds, vec![SymbolId(11)]);
@@ -3920,7 +3777,7 @@ mod tests {
     fn test_validate_fields_rejects_direct_missing_required() {
         let document = direct_schema_document(Vec::new());
         let fact = document
-            .language
+            .language()
             .field_semantics(SymbolId(10), "value")
             .unwrap();
         assert!(fact.required);
@@ -3940,7 +3797,7 @@ mod tests {
     fn test_validate_fields_rejects_direct_duplicate_single() {
         let document = direct_schema_document(vec![direct_schema_item(0), direct_schema_item(1)]);
         let fact = document
-            .language
+            .language()
             .field_semantics(SymbolId(10), "value")
             .unwrap();
         assert!(!fact.multiple);
@@ -4026,15 +3883,15 @@ mod tests {
     #[test]
     fn test_validate_fields_uses_grammar_owner_despite_visible_alias() {
         let mut document = schema_field_document("value", "value");
-        document.syntax.nodes[1].visible_id = SymbolId(999);
-        document.syntax.nodes[1].alias_symbol_id = Some(SymbolId(999));
+        Arc::make_mut(&mut document.snapshot).syntax.nodes[1].visible_id = SymbolId(999);
+        Arc::make_mut(&mut document.snapshot).syntax.nodes[1].alias_symbol_id = Some(SymbolId(999));
         assert_eq!(document.validate_fields(), Ok(()));
     }
 
     #[test]
     fn test_validate_fields_when_field_parent_unknown_fails() {
         let mut document = schema_field_document("value", "value");
-        document.syntax.edges[0].parent_id = NodeId::new(999);
+        Arc::make_mut(&mut document.snapshot).syntax.edges[0].parent_id = NodeId::new(999);
         assert_eq!(
             document.validate_fields(),
             Err(FieldValidationError::UnknownParent {
@@ -4047,7 +3904,7 @@ mod tests {
     #[test]
     fn test_validate_fields_when_field_id_unknown_to_table_fails() {
         let mut document = schema_field_document("value", "value");
-        document.syntax.edges[0].field_id = FieldId::new(99);
+        Arc::make_mut(&mut document.snapshot).syntax.edges[0].field_id = FieldId::new(99);
 
         assert_eq!(
             document.validate_fields(),

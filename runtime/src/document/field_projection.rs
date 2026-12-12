@@ -74,6 +74,7 @@ impl<'doc> FieldProjectionView<'doc> {
     pub fn nodes(&self, field: &str) -> impl Iterator<Item = ProjectedTarget<'doc>> + 'doc {
         let document = self.document;
         document
+            .snapshot
             .projection
             .fields
             .get(&self.id)
@@ -171,7 +172,7 @@ impl AdzeDocument {
             fields: BTreeMap::new(),
         };
         for node in self
-            .syntax
+            .syntax()
             .nodes
             .iter()
             .enumerate()
@@ -181,7 +182,7 @@ impl AdzeDocument {
                 continue;
             };
             if self
-                .language
+                .language()
                 .field_semantics
                 .get(&record.grammar_id())
                 .is_none_or(BTreeMap::is_empty)
@@ -205,17 +206,18 @@ impl AdzeDocument {
                 .and_then(|owner| project_owner(self, node, owner, direct_certified));
             index.fields.insert(node, result);
         }
-        self.projection = index;
+        std::sync::Arc::make_mut(&mut self.snapshot).projection = index;
     }
     /// Strictly validate fields on one owner using the producer's shared projection.
     ///
     /// This is node-scoped: target nodes retain their own separate validation
     /// obligation. Legacy `validate_fields` continues grant-only validation.
     pub fn validate_fields_strict_at(&self, node: NodeId) -> Result<(), FieldProjectionError> {
-        if !self.projection.available {
+        if !self.snapshot.projection.available {
             return Err(FieldProjectionError::Unavailable { node });
         }
-        self.projection
+        self.snapshot
+            .projection
             .fields
             .get(&node)
             .ok_or(FieldProjectionError::Unavailable { node })?
@@ -264,17 +266,18 @@ fn check_node(
             .tree()
             .node(id)
             .ok_or(FieldProjectionError::Incomplete { node: id })?;
-        let facts = document.language.field_semantics.get(&node.grammar_id());
+        let facts = document.language().field_semantics.get(&node.grammar_id());
         let required = if id == root { required } else { &[] };
         if required.is_empty() && facts.is_none_or(BTreeMap::is_empty) {
             active.remove(&id);
             complete.insert(id);
             continue;
         }
-        if !document.projection.available {
+        if !document.snapshot.projection.available {
             return Err(FieldProjectionError::Unavailable { node: id });
         }
         let fields = document
+            .snapshot
             .projection
             .fields
             .get(&id)
@@ -487,7 +490,7 @@ fn validate_observed_fields(
         .node(node)
         .ok_or(FieldProjectionError::Incomplete { node })?;
     let facts = document
-        .language
+        .language()
         .field_semantics
         .get(&owner.grammar_id())
         .ok_or(FieldProjectionError::Unavailable { node })?;

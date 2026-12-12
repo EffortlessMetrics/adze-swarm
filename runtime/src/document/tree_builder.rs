@@ -1,186 +1,105 @@
-//! Syntax-tree record and edge construction helpers.
-//!
-//! Canonical flat construction uses explicit heap traversal frames so document
-//! building does not consume call-stack depth proportional to tree depth.
-//! Parents and edges derive directly from the selected parse tree; the
-//! construction input is consumed once and no persistent recursive tree is
-//! retained (storage retirement completed under #900b/#860).
+//! Build preorder node records and contiguous outgoing edges without recursion.
 
 use super::diagnostics::is_error_parse_node;
 use super::source_position::SourceLineIndex;
 use super::*;
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
-/// Flat node/edge/parent records built directly from one selected parse tree.
-///
-/// Every child yields exactly one edge, so construction cannot silently drop
-/// structural facts; [`SyntaxTree::validate`] remains the explicit checked
-/// path for corrupted flat records.
-pub(in crate::document) struct FlatTreeBuild {
-    pub(in crate::document) nodes: Vec<NodeRecord>,
-    pub(in crate::document) edges: Vec<EdgeRecord>,
-    pub(in crate::document) parents: Vec<Option<NodeId>>,
-}
-
-pub(in crate::document) fn build_flat_tree(
+pub(super) fn build_flat_tree(
     root: &ParseNode,
     source: &str,
     language: &LanguageMetadata,
     error_count: usize,
-) -> FlatTreeBuild {
+) -> SyntaxTree {
     let positions = SourceLineIndex::new(source);
-
-    // Phase 1: preorder layout on an explicit heap stack. Preorder numbering
-    // guarantees every parent id is smaller than its descendants' ids, so a
-    // single reverse pass later resolves bottom-up error flags.
-    let mut order: Vec<&ParseNode> = Vec::new();
-    let mut parents: Vec<Option<NodeId>> = Vec::new();
-    let mut child_ids: Vec<Vec<NodeId>> = Vec::new();
+    // Keep the first occurrence, just like LanguageMetadata::field_id_for_name.
+    let mut fields = HashMap::with_capacity(language.fields.len());
+    for (field, id) in language
+        .fields
+        .iter()
+        .zip((1..=u16::MAX).filter_map(FieldId::new))
     {
-        let mut stack: Vec<(&ParseNode, Option<NodeId>)> = vec![(root, None)];
-        while let Some((node, parent)) = stack.pop() {
-            let id = NodeId::new(order.len());
-            if let Some(parent_id) = parent {
-                child_ids[parent_id.as_usize()].push(id);
-            }
-            order.push(node);
-            parents.push(parent);
-            child_ids.push(Vec::with_capacity(node.children.len()));
-            for child in node.children.iter().rev() {
-                stack.push((child, Some(id)));
-            }
-            #[cfg(test)]
-            preorder_visits().with(|visits| visits.set(visits.get().saturating_add(1)));
-        }
+        fields.entry(field.as_str()).or_insert(id);
     }
 
-    // Phase 2: node records with point ranges from the single line index.
-    let mut nodes: Vec<NodeRecord> = Vec::with_capacity(order.len());
-    for node in &order {
-        let grammar_id = node.symbol_id;
-        let alias_symbol_id = node.alias_symbol_id;
+    let mut nodes = Vec::new();
+    let mut edges: Vec<EdgeRecord> = Vec::new();
+    let mut links = Vec::new();
+    let mut pending = vec![(root, None::<NonZeroUsize>)];
+    while let Some((node, incoming)) = pending.pop() {
+        #[cfg(test)]
+        PREORDER_VISITS.with(|visits| visits.set(visits.get().saturating_add(1)));
+
+        let id = NodeId::new(nodes.len());
+        if let Some(index) = incoming {
+            edges[index.get() - 1].child_id = id;
+        }
+        let visible_id = node.alias_symbol_id.unwrap_or(node.symbol_id);
+        let kind = language.symbol(visible_id);
+        let error = is_error_parse_node(node);
         nodes.push(NodeRecord {
-            visible_id: alias_symbol_id.unwrap_or(grammar_id),
-            grammar_id,
+            visible_id,
+            grammar_id: node.symbol_id,
             byte_range: node.start_byte..node.end_byte,
             point_range: positions.point_range(node.start_byte..node.end_byte),
-            edge_range: EdgeRange::default(),
-            alias_symbol_id,
-            flags: NodeFlags::default(),
+            edge_range: EdgeRange::new(edges.len(), node.children.len()),
+            alias_symbol_id: node.alias_symbol_id,
+            flags: NodeFlags {
+                named: kind.is_some_and(NodeKind::is_named),
+                visible: kind.is_some_and(NodeKind::is_visible),
+                extra: kind.is_some_and(NodeKind::is_extra),
+                terminal: kind.is_some_and(NodeKind::is_terminal),
+                supertype: kind.is_some_and(NodeKind::is_supertype),
+                error,
+                missing: error && node.start_byte == node.end_byte,
+                has_error: error || (incoming.is_none() && error_count > 0),
+            },
         });
-    }
+        links.push(NodeLinks {
+            incoming,
+            subtree_end: nodes.len(),
+        });
 
-    // Phase 3: contiguous per-parent edges in node-id order.
-    let mut edges: Vec<EdgeRecord> = Vec::new();
-    for (node_id, node) in order.iter().enumerate() {
-        let edge_start = edges.len();
+        // Allocate each parent's edges together. The child fills in its own
+        // preorder id on arrival, after all preceding subtrees have finished.
+        let base = pending.len();
         for (child_index, child) in node.children.iter().enumerate() {
-            let child_id = child_ids[node_id][child_index];
-            let field_id = child
-                .field_name
-                .as_deref()
-                .and_then(|field_name| language.field_id_for_name(field_name));
+            let name = child.field_name.as_deref();
+            let field_id = name.and_then(|name| fields.get(name).copied());
             edges.push(EdgeRecord {
-                parent_id: NodeId::new(node_id),
-                child_id,
+                parent_id: id,
+                child_id: NodeId::new(0), // the root is never an edge target
                 child_index,
                 field_id,
-                unresolved_field_name: child
-                    .field_name
-                    .as_deref()
-                    .filter(|_| field_id.is_none())
-                    .map(Box::from),
+                unresolved_field_name: name.filter(|_| field_id.is_none()).map(Box::from),
             });
+            pending.push((child, NonZeroUsize::new(edges.len())));
         }
-        let edge_len = edges.len() - edge_start;
-        nodes[node_id].edge_range = EdgeRange::new(edge_start, edge_len);
+        pending[base..].reverse();
     }
 
-    // Phase 4: bottom-up error flags in reverse preorder. Preorder numbering
-    // places every descendant after its ancestors, so one reverse pass
-    // resolves child error state before its parents.
-    let mut has_error = vec![false; order.len()];
-    for (node_id, node) in order.iter().enumerate().rev() {
-        let error = is_error_parse_node(node);
-        let missing = node.start_byte == node.end_byte && error;
-        let child_has_error = child_ids[node_id]
-            .iter()
-            .any(|child_id| has_error[child_id.as_usize()]);
-        // Only the build root (element 0) absorbs the ambient error count;
-        // subtree builds pass `error_count == 0` via `collect_node_records`.
-        let node_has_error = error || child_has_error || (node_id == 0 && error_count > 0);
-        has_error[node_id] = node_has_error;
-        let kind = language.symbol(nodes[node_id].visible_id);
-        nodes[node_id].flags = NodeFlags {
-            named: kind.map(NodeKind::is_named).unwrap_or(false),
-            visible: kind.map(NodeKind::is_visible).unwrap_or(false),
-            extra: kind.map(NodeKind::is_extra).unwrap_or(false),
-            terminal: kind.map(NodeKind::is_terminal).unwrap_or(false),
-            supertype: kind.map(NodeKind::is_supertype).unwrap_or(false),
-            error,
-            missing,
-            has_error: node_has_error,
-        };
+    // Outgoing edges follow incoming edges, so each child is complete
+    // before it contributes to its parent in this reverse pass.
+    for edge in edges.iter().rev() {
+        let parent = edge.parent_id.as_usize();
+        let child = edge.child_id.as_usize();
+        links[parent].subtree_end = links[parent].subtree_end.max(links[child].subtree_end);
+        nodes[parent].flags.has_error |= nodes[child].flags.has_error;
     }
-
-    FlatTreeBuild {
+    let tree = SyntaxTree {
+        root_id: NodeId::new(0),
         nodes,
         edges,
-        parents,
-    }
-}
-
-/// Compatibility entry point appending subtree node records to `nodes`.
-///
-/// Returns the subtree root's bottom-up error state. Only document-root calls
-/// (`is_root == true`) absorb the ambient `error_count`; edge/parent tables
-/// are owned by the combined [`build_flat_tree`] path, not by this function.
-///
-/// Test-only until #900 migrates a consumer onto flat records.
-#[cfg(test)]
-pub(in crate::document) fn collect_node_records(
-    node: &ParseNode,
-    source: &str,
-    language: &LanguageMetadata,
-    error_count: usize,
-    is_root: bool,
-    nodes: &mut Vec<NodeRecord>,
-) -> bool {
-    // Subtree builds never absorb the ambient document error count; only the
-    // document root does. Node records carry no ids of their own (identity is
-    // positional), so appending a subtree under an existing prefix stays
-    // consistent; edge/parent tables are owned by the combined flat builder.
-    let effective_error_count = if is_root { error_count } else { 0 };
-    let built = build_flat_tree(node, source, language, effective_error_count);
-    // Every selected tree has a root record, so the first record always exists.
-    let root_has_error = built.nodes[0].flags().has_error();
-    nodes.extend(built.nodes);
-    root_has_error
+        links,
+    };
+    debug_assert_eq!(tree.validate(), Ok(()));
+    tree
 }
 
 #[cfg(test)]
 std::thread_local! {
     static PREORDER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn preorder_visits() -> &'static std::thread::LocalKey<std::cell::Cell<usize>> {
-    &PREORDER_VISITS
-}
-
-#[cfg(test)]
-pub(in crate::document) fn preorder_visit_stats() -> usize {
-    preorder_visits().with(|visits| visits.get())
-}
-
-pub(in crate::document) fn insert_symbol(symbols: &mut Vec<NodeKind>, symbol: NodeKind) {
-    if let Some(existing) = symbols
-        .iter_mut()
-        .find(|existing| existing.symbol_id == symbol.symbol_id)
-    {
-        *existing = symbol;
-    } else {
-        symbols.push(symbol);
-    }
 }
 
 #[cfg(test)]
@@ -240,9 +159,8 @@ mod tests {
             children,
         };
         let language = test_language();
-        let mut records = Vec::new();
         let before = index_build_stats();
-        collect_node_records(&root, &source, &language, 0, true, &mut records);
+        let records = build_flat_tree(&root, &source, &language, 0).nodes;
         let after = index_build_stats();
         assert_eq!(after.0 - before.0, 1, "one index per record-building call");
         assert_eq!(
@@ -282,9 +200,9 @@ mod tests {
             children,
         };
         let language = test_language();
-        let before = preorder_visit_stats();
+        let before = PREORDER_VISITS.get();
         let built = build_flat_tree(&root, &source, &language, 0);
-        let after = preorder_visit_stats();
+        let after = PREORDER_VISITS.get();
         assert_eq!(built.nodes.len(), 33);
         assert_eq!(
             after - before,
@@ -327,8 +245,8 @@ mod tests {
 
         assert_eq!(built.nodes.len(), width + 1);
         assert_eq!(built.edges.len(), width);
-        assert_eq!(built.parents.len(), width + 1);
-        assert_eq!(built.parents[0], None);
+        assert_eq!(built.links.len(), width + 1);
+        assert_eq!(built.parent_id(NodeId::new(0)), None);
         // Root owns one contiguous edge range covering every child in order.
         assert_eq!(
             built.nodes[0].edge_range(),
@@ -340,8 +258,18 @@ mod tests {
             assert_eq!(edge.child_id(), NodeId::new(offset + 1));
             assert_eq!(edge.child_index(), offset);
         }
-        for (node_id, parent) in built.parents.iter().enumerate().skip(1) {
-            assert_eq!(*parent, Some(NodeId::new(0)), "node {node_id}");
+        for node_id in 1..=width {
+            let child = NodeId::new(node_id);
+            assert_eq!(
+                built.parent_id(child),
+                Some(NodeId::new(0)),
+                "node {node_id}"
+            );
+            assert_eq!(
+                built.parent_edge_record(child),
+                Some(&built.edges[node_id - 1])
+            );
+            assert_eq!(built.subtree_range(child), Some(node_id..node_id + 1));
         }
         // Fields survive the flat pass and map to the language field table;
         // aliases survive untouched.
@@ -391,12 +319,13 @@ mod tests {
 
         assert_eq!(built.nodes.len(), DEPTH);
         assert_eq!(built.edges.len(), DEPTH - 1);
-        assert_eq!(built.parents.len(), DEPTH);
+        assert_eq!(built.links.len(), DEPTH);
         for id in 0..DEPTH {
             let record = &built.nodes[id];
             if id + 1 < DEPTH {
                 assert_eq!(record.edge_range(), EdgeRange::new(id, 1), "node {id}");
-                assert_eq!(built.parents[id + 1], Some(NodeId::new(id)));
+                assert_eq!(built.parent_id(NodeId::new(id + 1)), Some(NodeId::new(id)));
+                assert_eq!(built.subtree_range(NodeId::new(id)), Some(id..DEPTH));
                 assert_eq!(built.edges[id].child_id(), NodeId::new(id + 1));
             } else {
                 assert!(record.edge_range().is_empty(), "deep leaf");
@@ -441,5 +370,62 @@ mod tests {
         assert!(built.nodes[0].flags().has_error(), "root");
         assert!(!built.nodes[3].flags().has_error(), "clean sibling");
         assert!(built.nodes[0].flags().has_error(), "flat root flag");
+    }
+
+    // The oracle walks the original, bounded tree directly and never reads
+    // the builder's work list, links or child offsets to derive expectations.
+    fn verify_preorder(input: &ParseNode, tree: &SyntaxTree, index: usize) -> (usize, bool) {
+        let id = NodeId::new(index);
+        let record = tree.node_record(id).unwrap();
+        assert_eq!(record.grammar_id(), input.symbol_id);
+        assert_eq!(record.alias_symbol_id(), input.alias_symbol_id);
+        assert_eq!(record.edge_range().len(), input.children.len());
+        let mut next = index + 1;
+        let mut has_error = input.symbol_id == SymbolId(0);
+        let mut previous = None;
+        for (slot, child) in input.children.iter().enumerate() {
+            let expected = NodeId::new(next);
+            assert_eq!(tree.child_id(id, slot), Some(expected));
+            assert_eq!(tree.parent_id(expected), Some(id));
+            assert_eq!(tree.prev_sibling_id(expected), previous);
+            if let Some(prev) = previous {
+                assert_eq!(tree.next_sibling_id(prev), Some(expected));
+            }
+            previous = Some(expected);
+            let (end, error) = verify_preorder(child, tree, next);
+            next = end;
+            has_error |= error;
+        }
+        if let Some(last) = previous {
+            assert_eq!(tree.next_sibling_id(last), None);
+        }
+        assert_eq!(tree.subtree_range(id), Some(index..next));
+        assert_eq!(record.flags().has_error(), has_error);
+        (next, has_error)
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn test_flat_tree_matches_recursive_oracle_on_mixed_shapes(
+            choices in proptest::collection::vec((0usize..128, 0u16..9, proptest::bool::ANY), 0..128)
+        ) {
+            // Build a tree by assigning each child to an earlier parent.
+            // Identical source positions cannot be used to identify nodes.
+            let mut nodes = vec![leaf(1, 0, 0)];
+            for &(_, symbol, alias) in &choices {
+                let mut node = leaf(symbol, 0, 0);
+                node.alias_symbol_id = alias.then_some(SymbolId(9));
+                nodes.push(node);
+            }
+            for (parent, _, _) in choices.into_iter().rev() {
+                let child = nodes.pop().unwrap();
+                let parent = parent % nodes.len();
+                nodes[parent].children.push(child);
+            }
+            let root = nodes.pop().unwrap();
+            let tree = build_flat_tree(&root, "", &test_language(), 0);
+            assert_eq!(tree.validate(), Ok(()));
+            assert_eq!(verify_preorder(&root, &tree, 0).0, tree.node_count());
+        }
     }
 }

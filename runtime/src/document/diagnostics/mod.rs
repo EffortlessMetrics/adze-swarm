@@ -7,7 +7,7 @@ mod spans;
 
 pub(in crate::document) use node_matching::is_error_parse_node;
 use node_matching::related_nodes_for_diagnostic;
-use spans::first_error_span;
+use spans::first_error_record;
 
 pub(super) fn build_diagnostics(
     tree: &SyntaxTree,
@@ -18,15 +18,19 @@ pub(super) fn build_diagnostics(
         return Vec::new();
     }
 
-    let root_range = tree
-        .node_record(tree.root_id())
-        .map(|record| record.byte_range())
-        .unwrap_or(0..source.len());
-    let root_start = root_range.start;
-    let span = first_error_span(tree).unwrap_or(root_range);
+    let root = tree.node_record(tree.root_id());
+    let root_start = root.map_or(0, |node| node.byte_range().start);
+    let selected = first_error_record(tree).or(root);
+    let span = selected.map_or(0..source.len(), NodeRecord::byte_range);
     let start_byte = span.start.min(source.len());
     let end_byte = span.end.min(source.len()).max(start_byte);
-    let point_range = PointRange::from_byte_range(source, start_byte..end_byte);
+    let mut point_range = selected.map_or_else(
+        || PointRange::from_byte_range(source, start_byte..end_byte),
+        NodeRecord::point_range,
+    );
+    if span.end < span.start {
+        point_range.end = point_range.start;
+    }
 
     // A zero-width error span at the source end is an EOF failure only when
     // a real tree covers the preceding source (or the source is empty). A

@@ -6,7 +6,7 @@
 //! This module provides a compatibility layer that mimics the Tree-sitter API,
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
-use crate::document::{AdzeDocument, NodeId, SourceLineIndex};
+use crate::document::{AdzeDocument, DocumentPoint, NodeId};
 use crate::parser_v4::Parser as CoreParser;
 use crate::pure_incremental::Edit as CoreEdit;
 use crate::pure_parser;
@@ -17,42 +17,20 @@ use std::sync::Arc;
 
 mod tree_cursor_nav;
 
-/// Document-backed tree state for the ts_compat layer.
-///
-/// The selected tree is the owning [`AdzeDocument`]'s canonical flat records
-/// (no cloned recursive tree, no root-pointer searches); `positions` is the
-/// single line index for point lookups. `Tree::from_document` clones the
-/// source document once per parse into a shared `Arc`, replacing the old
-/// recursive-root and source-byte clones; cloned trees share one store.
-#[derive(Clone, Debug)]
-pub(crate) struct OwnedCoreTree {
-    /// Shared owning parse document with canonical flat node/edge records.
-    pub document: Arc<AdzeDocument>,
-    /// Immutable line index shared by cloned trees for point lookups.
-    pub positions: Arc<SourceLineIndex>,
-}
-
-impl OwnedCoreTree {
-    /// Get the root symbol ID (grammar identity, ignoring aliases).
-    pub(crate) fn root_kind(&self) -> u16 {
-        self.document
-            .syntax()
-            .node_record(self.document.syntax().root_id())
-            .map(|record| record.grammar_id().0)
-            .unwrap_or(0)
-    }
-
-    /// Get the error count
-    pub(crate) fn error_count(&self) -> usize {
-        self.document.metadata().error_count
-    }
-}
-
 /// A position in a document, identified by row and column.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Point {
     pub row: u32,
     pub column: u32,
+}
+
+impl From<DocumentPoint> for Point {
+    fn from(value: DocumentPoint) -> Self {
+        Self {
+            row: value.row,
+            column: value.column,
+        }
+    }
 }
 
 impl From<(u32, u32)> for Point {
@@ -266,12 +244,13 @@ impl Parser {
 
     /// Set the language for this parser.
     pub fn set_language(&mut self, lang: Arc<Language>) -> Result<(), String> {
-        self.lang = Some(Arc::clone(&lang));
-        self.core = Some(CoreParser::new(
-            lang.grammar.clone(),
-            lang.table.clone(),
-            lang.name.clone(),
-        ));
+        // Generated languages take the native document path. Building a
+        // second parser would clone a table and grammar that are never used.
+        self.core = lang
+            .ts_language
+            .is_none()
+            .then(|| CoreParser::new(lang.grammar.clone(), lang.table.clone(), lang.name.clone()));
+        self.lang = Some(lang);
         Ok(())
     }
 
@@ -316,7 +295,7 @@ impl Default for Parser {
 /// A parsed syntax tree.
 #[derive(Clone, Debug)]
 pub struct Tree {
-    pub(crate) core: OwnedCoreTree,
+    document: AdzeDocument,
     pub(crate) last_edit: Option<CoreEdit>,
     pub(crate) language: Arc<Language>,
 }
@@ -324,18 +303,11 @@ pub struct Tree {
 impl Tree {
     /// Build a Tree-sitter-compatible tree from a native parse document.
     ///
-    /// Clones the source document once into a shared [`Arc`] (replacing the
-    /// old recursive-root and source-byte clones) and builds one line index
-    /// shared by every node in this tree. The single clone is forced by the
-    /// `&AdzeDocument` parameter; keeping the `&` preserves the public
-    /// signature (revisit under #871 if facade ownership changes). Cloning the
-    /// resulting [`Tree`] shares the same document store without copying it.
+    /// The adapter shares the immutable document snapshot, including byte and
+    /// point ranges. It remains usable after the original handle is dropped.
     pub fn from_document(language: Arc<Language>, document: &AdzeDocument) -> Self {
         Self {
-            core: OwnedCoreTree {
-                positions: Arc::new(SourceLineIndex::new(document.source_text())),
-                document: Arc::new(document.clone()),
-            },
+            document: document.clone(),
             last_edit: None,
             language,
         }
@@ -356,12 +328,12 @@ impl Tree {
 
     /// Get the root node of this tree.
     pub fn root_node(&self) -> Node<'_> {
-        Node::new(self, self.core.document.syntax().root_id())
+        Node::new(self, self.document.syntax().root_id())
     }
 
     /// Get the root kind as a string.
     pub fn root_kind(&self) -> &str {
-        self.kind_for_symbol(self.core.root_kind())
+        self.kind_for_symbol(self.root_node().kind_id())
     }
 
     fn kind_for_symbol(&self, sym: u16) -> &str {
@@ -390,18 +362,14 @@ impl Tree {
         "unknown"
     }
 
-    fn visible_symbol_for_id(&self, alias: Option<adze_ir::SymbolId>, symbol: u16) -> u16 {
-        alias.unwrap_or(adze_ir::SymbolId(symbol)).0
-    }
-
     /// Get the number of errors in this tree.
     pub fn error_count(&self) -> usize {
-        self.core.error_count()
+        self.document.metadata().error_count
     }
 
-    /// Check if the tree has errors.
+    /// Include errors in the selected tree even without a parser event count.
     pub fn has_errors(&self) -> bool {
-        self.error_count() > 0
+        self.document.tree().has_errors()
     }
 }
 
@@ -421,28 +389,19 @@ impl<'a> Node<'a> {
     }
 
     fn record(&self) -> Option<&'a crate::document::NodeRecord> {
-        self.tree.core.document.syntax().node_record(self.id)
-    }
-
-    fn point_for(&self, byte: usize) -> Point {
-        let point = self.tree.core.positions.point(byte);
-        Point {
-            row: point.row,
-            column: point.column,
-        }
+        self.tree.document.syntax().node_record(self.id)
     }
 
     fn child_id(&self, index: usize) -> Option<NodeId> {
-        self.tree.core.document.syntax().child_id(self.id, index)
+        self.tree.document.syntax().child_id(self.id, index)
     }
 
     fn parent_id(&self) -> Option<NodeId> {
-        self.tree.core.document.syntax().parent_id(self.id)
+        self.tree.document.syntax().parent_id(self.id)
     }
 
     fn edge_child_index(&self) -> Option<usize> {
         self.tree
-            .core
             .document
             .syntax()
             .parent_edge_record(self.id)
@@ -451,14 +410,9 @@ impl<'a> Node<'a> {
 
     fn field_name_for_id(&self, field_id: crate::document::FieldId) -> Option<&'a str> {
         self.tree
-            .core
             .document
             .language()
             .field_name_for_id(field_id.get())
-    }
-
-    fn point_le(left: Point, right: Point) -> bool {
-        left.row < right.row || (left.row == right.row && left.column <= right.column)
     }
 
     /// Get the language that was used to parse this node's tree.
@@ -468,12 +422,7 @@ impl<'a> Node<'a> {
 
     /// Get the kind of this node as a string.
     pub fn kind(&self) -> &str {
-        let (alias, visible) = self
-            .record()
-            .map(|record| (record.alias_symbol_id(), record.visible_id().0))
-            .unwrap_or((None, 0));
-        self.tree
-            .kind_for_symbol(self.tree.visible_symbol_for_id(alias, visible))
+        self.tree.kind_for_symbol(self.kind_id())
     }
 
     /// Get this node's kind as a numerical symbol id.
@@ -517,12 +466,16 @@ impl<'a> Node<'a> {
 
     /// Get the start position of this node.
     pub fn start_position(&self) -> Point {
-        self.point_for(self.start_byte())
+        self.record()
+            .map(|record| record.point_range().start.into())
+            .unwrap_or_default()
     }
 
     /// Get the end position of this node.
     pub fn end_position(&self) -> Point {
-        self.point_for(self.end_byte())
+        self.record()
+            .map(|record| record.point_range().end.into())
+            .unwrap_or_default()
     }
 
     /// Get the full byte and point range of this node.
@@ -544,21 +497,11 @@ impl<'a> Node<'a> {
 
     /// Get this node's descendant count, including the node itself.
     pub fn descendant_count(&self) -> usize {
-        let syntax = self.tree.core.document.syntax();
-        let mut count = 0;
-        let mut stack = vec![self.id];
-        while let Some(node_id) = stack.pop() {
-            let Some(record) = syntax.node_record(node_id) else {
-                continue;
-            };
-            count += 1;
-            for offset in (0..record.edge_range().len()).rev() {
-                if let Some(child_id) = syntax.child_id(node_id, offset) {
-                    stack.push(child_id);
-                }
-            }
-        }
-        count
+        self.tree
+            .document
+            .syntax()
+            .subtree_range(self.id)
+            .map_or(0, |range| range.len())
     }
 
     /// Get a child by index.
@@ -568,7 +511,7 @@ impl<'a> Node<'a> {
 
     /// Get this node's first child that contains or starts after the given byte.
     pub fn first_child_for_byte(&self, byte: usize) -> Option<Node<'a>> {
-        let syntax = self.tree.core.document.syntax();
+        let syntax = self.tree.document.syntax();
         (0..self.child_count()).find_map(|index| {
             let child_id = syntax.child_id(self.id, index)?;
             let record = syntax.node_record(child_id)?;
@@ -578,7 +521,7 @@ impl<'a> Node<'a> {
 
     /// Get this node's first named child that contains or starts after the given byte.
     pub fn first_named_child_for_byte(&self, byte: usize) -> Option<Node<'a>> {
-        let syntax = self.tree.core.document.syntax();
+        let syntax = self.tree.document.syntax();
         (0..self.child_count()).find_map(|index| {
             let child_id = syntax.child_id(self.id, index)?;
             let child = Node::new(self.tree, child_id);
@@ -594,16 +537,14 @@ impl<'a> Node<'a> {
 
     /// Get this node's next sibling, if any.
     pub fn next_sibling(&self) -> Option<Node<'a>> {
-        let parent = self.parent()?;
-        let next_index = self.edge_child_index()? + 1;
-        parent.child(next_index)
+        let id = self.tree.document.syntax().next_sibling_id(self.id)?;
+        Some(Node::new(self.tree, id))
     }
 
     /// Get this node's previous sibling, if any.
     pub fn prev_sibling(&self) -> Option<Node<'a>> {
-        let parent = self.parent()?;
-        let prev_index = self.edge_child_index()?.checked_sub(1)?;
-        parent.child(prev_index)
+        let id = self.tree.document.syntax().prev_sibling_id(self.id)?;
+        Some(Node::new(self.tree, id))
     }
 
     /// Check if this node is named after applying alias-visible identity.
@@ -657,139 +598,61 @@ impl<'a> Node<'a> {
             .nth(index)
     }
 
-    fn contains_byte_range(&self, start_byte: usize, end_byte: usize) -> bool {
-        start_byte <= end_byte && self.start_byte() <= start_byte && end_byte <= self.end_byte()
-    }
-
     /// Get the smallest descendant that contains the given byte range.
-    pub fn descendant_for_byte_range(
-        &self,
-        start_byte: usize,
-        end_byte: usize,
-    ) -> Option<Node<'a>> {
-        if !self.contains_byte_range(start_byte, end_byte) {
-            return None;
-        }
-
-        let mut current = *self;
-        loop {
-            let mut descended = false;
-            for index in 0..current.child_count() {
-                let Some(child) = current.child(index) else {
-                    continue;
-                };
-                if child.contains_byte_range(start_byte, end_byte) {
-                    current = child;
-                    descended = true;
-                    break;
-                }
-            }
-            if !descended {
-                return Some(current);
-            }
-        }
+    pub fn descendant_for_byte_range(&self, start: usize, end: usize) -> Option<Node<'a>> {
+        self.deepest_containing(false, start, end, Self::byte_range)
     }
 
     /// Get the smallest named descendant that contains the given byte range.
-    pub fn named_descendant_for_byte_range(
-        &self,
-        start_byte: usize,
-        end_byte: usize,
-    ) -> Option<Node<'a>> {
-        if !self.contains_byte_range(start_byte, end_byte) {
-            return None;
-        }
-
-        // Deepest named node on the first-containing-child chain; a level
-        // with no containing child stops the descent.
-        let mut best = None;
-        let mut current = *self;
-        loop {
-            if current.is_named() {
-                best = Some(current);
-            }
-            let mut next = None;
-            for index in 0..current.child_count() {
-                if let Some(child) = current.child(index)
-                    && child.contains_byte_range(start_byte, end_byte)
-                {
-                    next = Some(child);
-                    break;
-                }
-            }
-            match next {
-                Some(child) => current = child,
-                None => return best,
-            }
-        }
+    pub fn named_descendant_for_byte_range(&self, start: usize, end: usize) -> Option<Node<'a>> {
+        self.deepest_containing(true, start, end, Self::byte_range)
     }
 
-    fn contains_point_range(&self, start_point: Point, end_point: Point) -> bool {
-        Self::point_le(start_point, end_point)
-            && Self::point_le(self.start_position(), start_point)
-            && Self::point_le(end_point, self.end_position())
+    fn point_range(&self) -> std::ops::Range<Point> {
+        self.start_position()..self.end_position()
     }
 
     /// Get the smallest descendant that contains the given point range.
-    pub fn descendant_for_point_range(
-        &self,
-        start_point: Point,
-        end_point: Point,
-    ) -> Option<Node<'a>> {
-        if !self.contains_point_range(start_point, end_point) {
-            return None;
-        }
-
-        let mut current = *self;
-        loop {
-            let mut descended = false;
-            for index in 0..current.child_count() {
-                let Some(child) = current.child(index) else {
-                    continue;
-                };
-                if child.contains_point_range(start_point, end_point) {
-                    current = child;
-                    descended = true;
-                    break;
-                }
-            }
-            if !descended {
-                return Some(current);
-            }
-        }
+    pub fn descendant_for_point_range(&self, start: Point, end: Point) -> Option<Node<'a>> {
+        self.deepest_containing(false, start, end, Self::point_range)
     }
 
     /// Get the smallest named descendant that contains the given point range.
-    pub fn named_descendant_for_point_range(
+    pub fn named_descendant_for_point_range(&self, start: Point, end: Point) -> Option<Node<'a>> {
+        self.deepest_containing(true, start, end, Self::point_range)
+    }
+
+    fn deepest_containing<P: Ord>(
         &self,
-        start_point: Point,
-        end_point: Point,
-    ) -> Option<Node<'a>> {
-        if !self.contains_point_range(start_point, end_point) {
+        named_only: bool,
+        start: P,
+        end: P,
+        range: impl Fn(&Self) -> std::ops::Range<P>,
+    ) -> Option<Self> {
+        let bounds = range(self);
+        if end < start || start < bounds.start || end > bounds.end {
             return None;
         }
-
-        // Deepest named node on the first-containing-child chain.
+        let mut current = Some(*self);
         let mut best = None;
-        let mut current = *self;
-        loop {
-            if current.is_named() {
-                best = Some(current);
+        while let Some(node) = current {
+            // An anonymous node may still have a named descendant.
+            if !named_only || node.is_named() {
+                best = Some(node);
             }
-            let mut next = None;
-            for index in 0..current.child_count() {
-                if let Some(child) = current.child(index)
-                    && child.contains_point_range(start_point, end_point)
-                {
-                    next = Some(child);
-                    break;
-                }
-            }
-            match next {
-                Some(child) => current = child,
-                None => return best,
-            }
+            current = (0..node.child_count())
+                .filter_map(|i| node.child(i))
+                .find(|child| {
+                    let span = range(child);
+                    // At a boundary, skip the preceding nonempty child.
+                    // An empty child at that position (e.g. missing at EOF)
+                    // is itself a match.
+                    span.start <= start
+                        && end <= span.end
+                        && (start < span.end || span.start == span.end)
+                });
         }
+        best
     }
 
     /// Get this node's next named sibling, skipping anonymous siblings.
@@ -815,11 +678,32 @@ impl<'a> Node<'a> {
     /// Convert this node and its named descendants to a Tree-sitter-style S-expression.
     pub fn to_sexp(&self) -> String {
         let mut result = String::new();
-        self.write_sexp(&mut result);
+        self.write_sexp_head(&mut result);
+        let syntax = self.tree.document.syntax();
+        let mut stack = vec![(self.id, 0)];
+        while let Some((parent, index)) = stack.last_mut() {
+            let Some(edge) = syntax.child_edge_record(*parent, *index) else {
+                result.push(')');
+                stack.pop();
+                continue;
+            };
+            *index += 1;
+            let child = Node::new(self.tree, edge.child_id());
+            if !child.is_named() && !child.is_error() {
+                continue;
+            }
+            result.push(' ');
+            if let Some(field) = edge.field_id().and_then(|id| self.field_name_for_id(id)) {
+                result.push_str(field);
+                result.push_str(": ");
+            }
+            child.write_sexp_head(&mut result);
+            stack.push((child.id, 0));
+        }
         result
     }
 
-    fn write_sexp(&self, result: &mut String) {
+    fn write_sexp_head(&self, result: &mut String) {
         result.push('(');
         if self.is_missing() {
             result.push_str("MISSING");
@@ -828,30 +712,6 @@ impl<'a> Node<'a> {
         } else {
             result.push_str(self.kind());
         }
-
-        let syntax = self.tree.core.document.syntax();
-        for index in 0..self.child_count() {
-            let Some(child_id) = syntax.child_id(self.id, index) else {
-                continue;
-            };
-            let child_node = Node::new(self.tree, child_id);
-            if !child_node.is_named() && !child_node.is_error() {
-                continue;
-            }
-
-            result.push(' ');
-            if let Some(field_name) = syntax
-                .parent_edge_record(child_id)
-                .and_then(|edge| edge.field_id())
-                .and_then(|field_id| self.field_name_for_id(field_id))
-            {
-                result.push_str(field_name);
-                result.push_str(": ");
-            }
-            child_node.write_sexp(result);
-        }
-
-        result.push(')');
     }
 
     /// Create a cursor rooted at this node.
@@ -862,7 +722,6 @@ impl<'a> Node<'a> {
     /// Get the field name attached to this node's edge from its parent.
     pub fn field_name(&self) -> Option<&str> {
         self.tree
-            .core
             .document
             .syntax()
             .parent_edge_record(self.id)
@@ -872,14 +731,12 @@ impl<'a> Node<'a> {
 
     /// Get the field name for a child edge by child index.
     pub fn field_name_for_child(&self, index: usize) -> Option<&str> {
-        let child_id = self.child_id(index)?;
-        self.tree
-            .core
+        let edge = self
+            .tree
             .document
             .syntax()
-            .parent_edge_record(child_id)
-            .and_then(|edge| edge.field_id())
-            .and_then(|field_id| self.field_name_for_id(field_id))
+            .child_edge_record(self.id, index)?;
+        self.field_name_for_id(edge.field_id()?)
     }
 
     /// Get the nonzero Tree-sitter-style field id for a child edge by child index.
@@ -890,13 +747,11 @@ impl<'a> Node<'a> {
 
     /// Get the first child attached through the given field name.
     pub fn child_by_field_name(&self, field_name: &str) -> Option<Node<'a>> {
-        let syntax = self.tree.core.document.syntax();
+        let syntax = self.tree.document.syntax();
         (0..self.child_count()).find_map(|index| {
-            let child_id = syntax.child_id(self.id, index)?;
-            let edge = syntax.parent_edge_record(child_id)?;
-            let edge_field = edge.field_id()?;
-            (self.field_name_for_id(edge_field) == Some(field_name))
-                .then(|| Node::new(self.tree, child_id))
+            let edge = syntax.child_edge_record(self.id, index)?;
+            (self.field_name_for_id(edge.field_id()?) == Some(field_name))
+                .then(|| Node::new(self.tree, edge.child_id()))
         })
     }
 
@@ -909,18 +764,13 @@ impl<'a> Node<'a> {
     /// Check if this node is an error node.
     pub fn is_error(&self) -> bool {
         self.record()
-            .map(|record| record.grammar_id().0 == 0 && record.edge_range().is_empty())
-            .unwrap_or(false)
+            .is_some_and(|record| record.flags().is_error())
     }
 
     /// Check if this node is missing (was expected but not found).
     pub fn is_missing(&self) -> bool {
         self.record()
-            .map(|record| {
-                let range = record.byte_range();
-                range.start == range.end && self.is_error()
-            })
-            .unwrap_or(false)
+            .is_some_and(|record| record.flags().is_missing())
     }
 
     /// Check if this node or any descendant is an error node.
@@ -976,7 +826,7 @@ impl<'a> TreeCursor<'a> {
     }
 
     fn syntax(&self) -> &'a crate::document::SyntaxTree {
-        self.tree.core.document.syntax()
+        self.tree.document.syntax()
     }
 
     /// Get the cursor's current node.
@@ -1010,40 +860,28 @@ impl<'a> TreeCursor<'a> {
     pub fn goto_descendant(&mut self, descendant_index: usize) {
         let root = self.cursor_root();
         let syntax = self.syntax();
-        // Preorder flat ids are dense: the index is an offset from the root.
-        let target = NodeId::new(root.as_usize().saturating_add(descendant_index));
-        if syntax.node_record(target).is_none() {
+        let Some(range) = syntax.subtree_range(root) else {
+            return;
+        };
+        if descendant_index >= range.len() {
             return;
         }
-        // Confirm the target descends from the cursor root by walking up.
-        let mut chain = vec![target];
-        let mut probe = target;
-        while probe != root {
-            let Some(parent) = syntax.parent_id(probe) else {
+        let target = NodeId::new(range.start + descendant_index);
+        let mut path = Vec::new();
+        let mut current = target;
+        while current != root {
+            let Some(edge) = syntax.parent_edge_record(current) else {
                 return;
             };
-            probe = parent;
-            chain.push(probe);
-        }
-        chain.pop();
-        let mut parents = Vec::with_capacity(chain.len());
-        let mut current = root;
-        for descendant in chain.iter().rev() {
-            let Some(edge) = syntax.parent_edge_record(*descendant) else {
-                return;
-            };
-            if edge.parent_id() != current {
-                return;
-            }
-            parents.push(CursorFrame {
+            current = edge.parent_id();
+            path.push(CursorFrame {
                 node: current,
                 child_index: edge.child_index(),
             });
-            current = *descendant;
         }
-
-        self.current = current;
-        self.parents = parents;
+        path.reverse();
+        self.current = target;
+        self.parents = path;
     }
 
     /// Move to the first child of the current node.
@@ -1101,10 +939,6 @@ impl<'a> TreeCursor<'a> {
         Some(child_index)
     }
 
-    fn point_gt(left: Point, right: Point) -> bool {
-        left.row > right.row || (left.row == right.row && left.column > right.column)
-    }
-
     /// Move to the first child that contains or starts after the given point.
     pub fn goto_first_child_for_point(&mut self, point: Point) -> Option<usize> {
         let syntax = self.syntax();
@@ -1112,19 +946,9 @@ impl<'a> TreeCursor<'a> {
         let record = syntax.node_record(current)?;
         let child_index = (0..record.edge_range().len()).find(|index| {
             syntax.child_id(current, *index).is_some_and(|child| {
-                let end = self.tree.core.positions.point(
-                    syntax
-                        .node_record(child)
-                        .map(|record| record.byte_range().end)
-                        .unwrap_or(0),
-                );
-                Self::point_gt(
-                    Point {
-                        row: end.row,
-                        column: end.column,
-                    },
-                    point,
-                )
+                syntax
+                    .node_record(child)
+                    .is_some_and(|record| Point::from(record.point_range().end) > point)
             })
         })?;
         let child = syntax.child_id(current, child_index)?;
@@ -1163,7 +987,7 @@ impl<'a> TreeCursor<'a> {
             return None;
         }
 
-        let document = &self.tree.core.document;
+        let document = &self.tree.document;
         document
             .syntax()
             .parent_edge_record(self.current)
@@ -1275,13 +1099,79 @@ mod tests {
     }
 
     #[test]
+    fn test_adapter_reuses_native_points_without_indexing_source_again() {
+        let language = empty_parse_table_language();
+        let source = "α\r\n漢";
+        let doc = AdzeDocument::from_parse_result(
+            source,
+            branch_node(1, 0, 7, vec![parse_node(2, 4, 7)]),
+            0,
+            &language.name,
+            &language.grammar,
+            &language.table,
+        );
+        let before = crate::document::index_build_stats();
+        let tree = Tree::from_document(language, &doc);
+        let child = tree.root_node().child(0).unwrap();
+        assert_eq!(child.start_position(), Point { row: 1, column: 0 });
+        assert_eq!(child.end_position(), Point { row: 1, column: 3 });
+        let mut cursor = tree.root_node().walk();
+        assert_eq!(
+            cursor.goto_first_child_for_point(Point { row: 1, column: 1 }),
+            Some(0)
+        );
+        assert_eq!(crate::document::index_build_stats(), before);
+        assert!(std::ptr::eq(
+            doc.tree().root().record(),
+            tree.root_node().record().unwrap()
+        ));
+    }
+
+    #[test]
+    fn test_deep_sexp_renders_each_node_on_a_small_stack() {
+        const DEPTH: usize = 16_384;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let mut root = parse_node(1, 0, 1);
+                for _ in 1..DEPTH {
+                    root = branch_node(1, 0, 1, vec![root]);
+                }
+                let tree = compat_tree(root, "x", 0);
+                let root = tree.root_node();
+                assert_eq!(root.descendant_count(), DEPTH);
+                assert_eq!(
+                    root.to_sexp(),
+                    format!(
+                        "{}(unknown){}",
+                        "(unknown ".repeat(DEPTH - 1),
+                        ")".repeat(DEPTH - 1)
+                    )
+                );
+                let mut cursor = root.walk();
+                cursor.goto_descendant(DEPTH - 1);
+                assert_eq!(cursor.depth(), DEPTH - 1);
+                assert_eq!(cursor.node().descendant_count(), 1);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn tree_clone_shares_single_document_store() {
         let tree = nested_compat_tree();
         let shared = tree.clone();
 
         // Cloned trees read one canonical document store: no second tree copy.
-        assert!(Arc::ptr_eq(&tree.core.document, &shared.core.document));
-        assert!(Arc::ptr_eq(&tree.core.positions, &shared.core.positions));
+        assert!(std::ptr::eq(
+            tree.document.syntax(),
+            shared.document.syntax()
+        ));
+        assert!(std::ptr::eq(
+            tree.document.source_text(),
+            shared.document.source_text()
+        ));
 
         // Nodes resolved through either view read identical canonical records.
         let (root, shared_root) = (tree.root_node(), shared.root_node());
@@ -1309,7 +1199,7 @@ mod tests {
     }
 
     #[test]
-    fn test_multiline_tree_clone_shares_index_and_preserves_points() {
+    fn test_multiline_tree_clone_shares_storage_and_preserves_points() {
         let source = "α\nbeta\nγ";
         let root = branch_node(
             1,
@@ -1323,8 +1213,14 @@ mod tests {
         );
         let tree = compat_tree(root, source, 0);
         let shared = tree.clone();
-        assert!(Arc::ptr_eq(&tree.core.positions, &shared.core.positions));
-        assert!(Arc::ptr_eq(&tree.core.document, &shared.core.document));
+        assert!(std::ptr::eq(
+            tree.document.source_text(),
+            shared.document.source_text()
+        ));
+        assert!(std::ptr::eq(
+            tree.document.syntax(),
+            shared.document.syntax()
+        ));
         drop(tree);
 
         let last = shared.root_node().child(2).expect("last line exists");
@@ -1396,10 +1292,10 @@ mod tests {
         let new_source = "incrementally updated";
 
         let reparsed = parser.parse(new_source, Some(&old_tree)).unwrap();
-        assert_eq!(reparsed.core.document.source_bytes(), new_source.as_bytes());
+        assert_eq!(reparsed.document.source_bytes(), new_source.as_bytes());
         assert_ne!(
-            reparsed.core.document.source_bytes(),
-            old_tree.core.document.source_bytes()
+            reparsed.document.source_bytes(),
+            old_tree.document.source_bytes()
         );
     }
 
@@ -1427,6 +1323,11 @@ mod tests {
         };
         let tree = compat_tree(root, "x", 0);
 
+        assert_eq!(tree.error_count(), 0, "no ambient errors were supplied");
+        assert!(
+            tree.has_errors(),
+            "the selected tree still contains a missing node"
+        );
         let root = tree.root_node();
         let child = root.child(0).expect("root should expose error child");
 
@@ -1435,6 +1336,42 @@ mod tests {
         assert!(child.is_error());
         assert!(child.is_missing());
         assert!(child.has_error());
+    }
+
+    #[test]
+    fn test_error_node_with_children_uses_document_flags() {
+        let root = branch_node(0, 0, 1, vec![parse_node(4, 0, 1)]);
+        let tree = compat_tree(root, "x", 1);
+        let node = tree.root_node();
+        assert!(node.is_error());
+        assert!(node.has_error());
+        assert!(!node.is_missing());
+        assert!(!node.child(0).unwrap().is_error());
+        assert_eq!(node.to_sexp(), "(ERROR (unknown))");
+    }
+
+    #[test]
+    fn test_empty_ranges_find_right_child_and_eof_missing_in_bytes_and_points() {
+        let root = branch_node(
+            1,
+            0,
+            5,
+            vec![
+                parse_node(2, 0, 3),
+                parse_node(3, 3, 5),
+                parse_node(0, 5, 5),
+            ],
+        );
+        let tree = compat_tree(root, "α\nβ", 1);
+        let node = tree.root_node();
+        for (byte, column, expected) in [(3, 0, 3), (5, 2, 0)] {
+            let point = Point { row: 1, column };
+            let by_byte = node.descendant_for_byte_range(byte, byte).unwrap();
+            let by_point = node.descendant_for_point_range(point, point).unwrap();
+            assert_eq!(by_byte.kind_id(), expected);
+            assert_eq!(by_point.id, by_byte.id);
+        }
+        assert_eq!(node.descendant_for_byte_range(0, 3).unwrap().kind_id(), 2);
     }
 
     #[test]
