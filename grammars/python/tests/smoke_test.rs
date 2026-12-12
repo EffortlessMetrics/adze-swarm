@@ -58,6 +58,10 @@ fn test_python_decimal_and_line_ending_forms() {
         "x = 1\ny = 2\n",
         "def hello():\n\tpass\n",
         "f(1, 2)\n",
+        "f()\n",
+        "f( )\n",
+        "f(  1, 2  )\n",
+        "def hello(  ):\n    pass\n",
     ] {
         let root = adze_python::parse(source)
             .unwrap_or_else(|e| panic!("{source:?} must parse cleanly: {e}"));

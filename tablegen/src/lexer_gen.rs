@@ -1211,6 +1211,8 @@ mod unicode_candidate_tests {
             (r"[a-z_]+", BytePattern::LowerWord),
             (r"[a-zA-Z0-9]", BytePattern::Alphanumeric),
             (r#""[^"]*""#, BytePattern::PlainQuoted),
+            (r#""[^"]*"|'[^']*'"#, BytePattern::EitherPlainQuote),
+            (r"\d+(?:\.\d+)?", BytePattern::Fraction { required: false }),
             (r"#[^\r\n]*", BytePattern::Line(b"#")),
             (r"[#;][^\n\r]*", BytePattern::Line(b"#;")),
             (r"[^\n\r]+", BytePattern::Line(b"")),
@@ -1335,6 +1337,11 @@ mod unicode_candidate_tests {
             reason.contains("[0-9a-f]+(-[0-9a-f]+)*"),
             "reason must name the offending pattern: {reason}"
         );
+        for empty in [r"\s*", r"[ \t]*"] {
+            let token = TokenPattern::Regex(empty.into());
+            assert!(unsupported_pattern_reason(&token, false).is_some());
+            assert!(pattern_to_candidate(&token, false).is_none());
+        }
         // Supported patterns carry no reason.
         assert!(
             unsupported_pattern_reason(

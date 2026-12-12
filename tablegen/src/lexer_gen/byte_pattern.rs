@@ -13,6 +13,7 @@ pub(super) enum BytePattern {
     LowerWord,
     Alphanumeric,
     PlainQuoted,
+    EitherPlainQuote,
     BlockComment,
     // Empty markers require a nonempty line. Otherwise the first byte
     // must be one of the given comment markers and the rest can be empty.
@@ -23,12 +24,15 @@ impl BytePattern {
     pub(super) fn from_regex(regex: &str) -> Option<Self> {
         match regex {
             r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/" => Some(Self::BlockComment),
-            r"[0-9]+(\.[0-9]+)?" | r"\d+(\.\d+)?" => Some(Self::Fraction { required: false }),
+            r"[0-9]+(\.[0-9]+)?" | r"\d+(\.\d+)?" | r"\d+(?:\.\d+)?" => {
+                Some(Self::Fraction { required: false })
+            }
             r"[0-9]+\.[0-9]+" | r"\d+\.\d+" => Some(Self::Fraction { required: true }),
             r"[a-z][a-z0-9]*" => Some(Self::LowerIdentifier),
             r"[a-z_]+" => Some(Self::LowerWord),
             r"[a-zA-Z0-9]" => Some(Self::Alphanumeric),
             r#""[^"]*""# => Some(Self::PlainQuoted),
+            r#""[^"]*"|'[^']*'"# => Some(Self::EitherPlainQuote),
             r"#[^\r\n]*" | r"#[^\n\r]*" => Some(Self::Line(b"#")),
             r"[#;][^\n\r]*" | r"[#;][^\r\n]*" => Some(Self::Line(b"#;")),
             r"[^\n\r]+" | r"[^\r\n]+" => Some(Self::Line(b"")),
@@ -148,18 +152,22 @@ impl BytePattern {
             },
             // No backslash escapes in "[^"]*". The escaped string matcher
             // would consume part of the next token for a trailing backslash.
-            Self::PlainQuoted => quote! {
-                if lexer_byte_at_rel(lexer, 0) != u32::from(b'"') {
-                    return None;
-                }
-                let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
-                for pos in 1..remaining {
-                    if lexer_byte_at_rel(lexer, pos) == u32::from(b'"') {
-                        return Some(pos + 1);
+            Self::PlainQuoted | Self::EitherPlainQuote => {
+                let single = matches!(self, Self::EitherPlainQuote);
+                quote! {
+                    let delimiter = lexer_byte_at_rel(lexer, 0);
+                    if delimiter != u32::from(b'"') && !(#single && delimiter == u32::from(b'\'')) {
+                        return None;
                     }
+                    let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+                    for pos in 1..remaining {
+                        if lexer_byte_at_rel(lexer, pos) == delimiter {
+                            return Some(pos + 1);
+                        }
+                    }
+                    None
                 }
-                None
-            },
+            }
             // This spelling excludes */ from the body. Consume the
             // first terminator, including the final two bytes of **/.
             Self::BlockComment => quote! {
