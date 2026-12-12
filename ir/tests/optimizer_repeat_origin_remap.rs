@@ -98,6 +98,7 @@ fn test_optimize_with_repeat_field_origins_never_leaves_stale_origin() {
     let mut g = fixture();
     let mut origins = g.try_normalize_with_repeat_field_origins().unwrap();
     let stale = origins[0].clone();
+    assert_eq!(g.repeat_field_origins, origins);
     GrammarOptimizer::new().optimize_with_repeat_field_origins(&mut g, &mut origins);
     // This fixture's repeat helper is rewritten by left-recursion
     // elimination, so its origin is dropped instead of being left stale.
@@ -105,6 +106,7 @@ fn test_optimize_with_repeat_field_origins_never_leaves_stale_origin() {
         origins.is_empty(),
         "structurally rewritten helper origin must be dropped, got {origins:?}"
     );
+    assert_eq!(g.repeat_field_origins, origins);
     // No retained origin may still carry the pre-optimization IDs.
     for site in &origins {
         assert_ne!(site.helper(), stale.helper());
@@ -125,6 +127,26 @@ fn test_optimize_with_repeat_field_origins_never_leaves_stale_origin() {
     // The stored optional provenance path (remap_compiler_identity) is the
     // mirror: this grammar has none, so nothing may be invented.
     assert!(g.optional_origins.is_empty());
+}
+
+#[test]
+fn normalized_optional_keeps_its_present_nonterminal_and_absent_branch() {
+    let mut g = fixture();
+    g.rules[&SymbolId(10)][0].rhs[1] = Symbol::Optional(Box::new(named(11)));
+    g.try_normalize().unwrap();
+    adze_ir::field_origin::validate(&g).unwrap();
+    assert_eq!(g.optional_field_origins.len(), 1);
+    GrammarOptimizer::new().optimize(&mut g);
+    g.validate().unwrap();
+    adze_ir::field_origin::validate(&g).unwrap();
+    assert_eq!(g.optional_field_origins.len(), 1);
+    let site = &g.optional_field_origins[0];
+    let helper = &g.optional_origins[&site.helper];
+    let Symbol::NonTerminal(item) = helper.present else {
+        panic!("the optional still wraps the named item");
+    };
+    assert_eq!(g.rule_names[&item], "item");
+    assert_eq!(g.rules[&item].len(), 2);
 }
 
 #[test]
