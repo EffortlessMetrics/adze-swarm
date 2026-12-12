@@ -245,3 +245,61 @@ fn test_registered_c_scanner_reads_real_bytes_and_commits_only_a_valid_mark() {
     assert_eq!(lexer.column(), 2);
     assert_eq!(lexer.get_marked_length(), 1);
 }
+
+#[cfg(feature = "pure-rust")]
+#[test]
+fn test_registered_c_scanner_reports_range_start_byte_columns_and_local_end() {
+    use adze::external_scanner::{Lexer, adapter::TSLexerAdapter};
+    use adze::external_scanner_ffi::{TSExternalScannerData, TSLexer};
+    use adze::scanner_registry::ScannerRegistry;
+    use adze_ir::SymbolId;
+    use std::ffi::c_void;
+    use std::ptr;
+
+    extern "C" fn create() -> *mut c_void {
+        ptr::dangling_mut::<u8>().cast()
+    }
+
+    extern "C" fn scan(_: *mut c_void, lexer: *mut TSLexer, _: *const bool) -> bool {
+        // SAFETY: The registry supplies this table and its exclusive context
+        // for these serial calls. No pointer escapes the scan.
+        unsafe {
+            let lexer = &mut *lexer;
+            if !(lexer.is_at_included_range_start)(lexer)
+                || (lexer.get_column)(lexer) != 2
+                || (lexer.lookahead)(lexer) != u32::from(b'x')
+            {
+                return false;
+            }
+            (lexer.advance)(lexer, false);
+            (lexer.mark_end)(lexer);
+            lexer.result_symbol = 0;
+            !(lexer.is_at_included_range_start)(lexer)
+                && (lexer.eof)(lexer)
+                && (lexer.get_column)(lexer) == 3
+        }
+    }
+
+    let mut registry = ScannerRegistry::new();
+    registry.register_c_scanner(
+        "range",
+        TSExternalScannerData {
+            states: ptr::null(),
+            symbol_map: ptr::null(),
+            create: Some(create),
+            destroy: None,
+            scan: Some(scan),
+            serialize: None,
+            deserialize: None,
+        },
+        vec![SymbolId(21)],
+    );
+    let mut scanner = registry.create_scanner("range").unwrap();
+    let mut lexer = TSLexerAdapter::new("éx__!".as_bytes(), 0, &[0], vec![2..3, 5..6]);
+    assert_eq!(lexer.column(), 1);
+    let token = scanner.scan(&mut lexer, &[true]).unwrap();
+    assert_eq!((token.symbol, token.length), (21, 1));
+    assert_eq!(lexer.get_marked_length(), 1);
+    assert_eq!(lexer.lookahead(), Some(b'!'));
+    assert!(lexer.is_at_included_range_start());
+}

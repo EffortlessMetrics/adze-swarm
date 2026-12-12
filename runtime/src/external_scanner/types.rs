@@ -68,6 +68,17 @@ pub trait Lexer {
     /// Get the current column position
     fn column(&self) -> usize;
 
+    /// Byte offset from the line start for Adze's byte-oriented C interface.
+    /// Override this when the Rust scanner's column uses a different unit.
+    fn byte_column(&self) -> usize {
+        self.column()
+    }
+
+    /// Whether the next byte begins an explicitly included source range.
+    fn is_at_included_range_start(&self) -> bool {
+        false
+    }
+
     /// Check if at end of file
     fn is_eof(&self) -> bool;
 }

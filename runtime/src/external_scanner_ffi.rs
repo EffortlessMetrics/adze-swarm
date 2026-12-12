@@ -42,7 +42,7 @@ pub struct TSLexer {
     pub mark_end: unsafe extern "C" fn(*mut TSLexer),
     /// Get the current column
     pub get_column: unsafe extern "C" fn(*mut TSLexer) -> u32,
-    /// Check if at EOF
+    /// Check if the current byte starts an included range
     pub is_at_included_range_start: unsafe extern "C" fn(*const TSLexer) -> bool,
     /// EOF flag
     pub eof: unsafe extern "C" fn(*const TSLexer) -> bool,

@@ -84,12 +84,16 @@ impl DynExternalScanner for CScannerWrapper {
     }
 
     fn serialize(&self, buffer: &mut Vec<u8>) {
+        // SAFETY: The registered callback uses the fixed-size output buffer
+        // described by CExternalScanner::serialize and cannot retain it.
         unsafe {
             self.scanner.serialize(buffer);
         }
     }
 
     fn deserialize(&mut self, buffer: &[u8]) {
+        // SAFETY: The registered callback reads only the supplied slice
+        // for this call, and never retains it.
         unsafe { self.scanner.deserialize(buffer) }
     }
 }
@@ -145,7 +149,6 @@ impl ScannerRegistry {
         data: TSExternalScannerData,
         external_tokens: Vec<SymbolId>,
     ) {
-        let _language_owned = language.to_string();
         let factory: ScannerFactory = Box::new(move || {
             let scanner = unsafe { CExternalScanner::new(&data) };
             if let Some(scanner) = scanner {

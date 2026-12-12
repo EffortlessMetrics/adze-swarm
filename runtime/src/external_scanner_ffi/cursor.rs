@@ -6,6 +6,10 @@ use crate::linecol::LineCol;
 
 trait Source {
     fn byte(&self, index: usize) -> Option<u8>;
+
+    fn at_range_start(&self) -> bool {
+        false
+    }
 }
 
 impl Source for &[u8] {
@@ -17,6 +21,10 @@ impl Source for &[u8] {
 impl Source for &dyn Lexer {
     fn byte(&self, index: usize) -> Option<u8> {
         self.lookahead_n(index)
+    }
+
+    fn at_range_start(&self) -> bool {
+        self.is_at_included_range_start()
     }
 }
 
@@ -109,8 +117,11 @@ impl<S: Source> Cursor<S> {
         u32::try_from(column).unwrap_or(u32::MAX)
     }
 
-    unsafe extern "C" fn at_range_start(_: *const TSLexer) -> bool {
-        false
+    unsafe extern "C" fn at_range_start(lexer: *const TSLexer) -> bool {
+        // SAFETY: see the callback contract on context. A scan cannot
+        // speculate past the end of its current included range.
+        let cursor = unsafe { &*Self::context(lexer) };
+        cursor.position == 0 && cursor.source.at_range_start()
     }
 
     unsafe extern "C" fn eof(lexer: *const TSLexer) -> bool {
@@ -162,7 +173,7 @@ impl CExternalScanner {
         if !valid.iter().any(|&enabled| enabled) {
             return None;
         }
-        let mut cursor = Cursor::new(&*lexer, 0, lexer.column());
+        let mut cursor = Cursor::new(&*lexer, 0, lexer.byte_column());
         let mut raw = cursor.as_lexer();
         // SAFETY: The cursor, source and validity slice live across this call.
         // The registry checked the mask width against the scanner declaration.
