@@ -42,6 +42,7 @@ dependencies = [
  "proptest",
  "rayon",
  "regex",
+ "regex-automata",
  "serde",
  "serde_json",
  "smallvec",
