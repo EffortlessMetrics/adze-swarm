@@ -1,17 +1,22 @@
 //! Internal start-symbol resolution for GLR table generation.
 
-use adze_ir::{Grammar, SymbolId};
+use adze_ir::{Grammar, GrammarError, SymbolId};
 
 /// Start symbol for GLR table generation.
 ///
-/// Uses explicit compiler-identity metadata when present; otherwise pins the first
-/// rule LHS, matching [`GrammarBuilder`](adze_ir::builder::GrammarBuilder) defaults.
-/// Legacy name/order heuristics remain removed (#862 PR6).
+/// Only grammars with no declaration use the first rule as a legacy default.
+/// An unresolved declaration must never select a different rule.
 pub(crate) fn analysis_start_symbol(grammar: &Grammar) -> Option<SymbolId> {
-    if let Some(explicit) = grammar.explicit_start_symbol()
-        && grammar.rules.contains_key(&explicit)
-    {
-        return Some(explicit);
+    match grammar.explicit_start_symbol() {
+        Some(_) => grammar.start_symbol(),
+        None => grammar.rules.keys().next().copied(),
     }
-    grammar.rules.keys().next().copied()
+}
+
+/// Both checked table builders must seed their states and report the same
+/// start, even if the caller computed FIRST/FOLLOW before editing the grammar.
+pub(crate) fn require_analysis_start(grammar: &Grammar) -> Result<SymbolId, GrammarError> {
+    analysis_start_symbol(grammar).ok_or_else(|| {
+        GrammarError::UnresolvedSymbol(grammar.explicit_start_symbol().unwrap_or(SymbolId(0)))
+    })
 }

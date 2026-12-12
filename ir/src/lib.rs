@@ -251,17 +251,24 @@ impl Grammar {
 
     /// Get the start symbol for this grammar.
     ///
-    /// Returns the explicit [`start_symbol`](Self::start_symbol) field when set and
-    /// the symbol still has rules. Legacy name/order heuristics were removed in
-    /// #862 PR6; callers must set `start_symbol` explicitly.
+    /// Returns the declared symbol only if its rule bucket contains a
+    /// production with that left-hand side. Use [`Self::explicit_start_symbol`]
+    /// to inspect the declaration even when it cannot be resolved.
     pub fn start_symbol(&self) -> Option<SymbolId> {
-        if let Some(explicit) = self.start_symbol
-            && self.rules.contains_key(&explicit)
-        {
-            return Some(explicit);
-        }
+        self.start_symbol.filter(|start| {
+            self.rules
+                .get(start)
+                .is_some_and(|rules| rules.iter().any(|rule| rule.lhs == *start))
+        })
+    }
 
-        None
+    fn validate_declared_start(&self) -> Result<(), GrammarError> {
+        if let Some(start) = self.explicit_start_symbol()
+            && self.start_symbol().is_none()
+        {
+            return Err(GrammarError::UnresolvedSymbol(start));
+        }
+        Ok(())
     }
 
     /// Find a symbol by its name in rule_names
@@ -670,6 +677,7 @@ impl Grammar {
     /// Validate grammar consistency and detect issues
     #[must_use = "validation result must be checked"]
     pub fn validate(&self) -> Result<(), GrammarError> {
+        self.validate_declared_start()?;
         // Validate field name ordering (must be lexicographic)
         let mut field_names: Vec<_> = self.fields.values().collect();
         field_names.sort();
@@ -955,14 +963,7 @@ impl Grammar {
     ) -> Result<Vec<RepeatFieldOrigin>, GrammarError> {
         // Expansion rebuilds the map from each rule's lhs. A map key
         // alone cannot establish that the declared start will survive.
-        if let Some(start) = self.explicit_start_symbol()
-            && self
-                .rules
-                .get(&start)
-                .is_none_or(|rules| rules.iter().all(|rule| rule.lhs != start))
-        {
-            return Err(GrammarError::UnresolvedSymbol(start));
-        }
+        self.validate_declared_start()?;
 
         let mut repeat_fields = Vec::new();
         let repeat_fields_ref = &mut repeat_fields;
