@@ -126,10 +126,20 @@ fn require_success(output: &Output, fixture: &Path, label: &str) {
 fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
     let grammar = fixture.join("grammar source π.rs");
     fs::write(&grammar, GRAMMAR).expect("write independent numeric grammar");
-    let module = super::single_top_level_grammar_module(&grammar).expect("actual module selection");
-    let manifest = super::parse_runner_cargo_toml().expect("actual runner manifest helper");
+    let selected =
+        super::static_grammar::StaticGrammar::read(&grammar).expect("actual module selection");
+    let package_name = selected.package;
+    let mut identity = grammar.as_os_str().as_encoded_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(GRAMMAR.as_bytes());
+    assert_eq!(
+        package_name,
+        format!("adze-cli-parse-runner-{}", digest(&identity))
+    );
+    let manifest =
+        super::parse_runner_cargo_toml(&package_name).expect("actual runner manifest helper");
     let build = super::parse_runner_build_rs(&grammar);
-    let main = super::parse_runner_main_rs(&grammar, &module);
+    let main = super::parse_runner_main_rs(&grammar, &selected.module);
     fs::create_dir(fixture.join("src")).expect("create generated source directory");
     fs::write(fixture.join("Cargo.toml"), &manifest).expect("write actual runner manifest");
     fs::write(fixture.join("build.rs"), &build).expect("write actual runner build source");
@@ -177,7 +187,7 @@ fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
         .unwrap()
         .iter()
         .filter(|package| {
-            package["name"] == "adze-cli-parse-runner"
+            package["name"] == package_name
                 && package["version"] == "0.0.0"
                 && package["manifest_path"]
                     .as_str()
@@ -206,7 +216,7 @@ fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
         "host-tuple",
         "--locked",
         "--bin",
-        "adze-cli-parse-runner",
+        &package_name,
         "--message-format=json",
     ]);
     let output = capture_owned(
@@ -225,7 +235,7 @@ fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
         .filter(|event| {
             event["reason"] == "compiler-artifact"
                 && event["package_id"] == package_id
-                && event["target"]["name"] == "adze-cli-parse-runner"
+                && event["target"]["name"] == package_name
                 && event["target"]["kind"] == serde_json::json!(["bin"])
         })
         .filter_map(|event| event["executable"].as_str().map(PathBuf::from))
@@ -233,7 +243,7 @@ fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
     assert_eq!(artifacts.len(), 1, "one exact generated-package executable");
     let executable = artifacts.into_iter().next().unwrap();
     assert!(executable.is_file(), "actual Cargo artifact must exist");
-    let expected_name = format!("adze-cli-parse-runner{}", std::env::consts::EXE_SUFFIX);
+    let expected_name = format!("{package_name}{}", std::env::consts::EXE_SUFFIX);
     assert_eq!(executable.file_name(), Some(OsStr::new(&expected_name)));
     eprintln!("generated-runner-argv executable={}", executable.display());
     (executable, prepared_lock)
