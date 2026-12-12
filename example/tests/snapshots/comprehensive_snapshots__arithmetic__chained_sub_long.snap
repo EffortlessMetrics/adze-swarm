@@ -1,7 +1,33 @@
 ---
 source: tests/comprehensive_snapshots.rs
-expression: "safe_parse(\"1 - 2 - 3 - 4 - 5\")"
+expression: "grammar::parse(\"1 - 2 - 3 - 4 - 5\")"
 ---
-Err(
-    "PANIC during parse",
+Ok(
+    Sub(
+        Sub(
+            Sub(
+                Sub(
+                    Number(
+                        1,
+                    ),
+                    (),
+                    Number(
+                        2,
+                    ),
+                ),
+                (),
+                Number(
+                    3,
+                ),
+            ),
+            (),
+            Number(
+                4,
+            ),
+        ),
+        (),
+        Number(
+            5,
+        ),
+    ),
 )

@@ -64,21 +64,7 @@ mod tests {
     #[wasm_bindgen_test::wasm_bindgen_test]
     #[test]
     fn successful_parses() {
-        // Test just the first case for now
-        // First, let's see what we're actually getting
-        match grammar::parse("1") {
-            Ok(expr) => {
-                println!("Successfully parsed '1' as: {:?}", expr);
-                assert_eq!(expr, Expression::Number(1));
-            }
-            Err(e) => {
-                println!("Parse error: {:?}", e);
-                panic!("Failed to parse '1'");
-            }
-        }
-
-        // Remove the return to run all tests
-        // The precedence issue is a separate problem from hidden rules
+        assert_eq!(grammar::parse("1").unwrap(), Expression::Number(1));
 
         assert_eq!(
             grammar::parse("1 - 2 - 3").unwrap(),
@@ -135,37 +121,16 @@ mod tests {
 
     #[test]
     fn test_simple() {
-        // Test parsing just "1"
-        let result = grammar::parse("1");
-        println!("Parse result for '1': {:?}", result);
-        match result {
-            Ok(parsed) => {
-                println!("Successfully parsed as: {:?}", parsed);
-            }
-            Err(e) => panic!("Parse failed: {:?}", e),
-        }
+        assert_eq!(grammar::parse("1").unwrap(), Expression::Number(1));
     }
 
     #[test]
     fn test_precedence() {
-        // Test parsing 1 - 2 * 3
-        let result = grammar::parse("1 - 2 * 3");
-        println!("Parse result for '1 - 2 * 3': {:?}", result);
-
-        match result {
-            Ok(parsed) => {
-                // Expected: Sub(1, Mul(2, 3))
-                // This should be true if precedence is correct
-                if let Expression::Sub(ref left, _, ref right) = parsed {
-                    println!("Got Sub, left={:?}, right={:?}", left, right);
-                    assert!(matches!(left.as_ref(), Expression::Number(1)));
-                    assert!(matches!(right.as_ref(), Expression::Mul(_, _, _)));
-                } else {
-                    panic!("Expected Sub at top level, got {:?}", parsed);
-                }
-            }
-            Err(e) => panic!("Parse failed: {:?}", e),
-        }
+        use Expression::Number;
+        assert_eq!(
+            grammar::parse("1 - 2 * 3").unwrap(),
+            sub(Number(1), mul(Number(2), Number(3)))
+        );
     }
 
     #[test]
@@ -183,59 +148,61 @@ mod tests {
         insta::assert_debug_snapshot!(grammar::parse("1a"));
     }
 
-    /// Helper to safely parse expressions that may panic
-    fn safe_parse(input: &str) -> Result<grammar::Expression, String> {
-        let result = std::panic::catch_unwind(|| grammar::parse(input));
-        match result {
-            Ok(Ok(expr)) => Ok(expr),
-            Ok(Err(_)) => Err("parse error".to_string()),
-            Err(_) => Err("PANIC during parse".to_string()),
-        }
+    fn sub(left: Expression, right: Expression) -> Expression {
+        Expression::Sub(Box::new(left), (), Box::new(right))
+    }
+
+    fn mul(left: Expression, right: Expression) -> Expression {
+        Expression::Mul(Box::new(left), (), Box::new(right))
     }
 
     #[test]
     fn deeply_nested_expressions() {
-        // Single number - known to succeed
+        use Expression::Number as n;
         insta::assert_debug_snapshot!("nested_single", grammar::parse("42"));
-        // Binary operations may panic or error; verify they don't crash the process
-        let r1 = safe_parse("1 - 2");
-        assert!(r1.is_ok() || r1.is_err());
-        let r2 = safe_parse("1 - 2 - 3");
-        assert!(r2.is_ok() || r2.is_err());
-        let r3 = safe_parse("1 - 2 * 3");
-        assert!(r3.is_ok() || r3.is_err());
-        let r4 = safe_parse("2 * 3 * 4");
-        assert!(r4.is_ok() || r4.is_err());
+        for (input, expected) in [
+            ("1 - 2", sub(n(1), n(2))),
+            ("1 - 2 - 3", sub(sub(n(1), n(2)), n(3))),
+            ("1 - 2 * 3", sub(n(1), mul(n(2), n(3)))),
+            ("2 * 3 * 4", mul(mul(n(2), n(3)), n(4))),
+            (
+                "1 - 2 * 3 - 4 * 5",
+                sub(sub(n(1), mul(n(2), n(3))), mul(n(4), n(5))),
+            ),
+        ] {
+            assert_eq!(grammar::parse(input).unwrap(), expected, "{input}");
+        }
     }
 
     #[test]
     fn large_numbers() {
+        use Expression::Number;
         insta::assert_debug_snapshot!("large_number", grammar::parse("999999"));
         insta::assert_debug_snapshot!("zero", grammar::parse("0"));
         insta::assert_debug_snapshot!("leading_zeros", grammar::parse("007"));
-        // Binary with large numbers may panic
-        let r = safe_parse("999 - 1");
-        assert!(r.is_ok() || r.is_err());
+        assert_eq!(
+            grammar::parse("999 - 1").unwrap(),
+            sub(Number(999), Number(1))
+        );
     }
 
     #[test]
     fn whitespace_variations() {
-        // Various whitespace in binary expressions - may panic
-        let r1 = safe_parse("1-2");
-        let r2 = safe_parse("1  -  2");
-        let r3 = safe_parse("1\t-\t2");
-        let r4 = safe_parse("1\n-\n2");
-        assert!(r1.is_ok() || r1.is_err());
-        assert!(r2.is_ok() || r2.is_err());
-        assert!(r3.is_ok() || r3.is_err());
-        assert!(r4.is_ok() || r4.is_err());
+        use Expression::Number;
+        for input in ["1-2", "1  -  2", "1\t-\t2", "1\n-\n2"] {
+            assert_eq!(
+                grammar::parse(input).unwrap(),
+                sub(Number(1), Number(2)),
+                "{input:?}"
+            );
+        }
     }
 
     #[test]
     fn error_edge_cases() {
         // Only operator
-        assert!(safe_parse("-").is_err());
-        assert!(safe_parse("*").is_err());
+        assert!(grammar::parse("-").is_err());
+        assert!(grammar::parse("*").is_err());
         // Just spaces - should error
         assert!(grammar::parse("   ").is_err());
         // Letters - should error
@@ -247,71 +214,16 @@ mod tests {
     #[cfg(feature = "pure-rust")]
     #[test]
     fn test_pure_rust_parser() {
-        println!("Testing pure-Rust arithmetic parser...");
-
-        // Test successful parses
-        let result = grammar::parse("42");
-        println!("Parse result for '42': {:?}", result);
-        assert!(result.is_ok(), "Failed to parse '42': {:?}", result);
-        assert_eq!(result.unwrap(), Expression::Number(42));
-
-        // Test subtraction expression
-        let result = grammar::parse("1 - 2");
-        println!("Parse result for '1 - 2': {:?}", result);
-        assert!(result.is_ok(), "Failed to parse '1 - 2': {:?}", result);
-        assert_eq!(
-            result.unwrap(),
-            Expression::Sub(
-                Box::new(Expression::Number(1)),
-                (),
-                Box::new(Expression::Number(2))
-            )
-        );
-
-        // Test multiplication expression
-        let result = grammar::parse("3 * 4");
-        println!("Parse result for '3 * 4': {:?}", result);
-        assert!(result.is_ok(), "Failed to parse '3 * 4': {:?}", result);
-        assert_eq!(
-            result.unwrap(),
-            Expression::Mul(
-                Box::new(Expression::Number(3)),
-                (),
-                Box::new(Expression::Number(4))
-            )
-        );
-
-        // Test left associativity of subtraction
-        let result = grammar::parse("1 - 2 - 3");
-        println!("Parse result for '1 - 2 - 3': {:?}", result);
-        assert!(result.is_ok(), "Failed to parse '1 - 2 - 3': {:?}", result);
-        assert_eq!(
-            result.unwrap(),
-            Expression::Sub(
-                Box::new(Expression::Sub(
-                    Box::new(Expression::Number(1)),
-                    (),
-                    Box::new(Expression::Number(2))
-                )),
-                (),
-                Box::new(Expression::Number(3))
-            )
-        );
-
-        // Test precedence: multiplication binds tighter than subtraction
-        println!("\n=== Testing precedence: '1 - 2 * 3' ===");
-        let result = grammar::parse("1 - 2 * 3");
-        println!("Parse result for '1 - 2 * 3': {:?}", result);
-        match &result {
-            Ok(expr) => {
-                println!("Parsed as: {:?}", expr);
-                // Expected: Sub(Number(1), (), Mul(Number(2), (), Number(3)))
-                // Actually getting: Mul(Sub(Number(1), (), Number(2)), (), Number(3))
-            }
-            Err(e) => println!("Parse error: {:?}", e),
+        use Expression::Number as n;
+        for (input, expected) in [
+            ("42", n(42)),
+            ("1 - 2", sub(n(1), n(2))),
+            ("3 * 4", mul(n(3), n(4))),
+            ("1 - 2 - 3", sub(sub(n(1), n(2)), n(3))),
+            ("1 - 2 * 3", sub(n(1), mul(n(2), n(3)))),
+        ] {
+            assert_eq!(grammar::parse(input).unwrap(), expected, "{input}");
         }
-
-        println!("Test completed!");
     }
 
     /// Test demonstrating GLR precedence disambiguation fixes (v0.6.1)
@@ -371,42 +283,29 @@ mod tests {
         }
     }
 
-    /// Test demonstrating GLR error recovery improvements (v0.6.1)
-    /// These tests show how the parser handles malformed input gracefully
     #[test]
-    #[ignore] // TODO: Error recovery needs improvement - parser successfully recovers from errors
+    #[cfg_attr(
+        not(feature = "pure-rust"),
+        ignore = "checks native recovery diagnostics"
+    )]
     fn test_glr_error_recovery() {
-        // NOTE: This test is currently ignored because Tree-sitter's error recovery
-        // is very aggressive and can successfully parse malformed input by skipping
-        // unexpected tokens. For example, "1 - - 2" parses as "Sub(1, 2)" with the
-        // second "-" silently skipped.
-        //
-        // To properly test error handling, we would need to:
-        // 1. Check for ERROR nodes in the parse tree (not just parse failure)
-        // 2. Or disable error recovery in the parser
-        // 3. Or verify that error nodes exist at expected positions
-        //
-        // For now, these cases demonstrate that the parser doesn't crash on
-        // malformed input, which is the minimum requirement for robustness.
-
-        // Test malformed expressions that should produce errors but not crash
-        let error_cases = vec![
-            "1 - - 2", // Double operator
-            "1 - 2 -", // Trailing operator
-            "- 2",     // Leading operator (not supported in this grammar)
-            "1 2",     // Missing operator
-            "1 - * 2", // Operator sequence
-        ];
-
-        for case in error_cases {
-            let result = grammar::parse(case);
-            // These should fail gracefully, not panic
-            assert!(
-                result.is_err(),
-                "Expected parse error for '{}', got {:?}",
-                case,
-                result
-            );
+        use adze::errors::ParseErrorReason;
+        for (input, span) in [
+            ("1 - - 2", (4, 5)),
+            ("1 - 2 -", (7, 7)),
+            ("- 2", (0, 1)),
+            ("1 2", (2, 3)),
+            ("1 - * 2", (4, 5)),
+        ] {
+            let errors = grammar::parse(input).unwrap_err();
+            assert_eq!(errors.len(), 1, "{input}");
+            let error = &errors[0];
+            assert_eq!((error.start, error.end), span, "{input}");
+            if span.0 == input.len() {
+                assert!(matches!(error.reason, ParseErrorReason::UnexpectedEof));
+            } else {
+                assert!(matches!(error.reason, ParseErrorReason::UnexpectedToken(_)));
+            }
         }
     }
 }
@@ -417,7 +316,7 @@ mod tests {
 /// the arithmetic grammar, which is unambiguous due to precedence annotations.
 ///
 /// Contract: For unambiguous grammars, GLR should produce identical results to LR.
-#[cfg(all(test, feature = "pure-rust-glr"))]
+#[cfg(all(test, feature = "pure-rust"))]
 mod glr_integration_tests {
     use super::grammar::Expression;
 

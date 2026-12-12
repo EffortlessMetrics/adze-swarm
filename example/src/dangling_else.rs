@@ -103,49 +103,23 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // Enable once GLR runtime is working
+    #[cfg_attr(not(feature = "pure-rust"), ignore = "checks native GLR ambiguity")]
     fn test_dangling_else_ambiguity() {
-        // The classic dangling else: "if a then if b then s else t"
-        // This creates a genuine ambiguity:
-        //
-        // Interpretation 1 (shift - attach else to inner if):
-        //   if a then (if b then s else t)
-        //
-        // Interpretation 2 (reduce - attach else to outer if):
-        //   (if a then if b then s) else t
-        //
-        // Most languages prefer interpretation 1 (attach to nearest if)
-
-        let input = "if a then if b then other else other";
-        let result = grammar::parse(input);
-
-        println!("Parse result for dangling else: {:?}", result);
-
-        match result {
-            Ok(stmt) => {
-                // With GLR, we should get interpretation 1 (attach to inner if)
-                // This matches conventional language semantics
-                match stmt {
-                    Statement::IfThen(_, _, _, inner) => {
-                        // The inner statement should be an IfThenElse
-                        assert!(
-                            matches!(*inner, Statement::IfThenElse(_, _, _, _, _, _)),
-                            "Expected inner if-then-else, got {:?}",
-                            inner
-                        );
-                    }
-                    _ => panic!("Expected IfThen at top level, got {:?}", stmt),
-                }
-            }
-            Err(e) => {
-                println!(
-                    "Parse error (expected with current LR implementation): {:?}",
-                    e
-                );
-                // This is expected if GLR isn't preserving conflicts
-                // Once GLR is working, this should parse successfully
-            }
-        }
+        use Statement::{IfThen, IfThenElse, Other};
+        let var = |name: &str| Box::new(Expr::Var(name.into()));
+        let inner = IfThenElse(
+            (),
+            var("b"),
+            (),
+            Box::new(Other(())),
+            (),
+            Box::new(Other(())),
+        );
+        // Bind else to the nearest unmatched if.
+        assert_eq!(
+            grammar::parse("if a then if b then other else other").unwrap(),
+            IfThen((), var("a"), (), Box::new(inner))
+        );
     }
 
     #[test]

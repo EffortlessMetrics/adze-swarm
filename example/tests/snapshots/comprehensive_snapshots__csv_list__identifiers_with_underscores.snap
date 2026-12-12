@@ -1,0 +1,28 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(\"foo_bar, baz_qux\").unwrap()"
+---
+CsvList {
+    items: Spanned {
+        value: [
+            Spanned {
+                value: "foo_bar",
+                span: (
+                    0,
+                    7,
+                ),
+            },
+            Spanned {
+                value: "baz_qux",
+                span: (
+                    9,
+                    16,
+                ),
+            },
+        ],
+        span: (
+            0,
+            16,
+        ),
+    },
+}

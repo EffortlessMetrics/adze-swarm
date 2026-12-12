@@ -5,11 +5,12 @@ expression: "grammar::parse(\"[\")"
 Err(
     [
         ParseError {
-            reason: UnexpectedToken(
-                "end",
-            ),
+            reason: UnexpectedEof,
             start: 1,
             end: 1,
+            expected: [
+                "/[a-zA-Z0-9]/",
+            ],
         },
     ],
 )

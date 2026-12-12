@@ -1,0 +1,49 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(\"1, 2, 3, 4, 5\").unwrap()"
+---
+NumberList {
+    numbers: Spanned {
+        value: [
+            Spanned {
+                value: 1,
+                span: (
+                    0,
+                    1,
+                ),
+            },
+            Spanned {
+                value: 2,
+                span: (
+                    3,
+                    4,
+                ),
+            },
+            Spanned {
+                value: 3,
+                span: (
+                    6,
+                    7,
+                ),
+            },
+            Spanned {
+                value: 4,
+                span: (
+                    9,
+                    10,
+                ),
+            },
+            Spanned {
+                value: 5,
+                span: (
+                    12,
+                    13,
+                ),
+            },
+        ],
+        span: (
+            0,
+            13,
+        ),
+    },
+}

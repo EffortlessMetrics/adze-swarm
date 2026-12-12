@@ -10,7 +10,7 @@ pub mod grammar {
             #[adze::leaf(text = ",")]
             ()
         )]
-        entries: Vec<Entry>,
+        pub(super) entries: Vec<Entry>,
         #[adze::leaf(text = "}")]
         _close: (),
     }
@@ -18,11 +18,11 @@ pub mod grammar {
     #[derive(Debug)]
     pub struct Entry {
         #[adze::leaf(pattern = r#""[^"]*""#, transform = |v| v[1..v.len()-1].to_string())]
-        key: String,
+        pub(super) key: String,
         #[adze::leaf(text = ":")]
         _colon: (),
         #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
-        value: i32,
+        pub(super) value: i32,
     }
 
     #[adze::extra]
@@ -41,16 +41,26 @@ mod tests {
         insta::assert_debug_snapshot!(grammar::parse("{}"));
     }
 
+    fn entries(input: &str) -> Vec<(String, i32)> {
+        grammar::parse(input)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| (e.key, e.value))
+            .collect()
+    }
+
     #[test]
     fn json_like_single_entry() {
-        let result = grammar::parse(r#"{ "name": 42 }"#);
-        assert!(result.is_ok() || result.is_err());
+        assert_eq!(entries(r#"{ "name": 42 }"#), [("name".into(), 42)]);
     }
 
     #[test]
     fn json_like_multiple_entries() {
-        let result = grammar::parse(r#"{ "a": 1, "b": 2, "c": 3 }"#);
-        assert!(result.is_ok() || result.is_err());
+        assert_eq!(
+            entries(r#"{ "a": 1, "b": 2, "c": 3 }"#),
+            [("a".into(), 1), ("b".into(), 2), ("c".into(), 3)]
+        );
     }
 
     #[test]

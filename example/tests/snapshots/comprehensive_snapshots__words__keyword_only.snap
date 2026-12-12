@@ -5,11 +5,12 @@ expression: "grammar::parse(\"if\")"
 Err(
     [
         ParseError {
-            reason: UnexpectedToken(
-                "end",
-            ),
+            reason: UnexpectedEof,
             start: 2,
             end: 2,
+            expected: [
+                "identifier",
+            ],
         },
     ],
 )

@@ -2,21 +2,8 @@
 source: src/regex_grammar.rs
 expression: "grammar::parse(\"a\")"
 ---
-Err(
-    [
-        ParseError {
-            reason: UnexpectedToken(
-                "end",
-            ),
-            start: 0,
-            end: 0,
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                "end",
-            ),
-            start: 1,
-            end: 1,
-        },
-    ],
+Ok(
+    Lit(
+        "a",
+    ),
 )

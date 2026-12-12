@@ -4,6 +4,26 @@ expression: "grammar::parse(\"# comment\\n[s]\\nk=v\")"
 ---
 Ok(
     IniFile {
-        entries: [],
+        entries: [
+            Comment(
+                Comment {
+                    text: "# comment",
+                },
+            ),
+            Section(
+                Section {
+                    _open: (),
+                    name: "s",
+                    _close: (),
+                },
+            ),
+            Pair(
+                Pair {
+                    key: "k",
+                    _eq: (),
+                    value: "v",
+                },
+            ),
+        ],
     },
 )

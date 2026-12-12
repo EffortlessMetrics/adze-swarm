@@ -1,0 +1,22 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(\"[section]\\nkey=value\").unwrap()"
+---
+IniFile {
+    entries: [
+        Section(
+            Section {
+                _open: (),
+                name: "section",
+                _close: (),
+            },
+        ),
+        Pair(
+            Pair {
+                key: "key",
+                _eq: (),
+                value: "value",
+            },
+        ),
+    ],
+}

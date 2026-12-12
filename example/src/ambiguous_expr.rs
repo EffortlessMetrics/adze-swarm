@@ -107,36 +107,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // Enable once GLR runtime is working
+    #[cfg_attr(not(feature = "pure-rust"), ignore = "checks native GLR ambiguity")]
     fn test_ambiguous_expression() {
-        // The classic ambiguous case: "1 + 2 * 3"
-        // Without precedence, this has TWO valid parse trees:
-        //
-        // Tree 1 (left-associative): (1 + 2) * 3 = 9
-        // Tree 2 (right-associative): 1 + (2 * 3) = 7
-        //
-        // With GLR, both interpretations are valid.
-        // The parser should:
-        //   1. Detect the shift/reduce conflict
-        //   2. Fork into both paths
-        //   3. Produce both parse trees (or select one based on priority)
-
-        let input = "1 + 2 * 3";
-        let result = grammar::parse(input);
-
-        println!("Parse result for '{}': {:?}", input, result);
-
-        match result {
-            Ok(expr) => {
-                println!("Successfully parsed ambiguous expression: {:?}", expr);
-                // With GLR conflict preservation, this should parse successfully
-                // The specific tree depends on which action has priority in the conflict
-            }
-            Err(e) => {
-                println!("Parse error (may indicate conflict not resolved): {:?}", e);
-                // This is possible if GLR isn't fully working yet
-            }
-        }
+        use Expr::{Binary, Number};
+        // Both groupings are valid in this grammar. Require one complete
+        // tree with all three operands and both operators in source order.
+        let bin = |l, op: &str, r| Binary(Box::new(l), op.into(), Box::new(r));
+        let left = bin(bin(Number(1), "+", Number(2)), "*", Number(3));
+        let right = bin(Number(1), "+", bin(Number(2), "*", Number(3)));
+        let actual = grammar::parse("1 + 2 * 3").unwrap();
+        assert!(actual == left || actual == right, "{actual:?}");
     }
 
     #[test]

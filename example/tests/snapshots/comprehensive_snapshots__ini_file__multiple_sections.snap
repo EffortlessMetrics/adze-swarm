@@ -1,0 +1,36 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(\"[a]\\nx=1\\n[b]\\ny=2\").unwrap()"
+---
+IniFile {
+    entries: [
+        Section(
+            Section {
+                _open: (),
+                name: "a",
+                _close: (),
+            },
+        ),
+        Pair(
+            Pair {
+                key: "x",
+                _eq: (),
+                value: "1",
+            },
+        ),
+        Section(
+            Section {
+                _open: (),
+                name: "b",
+                _close: (),
+            },
+        ),
+        Pair(
+            Pair {
+                key: "y",
+                _eq: (),
+                value: "2",
+            },
+        ),
+    ],
+}

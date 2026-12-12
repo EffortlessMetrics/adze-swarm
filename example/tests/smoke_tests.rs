@@ -76,36 +76,33 @@ fn test_multiple_grammars_available() {
     // Test repetitions grammar
     {
         use adze_example::repetitions::grammar;
-        // This grammar expects specific input format
-        let result = grammar::parse("1,2,3");
-        // Just verify it doesn't panic
-        let _ = result;
+        let list = grammar::parse("1,2,3").unwrap();
+        assert_eq!(
+            list.numbers
+                .value
+                .iter()
+                .map(|item| item.value)
+                .collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
     }
 
-    // Test words grammar
     {
         use adze_example::words::grammar;
-        let result = grammar::parse("hello world");
-        // Just verify it doesn't panic
-        let _ = result;
+        assert!(grammar::parse("if world").is_ok());
+        assert!(grammar::parse("hello world").is_err());
     }
 }
 
 #[cfg(feature = "pure-rust")]
 #[test]
 fn test_error_recovery() {
-    // Basic test that parsing continues even with errors
     use adze_example::arithmetic::grammar;
-
-    // Invalid input with missing operand
-    let result = grammar::parse("1 -");
-    // Should still parse what it can rather than completely failing
-    // The exact behavior depends on error recovery implementation
-    let _ = result; // Just ensure it doesn't panic
-
-    // Invalid tokens
-    let result = grammar::parse("1 @ 2");
-    let _ = result; // Just ensure it doesn't panic
+    for (input, span) in [("1 -", (3, 3)), ("1 @ 2", (2, 3))] {
+        let errors = grammar::parse(input).unwrap_err();
+        let error = errors.first().expect("expected a recovery diagnostic");
+        assert_eq!((error.start, error.end), span, "{input}");
+    }
 }
 
 // C backend multi-grammar test

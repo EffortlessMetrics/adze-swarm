@@ -2,42 +2,20 @@
 source: src/regex_grammar.rs
 expression: "grammar::parse(\"(ab)+\")"
 ---
-Err(
-    [
-        ParseError {
-            reason: UnexpectedToken(
-                "end",
+Ok(
+    Plus(
+        Group(
+            (),
+            Concat(
+                Lit(
+                    "a",
+                ),
+                Lit(
+                    "b",
+                ),
             ),
-            start: 1,
-            end: 1,
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                "end",
-            ),
-            start: 2,
-            end: 2,
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                ")",
-            ),
-            start: 3,
-            end: 3,
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                "\"+\"",
-            ),
-            start: 4,
-            end: 4,
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                "end",
-            ),
-            start: 5,
-            end: 5,
-        },
-    ],
+            (),
+        ),
+        (),
+    ),
 )

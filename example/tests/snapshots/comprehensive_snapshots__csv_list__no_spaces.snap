@@ -1,0 +1,35 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(\"x,y,z\").unwrap()"
+---
+CsvList {
+    items: Spanned {
+        value: [
+            Spanned {
+                value: "x",
+                span: (
+                    0,
+                    1,
+                ),
+            },
+            Spanned {
+                value: "y",
+                span: (
+                    2,
+                    3,
+                ),
+            },
+            Spanned {
+                value: "z",
+                span: (
+                    4,
+                    5,
+                ),
+            },
+        ],
+        span: (
+            0,
+            5,
+        ),
+    },
+}

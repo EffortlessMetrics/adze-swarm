@@ -1,16 +1,18 @@
 ---
 source: src/arithmetic.rs
-assertion_line: 182
 expression: "grammar::parse(\"a1\")"
 ---
 Err(
     [
         ParseError {
             reason: UnexpectedToken(
-                "end",
+                "a; expected one of: number",
             ),
             start: 0,
-            end: 0,
+            end: 1,
+            expected: [
+                "number",
+            ],
         },
     ],
 )

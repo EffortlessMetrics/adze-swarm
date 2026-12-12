@@ -5,11 +5,12 @@ expression: "grammar::parse(\"1 - 2 -\")"
 Err(
     [
         ParseError {
-            reason: UnexpectedToken(
-                "end",
-            ),
+            reason: UnexpectedEof,
             start: 7,
             end: 7,
+            expected: [
+                "number",
+            ],
         },
     ],
 )

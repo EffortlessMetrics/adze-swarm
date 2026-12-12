@@ -1,0 +1,15 @@
+---
+source: tests/comprehensive_snapshots.rs
+expression: "grammar::parse(\"key=value\").unwrap()"
+---
+IniFile {
+    entries: [
+        Pair(
+            Pair {
+                key: "key",
+                _eq: (),
+                value: "value",
+            },
+        ),
+    ],
+}

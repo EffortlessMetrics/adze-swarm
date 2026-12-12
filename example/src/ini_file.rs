@@ -2,7 +2,6 @@
 /// comments, and repetition with delimiters.
 #[adze::grammar("ini_file")]
 pub mod grammar {
-    use adze::Spanned;
 
     /// An INI file is a list of entries (sections, pairs, comments, blanks)
     #[adze::language]
