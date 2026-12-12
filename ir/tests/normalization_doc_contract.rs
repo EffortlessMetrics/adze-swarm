@@ -21,7 +21,7 @@ fn normalization_doc() -> String {
 fn doc_does_not_claim_fallible_normalize_or_mutating_compute() {
     let doc = normalization_doc();
     assert!(
-        !doc.contains(".normalize()?"),
+        !doc.replace("try_normalize()?", "").contains("normalize()?"),
         "normalize() returns Vec<Rule>, not a Result"
     );
     assert!(
