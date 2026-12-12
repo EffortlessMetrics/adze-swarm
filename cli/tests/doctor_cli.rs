@@ -7,25 +7,62 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn lock(dir: &Path) {
+    let output = std::process::Command::new(env!("CARGO"))
+        .current_dir(dir)
+        .args(["generate-lockfile", "--offline"])
+        .output()
+        .expect("generate real offline fixture lock");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn write_project(dir: &Path, with_lock: bool) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "").unwrap();
+    for name in ["adze", "adze-tool"] {
+        let dependency = dir.join("deps").join(name);
+        fs::create_dir_all(dependency.join("src")).unwrap();
+        fs::write(dependency.join("src/lib.rs"), "").unwrap();
+        fs::write(dependency.join("Cargo.toml"),format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.10.0\"\nedition = \"2024\"\n[features]\npure-rust = []\n"
+        )).unwrap();
+    }
     fs::write(
         dir.join("Cargo.toml"),
-        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-         [dependencies]\nadze = \"0.10\"\n\n\
-         [features]\ndefault = [\"pure-rust\"]\npure-rust = []\n",
+        r#"[package]
+name = "fixture"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+adze = { path = "deps/adze", version = "0.10" }
+
+[build-dependencies]
+adze-tool = { path = "deps/adze-tool", version = "0.10" }
+
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
+"#,
     )
     .expect("manifest");
     if with_lock {
-        fs::write(dir.join("Cargo.lock"), "# lock\n").expect("lock");
+        lock(dir);
     }
 }
 
-fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .expect("read dir")
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut entries: Vec<_> = walkdir::WalkDir::new(dir)
+        .into_iter()
         .map(|entry| {
-            let path = entry.expect("entry").path();
-            (path.clone(), fs::read(&path).expect("read file"))
+            let entry = entry.unwrap();
+            let path = entry.into_path();
+            let bytes = path.is_file().then(|| fs::read(&path).expect("read file"));
+            (path, bytes)
         })
         .collect();
     entries.sort();
@@ -115,10 +152,10 @@ fn test_doctor_workspace_member_uses_workspace_root_lockfile() {
         "[workspace]\nmembers = [\"member\"]\n",
     )
     .expect("workspace manifest");
-    fs::write(root.path().join("Cargo.lock"), "# lock\n").expect("workspace lock");
     let member = root.path().join("member");
     fs::create_dir(&member).expect("member dir");
     write_project(&member, false);
+    lock(&member);
     let (json, output) = doctor_json(&member);
     assert!(
         output.status.success(),
@@ -185,4 +222,324 @@ fn test_doctor_malformed_manifest_requires_manual_repair() {
     assert!(output.status.success());
     assert_eq!(json["summary"], "checks_passed");
     assert_eq!(snapshot(&project), repaired);
+}
+
+#[test]
+fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), true);
+    let lock = dir.path().join("Cargo.lock");
+    let valid = fs::read_to_string(&lock).unwrap();
+    for invalid in [
+        "# lock\n".into(),
+        "version = [".into(),
+        valid.replace("version = 4", "version = 400"),
+        valid.replace("0.1.0", "0.2.0"),
+        valid.replace("0.10.0", "0.9.0"),
+        valid.replace(" \"adze-tool\",", " \"other\","),
+        valid.replace("name = \"adze\"", "name = \"other\""),
+        valid.replace("0.10.0", "garbage"),
+    ] {
+        assert_ne!(invalid, valid);
+        fs::write(&lock, &invalid).unwrap();
+        let before = snapshot(dir.path());
+        let (json, output) = doctor_json(dir.path());
+        assert!(!output.status.success(), "accepted {invalid:?} {json}");
+        assert_ne!(check(&json, "dependencies")["status"], "passed");
+        assert_eq!(snapshot(dir.path()), before);
+    }
+    fs::write(&lock, &valid).unwrap();
+    let manifest = dir.path().join("Cargo.toml");
+    let real = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        real.replace("version = \"0.10\"", "version = \"=0.10.8\""),
+    )
+    .unwrap();
+    let (json, output) = doctor_json(dir.path());
+    assert!(!output.status.success(), "{json}");
+    assert_ne!(check(&json, "dependencies")["status"], "passed");
+}
+
+#[test]
+fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), true);
+    let manifest = dir.path().join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    for invalid in [
+        text.replace("pure-rust", "something-else"),
+        text.replace("adze/pure-rust", "adze/fake"),
+        text.replace("[\"adze/pure-rust\"]", "[]"),
+        text.replace("[\"pure-rust\"]", "[]"),
+        text.replace("[\"pure-rust\"]", "[\"pure-rust\", \"unknown\"]"),
+        text.replace("pure-rust = [\"adze/pure-rust\"]", "pure-rust = 42"),
+    ] {
+        assert_ne!(invalid, text);
+        fs::write(&manifest, &invalid).unwrap();
+        let (json, output) = doctor_json(dir.path());
+        assert!(!output.status.success(), "{invalid} {json}");
+        assert_ne!(check(&json, "features")["status"], "passed");
+    }
+}
+
+#[test]
+fn doctor_does_not_borrow_an_unrelated_workspace_lock_or_a_shadow_member_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("member");
+    fs::create_dir(&dir).unwrap();
+    write_project(&dir, true);
+    let member_lock = dir.join("Cargo.lock");
+    let valid = fs::read(&member_lock).unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\n",
+    )
+    .unwrap();
+    let (json, output) = doctor_json(&dir);
+    assert!(!output.status.success(), "{json}");
+    assert_ne!(check(&json, "dependencies")["status"], "passed");
+    fs::write(root.path().join("Cargo.lock"), valid).unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\nexclude = [\"member\"]\n",
+    )
+    .unwrap();
+    fs::remove_file(member_lock).unwrap();
+    let (json, output) = doctor_json(&dir);
+    assert!(!output.status.success(), "{json}");
+    assert_ne!(check(&json, "dependencies")["status"], "passed");
+}
+
+#[cfg(any(target_os = "linux", windows))]
+mod native {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    fn probe_dir() -> &'static Path {
+        static BIN: OnceLock<tempfile::TempDir> = OnceLock::new();
+        BIN.get_or_init(|| {
+            let bin = tempfile::Builder::new()
+                .prefix("doctor tools ")
+                .tempdir()
+                .unwrap();
+            let name = |name: &str| {
+                bin.path()
+                    .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+            };
+            let rustc = name("rustc");
+            let source =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/doctor_probe.rs");
+            let built = Command::new("rustc")
+                .args([
+                    "--edition=2024",
+                    "-Dwarnings",
+                    "--crate-name",
+                    "doctor_probe",
+                ])
+                .arg(source)
+                .arg("-o")
+                .arg(&rustc)
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "{}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            fs::copy(rustc, name("cargo")).unwrap();
+            bin
+        })
+        .path()
+    }
+
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("project Ω");
+        fs::create_dir(&target).unwrap();
+        write_project(&target, true);
+        fs::create_dir(root.path().join(".cargo")).unwrap();
+        fs::write(root.path().join(".cargo/config.toml"), "# old").unwrap();
+        fs::create_dir(target.join(".cargo")).unwrap();
+        fs::write(
+            target.join("build.rs"),
+            r#"fn main() { panic!("doctor must never build"); }"#,
+        )
+        .unwrap();
+        (root, target)
+    }
+
+    fn command(dir: &Path, scenario: &str, format: &str) -> Command {
+        fs::write(
+            dir.join(".cargo/config.toml"),
+            format!("# {scenario}\n[net]\noffline = true\n"),
+        )
+        .unwrap();
+        let caller = dir.parent().unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_adze"));
+        cmd.current_dir(caller)
+            .env("PATH", probe_dir())
+            .env("ADZE_FIXTURE_LEASE", caller.join("lease"))
+            .args(["doctor", "--path"])
+            .arg(dir)
+            .args(["--format", format])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn bounded(mut child: std::process::Child) -> std::process::Output {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("doctor did not return within the failure bound");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    fn verify_released(root: &Path) {
+        let path = root.join("lease");
+        assert_eq!(fs::read(&path).unwrap(), b"running");
+        let file = fs::File::open(path).unwrap();
+        file.try_lock()
+            .expect("probe still owns the lock after doctor returned");
+    }
+
+    #[test]
+    fn target_controls_both_version_probes_and_old_or_malformed_tools_never_pass() {
+        let (_root, target) = fixture();
+        for (scenario, expected) in [
+            ("good", 0),
+            ("old", 1),
+            ("old-cargo", 1),
+            ("unstable", 2),
+            ("malformed", 2),
+            ("garbage", 2),
+            ("nonzero", 2),
+            ("stdout", 2),
+            ("stderr", 2),
+        ] {
+            let mut cmd = command(&target, scenario, "json");
+            let before = snapshot(&target);
+            let output = bounded(cmd.spawn().unwrap());
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(expected), "{scenario}: {json}");
+            assert_eq!(json["exit_code"], expected);
+            let status = check(&json, "toolchain")["status"].as_str().unwrap();
+            assert_eq!(status == "passed", expected == 0, "{scenario}: {json}");
+            assert!(!json.to_string().contains("sensitive-canary"));
+            assert!(output.stderr.is_empty());
+            let text = bounded(command(&target, scenario, "text").spawn().unwrap());
+            assert_eq!(text.status.code(), Some(expected));
+            let text = String::from_utf8(text.stdout).unwrap();
+            assert!(text.contains(&format!("[{status}] toolchain:")), "{text}");
+            assert!(!text.contains("sensitive-canary"));
+            assert_eq!(snapshot(&target), before);
+        }
+    }
+
+    #[test]
+    fn target_build_override_and_project_minimum_cannot_be_ignored() {
+        let (_root, target) = fixture();
+        for config in ["[build]\nrustc = \"missing\"\n", "[build]\nrustc = ["] {
+            let mut cmd = command(&target, "good", "json");
+            fs::write(
+                target.join(".cargo/config.toml"),
+                format!("# good\n{config}"),
+            )
+            .unwrap();
+            let before = snapshot(&target);
+            let output = bounded(cmd.spawn().unwrap());
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(2), "{json}");
+            assert_eq!(check(&json, "toolchain")["status"], "unknown");
+            assert_eq!(snapshot(&target), before);
+        }
+        let manifest = target.join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            &manifest,
+            text.replace("[package]", "[package]\nrust-version = \"1.98\""),
+        )
+        .unwrap();
+        let output = bounded(command(&target, "good", "json").spawn().unwrap());
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(check(&json, "toolchain")["status"], "blocked");
+    }
+
+    #[test]
+    fn missing_executable_cannot_pass() {
+        let (root, target) = fixture();
+        let mut cmd = command(&target, "good", "json");
+        cmd.env("PATH", root.path().join("no-tools"));
+        let output = bounded(cmd.spawn().unwrap());
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(check(&json, "toolchain")["status"], "blocked");
+    }
+
+    #[test]
+    fn present_but_unexecutable_tool_fails_closed() {
+        let (root, target) = fixture();
+        let tools = root.path().join("broken");
+        fs::create_dir(&tools).unwrap();
+        fs::write(
+            tools.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)),
+            b"invalid executable",
+        )
+        .unwrap();
+        let mut cmd = command(&target, "good", "json");
+        cmd.env("PATH", tools);
+        let output = bounded(cmd.spawn().unwrap());
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{json}");
+        assert_ne!(check(&json, "toolchain")["status"], "passed");
+    }
+
+    #[test]
+    fn version_probe_bounds_both_a_live_child_and_descendant_held_pipes() {
+        for scenario in ["held", "timeout"] {
+            let (root, target) = fixture();
+            let mut cmd = command(&target, scenario, "json");
+            let before = snapshot(&target);
+            let output = bounded(cmd.spawn().unwrap());
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(2), "{json}");
+            let row = check(&json, "toolchain");
+            assert_eq!(row["status"], "unknown", "{json}");
+            assert!(
+                row["message"].as_str().unwrap().contains("deadline"),
+                "{json}"
+            );
+            verify_released(root.path());
+            assert_eq!(snapshot(&target), before);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelled_doctor_stops_the_probe_before_relaying_the_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        let (root, target) = fixture();
+        let child = command(&target, "timeout", "json").spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !fs::read(root.path().join("lease")).is_ok_and(|v| v == b"running") {
+            assert!(Instant::now() < deadline, "probe did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // SAFETY: signal only the CLI child owned by this test.
+        assert_eq!(unsafe { libc::kill(child.id() as _, libc::SIGTERM) }, 0);
+        let output = bounded(child);
+        assert_eq!(output.status.signal(), Some(libc::SIGTERM));
+        assert!(output.stdout.is_empty());
+        verify_released(root.path());
+    }
 }

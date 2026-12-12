@@ -267,7 +267,7 @@ fn run_cli() -> Result<()> {
                 DoctorOutputFormat::Text => doctor::DoctorFormat::Text,
                 DoctorOutputFormat::Json => doctor::DoctorFormat::Json,
             };
-            std::process::exit(i32::from(doctor::run_doctor(&path, format)));
+            std::process::exit(i32::from(doctor::run_doctor(&path, format)?));
         }
     }
 
