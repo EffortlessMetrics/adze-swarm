@@ -156,6 +156,15 @@ fn test_unresolved_build_identity_rebuilds_and_parses_fresh_input() {
         .assert()
         .success();
     let grammar = spaced.join("calc/src/grammar.rs");
+    // Both files predate the first build. A shared package fingerprint
+    // must never let the healthy runner hide a different grammar's error.
+    let broken = spaced.join("broken grammar.rs");
+    let source = std::fs::read_to_string(&grammar).expect("read starter");
+    std::fs::write(
+        &broken,
+        format!("{source}\nfn broken() -> MissingRunnerType {{ todo!() }}\n"),
+    )
+    .expect("write a syntactically valid grammar with a type error");
     let input_a = spaced.join("a.txt");
     let input_b = spaced.join("b input ♥.txt");
     std::fs::write(&input_a, "123").expect("input a");
@@ -189,6 +198,19 @@ fn test_unresolved_build_identity_rebuilds_and_parses_fresh_input() {
         "fresh builds retain independently expected output"
     );
     assert_eq!(cargo_spawns(&count_file), 3);
+    // Run both CLI parents together. Each receives the same shared Cargo
+    // target and cache policy. Neither may execute the other's artifact.
+    std::thread::scope(|scope| {
+        let valid = scope.spawn(|| {
+            let parsed = parse_with_cache(&grammar, &input_a, &cache_dir, &cargo).success();
+            assert_eq!(&first, &parsed.get_output().stdout);
+        });
+        parse_with_cache(&broken, &input_a, &cache_dir, &cargo)
+            .failure()
+            .stderr(predicate::str::contains("MissingRunnerType"));
+        valid.join().unwrap();
+    });
+    assert_eq!(cargo_spawns(&count_file), 5);
     assert!(
         !cache_dir.exists(),
         "unsupported admission must not read, create or publish entries"

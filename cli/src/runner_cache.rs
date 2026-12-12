@@ -70,6 +70,8 @@ pub(crate) struct RunnerSpec<'a> {
     pub grammar: &'a Path,
     /// Top-level `#[adze::grammar]` module name.
     pub module: &'a str,
+    /// Generated package and binary target name.
+    pub package: &'a str,
     /// Rendered runner `Cargo.toml`.
     pub cargo_toml: String,
     /// Rendered runner `build.rs`.
@@ -844,7 +846,7 @@ pub(crate) fn build_and_publish(
                 stderr: output.stderr,
             }));
         }
-        let built = cargo_executable(&output.stdout)
+        let built = cargo_executable(&output.stdout, spec.package)
             .ok_or_else(|| anyhow::anyhow!("Cargo did not report one runner executable"))?;
         // A diagnostic endpoint comparison remains a refusal check, never an
         // immutable-input or Aâ†’Bâ†’A proof. The complete envelope is still gated.
@@ -946,14 +948,14 @@ fn tail_bytes(bytes: &[u8], limit: usize) -> Vec<u8> {
 
 /// Cargo reports the actual selected executable path, including target triples
 /// and target-dir configuration. Never guess the layout or a shared filename.
-fn cargo_executable(stdout: &[u8]) -> Option<PathBuf> {
+fn cargo_executable(stdout: &[u8], package: &str) -> Option<PathBuf> {
     let mut executable = None;
     for line in stdout.split(|byte| *byte == b'\n') {
         let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else {
             continue;
         };
         if message["reason"] != "compiler-artifact"
-            || message["target"]["name"] != "adze-cli-parse-runner"
+            || message["target"]["name"] != package
             || !message["target"]["kind"]
                 .as_array()?
                 .iter()
@@ -978,6 +980,7 @@ mod tests {
         super::RunnerSpec {
             grammar,
             module,
+            package: "t",
             cargo_toml: "[package]\nname = \"t\"\n".to_string(),
             build_rs: "fn main() {}".to_string(),
             main_rs: format!("// {module}"),
@@ -1351,18 +1354,20 @@ mod tests {
 
     #[test]
     fn cargo_artifact_messages_select_the_reported_target_executable() {
-        let message = serde_json::json!({"reason": "compiler-artifact", "target": {"name": "adze-cli-parse-runner", "kind": ["bin"]}, "executable": "/configured/target/host-triple/debug/adze-cli-parse-runner"});
+        let package = "adze-cli-parse-runner-abc";
+        let message = serde_json::json!({"reason": "compiler-artifact", "target": {"name": package, "kind": ["bin"]}, "executable": "/configured/target/host-triple/debug/adze-cli-parse-runner-abc"});
         let stdout = serde_json::to_vec(&message).expect("json");
         assert_eq!(
-            super::cargo_executable(&stdout),
+            super::cargo_executable(&stdout, package),
             Some(PathBuf::from(
-                "/configured/target/host-triple/debug/adze-cli-parse-runner"
+                "/configured/target/host-triple/debug/adze-cli-parse-runner-abc"
             ))
         );
-        assert!(super::cargo_executable(b"not an artifact").is_none());
+        assert!(super::cargo_executable(&stdout, "adze-cli-parse-runner-def").is_none());
+        assert!(super::cargo_executable(b"not an artifact", package).is_none());
         let duplicate = [stdout.as_slice(), b"\n", stdout.as_slice()].concat();
         assert!(
-            super::cargo_executable(&duplicate).is_none(),
+            super::cargo_executable(&duplicate, package).is_none(),
             "ambiguous artifacts require Cargo fallback"
         );
     }
