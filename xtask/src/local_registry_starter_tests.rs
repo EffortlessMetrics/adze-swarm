@@ -274,11 +274,18 @@ fn main() {
         );
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["test"] { std::fs::write("Cargo.lock","version = 4\n[[package]]\nname='fixture'\nversion='0.0.0'\n").unwrap(); return; }
-    if args == ["run","--example","parse","--","1 + 2 * 3"] {
-        println!("Add(Number(1), Mul(Number(2), Number(3)))");
+    if args == ["test"] {
+        std::fs::write("Cargo.lock","version = 4\n[[package]]\nname='fixture'\nversion='0.0.0'\n").unwrap();
+        println!("running 3 tests");
+        println!("test test_generated_parser_respects_precedence ... ok");
+        println!("test test_bad_input_reports_diagnostics ... ok");
+        println!("test test_parse_document_exposes_recovered_document ... ok");
+        println!("test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s");
+    } else if args == ["run","--example","parse","--","1 + 2 * 3"] {
+        println!("Add(Number(1), (), Mul(Number(2), (), Number(3)))");
     } else if args == ["run","--example","parse","--","1 + @"] {
-        eprintln!("expected one of: Number"); std::process::exit(23);
+        eprintln!("unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^");
+        std::process::exit(1);
     } else { panic!("unexpected argv: {args:?}"); }
 }
 "#).unwrap();
@@ -301,7 +308,7 @@ fn main() {
     assert_eq!(results.len(), 3);
     assert_eq!(
         results.iter().map(|r| r.exit_code).collect::<Vec<_>>(),
-        [0, 0, 23]
+        [0, 0, 1]
     );
     for (i, command) in results.iter().enumerate() {
         assert_eq!(command.argv[0], cargo.to_str().unwrap());
@@ -346,19 +353,28 @@ fn test_real_cargo_outside_checkout_builds_and_runs_fixture() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let (mut inputs, generated) = StarterInputs::create(root.path(), source(), &project).unwrap();
     inputs.expect_effective(generated.as_bytes()).unwrap();
-    let commands = run(
+    // The real Cargo fixture is deliberately unrelated to the generated
+    // arithmetic grammar. Keep all three observations, but reject it as proof.
+    let error = run(
         &mut inputs,
         &cargo,
         &root.path().join("home"),
         &root.path().join("target"),
     )
-    .unwrap();
+    .unwrap_err();
     assert!(
-        commands[0].stdout.contains("1 passed; 0 failed"),
-        "{}",
-        commands[0].stdout
+        error
+            .to_string()
+            .contains("unexpected starter cargo test output: running 1 test"),
+        "{error:#}"
     );
-    assert_eq!(commands[2].exit_code, 23);
+    let commands = root.path().join("commands");
+    let output = fs::read_to_string(commands.join("00000001/stdout.bin")).unwrap();
+    assert!(output.contains("1 passed; 0 failed"), "{output}");
+    for (slot, code) in [(1, 0), (2, 0), (3, 23)] {
+        let result = json(&commands.join(format!("{slot:08}/completion.json")));
+        assert_eq!(result["natural_status"]["code"], code);
+    }
     let lock = fs::read(project.join("Cargo.lock")).unwrap();
     let parsed: toml::Value = toml::from_str(std::str::from_utf8(&lock).unwrap()).unwrap();
     let packages = parsed["package"].as_array().unwrap();
@@ -849,4 +865,154 @@ fn test_whole_run_receipt_rejects_tamper_and_duplicate() {
     )
     .unwrap();
     assert!(verify_whole_run_receipt(root.path(), "starter", &["only-op"], &obs).is_err());
+}
+
+// Check the transcript accepted by the journal's consumer on both native
+// product lanes, including CRLF output and simulated incomplete captures.
+mod receipt {
+    use super::CapturedCommand;
+    use crate::local_release_receipt::validate_starter_proof;
+
+    fn starter_commands() -> [CapturedCommand; 3] {
+        let command = |name: &str, exit_code, stdout: &str, stderr: &str| CapturedCommand {
+            name: name.into(),
+            argv: vec![],
+            exit_code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        [
+            command(
+                "starter-cargo-test",
+                0,
+                "\
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 3 tests
+test test_parse_document_exposes_recovered_document ... ok
+test test_generated_parser_respects_precedence ... ok
+test test_bad_input_reports_diagnostics ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+",
+                "",
+            ),
+            command(
+                "starter-parse-valid",
+                0,
+                "Add(Number(1), (), Mul(Number(2), (), Number(3)))\n",
+                "",
+            ),
+            command(
+                "starter-parse-invalid",
+                1,
+                "",
+                "    Running `target/debug/examples/parse '1 + @'`\nunexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn starter_evidence_accepts_lf_and_crlf() {
+        let mut commands = starter_commands();
+        validate_starter_proof(&commands).unwrap();
+        for command in &mut commands {
+            command.stdout = command.stdout.replace('\n', "\r\n");
+            command.stderr = command.stderr.replace('\n', "\r\n");
+        }
+        validate_starter_proof(&commands).unwrap();
+    }
+
+    #[test]
+    fn starter_evidence_requires_the_complete_ordered_plan() {
+        let mut commands = starter_commands().to_vec();
+        assert!(validate_starter_proof(&commands[..2]).is_err());
+        commands.swap(1, 2);
+        assert!(validate_starter_proof(&commands).is_err());
+        commands.swap(1, 2);
+        commands.push(commands[1].clone());
+        assert!(validate_starter_proof(&commands).is_err());
+    }
+
+    #[test]
+    fn starter_evidence_requires_the_three_generated_tests_in_one_successful_run() {
+        let mut commands = starter_commands();
+        let original = &commands[0].stdout;
+        for wrong in [
+            String::new(),
+            original.split("running 3 tests").next().unwrap().to_owned(),
+            original.replace(
+                "test_bad_input_reports_diagnostics",
+                "test_generated_parser_respects_precedence",
+            ),
+            original.replace("test_generated_parser_respects_precedence", "placeholder"),
+            original.replace(
+                "test_parse_document_exposes_recovered_document ... ok",
+                "test_parse_document_exposes_recovered_document ... ignored",
+            ),
+            original.replace("3 passed", "2 passed"),
+            original.replace("running 3 tests", "running 2 tests"),
+            original.replace("0 filtered out", "1 filtered out"),
+            original.replace("0 ignored", "1 ignored"),
+            original.replace("finished in 0.02s", "unfinished"),
+            original.repeat(2),
+        ] {
+            commands[0].stdout = wrong;
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted {:?}",
+                commands[0].stdout
+            );
+        }
+    }
+
+    #[test]
+    fn starter_evidence_rejects_wrong_values_and_extra_parse_results() {
+        let mut commands = starter_commands();
+        for wrong in [
+            "Add(Number(1), (), Mul(Number(3), (), Number(2)))",
+            "Mul(Number(1), (), Add(Number(2), (), Number(3)))",
+            "Number(1)\nAdd(Number(1), (), Mul(Number(2), (), Number(3)))",
+        ] {
+            commands[1].stdout = wrong.into();
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted {wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_evidence_rejects_unrelated_failures_and_prefix_success() {
+        let mut commands = starter_commands();
+        let original = &commands[2].stderr;
+        for wrong in [
+            "downloaded 1024 bytes from server".to_owned(),
+            "expected one of: number".to_owned(),
+            original.replace("4..5", "3..4"),
+            original.replace("    ^", "   ^"),
+            original.replace("1 + @\n", "2 + @\n"),
+            original.replace("number", "plus"),
+            original.replace("\"@\"", "\"!\""),
+        ] {
+            commands[2].stderr = wrong;
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted {:?}",
+                commands[2].stderr
+            );
+        }
+        for status in [0, 23, 101] {
+            let mut commands = starter_commands();
+            commands[2].exit_code = status;
+            assert!(
+                validate_starter_proof(&commands).is_err(),
+                "accepted exit {status}"
+            );
+        }
+        let mut commands = starter_commands();
+        commands[2].stdout = "Number(1)\n".into();
+        assert!(validate_starter_proof(&commands).is_err());
+    }
 }

@@ -142,25 +142,66 @@ fn write_new(path: &Path, json: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn parse_precedence_output_matches(stdout: &str) -> bool {
-    stdout.contains("Add(")
-        && stdout.contains("Mul(")
-        && stdout.contains("Number(1)")
-        && stdout.contains("Number(2)")
-        && stdout.contains("Number(3)")
-        && stdout
-            .find("Number(1)")
-            .is_some_and(|left| stdout.find("Mul(").is_some_and(|right| left < right))
+// Cargo also runs the empty library and doctest suites. Require all three
+// generated cases together and allow libtest to schedule them in any order.
+fn validate_starter_tests(stdout: &str) -> Result<()> {
+    const EXPECTED: [&str; 3] = [
+        "test test_bad_input_reports_diagnostics ... ok",
+        "test test_generated_parser_respects_precedence ... ok",
+        "test test_parse_document_exposes_recovered_document ... ok",
+    ];
+    let mut lines = stdout.lines().filter(|line| !line.is_empty());
+    let mut saw_starter = false;
+    while let Some(header) = lines.next() {
+        let passed = match header {
+            "running 0 tests" => 0,
+            "running 3 tests" if !saw_starter => {
+                let mut actual = lines.by_ref().take(EXPECTED.len()).collect::<Vec<_>>();
+                actual.sort_unstable();
+                if actual != EXPECTED {
+                    bail!("starter cargo test did not pass all three generated tests");
+                }
+                saw_starter = true;
+                EXPECTED.len()
+            }
+            _ => bail!(
+                "unexpected starter cargo test output: {}",
+                excerpt(header, 240)
+            ),
+        };
+        let result = lines
+            .next()
+            .and_then(|line| line.strip_prefix("test result:"))
+            .context("missing starter cargo test summary")?;
+        let (counts, filtered) = crate::executed_proof::parse_result_row(result)?;
+        if counts.passed != passed || counts.failed != 0 || counts.ignored != 0 || filtered != 0 {
+            bail!("starter cargo test summary disagrees with the generated tests");
+        }
+    }
+    if !saw_starter {
+        bail!("starter cargo test never ran the three generated tests");
+    }
+    Ok(())
 }
 
-pub fn invalid_input_stderr_contains_diagnostics(stderr: &str) -> bool {
-    stderr.contains("expected one of:") || stderr.contains("bytes ")
+fn parse_precedence_output_matches(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .eq(["Add(Number(1), (), Mul(Number(2), (), Number(3)))"])
+}
+
+fn invalid_input_stderr_contains_diagnostics(stderr: &str) -> bool {
+    // Cargo can also write build and process messages to stderr.
+    let mut lines = stderr.lines();
+    lines.any(|line| line == r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#)
+        && lines.next() == Some("1 + @")
+        && lines.next() == Some("    ^")
 }
 
 pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
     let test = commands
-        .iter()
-        .find(|command| command.name == "starter-cargo-test")
+        .first()
+        .filter(|command| command.name == "starter-cargo-test")
         .context("starter proof missing cargo test command")?;
     if !test.success() {
         bail!(
@@ -171,10 +212,14 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
         );
     }
 
-    let parse_ok = commands
-        .iter()
-        .find(|command| command.name == "starter-parse-valid")
-        .context("starter proof missing valid parse example command")?;
+    validate_starter_tests(&test.stdout)?;
+
+    let [_, parse_ok, parse_bad] = commands else {
+        bail!("starter proof requires exactly three commands");
+    };
+    if parse_ok.name != "starter-parse-valid" || parse_bad.name != "starter-parse-invalid" {
+        bail!("starter proof requires valid and invalid parse examples in order");
+    }
     if !parse_ok.success() {
         bail!(
             "starter valid parse example failed with status {}: stderr={} stdout={}",
@@ -190,12 +235,13 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
         );
     }
 
-    let parse_bad = commands
-        .iter()
-        .find(|command| command.name == "starter-parse-invalid")
-        .context("starter proof missing invalid parse example command")?;
-    if parse_bad.success() {
-        bail!("starter invalid parse example should fail with a non-zero status");
+    if parse_bad.exit_code != 1 || !parse_bad.stdout.is_empty() {
+        bail!(
+            "starter invalid parse expected exit 1 and no value, got exit {}: stdout={} stderr={}",
+            parse_bad.exit_code,
+            excerpt(&parse_bad.stdout, 240),
+            excerpt(&parse_bad.stderr, 1600)
+        );
     }
     if !invalid_input_stderr_contains_diagnostics(&parse_bad.stderr) {
         bail!(
@@ -337,7 +383,7 @@ mod tests {
     #[test]
     fn invalid_input_stderr_requires_structured_diagnostics() {
         assert!(invalid_input_stderr_contains_diagnostics(
-            "error at bytes 4..5: expected one of: /\\d+/"
+            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n"
         ));
         assert!(!invalid_input_stderr_contains_diagnostics("panic: boom"));
     }

@@ -86,6 +86,7 @@ env:
     scripts/test_local_release_archive.py
     xtask/Cargo.toml
     xtask/src/main.rs
+    xtask/src/executed_proof.rs
     xtask/src/policy.rs
     xtask/src/local_registry.rs
     xtask/src/local_registry_starter.rs
@@ -528,6 +529,22 @@ jobs:
           $passed = @($starterOutput | Where-Object { $_ -cmatch '^test local_registry::starter::tests::[a-z0-9_]+ \.\.\. ok$' })
           if ($passed.Count -ne 19 -or $passed -cnotcontains 'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok') {
             throw "Expected 19 named Windows starter passes, including the native high-bit status control and both whole-run receipt controls; saw $($passed.Count)."
+          }
+          $evidence = @($starterOutput | Where-Object { $_ -cmatch '^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \.\.\. ok$' })
+          $expectedReceipts = @(
+            'test local_registry::starter::tests::receipt::starter_evidence_accepts_lf_and_crlf ... ok'
+            'test local_registry::starter::tests::receipt::starter_evidence_requires_the_complete_ordered_plan ... ok'
+            'test local_registry::starter::tests::receipt::starter_evidence_requires_the_three_generated_tests_in_one_successful_run ... ok'
+            'test local_registry::starter::tests::receipt::starter_evidence_rejects_wrong_values_and_extra_parse_results ... ok'
+            'test local_registry::starter::tests::receipt::starter_evidence_rejects_unrelated_failures_and_prefix_success ... ok'
+          )
+          if ($evidence.Count -ne $expectedReceipts.Count) {
+            throw "Expected $($expectedReceipts.Count) Windows starter receipt passes, saw $($evidence.Count)."
+          }
+          foreach ($expected in $expectedReceipts) {
+            if ($evidence -cnotcontains $expected) {
+              throw "Missing Windows starter receipt pass for $expected"
+            }
           }
 
       - name: Qualify Windows starter receipt export without clobber
