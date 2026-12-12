@@ -40,9 +40,15 @@ pub fn build_lr1_automaton(
     let mut rule_assoc_by_rule = Vec::new();
 
     for rule in grammar.all_rules() {
+        // The IR can encode an empty alternative as [] or [Epsilon].
+        // Neither form shifts a child. Match the generated ABI's pop count.
+        let width = match rule.rhs.as_slice() {
+            [Symbol::Epsilon] => 0,
+            rhs => rhs.len(),
+        };
         rules.push(ParseRule {
             lhs: rule.lhs,
-            rhs_len: u16::try_from(rule.rhs.len())
+            rhs_len: u16::try_from(width)
                 .map_err(|_| GLRError::StateMachine("Rule RHS length would overflow u16".into()))?,
         });
 
@@ -63,7 +69,6 @@ pub fn build_lr1_automaton(
         rule_assoc_by_rule.push(assoc);
     }
 
-    // Debug: Print goto table entries
     // Build canonical collection of LR(1) item sets with augmented grammar
     let indexed_rules = RuleIndex::new(&augmented_grammar)?;
     let collection = ItemSetCollection::try_build(
@@ -258,11 +263,8 @@ pub fn build_lr1_automaton(
                 if (item.rule_id.0 as usize) < rules.len() {
                     let rule_id = item.rule_id.0;
                     let rule = &rules[rule_id as usize];
-                    let is_empty_production =
-                        rule.rhs_len == 0 || matches!(source.rhs.as_slice(), [Symbol::Epsilon]);
-
                     // For empty productions, we need to add reduce actions for all symbols in FOLLOW set
-                    let lookaheads_to_check: Vec<SymbolId> = if is_empty_production {
+                    let lookaheads_to_check: Vec<SymbolId> = if rule.rhs_len == 0 {
                         // Get FOLLOW set for the LHS of this rule
                         if let Some(follow_set) = first_follow.follow(rule.lhs) {
                             // Map FOLLOW set symbols to actual parse table symbols.
