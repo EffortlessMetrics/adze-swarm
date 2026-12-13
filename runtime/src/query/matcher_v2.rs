@@ -337,35 +337,58 @@ impl<'a> QueryMatcher<'a> {
     /// as the compatibility path for hand-built trees.
     #[cfg(feature = "query")]
     pub fn matches_document(&self, document: &AdzeDocument) -> Vec<DocumentQueryMatch> {
+        self.matches_document_with_options(document, None, None, false)
+    }
+
+    /// Match all patterns against a document, starting at `root_id` when given.
+    ///
+    /// When `root_id` is `None`, matching starts at the document root. An
+    /// invalid `root_id` returns no matches. `byte_range` and `root_only`
+    /// apply the same cursor restrictions as the recursive-tree entry.
+    #[cfg(feature = "query")]
+    pub fn matches_document_with_options(
+        &self,
+        document: &AdzeDocument,
+        root_id: Option<NodeId>,
+        byte_range: Option<&Range<usize>>,
+        root_only: bool,
+    ) -> Vec<DocumentQueryMatch> {
         let syntax = document.syntax();
-        let Some(_) = syntax.node_record(syntax.root_id()) else {
+        let selected_root = root_id.unwrap_or_else(|| syntax.root_id());
+        let Some(_) = syntax.node_record(selected_root) else {
             return Vec::new();
         };
         let view = FlatView {
             syntax,
             language: document.language(),
             source: document.source_text(),
-            id: syntax.root_id(),
+            id: selected_root,
         };
-        self.match_all_with_options(view, MatchOptions::default())
-            .into_iter()
-            .map(|generic| {
-                let captures: Vec<_> = generic
-                    .captures
-                    .into_iter()
-                    .flat_map(|(index, nodes)| {
-                        nodes.into_iter().map(move |node| DocumentQueryCapture {
-                            index,
-                            node_id: node.id,
-                        })
+        self.match_all_with_options(
+            view,
+            MatchOptions {
+                byte_range,
+                root_only,
+            },
+        )
+        .into_iter()
+        .map(|generic| {
+            let captures: Vec<_> = generic
+                .captures
+                .into_iter()
+                .flat_map(|(index, nodes)| {
+                    nodes.into_iter().map(move |node| DocumentQueryCapture {
+                        index,
+                        node_id: node.id,
                     })
-                    .collect();
-                DocumentQueryMatch {
-                    pattern_index: generic.pattern_index,
-                    captures,
-                }
-            })
-            .collect()
+                })
+                .collect();
+            DocumentQueryMatch {
+                pattern_index: generic.pattern_index,
+                captures,
+            }
+        })
+        .collect()
     }
 
     /// Run every pattern against one root view using shared cursor restrictions.
@@ -2233,10 +2256,12 @@ mod tests {
         use adze_ir::Grammar;
 
         let grammar = Grammar::new("doc-fixture".to_string());
-        let mut table = ParseTable::default();
         // Flat field names resolve through the table's field list, mirroring
         // how real parse tables carry generated field names.
-        table.field_names = fields.iter().map(ToString::to_string).collect();
+        let table = ParseTable {
+            field_names: fields.iter().map(ToString::to_string).collect(),
+            ..ParseTable::default()
+        };
         AdzeDocument::from_parse_result(source, root, 0, "doc-fixture", &grammar, &table)
     }
 
