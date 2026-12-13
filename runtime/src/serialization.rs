@@ -192,6 +192,16 @@ fn is_bare_atom(atom: &str) -> bool {
         })
 }
 
+/// Field label for a pure-Rust node: the language-resolved field name when
+/// available, otherwise a `field_<id>` placeholder that preserves the id.
+#[cfg(feature = "pure-rust")]
+fn serialized_field_name(node: &Node) -> Option<String> {
+    match node.field_name() {
+        Some(name) => Some(name.to_string()),
+        None => node.field_id.map(|id| format!("field_{id}")),
+    }
+}
+
 fn quoted_atom(atom: &str) -> String {
     let mut output = String::new();
     write_quoted_atom(atom, &mut output).expect("writing quoted atom to String cannot fail");
@@ -382,9 +392,9 @@ impl<'a> TreeSerializer<'a> {
     #[cfg(feature = "pure-rust")]
     pub fn serialize_node(&self, node: &Node) -> SerializedNode {
         let mut serialized = SerializedNode {
-            kind: format!("symbol_{}", node.symbol), // Convert symbol to string
+            kind: node.kind().to_string(),
             is_named: node.is_named,
-            field_name: node.field_id.map(|id| format!("field_{}", id)), // Convert field_id to placeholder name
+            field_name: serialized_field_name(node),
             start_position: (
                 position::to_usize_pos(node.start_point.row),
                 position::to_usize_pos(node.start_point.column),
@@ -510,7 +520,7 @@ impl<'a> CompactSerializer<'a> {
             kind: node.kind().to_string(),
             start: Some(node.start_byte),
             end: Some(node.end_byte),
-            field: node.field_id.map(|id| format!("field_{}", id)),
+            field: serialized_field_name(node),
             children: Vec::new(),
             text: None,
         };
@@ -633,8 +643,9 @@ impl<'a> SExpressionSerializer<'a> {
             if cursor.goto_first_child() {
                 loop {
                     result.push(' ');
-                    if let Some(field_id) = cursor.node().field_id {
-                        result.push_str(&format!("field_{}: ", field_id));
+                    if let Some(field_name) = serialized_field_name(cursor.node()) {
+                        result.push_str(&field_name);
+                        result.push_str(": ");
                     }
                     result.push_str(&self.serialize_node(cursor.node()));
 
@@ -1251,6 +1262,67 @@ mod tests {
     }
 
     #[cfg(feature = "pure-rust")]
+    fn serializer_test_language() -> &'static crate::pure_parser::TSLanguage {
+        use crate::pure_parser::{ExternalScanner, TREE_SITTER_LANGUAGE_VERSION, TSLanguage};
+        let symbol_names = Box::leak(Box::new([
+            c"expr".as_ptr().cast::<u8>(),
+            c"number".as_ptr().cast::<u8>(),
+        ]));
+        let field_names = Box::leak(Box::new([
+            c"unused".as_ptr().cast::<u8>(),
+            c"left".as_ptr().cast::<u8>(),
+        ]));
+        Box::leak(Box::new(TSLanguage {
+            version: TREE_SITTER_LANGUAGE_VERSION,
+            symbol_count: 2,
+            alias_count: 0,
+            token_count: 1,
+            external_token_count: 0,
+            state_count: 1,
+            large_state_count: 1,
+            production_id_count: 0,
+            field_count: 2,
+            max_alias_sequence_length: 0,
+            production_id_map: std::ptr::null(),
+            parse_table: std::ptr::null(),
+            small_parse_table: std::ptr::null(),
+            small_parse_table_map: std::ptr::null(),
+            parse_actions: std::ptr::null(),
+            symbol_names: symbol_names.as_ptr(),
+            field_names: field_names.as_ptr(),
+            field_map_slices: std::ptr::null(),
+            field_map_entries: std::ptr::null(),
+            symbol_metadata: std::ptr::null(),
+            public_symbol_map: std::ptr::null(),
+            alias_map: std::ptr::null(),
+            alias_sequences: std::ptr::null(),
+            lex_modes: std::ptr::null(),
+            lex_fn: None,
+            keyword_lex_fn: None,
+            keyword_capture_token: 0,
+            external_scanner: ExternalScanner::default(),
+            primary_state_ids: std::ptr::null(),
+            production_lhs_index: std::ptr::null(),
+            production_count: 0,
+            eof_symbol: 0,
+            rules: std::ptr::null(),
+            rule_count: 0,
+        }))
+    }
+
+    #[cfg(feature = "pure-rust")]
+    fn fielded_test_tree() -> Node {
+        let language = serializer_test_language();
+        let mut leaf = Node::builder(1, vec![], 0, 1).build();
+        leaf.language = Some(language);
+        let mut child = Node::builder(0, vec![leaf], 0, 1).field_id(Some(1)).build();
+        child.language = Some(language);
+        let mut root = Node::builder(0, vec![child], 0, 1).build();
+        root.language = Some(language);
+        root
+    }
+
+    #[cfg(feature = "pure-rust")]
     #[test]
     fn sexpr_field_label_omitted_for_root_and_nested_children() {
         // The entry-point node has no parent, so its own field_id is never
@@ -1272,6 +1344,67 @@ mod tests {
             .serialize_node(&root);
         assert!(positioned.contains("field_3: (Expression"), "{positioned}");
         assert!(!positioned.contains("(field_"), "{positioned}");
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn tree_serializer_preserves_resolved_kind_and_field_names() {
+        let root = fielded_test_tree();
+        let serialized = TreeSerializer::new(b"7").serialize_node(&root);
+
+        assert_eq!(serialized.kind, "expr");
+        let child = &serialized.children[0];
+        assert_eq!(child.kind, "expr");
+        assert_eq!(child.field_name.as_deref(), Some("left"));
+        assert_eq!(child.children[0].kind, "number");
+        assert_eq!(child.children[0].text.as_deref(), Some("7"));
+
+        let json = serde_json::to_string(&serialized).unwrap();
+        let restored: SerializedNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&restored).unwrap(), json);
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn compact_and_sexpr_serializers_preserve_resolved_field_names() {
+        let root = fielded_test_tree();
+        let compact = CompactSerializer::new(b"7").serialize_node(&root);
+        assert_eq!(compact.children[0].field.as_deref(), Some("left"));
+
+        let rendered = SExpressionSerializer::new(b"7").serialize_node(&root);
+        assert_eq!(rendered, "(expr left: (expr \"7\"))");
+        assert_eq!(
+            parse_sexpr(&rendered).unwrap(),
+            SExpr::list(vec![
+                SExpr::atom("expr"),
+                SExpr::atom("left:"),
+                SExpr::list(vec![SExpr::atom("expr"), SExpr::atom("7")]),
+            ])
+        );
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn tree_serializer_keeps_field_id_placeholder_without_language() {
+        let node = Node::builder(0, vec![], 0, 0).field_id(Some(2)).build();
+        let serialized = TreeSerializer::new(b"").serialize_node(&node);
+        assert_eq!(serialized.field_name.as_deref(), Some("field_2"));
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn parse_sexpr_accepts_multibyte_serialized_leaf_text() {
+        let source = "λ7".as_bytes();
+        let leaf = Node::builder(0, vec![], 0, source.len()).build();
+        let rendered = SExpressionSerializer::new(source).serialize_node(&leaf);
+
+        assert_eq!(rendered, "\"λ7\"");
+        assert_eq!(parse_sexpr(&rendered).unwrap(), SExpr::atom("λ7"));
+
+        let serialized = TreeSerializer::new(source)
+            .with_max_text_length(None)
+            .serialize_node(&leaf);
+        assert_eq!(serialized.text.as_deref(), Some("λ7"));
     }
 
     #[test]
