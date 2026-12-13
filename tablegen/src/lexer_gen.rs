@@ -1267,6 +1267,102 @@ mod unicode_candidate_tests {
         ));
     }
 
+    /// Mode-eligibility witness for the JS declarator rejection: with a parse
+    /// table, candidates are filtered per lex state, so the identifier token
+    /// must survive in the state after `let` (whose only lookaheads are the
+    /// identifier and whitespace), not just exist as a pattern candidate.
+    /// Before the DollarIdentifier candidate existed, that state produced no
+    /// token at the declarator byte (`found: 0`, `expected: [14, 34]` in the
+    /// real grammar, whose token indices are 14 and 34 respectively).
+    #[test]
+    fn declarator_lex_state_keeps_dollar_identifier_candidate() {
+        use adze_glr_core::{Action, LexMode};
+        use adze_ir::StateId;
+
+        let mut grammar = Grammar::default();
+        grammar.tokens.insert(
+            SymbolId(1),
+            Token {
+                name: "let".to_string(),
+                pattern: TokenPattern::String("let".to_string()),
+                fragile: false,
+            },
+        );
+        grammar.tokens.insert(
+            SymbolId(2),
+            Token {
+                name: "identifier".to_string(),
+                pattern: TokenPattern::Regex(r"[a-zA-Z_$][a-zA-Z0-9_$]*".to_string()),
+                fragile: false,
+            },
+        );
+        grammar.tokens.insert(
+            SymbolId(3),
+            Token {
+                name: "whitespace".to_string(),
+                pattern: TokenPattern::Regex(r"\s+".to_string()),
+                fragile: false,
+            },
+        );
+        // Columns: 0 unused, 1 `let`, 2 identifier, 3 whitespace, 4 EOF, 5 start.
+        let symbol_to_index = BTreeMap::from([
+            (SymbolId(1), 1usize),
+            (SymbolId(2), 2usize),
+            (SymbolId(3), 3usize),
+        ]);
+        let shift = vec![Action::Shift(StateId(1))];
+        let mut actions = vec![vec![Vec::new(); 6]; 2];
+        actions[0][1] = shift.clone();
+        actions[0][2] = shift.clone();
+        // Declarator state: identifier (shift) and whitespace (reduce-lookahead).
+        actions[1][2] = shift;
+        actions[1][3] = vec![Action::Reduce(adze_ir::RuleId(0))];
+        let mut parse_table = crate::test_helpers::test::make_minimal_table(
+            actions,
+            vec![vec![crate::test_helpers::test::INVALID; 6]; 2],
+            vec![],
+            SymbolId(5),
+            SymbolId(4),
+            0,
+        );
+        parse_table.lex_modes = vec![
+            LexMode {
+                lex_state: 0,
+                external_lex_state: 0,
+            },
+            LexMode {
+                lex_state: 7,
+                external_lex_state: 0,
+            },
+        ];
+
+        let tokens =
+            generate_lexer_with_table(&grammar, &symbol_to_index, Some(&parse_table)).to_string();
+        let arm_start = tokens
+            .find("7u16 =>")
+            .expect("declarator lex state arm must be generated");
+        // Bound the slice to this arm only (up to the unknown-mode arm), so
+        // candidates offered by other lex states cannot satisfy these
+        // assertions if states are added or reordered.
+        let arm_end = tokens[arm_start..]
+            .find("_ => false")
+            .map(|idx| arm_start + idx)
+            .unwrap_or(tokens.len());
+        let arm = &tokens[arm_start..arm_end];
+        assert!(
+            !arm.starts_with("7u16 => false"),
+            "declarator lex state must not reject every token: {arm}"
+        );
+        assert!(
+            arm.contains("2u16"),
+            "declarator mode must offer the identifier token: {arm}"
+        );
+        assert!(
+            arm.contains("$"),
+            "declarator mode identifier matcher must admit `$`: {arm}"
+        );
+    }
+
     #[test]
     fn escaped_char_and_decimal_spellings_have_candidates() {
         for (spelling, byte) in [(r"\n", b'\n'), (r"\r", b'\r'), (r"\t", b'\t')] {
