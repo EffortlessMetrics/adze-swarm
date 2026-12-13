@@ -1952,6 +1952,35 @@ impl ParsedNode {
             }
         }
     }
+
+    /// Returns the field name for this node within its parent, when the
+    /// assigned language can resolve [`field_id`](Self::field_id).
+    ///
+    /// Field ids index the language's `field_names` table directly (the
+    /// parser only assigns ids below `field_count`). Returns `None` when
+    /// the node carries no field id, has no language, or the language's
+    /// field-name table cannot resolve the id.
+    pub fn field_name(&self) -> Option<&str> {
+        let field_id = self.field_id?;
+        let language = self.language?;
+        // SAFETY: `language` is a valid pointer to a TSLanguage that outlives
+        // this node. `field_names` is a static array of `field_count` C-string
+        // pointers. `field_id` is bounds-checked before indexing and the
+        // resulting pointer is null-checked before calling `CStr::from_ptr`.
+        unsafe {
+            let language = &*language;
+            if language.field_names.is_null() || u32::from(field_id) >= language.field_count {
+                return None;
+            }
+            let field_names =
+                std::slice::from_raw_parts(language.field_names, language.field_count as usize);
+            let name_ptr = field_names[field_id as usize];
+            if name_ptr.is_null() {
+                return None;
+            }
+            CStr::from_ptr(name_ptr as *const c_char).to_str().ok()
+        }
+    }
 }
 pub struct ChildWalker<'a> {
     children: &'a [ParsedNode],
