@@ -1,4 +1,5 @@
-//! Allocation-time coordinates for direct explicit-IR `field(Repeat(item))` sites.
+//! Allocation-time coordinates for direct explicit-IR `field(Repeat(item))`
+//! and `field(RepeatOne(item))` sites.
 //! Items may be atoms or nested composites (`Choice`/`Optional`/`Repeat`/
 //! `RepeatOne` inside `Repeat`); composite items are recorded opaquely and
 //! imply no projection admission (see [`RepeatFieldOrigin::is_nested_composite`]).
@@ -7,6 +8,16 @@ use std::collections::HashMap;
 
 use crate::{FieldId, SourceRuleId, Symbol, SymbolId};
 use serde::{Deserialize, Serialize};
+
+/// Whether a repeat site admits zero occurrences or requires at least one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RepeatKind {
+    /// `Repeat(item)`: zero, one, or several occurrences.
+    #[default]
+    ZeroOrMore,
+    /// `RepeatOne(item)`: one or several occurrences; zero is impossible.
+    OneOrMore,
+}
 
 /// Read-only facts recorded by one normalization invocation. All IDs and slots
 /// are local to that invocation, not a grammar identity or a selected reduction.
@@ -36,6 +47,10 @@ pub struct RepeatFieldOrigin {
     pub(super) field: FieldId,
     pub(super) helper: SymbolId,
     pub(super) item: Symbol,
+    /// Missing in legacy serialized origins; defaults to `ZeroOrMore`,
+    /// which is the only kind those origins could record.
+    #[serde(default)]
+    pub(super) kind: RepeatKind,
     pub(super) recursive_alternative: usize,
     pub(super) empty_alternative: usize,
 }
@@ -81,8 +96,27 @@ impl RepeatFieldOrigin {
     pub fn recursive_alternative(&self) -> usize {
         self.recursive_alternative
     }
+    /// Whether this site is `Repeat` (zero allowed) or `RepeatOne`.
+    pub fn kind(&self) -> RepeatKind {
+        self.kind
+    }
+    /// Minimum occurrences this site can produce: 0 or 1 by kind.
+    pub fn min_occurrences(&self) -> usize {
+        match self.kind {
+            RepeatKind::ZeroOrMore => 0,
+            RepeatKind::OneOrMore => 1,
+        }
+    }
     /// Local ordinal of the emitted zero-occurrence helper alternative.
+    /// Only meaningful for [`RepeatKind::ZeroOrMore`]; for `RepeatOne` this
+    /// slot is the single-occurrence base alternative (see
+    /// [`Self::base_alternative`]).
     pub fn empty_alternative(&self) -> usize {
+        self.empty_alternative
+    }
+    /// Local ordinal of the non-recursive helper alternative: epsilon for
+    /// `Repeat`, a single item for `RepeatOne`.
+    pub fn base_alternative(&self) -> usize {
         self.empty_alternative
     }
     /// Remap retained identities after symbol renumbering; returns false when
