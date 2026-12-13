@@ -411,9 +411,10 @@ impl GrammarJsConverter {
 
         // Add whitespace token if in extras. A bare \s extra is the
         // tree-sitter spelling for whitespace; \s+ is its quantified form.
+        // \s* is nullable and must stay on the admission path, not here.
         let has_whitespace = self.grammar_js.extras.iter().any(|extra| {
             if let JsRule::Pattern { value } = extra {
-                matches!(value.as_str(), r"\s" | r"\s+" | r"\s*")
+                matches!(value.as_str(), r"\s" | r"\s+")
             } else {
                 false
             }
@@ -616,7 +617,7 @@ impl GrammarJsConverter {
                 // Look for a token with matching pattern
                 eprintln!("  Looking for pattern '{}' in tokens", value);
                 // Special handling for whitespace patterns
-                if matches!(value.as_str(), r"\s" | r"\s+" | r"\s*") {
+                if matches!(value.as_str(), r"\s" | r"\s+") {
                     // Look for the whitespace token we added
                     if let Some(&id) = self.symbol_names.get("_WHITESPACE") {
                         eprintln!("    Found whitespace token with id {:?}", id);
