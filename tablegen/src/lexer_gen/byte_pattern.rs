@@ -153,10 +153,17 @@ impl BytePattern {
             // No backslash escapes in "[^"]*". The escaped string matcher
             // would consume part of the next token for a trailing backslash.
             Self::PlainQuoted | Self::EitherPlainQuote => {
-                let single = matches!(self, Self::EitherPlainQuote);
+                // Do not interpolate the bool into the condition: a literal
+                // `true &&` / `false &&` trips clippy::nonminimal_bool in
+                // every generated parser that compiles this matcher.
+                let delimiter_check = if matches!(self, Self::EitherPlainQuote) {
+                    quote! { delimiter != u32::from(b'"') && delimiter != u32::from(b'\'') }
+                } else {
+                    quote! { delimiter != u32::from(b'"') }
+                };
                 quote! {
                     let delimiter = lexer_byte_at_rel(lexer, 0);
-                    if delimiter != u32::from(b'"') && !(#single && delimiter == u32::from(b'\'')) {
+                    if #delimiter_check {
                         return None;
                     }
                     let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
@@ -234,6 +241,19 @@ mod tests {
             assert_eq!(class, BytePattern::AsciiClass { mask, repeated }, "{regex}");
             assert_eq!(class.max_length(), if repeated { usize::MAX } else { 1 });
         }
+    }
+
+    #[test]
+    fn test_quoted_matchers_do_not_emit_literal_bool_conditions() {
+        // Generated parsers are compiled with -D warnings by consumers;
+        // a literal `true &&` / `false &&` fails clippy::nonminimal_bool.
+        for pattern in [BytePattern::PlainQuoted, BytePattern::EitherPlainQuote] {
+            let generated = pattern.generate().to_string();
+            assert!(!generated.contains("true &&"), "{generated}");
+            assert!(!generated.contains("false &&"), "{generated}");
+        }
+        let either = BytePattern::EitherPlainQuote.generate().to_string();
+        assert!(either.contains("delimiter != u32 :: from (b '\"')"), "{either}");
     }
 
     #[test]
