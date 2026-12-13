@@ -39,6 +39,33 @@ frozen prose:
 | JSON diagnostics | `document.to_json_value()` or CLI `diagnostics-json` | Advisory/stabilizing smoke surface; not a Stable schema guarantee. |
 | GLR bad input | `parse_document()` on GLR grammars | Covered no-panic and diagnostic-document canaries exist for representative grammars. |
 
+## Lexer errors during generation
+
+A token must consume input and have an exact matcher in the pure-Rust
+lexer. For example, the following declaration stops generation.
+
+```rust,ignore
+#[adze::leaf(pattern = r"[0-9a-f]+(-[0-9a-f]+)*")]
+```
+
+Look for the source path, grammar name, token name and original pattern in
+the build error. The fallible ABI builders return
+`TableGenError::UnsupportedLexerPattern` with the lexical error as its
+source. The crate builder checks each grammar before replacing any parser.
+Word-token metadata controls keyword handling and cannot extend a class.
+
+Use `#[adze::leaf(pattern = r"[0-9a-f]+")]` for one nonempty group of hex
+digits. To accept several groups, express the separator and repetition in
+the grammar. Use `text = "+"` for a literal plus. For whitespace, `\s`
+matches one character and `\s+` matches a run. A token such as `\s*` can
+match the empty string. Express optionality in the grammar instead.
+
+Run the build, rejection and recovery controls from the workspace root.
+
+```sh
+cargo test --locked -p adze-tool --test lexer_admission
+```
+
 ## Typed Parser Errors
 
 The generated typed parser returns parse errors when it cannot produce a typed

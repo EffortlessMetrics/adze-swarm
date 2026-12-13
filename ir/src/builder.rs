@@ -136,21 +136,51 @@ impl GrammarBuilder {
         }
     }
 
-    /// Add a token (terminal) to the grammar
+    // The convenience builder accepts bare operator spellings, including
+    // regex metacharacters. An explicit /pattern/ still chooses regex syntax.
+    fn is_operator(pattern: &str) -> bool {
+        (pattern.len() == 1 && pattern.as_bytes()[0].is_ascii_punctuation())
+            || matches!(
+                pattern,
+                "++" | "--"
+                    | "**"
+                    | "//"
+                    | "||"
+                    | "&&"
+                    | "??"
+                    | "..."
+                    | ".."
+                    | "=="
+                    | "!="
+                    | "+="
+                    | "*="
+                    | "->"
+                    | "=>"
+                    | "|>"
+                    | "<="
+                    | ">="
+            )
+    }
+
+    /// Add a token (terminal) to the grammar. Use /pattern/ to select a
+    /// regex explicitly, for example /./ for any non-newline scalar.
     pub fn token(mut self, name: &str, pattern: &str) -> Self {
         let symbol_id = self.get_or_create_symbol(name);
 
-        // Determine if it's a literal or regex pattern
-        let token_pattern =
-            if pattern == name && !pattern.chars().any(|c| c.is_alphanumeric() || c == '_') {
-                TokenPattern::String(pattern.to_string())
-            } else if let Some(body) = pattern.strip_prefix('/').and_then(|s| s.strip_suffix('/')) {
-                TokenPattern::Regex(body.to_string())
-            } else if pattern.contains(|c: char| "\\[]{}()*+?|^$.".contains(c)) {
-                TokenPattern::Regex(pattern.to_string())
-            } else {
-                TokenPattern::String(pattern.to_string())
-            };
+        // Determine if it's a literal or regex pattern. Explicit /pattern/
+        // syntax wins over the name-equality fallback; bare operators stay
+        // literals via is_operator above.
+        let token_pattern = if Self::is_operator(pattern) {
+            TokenPattern::String(pattern.to_string())
+        } else if let Some(body) = pattern.strip_prefix('/').and_then(|s| s.strip_suffix('/')) {
+            TokenPattern::Regex(body.to_string())
+        } else if pattern == name && !pattern.chars().any(|c| c.is_alphanumeric() || c == '_') {
+            TokenPattern::String(pattern.to_string())
+        } else if pattern.contains(|c: char| "\\[]{}()*+?|^$.".contains(c)) {
+            TokenPattern::Regex(pattern.to_string())
+        } else {
+            TokenPattern::String(pattern.to_string())
+        };
 
         self.tokens.insert(
             symbol_id,
@@ -166,7 +196,7 @@ impl GrammarBuilder {
     /// Add a fragile token (for error recovery)
     pub fn fragile_token(mut self, name: &str, pattern: &str) -> Self {
         let symbol_id = self.get_or_create_symbol(name);
-        let token_pattern = if pattern == name {
+        let token_pattern = if pattern == name || Self::is_operator(pattern) {
             TokenPattern::String(pattern.to_string())
         } else {
             TokenPattern::Regex(pattern.to_string())
@@ -312,7 +342,7 @@ impl GrammarBuilder {
     /// Mark a token as immediate (no leading extras before matching).
     pub fn immediate_token(mut self, name: &str, pattern: &str) -> Self {
         let symbol_id = self.get_or_create_symbol(name);
-        let token_pattern = if pattern == name {
+        let token_pattern = if pattern == name || Self::is_operator(pattern) {
             TokenPattern::String(pattern.to_string())
         } else {
             TokenPattern::Regex(pattern.to_string())

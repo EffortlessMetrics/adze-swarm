@@ -29,6 +29,8 @@ stability claims; rows below link to that file instead of restating tiers.
 | Construct | Fixture | Expected typed shape | Engine | Status |
 | --- | --- | --- | --- | --- |
 | Regex leaf + transform closure (`\d+` -> `i32`) | `example/src/typed_ast_contract.rs` | `parse("42") == Expr::Number(42)` | pure-rust | Proved (`test_regex_leaf_transform_valid_number_exact_value`) |
+| Word class, literal separator and hexadecimal leaf | `tool/tests/lexer_admission.rs` | `A_:09af` yields key `A_` and value `09af` at bytes `3..7` through typed and document extraction | pure-rust | Covered by a downstream build and run |
+| Unsupported compound or zero-width lexical pattern | `tool/tests/lexer_admission.rs` | Generation refuses `[0-9a-f]+(-[0-9a-f]+)*` and `\s*` before writing parser files. See [author diagnostics](../reference/diagnostics-and-recovery.md#lexer-errors-during-generation). | shared generation before LR/GLR dispatch | Rejection covered. General regex syntax remains outside the subset. |
 | Tuple enum variant + `Box<T>` recursion + `#[adze::prec_left(1)]` | `example/src/typed_ast_contract.rs` | `1 + 2 + 3` parses as left-nested `Add(Add(1, 2), 3)` | pure-rust | Proved (`test_tuple_variant_box_recursion_prec_left_exact_shape`) |
 | Right-associative binary operator (`#[adze::prec_right(1)]`) | `example/src/right_associative_power.rs` | `2^3^4` yields `Pow(2, Pow(3, 4))` from both `parse()` and the diagnostic-free document AST | pure-rust, deterministic LR | Proved (`test_prec_right_power_exact_shape`) |
 | Extras (whitespace) skipped around tokens | `example/src/typed_ast_contract.rs` | `"  1   +   2  "` equals the unspaced `Add(1, 2)` value | pure-rust | Proved (`test_extras_whitespace_skipped_exact_value`) |

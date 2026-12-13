@@ -22,13 +22,14 @@ pub(super) struct BuildPipeline {
 }
 
 impl BuildPipeline {
-    pub(super) fn new(grammar: Grammar, options: BuildOptions) -> Self {
+    pub(super) fn new(grammar: Grammar, options: BuildOptions) -> Result<Self> {
+        adze_tablegen::lexer_gen::validate_lexer(&grammar)?;
         let grammar_name = grammar.name.clone();
-        Self {
+        Ok(Self {
             grammar,
             options,
             grammar_name,
-        }
+        })
     }
 
     pub(super) fn run(mut self) -> Result<BuildResult> {

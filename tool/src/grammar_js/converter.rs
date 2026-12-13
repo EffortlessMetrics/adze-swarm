@@ -409,10 +409,12 @@ impl GrammarJsConverter {
         // self.add_terminal_token(grammar, "_NUMBER", r"-?\d+(\.\d+)?")?;
         // self.add_terminal_token(grammar, "_IDENTIFIER", r"[a-zA-Z_]\w*")?;
 
-        // Add whitespace token if in extras
+        // Add whitespace token if in extras. A bare \s extra is the
+        // tree-sitter spelling for whitespace; \s+ is its quantified form.
+        // \s* is nullable and must stay on the admission path, not here.
         let has_whitespace = self.grammar_js.extras.iter().any(|extra| {
             if let JsRule::Pattern { value } = extra {
-                value.contains(r"\s")
+                matches!(value.as_str(), r"\s" | r"\s+")
             } else {
                 false
             }
@@ -487,6 +489,27 @@ impl GrammarJsConverter {
                 "Debug: Rule body type: {:?}",
                 std::mem::discriminant(&rule_body)
             );
+            // A comment declared as an extra via seq('//', /[^\n]*/)
+            // consumes its prefix even when the body is empty. Lower it
+            // as a single token so the suffix cannot match on its own.
+            if let JsRule::Seq { members } = &rule_body
+                && let [
+                    JsRule::String { value: prefix },
+                    JsRule::Pattern { value: suffix },
+                ] = members.as_slice()
+                && !prefix.is_empty()
+                && self
+                    .grammar_js
+                    .extras
+                    .iter()
+                    .any(|extra| matches!(extra, JsRule::Symbol {name} if name == &rule_name))
+            {
+                regex::Regex::new(suffix)
+                    .with_context(|| format!("invalid lexical pattern in extra '{rule_name}'"))?;
+                let value = format!("{}(?:{suffix})", regex::escape(prefix));
+                self.convert_rule_body(grammar, &JsRule::Pattern { value }, lhs_symbol)?;
+                continue;
+            }
             self.convert_rule_body(grammar, &rule_body, lhs_symbol)?;
         }
 
@@ -594,7 +617,7 @@ impl GrammarJsConverter {
                 // Look for a token with matching pattern
                 eprintln!("  Looking for pattern '{}' in tokens", value);
                 // Special handling for whitespace patterns
-                if value.contains(r"\s") {
+                if matches!(value.as_str(), r"\s" | r"\s+") {
                     // Look for the whitespace token we added
                     if let Some(&id) = self.symbol_names.get("_WHITESPACE") {
                         eprintln!("    Found whitespace token with id {:?}", id);
@@ -956,6 +979,35 @@ mod tests {
                 err.downcast_ref::<adze_ir::GrammarError>(),
                 Some(adze_ir::GrammarError::ProductionSpaceExhausted)
             ),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn extra_pattern_suffix_is_validated_before_prefix_rewrite() {
+        let mut grammar_js = GrammarJs::new("extra_suffix".to_string());
+        grammar_js.extras.push(JsRule::Symbol {
+            name: "comment".to_string(),
+        });
+        grammar_js.rules.insert(
+            "comment".to_string(),
+            JsRule::Seq {
+                members: vec![
+                    JsRule::String {
+                        value: "//".to_string(),
+                    },
+                    JsRule::Pattern {
+                        value: "a)|b(".to_string(),
+                    },
+                ],
+            },
+        );
+        let err = GrammarJsConverter::new(grammar_js)
+            .convert()
+            .expect_err("malformed suffix must be rejected on its own");
+        assert!(
+            err.to_string()
+                .contains("invalid lexical pattern in extra 'comment'"),
             "{err:#}"
         );
     }

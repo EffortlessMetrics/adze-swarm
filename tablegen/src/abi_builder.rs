@@ -102,8 +102,8 @@ impl<'a> AbiLanguageBuilder<'a> {
         })
     }
 
-    /// Generate the complete language module, rejecting productions whose
-    /// RHS length exceeds [`MAX_ABI_RHS_LENGTH`] before any code is emitted.
+    /// Generate the complete language module, rejecting unsupported lexer
+    /// patterns and productions whose RHS length exceeds [`MAX_ABI_RHS_LENGTH`] before any code is emitted.
     ///
     /// The generated library exports `tree_sitter_<name>` with C calling
     /// convention. It returns Adze's native `TSLanguage`. Each export must
@@ -150,6 +150,13 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Embedded modules keep Rust symbol mangling to avoid collisions.
         let export = export_symbol.then(|| quote! { #[unsafe(no_mangle)] });
 
+        // Generate lexer function with symbol mapping
+        let lexer_code = crate::lexer_gen::try_generate_lexer_with_table(
+            self.grammar,
+            &self.parse_table.symbol_to_index,
+            Some(self.parse_table),
+        )?;
+
         self.log_generation_start(language_name);
         self.log_state0_actions();
 
@@ -176,13 +183,6 @@ impl<'a> AbiLanguageBuilder<'a> {
         let field_names_array = self.build_field_names_array(&counts, &field_name_ptrs);
 
         self.log_lexer_token_mapping(&counts);
-
-        // Generate lexer function with symbol mapping
-        let lexer_code = crate::lexer_gen::generate_lexer_with_table(
-            self.grammar,
-            &self.parse_table.symbol_to_index,
-            Some(self.parse_table),
-        );
 
         // Bind LanguageCounts fields and alias fragments into named locals so
         // the `quote!` template below can interpolate them directly.

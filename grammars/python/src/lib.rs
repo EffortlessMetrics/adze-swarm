@@ -230,13 +230,13 @@ pub mod grammar {
     pub struct Parameters {
         #[adze::leaf(text = "(")]
         _open: (),
-        // Allow optional whitespace to prevent empty rule
-        #[adze::leaf(pattern = r"\s*")]
+        // Option supplies absence. Every present whitespace token consumes input.
+        #[adze::leaf(pattern = r"\s+")]
         _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub params: Vec<Parameter>,
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
@@ -297,12 +297,12 @@ pub mod grammar {
     pub struct ClassBases {
         #[adze::leaf(text = "(")]
         _open: (),
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub bases: Vec<Expression>,
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
@@ -498,12 +498,12 @@ pub mod grammar {
     pub struct Arguments {
         #[adze::leaf(text = "(")]
         _open: (),
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub args: Vec<Expression>,
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
@@ -603,12 +603,12 @@ pub mod grammar {
     pub struct ListExpression {
         #[adze::leaf(text = "[")]
         _open: (),
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub elements: Vec<Expression>,
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws2: Option<()>,
         #[adze::leaf(text = "]")]
         _close: (),
@@ -618,12 +618,12 @@ pub mod grammar {
     pub struct TupleExpression {
         #[adze::leaf(text = "(")]
         _open: (),
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub elements: Vec<Expression>,
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws2: Option<()>,
         #[adze::leaf(text = ")")]
         _close: (),
@@ -633,12 +633,12 @@ pub mod grammar {
     pub struct DictExpression {
         #[adze::leaf(text = "{")]
         _open: (),
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws1: Option<()>,
         #[adze::repeat]
         #[adze::delimited(#[adze::leaf(text = ",")] ())]
         pub items: Vec<DictItem>,
-        #[adze::leaf(pattern = r"\s*")]
+        #[adze::leaf(pattern = r"\s+")]
         _ws2: Option<()>,
         #[adze::leaf(text = "}")]
         _close: (),

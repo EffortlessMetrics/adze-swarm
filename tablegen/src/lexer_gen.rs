@@ -7,6 +7,7 @@
 // The runtime guarantees the pointer is valid for the duration of `lexer_fn`.
 
 mod byte_pattern;
+mod simple;
 
 use adze_glr_core::{Action, ParseTable};
 use adze_ir::{Grammar, LexicalMetadata, SymbolId, TokenPattern};
@@ -38,6 +39,7 @@ enum CandidatePattern {
     CharClass(&'static [u8]),
     ByteClassPlus(&'static [u8]),
     Byte(BytePattern),
+    Simple(simple::SimplePattern),
     Whitespace,
     /// Identifier whose start/continue classes also admit `$`
     /// (`[a-zA-Z_$][a-zA-Z0-9_$]*`, e.g. JavaScript identifiers).
@@ -56,6 +58,8 @@ enum CandidatePattern {
 }
 
 /// Generate a mode-aware lexer function for the grammar.
+/// Emits a compile error for unsupported patterns. Use [`validate_lexer`]
+/// for a structured diagnostic before writing any files.
 pub fn generate_lexer(
     grammar: &Grammar,
     symbol_to_index: &BTreeMap<SymbolId, usize>,
@@ -64,13 +68,26 @@ pub fn generate_lexer(
 }
 
 /// Generate a mode-aware lexer with optional parse-table mode eligibility.
+/// Unsupported declarations yield a compile error instead of a partial lexer.
 pub fn generate_lexer_with_table(
     grammar: &Grammar,
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     parse_table: Option<&ParseTable>,
 ) -> TokenStream {
+    try_generate_lexer_with_table(grammar, symbol_to_index, parse_table).unwrap_or_else(|error| {
+        // Preserve the TokenStream API without emitting a partial lexer.
+        let message = error.to_string();
+        quote! { compile_error!(#message); }
+    })
+}
+
+pub(crate) fn try_generate_lexer_with_table(
+    grammar: &Grammar,
+    symbol_to_index: &BTreeMap<SymbolId, usize>,
+    parse_table: Option<&ParseTable>,
+) -> crate::Result<TokenStream> {
     let word_token = grammar.word_token_symbol();
-    let mode_candidates = build_mode_candidates(grammar, symbol_to_index, parse_table, word_token);
+    let mode_candidates = build_mode_candidates(grammar, symbol_to_index, parse_table, word_token)?;
     let helper_needs = helper_needs_for(&mode_candidates);
 
     let mode_match_arms = mode_candidates
@@ -209,7 +226,7 @@ pub fn generate_lexer_with_table(
         quote! {}
     };
 
-    quote! {
+    Ok(quote! {
         /// SAFETY: Runtime adapters store `TsLexer.data` as a pointer to a backing
         /// struct whose first fields are `(input: &[u8], pos: usize, ...)`.
         #[repr(C)]
@@ -292,7 +309,7 @@ pub fn generate_lexer_with_table(
                 #unknown_mode_arm
             }
         }
-    }
+    })
 }
 
 #[derive(Debug, Default)]
@@ -324,6 +341,7 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
                 | CandidatePattern::LowerPlus
                 | CandidatePattern::CharClass(_)
                 | CandidatePattern::ByteClassPlus(_)
+                | CandidatePattern::Simple(_)
                 | CandidatePattern::Byte(_)
                 | CandidatePattern::DollarIdentifier
                 | CandidatePattern::DecimalNumber
@@ -341,8 +359,8 @@ fn build_mode_candidates(
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     parse_table: Option<&ParseTable>,
     word_token: Option<SymbolId>,
-) -> BTreeMap<u16, Vec<LexCandidate>> {
-    let mut all_candidates = collect_candidates(grammar, symbol_to_index, word_token);
+) -> crate::Result<BTreeMap<u16, Vec<LexCandidate>>> {
+    let mut all_candidates = collect_candidates(grammar, symbol_to_index, word_token)?;
     all_candidates.sort_by(|left, right| {
         right
             .metadata
@@ -355,14 +373,14 @@ fn build_mode_candidates(
     let Some(parse_table) = parse_table else {
         let mut modes = BTreeMap::new();
         modes.insert(0, all_candidates);
-        return modes;
+        return Ok(modes);
     };
 
     let eligibility = build_lex_state_eligibility(parse_table);
     if eligibility.is_empty() {
         let mut modes = BTreeMap::new();
         modes.insert(0, all_candidates);
-        return modes;
+        return Ok(modes);
     }
 
     let mut modes: BTreeMap<u16, Vec<LexCandidate>> = BTreeMap::new();
@@ -377,27 +395,19 @@ fn build_mode_candidates(
         modes.insert(lex_state, mode_candidates);
     }
 
-    modes
+    Ok(modes)
 }
 
 fn collect_candidates(
     grammar: &Grammar,
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     word_token: Option<SymbolId>,
-) -> Vec<LexCandidate> {
+) -> crate::Result<Vec<LexCandidate>> {
     let mut candidates = Vec::new();
     for (symbol_id, token) in &grammar.tokens {
+        let pattern = checked_candidate(grammar, token, word_token == Some(*symbol_id))?;
         let Some(&idx) = symbol_to_index.get(symbol_id) else {
             continue;
-        };
-        let is_word = word_token == Some(*symbol_id);
-        // Explicit (never silent) drop: a pattern this rejects has no lexer
-        // candidate. [`unsupported_pattern_reason`] returns `Some(reason)` for
-        // exactly the patterns skipped here, so codegen and lint entry points
-        // can surface the gap instead of dropping the token quietly.
-        let pattern = match pattern_to_candidate(&token.pattern, is_word) {
-            Some(pattern) => pattern,
-            None => continue,
         };
         candidates.push(LexCandidate {
             symbol_index: idx as u16,
@@ -405,20 +415,44 @@ fn collect_candidates(
             metadata: grammar.lexical_metadata_for(*symbol_id),
         });
     }
-    candidates
+    Ok(candidates)
 }
 
-fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<CandidatePattern> {
+/// Preflight every declared terminal, including extras and word tokens.
+/// Crate builders can check all modules before replacing the first output.
+/// Actual emission uses the same lowering and repeats the check on final IR.
+pub fn validate_lexer(grammar: &Grammar) -> crate::Result<()> {
+    let word = grammar.word_token_symbol();
+    for (id, token) in &grammar.tokens {
+        checked_candidate(grammar, token, word == Some(*id))?;
+    }
+    Ok(())
+}
+
+fn checked_candidate(
+    grammar: &Grammar,
+    token: &adze_ir::Token,
+    word: bool,
+) -> crate::Result<CandidatePattern> {
+    pattern_to_candidate(&token.pattern, word).ok_or_else(|| {
+        let source = pattern_error(&token.name, &token.pattern);
+        crate::TableGenError::UnsupportedLexerPattern {
+            grammar: grammar.name.clone(),
+            source,
+        }
+    })
+}
+
+fn pattern_to_candidate(pattern: &TokenPattern, _is_word_token: bool) -> Option<CandidatePattern> {
     match pattern {
-        TokenPattern::String(value) => Some(CandidatePattern::Literal(value.as_bytes().to_vec())),
+        TokenPattern::String(value) => {
+            (!value.is_empty()).then(|| CandidatePattern::Literal(value.as_bytes().to_vec()))
+        }
         TokenPattern::Regex(regex) => {
-            // Unicode spellings win over the word-token fallback below: a word
-            // token declared with an XID spelling must stay unicode-aware.
+            // Word metadata determines keyword handling, never a pattern fallback.
             // Canonical spellings (XID_Start/XID_Continue exclude `_`, so the
             // underscore stays explicit in both classes):
             //   [\p{XID_Start}_][\p{XID_Continue}_]*  |  \p{XID_Start}\p{XID_Continue}*
-            // Narrow word classes must also precede the generic identifier
-            // fallback. Otherwise a word can consume undeclared characters.
             if matches!(
                 regex.as_str(),
                 r"[\p{XID_Start}_][\p{XID_Continue}_]*" | r"\p{XID_Start}\p{XID_Continue}*"
@@ -432,7 +466,7 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
             if matches!(regex.as_str(), r"[a-zA-Z_][a-zA-Z0-9_]*" | r"[a-zA-Z_]\w*") {
                 return Some(CandidatePattern::Identifier);
             }
-            if regex.len() == 1 && regex != "[" {
+            if regex.len() == 1 && !regex_syntax::is_meta_character(regex.as_bytes()[0] as char) {
                 return Some(CandidatePattern::Literal(regex.as_bytes().to_vec()));
             }
             match regex.as_str() {
@@ -448,50 +482,51 @@ fn pattern_to_candidate(pattern: &TokenPattern, is_word_token: bool) -> Option<C
                 // `\s` is exactly one whitespace char; a run matcher would
                 // swallow a following newline+indent as one extra token.
                 r"\s" => Some(CandidatePattern::WhitespaceSingle),
-                r"\s+" | r"\s*" => Some(CandidatePattern::Whitespace),
+                r"\s+" => Some(CandidatePattern::Whitespace),
                 r"[ \t]+" => Some(CandidatePattern::ByteClassPlus(b" \t")),
                 r"[ \t\r\n]+" => Some(CandidatePattern::ByteClassPlus(b" \t\r\n")),
                 r"[a-zA-Z_$][a-zA-Z0-9_$]*" => Some(CandidatePattern::DollarIdentifier),
-                r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?" => Some(CandidatePattern::DecimalNumber),
-                r"'([^'\\]|\\.)*'" | r"'([^'\]|\.)*'" => {
-                    Some(CandidatePattern::QuotedString(b'\''))
-                }
-                r#""([^"\\]|\\.)*""# | r#""([^"\]|\.)*""# => {
-                    Some(CandidatePattern::QuotedString(b'"'))
-                }
+                r"'([^'\\]|\\.)*'" => Some(CandidatePattern::QuotedString(b'\'')),
+                r#""([^"\\]|\\.)*""# => Some(CandidatePattern::QuotedString(b'"')),
                 // Word metadata does not widen a declared character class.
-                _ if regex.starts_with('[') => {
-                    BytePattern::ascii_class(regex).map(CandidatePattern::Byte)
-                }
-                _ if is_word_token => Some(CandidatePattern::Identifier),
-                _ => None,
+                _ => BytePattern::ascii_class(regex)
+                    .map(CandidatePattern::Byte)
+                    .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple)),
             }
         }
     }
 }
 
-/// Explicit reason a [`TokenPattern`] has no lexer candidate.
-///
-/// Returns `None` exactly when [`pattern_to_candidate`] succeeds, and
-/// `Some(reason)` for exactly the patterns [`collect_candidates`] skips, so
-/// the drop is queryable and never silent. Callers that need a hard error
-/// (grammar lint, codegen entry points) should surface this string; turning
-/// the skip into a deny-by-default diagnostic belongs to the tool/ lane and
-/// needs the ir validation allowlist (`ir/src/lexical.rs`) kept in sync.
+/// Explain why the emitter cannot represent this exact pattern.
+/// Word metadata does not make arbitrary expressions identifiers.
 pub fn unsupported_pattern_reason(pattern: &TokenPattern, is_word_token: bool) -> Option<String> {
     if pattern_to_candidate(pattern, is_word_token).is_some() {
         return None;
     }
-    Some(match pattern {
-        TokenPattern::String(value) => format!(
-            "string literal {value:?} has no lexer candidate (unreachable: literals always lower)"
-        ),
-        TokenPattern::Regex(value) => format!(
-            "regex {value:?} has no CandidatePattern arm; add one or use a \
-             supported unicode-identifier spelling \
-             ([\\p{{XID_Start}}_][\\p{{XID_Continue}}_]*)"
-        ),
-    })
+    Some(pattern_error("token", pattern).to_string())
+}
+
+fn pattern_error(owner: &str, pattern: &TokenPattern) -> adze_ir::LexicalPatternError {
+    if let Err(error) = adze_ir::validate_token_pattern(owner, pattern) {
+        return error;
+    }
+    let (text, message) = match pattern {
+        TokenPattern::Regex(text) => {
+            let message = match regex_syntax::Parser::new().parse(text) {
+                Err(error) => format!("invalid regex: {error}"),
+                Ok(hir) if hir.properties().minimum_len() == Some(0) =>
+                    "zero-width token: use a pattern that consumes input".to_string(),
+                Ok(_) => "the pure-Rust lexer cannot emit this regex. Use a supported nonempty class or split the pattern into grammar rules".to_string(),
+            };
+            (text, message)
+        }
+        TokenPattern::String(text) => (text, "use a nonempty literal".to_string()),
+    };
+    adze_ir::LexicalPatternError {
+        owner: owner.to_string(),
+        pattern: text.clone(),
+        message,
+    }
 }
 
 /// Byte width of the UTF-8 sequence starting with `first`, or `None` for bytes
@@ -715,6 +750,7 @@ impl CandidatePattern {
             | CandidatePattern::Whitespace => usize::MAX,
             CandidatePattern::CharClass(_) | CandidatePattern::WhitespaceSingle => 1,
             CandidatePattern::Byte(pattern) => pattern.max_length(),
+            CandidatePattern::Simple(pattern) => pattern.max_length,
         }
     }
 }
@@ -792,6 +828,9 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                 bytes.iter().all(|b| b.is_ascii_alphabetic() || *b == b'_') && bytes.len() > 1;
             if is_keyword {
                 quote! {
+                    if (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer)) < #len {
+                        return None;
+                    }
                     #(#byte_checks)*
                     let next = lexer_byte_at_rel(lexer, #len);
                     // Any non-ASCII byte (>= 0x80) also extends the identifier:
@@ -805,6 +844,9 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                 }
             } else {
                 quote! {
+                    if (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer)) < #len {
+                        return None;
+                    }
                     #(#byte_checks)*
                     Some(#len)
                 }
@@ -841,6 +883,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             Some(len)
         },
         CandidatePattern::Byte(pattern) => pattern.generate(),
+        CandidatePattern::Simple(pattern) => pattern.code.clone(),
         CandidatePattern::Identifier => quote! {
             if !is_identifier_start(lexer_byte_at_rel(lexer, 0)) {
                 return None;
@@ -1065,6 +1108,7 @@ mod unicode_candidate_tests {
             CandidatePattern::CharClass(_) => "CharClass",
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::Byte(_) => "Byte",
+            CandidatePattern::Simple(_) => "Simple",
             CandidatePattern::Whitespace => "Whitespace",
             CandidatePattern::DollarIdentifier => "DollarIdentifier",
             CandidatePattern::WhitespaceSingle => "WhitespaceSingle",
@@ -1167,6 +1211,8 @@ mod unicode_candidate_tests {
             (r"[a-z_]+", BytePattern::LowerWord),
             (r"[a-zA-Z0-9]", BytePattern::Alphanumeric),
             (r#""[^"]*""#, BytePattern::PlainQuoted),
+            (r#""[^"]*"|'[^']*'"#, BytePattern::EitherPlainQuote),
+            (r"\d+(?:\.\d+)?", BytePattern::Fraction { required: false }),
             (r"#[^\r\n]*", BytePattern::Line(b"#")),
             (r"[#;][^\n\r]*", BytePattern::Line(b"#;")),
             (r"[^\n\r]+", BytePattern::Line(b"")),
@@ -1194,7 +1240,6 @@ mod unicode_candidate_tests {
             (r"[-+*/]", "CharClass"),
             (r"\s", "WhitespaceSingle"),
             (r"\s+", "Whitespace"),
-            (r"\s*", "Whitespace"),
             (r"[ \t\r\n]+", "ByteClassPlus"),
             (r"#[^\r\n]*", "Byte"),
             ("x", "Literal"),
@@ -1292,6 +1337,11 @@ mod unicode_candidate_tests {
             reason.contains("[0-9a-f]+(-[0-9a-f]+)*"),
             "reason must name the offending pattern: {reason}"
         );
+        for empty in [r"\s*", r"[ \t]*"] {
+            let token = TokenPattern::Regex(empty.into());
+            assert!(unsupported_pattern_reason(&token, false).is_some());
+            assert!(pattern_to_candidate(&token, false).is_none());
+        }
         // Supported patterns carry no reason.
         assert!(
             unsupported_pattern_reason(

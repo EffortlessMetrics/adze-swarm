@@ -191,32 +191,19 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "String literal parsing fails (0 body items); separate from GH-74 nested-variant extraction which is now fixed"]
     fn test_extract_string() {
-        // use adze::Extract;
-
-        // Test parsing "hello" as a string literal
-        let input = r#""hello""#;
-        let result = parse(input);
-        assert!(result.is_ok(), "Failed to parse string");
-
-        let module = result.unwrap();
-        assert_eq!(module.body.len(), 1, "Expected 1 statement in module body");
-
-        match &module.body[0] {
-            Statement::Expression(expr_stmt) => match &expr_stmt.expression {
-                Expression::Primary(primary) => match primary {
-                    PrimaryExpression::String(s) => {
-                        assert_eq!(
-                            s.value, "\"hello\"",
-                            "Expected string value to be \"hello\""
-                        );
-                    }
-                    _ => panic!("Expected String variant"),
-                },
-                _ => panic!("Expected Primary expression"),
-            },
-            _ => panic!("Expected Expression statement"),
+        for input in [r#""hello""#, "'hello'", r#""don't""#, r#"'α"β'"#, "''"] {
+            let module = parse(input).unwrap_or_else(|errors| panic!("{input:?}: {errors:?}"));
+            let [Statement::Expression(expr)] = module.body.as_slice() else {
+                panic!("expected one expression for {input:?}");
+            };
+            let Expression::Primary(PrimaryExpression::String(literal)) = &expr.expression else {
+                panic!("expected a string literal for {input:?}");
+            };
+            assert_eq!(literal.value, input);
+        }
+        for invalid in ["'unclosed", "\"mismatch'", "'mismatch\""] {
+            assert!(parse(invalid).is_err(), "accepted {invalid:?}");
         }
     }
 
