@@ -253,7 +253,10 @@ mod tests {
             assert!(!generated.contains("false &&"), "{generated}");
         }
         let either = BytePattern::EitherPlainQuote.generate().to_string();
-        assert!(either.contains("delimiter != u32 :: from (b '\"')"), "{either}");
+        assert!(
+            either.contains("delimiter != u32 :: from (b'\"')"),
+            "{either}"
+        );
     }
 
     #[test]
