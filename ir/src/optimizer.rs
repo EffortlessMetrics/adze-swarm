@@ -66,9 +66,10 @@ impl GrammarOptimizer {
     ///
     /// [`Grammar::try_normalize_with_repeat_field_origins`] returns a copy
     /// of the recorded sites. Apply the same remaps to the caller's copy
-    /// and the stored origins. Sites that no longer match the optimized grammar
-    /// (for example a helper rewritten by left-recursion elimination) are
-    /// dropped.
+    /// and the stored origins. A helper rewritten by left-recursion
+    /// elimination is preserved by retargeting the origin to the new loop
+    /// helper (see [`RepeatFieldOrigin::entry_helper`]); sites that no
+    /// longer match the optimized grammar are dropped.
     pub fn optimize_with_repeat_field_origins(
         &mut self,
         grammar: &mut Grammar,
@@ -122,7 +123,8 @@ impl GrammarOptimizer {
         stats.merged_tokens = self.merge_equivalent_tokens(grammar, repeat_origins.as_deref_mut());
         check_source_file(grammar, "merge_equivalent_tokens");
 
-        stats.optimized_left_recursion = self.optimize_left_recursion(grammar);
+        stats.optimized_left_recursion =
+            self.optimize_left_recursion(grammar, repeat_origins.as_deref_mut());
         check_source_file(grammar, "optimize_left_recursion");
 
         stats.eliminated_unit_rules = self.eliminate_unit_rules(grammar);
@@ -362,6 +364,7 @@ impl GrammarOptimizer {
         for origins in std::iter::once(&mut grammar.repeat_field_origins).chain(repeat_origins) {
             origins.retain_mut(|origin| {
                 if replacements.contains_key(&origin.source_rule.owner)
+                    || replacements.contains_key(&origin.entry_helper())
                     || replacements.contains_key(&origin.helper)
                 {
                     return false;
@@ -425,7 +428,11 @@ impl GrammarOptimizer {
     }
 
     /// Optimize left-recursive rules by transforming them
-    fn optimize_left_recursion(&mut self, grammar: &mut Grammar) -> usize {
+    fn optimize_left_recursion(
+        &mut self,
+        grammar: &mut Grammar,
+        mut repeat_origins: Option<&mut Vec<RepeatFieldOrigin>>,
+    ) -> usize {
         if self.left_recursive_rules.is_empty() {
             return 0;
         }
@@ -501,6 +508,38 @@ impl GrammarOptimizer {
             for (rule, &id) in base.iter_mut().chain(&mut recursive).zip(assigned) {
                 rule.production_id = id;
             }
+            // Repeat helpers are left-recursive by construction
+            // (`H -> H item | eps` becomes entry `H -> ... loop`,
+            // loop `loop -> item loop | eps`): origins at this helper are
+            // retargeted to the loop helper below, keeping the entry.
+            // The rank is the origin's recursive alternative among the
+            // recursive rules, which the loop holds first, in order.
+            let retargets = |origins: &[RepeatFieldOrigin]| -> Vec<(usize, usize)> {
+                origins
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, origin)| {
+                        origin.entry_helper() == symbol && origin.helper() == symbol
+                    })
+                    .map(|(index, origin)| {
+                        let rank = rules
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, rule)| {
+                                matches!(rule.rhs.first(), Some(Symbol::NonTerminal(id)) if *id == symbol)
+                            })
+                            .position(|(i, _)| i == origin.recursive_alternative())
+                            .unwrap_or(usize::MAX);
+                        (index, rank)
+                    })
+                    .collect()
+            };
+            let caller_retargets = repeat_origins
+                .as_deref()
+                .map(|origins| retargets(origins))
+                .unwrap_or_default();
+            let stored_retargets = retargets(&grammar.repeat_field_origins);
+            let loop_empty_alternative = recursive.len();
             // The registry identifies symbols by name. Preserve a user's
             // existing <rule>__rec even when the helper ID itself is fresh.
             if let Some(name) = grammar.rule_names.get(&symbol) {
@@ -514,6 +553,22 @@ impl GrammarOptimizer {
                 grammar.rule_names.insert(helper, candidate);
             }
             self.transform_left_recursion(grammar, symbol, helper, recursive, base, epsilon_id);
+            if let Some(origins) = repeat_origins.as_deref_mut() {
+                for (index, rank) in &caller_retargets {
+                    if let Some(origin) = origins.get_mut(*index) {
+                        origin.helper = helper;
+                        origin.recursive_alternative = *rank;
+                        origin.empty_alternative = loop_empty_alternative;
+                    }
+                }
+            }
+            for (index, rank) in &stored_retargets {
+                if let Some(origin) = grammar.repeat_field_origins.get_mut(*index) {
+                    origin.helper = helper;
+                    origin.recursive_alternative = *rank;
+                    origin.empty_alternative = loop_empty_alternative;
+                }
+            }
             rule_count += 1;
             optimized += 1;
         }
@@ -1018,23 +1073,45 @@ impl GrammarOptimizer {
 /// grammar, instead of leaving them stale after a structural pass.
 fn retain_consistent_repeat_origins(grammar: &Grammar, origins: &mut Vec<RepeatFieldOrigin>) {
     origins.retain(|origin| {
+        let entry = origin.entry_helper();
+        let helper = origin.helper();
         let site_matches = grammar
             .rules
             .get(&origin.source_rule.owner)
             .and_then(|rules| rules.get(origin.source_rule.alternative))
             .is_some_and(|rule| {
-                rule.rhs.get(origin.lowered_rhs_position)
-                    == Some(&Symbol::NonTerminal(origin.helper))
+                rule.rhs.get(origin.lowered_rhs_position) == Some(&Symbol::NonTerminal(entry))
             });
-        let helper_matches = grammar.rules.get(&origin.helper).is_some_and(|rules| {
-            rules.get(origin.recursive_alternative).is_some_and(|rule| {
-                rule.rhs == [Symbol::NonTerminal(origin.helper), origin.item.clone()]
-            }) && rules
-                .get(origin.empty_alternative)
-                .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon])
-                && origin.recursive_alternative != origin.empty_alternative
+        // After left-recursion elimination the entry keeps the site and
+        // leads to the loop helper, whose recursive alternative is
+        // item-first; before it, entry and loop are the same helper.
+        let transformed = entry != helper;
+        let helper_matches = grammar.rules.get(&helper).is_some_and(|rules| {
+            let recursive_ok = rules
+                .get(origin.recursive_alternative())
+                .is_some_and(|rule| {
+                    if transformed {
+                        rule.rhs == [origin.item.clone(), Symbol::NonTerminal(helper)]
+                    } else {
+                        rule.rhs == [Symbol::NonTerminal(helper), origin.item.clone()]
+                    }
+                });
+            let base_ok = rules.get(origin.empty_alternative()).is_some_and(|rule| {
+                if !transformed && origin.kind() == crate::RepeatKind::OneOrMore {
+                    rule.rhs == [origin.item.clone()]
+                } else {
+                    rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon]
+                }
+            });
+            recursive_ok && base_ok && origin.recursive_alternative() != origin.empty_alternative()
         });
-        site_matches && helper_matches
+        let entry_reaches_loop = !transformed
+            || grammar.rules.get(&entry).is_some_and(|rules| {
+                rules
+                    .iter()
+                    .any(|rule| rule.rhs.contains(&Symbol::NonTerminal(helper)))
+            });
+        site_matches && helper_matches && entry_reaches_loop
     });
 }
 
@@ -1324,7 +1401,7 @@ mod tests {
 
         let mut optimizer = GrammarOptimizer::new();
         optimizer.analyze_grammar(&grammar);
-        assert_eq!(optimizer.optimize_left_recursion(&mut grammar), 1);
+        assert_eq!(optimizer.optimize_left_recursion(&mut grammar, None), 1);
         let new_symbol = grammar
             .find_symbol_by_name("A__rec")
             .expect("recursion helper");

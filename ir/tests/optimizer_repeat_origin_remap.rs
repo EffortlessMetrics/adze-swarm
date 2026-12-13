@@ -76,6 +76,7 @@ fn test_remap_repeat_field_origins_mirrors_compiler_identity() {
         }
     );
     assert_eq!(site.helper(), SymbolId(4));
+    assert_eq!(site.entry_helper(), SymbolId(4));
     assert_eq!(site.item(), &named(6));
     assert_eq!(
         (site.source_rhs_position(), site.lowered_rhs_position()),
@@ -101,27 +102,37 @@ fn test_optimize_with_repeat_field_origins_never_leaves_stale_origin() {
     assert_eq!(g.repeat_field_origins, origins);
     GrammarOptimizer::new().optimize_with_repeat_field_origins(&mut g, &mut origins);
     // This fixture's repeat helper is rewritten by left-recursion
-    // elimination, so its origin is dropped instead of being left stale.
-    assert!(
-        origins.is_empty(),
-        "structurally rewritten helper origin must be dropped, got {origins:?}"
+    // elimination: the origin is preserved, retargeted to the new loop
+    // helper, instead of being dropped or left stale.
+    assert_eq!(
+        origins.len(),
+        1,
+        "left-recursion-rewritten helper origin must be preserved, got {origins:?}"
     );
     assert_eq!(g.repeat_field_origins, origins);
     // No retained origin may still carry the pre-optimization IDs.
     for site in &origins {
         assert_ne!(site.helper(), stale.helper());
+        assert_ne!(site.entry_helper(), stale.helper());
         assert_ne!(site.source_rule().owner, stale.source_rule().owner);
         assert_ne!(site.item(), stale.item());
-        // And every retained origin must describe an actual site.
+        // And every retained origin must describe an actual site: the
+        // owner's RHS points at the entry helper, which reaches the loop.
         let rule = &g.rules[&site.source_rule().owner][site.source_rule().alternative];
         assert_eq!(
             rule.rhs[site.lowered_rhs_position()],
-            Symbol::NonTerminal(site.helper())
+            Symbol::NonTerminal(site.entry_helper())
+        );
+        assert!(
+            g.rules[&site.entry_helper()]
+                .iter()
+                .any(|r| r.rhs.contains(&Symbol::NonTerminal(site.helper()))),
+            "entry helper must reach the loop helper"
         );
         let helper_rules = &g.rules[&site.helper()];
         assert_eq!(
             helper_rules[site.recursive_alternative()].rhs,
-            [Symbol::NonTerminal(site.helper()), site.item().clone()]
+            [site.item().clone(), Symbol::NonTerminal(site.helper())]
         );
     }
     // The stored optional provenance path (remap_compiler_identity) is the
