@@ -29,8 +29,8 @@ mod starter;
 mod starter_inputs;
 
 use crate::local_release_command::{
-    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, RecordedObservation,
-    ReleaseCommand,
+    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, JournalSlice,
+    RecordedObservation, ReleaseCommand,
 };
 use installed_image::InstalledImage;
 
@@ -92,6 +92,8 @@ pub struct IsolatedRegistry {
     #[cfg(test)]
     last_started: Option<tests::ChildObservation>,
     provenance: Option<provenance::Provenance>,
+    install_observation: Option<RecordedObservation>,
+    init_observation: Option<RecordedObservation>,
 }
 
 impl IsolatedRegistry {
@@ -126,6 +128,8 @@ impl IsolatedRegistry {
             #[cfg(test)]
             last_started: None,
             provenance: None,
+            install_observation: None,
+            init_observation: None,
         })
     }
 
@@ -555,6 +559,7 @@ impl IsolatedRegistry {
                     .natural_status()
                     .context("install observation has no natural status")?;
                 reconcile_single(&artifact_root, "install", &observed)?;
+                self.install_observation = Some(observed.clone());
                 (status, Some(observed))
             }
             None => {
@@ -646,6 +651,7 @@ impl IsolatedRegistry {
                     .natural_status()
                     .context("init observation has no natural status")?;
                 reconcile_single(&artifact_root, "init", &observed)?;
+                self.init_observation = Some(observed);
                 status
             }
             None => Command::new(adze_binary)
@@ -731,11 +737,41 @@ impl StarterProject {
         registry: &mut IsolatedRegistry,
     ) -> Result<Vec<CapturedCommand>> {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
+        // The whole-run receipt is single: it binds install and init (their
+        // own journals under the provenance root, which is also the starter
+        // journal root) together with the starter operations. A journey
+        // with only one prior journal cannot produce that receipt.
+        let install_root = self.inputs.root.join("install");
+        let init_root = self.inputs.root.join("init");
+        let prior: Vec<JournalSlice<'_>> = match (
+            &registry.install_observation,
+            &registry.init_observation,
+        ) {
+            (Some(install), Some(init)) => vec![
+                JournalSlice {
+                    name: "install",
+                    root: &install_root,
+                    ordered_names: &["cargo-install-cli"],
+                    observations: std::slice::from_ref(install),
+                },
+                JournalSlice {
+                    name: "init",
+                    root: &init_root,
+                    ordered_names: &["installed-cli-init"],
+                    observations: std::slice::from_ref(init),
+                },
+            ],
+            (None, None) => Vec::new(),
+            _ => bail!(
+                "whole-run receipt requires both install and init journals; only one was retained"
+            ),
+        };
         let commands = starter::run(
             &mut self.inputs,
             &cargo,
             registry.cargo_home.path(),
             registry.target_dir.path(),
+            &prior,
         )?;
         registry.verify_starter_resolution(&self.inputs, cargo)?;
         Ok(commands)

@@ -533,6 +533,7 @@ struct CompletionRecord {
     package_first_qualified: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct RecordedObservation {
     request: ReleaseCommand,
     completion_path: PathBuf,
@@ -647,8 +648,19 @@ struct ChannelDigest {
     utf8: bool,
 }
 
+/// One journal's ordered slice of a multi-journal whole run. The receipt
+/// binds slices in the given journey order under a single file.
+#[derive(Clone, Copy)]
+pub(crate) struct JournalSlice<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) root: &'a Path,
+    pub(crate) ordered_names: &'a [&'a str],
+    pub(crate) observations: &'a [RecordedObservation],
+}
+
 #[derive(Debug, Serialize)]
 struct WholeRunOperation {
+    journal: String,
     name: String,
     intent_sha256: String,
     completion_sha256: String,
@@ -679,43 +691,63 @@ fn channel_digest(raw: &[u8]) -> ChannelDigest {
     }
 }
 
-fn build_whole_run_receipt(
-    root: &Path,
-    journal_name: &str,
-    ordered_names: &[&str],
-    observations: &[RecordedObservation],
-) -> Result<WholeRunReceipt> {
-    if ordered_names.is_empty() {
-        bail!("{journal_name} whole-run receipt requires a nonempty ordered plan");
+fn build_multi_journal_whole_run_receipt(journals: &[JournalSlice<'_>]) -> Result<WholeRunReceipt> {
+    if journals.is_empty() {
+        bail!("whole-run receipt requires at least one journal");
     }
-    let operations =
-        reconcile_observations(root, journal_name, ordered_names, observations, |obs| {
-            let status = obs.natural_status().with_context(|| {
-                format!(
-                    "{journal_name} command {} has no natural status; whole-run receipt refused",
-                    obs.request().name()
-                )
-            })?;
-            let completion = fs::read(obs.completion_path()).with_context(|| {
-                format!(
-                    "reading completion for whole-run receipt {}",
-                    obs.completion_path().display()
-                )
-            })?;
-            Ok(WholeRunOperation {
-                name: obs.request().name().to_owned(),
-                intent_sha256: obs.intent_sha256().to_owned(),
-                completion_sha256: sha256(&completion),
-                exit_code: status.code(),
-                success: status.success(),
-                stdout: channel_digest(obs.stdout()),
-                stderr: channel_digest(obs.stderr()),
-            })
-        })?;
+    let mut seen = Vec::new();
+    for journal in journals {
+        if journal.name.is_empty() || journal.ordered_names.is_empty() {
+            bail!(
+                "{} whole-run receipt requires a nonempty ordered plan",
+                journal.name
+            );
+        }
+        if seen.contains(&journal.name) {
+            bail!("duplicate journal {} in whole-run receipt", journal.name);
+        }
+        seen.push(journal.name);
+    }
+    let mut operations = Vec::new();
+    for journal in journals {
+        let journal_name = journal.name;
+        let mut ops = reconcile_observations(
+            journal.root,
+            journal_name,
+            journal.ordered_names,
+            journal.observations,
+            |obs| {
+                let status = obs.natural_status().with_context(|| {
+                    format!(
+                        "{journal_name} command {} has no natural status; whole-run receipt refused",
+                        obs.request().name()
+                    )
+                })?;
+                let completion = fs::read(obs.completion_path()).with_context(|| {
+                    format!(
+                        "reading completion for whole-run receipt {}",
+                        obs.completion_path().display()
+                    )
+                })?;
+                Ok(WholeRunOperation {
+                    journal: journal_name.to_owned(),
+                    name: obs.request().name().to_owned(),
+                    intent_sha256: obs.intent_sha256().to_owned(),
+                    completion_sha256: sha256(&completion),
+                    exit_code: status.code(),
+                    success: status.success(),
+                    stdout: channel_digest(obs.stdout()),
+                    stderr: channel_digest(obs.stderr()),
+                })
+            },
+        )?;
+        operations.append(&mut ops);
+    }
     let mut whole = String::new();
     for op in &operations {
         whole.push_str(&format!(
-            "{}\n{}\n{}\n{}\n{}\n{:?}\n",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{:?}\n",
+            op.journal,
             op.name,
             op.intent_sha256,
             op.completion_sha256,
@@ -746,12 +778,15 @@ pub(crate) fn write_whole_run_receipt(
     ordered_names: &[&str],
     observations: &[RecordedObservation],
 ) -> Result<PathBuf> {
-    let receipt = build_whole_run_receipt(root, journal_name, ordered_names, observations)?;
-    let limit = 65_536 + receipt.operations.len() * 8192;
-    let raw = json_bytes(&receipt, limit)?;
-    let path = root.join("whole-run-receipt.json");
-    write_atomic_new(&path, &raw)?;
-    Ok(path)
+    write_multi_journal_whole_run_receipt(
+        root,
+        &[JournalSlice {
+            name: journal_name,
+            root,
+            ordered_names,
+            observations,
+        }],
+    )
 }
 
 pub(crate) fn verify_whole_run_receipt(
@@ -760,8 +795,40 @@ pub(crate) fn verify_whole_run_receipt(
     ordered_names: &[&str],
     observations: &[RecordedObservation],
 ) -> Result<()> {
-    let expected = build_whole_run_receipt(root, journal_name, ordered_names, observations)?;
-    let path = root.join("whole-run-receipt.json");
+    verify_multi_journal_whole_run_receipt(
+        root,
+        &[JournalSlice {
+            name: journal_name,
+            root,
+            ordered_names,
+            observations,
+        }],
+    )
+}
+
+/// Single receipt for a whole run spanning several journals (for example
+/// install, init and starter under one provenance root). One file is written
+/// at `receipt_root`; no per-journal receipt is produced. Written once; a
+/// second write or any tampered retained channel in any journal refuses
+/// verification. `package_first_qualified` stays false.
+pub(crate) fn write_multi_journal_whole_run_receipt(
+    receipt_root: &Path,
+    journals: &[JournalSlice<'_>],
+) -> Result<PathBuf> {
+    let receipt = build_multi_journal_whole_run_receipt(journals)?;
+    let limit = 65_536 + receipt.operations.len() * 8192;
+    let raw = json_bytes(&receipt, limit)?;
+    let path = receipt_root.join("whole-run-receipt.json");
+    write_atomic_new(&path, &raw)?;
+    Ok(path)
+}
+
+pub(crate) fn verify_multi_journal_whole_run_receipt(
+    receipt_root: &Path,
+    journals: &[JournalSlice<'_>],
+) -> Result<()> {
+    let expected = build_multi_journal_whole_run_receipt(journals)?;
+    let path = receipt_root.join("whole-run-receipt.json");
     let actual: serde_json::Value = serde_json::from_slice(
         &fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
     )
@@ -769,11 +836,12 @@ pub(crate) fn verify_whole_run_receipt(
     if actual
         != serde_json::to_value(&expected).context("serializing expected whole-run receipt")?
     {
-        bail!("{journal_name} whole-run receipt does not match reconciled operations");
+        bail!("whole-run receipt does not match reconciled operations");
     }
     Ok(())
 }
 
+#[derive(Clone)]
 struct RetainedArtifact {
     path: PathBuf,
     bytes: usize,
