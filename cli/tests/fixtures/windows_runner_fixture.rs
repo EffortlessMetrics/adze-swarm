@@ -352,6 +352,22 @@ fn controller(kind: &str, adze: &Path, directory: &Path) -> Result<u32> {
             directory.join("bin/rustc.exe"),
         )?;
         fs::write(&manifest, original)?;
+        // Doctor honors the ambient CARGO_HOME config by design; a host
+        // rustc-wrapper there would refuse the probe before it starts.
+        // Give this child a clean, empty cargo home like a stock host.
+        let cargo_home = directory.join("cargo-home");
+        fs::create_dir(&cargo_home)?;
+        cli.env("CARGO_HOME", cargo_home);
+        for key in [
+            "RUSTC",
+            "CARGO_BUILD_RUSTC",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        ] {
+            cli.env_remove(key);
+        }
         cli.args(["doctor", "--path"]).arg(directory);
     } else {
         cli.arg("parse")
