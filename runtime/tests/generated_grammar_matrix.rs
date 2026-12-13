@@ -136,6 +136,70 @@ fn test_named_fields_precedence_levels_exact_shape() {
     );
 }
 
+/// Row: delimited non-empty repetition (CSV list, #876/#1062).
+/// Exact values, order, spans and container span; delimiters/whitespace
+/// never become leaf text. Empty/leading/trailing delimiters are rejected
+/// under the explicit `non_empty = true` contract in `example/src/csv_list.rs`.
+#[test]
+fn test_delimited_nonempty_repetition_exact_values() {
+    type SpannedItems = (Vec<(String, (usize, usize))>, (usize, usize));
+    fn exact(input: &str) -> SpannedItems {
+        let parsed = adze_example::csv_list::grammar::parse(input)
+            .unwrap_or_else(|errors| panic!("{input:?} parses: {errors:?}"));
+        (
+            parsed
+                .items
+                .value
+                .iter()
+                .map(|item| (item.value.clone(), item.span))
+                .collect(),
+            parsed.items.span,
+        )
+    }
+    assert_eq!(
+        exact("alpha"),
+        (vec![("alpha".to_string(), (0, 5))], (0, 5))
+    );
+    assert_eq!(
+        exact("alpha, beta"),
+        (
+            vec![("alpha".to_string(), (0, 5)), ("beta".to_string(), (7, 11))],
+            (0, 11)
+        )
+    );
+    assert_eq!(
+        exact("a,b,c"),
+        (
+            vec![
+                ("a".to_string(), (0, 1)),
+                ("b".to_string(), (2, 3)),
+                ("c".to_string(), (4, 5))
+            ],
+            (0, 5)
+        )
+    );
+    for input in ["", ", alpha", "alpha,", "123"] {
+        assert!(
+            adze_example::csv_list::grammar::parse(input).is_err(),
+            "{input:?} must be rejected by the non-empty delimited contract"
+        );
+    }
+    let doc =
+        adze_example::csv_list::grammar::parse_document("alpha, beta").expect("document parses");
+    let via_doc: adze_example::csv_list::grammar::CsvList = doc.ast().expect("typed ast extracts");
+    let doc_items: Vec<(String, (usize, usize))> = via_doc
+        .items
+        .value
+        .iter()
+        .map(|item| (item.value.clone(), item.span))
+        .collect();
+    assert_eq!(
+        doc_items,
+        vec![("alpha".to_string(), (0, 5)), ("beta".to_string(), (7, 11))]
+    );
+    assert_eq!(via_doc.items.span, (0, 11));
+}
+
 /// Row: `parse()` and `parse_document().ast()` agree on the same input
 /// (typed extraction vs canonical document truth, SPEC-0012).
 #[test]
