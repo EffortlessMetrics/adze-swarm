@@ -167,13 +167,15 @@ impl GrammarBuilder {
     pub fn token(mut self, name: &str, pattern: &str) -> Self {
         let symbol_id = self.get_or_create_symbol(name);
 
-        // Determine if it's a literal or regex pattern
-        let token_pattern = if Self::is_operator(pattern)
-            || (pattern == name && !pattern.chars().any(|c| c.is_alphanumeric() || c == '_'))
-        {
+        // Determine if it's a literal or regex pattern. Explicit /pattern/
+        // syntax wins over the name-equality fallback; bare operators stay
+        // literals via is_operator above.
+        let token_pattern = if Self::is_operator(pattern) {
             TokenPattern::String(pattern.to_string())
         } else if let Some(body) = pattern.strip_prefix('/').and_then(|s| s.strip_suffix('/')) {
             TokenPattern::Regex(body.to_string())
+        } else if pattern == name && !pattern.chars().any(|c| c.is_alphanumeric() || c == '_') {
+            TokenPattern::String(pattern.to_string())
         } else if pattern.contains(|c: char| "\\[]{}()*+?|^$.".contains(c)) {
             TokenPattern::Regex(pattern.to_string())
         } else {

@@ -502,6 +502,8 @@ impl GrammarJsConverter {
                     .iter()
                     .any(|extra| matches!(extra, JsRule::Symbol {name} if name == &rule_name))
             {
+                regex::Regex::new(suffix)
+                    .with_context(|| format!("invalid lexical pattern in extra '{rule_name}'"))?;
                 let value = format!("{}(?:{suffix})", regex::escape(prefix));
                 self.convert_rule_body(grammar, &JsRule::Pattern { value }, lhs_symbol)?;
                 continue;
@@ -975,6 +977,35 @@ mod tests {
                 err.downcast_ref::<adze_ir::GrammarError>(),
                 Some(adze_ir::GrammarError::ProductionSpaceExhausted)
             ),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn extra_pattern_suffix_is_validated_before_prefix_rewrite() {
+        let mut grammar_js = GrammarJs::new("extra_suffix".to_string());
+        grammar_js.extras.push(JsRule::Symbol {
+            name: "comment".to_string(),
+        });
+        grammar_js.rules.insert(
+            "comment".to_string(),
+            JsRule::Seq {
+                members: vec![
+                    JsRule::String {
+                        value: "//".to_string(),
+                    },
+                    JsRule::Pattern {
+                        value: "a)|b(".to_string(),
+                    },
+                ],
+            },
+        );
+        let err = GrammarJsConverter::new(grammar_js)
+            .convert()
+            .expect_err("malformed suffix must be rejected on its own");
+        assert!(
+            err.to_string()
+                .contains("invalid lexical pattern in extra 'comment'"),
             "{err:#}"
         );
     }
