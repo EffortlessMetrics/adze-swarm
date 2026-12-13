@@ -142,7 +142,8 @@ fn test_named_fields_precedence_levels_exact_shape() {
 /// under the explicit `non_empty = true` contract in `example/src/csv_list.rs`.
 #[test]
 fn test_delimited_nonempty_repetition_exact_values() {
-    fn exact(input: &str) -> (Vec<(String, (usize, usize))>, (usize, usize)) {
+    type SpannedItems = (Vec<(String, (usize, usize))>, (usize, usize));
+    fn exact(input: &str) -> SpannedItems {
         let parsed = adze_example::csv_list::grammar::parse(input)
             .unwrap_or_else(|errors| panic!("{input:?} parses: {errors:?}"));
         (
