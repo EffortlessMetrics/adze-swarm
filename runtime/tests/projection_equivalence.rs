@@ -669,9 +669,12 @@ fn glr_dangling_else_tree_sitter_projection_matches_document_recursively() {
         ts_tree.root_node(),
         source.as_bytes(),
     );
+    // to_sexp renders named nodes only (the established ts-compat
+    // convention); anonymous keywords and leaves are proved node-by-node
+    // by the recursive match above, not by this string.
     assert_eq!(
         ts_tree.root_node().to_sexp(),
-        "(source_file (Statement (if) (Expr (/[a-z]+/)) (then) (Statement (if) (Expr (/[a-z]+/)) (then) (Statement (\"other\")) (else) (Statement (\"other\")))))",
+        "(source_file (Statement (Expr (/[a-z]+/)) (Statement (Expr (/[a-z]+/)) (Statement) (Statement))))",
         "ts-compat should project the nearest-else selected tree recursively"
     );
     assert_dangling_else_ambiguity_json_matches_native(&document, &document.to_json_value());
