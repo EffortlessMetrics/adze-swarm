@@ -69,8 +69,33 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     entries
 }
 
+/// Doctor intentionally honors the `CARGO_HOME` config and compiler
+/// override environment, so an ambient developer config (for example a
+/// `rustc-wrapper` in `$CARGO_HOME/config.toml`) would leak into these
+/// controls. Point every doctor child at a clean, empty cargo home and
+/// drop override variables so the fixture project is the only input.
+fn isolated_cargo_home() -> &'static Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().expect("clean cargo home"))
+        .path()
+}
+
+const OVERRIDE_ENV: [&str; 6] = [
+    "RUSTC",
+    "CARGO_BUILD_RUSTC",
+    "RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+];
+
 fn doctor_json(dir: &Path) -> (Value, std::process::Output) {
-    let output = cargo_bin_cmd!("adze")
+    let mut command = cargo_bin_cmd!("adze");
+    command.env("CARGO_HOME", isolated_cargo_home());
+    for key in OVERRIDE_ENV {
+        command.env_remove(key);
+    }
+    let output = command
         .args(["doctor", "--path"])
         .arg(dir)
         .args(["--format", "json"])
@@ -172,7 +197,12 @@ fn test_doctor_selected_target_wins_over_caller_cwd_and_text_agrees() {
     let target = tempfile::tempdir().expect("target");
     write_project(target.path(), true);
     // Caller has no manifest; a caller-CWD resolver would report blocked.
-    let output = cargo_bin_cmd!("adze")
+    let mut caller_command = cargo_bin_cmd!("adze");
+    caller_command.env("CARGO_HOME", isolated_cargo_home());
+    for key in OVERRIDE_ENV {
+        caller_command.env_remove(key);
+    }
+    let output = caller_command
         .current_dir(caller.path())
         .args(["doctor", "--path"])
         .arg(target.path())
@@ -379,6 +409,10 @@ mod native {
         .unwrap();
         let caller = dir.parent().unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_adze"));
+        cmd.env("CARGO_HOME", isolated_cargo_home());
+        for key in OVERRIDE_ENV {
+            cmd.env_remove(key);
+        }
         cmd.current_dir(caller)
             .env("PATH", probe_dir())
             .env("ADZE_FIXTURE_LEASE", caller.join("lease"))

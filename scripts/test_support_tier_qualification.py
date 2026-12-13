@@ -18,6 +18,90 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "support_tier_proof_commands"
+
+
+def _bash() -> str:
+    # On Windows, plain "bash" resolves to the WSL launcher, which cannot
+    # consume the Windows paths this driver passes. Git Bash (MSYS) can, and
+    # it provides the python3/cargo shims the shell entrypoint needs.
+    if os.name == "nt":
+        candidates = []
+        git = shutil.which("git")
+        if git:
+            candidates.append(Path(git).resolve().parents[1] / "bin" / "bash.exe")
+        candidates.append(
+            Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git" / "bin" / "bash.exe"
+        )
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+    return "bash"
+
+
+def _posix(path: Path) -> str:
+    # MSYS bash needs a POSIX path; a Windows path loses its backslashes.
+    if os.name != "nt":
+        return str(path)
+    posix = path.as_posix()
+    drive, _, rest = posix.partition(":")
+    if rest:
+        return f"/{drive.lower()}{rest}"
+    return posix
+
+
+BASH = _bash()
+
+
+_SHIM_SOURCE = r"""
+use std::process::{exit, Command};
+fn main() {
+    let exe = std::env::current_exe().expect("shim current exe");
+    let script = exe.with_file_name("cargo");
+    for python in ["python3", "python"] {
+        match Command::new(python).arg(&script).args(std::env::args().skip(1)).status() {
+            Ok(status) => exit(status.code().unwrap_or(1)),
+            Err(_) => continue,
+        }
+    }
+    exit(2)
+}
+"""
+_SHIM_EXE: Path | None = None
+
+
+def _shim_exe() -> Path | None:
+    global _SHIM_EXE
+    if _SHIM_EXE is not None:
+        return _SHIM_EXE
+    rustc = shutil.which("rustc")
+    if rustc is None:
+        return None
+    directory = Path(tempfile.mkdtemp(prefix="adze cargo shim "))
+    source = directory / "cargo_shim.rs"
+    source.write_text(_SHIM_SOURCE, encoding="utf-8")
+    output = directory / "cargo.exe"
+    try:
+        subprocess.run(
+            [rustc, "-O", str(source), "-o", str(output)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    _SHIM_EXE = output
+    return output
+
+
+def _write_fake_cargo(directory: Path) -> None:
+    cargo = directory / "cargo"
+    cargo.write_text(FAKE_CARGO, encoding="utf-8", newline="\n")
+    cargo.chmod(0o755)
+    if os.name == "nt":
+        # Native Windows children (run-required-test.py) cannot execute the
+        # extensionless shebang script, so give CreateProcess a compiled
+        # cargo.exe shim that forwards to the same fake script.
+        shim = _shim_exe()
+        if shim is not None:
+            shutil.copyfile(shim, directory / "cargo.exe")
 CORE = [
     "-p", "adze", "-p", "adze-macro", "-p", "adze-tool",
     "-p", "adze-common", "-p", "adze-ir", "-p", "adze-glr-core",
@@ -112,12 +196,10 @@ class SupportedQualificationControls(unittest.TestCase):
             formatter.chmod(0o755)
             binary_dir = root / "bin"
             binary_dir.mkdir()
-            cargo = binary_dir / "cargo"
-            cargo.write_text(FAKE_CARGO, encoding="utf-8", newline="\n")
-            cargo.chmod(0o755)
+            _write_fake_cargo(binary_dir)
             calls = root / "cargo-calls.jsonl"
             result = subprocess.run(
-                ["bash", "scripts/ci-supported.sh"], cwd=root,
+                [BASH, "scripts/ci-supported.sh"], cwd=root,
                 env={
                     **os.environ,
                     "PATH": str(binary_dir) + os.pathsep + os.environ.get("PATH", ""),
@@ -147,9 +229,7 @@ class SupportedQualificationControls(unittest.TestCase):
             shutil.copy(ROOT / "scripts/run-required-test.py", repo / "scripts")
             git("add", ".")
             git("commit", "-qm", "base")
-            cargo = root / "cargo"
-            cargo.write_text(FAKE_CARGO, encoding="utf-8")
-            cargo.chmod(0o755)
+            _write_fake_cargo(root)
             event = root / "event.json"
             calls = root / "calls.jsonl"
             expected = [
@@ -164,7 +244,7 @@ class SupportedQualificationControls(unittest.TestCase):
                     "base_sha": base, "head_sha": git("rev-parse", "HEAD", cwd=checkout),
                 }}))
                 subprocess.run(
-                    ["bash", ROOT / "scripts/check-proof-receipt-targets.sh"], cwd=checkout,
+                    [BASH, _posix(ROOT / "scripts/check-proof-receipt-targets.sh")], cwd=checkout,
                     env={**os.environ, "GITHUB_EVENT_PATH": str(event),
                          "PATH": str(root) + os.pathsep + os.environ["PATH"],
                          "QUALIFICATION_CALLS": str(calls), "QUALIFICATION_CASE": "success",
