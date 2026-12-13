@@ -379,6 +379,18 @@ fn test_repeat_origins_are_retained_on_grammar_and_survive_round_trip() {
         legacy.repeat_field_origins[0].kind(),
         adze_ir::RepeatKind::ZeroOrMore
     );
+    // Legacy serialized origins without `entry_helper` report the single
+    // allocated helper as both entry and loop helper.
+    let mut legacy_value = serde_json::to_value(&plain).unwrap();
+    legacy_value["repeat_field_origins"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("entry_helper");
+    let legacy: Grammar = serde_json::from_value(legacy_value).unwrap();
+    assert_eq!(
+        legacy.repeat_field_origins[0].entry_helper(),
+        legacy.repeat_field_origins[0].helper()
+    );
     // Map-based legacy input without the slot retains rules and no origins.
     let mut legacy = serde_json::to_value(&plain).unwrap();
     legacy
