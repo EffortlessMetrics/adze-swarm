@@ -53,7 +53,7 @@ pub use field_origin::{OptionalFieldOrigin, OptionalOrigin, SourceRuleId};
 mod repeat_field_origin;
 // Internal producer seam shared with compiler crates, not a supported document API.
 #[doc(hidden)]
-pub use repeat_field_origin::{RepeatFieldOrigin, remap_repeat_field_origins};
+pub use repeat_field_origin::{RepeatFieldOrigin, RepeatKind, remap_repeat_field_origins};
 
 /// Core grammar representation supporting all Tree-sitter features including GLR
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -918,10 +918,10 @@ impl Grammar {
     }
 
     /// Normalize and return allocation-time origins for direct source fields
-    /// on `Repeat(item)`. Atomic items and nested composite items
-    /// (`Choice`/`Optional`/`Repeat`/`RepeatOne`/`Sequence` inside `Repeat`)
-    /// are recorded opaquely; recording grants no projection admission.
-    /// Epsilon-only items, `RepeatOne` sites, and fields introduced by
+    /// on `Repeat(item)` and `RepeatOne(item)`. Atomic items and nested
+    /// composite items (`Choice`/`Optional`/`Repeat`/`RepeatOne`/`Sequence`
+    /// inside `Repeat`) are recorded opaquely; recording grants no
+    /// projection admission. Epsilon-only items and fields introduced by
     /// later rewrites are not covered.
     /// Already-normalized input yields no new origins; an empty result is not
     /// a certificate that the grammar has no repeated fields.
@@ -943,8 +943,7 @@ impl Grammar {
 
     /// Whether a repeat item can produce at least one child: epsilon-only
     /// sequences, choices and wrappers expand to no child and cannot
-    /// designate an occurrence. Stacking note: `swarm/compiler-repeatone`
-    /// adds the same predicate for `RepeatOne`; keep one copy on merge.
+    /// designate an occurrence.
     fn repeat_item_has_child(symbol: &Symbol) -> bool {
         match symbol {
             Symbol::Epsilon => false,
@@ -1243,6 +1242,7 @@ impl Grammar {
                                         field,
                                         helper: aux_id,
                                         item: (*inner).clone(),
+                                        kind: RepeatKind::ZeroOrMore,
                                         recursive_alternative: 0,
                                         empty_alternative: 1,
                                     });
@@ -1275,6 +1275,34 @@ impl Grammar {
                             found_complex = true;
                             // Create aux rule: aux -> aux inner | inner
                             let aux_id = next_aux(occupied)?;
+
+                            // Same allocation-time capture as Repeat, but the
+                            // second alternative is a single occurrence, not
+                            // zero: RepeatOne admits one or several, never zero.
+                            if let Some(origins) = repeat_fields.as_deref_mut()
+                                && Self::repeat_item_has_child(&inner)
+                            {
+                                for &(field, _) in rule
+                                    .fields
+                                    .iter()
+                                    .filter(|(_, pos)| *pos == source_position)
+                                {
+                                    origins.push(RepeatFieldOrigin {
+                                        source_rule: SourceRuleId {
+                                            owner: rule.lhs,
+                                            alternative,
+                                        },
+                                        source_rhs_position: source_position,
+                                        lowered_rhs_position,
+                                        field,
+                                        helper: aux_id,
+                                        item: (*inner).clone(),
+                                        kind: RepeatKind::OneOrMore,
+                                        recursive_alternative: 0,
+                                        empty_alternative: 1,
+                                    });
+                                }
+                            }
 
                             // aux -> aux inner
                             self.add_rule(Rule {

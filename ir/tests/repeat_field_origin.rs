@@ -167,13 +167,129 @@ fn test_no_invented_origins_for_unfielded_or_non_source_helpers() {
         vec![(FieldId(1), 1), (FieldId(1), 2), (FieldId(1), 3)],
         0,
     );
-    // Only the directly fielded Repeat(Sequence..) site at source position 1
-    // records (composite, opaquely). The unfielded repeat at 0, the RepeatOne
-    // at 2, and the repeat nested inside a sequence at 3 do not.
+    // Directly fielded composite and RepeatOne sites record; the unfielded
+    // repeat at 0 and the repeat nested inside a sequence at 3 do not.
     let sites = g.try_normalize_with_repeat_field_origins().unwrap();
-    assert_eq!(sites.len(), 1);
+    assert_eq!(sites.len(), 2);
     assert_eq!(sites[0].source_rhs_position(), 1);
     assert!(sites[0].is_nested_composite());
+    assert_eq!(sites[0].kind(), adze_ir::RepeatKind::ZeroOrMore);
+    assert_eq!(sites[0].min_occurrences(), 0);
+    assert_eq!(sites[1].source_rhs_position(), 2);
+    assert_eq!(sites[1].kind(), adze_ir::RepeatKind::OneOrMore);
+    assert_eq!(sites[1].min_occurrences(), 1);
+    assert_eq!(
+        sites[1].base_alternative(),
+        sites[1].recursive_alternative() + 1
+    );
+}
+
+#[test]
+fn test_repeatone_atom_records_one_or_more_site_with_base_not_empty() {
+    let mut g = Grammar::new("repeat-one".into());
+    g.fields.insert(FieldId(1), "items".into());
+    add(
+        &mut g,
+        10,
+        vec![term(2), Symbol::RepeatOne(Box::new(named(11))), term(3)],
+        vec![(FieldId(1), 1)],
+        0,
+    );
+    add(&mut g, 11, vec![term(1)], vec![], 1);
+    let sites = g.try_normalize_with_repeat_field_origins().unwrap();
+    let [site] = sites.as_slice() else {
+        panic!("one RepeatOne source site, got {sites:?}")
+    };
+    assert_eq!(site.item(), &named(11));
+    assert_eq!(site.field(), FieldId(1));
+    assert_eq!(site.kind(), adze_ir::RepeatKind::OneOrMore);
+    assert_eq!(site.min_occurrences(), 1);
+    assert!(!site.is_nested_composite());
+    let helper_rules = &g.rules[&site.helper()];
+    assert_eq!(
+        helper_rules[site.recursive_alternative()].rhs,
+        [named(site.helper().0), named(11)]
+    );
+    assert_eq!(helper_rules[site.base_alternative()].rhs, [named(11)]);
+    assert!(
+        helper_rules
+            .iter()
+            .all(|r| r.rhs != [Symbol::Epsilon] && !r.rhs.is_empty()),
+        "RepeatOne must not emit a zero-occurrence alternative"
+    );
+    // Retained record carries the same kind.
+    assert_eq!(g.repeat_field_origins.len(), 1);
+    assert_eq!(g.repeat_field_origins[0].kind(), site.kind());
+}
+
+#[test]
+fn test_repeatone_composite_sequence_records_site() {
+    let item = Symbol::Sequence(vec![term(1), term(2)]);
+    let mut g = Grammar::new("repeat-one-composite".into());
+    g.fields.insert(FieldId(1), "xs".into());
+    add(
+        &mut g,
+        10,
+        vec![Symbol::RepeatOne(Box::new(item.clone()))],
+        vec![(FieldId(1), 0)],
+        0,
+    );
+    let sites = g.try_normalize_with_repeat_field_origins().unwrap();
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].item(), &item);
+    assert!(sites[0].is_nested_composite());
+    assert_eq!(sites[0].min_occurrences(), 1);
+}
+
+#[test]
+fn test_no_origin_for_degenerate_empty_items() {
+    let mut g = Grammar::new("degenerate".into());
+    g.fields.insert(FieldId(1), "xs".into());
+    add(
+        &mut g,
+        10,
+        vec![
+            repeat(Symbol::Epsilon),
+            repeat(Symbol::Sequence(vec![])),
+            Symbol::RepeatOne(Box::new(Symbol::Sequence(vec![]))),
+        ],
+        vec![(FieldId(1), 0), (FieldId(1), 1), (FieldId(1), 2)],
+        0,
+    );
+    assert!(
+        g.try_normalize_with_repeat_field_origins()
+            .unwrap()
+            .is_empty(),
+        "items expanding to no child cannot designate an occurrence"
+    );
+}
+
+#[test]
+fn test_no_origin_for_epsilon_only_composite_items() {
+    for item in [
+        Symbol::Sequence(vec![Symbol::Epsilon]),
+        Symbol::Sequence(vec![Symbol::Sequence(vec![Symbol::Epsilon])]),
+        Symbol::Choice(vec![Symbol::Epsilon]),
+        Symbol::Choice(vec![]),
+        Symbol::Optional(Box::new(Symbol::Epsilon)),
+    ] {
+        for wrap_repeatone in [false, true] {
+            let mut g = Grammar::new("epsilon-composite".into());
+            g.fields.insert(FieldId(1), "xs".into());
+            let wrapped = if wrap_repeatone {
+                Symbol::RepeatOne(Box::new(item.clone()))
+            } else {
+                repeat(item.clone())
+            };
+            add(&mut g, 10, vec![wrapped], vec![(FieldId(1), 0)], 0);
+            assert!(
+                g.try_normalize_with_repeat_field_origins()
+                    .unwrap()
+                    .is_empty(),
+                "epsilon-only item {item:?} cannot designate an occurrence"
+            );
+        }
+    }
 }
 
 #[test]
@@ -248,6 +364,21 @@ fn test_repeat_origins_are_retained_on_grammar_and_survive_round_trip() {
     let serialized = serde_json::to_string(&plain).unwrap();
     let roundtrip: Grammar = serde_json::from_str(&serialized).unwrap();
     assert_eq!(roundtrip.repeat_field_origins, plain.repeat_field_origins);
+    assert_eq!(
+        roundtrip.repeat_field_origins[0].kind(),
+        adze_ir::RepeatKind::ZeroOrMore
+    );
+    // Legacy serialized origins without `kind` default to ZeroOrMore.
+    let mut legacy_value = serde_json::to_value(&plain).unwrap();
+    legacy_value["repeat_field_origins"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("kind");
+    let legacy: Grammar = serde_json::from_value(legacy_value).unwrap();
+    assert_eq!(
+        legacy.repeat_field_origins[0].kind(),
+        adze_ir::RepeatKind::ZeroOrMore
+    );
     // Map-based legacy input without the slot retains rules and no origins.
     let mut legacy = serde_json::to_value(&plain).unwrap();
     legacy
@@ -305,6 +436,30 @@ fn test_failed_normalization_leaks_neither_mutated_rules_nor_partial_origins() {
     // just a preflight error.
     let rule = &mut g.rules.get_mut(&SymbolId(10)).unwrap()[0];
     rule.rhs = vec![repeat(named(11)), Symbol::Sequence(vec![term(2), term(3)])];
+    rule.fields = vec![(FieldId(1), 0)];
+    g.alias_sequences.insert(
+        ProductionId(0),
+        AliasSequence {
+            aliases: vec![None, Some("wide".to_owned())],
+        },
+    );
+    let before = g.clone();
+    assert!(matches!(
+        g.try_normalize_with_repeat_field_origins(),
+        Err(GrammarError::AliasOnExpandedSequence { .. })
+    ));
+    assert_eq!(g, before);
+}
+
+#[test]
+fn test_failed_normalization_leaks_no_repeatone_origins() {
+    use adze_ir::{AliasSequence, GrammarError};
+    let mut g = fixture();
+    let rule = &mut g.rules.get_mut(&SymbolId(10)).unwrap()[0];
+    rule.rhs = vec![
+        Symbol::RepeatOne(Box::new(named(11))),
+        Symbol::Sequence(vec![term(2), term(3)]),
+    ];
     rule.fields = vec![(FieldId(1), 0)];
     g.alias_sequences.insert(
         ProductionId(0),
