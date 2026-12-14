@@ -128,6 +128,10 @@ impl<'a> QueryParser<'a> {
             property_settings,
             property_predicates,
             subtype_targets: subtype_targets_for(self.grammar),
+            // Parsing alone does not bind a schema; `compile_query` records
+            // the identity and kind names after this returns.
+            schema_identity: None,
+            kind_names: std::collections::BTreeMap::new(),
         })
     }
 

@@ -147,6 +147,8 @@ mod tests {
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
             subtype_targets: HashMap::new(),
+            schema_identity: None,
+            kind_names: std::collections::BTreeMap::new(),
         }
     }
 

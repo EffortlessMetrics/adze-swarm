@@ -1,12 +1,20 @@
 // Query compiler - compiles query strings into Query objects
 use super::ast::Query;
 use super::parser::QueryParser;
+use super::schema_identity::{bind_query, kind_name};
 use adze_ir::Grammar;
 
-/// Compile a query string into a Query object
+/// Compile a query string into a Query object.
+///
+/// The returned query records the schema it was compiled against (see
+/// [`Query::schema_identity`]) and the kind name of every symbol its patterns
+/// reference, so a document-backed checked match can refuse a query/document
+/// schema mismatch instead of returning an empty capture list.
 pub fn compile_query(source: &str, grammar: &Grammar) -> Result<Query, super::QueryError> {
     let parser = QueryParser::new(source, grammar);
-    parser.parse()
+    let mut query = parser.parse()?;
+    bind_query(&mut query, grammar);
+    Ok(query)
 }
 
 /// Compile a query and validate it against the canonical schema.
@@ -27,15 +35,6 @@ pub fn compile_query_validated(
         validate_node(&pattern.root, grammar, &query)?;
     }
     Ok(query)
-}
-
-fn symbol_name(grammar: &Grammar, symbol: adze_ir::SymbolId) -> String {
-    grammar
-        .rule_names
-        .get(&symbol)
-        .cloned()
-        .or_else(|| grammar.tokens.get(&symbol).map(|token| token.name.clone()))
-        .unwrap_or_else(|| format!("symbol_{}", symbol.0))
 }
 
 fn leaf_ids(targets: &[adze_ir::Symbol]) -> Vec<adze_ir::SymbolId> {
@@ -82,8 +81,8 @@ fn check_quantifier(
         Ok(())
     } else {
         Err(super::QueryError::InvalidQuantifier {
-            owner: symbol_name(grammar, owner),
-            child: symbol_name(grammar, child.symbol),
+            owner: kind_name(grammar, owner),
+            child: kind_name(grammar, child.symbol),
             quantifier,
         })
     }
@@ -104,8 +103,8 @@ fn validate_node(
             .ok_or_else(|| super::QueryError::InvalidField(field_name.clone()))?;
         if !admitted(child.symbol, &leaf_ids(&facts.targets), query) {
             return Err(super::QueryError::InvalidChild {
-                owner: symbol_name(grammar, node.symbol),
-                child: symbol_name(grammar, child.symbol),
+                owner: kind_name(grammar, node.symbol),
+                child: kind_name(grammar, child.symbol),
             });
         }
         check_quantifier(node.symbol, child, facts.multiple, facts.required, grammar)?;
@@ -131,8 +130,8 @@ fn validate_node(
             }
             if carriers.is_empty() {
                 return Err(super::QueryError::InvalidChild {
-                    owner: symbol_name(grammar, node.symbol),
-                    child: symbol_name(grammar, child.symbol),
+                    owner: kind_name(grammar, node.symbol),
+                    child: kind_name(grammar, child.symbol),
                 });
             }
             let multiple = carriers.iter().any(|carrier| carrier.0);
