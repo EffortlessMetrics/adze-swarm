@@ -466,6 +466,16 @@ fn cargo_metadata(root: &Path, parsed: &Parsed) -> Result<(PathBuf, Vec<String>)
     Ok((manifest, features))
 }
 
+/// Cargo reports a library's test harness with each declared crate type
+/// (`rlib`, `cdylib`, `dylib`, `staticlib`, `proc-macro`) instead of the bare
+/// `lib` kind, so every one of those denotes the library target.
+fn is_library_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "lib" | "rlib" | "cdylib" | "dylib" | "staticlib" | "proc-macro"
+    )
+}
+
 fn fnv_digest(path: &Path) -> Result<(String, u64), ProofError> {
     let bytes = std::fs::read(path).map_err(|e| ProofError::Io(e.to_string()))?;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -874,6 +884,11 @@ fn validate_executable_runs(
                     .strip_prefix("test ")
                     .and_then(|s| s.split_once(" ... "))
                 {
+                    // libtest annotates `#[should_panic]` tests on stdout as
+                    // `test <id> - should panic ... ok`; the listing and the
+                    // libtest logfile use the bare ID (#1058, found by
+                    // executing the ledger rows).
+                    let id = id.strip_suffix(" - should panic").unwrap_or(id);
                     if separate && running_line.is_none() {
                         return Err(mixed());
                     }
@@ -1143,12 +1158,17 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
             .map(|a| a.iter().filter_map(|k| k.as_str()).collect())
             .unwrap_or_default();
         let name = v["target"]["name"].as_str().unwrap_or_default();
+        // A library's test harness is reported with its declared crate types,
+        // not `"lib"`. `adze` declares `crate-type = ["cdylib", "rlib"]`, so a
+        // `lib`-only test silently omitted every unit test in the library and
+        // reported zero selection (#1058, found by executing the ledger rows).
+        let library = kinds.iter().any(|kind| is_library_kind(kind));
         let wanted = if let Some(t) = &parsed.test_target {
             name.replace('-', "_") == t.replace('-', "_")
         } else if parsed.lib {
-            kinds.contains(&"lib")
+            library
         } else {
-            kinds.contains(&"test") || kinds.contains(&"lib")
+            kinds.contains(&"test") || library
         };
         if wanted {
             executables.push(PathBuf::from(exe));
