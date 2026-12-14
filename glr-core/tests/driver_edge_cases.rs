@@ -120,3 +120,32 @@ fn driver_zero_width_token_does_not_panic() {
     let result = driver.parse_tokens([(1, 0, 0)]);
     let _ = result;
 }
+
+/// Regression (#867/#879): a decoded or deserialized parse table is
+/// untrusted bytes and may name a rule it does not contain. Driving the
+/// canonical GLR path with such a table must fail closed with a structured
+/// error instead of panicking on an out-of-bounds rule lookup.
+#[test]
+fn driver_malformed_table_reduce_unknown_rule_returns_error_not_panic() {
+    let eof = SymbolId(0);
+    let a = SymbolId(1);
+
+    let mut table = ParseTable {
+        eof_symbol: eof,
+        start_symbol: SymbolId(2),
+        initial_state: StateId(0),
+        // ACTION(state 0, 'a') names a rule the table does not contain.
+        action_table: vec![vec![vec![], vec![Action::Reduce(RuleId(999))]]],
+        rules: vec![],
+        ..ParseTable::default()
+    };
+    table.symbol_to_index.insert(eof, 0);
+    table.symbol_to_index.insert(a, 1);
+
+    let mut driver = Driver::new(&table);
+    let result = driver.parse_tokens([(1, 0, 1)]);
+    assert!(
+        result.is_err(),
+        "reduce by an unknown rule must fail closed"
+    );
+}

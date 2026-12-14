@@ -1201,7 +1201,12 @@ impl<'t> Driver<'t> {
         if let Some(t) = self.telemetry {
             t.inc_reduce();
         }
-        let (lhs, rhs_len) = self.tables.rule(rid);
+        let Some((lhs, rhs_len)) = self.tables.try_rule(rid) else {
+            return Err(GlrError::Parse(format!(
+                "unknown rule {} referenced by parse table action",
+                rid.0
+            )));
+        };
         if rhs_len as usize > stack.nodes.len()
             || rhs_len as usize > stack.states.len().saturating_sub(1)
         {
