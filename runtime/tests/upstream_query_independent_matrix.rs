@@ -16,7 +16,10 @@
 //! - repeats: the same multi-entry source yields one single-capture match
 //!   per repeated entry/pair, in source order, on both sides;
 //! - significant whitespace/extras: newlines, indentation, and multi-space
-//!   gaps around tokens still select the same entry texts on both sides.
+//!   gaps around tokens still select the same entry texts on both sides;
+//! - trailing extra before the closing delimiter: the last semantic
+//!   entry/pair ends at its own text (`16..22`) while the newline remains an
+//!   extra beside it (`22..23`) instead of extending the entry (#1463).
 //!
 //! Documented gaps (no agreeing differential row possible; recorded here
 //! instead of claimed):
@@ -36,13 +39,6 @@
 //!   changed from this lane, so no agreeing predicate row is claimed; the
 //!   repeats row above is the chosen fourth matrix row ("ONE of
 //!   repeats/predicates").
-//! - trailing extras span: with a newline between the last value and `}`,
-//!   Adze absorbs it as an extra child INSIDE the last `Entry` (e.g.
-//!   `16..23` for `"b": 2\n`) while upstream keeps the pair tight at
-//!   `16..22`, so normalized texts differ. The whitespace row below stays
-//!   inside the agreed subset (no trailing newline before `}`); the
-//!   absorption itself is reported to the document/span owner, not papered
-//!   over here.
 //!
 //! Explicitly out of scope here (sibling lane owns validated refusal in its
 //! own new file): `compile_query_validated` promotion and absent/mismatched
@@ -65,6 +61,10 @@ const EMPTY_SOURCE: &str = "{}";
 const MULTI_SOURCE: &str = r#"{"a": 1, "b": 2}"#;
 const WS_SOURCE: &str = "{\n  \"a\"  : 1,\n  \"b\": 2}";
 const NESTED_SOURCE: &str = r#"{"outer": {"inner": 1}}"#;
+/// `WS_SOURCE` with one newline extra before the closing delimiter. Byte map:
+/// `{`0 `\n`1 `  `2..4 `"a"`4..7 `  `7..9 `:`9 ` `10 `1`11 `,`12 `\n`13
+/// `  `14..16 `"b"`16..19 `:`19 ` `20 `2`21 `\n`22 `}`23.
+const TRAILING_EXTRA_SOURCE: &str = "{\n  \"a\"  : 1,\n  \"b\": 2\n}";
 
 /// Normalized capture: kind spellings differ across grammars by design.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -455,6 +455,209 @@ fn matrix_significant_whitespace_extras_captures_agree() {
         adze, upstream,
         "independent parses yield agreeing captures despite extras"
     );
+}
+
+#[test]
+fn matrix_trailing_extra_does_not_extend_last_entry_span() {
+    // Adze side: hard-coded facts first. A newline between the last value
+    // and `}` is a sibling extra, not part of the last `Entry` (#1463).
+    let document = adze_example::json_like::grammar::parse_document(TRAILING_EXTRA_SOURCE)
+        .expect("generated Adze parses the trailing-extra object");
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    assert!(
+        document.diagnostics().is_empty(),
+        "trailing-extra source parses without diagnostics"
+    );
+    assert_eq!(
+        adze_entry_ranges(&document),
+        vec![4..12, 16..22],
+        "the last Entry ends at its own value, not at the trailing newline"
+    );
+    let entries = adze_entries_in_order(&document);
+    let last_entry = document
+        .tree()
+        .node(*entries.last().expect("two entries were selected"))
+        .expect("last entry id resolves");
+    assert_eq!(
+        last_entry.point_range(),
+        adze::document::PointRange::from_byte_range(TRAILING_EXTRA_SOURCE, 16..22),
+        "the last Entry ends at row 2 column 8, before the newline"
+    );
+    assert_eq!(
+        &TRAILING_EXTRA_SOURCE[last_entry.byte_range()],
+        "\"b\": 2",
+        "last Entry text excludes the trailing extra"
+    );
+    // The newline extra stays reachable and flagged, beside the entries
+    // container that owns the last `Entry`, immediately before `}`.
+    let extras: Vec<_> = (0..document.tree().node_count())
+        .filter_map(|index| {
+            let node = document
+                .tree()
+                .node(adze::document::NodeId::new(index))
+                .expect("node index in range");
+            node.is_extra().then_some(node)
+        })
+        .filter(|node| node.byte_range() == (22..23))
+        .collect();
+    assert_eq!(extras.len(), 1, "exactly one extra covers the newline");
+    let trailing_extra = extras[0];
+    assert_eq!(
+        trailing_extra.utf8_text().expect("extra text is UTF-8"),
+        "\n"
+    );
+    let extra_parent = trailing_extra.parent().expect("extra has a parent");
+    assert_eq!(
+        extra_parent.kind_name(),
+        Some("Object"),
+        "the trailing extra is a child of the enclosing object"
+    );
+    let extra_index = trailing_extra
+        .child_index()
+        .expect("extra is a child of its parent");
+    assert_eq!(
+        extra_parent
+            .child(extra_index + 1)
+            .expect("closing delimiter follows the extra")
+            .kind_name(),
+        Some("}"),
+        "the extra sits immediately before the closing delimiter"
+    );
+    assert_eq!(
+        extra_parent
+            .child(extra_index - 1)
+            .expect("entries container precedes the extra")
+            .byte_range(),
+        4..22,
+        "the extra follows the entries container, not the last Entry"
+    );
+    // No node inside the last `Entry` subtree reaches past its own end.
+    let last_entry_end = last_entry.end_byte();
+    let mut pending = vec![last_entry.node_id()];
+    while let Some(node_id) = pending.pop() {
+        let node = document.tree().node(node_id).expect("subtree id resolves");
+        assert!(
+            node.end_byte() <= last_entry_end,
+            "{} inside the last Entry ends at {} beyond {}",
+            node.kind_name().unwrap_or("<anon>"),
+            node.end_byte(),
+            last_entry_end
+        );
+        pending.extend(
+            (0..node.child_count())
+                .filter_map(|index| node.child(index).map(|child| child.node_id())),
+        );
+    }
+
+    // Upstream side: hard-coded facts first.
+    let (_language, tree) = upstream_parse(TRAILING_EXTRA_SOURCE);
+    let pairs = upstream_pairs_in_order(tree.root_node());
+    assert_eq!(pairs.len(), 2, "upstream sees exactly two pairs");
+    assert_eq!((pairs[0].start_byte(), pairs[0].end_byte()), (4, 12));
+    assert_eq!(
+        (pairs[1].start_byte(), pairs[1].end_byte()),
+        (16, 22),
+        "upstream keeps the pair tight before the trailing newline"
+    );
+
+    // Normalized comparison: the differential receipt is now agreeing.
+    let expected = vec![
+        receipt("entry", 4, 12, "\"a\"  : 1"),
+        receipt("entry", 16, 22, "\"b\": 2"),
+    ];
+    let adze = adze_captures(&document, TRAILING_EXTRA_SOURCE, "(Entry @entry)");
+    assert_eq!(
+        adze, expected,
+        "Adze capture text excludes the trailing extra"
+    );
+    let (language, tree) = upstream_parse(TRAILING_EXTRA_SOURCE);
+    let upstream = upstream_captures(&language, &tree, TRAILING_EXTRA_SOURCE, "(pair) @entry");
+    assert_eq!(
+        upstream, expected,
+        "{UPSTREAM_GRAMMAR} {UPSTREAM_CRATE_VERSION} receipt stays explicit"
+    );
+    assert_eq!(
+        adze, upstream,
+        "independent parses yield agreeing captures across the trailing extra"
+    );
+
+    // Document JSON carries the same corrected range and extra flag.
+    #[cfg(feature = "serialization")]
+    {
+        fn entry_ranges(node: &serde_json::Value, out: &mut Vec<(usize, usize)>) {
+            if let Some(object) = node.as_object() {
+                if object.get("kind").and_then(|kind| kind.as_str()) == Some("Entry") {
+                    let range = object.get("range").expect("entry range");
+                    out.push((
+                        range["start_byte"].as_u64().expect("start byte") as usize,
+                        range["end_byte"].as_u64().expect("end byte") as usize,
+                    ));
+                }
+                if let Some(children) = object.get("children").and_then(|value| value.as_array()) {
+                    for child in children {
+                        entry_ranges(&child["node"], out);
+                    }
+                }
+            }
+        }
+        let json = document.to_json_value();
+        let root = json
+            .get("tree")
+            .and_then(|tree| tree.get("root"))
+            .expect("document JSON exposes the tree root");
+        let mut ranges = Vec::new();
+        entry_ranges(root, &mut ranges);
+        assert_eq!(
+            ranges,
+            vec![(4, 12), (16, 22)],
+            "document JSON agrees with the native span"
+        );
+        assert!(
+            json.to_string().contains("\"extra\":true"),
+            "document JSON still flags the trailing extra"
+        );
+    }
+
+    // The Tree-sitter compatibility projection shares the document ranges.
+    #[cfg(feature = "ts-compat")]
+    {
+        use adze::ts_compat::{Language, Parser};
+        let language = std::sync::Arc::new(Language::from_ts_language(
+            "json_like",
+            &adze_example::json_like::grammar::LANGUAGE,
+        ));
+        let mut parser = Parser::new();
+        parser
+            .set_language(language)
+            .expect("json_like ts-compat language loads");
+        let tree = parser
+            .parse(TRAILING_EXTRA_SOURCE, None)
+            .expect("ts-compat parses the trailing-extra object");
+        let root = tree.root_node();
+        let mut entry_spans = Vec::new();
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if node.kind() == "Entry" {
+                entry_spans.push((node.start_byte(), node.end_byte()));
+            }
+            pending.extend(
+                (0..node.child_count())
+                    .rev()
+                    .filter_map(|index| node.child(index)),
+            );
+        }
+        assert_eq!(
+            entry_spans,
+            vec![(4, 12), (16, 22)],
+            "ts-compat Entry ranges exclude the trailing extra"
+        );
+        assert_eq!(
+            root.to_sexp(),
+            "(source_file (Object entries: (Object_entries_vec_contents \
+             Object_entries_vec_element: (Entry))))",
+            "ts-compat S-expression keeps the selected named shape"
+        );
+    }
 }
 
 #[test]

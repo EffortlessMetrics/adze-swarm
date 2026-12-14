@@ -1596,20 +1596,28 @@ impl Parser {
                 }
             };
 
-            if is_hidden && attachments.len() == 1 {
+            // Attachments recorded after the last semantic child start at or
+            // beyond that child's end, so they lie outside this production's
+            // own span. They belong to the enclosing node in encounter order,
+            // exactly as an extra between the last value and a closing
+            // delimiter is a sibling of that value in tree-sitter. Keeping
+            // them here would stretch `end_byte`/`end_point` over bytes this
+            // node does not own, corrupting capture text and range math
+            // (#1463). Attachments inside the production stay as children.
+            if attachments.last().is_some_and(|after| !after.is_empty()) {
                 pending = attachments.pop().unwrap_or_default();
-                // Existing unary elision may promote another retained
-                // container. It can own attachments, but terminals and empty
-                // occurrence nodes must remain exact and childless.
-                if parent.symbol >= language.token_count as u16 && !parent.children.is_empty() {
-                    parent.children.append(&mut pending);
-                    Self::include_child_bounds(&mut parent);
-                }
-            } else if !parent.children.is_empty() {
+            }
+            // A hidden unary rule promoted a retained container: the outer
+            // attachment list trails that container, so it keeps propagating
+            // instead of extending the promoted node. Only a node built by
+            // this production owns its own ordered child slots.
+            if !elide_unary && !parent.children.is_empty() {
                 let semantic = std::mem::take(&mut parent.children);
-                for (child, mut after) in semantic.into_iter().zip(attachments) {
+                for (slot, child) in semantic.into_iter().enumerate() {
                     parent.children.push(child);
-                    parent.children.append(&mut after);
+                    if let Some(after) = attachments.get_mut(slot) {
+                        parent.children.append(after);
+                    }
                 }
                 Self::include_child_bounds(&mut parent);
             }
