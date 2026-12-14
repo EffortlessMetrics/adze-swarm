@@ -26,6 +26,16 @@ use adze_example::native_failure_facts_1030::grammar::Expr;
 
 const OVERFLOW_SOURCE: &str = "2147483648";
 
+/// The counter is process-global, so every test that reads exact counts
+/// serializes on this lock instead of depending on the harness thread count.
+static CALLS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_calls() -> std::sync::MutexGuard<'static, ()> {
+    CALLS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn reset_calls() {
     NATIVE_FAILURE_FACTS_1030_CALLS.store(0, Ordering::SeqCst);
 }
@@ -48,6 +58,7 @@ fn native_failure_facts_1030_fixture_routes_through_streaming_driver() {
 
 #[test]
 fn native_failure_facts_1030_single_extraction_with_identical_facts() {
+    let _guard = lock_calls();
     // Clean parse first: one number leaf, exactly one conversion call.
     reset_calls();
     let clean = grammar::parse("42").expect("clean input must parse");
@@ -106,8 +117,7 @@ fn native_failure_facts_1030_single_extraction_with_identical_facts() {
     assert_eq!(from_parse.to_string(), from_document.to_string());
     assert!(
         from_document.to_string().contains(parse_message.as_str()),
-        "document AST must preserve the parse() conversion text: {}",
-        from_document.to_string()
+        "document AST must preserve the parse() conversion text: {from_document}"
     );
 
     // Clean parse after the failure: counter/reset hygiene, no stuck state.
@@ -119,4 +129,160 @@ fn native_failure_facts_1030_single_extraction_with_identical_facts() {
         1,
         "post-failure clean parse() must invoke the fallible leaf exactly once"
     );
+}
+
+/// #1030 rejection-path falsifier: when the selected engine rejects the
+/// syntax, the native failure is the only reported authority.
+///
+/// A cross-engine typed-LR reparse (the removed `lr_diagnostics` observer)
+/// would run the counted `try_transform` leaf while collecting the other
+/// engine's diagnostics, so a zero count after a failing `parse()` is direct
+/// evidence that no second engine's typed extraction ran. The same failure
+/// must not be reinterpreted as a successful prefix, and neither surface may
+/// extract a typed AST from recovered syntax.
+#[test]
+fn native_failure_facts_1030_syntax_failure_keeps_native_authority() {
+    use adze::document::ParseOutcome;
+
+    let _guard = lock_calls();
+
+    // Clean control first: `Complete`, no diagnostics, one conversion.
+    reset_calls();
+    assert_eq!(
+        grammar::parse("42").expect("clean control"),
+        Expr::Number(42)
+    );
+    assert_eq!(calls(), 1);
+    reset_calls();
+    let clean = grammar::parse_document("42").expect("clean document");
+    assert_eq!(clean.outcome(), ParseOutcome::Complete);
+    assert!(clean.diagnostics().is_empty());
+    assert_eq!(calls(), 0, "clean document build runs no conversion");
+
+    struct Case {
+        label: &'static str,
+        source: &'static str,
+        span: std::ops::Range<usize>,
+        expected: &'static [&'static str],
+        unexpected_eof: bool,
+        found: &'static str,
+        outcome: ParseOutcome,
+    }
+
+    let cases = [
+        Case {
+            label: "trailing operator at EOF",
+            source: "42 +",
+            span: 4..4,
+            expected: &["number"],
+            unexpected_eof: true,
+            found: "end of input",
+            outcome: ParseOutcome::Recovered,
+        },
+        Case {
+            label: "valid prefix plus trailing number",
+            source: "42 43",
+            span: 3..4,
+            expected: &["/[-+*/]/", "end"],
+            unexpected_eof: false,
+            found: "4",
+            outcome: ParseOutcome::Failed,
+        },
+        Case {
+            label: "invalid token after operator",
+            source: "42 + @",
+            span: 5..6,
+            expected: &["number"],
+            unexpected_eof: false,
+            found: "@",
+            outcome: ParseOutcome::Failed,
+        },
+    ];
+
+    for case in cases {
+        let expected: Vec<String> = case
+            .expected
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+
+        // Typed parse: one native error, zero semantic extraction.
+        reset_calls();
+        let errors = grammar::parse(case.source).expect_err(case.label);
+        assert_eq!(
+            calls(),
+            0,
+            "{}: diagnostics must not run typed extraction (no cross-engine reparse)",
+            case.label
+        );
+        assert_eq!(
+            last_true_glr_parse_route(),
+            Some(TrueGlrParseRoute::StreamingDriver),
+            "{}: the failure must come from the streaming driver",
+            case.label
+        );
+        assert_eq!(errors.len(), 1, "{}: one native failure", case.label);
+        assert_eq!(errors[0].byte_span(), case.span, "{}", case.label);
+        assert_eq!(errors[0].expected, expected, "{}", case.label);
+        assert_eq!(
+            matches!(errors[0].reason, ParseErrorReason::UnexpectedEof),
+            case.unexpected_eof,
+            "{}: error class {:?}",
+            case.label,
+            errors[0].reason
+        );
+
+        // Document: same facts, full source span (no accepted prefix),
+        // still no extraction while the document is being built.
+        reset_calls();
+        let document = grammar::parse_document(case.source).expect("bad syntax yields a document");
+        assert_eq!(
+            calls(),
+            0,
+            "{}: document build must not run typed extraction",
+            case.label
+        );
+        assert_eq!(document.outcome(), case.outcome, "{}", case.label);
+        assert_eq!(document.diagnostics().len(), 1, "{}", case.label);
+        let diagnostic = &document.diagnostics()[0];
+        assert_eq!(diagnostic.byte_span(), case.span, "{}", case.label);
+        assert_eq!(
+            diagnostic.expected, expected,
+            "{}: document expected facts",
+            case.label
+        );
+        assert_eq!(
+            diagnostic.found.as_deref(),
+            Some(case.found),
+            "{}: document found fact",
+            case.label
+        );
+        assert_eq!(
+            document.tree().root().byte_range(),
+            0..case.source.len(),
+            "{}: the document root covers the whole source, not a prefix",
+            case.label
+        );
+
+        // Extraction is refused from recovered/failed syntax without running
+        // the converter.
+        let ast_errors = document
+            .ast::<Expr>()
+            .expect_err("recovered syntax must not extract a typed AST");
+        assert!(!ast_errors.is_empty(), "{}", case.label);
+        assert_eq!(
+            calls(),
+            0,
+            "{}: refusing extraction must not run the converter",
+            case.label
+        );
+    }
+
+    // Clean input after the failures still parses exactly.
+    reset_calls();
+    assert_eq!(
+        grammar::parse("42").expect("clean parse after failures"),
+        Expr::Number(42)
+    );
+    assert_eq!(calls(), 1);
 }
