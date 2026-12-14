@@ -692,7 +692,7 @@ jobs:
           if-no-files-found: error
 
       - name: Qualify Windows doctor setup checks
-        run: python scripts/run-required-test.py --label "Windows doctor_cli" --expected-tests 15 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
+        run: python scripts/run-required-test.py --label "Windows doctor_cli" --expected-tests 20 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
 
       - name: Qualify Windows doctor report
         run: python scripts/run-required-test.py --label "Windows doctor_report" --expected-tests 12 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_report -- --format pretty --test-threads=1
