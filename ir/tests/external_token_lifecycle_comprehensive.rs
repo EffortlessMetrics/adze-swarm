@@ -246,8 +246,10 @@ fn validate_fails_unresolved_external_ref() {
     g.add_rule(make_rule(10, vec![Symbol::External(SymbolId(999))]));
 
     match g.validate() {
-        Err(GrammarError::UnresolvedExternalSymbol(SymbolId(999))) => {}
-        other => panic!("expected UnresolvedExternalSymbol(999), got {other:?}"),
+        Err(GrammarError::UnresolvedExternalSymbolInRule { symbol, .. }) => {
+            assert_eq!(symbol, SymbolId(999))
+        }
+        other => panic!("expected UnresolvedExternalSymbolInRule(999), got {other:?}"),
     }
 }
 

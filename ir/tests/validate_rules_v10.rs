@@ -828,8 +828,10 @@ fn test_vr_v10_unresolved_error_type() {
         production_id: ProductionId(0),
     });
     match g.validate() {
-        Err(GrammarError::UnresolvedSymbol(id)) => assert_eq!(id, SymbolId(777)),
-        other => panic!("Expected UnresolvedSymbol, got {:?}", other),
+        Err(GrammarError::UnresolvedSymbolInRule { symbol, .. }) => {
+            assert_eq!(symbol, SymbolId(777))
+        }
+        other => panic!("Expected UnresolvedSymbolInRule, got {:?}", other),
     }
 }
 
