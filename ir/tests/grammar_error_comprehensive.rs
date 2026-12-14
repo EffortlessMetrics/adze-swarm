@@ -182,7 +182,19 @@ fn grammar_validate_unresolved_symbol() {
         production_id: ProductionId(0),
     });
     let err = g.validate().unwrap_err();
-    assert!(matches!(err, GrammarError::UnresolvedSymbol(id) if id == missing));
+    match err {
+        GrammarError::UnresolvedSymbolInRule {
+            symbol,
+            referencing_rule,
+            grammar,
+            ..
+        } => {
+            assert_eq!(symbol, missing);
+            assert_eq!(referencing_rule, expr);
+            assert_eq!(grammar, "test");
+        }
+        other => panic!("expected UnresolvedSymbolInRule, got {other:?}"),
+    }
 }
 
 #[test]
@@ -199,7 +211,17 @@ fn grammar_validate_unresolved_external_symbol() {
         production_id: ProductionId(0),
     });
     let err = g.validate().unwrap_err();
-    assert!(matches!(err, GrammarError::UnresolvedExternalSymbol(id) if id == ext));
+    match err {
+        GrammarError::UnresolvedExternalSymbolInRule {
+            symbol,
+            referencing_rule,
+            ..
+        } => {
+            assert_eq!(symbol, ext);
+            assert_eq!(referencing_rule, expr);
+        }
+        other => panic!("expected UnresolvedExternalSymbolInRule, got {other:?}"),
+    }
 }
 
 #[test]
@@ -885,7 +907,7 @@ fn grammar_validate_optional_with_unresolved_inner() {
     });
     assert!(matches!(
         g.validate().unwrap_err(),
-        GrammarError::UnresolvedSymbol(_)
+        GrammarError::UnresolvedSymbolInRule { .. }
     ));
 }
 

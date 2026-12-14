@@ -153,8 +153,10 @@ fn validate_method_catches_unresolved_symbol() {
         production_id: ProductionId(1),
     });
     match g.validate() {
-        Err(GrammarError::UnresolvedSymbol(sid)) => assert_eq!(sid, SymbolId(77)),
-        other => panic!("expected UnresolvedSymbol, got: {other:?}"),
+        Err(GrammarError::UnresolvedSymbolInRule { symbol, .. }) => {
+            assert_eq!(symbol, SymbolId(77))
+        }
+        other => panic!("expected UnresolvedSymbolInRule, got: {other:?}"),
     }
 }
 

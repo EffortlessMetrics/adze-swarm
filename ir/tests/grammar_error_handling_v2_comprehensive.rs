@@ -70,7 +70,7 @@ fn grammar_error_unresolved_symbol() {
     let result = grammar.validate();
     assert!(matches!(
         result,
-        Err(GrammarError::UnresolvedSymbol(SymbolId(99)))
+        Err(GrammarError::UnresolvedSymbolInRule { .. })
     ));
 }
 
@@ -99,7 +99,7 @@ fn grammar_error_unresolved_external_symbol() {
     let result = grammar.validate();
     assert!(matches!(
         result,
-        Err(GrammarError::UnresolvedExternalSymbol(SymbolId(50)))
+        Err(GrammarError::UnresolvedExternalSymbolInRule { .. })
     ));
 }
 
