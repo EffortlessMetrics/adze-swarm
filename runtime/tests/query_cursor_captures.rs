@@ -34,6 +34,8 @@ fn query(children: Vec<PatternNode>, predicates: Vec<Predicate>) -> Query {
         property_settings: vec![],
         property_predicates: vec![],
         subtype_targets: HashMap::new(),
+        schema_identity: None,
+        kind_names: std::collections::BTreeMap::new(),
     }
 }
 

@@ -31,6 +31,7 @@ iterate every GLR forest alternative by default.
 | Directives | Parsed/advisory | No highlighting or injection semantics claim yet. |
 | Byte-range filtering | Supported subset | Cursor filtering is covered by canaries. |
 | Root-only matching | Supported subset | Cursor root-only matching is covered by canaries. |
+| Execution-time schema binding | Supported subset | `compile_query` records the compiled schema; `matches_document_checked` refuses a mismatch instead of returning empty. |
 
 ## Supported Subset
 
@@ -113,6 +114,58 @@ let matches =
         .matches(&tree);
 ```
 
+## Execution-Time Schema Binding
+
+Compile-time validation answers "does this query name things this schema
+admits?" Execution has a second, separate question: "was this query compiled
+against *this* document's schema?" Until #1464 the document entry could not
+answer it, so a query executed against a foreign schema could only surface as
+an empty capture list — indistinguishable from a genuine no-match.
+
+`compile_query` now records the schema it compiled against on the returned
+`Query` (`Query::schema_identity`: the language name plus a digest of the
+canonical, name-keyed field/child/subtype facts) and the kind name of every
+symbol its patterns reference (`Query::kind_names`). The document-backed checked
+entry verifies that binding before matching:
+
+```rust
+let query = adze::query::compile_query("(source_file (expression @side))", &grammar)?;
+let matches = adze::query::matcher_v2::QueryMatcher::new(&query, source, &[])
+    .matches_document_checked(&document)?;
+```
+
+| Call | On a schema mismatch |
+| --- | --- |
+| `matches_document_checked`, `matches_document_with_options_checked` | `Err(QuerySchemaError)`: structured refusal |
+| `verify_document_schema` | the same refusal, without matching |
+| `matches_document`, `matches_document_with_options` | unchecked entry: returns an empty capture list |
+
+A verified query that genuinely does not match still returns `Ok(vec![])`, so a
+caller can tell a refusal from "nothing matched".
+
+`QuerySchemaError` variants:
+
+| Variant | Meaning |
+| --- | --- |
+| `UnboundQuery` | the query carries no identity (parsed outside `compile_query`, or hand-built) |
+| `SchemaUnavailable` | the document's language transports no canonical facts to verify against |
+| `LanguageMismatch` | the query and the document name different languages |
+| `SchemaMismatch` | same language name, different canonical field/child/subtype facts |
+| `UnknownKind` | a pattern symbol the document's language does not declare |
+| `KindMismatch` | the symbol id denotes another kind in the document |
+
+Verification runs from the most specific check to the broadest: the language
+name, then each pattern's id-to-kind binding, then the canonical-facts digest.
+The digest is name-keyed, so the per-pattern binding is what catches a
+renumbered schema that keeps every name.
+
+The identity does **not** cover per-kind flags (named/visible/extra/terminal),
+token patterns, precedence, or parser tables. Schema-bound matching is opt-in:
+the unchecked entries are unchanged for callers that cannot act on a refusal.
+The checked entries recompute the document's canonical projection on each call,
+so for repeated verification of one document, call `verify_document_schema`
+once and then use the unchecked entry.
+
 ## Field Constraints And Anchors
 
 Field constraints and anchors are part of the covered subset:
@@ -182,6 +235,12 @@ Despite the test target name, this is a local fixture canary over
 Tree-sitter-shaped `ParseNode` fixtures. A future upstream Tree-sitter
 differential corpus must compare an explicit grammar, input, and query slice
 against upstream Tree-sitter behavior before broader parity promotion.
+
+Execution-time schema binding:
+
+```bash
+cargo test -p adze --features "pure-rust,ts-compat,query" --test query_schema_binding -- --nocapture
+```
 
 See [`ADZE-SPEC-0013`](../specs/ADZE-SPEC-0013-query-compatibility.md) for the
 behavior contract and promotion rule.
