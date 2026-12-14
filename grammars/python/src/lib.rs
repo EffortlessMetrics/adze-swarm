@@ -116,13 +116,11 @@ pub mod grammar {
         pub statements: Vec<Statement>,
     }
 
-    #[adze::language]
     pub enum Statement {
         Simple(SimpleStatement),
         Compound(CompoundStatement),
     }
 
-    #[adze::language]
     pub struct SimpleStatement {
         pub statement: SimpleStmt,
         // Optional so a final statement at EOF without a trailing
@@ -131,7 +129,6 @@ pub mod grammar {
         _newline: Option<String>,
     }
 
-    #[adze::language]
     pub enum SimpleStmt {
         Expression(ExpressionStatement),
         Assignment(Assignment),
@@ -142,7 +139,6 @@ pub mod grammar {
         Import(ImportStatement),
     }
 
-    #[adze::language]
     pub enum CompoundStatement {
         Function(FunctionDefinition),
         Class(ClassDefinition),
@@ -151,12 +147,10 @@ pub mod grammar {
         For(ForStatement),
     }
 
-    #[adze::language]
     pub struct ExpressionStatement {
         pub expression: Expression,
     }
 
-    #[adze::language]
     pub struct Assignment {
         pub target: Expression,
         #[adze::leaf(text = "=")]
@@ -164,39 +158,33 @@ pub mod grammar {
         pub value: Expression,
     }
 
-    #[adze::language]
     pub struct ReturnStatement {
         #[adze::leaf(text = "return")]
         _return: (),
         pub value: Option<Expression>,
     }
 
-    #[adze::language]
     pub struct PassStatement {
         #[adze::leaf(text = "pass")]
         _pass: (),
     }
 
-    #[adze::language]
     pub struct BreakStatement {
         #[adze::leaf(text = "break")]
         _break: (),
     }
 
-    #[adze::language]
     pub struct ContinueStatement {
         #[adze::leaf(text = "continue")]
         _continue: (),
     }
 
-    #[adze::language]
     pub struct ImportStatement {
         #[adze::leaf(text = "import")]
         _import: (),
         pub module: DottedName,
     }
 
-    #[adze::language]
     pub enum DottedName {
         // Single identifier like "os"
         Single(Identifier),
@@ -208,14 +196,12 @@ pub mod grammar {
         },
     }
 
-    #[adze::language]
     pub struct DottedNamePart {
         #[adze::leaf(text = ".")]
         _dot: (),
         pub name: Identifier,
     }
 
-    #[adze::language]
     pub struct FunctionDefinition {
         #[adze::leaf(text = "def")]
         _def: (),
@@ -226,7 +212,6 @@ pub mod grammar {
         pub body: Suite,
     }
 
-    #[adze::language]
     pub struct Parameters {
         #[adze::leaf(text = "(")]
         _open: (),
@@ -242,12 +227,10 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     pub struct Parameter {
         pub name: Identifier,
     }
 
-    #[adze::language]
     #[adze::prec_left(1)]
     pub struct Block {
         #[adze::repeat(non_empty = true)]
@@ -257,13 +240,11 @@ pub mod grammar {
     /// Suite after `:` in a compound statement (CPython `suite`).
     /// `Block` is the newline-led form; `Inline` is simple statements
     /// on the same line, separated by `;` and ended by a newline.
-    #[adze::language]
     pub enum Suite {
         Inline(InlineSuite),
         Block(BlockSuite),
     }
 
-    #[adze::language]
     pub struct InlineSuite {
         #[adze::repeat(non_empty = true)]
         #[adze::delimited(#[adze::leaf(text = ";")] ())]
@@ -275,14 +256,12 @@ pub mod grammar {
         _newline: String,
     }
 
-    #[adze::language]
     pub struct BlockSuite {
         #[adze::leaf(pattern = r"\n")]
         _newline: String,
         pub body: Block,
     }
 
-    #[adze::language]
     pub struct ClassDefinition {
         #[adze::leaf(text = "class")]
         _class: (),
@@ -293,7 +272,6 @@ pub mod grammar {
         pub body: Suite,
     }
 
-    #[adze::language]
     pub struct ClassBases {
         #[adze::leaf(text = "(")]
         _open: (),
@@ -308,7 +286,6 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     pub struct IfStatement {
         #[adze::leaf(text = "if")]
         _if: (),
@@ -319,7 +296,6 @@ pub mod grammar {
         pub else_clause: Option<ElseClause>,
     }
 
-    #[adze::language]
     pub struct ElseClause {
         #[adze::leaf(text = "else")]
         _else: (),
@@ -328,7 +304,6 @@ pub mod grammar {
         pub body: Suite,
     }
 
-    #[adze::language]
     pub struct WhileStatement {
         #[adze::leaf(text = "while")]
         _while: (),
@@ -338,7 +313,6 @@ pub mod grammar {
         pub body: Suite,
     }
 
-    #[adze::language]
     pub struct ForStatement {
         #[adze::leaf(text = "for")]
         _for: (),
@@ -351,7 +325,6 @@ pub mod grammar {
         pub body: Suite,
     }
 
-    #[adze::language]
     pub enum Expression {
         #[adze::prec_left(2)]
         Binary(Box<BinaryExpression>),
@@ -366,7 +339,6 @@ pub mod grammar {
         Primary(PrimaryExpression),
     }
 
-    #[adze::language]
     #[adze::prec_left(2)]
     pub struct BinaryExpression {
         pub left: Expression,
@@ -374,7 +346,6 @@ pub mod grammar {
         pub right: Expression,
     }
 
-    #[adze::language]
     pub enum BinaryOperator {
         Add(AddOp),
         Subtract(SubOp),
@@ -390,111 +361,93 @@ pub mod grammar {
         Or(OrOp),
     }
 
-    #[adze::language]
     pub struct AddOp {
         #[adze::leaf(text = "+")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct SubOp {
         #[adze::leaf(text = "-")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct MulOp {
         #[adze::leaf(text = "*")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct DivOp {
         #[adze::leaf(text = "/")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct ModOp {
         #[adze::leaf(text = "%")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct PowerOp {
         #[adze::leaf(text = "**")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct EqOp {
         #[adze::leaf(text = "==")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct NeOp {
         #[adze::leaf(text = "!=")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct LtOp {
         #[adze::leaf(text = "<")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct GtOp {
         #[adze::leaf(text = ">")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct AndOp {
         #[adze::leaf(text = "and")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct OrOp {
         #[adze::leaf(text = "or")]
         _op: (),
     }
 
-    #[adze::language]
     #[adze::prec(1)]
     pub struct UnaryExpression {
         pub operator: UnaryOperator,
         pub operand: Expression,
     }
 
-    #[adze::language]
     pub enum UnaryOperator {
         Not(NotOp),
         Minus(MinusOp),
     }
 
-    #[adze::language]
     pub struct NotOp {
         #[adze::leaf(text = "not")]
         _op: (),
     }
 
-    #[adze::language]
     pub struct MinusOp {
         #[adze::leaf(text = "-")]
         _op: (),
     }
 
-    #[adze::language]
     #[adze::prec(10)]
     pub struct CallExpression {
         pub function: Expression,
         pub arguments: Arguments,
     }
 
-    #[adze::language]
     pub struct Arguments {
         #[adze::leaf(text = "(")]
         _open: (),
@@ -509,7 +462,6 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     #[adze::prec(10)]
     pub struct AttributeExpression {
         pub value: Expression,
@@ -518,7 +470,6 @@ pub mod grammar {
         pub attr: Identifier,
     }
 
-    #[adze::language]
     pub struct SubscriptExpression {
         pub value: Expression,
         #[adze::leaf(text = "[")]
@@ -528,7 +479,6 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     pub enum PrimaryExpression {
         Identifier(Identifier),
         Literal(Literal),
@@ -537,13 +487,11 @@ pub mod grammar {
         Dict(DictExpression),
     }
 
-    #[adze::language]
     pub struct Identifier {
         #[adze::leaf(pattern = r"[\p{XID_Start}_][\p{XID_Continue}_]*")]
         pub name: String,
     }
 
-    #[adze::language]
     pub enum Literal {
         String(StringLiteral),
         Number(NumberLiteral),
@@ -551,55 +499,46 @@ pub mod grammar {
         None(NoneLiteral),
     }
 
-    #[adze::language]
     pub enum StringLiteral {
         SingleQuoted(SingleQuotedString),
         DoubleQuoted(DoubleQuotedString),
     }
 
-    #[adze::language]
     pub struct SingleQuotedString {
         #[adze::leaf(pattern = r"'([^'\\]|\\.)*'")]
         pub value: String,
     }
 
-    #[adze::language]
     pub struct DoubleQuotedString {
         #[adze::leaf(pattern = r#""([^"\\]|\\.)*""#)]
         pub value: String,
     }
 
-    #[adze::language]
     pub struct NumberLiteral {
         #[adze::leaf(pattern = r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")]
         pub value: String,
     }
 
-    #[adze::language]
     pub enum BooleanLiteral {
         True(TrueLiteral),
         False(FalseLiteral),
     }
 
-    #[adze::language]
     pub struct TrueLiteral {
         #[adze::leaf(text = "True")]
         _true: (),
     }
 
-    #[adze::language]
     pub struct FalseLiteral {
         #[adze::leaf(text = "False")]
         _false: (),
     }
 
-    #[adze::language]
     pub struct NoneLiteral {
         #[adze::leaf(text = "None")]
         _none: (),
     }
 
-    #[adze::language]
     pub struct ListExpression {
         #[adze::leaf(text = "[")]
         _open: (),
@@ -614,7 +553,6 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     pub struct TupleExpression {
         #[adze::leaf(text = "(")]
         _open: (),
@@ -629,7 +567,6 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     pub struct DictExpression {
         #[adze::leaf(text = "{")]
         _open: (),
@@ -644,7 +581,6 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     pub struct DictItem {
         pub key: Expression,
         #[adze::leaf(text = ":")]

@@ -19,20 +19,17 @@ pub mod grammar {
         pub declarations: Vec<Declaration>,
     }
 
-    #[adze::language]
     pub struct PackageClause {
         #[adze::leaf(text = "package")]
         _package: (),
         pub name: Identifier,
     }
 
-    #[adze::language]
     pub enum Declaration {
         Function(FunctionDeclaration),
         Variable(VarDeclaration),
     }
 
-    #[adze::language]
     pub struct FunctionDeclaration {
         #[adze::leaf(text = "func")]
         _func: (),
@@ -44,7 +41,6 @@ pub mod grammar {
         pub body: Block,
     }
 
-    #[adze::language]
     pub struct VarDeclaration {
         #[adze::leaf(text = "var")]
         _var: (),
@@ -52,7 +48,6 @@ pub mod grammar {
         pub type_name: Identifier,
     }
 
-    #[adze::language]
     pub struct Block {
         #[adze::leaf(text = "{")]
         _open: (),
@@ -62,14 +57,12 @@ pub mod grammar {
         _close: (),
     }
 
-    #[adze::language]
     pub enum Statement {
         Assignment(AssignmentStatement),
         Call(CallStatement),
         Return(ReturnStatement),
     }
 
-    #[adze::language]
     pub struct AssignmentStatement {
         pub name: Identifier,
         #[adze::leaf(text = "=")]
@@ -77,7 +70,6 @@ pub mod grammar {
         pub value: Expression,
     }
 
-    #[adze::language]
     pub struct CallStatement {
         pub name: Identifier,
         #[adze::leaf(text = "(")]
@@ -88,38 +80,32 @@ pub mod grammar {
         _rparen: (),
     }
 
-    #[adze::language]
     pub struct ReturnStatement {
         #[adze::leaf(text = "return")]
         _return: (),
         pub value: Expression,
     }
 
-    #[adze::language]
     pub enum Expression {
         Identifier(Identifier),
         Literal(Literal),
     }
 
-    #[adze::language]
     pub enum Literal {
         String(StringLiteral),
         Number(NumberLiteral),
     }
 
-    #[adze::language]
     pub struct StringLiteral {
         #[adze::leaf(pattern = r#""[^"]*""#)]
         pub value: (),
     }
 
-    #[adze::language]
     pub struct NumberLiteral {
         #[adze::leaf(pattern = r"\d+")]
         pub value: (),
     }
 
-    #[adze::language]
     pub struct Identifier {
         #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*")]
         pub name: (),
