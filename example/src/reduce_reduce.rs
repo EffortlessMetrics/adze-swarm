@@ -29,11 +29,9 @@ pub mod grammar {
         FromB(FromB),
     }
 
-    #[adze::language]
     #[derive(PartialEq, Eq, Debug, Clone)]
     pub struct FromA(#[adze::leaf(text = "x")] ());
 
-    #[adze::language]
     #[derive(PartialEq, Eq, Debug, Clone)]
     pub struct FromB(#[adze::leaf(text = "x")] ());
 }

@@ -14,18 +14,15 @@ pub mod grammar {
         pub body: Vec<Statement>,
     }
 
-    #[adze::language]
     pub enum Statement {
         Expression(ExpressionStatement),
         Assignment(AssignmentStatement),
     }
 
-    #[adze::language]
     pub struct ExpressionStatement {
         pub expression: Expression,
     }
 
-    #[adze::language]
     pub struct AssignmentStatement {
         pub target: Identifier,
         #[adze::leaf(text = "=")]
@@ -33,7 +30,6 @@ pub mod grammar {
         pub value: Expression,
     }
 
-    #[adze::language]
     #[adze::prec(1)]
     pub enum Expression {
         #[adze::prec(3)]
@@ -52,26 +48,22 @@ pub mod grammar {
         ),
     }
 
-    #[adze::language]
     pub enum PrimaryExpression {
         Number(NumberLiteral),
         String(StringLiteral),
         Identifier(Identifier),
     }
 
-    #[adze::language]
     pub struct NumberLiteral {
         #[adze::leaf(pattern = r"\d+", transform = |s| s.parse::<i32>().unwrap())]
         pub value: i32,
     }
 
-    #[adze::language]
     pub struct StringLiteral {
         #[adze::leaf(pattern = r#""[^"]*"|'[^']*'"#)]
         pub value: String,
     }
 
-    #[adze::language]
     pub struct Identifier {
         #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*")]
         pub name: String,

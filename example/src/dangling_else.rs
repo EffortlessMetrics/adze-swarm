@@ -52,7 +52,6 @@ pub mod grammar {
     }
 
     /// Expression: simple variable names
-    #[adze::language]
     #[derive(PartialEq, Eq, Debug, Clone)]
     pub enum Expr {
         Var(#[adze::leaf(pattern = r"[a-z]+")] String),
