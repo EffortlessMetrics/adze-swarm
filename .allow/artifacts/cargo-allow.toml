@@ -491,6 +491,15 @@ linked_adr = "ADR-0007"
 supersedes = "ADR-0007"
 
 [[artifact]]
+id = "ADZE-ADR-0010"
+kind = "adr"
+path = "docs/adr/ADZE-ADR-0010-extraction-depth-safety.md"
+status = "proposed"
+owner = "runtime/api"
+created = "2026-12-14"
+linked_adr = "ADZE-ADR-0008"
+
+[[artifact]]
 id = "plans/0.9.0/implementation-plan.md"
 kind = "implementation_plan"
 path = "plans/0.9.0/implementation-plan.md"
