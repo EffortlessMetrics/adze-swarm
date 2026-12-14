@@ -1,4 +1,13 @@
 //! Converter from Grammar.js to Adze IR
+//!
+//! # Diagnostics
+//!
+//! Conversion is silent by default. Every `eprintln!` in this module and its
+//! child modules resolves to the gated macro below: the diagnostics are
+//! compiled out of release builds and, in debug builds, printed only when
+//! `RUST_LOG` contains `debug` (the existing generation-debug facility, not a
+//! second switch). `cli/tests` pins that `adze check`, `adze stats` and
+//! `adze build` leave stderr free of `Debug:` lines.
 
 use super::{GrammarJs, Rule as JsRule};
 use crate::grammar_js::helpers::hidden_pattern_token_name;
@@ -12,6 +21,8 @@ use indexmap::IndexMap;
 use indexmap::IndexMap as OrderedMap;
 use std::collections::HashMap;
 
+// Opt-in conversion tracing: no-op in release builds, RUST_LOG-gated in debug
+// builds. Adding a bare `std::eprintln!` here would make ordinary builds noisy.
 #[cfg(not(debug_assertions))]
 macro_rules! eprintln {
     ($($arg:tt)*) => {};
