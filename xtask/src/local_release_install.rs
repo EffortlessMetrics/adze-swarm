@@ -126,6 +126,27 @@ fn execute(
     }
 
     registry.evidence_stage("journey_receipt_write")?;
+    let qualification = registry.qualify()?;
+    println!();
+    println!("package-first predicates:");
+    for predicate in &qualification.predicates {
+        println!(
+            "  - {}: {}",
+            predicate.id,
+            if predicate.derived {
+                "derived"
+            } else {
+                "not derived"
+            }
+        );
+        if let Some(reason) = &predicate.reason {
+            println!("      {reason}");
+        }
+    }
+    println!(
+        "package_first_qualified: {}",
+        qualification.package_first_qualified
+    );
     let receipt = local_release_receipt::build_receipt(
         local_release_receipt::SourceBinding {
             commit: registry.bound_source_commit()?,
@@ -140,6 +161,9 @@ fn execute(
     )?;
     let json =
         serde_json::to_string_pretty(&receipt).context("serializing local release receipt")?;
+    // Re-derive once more before any export exists: an exported qualified
+    // receipt must already be backed by the retained record.
+    registry.verify_qualification()?;
     local_release_receipt::retain_and_export(registry.evidence_root()?, export.as_deref(), &json)?;
     if let Some(path) = export {
         println!("receipt written: {}", path.display());
@@ -149,7 +173,12 @@ fn execute(
 
     println!();
     println!(
-        "claim boundary: source/archive/index preparation and observed local journey; full package-first provenance remains unqualified"
+        "claim boundary: {}",
+        if qualification.package_first_qualified {
+            "every package-first predicate is derived from retained evidence; immutable execution custody, packaged target/test-source closure and same-source cross-platform qualification remain open"
+        } else {
+            "package-first qualification is refused because at least one predicate is not derived from retained evidence"
+        }
     );
     Ok(())
 }

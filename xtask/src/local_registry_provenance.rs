@@ -108,6 +108,9 @@ struct Receipt {
     schema_version: &'static str,
     kind: &'static str,
     package_first_qualified: bool,
+    /// Last derivation over this evidence root. `None` before qualification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qualification: Option<crate::local_release_predicates::Qualification>,
     harness_status: &'static str,
     stage: String,
     error: Option<String>,
@@ -124,6 +127,8 @@ struct Receipt {
     install_build_artifacts: Vec<Artifact>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     starter_resolution_artifacts: Vec<Artifact>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    starter_journal_artifacts: Vec<Artifact>,
     source: Option<Source>,
     archives: Vec<Archive>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -207,9 +212,10 @@ impl Provenance {
             source_root: plain_canonical_path(source_root),
             snapshot_inventory: BTreeMap::new(),
             receipt: Receipt {
-                schema_version: "1",
+                schema_version: "3",
                 kind: "local-release-archive-preparation",
                 package_first_qualified: false,
+                qualification: None,
                 harness_status: "in_progress",
                 stage: "source_preflight".into(),
                 error: None,
@@ -221,6 +227,7 @@ impl Provenance {
                 install_lock_artifacts: Vec::new(),
                 install_build_artifacts: Vec::new(),
                 starter_resolution_artifacts: Vec::new(),
+                starter_journal_artifacts: Vec::new(),
                 source: None,
                 archives: Vec::new(),
                 installed_image_observation: None,
@@ -271,13 +278,93 @@ impl Provenance {
 
     pub(super) fn failed(&mut self, error: &anyhow::Error) -> Result<()> {
         self.receipt.harness_status = "failed";
+        self.receipt.package_first_qualified = false;
         self.receipt.error = Some(format!("{error:#}"));
         self.checkpoint()
     }
 
     pub(super) fn finished(&mut self) -> Result<()> {
-        self.receipt.harness_status = "completed_unqualified";
+        let qualified = self
+            .receipt
+            .qualification
+            .as_ref()
+            .is_some_and(|qualification| qualification.package_first_qualified);
+        self.receipt.package_first_qualified = qualified;
+        self.receipt.harness_status = if qualified {
+            "completed_qualified"
+        } else {
+            "completed_unqualified"
+        };
         self.checkpoint()
+    }
+
+    /// Derive every package-first predicate from the retained evidence and
+    /// record the aggregate. The value is computed here, never declared.
+    pub(super) fn qualify(&mut self) -> Result<crate::local_release_predicates::Qualification> {
+        self.verify_archive_artifacts()?;
+        self.stage("qualification")?;
+        self.record_starter_journal()?;
+        let graph = crate::release_graph::ordered_crate_names(&self.source_root)?;
+        let qualification = crate::local_release_predicates::derive(
+            &self.root,
+            Some(&graph),
+            &self.receipt.selected_version,
+        );
+        self.write_json(
+            crate::local_release_predicates::QUALIFICATION_FILE,
+            &qualification,
+        )?;
+        self.receipt.package_first_qualified = qualification.package_first_qualified;
+        self.receipt.qualification = Some(qualification.clone());
+        self.checkpoint()?;
+        Ok(qualification)
+    }
+
+    /// Anchor the starter journey journal to this receipt before deriving. The
+    /// journal lives at the evidence root because `StarterInputs` owns that
+    /// directory; recording its digests here makes the journey part of the
+    /// retained record rather than only of its own journal.
+    fn record_starter_journal(&mut self) -> Result<()> {
+        let artifacts = crate::local_release_predicates::starter_journal_paths()
+            .iter()
+            .map(|path| self.artifact(&self.root.join(path)))
+            .collect::<Result<Vec<_>>>()
+            .context("retaining the starter journey journal")?;
+        self.receipt.starter_journal_artifacts = artifacts;
+        self.checkpoint()
+    }
+
+    /// Re-derive after the journey receipt was written. Any change since the
+    /// recorded aggregate refuses completion instead of retaining a stale claim.
+    pub(super) fn verify_qualification(&self) -> Result<()> {
+        let recorded = self
+            .receipt
+            .qualification
+            .as_ref()
+            .context("release qualification was never derived")?;
+        let retained = self
+            .receipt
+            .starter_journal_artifacts
+            .iter()
+            .map(|artifact| {
+                self.artifact(&self.root.join(&artifact.path))
+                    .map(|current| current == *artifact)
+            })
+            .collect::<Result<Vec<_>>>()
+            .context("re-reading the retained starter journey journal")?;
+        if retained.iter().any(|unchanged| !unchanged) {
+            bail!("retained starter journey journal changed after qualification");
+        }
+        let graph = crate::release_graph::ordered_crate_names(&self.source_root)?;
+        let current = crate::local_release_predicates::derive(
+            &self.root,
+            Some(&graph),
+            &self.receipt.selected_version,
+        );
+        if !current.agrees_with(recorded) {
+            bail!("retained release qualification no longer matches its evidence");
+        }
+        Ok(())
     }
 
     fn checkpoint(&self) -> Result<()> {
@@ -1026,7 +1113,7 @@ pub(super) fn archive_manifest_member(archive: &Path) -> Result<String> {
     Ok(manifest.to_string())
 }
 
-pub(super) fn extract_package_to(
+pub(crate) fn extract_package_to(
     archive: &Path,
     destination: &Path,
     expected_root: &str,
