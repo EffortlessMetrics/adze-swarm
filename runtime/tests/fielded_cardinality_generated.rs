@@ -7,17 +7,16 @@
 //! from the observed tree; nothing is copied out of the generated metadata, so
 //! two consumers sharing one wrong generator cannot make a test pass.
 //!
-//! The green rows establish the shapes that already travel correctly today.
-//! The `#[ignore]` rows are durable reproductions of the two open defects this
-//! fixture found (both originate before `adze-tablegen`'s consumers):
+//! The green rows establish the shapes that travel correctly today, including
+//! two same-named bindings in one alternative. The `#[ignore]` rows are
+//! durable reproductions of the two remaining defects this fixture found
+//! (both originate before `adze-tablegen`'s consumers):
 //!
 //! * a repeated `Vec<T>` field is transported as an optional *singular* helper
 //!   nonterminal (`List_item_vec_contents`) instead of a repeated field whose
 //!   target is the element kind;
-//! * a field declared on enum variants (`Payload::value`) is dropped when the
-//!   variants are inlined into the enum's `CHOICE`, and two fields sharing one
-//!   name in a single alternative (`Root::item`) collide on the generated
-//!   helper name, so the mandatory occurrence's token disappears.
+//! * a field declared on inlined enum variants (`Payload::value`) is dropped
+//!   because a bare `FIELD` cannot live inside the enum's `CHOICE` member.
 //!
 //! Run them with `cargo test -p adze --features pure-rust
 //! --test fielded_cardinality_generated -- --ignored`.
@@ -290,7 +289,7 @@ fn test_repeated_field_is_transported_as_multiple_element_targets() {
 }
 
 #[test]
-#[ignore = "open #1061: a field on inlined enum variants is dropped from generated metadata"]
+#[ignore = "open #1467: a field on inlined enum variants is dropped from generated metadata"]
 fn test_same_named_field_across_alternatives_keeps_every_target_kind() {
     let number = cardinality::parse_document("(1)[7]{}").expect("parse");
     let number_payload = find(&number, |candidate| {
@@ -327,7 +326,6 @@ fn test_same_named_field_across_alternatives_keeps_every_target_kind() {
 }
 
 #[test]
-#[ignore = "open #1061: two same-named bindings in one alternative collide on the generated helper name"]
 fn test_mandatory_plus_optional_binding_in_one_alternative_stays_required_over_both_kinds() {
     let document = repeated_binding::parse_document("(1x)").expect("parse");
     assert_eq!(
