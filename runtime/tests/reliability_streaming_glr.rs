@@ -56,9 +56,8 @@ use adze_glr_core::{FirstFollowSets, Forest, ForestNode, ParseForest, build_lr1_
 use adze_ir::Grammar;
 use adze_ir::builder::GrammarBuilder;
 use harness::{
-    DETERMINISM_RUNS, TIME_BOUND, assert_document_invariants,
-    assert_document_invariants_with_root, document_fingerprint, parsed_node_fingerprint,
-    replay_order, subtree_fingerprint,
+    DETERMINISM_RUNS, TIME_BOUND, assert_document_invariants, assert_document_invariants_with_root,
+    document_fingerprint, parsed_node_fingerprint, replay_order, subtree_fingerprint,
 };
 use std::collections::HashMap;
 use std::ptr;

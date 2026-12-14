@@ -205,10 +205,7 @@ fn test_document_builder_and_drop_are_stack_safe() {
     // Exercise the drop path explicitly: a recursive `Drop` would abort here.
     drop(document);
     let elapsed = started.elapsed();
-    assert!(
-        elapsed < TIME_BOUND,
-        "deep document build took {elapsed:?}"
-    );
+    assert!(elapsed < TIME_BOUND, "deep document build took {elapsed:?}");
 
     let unclosed_source = unclosed(DOCUMENT_SAFE_DEPTH);
     let document = mixed::parse_document(&unclosed_source).expect("deep failure facts");

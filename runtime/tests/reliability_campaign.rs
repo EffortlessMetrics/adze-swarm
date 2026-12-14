@@ -34,8 +34,8 @@ mod harness;
 use adze::document::{AdzeDocument, NodeId, ParseOutcome};
 use adze::pure_parser::Parser as PureParser;
 use harness::{
-    DETERMINISM_RUNS, REPLAY_SEED, TIME_BOUND, assert_document_invariants,
-    document_fingerprint, receipt_line, replay_order,
+    DETERMINISM_RUNS, REPLAY_SEED, TIME_BOUND, assert_document_invariants, document_fingerprint,
+    receipt_line, replay_order,
 };
 use std::time::Instant;
 
@@ -442,10 +442,7 @@ fn test_flat_document_invariants_across_input_classes() {
     }
 
     let elapsed = started.elapsed();
-    assert!(
-        elapsed < TIME_BOUND,
-        "flat-document walk took {elapsed:?}"
-    );
+    assert!(elapsed < TIME_BOUND, "flat-document walk took {elapsed:?}");
     assert!(totals.nodes > 100, "nonzero node walk: {totals:?}");
     assert!(totals.edges > 100, "nonzero edge walk: {totals:?}");
     assert!(totals.diagnostics > 0, "rejected seeds carry diagnostics");
@@ -895,10 +892,7 @@ fn test_nullable_and_repetition_cases() {
     let bulk_document = parse_document("rep", &bulk_source);
     let bulk = rep::parse(&bulk_source).expect("64 delimited items parse");
     let elapsed = started.elapsed();
-    assert!(
-        elapsed < TIME_BOUND,
-        "64-item repetition took {elapsed:?}"
-    );
+    assert!(elapsed < TIME_BOUND, "64-item repetition took {elapsed:?}");
     assert_eq!(bulk_document.outcome(), ParseOutcome::Complete);
     assert_eq!(bulk.numbers.value.len(), 64, "all bulk items retained");
     assert_eq!(
