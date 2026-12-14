@@ -526,7 +526,14 @@ mod tests {
             production_id: ProductionId(0),
         });
 
-        let table = crate::empty_table!(states: 1, terms: 2, nonterms: 2);
+        let mut table = crate::empty_table!(states: 1, terms: 2, nonterms: 2);
+        // Codegen pairs a grammar with the table built from it, so every rule
+        // LHS owns a symbol column (`glr-core::build_symbol_index`). Model
+        // that pair instead of relying on the removed raw-SymbolId fallback.
+        table.symbol_to_index.insert(s, 4);
+        table.symbol_to_index.insert(a, 5);
+        table.nonterminal_to_index.insert(s, 4);
+        table.nonterminal_to_index.insert(a, 5);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
         let map = builder.generate_production_id_map();
         let values: Vec<u16> = map.iter().map(token_stream_u16).collect();

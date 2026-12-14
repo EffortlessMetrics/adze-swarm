@@ -85,19 +85,27 @@ impl<'a> AbiLanguageBuilder<'a> {
         let mut ts_rules = Vec::with_capacity(self.grammar.all_rules().count());
         for rule in self.grammar.all_rules() {
             let symbol_id = rule.lhs;
+            // `TSRule.lhs` is a parse-table symbol column, not a SymbolId.
+            // Emitting the raw id as a column would silently alias whatever
+            // symbol owns that column in the table being generated.
             let lhs = self
                 .parse_table
                 .nonterminal_to_index
                 .get(&symbol_id)
                 .or_else(|| self.parse_table.symbol_to_index.get(&symbol_id))
                 .copied()
-                .unwrap_or_else(|| {
-                    debug_trace!(
-                        "WARNING: No symbol index found for LHS symbol ID {} in rule",
-                        symbol_id.0
-                    );
-                    symbol_id.0 as usize
-                }) as u16;
+                .ok_or_else(|| {
+                    crate::TableGenError::InvalidTable(format!(
+                        "grammar '{}' rule LHS symbol {} (production {}) has no column in the parse-table symbol index: regenerate the table from the same grammar",
+                        self.grammar.name, symbol_id.0, rule.production_id.0
+                    ))
+                })?;
+            let lhs = u16::try_from(lhs).map_err(|_| {
+                crate::TableGenError::InvalidTable(format!(
+                    "grammar '{}' rule LHS symbol {} (production {}) has table column {}, which exceeds the generated ABI symbol domain",
+                    self.grammar.name, symbol_id.0, rule.production_id.0, lhs
+                ))
+            })?;
             let rhs_len = self.checked_rhs_len(rule)?;
             ts_rules.push(quote! {
                 TSRule {
@@ -209,6 +217,35 @@ mod tests {
             values.len(),
             "map length must match TS_RULES (rule) count for the decode-side rule-id index"
         );
+    }
+
+    /// `TS_RULES.lhs` is a parse-table symbol column, never a `SymbolId`.
+    ///
+    /// A grammar/table skew (rule LHS with no table column) must fail closed.
+    /// The pre-fix fallback emitted the raw `SymbolId` as the column, so the
+    /// generated entry silently pointed at whichever symbol happened to own
+    /// that column in the target table instead of aborting codegen.
+    #[test]
+    fn test_ts_rules_skewed_lhs_returns_structured_error() {
+        let mut grammar = Grammar::new("skewed_ts_rules".to_string());
+        // SymbolId(9) is outside the empty table's 0..4 identity index.
+        grammar.add_rule(rule(SymbolId(9), ProductionId(0)));
+
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        match builder.generate_ts_rules() {
+            Err(crate::TableGenError::InvalidTable(message)) => {
+                assert!(
+                    message.contains("symbol 9"),
+                    "error must name the missing LHS symbol: {message}"
+                );
+                assert!(
+                    message.contains("production 0"),
+                    "error must name the production slot: {message}"
+                );
+            }
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        }
     }
 
     /// A grammar/table skew (rule LHS with no table column) must fail closed.
