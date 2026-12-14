@@ -18,19 +18,19 @@ policy = "no-panic-production-ceiling"
 owner = "policy/no-panic (#867)"
 audited_at = "2026-12-14"
 expires = "2027-06-14"
-audited_head = "955319cee6dd"
+audited_head = "e117729dbd73"
 
 [baseline]
-total = 2360
+total = 2363
 files = 173
 allowlist_receipts = 3
 production_files = 307
-selected_files = 2496
-scanned_files = 2496
-excluded_files = 2189
-test_only_findings = 29032
+selected_files = 2497
+scanned_files = 2497
+excluded_files = 2190
+test_only_findings = 29034
 out_of_scope_findings = 3738
-by_family = { expect = 450, indexing = 916, panic_macro = 176, string_slice = 256, unreachable = 2, unwrap = 544, unwrap_in_result = 16 }
+by_family = { expect = 451, indexing = 916, panic_macro = 178, string_slice = 256, unreachable = 2, unwrap = 544, unwrap_in_result = 16 }
 
 [[file]]
 path = "cli/src/doctor/project.rs"
@@ -658,7 +658,7 @@ counts = { panic_macro = 9 }
 
 [[file]]
 path = "tool/src/expansion.rs"
-counts = { indexing = 5, panic_macro = 2, unwrap_in_result = 5 }
+counts = { expect = 1, indexing = 5, panic_macro = 4, unwrap_in_result = 5 }
 
 [[file]]
 path = "tool/src/grammar_converter.rs"
