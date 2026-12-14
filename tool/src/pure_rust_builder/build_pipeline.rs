@@ -197,46 +197,59 @@ impl BuildPipeline {
         let projection_owners = adze_tablegen::field_projection::for_grammar(&self.grammar)
             .into_iter().map(|owner| {
                 let id = owner.owner.0;
-                let rhs: Vec<_> = owner.rhs.iter().map(|id| id.0).collect();
-                let fields = owner.fields.into_iter().map(|field| {
-                    let name = field.name; let position = field.position; let target = field.target.0;
-                    let optional = match field.optional {
-                        Some(optional) => {
-                            let helper = optional.helper.0;
-                            let present = optional.present_alternative;
-                            let empty = optional.empty_alternative;
-                            quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedOptionalCarrier {
-                                helper: #helper, present_alternative: #present, empty_alternative: #empty,
-                            }))
-                        }
-                        None => quote::quote!(::core::option::Option::None),
-                    };
-                    let repeat = match field.repeat {
-                        Some(repeat) => {
-                            let helper = repeat.helper.0;
-                            let recursive = repeat.recursive_alternative;
-                            let empty = repeat.empty_alternative;
-                            // The owner's prepared slot names the producer-declared
-                            // entry helper. Left-recursion elimination can split
-                            // that entry from the self-recursive loop helper whose
-                            // rule list the ordinals index, so transport both.
-                            // A missing slot degrades to the untransformed shape
-                            // (entry == helper); validation then refuses the
-                            // descriptor, so this path does not need to panic.
-                            let entry = rhs.get(position).copied().unwrap_or(helper);
-                            quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedRepeatCarrier {
-                                entry: #entry, helper: #helper,
-                                recursive_alternative: #recursive, empty_alternative: #empty,
-                            }))
-                        }
-                        None => quote::quote!(::core::option::Option::None),
-                    };
-                    quote::quote!(::adze::generated_schema::GeneratedFieldOccurrence {
-                        name: #name, position: #position, target: #target, optional: #optional, repeat: #repeat,
+                let alternatives = owner.alternatives.into_iter().map(|alternative| {
+                    let rhs: Vec<_> = alternative.rhs.iter().map(|id| id.0).collect();
+                    let fields = alternative.fields.into_iter().map(|field| {
+                        let name = field.name; let position = field.position; let target = field.target.0;
+                        let optional = match field.optional {
+                            Some(optional) => {
+                                let helper = optional.helper.0;
+                                let present = optional.present_alternative;
+                                let empty = optional.empty_alternative;
+                                quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedOptionalCarrier {
+                                    helper: #helper, present_alternative: #present, empty_alternative: #empty,
+                                }))
+                            }
+                            None => quote::quote!(::core::option::Option::None),
+                        };
+                        let repeat = match field.repeat {
+                            Some(repeat) => {
+                                let helper = repeat.helper.0;
+                                let recursive = repeat.recursive_alternative;
+                                let empty = repeat.empty_alternative;
+                                // The prepared slot names the producer-declared
+                                // entry helper; left-recursion elimination can
+                                // split it from the loop the ordinals index. A
+                                // missing slot degrades to entry == helper,
+                                // which validation then refuses.
+                                let entry = rhs.get(position).copied().unwrap_or(helper);
+                                quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedRepeatCarrier {
+                                    entry: #entry, helper: #helper, recursive_alternative: #recursive, empty_alternative: #empty,
+                                }))
+                            }
+                            None => quote::quote!(::core::option::Option::None),
+                        };
+                        let transparent = match field.transparent {
+                            Some(transparent) => {
+                                let helper = transparent.helper.0;
+                                let inner = transparent.position;
+                                quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedTransparentCarrier {
+                                    helper: #helper, position: #inner,
+                                }))
+                            }
+                            None => quote::quote!(::core::option::Option::None),
+                        };
+                        quote::quote!(::adze::generated_schema::GeneratedFieldOccurrence {
+                            name: #name, position: #position, target: #target,
+                            optional: #optional, repeat: #repeat, transparent: #transparent,
+                        })
+                    });
+                    quote::quote!(::adze::generated_schema::GeneratedOwnerAlternative {
+                        rhs: &[#(#rhs),*], fields: &[#(#fields),*],
                     })
                 });
                 quote::quote!(::adze::generated_schema::GeneratedOwnerProjection {
-                    owner: #id, rhs: &[#(#rhs),*], fields: &[#(#fields),*],
+                    owner: #id, alternatives: &[#(#alternatives),*],
                 })
             });
         let projection_revision = adze_tablegen::field_projection::FIELD_PROJECTION_REVISION;

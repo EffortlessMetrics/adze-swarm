@@ -16,7 +16,8 @@
 use adze::document::{AdzeDocument, NodeId, ParseOutcome, SyntaxNode};
 use adze::generated_schema::{
     GeneratedFieldOccurrence, GeneratedFieldProjectionV1, GeneratedLanguageDescriptorV2,
-    GeneratedOwnerProjection, GeneratedRepeatCarrier, GeneratedSchemaError,
+    GeneratedOwnerAlternative, GeneratedOwnerProjection, GeneratedRepeatCarrier,
+    GeneratedSchemaError,
 };
 use adze_example::fielded_repeat_left_recursion_contract::grammar as split;
 use adze_ir::SymbolId;
@@ -69,14 +70,15 @@ fn generated_items_carrier() -> (
     let program = split::LANGUAGE_DESCRIPTOR_V2
         .field_projection
         .expect("the optimized fixture transports a projection program");
-    assert_eq!(program.projection_revision, 3);
+    assert_eq!(program.projection_revision, 4);
     let (owner, items) = program
         .owners
         .iter()
         .find_map(|owner| {
             owner
-                .fields
+                .alternatives
                 .iter()
+                .flat_map(|alternative| alternative.fields.iter())
                 .find(|field| field.name == "items" && field.repeat.is_some())
                 .map(|field| (*owner, *field))
         })
@@ -97,7 +99,7 @@ fn test_generated_optimized_repeat_owner_admits_its_own_projection_program() {
         "the optimized fixture must exercise the split carrier"
     );
     assert_eq!(
-        owner.rhs.get(items.position),
+        owner.alternatives[0].rhs.get(items.position),
         Some(&repeat.entry),
         "the owner slot names the producer-declared entry"
     );
@@ -205,23 +207,35 @@ fn descriptor_with(
 ) -> &'static GeneratedLanguageDescriptorV2 {
     let base = split::LANGUAGE_DESCRIPTOR_V2;
     let program = base.field_projection.expect("generated projection");
-    let fields: Vec<GeneratedFieldOccurrence> = owner
-        .fields
+    // The fixture is single-alternative, so the substituted slot applies to
+    // the one alternative's RHS.
+    let alternatives: Vec<GeneratedOwnerAlternative> = owner
+        .alternatives
         .iter()
-        .map(|field| {
-            if field.name == replacement.name {
-                replacement
-            } else {
-                *field
+        .map(|alternative| {
+            let fields: Vec<GeneratedFieldOccurrence> = alternative
+                .fields
+                .iter()
+                .map(|field| {
+                    if field.name == replacement.name {
+                        replacement
+                    } else {
+                        *field
+                    }
+                })
+                .collect();
+            GeneratedOwnerAlternative {
+                rhs,
+                fields: Box::leak(fields.into_boxed_slice()),
             }
         })
         .collect();
-    let fields: &'static [GeneratedFieldOccurrence] = Box::leak(fields.into_boxed_slice());
+    let alternatives: &'static [GeneratedOwnerAlternative] =
+        Box::leak(alternatives.into_boxed_slice());
     let owners: &'static [GeneratedOwnerProjection] = Box::leak(
         vec![GeneratedOwnerProjection {
             owner: owner.owner,
-            rhs,
-            fields,
+            alternatives,
         }]
         .into_boxed_slice(),
     );
@@ -237,7 +251,7 @@ fn test_generated_repeat_carrier_still_admits_untransformed_equality() {
     // That producer shape must keep validating: the relaxation is specifically
     // "entry may differ from the loop", not "the slot is unchecked".
     let (owner, items, repeat) = generated_items_carrier();
-    let mut rhs: Vec<u16> = owner.rhs.to_vec();
+    let mut rhs: Vec<u16> = owner.alternatives[0].rhs.to_vec();
     rhs[items.position] = repeat.helper;
     let rhs: &'static [u16] = Box::leak(rhs.into_boxed_slice());
     let untransformed = GeneratedFieldOccurrence {
@@ -270,7 +284,7 @@ fn test_generated_repeat_carrier_rejects_mismatched_position_and_stale_entry() {
         ..items
     };
     assert_eq!(
-        descriptor_with(owner, owner.rhs, stale_entry).validate(),
+        descriptor_with(owner, owner.alternatives[0].rhs, stale_entry).validate(),
         Err(GeneratedSchemaError::InvalidProjection),
         "an entry that disagrees with the owner slot must be refused"
     );
@@ -282,7 +296,7 @@ fn test_generated_repeat_carrier_rejects_mismatched_position_and_stale_entry() {
         ..items
     };
     assert_eq!(
-        descriptor_with(owner, owner.rhs, mismatched_position).validate(),
+        descriptor_with(owner, owner.alternatives[0].rhs, mismatched_position).validate(),
         Err(GeneratedSchemaError::InvalidProjection),
         "a position that does not name the declared entry must be refused"
     );
@@ -292,7 +306,7 @@ fn test_generated_repeat_carrier_rejects_mismatched_position_and_stale_entry() {
     // single-symbol wrapper nor a copy of the loop alternatives.
     let document = split::parse_document("[]").expect("empty repetition parses");
     let note = kind_id(&document, "note");
-    let mut rhs: Vec<u16> = owner.rhs.to_vec();
+    let mut rhs: Vec<u16> = owner.alternatives[0].rhs.to_vec();
     rhs[items.position] = note.0;
     let rhs: &'static [u16] = Box::leak(rhs.into_boxed_slice());
     let dead_end = GeneratedFieldOccurrence {

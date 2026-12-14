@@ -171,7 +171,8 @@ fn test_projection_transport_rejects_bad_version_slot_and_carrier_alternative() 
     for bad_slot in [false, true] {
         let mut owners = projection.owners.to_vec();
         let owner = owners.iter_mut().find(|owner| owner.owner == 10).unwrap();
-        let mut fields = owner.fields.to_vec();
+        let mut alternatives = owner.alternatives.to_vec();
+        let mut fields = alternatives[0].fields.to_vec();
         let field = fields
             .iter_mut()
             .find(|field| field.optional.is_some())
@@ -181,9 +182,53 @@ fn test_projection_transport_rejects_bad_version_slot_and_carrier_alternative() 
         } else {
             field.optional.as_mut().unwrap().present_alternative = usize::MAX;
         }
-        owner.fields = Box::leak(fields.into_boxed_slice());
+        alternatives[0].fields = Box::leak(fields.into_boxed_slice());
+        owner.alternatives = Box::leak(alternatives.into_boxed_slice());
         let bad = adze::generated_schema::GeneratedFieldProjectionV1 {
             owners: Box::leak(owners.into_boxed_slice()),
+            ..projection
+        };
+        assert_eq!(validate(bad), Err(GeneratedSchemaError::InvalidProjection));
+    }
+    // The alternative dimension is identity-bearing: a duplicated alternative
+    // and a dropped alternative both leave the owner partially admitted.
+    for duplicate in [true, false] {
+        let mut owners = projection.owners.to_vec();
+        let owner = owners.iter_mut().find(|owner| owner.owner == 10).unwrap();
+        let mut alternatives = owner.alternatives.to_vec();
+        if duplicate {
+            let repeated = alternatives[0];
+            alternatives.push(repeated);
+        } else {
+            alternatives.pop();
+        }
+        owner.alternatives = Box::leak(alternatives.into_boxed_slice());
+        let bad = adze::generated_schema::GeneratedFieldProjectionV1 {
+            owners: Box::leak(owners.into_boxed_slice()),
+            ..projection
+        };
+        assert_eq!(validate(bad), Err(GeneratedSchemaError::InvalidProjection));
+    }
+    // A hidden-helper transition names a different identity than its target and
+    // needs revision 4; neither is inferable from the slot alone.
+    for revision in [projection.projection_revision, 3] {
+        let mut owners = projection.owners.to_vec();
+        let owner = owners.iter_mut().find(|owner| owner.owner == 10).unwrap();
+        let mut alternatives = owner.alternatives.to_vec();
+        let mut fields = alternatives[0].fields.to_vec();
+        let field = fields
+            .iter_mut()
+            .find(|field| field.optional.is_none())
+            .unwrap();
+        field.transparent = Some(adze::generated_schema::GeneratedTransparentCarrier {
+            helper: field.target,
+            position: 0,
+        });
+        alternatives[0].fields = Box::leak(fields.into_boxed_slice());
+        owner.alternatives = Box::leak(alternatives.into_boxed_slice());
+        let bad = adze::generated_schema::GeneratedFieldProjectionV1 {
+            owners: Box::leak(owners.into_boxed_slice()),
+            projection_revision: revision,
             ..projection
         };
         assert_eq!(validate(bad), Err(GeneratedSchemaError::InvalidProjection));
