@@ -28,7 +28,15 @@ use std::process::Command;
 use xtask::executed_proof::{ProofError, ProofReceipt, ProofSpec, run_executed_proof};
 
 fn fixture() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("adze-negative-controls-{}", std::process::id()));
+    // Tests in this binary share a process, and several call this helper, so
+    // the directory is keyed by a per-call counter: a process-only key lets a
+    // parallel test delete the directory another is still writing into.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "adze-negative-controls-{}-{serial}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).expect("fixture src");
     std::fs::write(
