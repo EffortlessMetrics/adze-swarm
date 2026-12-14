@@ -10,16 +10,16 @@ mod grammar {
         type LeafFn = ();
         const GRAMMAR_NAME: &'static str = "test";
         fn extract(
-            node: Option<&::adze::pure_parser::ParsedNode>,
+            node: ::core::option::Option<&::adze::pure_parser::ParsedNode>,
             source: &[u8],
             _last_idx: usize,
-            _leaf_fn: Option<&Self::LeafFn>,
+            _leaf_fn: ::core::option::Option<&Self::LeafFn>,
         ) -> Self {
             let node = node.expect("Extract called with None node for enum");
             fn unwrap_hidden_rules<'a>(
                 node: &'a ::adze::pure_parser::ParsedNode,
             ) -> &'a ::adze::pure_parser::ParsedNode {
-                let non_extra_children: Vec<_> =
+                let non_extra_children: ::std::vec::Vec<_> =
                     node.children.iter().filter(|c| !c.is_extra).collect();
                 if (node.kind() == "source_file" || node.kind().starts_with('_'))
                     && !non_extra_children.is_empty()
@@ -29,23 +29,28 @@ mod grammar {
                 node
             }
             let unwrapped_node = unwrap_hidden_rules(node);
-            let non_extra_children: Vec<_> = unwrapped_node
+            let non_extra_children: ::std::vec::Vec<_> = unwrapped_node
                 .children
                 .iter()
                 .filter(|c| !c.is_extra)
                 .collect();
             if unwrapped_node.kind() == stringify!(Expression) && non_extra_children.len() == 1 {
                 let child_node = non_extra_children[0];
-                return Self::extract(Some(child_node), source, _last_idx, _leaf_fn);
+                return Self::extract(
+                    ::core::option::Option::Some(child_node),
+                    source,
+                    _last_idx,
+                    _leaf_fn,
+                );
             }
             let node = unwrapped_node;
             if node.kind() == "Expression_Number" {
                 return {
                     let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::extract(
-                        Some(node),
+                        ::core::option::Option::Some(node),
                         source,
                         0,
-                        Some(&|v| v.parse::<i32>().unwrap()),
+                        ::core::option::Option::Some(&|v| v.parse::<i32>().unwrap()),
                     );
                     Expression::Number(value)
                 };
@@ -55,10 +60,10 @@ mod grammar {
                 if unwrapped_node.kind() == "/\\d+/" {
                     return {
                         let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::extract(
-                            Some(node),
+                            ::core::option::Option::Some(node),
                             source,
                             0,
-                            Some(&|v| v.parse::<i32>().unwrap()),
+                            ::core::option::Option::Some(&|v| v.parse::<i32>().unwrap()),
                         );
                         Expression::Number(value)
                     };
@@ -82,11 +87,13 @@ mod grammar {
     #[doc = r" Parse an input string according to the grammar. Returns either any parsing errors that happened, or a"]
     #[doc = "[`Expression`]"]
     #[doc = r" instance containing the parsed structured data."]
-    pub fn parse(input: &str) -> core::result::Result<Expression, Vec<::adze::errors::ParseError>> {
+    pub fn parse(
+        input: &str,
+    ) -> ::core::result::Result<Expression, ::std::vec::Vec<::adze::errors::ParseError>> {
         ::adze::__private::parse_with_identity::<Expression>(
             input,
             language(),
-            Some(&START_IDENTITY),
+            ::core::option::Option::Some(&START_IDENTITY),
         )
     }
 }

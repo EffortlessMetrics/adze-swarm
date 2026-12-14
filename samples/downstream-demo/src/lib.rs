@@ -523,6 +523,85 @@ mod open_extract_contract_tests {
         assert_eq!(<DownstreamLeaf as Extract<u32>>::GRAMMAR_JSON, "{}");
     }
 }
+
+/// Downstream prelude-shadowing canary (#1072 follow-up).
+///
+/// A downstream crate is free to put its own `Result` alias and `Vec` type in
+/// scope; macro- and tool-generated code must keep resolving the real prelude
+/// items. This module reproduces the reported shape: a generic one-parameter
+/// `Result` alias plus a unit `Vec` struct in the parent module, glob-imported
+/// by a grammar module that contains a fallible leaf transform.
+pub mod prelude_shadowing_fixture {
+    /// The downstream error type the shadowing alias is fixed to.
+    #[derive(Debug, PartialEq)]
+    pub struct MyError;
+
+    impl core::fmt::Display for MyError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("not an integer")
+        }
+    }
+
+    /// Downstream alias that takes exactly one generic argument.
+    pub type Result<T> = core::result::Result<T, MyError>;
+
+    /// Downstream type that shadows `std::vec::Vec` in this scope.
+    pub struct Vec;
+
+    /// Grammar with a fallible leaf, compiled under the shadowing scope.
+    #[adze::grammar("downstream_shadowed_prelude")]
+    pub mod grammar {
+        use super::*;
+
+        #[adze::language]
+        #[derive(Debug, PartialEq)]
+        pub enum Expr {
+            /// The transform returns the *downstream* `Result` alias, so the
+            /// generated fallible wrapper must not adopt its error type.
+            Number(
+                #[adze::leaf(
+                    pattern = r"\d+",
+                    try_transform = |v| -> Result<i32> { v.parse::<i32>().map_err(|_| MyError) }
+                )]
+                i32,
+            ),
+        }
+
+        #[adze::extra]
+        #[allow(dead_code)]
+        pub struct Whitespace {
+            #[adze::leaf(pattern = r"\s+")]
+            _ws: (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod prelude_shadowing_tests {
+    use super::prelude_shadowing_fixture::grammar::{self, Expr};
+
+    /// Compiling this module at all is the hygiene assertion; the parse keeps
+    /// the generated entry points live and honest.
+    #[test]
+    fn test_generated_grammar_compiles_and_parses_under_downstream_prelude_shadowing() {
+        assert_eq!(
+            grammar::parse("42").expect("fallible leaf should parse"),
+            Expr::Number(42)
+        );
+        assert_eq!(
+            grammar::parse(" 7 ").expect("extras should be skipped"),
+            Expr::Number(7)
+        );
+    }
+
+    /// The fallible path must still report a conversion failure, not a panic.
+    #[test]
+    fn test_generated_fallible_leaf_reports_conversion_failure_under_shadowing() {
+        let errors = grammar::parse("2147483648").expect_err("overflow must not parse");
+        assert_eq!(errors.len(), 1);
+    }
+}
+
 #[cfg(all(test, feature = "pure-rust"))]
 mod child_edge_bounds_tests {
     use super::grammar;
