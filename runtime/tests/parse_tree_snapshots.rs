@@ -371,6 +371,33 @@ fn snapshot_glr_forest_ambiguous() {
     );
 }
 
+/// The selected primary tree is only one half of the forest. `1+2*3` has two
+/// complete associations in this grammar, and selecting a primary tree must
+/// never collapse them (#1479). This pins the retained alternatives, so losing
+/// one parse fails here even if the selected primary stays the same.
+#[test]
+fn snapshot_glr_forest_ambiguous_alternatives() {
+    let grammar = build_ambiguous_grammar();
+    let input = "1+2*3";
+    let table = common::build_table_result(&grammar).expect("ambiguous grammar builds a table");
+    let mut parser = GLRParser::new(table, grammar.clone());
+
+    let mut lexer = GLRLexer::new(&grammar, input.to_string()).expect("lexer builds");
+    for token in lexer.tokenize_all() {
+        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
+    }
+    parser.process_eof(input.len());
+
+    let alternatives: Vec<String> = parser
+        .finish_all_alternatives()
+        .expect("ambiguous input retains complete alternatives")
+        .iter()
+        .map(|tree| subtree_to_sexpr(tree, &grammar, input))
+        .collect();
+
+    insta::assert_snapshot!("glr_forest_ambiguous_alternatives", alternatives.join("\n"));
+}
+
 // ===========================================================================
 // Additional snapshot tests for coverage
 // ===========================================================================
