@@ -456,6 +456,7 @@ serde_json = {{ version = "1.0", features = ["preserve_order"] }}
         "test_repeat_one_values_and_spans_match_physical_letters",
         "test_repeat_one_projection_one_several_node_ids_order_and_ranges",
         "test_nullable_values_and_spans_match_retained_independent_cases",
+        "test_generated_mixed_repeat_and_optional_projection_and_typed_cst",
         "test_record_physical_origins_without_assigning_expected_node_ids",
     ];
     for name in expected_tests {
@@ -466,8 +467,8 @@ serde_json = {{ version = "1.0", features = ["preserve_order"] }}
         );
     }
     assert!(
-        child_stdout.contains("test result: ok. 6 passed; 0 failed; 0 ignored;"),
-        "all six child controls must execute and pass"
+        child_stdout.contains("test result: ok. 7 passed; 0 failed; 0 ignored;"),
+        "all seven child controls must execute and pass"
     );
     assert_eq!(
         std::fs::read(fixture.join("Cargo.lock")).unwrap(),
@@ -492,6 +493,9 @@ serde_json = {{ version = "1.0", features = ["preserve_order"] }}
         ("annotated_nullable", "1,"),
         ("annotated_nullable", "1,, 2"),
         ("annotated_nullable", "1,, 2,"),
+        ("generated_repeat_optional", "[]"),
+        ("generated_repeat_optional", "[a!?]"),
+        ("generated_repeat_optional", "[abc!?]"),
     ];
     assert_eq!(cases.len(), expected_cases.len());
     let origins = recorded["origin_inputs"].as_object().unwrap();
@@ -501,6 +505,7 @@ serde_json = {{ version = "1.0", features = ["preserve_order"] }}
         "repeat_normalized_ir",
         "repeat_one_source_ir",
         "repeat_one_normalized_ir",
+        "repeat_optional_normalized_ir",
         "generated_rust",
     ] {
         assert!(origins.contains_key(field), "missing origin input {field}");
@@ -509,6 +514,7 @@ serde_json = {{ version = "1.0", features = ["preserve_order"] }}
     for name in [
         "explicit_ir_descriptor",
         "repeat_one_descriptor",
+        "repeat_optional_descriptor",
         "annotated_descriptor",
     ] {
         let descriptor = recorded[name].as_object().unwrap();
