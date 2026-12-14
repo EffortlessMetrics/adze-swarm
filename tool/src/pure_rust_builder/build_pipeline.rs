@@ -228,7 +228,6 @@ impl BuildPipeline {
                                 entry: #entry, helper: #helper,
                                 recursive_alternative: #recursive, empty_alternative: #empty,
                             }))
-                            }))
                         }
                         None => quote::quote!(::core::option::Option::None),
                     };
