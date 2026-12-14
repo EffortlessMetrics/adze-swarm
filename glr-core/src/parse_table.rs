@@ -344,6 +344,18 @@ impl ParseTable {
         (r.lhs, r.rhs_len)
     }
 
+    /// Get rule information by ID without panicking.
+    ///
+    /// Returns `None` for rules a malformed table omits. Prefer this over
+    /// [`ParseTable::rule`] when the ID comes from a decoded or deserialized
+    /// table: such tables are untrusted bytes and may reference rules that do
+    /// not exist. Mirrors the fail-closed [`ParseTable::actions`] and
+    /// [`ParseTable::goto`] contract.
+    #[inline]
+    pub fn try_rule(&self, id: RuleId) -> Option<(SymbolId, u16)> {
+        self.rules.get(id.0 as usize).map(|r| (r.lhs, r.rhs_len))
+    }
+
     /// Get EOF symbol
     #[inline]
     pub fn eof(&self) -> SymbolId {
