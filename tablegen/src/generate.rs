@@ -251,9 +251,15 @@ impl LanguageBuilder {
 
         for production_index in 0..production_count {
             let offset = production_index * stride;
-            alias_map.push(u16::try_from(offset).unwrap_or(u16::MAX));
-
             let production_id = adze_ir::ProductionId(production_index as u16);
+            // Same shared encoder as `AbiLanguageBuilder`: a row start that
+            // does not fit `u16` is unrepresentable, not a sentinel.
+            alias_map.push(crate::alias_abi::checked_alias_map_offset(
+                &self.grammar.name,
+                production_id,
+                offset,
+            )?);
+
             if let Some(sequence) = self.grammar.alias_sequences.get(&production_id) {
                 for (position, alias) in sequence.aliases.iter().take(stride).enumerate() {
                     if let Some(alias_name) = alias.as_deref()
@@ -487,6 +493,25 @@ mod tests {
 
         // Just verify it can be created
         assert!(builder.grammar.name == "test");
+    }
+
+    /// The legacy authority must refuse the same oversized alias row with the
+    /// same text as `AbiLanguageBuilder`, not clamp the offset to `u16::MAX`.
+    #[test]
+    fn test_alias_map_offset_out_of_u16_domain_is_refused() {
+        let grammar = crate::test_helpers::test::wide_alias_grammar();
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let builder = LanguageBuilder::new(grammar, table);
+
+        let err = match builder.generate_language() {
+            Ok(_) => panic!("out-of-range alias-map offset must be refused"),
+            Err(err) => err,
+        };
+        let message = match err {
+            crate::TableGenError::InvalidTable(_) => err.to_string(),
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        };
+        assert_eq!(message, crate::test_helpers::test::WIDE_ALIAS_MAP_REFUSAL);
     }
 
     #[test]

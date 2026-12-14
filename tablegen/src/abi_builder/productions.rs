@@ -133,15 +133,23 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         for production_index in 0..production_count {
             let offset = production_index * stride;
-            alias_map.push(quote! { #offset as u16 });
-
             let production_id = ProductionId(production_index as u16);
+            // `alias_map` entries are `u16` row starts, not sentinels; an
+            // offset that does not fit cannot name this production's row, so
+            // both authorities refuse it through one shared encoder.
+            let encoded_offset = crate::alias_abi::checked_alias_map_offset(
+                &self.grammar.name,
+                production_id,
+                offset,
+            )?;
+            alias_map.push(quote! { #encoded_offset });
+
             if let Some(sequence) = self.grammar.alias_sequences.get(&production_id) {
                 for (position, alias) in sequence.aliases.iter().take(stride).enumerate() {
                     if let Some(alias_name) = alias.as_deref()
                         && let Some(symbol_index) = self.resolve_alias_symbol(alias_name)?
                     {
-                        alias_sequences[offset + position] = quote! { #symbol_index as u16 };
+                        alias_sequences[offset + position] = quote! { #symbol_index };
                     }
                 }
             }
@@ -348,6 +356,25 @@ mod tests {
                     "error must name the resolved symbol: {message}"
                 );
             }
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        }
+    }
+
+    /// A production whose alias-row start does not fit `u16` must fail closed
+    /// with the same refusal as the legacy builder instead of truncating the
+    /// offset modulo 65536 and silently presenting another production's row.
+    #[test]
+    fn test_alias_map_offset_out_of_u16_domain_is_refused() {
+        let grammar = crate::test_helpers::test::wide_alias_grammar();
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+
+        match builder.generate_alias_tables() {
+            Err(err @ crate::TableGenError::InvalidTable(_)) => assert_eq!(
+                err.to_string(),
+                crate::test_helpers::test::WIDE_ALIAS_MAP_REFUSAL,
+                "refusal must name the production, offset, and domain"
+            ),
             other => panic!("expected structured InvalidTable error, got {other:?}"),
         }
     }
