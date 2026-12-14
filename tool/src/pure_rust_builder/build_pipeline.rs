@@ -205,22 +205,22 @@ impl BuildPipeline {
                             let helper = optional.helper.0;
                             let present = optional.present_alternative;
                             let empty = optional.empty_alternative;
-                            quote::quote!(Some(::adze::generated_schema::GeneratedOptionalCarrier {
+                            quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedOptionalCarrier {
                                 helper: #helper, present_alternative: #present, empty_alternative: #empty,
                             }))
                         }
-                        None => quote::quote!(None),
+                        None => quote::quote!(::core::option::Option::None),
                     };
                     let repeat = match field.repeat {
                         Some(repeat) => {
                             let helper = repeat.helper.0;
                             let recursive = repeat.recursive_alternative;
                             let empty = repeat.empty_alternative;
-                            quote::quote!(Some(::adze::generated_schema::GeneratedRepeatCarrier {
+                            quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedRepeatCarrier {
                                 helper: #helper, recursive_alternative: #recursive, empty_alternative: #empty,
                             }))
                         }
-                        None => quote::quote!(None),
+                        None => quote::quote!(::core::option::Option::None),
                     };
                     quote::quote!(::adze::generated_schema::GeneratedFieldOccurrence {
                         name: #name, position: #position, target: #target, optional: #optional, repeat: #repeat,
@@ -237,7 +237,7 @@ impl BuildPipeline {
                 ::adze::generated_schema::GeneratedLanguageDescriptorV2 {
                     language: &LANGUAGE,
                     field_schema: LANGUAGE_DESCRIPTOR.field_schema,
-                    field_projection: Some(::adze::generated_schema::GeneratedFieldProjectionV1 {
+                    field_projection: ::core::option::Option::Some(::adze::generated_schema::GeneratedFieldProjectionV1 {
                         format_version: 1, projection_revision: #projection_revision, language: &LANGUAGE,
                         schema_revision: #schema_revision, owners: &[#(#projection_owners),*],
                     }),
@@ -262,8 +262,8 @@ impl BuildPipeline {
             /// Parse source into the native Adze document alpha.
             pub fn parse_document(
                 input: &str,
-            ) -> core::result::Result<::adze::document::AdzeDocument, Vec<::adze::errors::ParseError>> {
-                ::adze::__private::parse_document_with_descriptor_v2_and_identity(input, &LANGUAGE_DESCRIPTOR_V2, Some(&START_IDENTITY), GRAMMAR_NAME)
+            ) -> ::core::result::Result<::adze::document::AdzeDocument, ::std::vec::Vec<::adze::errors::ParseError>> {
+                ::adze::__private::parse_document_with_descriptor_v2_and_identity(input, &LANGUAGE_DESCRIPTOR_V2, ::core::option::Option::Some(&START_IDENTITY), GRAMMAR_NAME)
             }
         };
         let typed_cst_code = TypedCstGenerator::new(&self.grammar).generate();
