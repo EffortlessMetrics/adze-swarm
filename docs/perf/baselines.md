@@ -195,3 +195,218 @@ The current baseline policy does not claim:
 - cross-runner comparability;
 - Tree-sitter performance parity;
 - release-blocking regression thresholds.
+
+## 2026-12-14 Re-measure at `0edea50b` (#869, developer workstation)
+
+Status: advisory. This run is **not** the named fixed-runner 0.10.0 baseline and
+none of the numbers below is a throughput, memory, Tree-sitter parity or
+incremental claim. It exists to (a) replace the stale 2026-11-29 JSON projection
+number with a current measurement, (b) quantify how much a pinned runner still
+has to supply, and (c) record two harness defects found while doing it.
+
+| Receipt | What it is | Claim boundary |
+| --- | --- | --- |
+| `receipts/0.10.0-product-smoke-windows-x86_64-ryzen9-9950x3d-20261214-run1.json` | 13 cases at `0edea50b`; disturbed first run retained as noise evidence | advisory; not a fixed-runner baseline |
+| `receipts/0.10.0-product-smoke-windows-x86_64-ryzen9-9950x3d-20261214-run2.json` | replay of run1 with `--compare` | advisory; repeatability only |
+| `receipts/0.10.0-product-smoke-windows-x86_64-ryzen9-9950x3d-20261214-run3.json` | replay of run2 with `--compare` | advisory; repeatability only |
+
+### Source, corpus and machine identity
+
+| Field | Value |
+| --- | --- |
+| source commit | `0edea50b7081045b978af3db91e7f173a870aec9` (`origin/main` at fetch time; a commit on `main`) |
+| source tree | `3b043523c0354da691b1432a6e2f47b0bf93b735` |
+| `Cargo.lock` SHA-256 | `b43d4e47a109daa91497d4f16a6df418733976909a7f9b088a9d4d89cff53472` |
+| tracked tree | clean during all three runs (no tracked modifications) |
+| CPU | AMD Ryzen 9 9950X3D, 16 cores / 32 threads, 4300 MHz max; `PROCESSOR_IDENTIFIER` = `AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD` |
+| memory | 265,932,696 KB visible (~253.6 GiB) |
+| OS | Microsoft Windows 11 Pro, version 10.0.26300, build 26300, x86_64 |
+| toolchain | `rustc 1.95.0 (59807616e 2026-04-14)`, `cargo 1.95.0 (f2d3ce0bd 2026-03-21)`, `git 2.54.0.windows.1` |
+| runner class recorded | `developer-workstation:ryzen9-9950x3d-win11-26300` |
+
+This machine is a developer workstation, not a fixed runner: it is not
+registered with the repository, is not exclusive to this workload, and has no
+pinned power plan, scheduling or background-load control.
+
+### Commands (verbatim)
+
+```bash
+cargo run -q -p xtask -- perf-receipt --profile product-smoke --run \
+  --iterations 30 --warmup 3 \
+  --runner-class developer-workstation:ryzen9-9950x3d-win11-26300 \
+  --output docs/perf/receipts/0.10.0-product-smoke-windows-x86_64-ryzen9-9950x3d-20261214-run1.json
+# same command, run 2 wrote -run2.json with --compare <run1>, run 3 wrote
+# -run3.json with --compare <run2>. The compare inputs were the same JSON
+# later committed as run1/run2 (temp paths at run time).
+```
+
+Correctness oracle the harness runs before timing (also in the receipt):
+
+```bash
+cargo test -q -p adze-benchmarks --test verify_fixture_parsing \
+  verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar \
+  -- --exact --nocapture
+```
+
+Independent untimed oracle (see finding 6 for the required profile):
+
+```bash
+cargo test --locked --release -p adze-benchmarks --bench glr_performance_real -- \
+  --test '^arithmetic_parsing/parse/(small|medium|large)$'
+```
+
+### Corpus
+
+Generated arithmetic parser (`adze-example`, pure-rust), same fixtures as the
+committed baseline; the hashes match byte for byte, so the corpus is unchanged:
+
+| Fixture | Bytes | SHA-256 | Ordered products | Tree value |
+| --- | ---: | --- | ---: | ---: |
+| `arithmetic/small.expr` | 244 | `c6d4cbd292e889f0e9bf0a7877330be9569d8d86a602b715c0d3a7e484361e22` | 25 | -22749 |
+| `arithmetic/medium.expr` | 1096 | `0e49d0798c555f9775392f3f44f57fc12122f182b9fd442a45f268bf727b1d3b` | 100 | -1363499 |
+| `arithmetic/large.expr` | 2896 | `86edd53ad207527dc874fa537f708a75172f69b92df6e1ca3fb447ead9a45c6f` | 250 | -21021249 |
+
+Assertions that must hold regardless of timing: the complete left-associated
+tree `1 - (2 * 3) - (4 * 5) - ...`, both factors in order for every product, and
+the value above; `parse` and `parse_document` succeed; zero diagnostics; typed
+`Expression` projection succeeds; JSON projection carries `schema` and `tree`.
+
+### Results (medians, milliseconds)
+
+| Surface | Fixture | 2026-11-29 baseline | run1 | run2 | run3 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `parse` | `arithmetic/small.expr` | 0.118 | 0.128 | 0.133 | 0.128 |
+| `parse_document` | `arithmetic/small.expr` | 0.145 | 0.140 | 0.111 | 0.141 |
+| `typed_ast_projection` | `arithmetic/small.expr` | 0.057 | 0.050 | 0.047 | 0.051 |
+| `json_projection` | `arithmetic/small.expr` | 116.299 | 2.729 | 3.207 | 2.625 |
+| `parse` | `arithmetic/medium.expr` | 0.447 | 0.444 | 0.456 | 0.416 |
+| `parse_document` | `arithmetic/medium.expr` | 0.425 | 0.380 | 0.392 | 0.400 |
+| `typed_ast_projection` | `arithmetic/medium.expr` | 0.240 | 0.197 | 0.197 | 0.201 |
+| `json_projection` | `arithmetic/medium.expr` | 3142.745 | 16.664 | 17.711 | 11.161 |
+| `parse` | `arithmetic/large.expr` | 0.996 | 1.531 | 1.041 | 0.979 |
+| `parse_document` | `arithmetic/large.expr` | 0.992 | 5.894 | 1.631 | 1.485 |
+| `typed_ast_projection` | `arithmetic/large.expr` | 0.564 | 0.486 | 0.499 | 0.516 |
+| `json_projection` | `arithmetic/large.expr` | 27699.184 | 48.364 | 42.069 | 35.623 |
+
+CLI starter (`adze --version` process spawn of the release binary):
+
+| Run | cold (first spawn after a relink) | warm (median of 3) |
+| --- | ---: | ---: |
+| 2026-11-29 baseline | 854.3 ms | 22.81 ms |
+| run1 | 246.1 ms | 19.50 ms |
+| run2 | 233.3 ms | 9.27 ms |
+| run3 | 12.7 ms (not cold: build was a no-op) | 10.05 ms |
+
+### Findings
+
+1. **The committed JSON projection baseline is stale, not comparable.**
+   `json_projection` medians moved from 116 ms / 3.14 s / 27.7 s to 2.6-3.2 ms /
+   11.2-17.7 ms / 35.6-48.4 ms on the same fixtures, i.e. roughly 36-44x /
+   177-282x / 573-778x. The projection construction changed after the baseline
+   was recorded
+   (`cc60d35d` iterative JSON rendering, `3370919b` scaling bounds,
+   `07331055` iterative document conversion, `cfd8f4c7` named flags). Treat the
+   old `json_projection` rows as historical; do not compare them to current code
+   as a regression signal.
+
+2. **This class cannot support the 10% comparison policy.** Consecutive runs of
+   the same binary on the same corpus differ by far more than the threshold:
+   `json_projection/medium` -37.0%, `json_projection/large` -15.3%,
+   `parse_document/small` +27.5% (run2 to run3); `parse/large` -32.0% and
+   `parse_document/large` -72.3% (run1 to run2). Run1 was visibly disturbed:
+   `json_projection/large` max 393 ms against a 48 ms median, `parse/large` mean
+   9.26 ms against a 1.53 ms median. Noisy neighbours on a shared workstation are
+   the likely cause; the point is that the receipt cannot distinguish them from
+   a real change.
+
+3. **`parse_document/large` shows no regression once dispersion is accounted
+   for.** Runs 1-3 report 5.89 / 1.63 / 1.49 ms against 0.99 ms in the baseline,
+   but three follow-up `perf_runner --warmup 3 --iterations 10` probes on the
+   same binary gave 0.96-1.02 ms. This is dispersion, not a finding; a pinned
+   runner must decide it.
+
+4. **Cold CLI is only meaningful after a relink.** The harness defines cold as
+   the first spawn after the release build. A no-op build leaves the binary warm
+   in the file cache: run3 measured 12.7 ms while run1/run2 (which followed a
+   full build and a forced relink) measured 246/233 ms. The harness cannot tell
+   the two apart; a fixed-runner receipt must record that the build relinked.
+
+5. **The committed 2026-11-29 receipt is not reproducible from `main`.**
+   Its `commit` field (`50ef3675...`) is not an ancestor of `main`; it exists
+   only on `swarm/perf-869`, and the file was landed by `f231c25b`. It also
+   records no source tree and no lockfile hash, so a reader cannot tell which
+   code it measured. The harness now records a `source` block (commit, tree,
+   tracked-dirty status, `Cargo.lock` SHA-256), passes `--locked` to the cargo
+   invocations it runs, and copies the oracle's fixture facts into
+   `oracle_facts`; those
+   fields appear in receipts produced after this change, not in the three
+   receipts below (they were generated at `0edea50b` with the harness as of that
+   commit, which is what makes them reproducible from `main`).
+
+6. **The plan's untimed oracle command crashes in the default profile.**
+   `cargo test --locked -p adze-benchmarks --bench glr_performance_real -- --test
+   '^arithmetic_parsing/parse/(small|medium|large)$'` validates `small` and
+   `medium`, then dies validating `large` with exit `0xC00000fd`
+   (`STATUS_STACK_OVERFLOW`) on the 1 MiB main-thread stack: the debug-profile
+   typed parse of the 250-level left-associated chain overflows. Adding
+   `--release` makes it pass: `Success` for all three IDs with exit 0. The
+   harness oracle
+   (`verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar`) passes
+   in the default profile because libtest runs tests on a larger stack
+   (`1 passed; 0 failed; 0 ignored; 9 filtered out`, 0.12 s). Any fixed-runner
+   run book must use the `--release` form (or a larger stack), and the debug
+   crash should be owned by the benchmark/grammar owner; it is recorded here, not
+   fixed.
+
+7. Still deferred and explicitly unmeasured: installed-package and cold product
+   path (the oracle necessarily warms the grammar before timing), peak/allocation
+   memory, typed CST, Tree-sitter projection, query, diagnostics, GLR ambiguity,
+   table generation/ABI, and incremental edit.
+
+### Fixed-runner availability (readback, 2026-12-14)
+
+No fixed runner is reachable from this lane:
+
+- `gh api repos/EffortlessMetrics/adze-swarm/actions/runners` ->
+  `{"total_count":0,"runners":[]}`; the organization runner endpoint is not
+  readable from this account.
+- `.github/workflows/` has no perf-receipt lane; `criterion-smoke.yml` and the
+  pure-rust dispatch only compile benchmarks, and neither its label nor hosted
+  smoke output qualifies a fixed runner (see the candidate receipt plan).
+- `docs/ci/runner-classes.md` lists CX53/rust-large as planned and quarantined
+  for the required route; no perf label, group or single-slot pinning is
+  registered.
+
+Consequently these receipts are a harness-readiness artifact and an advisory
+re-measure, **not** the named fixed-runner 0.10.0 baseline.
+
+What the fixed-runner run must still supply, beyond these receipts:
+
+- runner identity: runner ID/name, registration label and group, single-slot
+  exclusivity (nothing else scheduled on the host during the run);
+- machine control: AC power, performance power plan, no background agent or
+  on-access AV scan during timing, and a documented CPU model/core count;
+- source identity: frozen commit `C` on the landed history, its tree, a clean
+  tracked tree, and `Cargo.lock` SHA-256 (the harness now records all four);
+- at least three repeats with fixed `--iterations`/`--warmup`, and a reported
+  median plus dispersion (the receipt stores min/median/mean/max per case);
+- cold versus warm kept separate, including whether the CLI build relinked;
+- peak/allocation memory or an explicit `not measured`;
+- the installed-package journey from the release lane, which this harness does
+  not perform;
+- GLR, CST, query, diagnostics, tablegen/ABI and incremental surfaces either
+  measured with their own oracles or left deferred in the manifest.
+
+Run book for that machine (same shell, same frozen checkout):
+
+```bash
+C=$(git rev-parse HEAD)
+test -z "$(git status --porcelain --untracked-files=no)"
+cargo test --locked --release -p adze-benchmarks --bench glr_performance_real -- \
+  --test '^arithmetic_parsing/parse/(small|medium|large)$'
+cargo run -q -p xtask -- perf-receipt --profile product-smoke --run \
+  --iterations 30 --warmup 3 --runner-class <registered-runner-class> \
+  --output docs/perf/receipts/0.10.0-product-smoke-<runner>-<date>-run1.json
+# repeat twice, each with --compare <previous receipt>
+```
+
