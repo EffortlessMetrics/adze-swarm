@@ -3,21 +3,29 @@
 //! Only allocation-time optional origins grant transparent carrier traversal.
 //! Unsupported alternatives and composite origins are omitted, never guessed.
 //! In particular, producer-recorded nested composite repeat items
-//! (`Choice`/`Optional`/`Repeat`/`RepeatOne` inside `Repeat`, see
-//! `adze_ir::RepeatFieldOrigin::is_nested_composite`) are not admitted by
-//! revision 2 here, nor by the stacked revision-3 repeat carrier (PR #1300
+//! (`Choice`/`Optional`/`Repeat`/`RepeatOne` inside `Repeat` or `RepeatOne`,
+//! see `adze_ir::RepeatFieldOrigin::is_nested_composite`) are not admitted by
+//! revision 3 here, nor by the stacked revision-3 repeat carrier (PR #1300
 //! design, leaf items only): their owners are omitted from this program,
 //! classified by [`unadmitted_nested_repeat_owners`], and reported by the
 //! CompleteIR runtime as explicit `FieldProjectionError::Incomplete`
 //! (fail-closed), never as a silent empty field. A future revision 4 may
 //! admit them; until then omission plus `Incomplete` is the contract.
-use adze_ir::{Grammar, Symbol, SymbolId};
+//!
+//! Leaf `RepeatOne` (`OneOrMore`) origins are admitted by revision 3 on the
+//! same terms as leaf `Repeat` origins. Their non-recursive alternative is a
+//! single item rather than an empty occurrence, so one target is the minimum;
+//! zero targets remain impossible and are refused by the required fact.
+use adze_ir::{Grammar, RepeatKind, Symbol, SymbolId};
 
 /// Shared projection interpretation revision. Revision 2 certifies direct FIELD
 /// observations for admitted single-rule owners with no optional transitions.
 /// Revision 3 adds retained repeat carriers: a field occurrence may expand to
 /// zero, one, or several target occurrences in source order. An empty repeat
 /// yields zero occurrences; it never yields an Empty/None occurrence.
+/// `OneOrMore` (`RepeatOne`) carriers share revision 3: their base
+/// alternative is a single item, so they expand to one or several targets and
+/// zero remains impossible.
 pub const FIELD_PROJECTION_REVISION: u32 = 3;
 
 /// One original field occurrence in an unambiguous prepared owner rule.
@@ -46,14 +54,17 @@ pub struct OptionalCarrier {
 }
 /// Explicit producer-sanctioned recursive repeat carrier.
 /// The recursive alternative is `helper item`; the empty alternative is
-/// epsilon. Selected targets are the item children, in source order.
+/// epsilon for `ZeroOrMore` repeats, or a single item for `OneOrMore`
+/// (`RepeatOne`) repeats. Selected targets are the item children, in source
+/// order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepeatCarrier {
     /// Allocated carrier identity.
     pub helper: SymbolId,
     /// Recursive syntax alternative in the carrier's rule list.
     pub recursive_alternative: usize,
-    /// Zero-occurrence syntax alternative in that same list.
+    /// Zero-occurrence syntax alternative for `ZeroOrMore`, or the
+    /// single-occurrence base alternative for `OneOrMore`, in that same list.
     pub empty_alternative: usize,
 }
 /// One admitted single-rule owner.
@@ -235,9 +246,16 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                     .is_some_and(|rule| {
                         rule.rhs == [Symbol::NonTerminal(origin.helper()), origin.item().clone()]
                     });
-                let empty_ok = carrier_rules
-                    .get(origin.empty_alternative())
-                    .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon]);
+                // `ZeroOrMore` empties to no occurrence; `OneOrMore` bases
+                // to exactly one item, so zero targets stay impossible.
+                let empty_ok = match origin.kind() {
+                    RepeatKind::ZeroOrMore => carrier_rules
+                        .get(origin.empty_alternative())
+                        .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon]),
+                    RepeatKind::OneOrMore => carrier_rules
+                        .get(origin.empty_alternative())
+                        .is_some_and(|rule| rule.rhs == [origin.item().clone()]),
+                };
                 if !recursive_ok
                     || !empty_ok
                     || origin.recursive_alternative() == origin.empty_alternative()
@@ -438,6 +456,101 @@ mod tests {
                 .any(|owner| owner.owner == SymbolId(10))
         );
     }
+    fn repeat_one_fixture() -> Grammar {
+        let mut grammar = Grammar::new("repeat_one_projection".into());
+        // The repeat item is a named user rule (as `GrammarBuilder::rule`
+        // registers it): unnamed rules are transparent hidden helpers
+        // whose leaves the field schema expands, so an unnamed item
+        // would not be a leaf projection target.
+        grammar.rule_names.insert(SymbolId(11), "item".into());
+        grammar.fields.insert(FieldId(1), "items".into());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![
+                Symbol::Terminal(SymbolId(2)),
+                Symbol::RepeatOne(Box::new(Symbol::NonTerminal(SymbolId(11)))),
+                Symbol::Terminal(SymbolId(3)),
+            ],
+            fields: vec![(FieldId(1), 1)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        });
+        grammar.add_rule(Rule {
+            lhs: SymbolId(11),
+            rhs: vec![Symbol::Terminal(SymbolId(1))],
+            fields: vec![],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(1),
+        });
+        grammar.normalize();
+        grammar
+    }
+    #[test]
+    fn test_repeat_one_projection_admits_leaf_with_base_alternative() {
+        // OneOrMore (`RepeatOne`) leaf origins are producer-recorded like
+        // ZeroOrMore ones, but their non-recursive alternative is a single
+        // item instead of an empty occurrence. The owner must be admitted
+        // with the base alternative retained, never as an empty repeat.
+        let grammar = repeat_one_fixture();
+        assert_eq!(grammar.repeat_field_origins.len(), 1);
+        assert_eq!(
+            grammar.repeat_field_origins[0].kind(),
+            adze_ir::RepeatKind::OneOrMore
+        );
+        let plan = for_grammar(&grammar);
+        let owner = plan
+            .iter()
+            .find(|owner| owner.owner == SymbolId(10))
+            .expect("leaf RepeatOne owner must be admitted");
+        let field = &owner.fields[0];
+        assert_eq!(field.name, "items");
+        assert_eq!(field.target, SymbolId(11));
+        assert_eq!(field.optional, None);
+        let repeat = field.repeat.as_ref().unwrap();
+        assert_eq!(repeat.helper, SymbolId(1011));
+        assert_eq!(repeat.recursive_alternative, 0);
+        assert_eq!(repeat.empty_alternative, 1);
+        // The base alternative holds the single item, never an empty
+        // occurrence: zero targets remain impossible for OneOrMore.
+        let carrier = &grammar.rules[&repeat.helper];
+        assert_eq!(
+            carrier[repeat.recursive_alternative].rhs,
+            [
+                Symbol::NonTerminal(repeat.helper),
+                Symbol::NonTerminal(SymbolId(11))
+            ]
+        );
+        assert_eq!(
+            carrier[repeat.empty_alternative].rhs,
+            [Symbol::NonTerminal(SymbolId(11))]
+        );
+        // A leaf RepeatOne item is not a nested-composite denial.
+        assert!(unadmitted_nested_repeat_owners(&grammar).is_empty());
+        // Removing the retained record leaves an identical helper shape
+        // that must not be rediscovered.
+        let mut foreign = grammar.clone();
+        foreign.repeat_field_origins.clear();
+        assert!(
+            !for_grammar(&foreign)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(10)),
+            "helper shape alone may not grant a repeat-one transition"
+        );
+    }
+    #[test]
+    fn test_repeat_one_projection_rejects_stale_base_alternative() {
+        let mut grammar = repeat_one_fixture();
+        // Swap the carrier alternatives so the retained ordinals are stale.
+        let helper = grammar.repeat_field_origins[0].helper();
+        grammar.rules.get_mut(&helper).unwrap().swap(0, 1);
+        assert!(
+            !for_grammar(&grammar)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(10))
+        );
+    }
     #[test]
     fn test_nested_composite_repeat_owner_is_not_admitted() {
         // Each nested composite inside Repeat is producer-recorded, yet
@@ -494,6 +607,48 @@ mod tests {
         });
         grammar.normalize();
         assert!(unadmitted_nested_repeat_owners(&grammar).is_empty());
+    }
+    #[test]
+    fn test_repeat_one_composite_item_is_not_admitted() {
+        // A composite item inside RepeatOne is producer-recorded, yet this
+        // projection admits leaf items only: the owner is omitted and keeps
+        // the facts-only Unavailable split (the nested-composite Incomplete
+        // classifier covers Repeat carriers; RepeatOne carriers stay
+        // residual future work).
+        for item in [
+            Symbol::Choice(vec![
+                Symbol::Terminal(SymbolId(1)),
+                Symbol::Terminal(SymbolId(2)),
+            ]),
+            Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(1)))),
+            Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(1)))),
+            Symbol::RepeatOne(Box::new(Symbol::Terminal(SymbolId(1)))),
+            Symbol::Sequence(vec![
+                Symbol::Terminal(SymbolId(1)),
+                Symbol::Terminal(SymbolId(2)),
+            ]),
+        ] {
+            let mut grammar = Grammar::new("nested_repeat_one_projection".into());
+            grammar.fields.insert(FieldId(1), "xs".into());
+            grammar.add_rule(Rule {
+                lhs: SymbolId(10),
+                rhs: vec![Symbol::RepeatOne(Box::new(item.clone()))],
+                fields: vec![(FieldId(1), 0)],
+                precedence: None,
+                associativity: None,
+                production_id: ProductionId(0),
+            });
+            let sites = grammar.try_normalize_with_repeat_field_origins().unwrap();
+            assert_eq!(sites.len(), 1, "producer records {item:?}");
+            assert!(sites[0].is_nested_composite());
+            assert_eq!(sites[0].kind(), adze_ir::RepeatKind::OneOrMore);
+            assert!(
+                !for_grammar(&grammar)
+                    .iter()
+                    .any(|owner| owner.owner == SymbolId(10)),
+                "nested composite {item:?} must not be admitted as a leaf repeat-one"
+            );
+        }
     }
     #[test]
     fn test_projection_rejects_stale_origin_and_ambiguous_owner() {

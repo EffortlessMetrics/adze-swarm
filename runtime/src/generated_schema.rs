@@ -270,7 +270,9 @@ pub struct GeneratedRepeatCarrier {
     pub helper: u16,
     /// Recursive syntax alternative ordinal (`helper item`).
     pub recursive_alternative: usize,
-    /// Zero-occurrence syntax alternative ordinal.
+    /// Zero-occurrence syntax alternative ordinal for `ZeroOrMore` repeats,
+    /// or the single-occurrence base alternative ordinal for `OneOrMore`
+    /// (`RepeatOne`) repeats.
     pub empty_alternative: usize,
 }
 /// First-slice program for an owner with exactly one source alternative.
@@ -383,10 +385,18 @@ impl GeneratedLanguageDescriptorV2 {
                 let declared: std::collections::BTreeSet<_> =
                     fact.targets.iter().copied().collect();
                 fields.is_empty()
+                    // A direct field always occupies its slot; a repeat
+                    // field does too exactly when its base alternative holds
+                    // one item (`OneOrMore`), never for `ZeroOrMore`.
                     || fact.required
-                        != fields
-                            .iter()
-                            .any(|field| field.optional.is_none() && field.repeat.is_none())
+                        != fields.iter().any(|field| {
+                            field.optional.is_none()
+                                && field.repeat.is_none_or(|repeat| {
+                                    widths_for(repeat.helper)
+                                        .get(repeat.empty_alternative)
+                                        == Some(&1)
+                                })
+                        })
                     || fact.multiple
                         != (fields.len() > 1 || fields.iter().any(|field| field.repeat.is_some()))
                     || targets != declared
@@ -421,7 +431,12 @@ impl GeneratedLanguageDescriptorV2 {
                             || repeat.helper == field.target
                             || widths.len() != 2
                             || widths.get(repeat.recursive_alternative) != Some(&2)
-                            || widths.get(repeat.empty_alternative) != Some(&0)
+                            // Zero occurrences admit width 0; the admitted
+                            // `OneOrMore` base alternative holds one item.
+                            || !matches!(
+                                widths.get(repeat.empty_alternative),
+                                Some(0) | Some(1)
+                            )
                     })
                 {
                     return Err(GeneratedSchemaError::InvalidProjection);

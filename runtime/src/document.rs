@@ -2519,6 +2519,153 @@ mod tests {
     }
 
     #[test]
+    fn test_repeat_one_leaf_projection_one_and_several_in_order() {
+        // Revision-3 admission oracle for leaf `RepeatOne` (`OneOrMore`):
+        // the base alternative holds exactly one item, so one target is the
+        // minimum and zero stays impossible. Targets arrive in source order
+        // with exact spans; the item node stays opaque (its letter child is
+        // never a separate target).
+        use adze_ir::{FieldId, ProductionId, Rule, Symbol};
+        let mut grammar = Grammar::new("repeat-one-leaf".to_string());
+        grammar.fields.insert(FieldId(1), "items".to_string());
+        grammar
+            .rule_names
+            .insert(SymbolId(10), "source_file".to_string());
+        grammar.rule_names.insert(SymbolId(11), "item".to_string());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![
+                Symbol::Terminal(SymbolId(2)),
+                Symbol::RepeatOne(Box::new(Symbol::NonTerminal(SymbolId(11)))),
+                Symbol::Terminal(SymbolId(3)),
+            ],
+            fields: vec![(FieldId(1), 1)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        });
+        grammar.add_rule(Rule {
+            lhs: SymbolId(11),
+            rhs: vec![Symbol::Terminal(SymbolId(1))],
+            fields: vec![],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(1),
+        });
+        grammar.normalize();
+        assert_eq!(grammar.repeat_field_origins.len(), 1);
+        assert_eq!(
+            grammar.repeat_field_origins[0].kind(),
+            adze_ir::RepeatKind::OneOrMore
+        );
+        let helper = grammar.repeat_field_origins[0].helper();
+        let mut table = ParseTable::default();
+        table.symbol_metadata = vec![
+            symbol_metadata("ERROR", SymbolId(0), true),
+            symbol_metadata("letter", SymbolId(1), false),
+            symbol_metadata("open", SymbolId(2), false),
+            symbol_metadata("close", SymbolId(3), false),
+            symbol_metadata("source_file", SymbolId(10), true),
+            symbol_metadata("item", SymbolId(11), true),
+            symbol_metadata("repeat_helper", helper, true),
+        ];
+        table.symbol_count = table.symbol_metadata.len();
+        table.index_to_symbol = table
+            .symbol_metadata
+            .iter()
+            .map(|metadata| metadata.symbol_id)
+            .collect();
+        table.field_names = vec!["items".to_string()];
+        let node =
+            |symbol: SymbolId, start: usize, end: usize, children: Vec<ParseNode>| ParseNode {
+                symbol,
+                symbol_id: symbol,
+                start_byte: start,
+                end_byte: end,
+                field_name: None,
+                alias_symbol_id: None,
+                children,
+            };
+        let item = |start: usize, end: usize| {
+            node(
+                SymbolId(11),
+                start,
+                end,
+                vec![node(SymbolId(1), start, end, vec![])],
+            )
+        };
+        // Left-recursive carrier chain over the bracketed letters: the H1
+        // base holds exactly one item (`OneOrMore` has no empty carrier),
+        // each wider Hn holds [H(n-1), item_n] in source order.
+        let carrier_chain = |letters: &str| {
+            let mut current = node(helper, 1, 2, vec![item(1, 2)]);
+            for (index, _) in letters.char_indices().skip(1) {
+                let start = 1 + index;
+                current = node(helper, 1, start + 1, vec![current, item(start, start + 1)]);
+            }
+            current
+        };
+        for (source, expected) in [("[a]", vec!["a"]), ("[abc]", vec!["a", "b", "c"])] {
+            let letters = &source[1..source.len() - 1];
+            assert_eq!(letters.len(), expected.len());
+            let root = node(
+                SymbolId(10),
+                0,
+                source.len(),
+                vec![
+                    node(SymbolId(2), 0, 1, vec![]),
+                    carrier_chain(letters),
+                    node(SymbolId(3), source.len() - 1, source.len(), vec![]),
+                ],
+            );
+            let document = AdzeDocument::from_parse_result(
+                source,
+                root,
+                0,
+                "repeat-one-leaf",
+                &grammar,
+                &table,
+            );
+            assert_eq!(document.outcome(), ParseOutcome::Complete);
+            assert!(document.diagnostics().is_empty());
+            let owner = document.tree().root().node_id();
+            assert_eq!(document.validate_fields_strict_at(owner), Ok(()));
+            let view = document
+                .field_projection_view(owner, &["items"])
+                .expect("leaf RepeatOne owner must have a checked projection");
+            let actual: Vec<_> = view
+                .nodes("items")
+                .map(|target| {
+                    let product = document.tree().node(target.node_id()).unwrap();
+                    // Opaque named target: the item node itself, never its
+                    // letter child (grammar 1).
+                    assert_eq!(product.grammar_id(), SymbolId(11));
+                    let bytes = product.byte_range();
+                    (
+                        target.node_id(),
+                        product.utf8_text().unwrap().to_owned(),
+                        bytes.start,
+                        bytes.end,
+                    )
+                })
+                .collect();
+            assert_eq!(actual.len(), expected.len(), "{source:?}");
+            for (index, (_, text, start, end)) in actual.iter().enumerate() {
+                assert_eq!(text, expected[index], "{source:?}");
+                assert_eq!((*start, *end), (1 + index, 2 + index), "{source:?}");
+            }
+            // Source order is document order: NodeIds strictly increase.
+            let ids: Vec<_> = actual.iter().map(|(id, _, _, _)| id.as_usize()).collect();
+            let mut ordered = ids.clone();
+            ordered.sort_unstable();
+            assert_eq!(
+                ids, ordered,
+                "targets must be in source order for {source:?}"
+            );
+        }
+    }
+
+    #[test]
     fn reparse_fallback_metadata_records_full_reparse_fallback() {
         let (grammar, table) = fielded_language();
         let source_file = SymbolId(1);

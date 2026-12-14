@@ -397,6 +397,8 @@ fn project_owner(
             // Zero occurrences is the empty carrier alone: it contributes no
             // target and no Empty/None occurrence. Otherwise walk only the
             // producer-declared recursive chain; the item child is opaque.
+            // A `OneOrMore` base carrier holds exactly one item and emits
+            // it; zero targets stay impossible for that kind.
             if selected.grammar_id() != repeat.helper {
                 return Err(incomplete());
             }
@@ -446,6 +448,12 @@ fn project_owner(
                     {
                         work.push(Work::Emit(item.node_id()));
                         work.push(Work::Visit(inner.node_id()));
+                    }
+                    // `OneOrMore` base: a single item with no empty
+                    // occurrence. `ZeroOrMore` carriers only produce empty
+                    // or recursive nodes from their admitted alternatives.
+                    [item] if item.grammar_id() == field.target => {
+                        targets.push(item.node_id());
                     }
                     _ => return Err(incomplete()),
                 }
