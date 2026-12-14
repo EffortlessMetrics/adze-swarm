@@ -30,31 +30,44 @@ fails on crate/features/rustdoc-`format_version` mismatches.
 | `serialization` | `--features serialization` | `adze-serialization.json` |
 | `ts-compat` | `--features ts-compat` | `adze-ts-compat.json` |
 | `tree-sitter-c2rust` | `--no-default-features --features tree-sitter-c2rust` | `adze-tree-sitter-c2rust.json` |
-| `tree-sitter-standard` | `--no-default-features --features tree-sitter-standard` | **blocked, see below** |
+| `tree-sitter-standard` | `--no-default-features --features tree-sitter-standard` | `adze-tree-sitter-standard.json` |
 
 An all-features run is not a substitute for these per-profile snapshots.
 
-## Known blocker: `tree-sitter-standard` on `origin/main`
+## Resolved blocker: `tree-sitter-standard`
 
-At `29dd540f`, extraction fails closed (no snapshot file is written):
+The profile previously failed closed (no snapshot written) at `29dd540f` with
+`error[E0432]: unresolved import tree_sitter` at `runtime/src/lib.rs:261`,
+because the crate root re-export named `tree_sitter` while the manifest renames
+the dependency. `runtime/src/lib.rs` now aliases
+`tree_sitter_runtime_standard as tree_sitter`, so the sixth profile extracts.
 
-```text
-error[E0432]: unresolved import `tree_sitter`
-  --> runtime/src/lib.rs:261:9
-261 | pub use tree_sitter;
-```
-
-This is the profile bug fixed by the unlanded prior-campaign branch
-`swarm/api-871-1072` (PR stack for #1299–#1326 era, not yet on
-`origin/main`). This lane is based on `origin/main` and only adds the
-snapshot tool; once that fix lands, run:
+Receipt (generated at `955319ce`, re-verified at the rebased `09569d90`):
 
 ```text
 cargo xtask api-snapshot --profile tree-sitter-standard
+api-snapshot: wrote docs/status/api-snapshot/adze-tree-sitter-standard.json
+  (profile tree-sitter-standard, 515 items)                     exit 0
+cargo xtask api-snapshot --profile tree-sitter-standard --check
+api-snapshot: profile tree-sitter-standard matches ... (515 items)  exit 0
+cargo check -p adze --no-default-features --features tree-sitter-standard
+    Finished `dev` profile ...                                     exit 0
 ```
 
-and commit the new baseline. Do not relabel another profile as proof of
-this one.
+Extractor: `cargo xtask api-snapshot (rustdoc-json); rustc
+1.102.0-nightly (3ef0c22cd 2026-11-11)`, rustdoc `format_version` 61.
+Snapshot profile coverage is now complete: `default`, `native-glr`,
+`serialization`, `ts-compat`, `tree-sitter-standard`, `tree-sitter-c2rust`.
+
+## Scope limit: `#[doc(hidden)]` is not in these snapshots
+
+`cargo rustdoc --output-format json` omits `#[doc(hidden)]` items unless
+`--document-hidden-items` is also passed, and the extractor does not pass it.
+Reachable-but-hidden macro glue is therefore **not** in any baseline; the
+extracted denominator is the documented reachable surface. See
+`docs/status/API_SURFACE_0.10.0.md` for the measured gap (24 `doc(hidden)`
+attributes across the release crates, 21 of them in `adze-glr-core`) and the
+open decision about widening extraction.
 
 ## Intentional changes
 

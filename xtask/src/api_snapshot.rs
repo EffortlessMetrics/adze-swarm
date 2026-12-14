@@ -2,8 +2,15 @@
 //!
 //! Extraction is compiler-based: `cargo +nightly rustdoc --output-format json`
 //! (rustdoc JSON), never a regex scan for `pub`. Reachable items are walked
-//! from the crate root, following named and glob re-exports, so doc-hidden
-//! macro glue and cfg-gated modules appear in the profile that enables them.
+//! from the crate root, following named and glob re-exports, so cfg-gated
+//! modules appear in the profile that enables them.
+//!
+//! Scope limit: rustdoc omits `#[doc(hidden)]` items unless
+//! `--document-hidden-items` is passed, and this extractor does not pass it.
+//! The snapshot therefore covers the documented reachable surface, not
+//! reachable-but-hidden macro glue. Widening it changes every committed
+//! baseline at once and is tracked in `docs/status/API_SURFACE_0.10.0.md`.
+//!
 //! Docs/spans/item-ids are excluded from item lines, so private
 //! implementation-only edits do not create snapshot churn; ordering is
 //! sorted, therefore deterministic.
