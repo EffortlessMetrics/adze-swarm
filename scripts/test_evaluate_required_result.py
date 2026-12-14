@@ -902,7 +902,7 @@ if mode == "extra_summary": print(summary)
     def test_doctor_requires_complete_native_suites(self) -> None:
         for platform, job, python, target, count in [
             ("Linux", "ci-product-stable", "python3", "", 16),
-            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 15),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 20),
         ]:
             block = self._job_block(".github/workflows/product-proof.yml", job)
             for suite, expected in [("doctor_cli", count), ("doctor_report", 12)]:
