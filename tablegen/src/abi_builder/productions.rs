@@ -118,12 +118,14 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         Ok(ts_rules)
     }
-    pub(super) fn generate_alias_tables(&self) -> (Vec<TokenStream>, Vec<TokenStream>) {
+    pub(super) fn generate_alias_tables(
+        &self,
+    ) -> crate::Result<(Vec<TokenStream>, Vec<TokenStream>)> {
         let (_, max_alias_sequence_length) = self.calculate_alias_metrics();
         let production_count = self.calculate_production_count();
         let stride = max_alias_sequence_length as usize;
         if production_count == 0 || stride == 0 {
-            return (Vec::new(), Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
 
         let mut alias_map = Vec::with_capacity(production_count);
@@ -137,7 +139,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             if let Some(sequence) = self.grammar.alias_sequences.get(&production_id) {
                 for (position, alias) in sequence.aliases.iter().take(stride).enumerate() {
                     if let Some(alias_name) = alias.as_deref()
-                        && let Some(symbol_index) = self.resolve_alias_symbol(alias_name)
+                        && let Some(symbol_index) = self.resolve_alias_symbol(alias_name)?
                     {
                         alias_sequences[offset + position] = quote! { #symbol_index as u16 };
                     }
@@ -145,10 +147,17 @@ impl<'a> AbiLanguageBuilder<'a> {
             }
         }
 
-        (alias_map, alias_sequences)
+        Ok((alias_map, alias_sequences))
     }
-    pub(super) fn resolve_alias_symbol(&self, alias: &str) -> Option<u16> {
-        let symbol_id = self
+    /// Resolve an alias name to its parse-table symbol column.
+    ///
+    /// `Ok(None)` means the alias names no declared token or rule, so the
+    /// caller keeps the "no alias at this position" sentinel. A name that
+    /// resolves to a declared symbol which has no table column is a
+    /// grammar/table skew and fails closed: the ABI stores a table column,
+    /// so the raw `SymbolId` would alias an unrelated symbol.
+    pub(super) fn resolve_alias_symbol(&self, alias: &str) -> crate::Result<Option<u16>> {
+        let Some(symbol_id) = self
             .grammar
             .tokens
             .iter()
@@ -158,14 +167,29 @@ impl<'a> AbiLanguageBuilder<'a> {
                     .rule_names
                     .iter()
                     .find_map(|(id, name)| (name == alias).then_some(*id))
-            })?;
+            })
+        else {
+            return Ok(None);
+        };
 
-        self.parse_table
+        let index = self
+            .parse_table
             .symbol_to_index
             .get(&symbol_id)
             .copied()
-            .map(|index| index as u16)
-            .or(Some(symbol_id.0))
+            .ok_or_else(|| {
+                crate::TableGenError::InvalidTable(format!(
+                    "grammar '{}' alias '{}' resolves to symbol {} which has no column in the parse-table symbol index: regenerate the table from the same grammar",
+                    self.grammar.name, alias, symbol_id.0
+                ))
+            })?;
+        let index = u16::try_from(index).map_err(|_| {
+            crate::TableGenError::InvalidTable(format!(
+                "grammar '{}' alias '{}' resolved to symbol {}, whose table column {} exceeds the generated ABI symbol domain",
+                self.grammar.name, alias, symbol_id.0, index
+            ))
+        })?;
+        Ok(Some(index))
     }
 }
 
@@ -242,6 +266,86 @@ mod tests {
                 assert!(
                     message.contains("production 0"),
                     "error must name the production slot: {message}"
+                );
+            }
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        }
+    }
+
+    /// An alias that names a declared symbol still compiles to that symbol's
+    /// table column (regression guard for the fail-closed change below).
+    #[test]
+    fn test_alias_symbol_uses_table_column_not_symbol_id() {
+        let mut grammar = Grammar::new("alias_column".to_string());
+        let start = SymbolId(1);
+        let alias_token = SymbolId(1);
+        grammar.rule_names.insert(start, "start".to_string());
+        grammar.tokens.insert(
+            alias_token,
+            adze_ir::Token {
+                name: "operator".to_string(),
+                pattern: adze_ir::TokenPattern::String("+".to_string()),
+                fragile: false,
+            },
+        );
+        grammar.add_rule(rule(start, ProductionId(0)));
+        grammar.alias_sequences.insert(
+            ProductionId(0),
+            adze_ir::AliasSequence {
+                aliases: vec![Some("operator".to_string())],
+            },
+        );
+
+        let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        // A non-identity column makes raw-SymbolId emission observable.
+        table.symbol_to_index.insert(alias_token, 3);
+
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        let (_, sequences) = builder
+            .generate_alias_tables()
+            .expect("resolvable alias compiles");
+        assert_eq!(sequences.len(), 1);
+        assert!(
+            sequences[0].to_string().starts_with("3u16"),
+            "alias must emit the table column 3, got {}",
+            sequences[0]
+        );
+    }
+
+    /// `resolve_alias_symbol` must not fall back to the raw `SymbolId` when
+    /// the alias target has no parse-table column: the emitted value is a
+    /// table column, so an arbitrary `SymbolId` aliases an unrelated symbol.
+    #[test]
+    fn test_alias_symbol_missing_table_column_returns_structured_error() {
+        let mut grammar = Grammar::new("skewed_alias".to_string());
+        let alias_token = SymbolId(9);
+        grammar.tokens.insert(
+            alias_token,
+            adze_ir::Token {
+                name: "operator".to_string(),
+                pattern: adze_ir::TokenPattern::String("+".to_string()),
+                fragile: false,
+            },
+        );
+        grammar.add_rule(rule(SymbolId(1), ProductionId(0)));
+        grammar.alias_sequences.insert(
+            ProductionId(0),
+            adze_ir::AliasSequence {
+                aliases: vec![Some("operator".to_string())],
+            },
+        );
+
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        match builder.generate_alias_tables() {
+            Err(crate::TableGenError::InvalidTable(message)) => {
+                assert!(
+                    message.contains("operator"),
+                    "error must name the alias: {message}"
+                );
+                assert!(
+                    message.contains("symbol 9"),
+                    "error must name the resolved symbol: {message}"
                 );
             }
             other => panic!("expected structured InvalidTable error, got {other:?}"),

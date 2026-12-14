@@ -174,7 +174,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
         let variant_symbol_map = self.generate_variant_symbol_map();
-        let (alias_map, alias_sequences) = self.generate_alias_tables();
+        let (alias_map, alias_sequences) = self.generate_alias_tables()?;
 
         // Build conditional fragments via the SRP-decomposed helpers.
         let (external_scanner_code, external_scanner_struct) = self.build_external_scanner_pieces();
