@@ -11,14 +11,14 @@
 //! 2. every produced document satisfies the flat-document invariant set
 //!    (dense ids, parent/child/edge symmetry, independent point ranges, no
 //!    duplicate sibling records, source-bounded diagnostics) in
-//!    `support/w4_reliability_harness.rs`;
+//!    `support/reliability_harness.rs`;
 //! 3. embedded/trailing NUL and UTF-8 boundary seeds retain their original
 //!    bytes and report exact offending spans; non-UTF-8 bytes are counted as
 //!    unsupported for the `&str` APIs instead of being lossy-converted;
 //! 4. field projection exposes the declared field names/ids on the generated
 //!    document and typed AST; alias absence is asserted for generated grammars
 //!    (alias *presence* is exercised on the streaming materializer in
-//!    `w4_reliability_streaming_glr.rs`, because the generated grammar macros
+//!    `reliability_streaming_glr.rs`, because the generated grammar macros
 //!    do not currently emit `alias` declarations);
 //! 5. nullable and repetition shapes keep exact values, order and spans,
 //!    including zero-width hidden aux nodes.
@@ -28,13 +28,13 @@
 
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "runtime-e2e"))]
 
-#[path = "support/w4_reliability_harness.rs"]
+#[path = "support/reliability_harness.rs"]
 mod harness;
 
 use adze::document::{AdzeDocument, NodeId, ParseOutcome};
 use adze::pure_parser::Parser as PureParser;
 use harness::{
-    W4_DETERMINISM_RUNS, W4_REPLAY_SEED, W4_TIME_BOUND, assert_document_invariants,
+    DETERMINISM_RUNS, REPLAY_SEED, TIME_BOUND, assert_document_invariants,
     document_fingerprint, receipt_line, replay_order,
 };
 use std::time::Instant;
@@ -314,8 +314,8 @@ fn observe(seed: Seed) -> (String, String, String, usize) {
 }
 
 #[test]
-fn test_w4_generated_determinism_across_repeated_and_permuted_runs() {
-    assert_eq!(W4_REPLAY_SEED, 0x1071_5EED_2026_1215_u64);
+fn test_generated_determinism_across_repeated_and_permuted_runs() {
+    assert_eq!(REPLAY_SEED, 0x1071_5EED_2026_1215_u64);
     let seeds: Vec<Seed> = CLEAN_SEEDS
         .iter()
         .chain(REJECTED_SEEDS.iter())
@@ -334,8 +334,8 @@ fn test_w4_generated_determinism_across_repeated_and_permuted_runs() {
     let baseline: Vec<(String, String, String, usize)> =
         seeds.iter().copied().map(observe).collect();
 
-    // Repeat: the same seeds in LCG-permuted order, W4_DETERMINISM_RUNS times.
-    for pass in 0..W4_DETERMINISM_RUNS {
+    // Repeat: the same seeds in LCG-permuted order, DETERMINISM_RUNS times.
+    for pass in 0..DETERMINISM_RUNS {
         for index in replay_order(seeds.len()) {
             let seed = seeds[index];
             let (fingerprint, typed, ast, nodes) = observe(seed);
@@ -382,8 +382,8 @@ fn test_w4_generated_determinism_across_repeated_and_permuted_runs() {
 
     let elapsed = started.elapsed();
     assert!(
-        elapsed < W4_TIME_BOUND,
-        "bounded determinism campaign took {elapsed:?} (bound {W4_TIME_BOUND:?})"
+        elapsed < TIME_BOUND,
+        "bounded determinism campaign took {elapsed:?} (bound {TIME_BOUND:?})"
     );
 
     // Non-vacuous accounting: both classes really executed.
@@ -406,12 +406,12 @@ fn test_w4_generated_determinism_across_repeated_and_permuted_runs() {
         seeds.len(),
         clean_parsed,
         rejected,
-        W4_DETERMINISM_RUNS + 1
+        DETERMINISM_RUNS + 1
     );
 }
 
 #[test]
-fn test_w4_flat_document_invariants_across_input_classes() {
+fn test_flat_document_invariants_across_input_classes() {
     let started = Instant::now();
     let mut totals = harness::DocumentStats::default();
     let mut complete = 0usize;
@@ -443,7 +443,7 @@ fn test_w4_flat_document_invariants_across_input_classes() {
 
     let elapsed = started.elapsed();
     assert!(
-        elapsed < W4_TIME_BOUND,
+        elapsed < TIME_BOUND,
         "flat-document walk took {elapsed:?}"
     );
     assert!(totals.nodes > 100, "nonzero node walk: {totals:?}");
@@ -488,7 +488,7 @@ fn test_w4_flat_document_invariants_across_input_classes() {
 /// Exact NUL / UTF-8 boundary facts. Embedded and trailing NUL are source data
 /// (never an EOF sentinel) and multi-byte scalars keep their exact byte spans.
 #[test]
-fn test_w4_nul_and_utf8_boundaries_are_exact() {
+fn test_nul_and_utf8_boundaries_are_exact() {
     type Fact<'a> = (
         &'a str,
         &'a str,
@@ -628,7 +628,7 @@ fn test_w4_nul_and_utf8_boundaries_are_exact() {
 }
 
 #[test]
-fn test_w4_field_projection_cases() {
+fn test_field_projection_cases() {
     // `fielded_typed_cst_contract`: Pair { left: i32, right: () }.
     let source = "123+";
     let document = parse_document("fielded", source);
@@ -767,7 +767,7 @@ fn test_w4_field_projection_cases() {
 }
 
 #[test]
-fn test_w4_nullable_and_repetition_cases() {
+fn test_nullable_and_repetition_cases() {
     use adze_example::optionals::grammar as opt;
     use adze_example::repetitions::{grammar as rep, grammar3 as rep3};
 
@@ -896,7 +896,7 @@ fn test_w4_nullable_and_repetition_cases() {
     let bulk = rep::parse(&bulk_source).expect("64 delimited items parse");
     let elapsed = started.elapsed();
     assert!(
-        elapsed < W4_TIME_BOUND,
+        elapsed < TIME_BOUND,
         "64-item repetition took {elapsed:?}"
     );
     assert_eq!(bulk_document.outcome(), ParseOutcome::Complete);
@@ -933,8 +933,8 @@ fn test_w4_nullable_and_repetition_cases() {
 ///
 /// ```text
 /// cargo test -p adze --features "pure-rust,glr,runtime-e2e" \
-///   --test w4_reliability_campaign \
-///   w4_defect_nullable_repetition_document_fails_required_child_validation \
+///   --test reliability_campaign \
+///   defect_nullable_repetition_document_fails_required_child_validation \
 ///   -- --exact --ignored --nocapture
 /// ```
 ///
@@ -967,7 +967,7 @@ fn test_w4_nullable_and_repetition_cases() {
 /// because `runtime/src` belongs to other lanes.
 #[test]
 #[ignore = "genuine unpatched defect: Complete nullable-repetition document fails validate_children (W4-2)"]
-fn w4_defect_nullable_repetition_document_fails_required_child_validation() {
+fn defect_nullable_repetition_document_fails_required_child_validation() {
     use adze_example::repetitions::grammar3;
 
     let document = grammar3::parse_document("1, 2").expect("document facts");

@@ -1,7 +1,7 @@
 //! Shared harness for the W4 bounded runtime reliability campaign (#1071 → #879).
 //!
-//! Each `w4_reliability_*.rs` test target includes this module with
-//! `#[path = "support/w4_reliability_harness.rs"] mod harness;`. Everything here
+//! Each `reliability_*.rs` test target includes this module with
+//! `#[path = "support/reliability_harness.rs"] mod harness;`. Everything here
 //! is deliberately independent of production projections:
 //!
 //! * point ranges are recomputed from the source bytes, not taken from the
@@ -23,19 +23,19 @@ use std::ops::Range;
 
 /// Checked-in replay seed for the bounded campaign. The "randomness" is a tiny
 /// LCG that only permutes a fixed corpus, so every run replays the same order.
-pub const W4_REPLAY_SEED: u64 = 0x1071_5EED_2026_1215_u64;
+pub const REPLAY_SEED: u64 = 0x1071_5EED_2026_1215_u64;
 
 /// Number of repeated executions used for determinism claims.
-pub const W4_DETERMINISM_RUNS: usize = 8;
+pub const DETERMINISM_RUNS: usize = 8;
 
 /// Wall-clock bound asserted by the bounded campaign tests. Chosen well above
 /// observed debug-build cost (single-digit milliseconds per case) so it only
 /// fails on a genuine hang or pathological blow-up.
-pub const W4_TIME_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+pub const TIME_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Deterministic Fisher-Yates permutation driven by [`W4_REPLAY_SEED`].
+/// Deterministic Fisher-Yates permutation driven by [`REPLAY_SEED`].
 pub fn replay_order(len: usize) -> Vec<usize> {
-    let mut state = W4_REPLAY_SEED;
+    let mut state = REPLAY_SEED;
     let mut next = move || {
         state = state
             .wrapping_mul(6364136223846793005)

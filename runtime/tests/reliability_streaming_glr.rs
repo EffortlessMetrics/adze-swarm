@@ -35,7 +35,7 @@
 
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "runtime-e2e"))]
 
-#[path = "support/w4_reliability_harness.rs"]
+#[path = "support/reliability_harness.rs"]
 mod harness;
 
 use adze::__private::{
@@ -56,7 +56,7 @@ use adze_glr_core::{FirstFollowSets, Forest, ForestNode, ParseForest, build_lr1_
 use adze_ir::Grammar;
 use adze_ir::builder::GrammarBuilder;
 use harness::{
-    W4_DETERMINISM_RUNS, W4_TIME_BOUND, assert_document_invariants,
+    DETERMINISM_RUNS, TIME_BOUND, assert_document_invariants,
     assert_document_invariants_with_root, document_fingerprint, parsed_node_fingerprint,
     replay_order, subtree_fingerprint,
 };
@@ -89,7 +89,7 @@ fn driver(source: &str) -> Result<adze::glr_streaming_runtime::StreamingGlrParse
 }
 
 #[test]
-fn test_w4_streaming_route_witness_discriminates_engines() {
+fn test_streaming_route_witness_discriminates_engines() {
     let cnf_language = cnf::language();
     let cnf_decoded = decode_parse_table(cnf_language);
     assert_eq!(
@@ -143,7 +143,7 @@ fn test_w4_streaming_route_witness_discriminates_engines() {
 }
 
 #[test]
-fn test_w4_streaming_clean_corpus_is_deterministic_and_agrees_with_documents() {
+fn test_streaming_clean_corpus_is_deterministic_and_agrees_with_documents() {
     /// Root end offset, driver subtree fingerprint, document fingerprint and
     /// optional ambiguity summary (span start/end, alternative count).
     type Baseline = (usize, String, String, Option<(usize, usize, usize)>);
@@ -211,7 +211,7 @@ fn test_w4_streaming_clean_corpus_is_deterministic_and_agrees_with_documents() {
     }
 
     // Repeated + permuted driver/document executions are identical.
-    for pass in 0..W4_DETERMINISM_RUNS {
+    for pass in 0..DETERMINISM_RUNS {
         let mut order = replay_order(CONFLICTED_CLEAN.len());
         if pass % 2 == 0 {
             order.reverse();
@@ -245,13 +245,13 @@ fn test_w4_streaming_clean_corpus_is_deterministic_and_agrees_with_documents() {
 
     let elapsed = started.elapsed();
     assert!(
-        elapsed < W4_TIME_BOUND,
+        elapsed < TIME_BOUND,
         "streaming determinism took {elapsed:?}"
     );
     eprintln!(
         "w4-receipt streaming-determinism seeds={} repeats={} elapsed={elapsed:?}",
         CONFLICTED_CLEAN.len(),
-        W4_DETERMINISM_RUNS + 1
+        DETERMINISM_RUNS + 1
     );
 }
 
@@ -260,7 +260,7 @@ fn test_w4_streaming_clean_corpus_is_deterministic_and_agrees_with_documents() {
 /// outcome and `parse()` rejection are the acceptance oracle. This pins the
 /// distinction so a future "driver Ok == clean" shortcut fails loudly.
 #[test]
-fn test_w4_streaming_partial_ok_is_not_acceptance() {
+fn test_streaming_partial_ok_is_not_acceptance() {
     type Case = (
         &'static str,
         (usize, usize),
@@ -313,7 +313,7 @@ fn test_w4_streaming_partial_ok_is_not_acceptance() {
 }
 
 #[test]
-fn test_w4_streaming_nul_and_utf8_rejection_is_exact() {
+fn test_streaming_nul_and_utf8_rejection_is_exact() {
     type Case = (
         &'static str,
         usize,
@@ -371,7 +371,7 @@ fn test_w4_streaming_nul_and_utf8_rejection_is_exact() {
 /// alternatives; the driver must refuse at its explicit active-stack cap with a
 /// structured error and bounded wall-clock, never hang or abort.
 #[test]
-fn test_w4_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
+fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
     // 8 operands: 429 alternatives observed; deterministic across runs.
     let chain8 = ["1"; 8].join("+");
     let first = driver(&chain8).expect("8-operand chain stays under the cap");
@@ -430,7 +430,7 @@ fn test_w4_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
             .expect("cap must refuse the growing ambiguity");
         let elapsed = started.elapsed();
         assert!(
-            elapsed < W4_TIME_BOUND,
+            elapsed < TIME_BOUND,
             "{operands}-operand refusal took {elapsed:?}"
         );
         assert_eq!(
@@ -484,7 +484,7 @@ fn parses_cleanly(parser: &mut PureParser, source: &str) -> String {
 }
 
 #[test]
-fn test_w4_clean_after_failure_reuse_matches_fresh_instance() {
+fn test_clean_after_failure_reuse_matches_fresh_instance() {
     let language = adze_example::typed_ast_contract::grammar::language();
     let mut fresh = det_parser();
     let want = parses_cleanly(&mut fresh, "1 + 2");
@@ -549,7 +549,7 @@ fn test_w4_clean_after_failure_reuse_matches_fresh_instance() {
     );
 
     // Batch GLR core reuse on a conflicted table (explicit `GLRParser::reset`).
-    let grammar = GrammarBuilder::new("w4_reuse")
+    let grammar = GrammarBuilder::new("reuse")
         .token("number", r"\d+")
         .token("plus", "+")
         .rule("expr", vec!["expr", "plus", "expr"])
@@ -749,7 +749,7 @@ fn constructed_alias_forest(source: &str) -> (Forest, Grammar, adze_glr_core::Pa
 }
 
 #[test]
-fn test_w4_alias_projection_on_streaming_materializer() {
+fn test_alias_projection_on_streaming_materializer() {
     let source = "42";
     let language = &alias_field_fixture::LANGUAGE;
     let (forest, grammar, parse_table) = constructed_alias_forest(source);
@@ -759,7 +759,7 @@ fn test_w4_alias_projection_on_streaming_materializer() {
             source,
             &forest,
             language,
-            "w4_alias_field",
+            "alias_field",
             &grammar,
             &parse_table,
         )
@@ -798,7 +798,7 @@ fn test_w4_alias_projection_on_streaming_materializer() {
 
     // Repeated materialization is identical (no state carried between runs).
     let first = document_fingerprint(&document);
-    for _ in 0..W4_DETERMINISM_RUNS {
+    for _ in 0..DETERMINISM_RUNS {
         assert_eq!(
             document_fingerprint(&materialize()),
             first,
@@ -814,6 +814,6 @@ fn test_w4_alias_projection_on_streaming_materializer() {
         root.child_count(),
         identity.visible_id(),
         identity.grammar_id(),
-        W4_DETERMINISM_RUNS + 1
+        DETERMINISM_RUNS + 1
     );
 }

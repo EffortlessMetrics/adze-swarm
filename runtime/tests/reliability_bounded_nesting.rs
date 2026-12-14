@@ -7,7 +7,7 @@
 //!    unclosed deep nesting returns a clean structured error, and dropping the
 //!    flat document is stack-safe far beyond the typed bound. An intentionally
 //!    ambiguous conflicted chain is refused at the engine's explicit stack cap
-//!    (that receipt lives in `w4_reliability_streaming_glr.rs`).
+//!    (that receipt lives in `reliability_streaming_glr.rs`).
 //!
 //! 2. **A genuine, minimized defect (red, currently unpatched).** The *typed*
 //!    extraction path (`grammar::parse()` and `Document::ast::<T>()`) recurses
@@ -24,18 +24,18 @@
 //!
 //! ```text
 //! cargo test -p adze --features "pure-rust,glr,runtime-e2e" \
-//!   --test w4_reliability_bounded_nesting \
-//!   w4_defect_typed_extraction_stack_overflow_at_depth_512 \
+//!   --test reliability_bounded_nesting \
+//!   defect_typed_extraction_stack_overflow_at_depth_512 \
 //!   -- --exact --ignored --nocapture
 //! ```
 //!
 //! Observed raw failure text (Windows, rustc 1.95.0, debug test build):
 //!
 //! ```text
-//! thread 'w4_defect_typed_extraction_stack_overflow_at_depth_512' (NNNNN) has overflowed its stack
-//! error: test failed, to rerun pass `-p adze --test w4_reliability_bounded_nesting`
-//!   process didn't exit successfully: `...w4_reliability_bounded_nesting-<hash>.exe
-//!   w4_defect_typed_extraction_stack_overflow_at_depth_512 --exact --ignored --nocapture`
+//! thread 'defect_typed_extraction_stack_overflow_at_depth_512' (NNNNN) has overflowed its stack
+//! error: test failed, to rerun pass `-p adze --test reliability_bounded_nesting`
+//!   process didn't exit successfully: `...reliability_bounded_nesting-<hash>.exe
+//!   defect_typed_extraction_stack_overflow_at_depth_512 --exact --ignored --nocapture`
 //!   (exit code: 0xc00000fd, STATUS_STACK_OVERFLOW)
 //! ```
 //!
@@ -50,11 +50,11 @@
 
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "runtime-e2e"))]
 
-#[path = "support/w4_reliability_harness.rs"]
+#[path = "support/reliability_harness.rs"]
 mod harness;
 
 use adze::document::ParseOutcome;
-use harness::{W4_TIME_BOUND, assert_document_invariants};
+use harness::{TIME_BOUND, assert_document_invariants};
 use std::time::Instant;
 
 /// Largest typed-extraction nesting depth proven clean on this host under the
@@ -77,7 +77,7 @@ fn unclosed(depth: usize) -> String {
 }
 
 #[test]
-fn test_w4_valid_nesting_within_bound_is_clean_and_exact() {
+fn test_valid_nesting_within_bound_is_clean_and_exact() {
     use adze_example::typed_ast_contract::mixed;
 
     let started = Instant::now();
@@ -122,7 +122,7 @@ fn test_w4_valid_nesting_within_bound_is_clean_and_exact() {
     }
     let elapsed = started.elapsed();
     assert!(
-        elapsed < W4_TIME_BOUND,
+        elapsed < TIME_BOUND,
         "valid nesting campaign took {elapsed:?}"
     );
     eprintln!(
@@ -132,7 +132,7 @@ fn test_w4_valid_nesting_within_bound_is_clean_and_exact() {
 }
 
 #[test]
-fn test_w4_unclosed_nesting_returns_clean_structured_error() {
+fn test_unclosed_nesting_returns_clean_structured_error() {
     use adze_example::typed_ast_contract::mixed;
 
     let started = Instant::now();
@@ -180,7 +180,7 @@ fn test_w4_unclosed_nesting_returns_clean_structured_error() {
     }
     let elapsed = started.elapsed();
     assert!(
-        elapsed < W4_TIME_BOUND,
+        elapsed < TIME_BOUND,
         "unclosed nesting campaign took {elapsed:?}"
     );
     eprintln!(
@@ -193,7 +193,7 @@ fn test_w4_unclosed_nesting_returns_clean_structured_error() {
 /// typed-extraction abort boundary. This test passes today and is the guard
 /// that localizes the defect to typed extraction.
 #[test]
-fn test_w4_document_builder_and_drop_are_stack_safe() {
+fn test_document_builder_and_drop_are_stack_safe() {
     use adze_example::typed_ast_contract::mixed;
 
     let source = nested(DOCUMENT_SAFE_DEPTH);
@@ -206,7 +206,7 @@ fn test_w4_document_builder_and_drop_are_stack_safe() {
     drop(document);
     let elapsed = started.elapsed();
     assert!(
-        elapsed < W4_TIME_BOUND,
+        elapsed < TIME_BOUND,
         "deep document build took {elapsed:?}"
     );
 
@@ -226,8 +226,8 @@ fn test_w4_document_builder_and_drop_are_stack_safe() {
 ///
 /// ```text
 /// cargo test -p adze --features "pure-rust,glr,runtime-e2e" \
-///   --test w4_reliability_bounded_nesting \
-///   w4_defect_typed_extraction_stack_overflow_at_depth_512 \
+///   --test reliability_bounded_nesting \
+///   defect_typed_extraction_stack_overflow_at_depth_512 \
 ///   -- --exact --ignored --nocapture
 /// ```
 ///
@@ -237,7 +237,7 @@ fn test_w4_document_builder_and_drop_are_stack_safe() {
 /// 129-byte input at depth 64 already aborts.
 #[test]
 #[ignore = "genuine unpatched defect: typed extraction stack overflow at depth 512 (see module docs)"]
-fn w4_defect_typed_extraction_stack_overflow_at_depth_512() {
+fn defect_typed_extraction_stack_overflow_at_depth_512() {
     use adze_example::typed_ast_contract::mixed;
 
     let depth = 512;
