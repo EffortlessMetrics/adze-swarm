@@ -6,7 +6,7 @@
 #[cfg(test)]
 pub(crate) mod test {
     use adze_glr_core::{Action, GotoIndexing, LexMode, ParseRule, ParseTable};
-    use adze_ir::{Grammar, StateId, SymbolId};
+    use adze_ir::{AliasSequence, Grammar, ProductionId, Rule, StateId, SymbolId};
     use std::collections::BTreeMap;
 
     /// Sentinel used throughout the tests for "no goto".
@@ -160,6 +160,43 @@ pub(crate) mod test {
 
         make_minimal_table(actions, gotos, vec![], start_symbol, eof_symbol, externals)
     }
+
+    /// Width of every alias row in [`wide_alias_grammar`].
+    ///
+    /// Three such rows place the third row start at 80,000, past `u16::MAX`.
+    pub(crate) const WIDE_ALIAS_STRIDE: usize = 40_000;
+
+    /// Grammar whose alias rows cannot all be addressed by `u16` offsets.
+    ///
+    /// Three productions share the same LHS (so both authorities agree on the
+    /// production count) and only the last production carries an alias
+    /// sequence, whose all-`None` width alone forces an out-of-range row
+    /// offset.
+    pub(crate) fn wide_alias_grammar() -> Grammar {
+        let mut grammar = Grammar::new("wide_alias_map".to_string());
+        let start = SymbolId(1);
+        for production_id in 0..3u16 {
+            grammar.add_rule(Rule {
+                lhs: start,
+                rhs: vec![],
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(production_id),
+            });
+        }
+        grammar.alias_sequences.insert(
+            ProductionId(2),
+            AliasSequence {
+                aliases: vec![None; WIDE_ALIAS_STRIDE],
+            },
+        );
+        grammar
+    }
+
+    /// Refusal text both alias-table authorities must produce for
+    /// [`wide_alias_grammar`]: `TableGenError::InvalidTable`'s display form.
+    pub(crate) const WIDE_ALIAS_MAP_REFUSAL: &str = "invalid table structure: grammar 'wide_alias_map' production 2 has alias-map offset 80000, which exceeds the generated ABI alias-map offset domain (maximum 65535)";
 
     #[cfg(test)]
     mod smoke {

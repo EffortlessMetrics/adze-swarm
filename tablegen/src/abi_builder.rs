@@ -351,6 +351,31 @@ mod tests {
         token.to_string().trim_end_matches("u16").parse().unwrap()
     }
 
+    /// One grammar, both authorities: an out-of-range alias-map offset must
+    /// produce the same refusal text no matter which builder encodes it.
+    #[test]
+    fn test_alias_map_offset_refusal_matches_between_authorities() {
+        let abi_error = {
+            let grammar = crate::test_helpers::test::wide_alias_grammar();
+            let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            AbiLanguageBuilder::new(&grammar, &table)
+                .generate_alias_tables()
+                .expect_err("oversized alias row must be refused")
+                .to_string()
+        };
+        let legacy_error = {
+            let grammar = crate::test_helpers::test::wide_alias_grammar();
+            let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            match crate::LanguageBuilder::new(grammar, table).generate_language() {
+                Ok(_) => panic!("oversized alias row must be refused"),
+                Err(err) => err.to_string(),
+            }
+        };
+
+        assert_eq!(abi_error, legacy_error);
+        assert_eq!(abi_error, crate::test_helpers::test::WIDE_ALIAS_MAP_REFUSAL);
+    }
+
     #[test]
     fn test_deterministic_symbol_ordering() {
         let mut grammar = Grammar::new("test".to_string());
