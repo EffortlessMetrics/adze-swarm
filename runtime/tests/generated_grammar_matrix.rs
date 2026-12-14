@@ -248,3 +248,79 @@ fn test_prec_right_power_exact_shape() {
         expected
     );
 }
+
+/// Row: undelimited `Vec<T>` repetition (#876/#1062). Zero-or-more accepts
+/// empty input and returns exact values, order, and spans; whitespace never
+/// becomes leaf text. `parse()` and `parse_document().ast()` agree, and
+/// non-numeric or delimiter input is rejected with bounded diagnostics.
+#[test]
+fn test_undelimited_repetition_exact_values() {
+    use adze_example::repetitions::grammar2::{NumberList, parse, parse_document};
+
+    type Items = Vec<(i32, (usize, usize))>;
+    fn exact(input: &str) -> (Items, (usize, usize)) {
+        let parsed = parse(input).unwrap_or_else(|errors| panic!("{input:?} parses: {errors:?}"));
+        (
+            parsed
+                .numbers
+                .value
+                .iter()
+                .map(|item| (item.value, item.span))
+                .collect(),
+            parsed.numbers.span,
+        )
+    }
+    assert_eq!(exact(""), (vec![], (0, 0)));
+    assert_eq!(exact("42"), (vec![(42, (0, 2))], (0, 2)));
+    assert_eq!(exact("1 2"), (vec![(1, (0, 1)), (2, (2, 3))], (0, 3)));
+    assert_eq!(
+        exact("1 2 3 4 5"),
+        (
+            vec![
+                (1, (0, 1)),
+                (2, (2, 3)),
+                (3, (4, 5)),
+                (4, (6, 7)),
+                (5, (8, 9))
+            ],
+            (0, 9)
+        )
+    );
+
+    let document = parse_document("1 2").expect("document parses");
+    let via_doc: NumberList = document.ast().expect("typed ast extracts");
+    let doc_items: Items = via_doc
+        .numbers
+        .value
+        .iter()
+        .map(|item| (item.value, item.span))
+        .collect();
+    assert_eq!(doc_items, vec![(1, (0, 1)), (2, (2, 3))]);
+    assert_eq!(via_doc.numbers.span, (0, 3));
+
+    for input in ["abc", "1, 2"] {
+        assert!(
+            parse(input).is_err(),
+            "{input:?} must not become a prefix AST"
+        );
+    }
+}
+
+/// Row: keyword-versus-identifier word tokens (#876). A literal keyword plus
+/// a `#[adze::word]` leaf keeps the keyword boundary: `if` followed by a
+/// word parses with the exact word value, while the glued `ifhello` and
+/// uppercase or empty inputs are rejected. The word leaf here is a plain
+/// `String`, so spans stay an explicit gap.
+#[test]
+fn test_keyword_boundary_word_token_exact_values() {
+    use adze_example::words::grammar::parse;
+
+    for word in ["hello", "iffy", "hello_world", "___"] {
+        let parsed = parse(&format!("if {word}"))
+            .unwrap_or_else(|errors| panic!("{word:?} parses: {errors:?}"));
+        assert_eq!(parsed.word(), word, "exact word value for {word:?}");
+    }
+    for input in ["ifhello", "if HELLO", "", "   ", "123", "hello"] {
+        assert!(parse(input).is_err(), "{input:?} must be rejected");
+    }
+}
