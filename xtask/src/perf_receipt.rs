@@ -247,6 +247,36 @@ fn command_stdout(program: &str, args: &[&str]) -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
+/// Fixture facts the oracle asserts, captured from its stderr so a receipt
+/// carries the checked tree/value claims and not just a pass bit.
+fn oracle_fact_lines(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("arithmetic/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Tracked-path modifications from `git status --porcelain
+/// --untracked-files=no`; the `unknown` sentinel means git itself failed.
+fn tracked_dirty_status(porcelain: &str) -> Vec<String> {
+    porcelain
+        .lines()
+        .filter(|line| !line.is_empty() && *line != "unknown")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Lowercase hex SHA-256, used to pin `Cargo.lock` in the receipt.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn run_measurement(opts: &RunOptions) -> Result<()> {
     // 1. Correctness oracle before timing (SPEC-0014 B1): faster wrong
     //    output must not produce a receipt.
@@ -255,6 +285,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         &[
             "test",
             "-q",
+            "--locked",
             "-p",
             "adze-benchmarks",
             "--test",
@@ -272,6 +303,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             String::from_utf8_lossy(&oracle.stderr)
         );
     }
+    let oracle_facts = oracle_fact_lines(&String::from_utf8_lossy(&oracle.stderr));
     println!("oracle: verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar ok");
 
     // 2. Product-path timing via the correctness-first runner (release).
@@ -280,6 +312,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         &[
             "run",
             "-q",
+            "--locked",
             "--release",
             "-p",
             "adze-benchmarks",
@@ -316,6 +349,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         &[
             "build",
             "-q",
+            "--locked",
             "--release",
             "-p",
             "adze-cli",
@@ -362,6 +396,25 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     }
 
     // 4. Assemble receipt with environment + manifest + limitations.
+    //    Source identity is recorded exactly: commit, tree, tracked
+    //    modifications and lockfile. A receipt that names a commit while the
+    //    measured tree differed from it would be misattributed evidence. The
+    //    top-level `commit` is kept for schema-1 readers.
+    let commit = command_stdout("git", &["rev-parse", "HEAD"]);
+    let tree = command_stdout("git", &["rev-parse", "HEAD^{tree}"]);
+    let tracked_dirty_status = tracked_dirty_status(&command_stdout(
+        "git",
+        &["status", "--porcelain", "--untracked-files=no"],
+    ));
+    if !tracked_dirty_status.is_empty() {
+        println!(
+            "warning: tracked modifications present; receipt records them as source.tracked_dirty"
+        );
+    }
+
+    let cargo_lock_sha256 = std::fs::read("Cargo.lock")
+        .map(|bytes| sha256_hex(&bytes))
+        .unwrap_or_else(|_| "unknown".to_owned());
     let cpu = std::env::var("PROCESSOR_IDENTIFIER")
         .or_else(|_| {
             std::fs::read_to_string("/proc/cpuinfo").map(|c| {
@@ -378,7 +431,14 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         "issue": 869,
         "status": "advisory",
         "blocking": false,
-        "commit": command_stdout("git", &["rev-parse", "HEAD"]),
+        "commit": commit,
+        "source": {
+            "commit": commit,
+            "tree": tree,
+            "tracked_dirty": !tracked_dirty_status.is_empty(),
+            "tracked_dirty_status": tracked_dirty_status,
+            "cargo_lock_sha256": cargo_lock_sha256,
+        },
         "runner_class": opts.runner_class,
         "environment": {
             "os": std::env::consts::OS,
@@ -390,8 +450,9 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             "features": "adze-benchmarks defaults (adze pure-rust, serialization); adze-cli defaults",
         },
         "settings": {"warmup": opts.warmup, "iterations": opts.iterations},
-        "oracle_command": "cargo test -q -p adze-benchmarks --test verify_fixture_parsing verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar -- --exact --nocapture",
+        "oracle_command": "cargo test -q --locked -p adze-benchmarks --test verify_fixture_parsing verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar -- --exact --nocapture",
         "oracle_result": "pass (before timing)",
+        "oracle_facts": oracle_facts,
         "cases": cases,
         "manifest": MANIFEST.iter().map(|c| serde_json::json!({
             "surface": c.surface, "fixture": c.fixture, "command": c.command,
@@ -583,6 +644,40 @@ mod tests {
         let lines = comparison_lines(&baseline, &current).join("\n");
         assert!(lines.contains("missing from current"), "{lines}");
         assert!(lines.contains("duplicate case in baseline"), "{lines}");
+    }
+
+    #[test]
+    fn oracle_fact_lines_keep_only_fixture_facts() {
+        let stderr = "warning: unused\narithmetic/small.expr: 244 bytes, sha256=abc, 25 ordered products, value=-22749\n\nrunning 1 test\n";
+        assert_eq!(
+            oracle_fact_lines(stderr),
+            vec![
+                "arithmetic/small.expr: 244 bytes, sha256=abc, 25 ordered products, value=-22749"
+                    .to_owned()
+            ]
+        );
+        assert!(oracle_fact_lines("test result: ok. 1 passed").is_empty());
+    }
+
+    #[test]
+    fn tracked_dirty_status_keeps_tracked_modifications_only() {
+        assert!(tracked_dirty_status("unknown").is_empty());
+        assert!(tracked_dirty_status("").is_empty());
+        assert_eq!(
+            tracked_dirty_status(" M runtime/src/lib.rs\nM  xtask/src/main.rs\n"),
+            vec![
+                " M runtime/src/lib.rs".to_owned(),
+                "M  xtask/src/main.rs".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_empty_digest() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     #[test]
