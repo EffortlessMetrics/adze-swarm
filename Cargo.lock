@@ -137,6 +137,7 @@ name = "adze-example"
 version = "0.10.0"
 dependencies = [
  "adze",
+ "adze-ir",
  "adze-tool",
  "toml 0.8.23",
 ]

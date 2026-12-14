@@ -216,8 +216,17 @@ impl BuildPipeline {
                             let helper = repeat.helper.0;
                             let recursive = repeat.recursive_alternative;
                             let empty = repeat.empty_alternative;
+                            // The owner's prepared slot names the producer-declared
+                            // entry helper. Left-recursion elimination can split
+                            // that entry from the self-recursive loop helper whose
+                            // rule list the ordinals index, so transport both.
+                            // A missing slot degrades to the untransformed shape
+                            // (entry == helper); validation then refuses the
+                            // descriptor, so this path does not need to panic.
+                            let entry = rhs.get(position).copied().unwrap_or(helper);
                             quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedRepeatCarrier {
-                                helper: #helper, recursive_alternative: #recursive, empty_alternative: #empty,
+                                entry: #entry, helper: #helper,
+                                recursive_alternative: #recursive, empty_alternative: #empty,
                             }))
                         }
                         None => quote::quote!(::core::option::Option::None),
