@@ -32,7 +32,7 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         production_map
     }
-    pub(super) fn generate_production_lhs_index(&self) -> Vec<TokenStream> {
+    pub(super) fn generate_production_lhs_index(&self) -> crate::Result<Vec<TokenStream>> {
         // Generate a dense array of LHS symbols in table index space, indexed by
         // production ID. Runtime reductions map encoded rule IDs through
         // PRODUCTION_ID_MAP and then index this array by that production ID.
@@ -55,12 +55,12 @@ impl<'a> AbiLanguageBuilder<'a> {
                 .symbol_to_index
                 .get(&rule.lhs)
                 .copied()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "LHS symbol {} not found in symbol_to_index for production {}",
-                        rule.lhs.0, rule.production_id.0
-                    );
-                });
+                .ok_or_else(|| {
+                    crate::TableGenError::InvalidTable(format!(
+                        "grammar '{}' rule LHS symbol {} (production {}) has no column in the parse-table symbol index: regenerate the table from the same grammar",
+                        self.grammar.name, rule.lhs.0, rule.production_id.0
+                    ))
+                })?;
 
             // Guard rail: production LHS must be a non-terminal column
             debug_assert!(
@@ -77,7 +77,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             }
         }
 
-        lhs_indices
+        Ok(lhs_indices)
     }
     pub(super) fn generate_ts_rules(&self) -> crate::Result<Vec<TokenStream>> {
         // Syntax facts cannot be stored in shareable metadata slots: two
@@ -209,5 +209,36 @@ mod tests {
             values.len(),
             "map length must match TS_RULES (rule) count for the decode-side rule-id index"
         );
+    }
+
+    /// A grammar/table skew (rule LHS with no table column) must fail closed.
+    ///
+    /// Codegen pairs a grammar with the table built from it, so every rule
+    /// LHS has a symbol-to-index column. When the pair is skewed, the old
+    /// `panic!` ("LHS symbol 9 not found in symbol_to_index for production
+    /// 0") aborted codegen; the fail-closed contract returns
+    /// [`crate::TableGenError::InvalidTable`] naming the LHS and production.
+    /// Part of the #879 panic-path sweep (Gate B6).
+    #[test]
+    fn test_production_lhs_index_skewed_pair_returns_structured_error() {
+        let mut grammar = Grammar::new("skewed".to_string());
+        // SymbolId(9) is outside the empty table's 0..4 identity index.
+        grammar.add_rule(rule(SymbolId(9), ProductionId(0)));
+
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        match builder.generate_production_lhs_index() {
+            Err(crate::TableGenError::InvalidTable(message)) => {
+                assert!(
+                    message.contains('9'),
+                    "error must name the missing LHS symbol: {message}"
+                );
+                assert!(
+                    message.contains("production 0"),
+                    "error must name the production slot: {message}"
+                );
+            }
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        }
     }
 }

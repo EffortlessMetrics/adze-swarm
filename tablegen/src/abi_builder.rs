@@ -171,7 +171,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         let public_symbol_map = self.generate_public_symbol_map();
         let primary_state_ids = self.generate_primary_state_ids();
         let production_id_map = self.generate_production_id_map();
-        let production_lhs_index = self.generate_production_lhs_index();
+        let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
         let variant_symbol_map = self.generate_variant_symbol_map();
         let (alias_map, alias_sequences) = self.generate_alias_tables();
@@ -1015,7 +1015,9 @@ mod tests {
 
         let table = crate::empty_table!(states: 2, terms: 1, nonterms: 1);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let lhs_index = builder.generate_production_lhs_index();
+        let lhs_index = builder
+            .generate_production_lhs_index()
+            .expect("matched grammar/table pair must index every LHS");
 
         // Every LHS must be ≥ token_count (non-terminal region)
         for (i, token) in lhs_index.iter().enumerate() {
