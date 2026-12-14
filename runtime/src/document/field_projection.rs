@@ -397,7 +397,18 @@ fn project_owner(
             // Zero occurrences is the empty carrier alone: it contributes no
             // target and no Empty/None occurrence. Otherwise walk only the
             // producer-declared recursive chain; the item child is opaque.
-            if selected.grammar_id() != repeat.helper {
+            // A `OneOrMore` base carrier holds exactly one item and emits
+            // it; zero targets stay impossible for that kind.
+            //
+            // The owner's prepared slot names the producer-declared entry
+            // helper. Left-recursion elimination can split that entry from the
+            // self-recursive loop helper, so the selected node may carry the
+            // entry identity while every inner carrier node carries the loop
+            // identity. Both are producer-certified; anything else is
+            // incomplete.
+            let entry = owner.rhs.get(field.position).map(|symbol| symbol.0);
+            let selected_id = selected.grammar_id().0;
+            if selected_id != repeat.helper.0 && Some(selected_id) != entry {
                 return Err(incomplete());
             }
             enum Work {
@@ -418,10 +429,14 @@ fn project_owner(
                     return Err(incomplete());
                 }
                 let carrier = document.tree().node(current).ok_or_else(incomplete)?;
-                if carrier.grammar_id() != repeat.helper
-                    || carrier.is_error()
-                    || carrier.is_missing()
-                {
+                if carrier.is_error() || carrier.is_missing() {
+                    return Err(incomplete());
+                }
+                // Only the selected node may carry the entry identity; the
+                // recursive chain below it must be the loop helper.
+                let is_entry =
+                    current == selected.node_id() && Some(carrier.grammar_id().0) == entry;
+                if carrier.grammar_id() != repeat.helper && !is_entry {
                     return Err(incomplete());
                 }
                 let carrier_children = carrier
@@ -440,12 +455,32 @@ fn project_owner(
                 }
                 match carrier_children.as_slice() {
                     [] => {}
+                    // Left-recursion-transformed loop: `loop -> item loop`.
+                    [item, tail]
+                        if tail.grammar_id() == repeat.helper
+                            && item.grammar_id() == field.target =>
+                    {
+                        work.push(Work::Visit(tail.node_id()));
+                        work.push(Work::Emit(item.node_id()));
+                    }
+                    // Untransformed loop: `helper -> helper item`.
                     [inner, item]
                         if inner.grammar_id() == repeat.helper
                             && item.grammar_id() == field.target =>
                     {
                         work.push(Work::Emit(item.node_id()));
                         work.push(Work::Visit(inner.node_id()));
+                    }
+                    // Pure entry wrapper before the unit rule is inlined:
+                    // `entry -> loop`.
+                    [inner] if is_entry && inner.grammar_id() == repeat.helper => {
+                        work.push(Work::Visit(inner.node_id()));
+                    }
+                    // `OneOrMore` base: a single item with no empty
+                    // occurrence. `ZeroOrMore` carriers only produce empty
+                    // or recursive nodes from their admitted alternatives.
+                    [item] if item.grammar_id() == field.target => {
+                        targets.push(item.node_id());
                     }
                     _ => return Err(incomplete()),
                 }

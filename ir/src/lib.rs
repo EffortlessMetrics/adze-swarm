@@ -643,30 +643,106 @@ impl Grammar {
         serde_json::from_str(data).map_err(GrammarError::ParseError)
     }
 
-    /// Helper to validate a symbol recursively
-    fn validate_symbol(&self, symbol: &Symbol) -> Result<(), GrammarError> {
+    /// Best-effort registered name for a symbol: the rule, token, or
+    /// external name a producer retained. Builders record referenced names
+    /// even when no rule defines them, so a typo'd reference often still
+    /// resolves to the author's intended spelling; hand-built grammars may
+    /// have no name at all.
+    fn symbol_name_hint(&self, id: SymbolId) -> Option<String> {
+        if let Some(name) = self.rule_names.get(&id) {
+            return Some(name.clone());
+        }
+        if let Some(token) = self.tokens.get(&id) {
+            return Some(token.name.clone());
+        }
+        self.externals
+            .iter()
+            .find(|ext| ext.symbol_id == id)
+            .map(|ext| ext.name.clone())
+    }
+
+    /// Build the context-rich error for a dangling rule/token reference.
+    /// Still fail-closed like [`GrammarError::UnresolvedSymbol`]; only the
+    /// diagnostic names the referencing rule and grammar.
+    fn unresolved_symbol_in_rule(
+        &self,
+        referencing_rule: SymbolId,
+        symbol: SymbolId,
+    ) -> GrammarError {
+        let rule_label = match self.symbol_name_hint(referencing_rule) {
+            Some(name) => format!("{referencing_rule} ('{name}')"),
+            None => format!("{referencing_rule}"),
+        };
+        let missing_label = match self.symbol_name_hint(symbol) {
+            Some(name) => format!("{symbol} ('{name}')"),
+            None => format!("{symbol}"),
+        };
+        let message = format!(
+            "Unresolved symbol reference {missing_label} in rule {rule_label} of grammar '{}': no rule or token defines it",
+            self.name
+        );
+        GrammarError::UnresolvedSymbolInRule {
+            symbol,
+            symbol_name: self.symbol_name_hint(symbol),
+            referencing_rule,
+            referencing_rule_name: self.symbol_name_hint(referencing_rule),
+            grammar: self.name.clone(),
+            message,
+        }
+    }
+
+    /// Build the context-rich error for a dangling external-token reference.
+    fn unresolved_external_in_rule(
+        &self,
+        referencing_rule: SymbolId,
+        symbol: SymbolId,
+    ) -> GrammarError {
+        let rule_label = match self.symbol_name_hint(referencing_rule) {
+            Some(name) => format!("{referencing_rule} ('{name}')"),
+            None => format!("{referencing_rule}"),
+        };
+        let message = format!(
+            "Unresolved external symbol reference {symbol} in rule {rule_label} of grammar '{}': no external scanner token defines it",
+            self.name
+        );
+        GrammarError::UnresolvedExternalSymbolInRule {
+            symbol,
+            referencing_rule,
+            referencing_rule_name: self.symbol_name_hint(referencing_rule),
+            grammar: self.name.clone(),
+            message,
+        }
+    }
+
+    /// Helper to validate a symbol recursively, attributing failures to the
+    /// referencing rule so the diagnostic names where the author must look.
+    fn validate_symbol_in_rule(
+        &self,
+        referencing_rule: SymbolId,
+        symbol: &Symbol,
+    ) -> Result<(), GrammarError> {
         match symbol {
             Symbol::Terminal(id) | Symbol::NonTerminal(id) => {
                 if !self.rules.contains_key(id) && !self.tokens.contains_key(id) {
-                    return Err(GrammarError::UnresolvedSymbol(*id));
+                    return Err(self.unresolved_symbol_in_rule(referencing_rule, *id));
                 }
             }
             Symbol::External(id) => {
                 if !self.externals.iter().any(|ext| ext.symbol_id == *id) {
-                    return Err(GrammarError::UnresolvedExternalSymbol(*id));
+                    return Err(self.unresolved_external_in_rule(referencing_rule, *id));
                 }
             }
             Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
-                self.validate_symbol(inner)?;
+                self.validate_symbol_in_rule(referencing_rule, inner)?;
             }
             Symbol::Choice(choices) => {
                 for s in choices {
-                    self.validate_symbol(s)?;
+                    self.validate_symbol_in_rule(referencing_rule, s)?;
                 }
             }
             Symbol::Sequence(seq) => {
                 for s in seq {
-                    self.validate_symbol(s)?;
+                    self.validate_symbol_in_rule(referencing_rule, s)?;
                 }
             }
             Symbol::Epsilon => {}
@@ -720,7 +796,7 @@ impl Grammar {
         // Validate symbol references
         for rule in self.all_rules() {
             for symbol in &rule.rhs {
-                self.validate_symbol(symbol)?;
+                self.validate_symbol_in_rule(rule.lhs, symbol)?;
             }
         }
 
@@ -1240,6 +1316,7 @@ impl Grammar {
                                         source_rhs_position: source_position,
                                         lowered_rhs_position,
                                         field,
+                                        entry_helper: aux_id,
                                         helper: aux_id,
                                         item: (*inner).clone(),
                                         kind: RepeatKind::ZeroOrMore,
@@ -1295,6 +1372,7 @@ impl Grammar {
                                         source_rhs_position: source_position,
                                         lowered_rhs_position,
                                         field,
+                                        entry_helper: aux_id,
                                         helper: aux_id,
                                         item: (*inner).clone(),
                                         kind: RepeatKind::OneOrMore,
@@ -1485,9 +1563,51 @@ pub enum GrammarError {
     #[error("Unresolved symbol reference: {0}")]
     UnresolvedSymbol(SymbolId),
 
+    /// Unresolved symbol referenced by a rule, naming the referencing rule
+    /// and grammar so an author can locate the mistake (#1130).
+    ///
+    /// Carries the same fail-closed semantics as [`GrammarError::UnresolvedSymbol`];
+    /// only the diagnostic content is richer. Source spans are not carried:
+    /// [`Rule`](crate::Rule) retains no source location, so file/line
+    /// resolution needs a wider IR change (tracked follow-up).
+    #[error("{message}")]
+    UnresolvedSymbolInRule {
+        /// The referenced symbol that no rule or token defines.
+        symbol: SymbolId,
+        /// Best-effort recorded name of the missing symbol, when the
+        /// producer retained one (e.g. a typo'd reference name).
+        symbol_name: Option<String>,
+        /// LHS of the rule containing the dangling reference.
+        referencing_rule: SymbolId,
+        /// Registered name of the referencing rule, when known.
+        referencing_rule_name: Option<String>,
+        /// Grammar that failed validation.
+        grammar: String,
+        /// Preformatted actionable diagnostic.
+        message: String,
+    },
+
     /// Unresolved external symbol reference
     #[error("Unresolved external symbol reference: {0}")]
     UnresolvedExternalSymbol(SymbolId),
+
+    /// Unresolved external token referenced by a rule, naming the
+    /// referencing rule and grammar (#1130). Same fail-closed semantics as
+    /// [`GrammarError::UnresolvedExternalSymbol`]; spans are not carried
+    /// (see [`GrammarError::UnresolvedSymbolInRule`]).
+    #[error("{message}")]
+    UnresolvedExternalSymbolInRule {
+        /// The referenced external symbol that no external token defines.
+        symbol: SymbolId,
+        /// LHS of the rule containing the dangling reference.
+        referencing_rule: SymbolId,
+        /// Registered name of the referencing rule, when known.
+        referencing_rule_name: Option<String>,
+        /// Grammar that failed validation.
+        grammar: String,
+        /// Preformatted actionable diagnostic.
+        message: String,
+    },
 
     /// Rules sharing one production slot carry conflicting field/alias metadata
     #[error(
@@ -1770,7 +1890,16 @@ mod tests {
         assert!(grammar.validate().is_err());
 
         match grammar.validate() {
-            Err(GrammarError::UnresolvedSymbol(SymbolId(999))) => {}
+            Err(GrammarError::UnresolvedSymbolInRule {
+                symbol,
+                referencing_rule,
+                grammar,
+                ..
+            }) => {
+                assert_eq!(symbol, SymbolId(999));
+                assert_eq!(referencing_rule, SymbolId(0));
+                assert_eq!(grammar, "test");
+            }
             _ => panic!("Expected unresolved symbol error"),
         }
     }
@@ -1794,7 +1923,16 @@ mod tests {
         assert!(grammar.validate().is_err());
 
         match grammar.validate() {
-            Err(GrammarError::UnresolvedExternalSymbol(SymbolId(999))) => {}
+            Err(GrammarError::UnresolvedExternalSymbolInRule {
+                symbol,
+                referencing_rule,
+                grammar,
+                ..
+            }) => {
+                assert_eq!(symbol, SymbolId(999));
+                assert_eq!(referencing_rule, SymbolId(0));
+                assert_eq!(grammar, "test");
+            }
             _ => panic!("Expected unresolved external symbol error"),
         }
     }

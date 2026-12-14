@@ -912,10 +912,8 @@ mod tests {
                     FromB(FromB),
                 }
 
-                #[adze::language]
                 pub struct FromA(#[adze::leaf(text = "x")] ());
 
-                #[adze::language]
                 pub struct FromB(#[adze::leaf(text = "x")] ());
             }
         } {

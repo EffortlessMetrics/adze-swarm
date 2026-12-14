@@ -54,7 +54,6 @@ pub mod csv {
         pub cells: Vec<Cell>,
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct Cell {
         // NOTE: the generated lexer lowers only a fixed pattern subset
@@ -99,7 +98,6 @@ pub mod config {
         _close: (),
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct HostField {
         #[adze::leaf(text = "host")]
@@ -109,7 +107,6 @@ pub mod config {
         pub name: Identifier,
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct PortField {
         #[adze::leaf(text = "port")]
@@ -119,14 +116,12 @@ pub mod config {
         pub value: PortNumber,
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct PortNumber {
         #[adze::leaf(pattern = r"\d+", try_transform = |v: &str| v.parse::<i64>())]
         pub value: i64,
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct DebugFlag {
         #[adze::leaf(text = "debug")]
@@ -138,7 +133,6 @@ pub mod config {
         _comma: (),
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct TagsClause {
         #[adze::leaf(text = "tags")]
@@ -157,28 +151,24 @@ pub mod config {
         _close: (),
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub enum Bool {
         True(TrueKw),
         False(FalseKw),
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct TrueKw {
         #[adze::leaf(text = "true")]
         _t: (),
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct FalseKw {
         #[adze::leaf(text = "false")]
         _f: (),
     }
 
-    #[adze::language]
     #[derive(Debug, PartialEq)]
     pub struct Identifier {
         #[adze::word]

@@ -19,6 +19,12 @@ pub enum RepeatKind {
     OneOrMore,
 }
 
+fn legacy_entry_helper() -> SymbolId {
+    // Sentinel for legacy serialized origins, which had a single helper;
+    // the effective entry helper for those is `helper` (see the accessor).
+    SymbolId(0)
+}
+
 /// Read-only facts recorded by one normalization invocation. All IDs and slots
 /// are local to that invocation, not a grammar identity or a selected reduction.
 /// Normalization also retains these records on the grammar
@@ -45,6 +51,10 @@ pub struct RepeatFieldOrigin {
     pub(super) source_rhs_position: usize,
     pub(super) lowered_rhs_position: usize,
     pub(super) field: FieldId,
+    /// Missing in legacy serialized origins; the accessor then reports
+    /// `helper`, which is the only helper those origins could record.
+    #[serde(default = "legacy_entry_helper")]
+    pub(super) entry_helper: SymbolId,
     pub(super) helper: SymbolId,
     pub(super) item: Symbol,
     /// Missing in legacy serialized origins; defaults to `ZeroOrMore`,
@@ -72,7 +82,18 @@ impl RepeatFieldOrigin {
     pub fn field(&self) -> FieldId {
         self.field
     }
-    /// Helper actually allocated at this site.
+    /// Helper the owner's lowered RHS points at. Equals [`Self::helper`]
+    /// until left-recursion elimination splits entry from the loop helper.
+    pub fn entry_helper(&self) -> SymbolId {
+        if self.entry_helper.0 == 0 {
+            self.helper
+        } else {
+            self.entry_helper
+        }
+    }
+    /// Helper holding the recursive and base alternatives. When it differs
+    /// from [`Self::entry_helper`], its recursive alternative is
+    /// `item helper` (item-first); otherwise it is `helper item`.
     pub fn helper(&self) -> SymbolId {
         self.helper
     }
@@ -125,13 +146,15 @@ impl RepeatFieldOrigin {
         &mut self,
         mapping: &std::collections::HashMap<SymbolId, SymbolId>,
     ) -> bool {
-        let (Some(&owner), Some(&helper)) = (
+        let (Some(&owner), Some(&entry), Some(&helper)) = (
             mapping.get(&self.source_rule.owner),
+            mapping.get(&self.entry_helper()),
             mapping.get(&self.helper),
         ) else {
             return false;
         };
         self.source_rule.owner = owner;
+        self.entry_helper = entry;
         self.helper = helper;
         match &mut self.item {
             Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
@@ -157,8 +180,9 @@ pub fn remap_repeat_field_origins(
     old_to_new: &HashMap<SymbolId, SymbolId>,
 ) {
     origins.retain_mut(|origin| {
-        let (Some(&owner), Some(&helper)) = (
+        let (Some(&owner), Some(&entry), Some(&helper)) = (
             old_to_new.get(&origin.source_rule.owner),
+            old_to_new.get(&origin.entry_helper()),
             old_to_new.get(&origin.helper),
         ) else {
             return false;
@@ -170,6 +194,7 @@ pub fn remap_repeat_field_origins(
             return false;
         }
         origin.source_rule.owner = owner;
+        origin.entry_helper = entry;
         origin.helper = helper;
         crate::compiler_identity::remap_origin_symbol(&mut origin.item, old_to_new);
         true

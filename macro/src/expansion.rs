@@ -602,28 +602,38 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
         )
     })?;
 
-    let root_type = new_contents
-        .iter()
-        .find_map(|item| match item {
+    let mut language_roots: Vec<(&Ident, &Attribute)> = Vec::new();
+    for item in &new_contents {
+        let (ident, attrs) = match item {
             Item::Enum(ItemEnum { ident, attrs, .. })
-            | Item::Struct(ItemStruct { ident, attrs, .. }) => {
-                if attrs
-                    .iter()
-                    .any(|attr| attr.path() == &syn::parse_quote!(adze::language))
-                {
-                    Some(ident.clone())
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        })
-        .ok_or_else(|| {
-            syn::Error::new(
+            | Item::Struct(ItemStruct { ident, attrs, .. }) => (ident, attrs),
+            _ => continue,
+        };
+        if let Some(language) = attrs
+            .iter()
+            .find(|attr| attr.path() == &syn::parse_quote!(adze::language))
+        {
+            language_roots.push((ident, language));
+        }
+    }
+    let root_type = match language_roots.as_slice() {
+        [] => {
+            return Err(syn::Error::new(
                 Span::call_site(),
                 "Each parser must have the root type annotated with `#[adze::language]`",
-            )
-        })?;
+            ));
+        }
+        [(ident, _)] => (*ident).clone(),
+        [(first, _), (second, language), ..] => {
+            return Err(syn::Error::new_spanned(
+                language,
+                format!(
+                    "duplicate `#[adze::language]` on `{second}`; `{first}` is already the grammar root. \
+                     Annotate only one type as the parse entry point"
+                ),
+            ));
+        }
+    };
 
     validate_leaf_attrs(&new_contents)?;
     let extraction_mode = if grammar_uses_try_transform(&new_contents) {

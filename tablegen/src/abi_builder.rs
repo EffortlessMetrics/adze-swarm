@@ -171,10 +171,10 @@ impl<'a> AbiLanguageBuilder<'a> {
         let public_symbol_map = self.generate_public_symbol_map();
         let primary_state_ids = self.generate_primary_state_ids();
         let production_id_map = self.generate_production_id_map();
-        let production_lhs_index = self.generate_production_lhs_index();
+        let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
         let variant_symbol_map = self.generate_variant_symbol_map();
-        let (alias_map, alias_sequences) = self.generate_alias_tables();
+        let (alias_map, alias_sequences) = self.generate_alias_tables()?;
 
         // Build conditional fragments via the SRP-decomposed helpers.
         let (external_scanner_code, external_scanner_struct) = self.build_external_scanner_pieces();
@@ -526,7 +526,14 @@ mod tests {
             production_id: ProductionId(0),
         });
 
-        let table = crate::empty_table!(states: 1, terms: 2, nonterms: 2);
+        let mut table = crate::empty_table!(states: 1, terms: 2, nonterms: 2);
+        // Codegen pairs a grammar with the table built from it, so every rule
+        // LHS owns a symbol column (`glr-core::build_symbol_index`). Model
+        // that pair instead of relying on the removed raw-SymbolId fallback.
+        table.symbol_to_index.insert(s, 4);
+        table.symbol_to_index.insert(a, 5);
+        table.nonterminal_to_index.insert(s, 4);
+        table.nonterminal_to_index.insert(a, 5);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
         let map = builder.generate_production_id_map();
         let values: Vec<u16> = map.iter().map(token_stream_u16).collect();
@@ -1015,7 +1022,9 @@ mod tests {
 
         let table = crate::empty_table!(states: 2, terms: 1, nonterms: 1);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let lhs_index = builder.generate_production_lhs_index();
+        let lhs_index = builder
+            .generate_production_lhs_index()
+            .expect("matched grammar/table pair must index every LHS");
 
         // Every LHS must be ≥ token_count (non-terminal region)
         for (i, token) in lhs_index.iter().enumerate() {

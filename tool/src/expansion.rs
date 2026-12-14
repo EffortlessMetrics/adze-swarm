@@ -971,29 +971,41 @@ pub fn generate_grammar(module: &ItemMod) -> ToolResult<Value> {
         )
     })?;
 
-    let root_type = contents
-        .iter()
-        .find_map(|item| match item {
+    let mut language_roots: Vec<(&syn::Ident, &syn::Attribute)> = Vec::new();
+    for item in contents.iter() {
+        let (ident, attrs) = match item {
             Item::Enum(ItemEnum { ident, attrs, .. })
-            | Item::Struct(ItemStruct { ident, attrs, .. }) => {
-                if attrs
-                    .iter()
-                    .any(|attr| attr.path() == &syn::parse_quote!(adze::language))
-                {
-                    Some(ident.clone())
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        })
-        .ok_or_else(|| {
-            syn::Error::new_spanned(
+            | Item::Struct(ItemStruct { ident, attrs, .. }) => (ident, attrs),
+            _ => continue,
+        };
+        if let Some(language) = attrs
+            .iter()
+            .find(|attr| attr.path() == &syn::parse_quote!(adze::language))
+        {
+            language_roots.push((ident, language));
+        }
+    }
+    let root_type = match language_roots.as_slice() {
+        [] => {
+            return Err(syn::Error::new_spanned(
                 module,
                 "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point",
             )
-        })?
-        .to_string();
+            .into());
+        }
+        [(ident, _)] => (*ident).clone(),
+        [(first, _), (second, language), ..] => {
+            return Err(syn::Error::new_spanned(
+                language,
+                format!(
+                    "duplicate `#[adze::language]` on `{second}`; `{first}` is already the grammar root. \
+                     Annotate only one type as the parse entry point"
+                ),
+            )
+            .into());
+        }
+    }
+    .to_string();
 
     // Insert source_file rule that references the root type
     rules_map.insert(
@@ -1257,5 +1269,86 @@ mod tests {
             }
         };
         expect_syn_error(&m, "annotated with `#[adze::language]`");
+    }
+
+    fn expect_duplicate_root_error(module: &syn::ItemMod, first: &str, second: &str) {
+        match generate_grammar(module) {
+            Err(ToolError::SynError { syn_error }) => {
+                let message = syn_error.to_string();
+                for fact in [
+                    "duplicate",
+                    "#[adze::language]",
+                    first,
+                    second,
+                    "parse entry point",
+                ] {
+                    assert!(
+                        message.contains(fact),
+                        "duplicate-root diagnostic must name both roots, got: {message}"
+                    );
+                }
+            }
+            Err(other) => panic!("expected a spanned syntax error, got: {other}"),
+            Ok(_) => panic!("duplicate language roots unexpectedly expanded without error"),
+        }
+    }
+
+    #[test]
+    fn test_generate_grammar_rejects_duplicate_language_roots() {
+        let m: syn::ItemMod = parse_quote! {
+            #[adze::grammar("test")]
+            mod grammar {
+                #[adze::language]
+                pub struct First {
+                    #[adze::leaf(text = "a")]
+                    a: (),
+                }
+                #[adze::language]
+                pub struct Second {
+                    #[adze::leaf(text = "b")]
+                    b: (),
+                }
+            }
+        };
+        expect_duplicate_root_error(&m, "First", "Second");
+    }
+
+    #[test]
+    fn test_generate_grammar_rejects_duplicate_language_roots_across_enum_and_struct() {
+        let m: syn::ItemMod = parse_quote! {
+            #[adze::grammar("test")]
+            mod grammar {
+                #[adze::language]
+                pub struct First {
+                    #[adze::leaf(text = "a")]
+                    a: (),
+                }
+                #[adze::language]
+                pub enum Second {
+                    Value(u16),
+                }
+            }
+        };
+        expect_duplicate_root_error(&m, "First", "Second");
+    }
+
+    #[test]
+    fn test_generate_grammar_accepts_single_language_root() {
+        let m: syn::ItemMod = parse_quote! {
+            #[adze::grammar("test")]
+            mod grammar {
+                #[adze::language]
+                pub struct Only {
+                    #[adze::leaf(text = "a")]
+                    a: (),
+                }
+            }
+        };
+        let grammar = generate_grammar(&m).expect("one language root is valid");
+        assert_eq!(
+            grammar["start_symbol"].as_str(),
+            Some("Only"),
+            "single root must remain the start symbol"
+        );
     }
 }

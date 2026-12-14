@@ -137,5 +137,67 @@ class Projection(unittest.TestCase):
                 ledger.project(ledger.ROOT, {"artifact": [bad]})
 
 
+class RequirementBlocks(unittest.TestCase):
+    """Exact fixture check for the first #917 requirement block.
+
+    Mirrors the pinned cargo-allow 0.2.0 current-v2 contract (see
+    docs/reference/SPEC_SYSTEM.md): one ``toml cargo-allow-requirements``
+    block per spec, schema_version 1.0, spec-qualified IDs derived as
+    ``<ADZE-SPEC-ID>#<local-id>``, generation >= 1, normative status only,
+    and no mutable Git/CI/session state. The pinned ``check``/``explain``
+    doc-artifacts graph does not yet surface requirement blocks, so this
+    check keeps the block honest until that graph exposure lands.
+    """
+
+    SPEC = "docs/specs/ADZE-SPEC-0003-canonical-parse-document.md"
+    DOCUMENT_ID = "ADZE-SPEC-0003"
+    EXPECTED = {
+        "canonical-parse-product": "All native and compatibility views must derive from AdzeDocument.",
+        "parse-document-diagnostics": "Syntax errors, recovery, missing nodes, bad tokens, and ambiguity usually produce a document with diagnostics, and infrastructure failures are separate.",
+        "document-local-ids": "NodeId, token IDs, diagnostic IDs, and ambiguity IDs are local to a document and are not stable across reparses unless an explicit incremental mapping says otherwise.",
+    }
+    ALLOWED_FIELDS = {"id", "generation", "status", "statement", "claim_class"}
+    NORMATIVE_STATUSES = {
+        "draft", "accepted", "deferred", "superseded", "rejected",
+        "removed_with_replacement",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        text = (ledger.ROOT / cls.SPEC).read_text(encoding="utf-8")
+        fence = "```toml cargo-allow-requirements"
+        starts = [i for i, line in enumerate(text.splitlines())
+                  if line.strip() == fence]
+        if len(starts) != 1:
+            raise AssertionError(f"expected exactly one requirement block, found {len(starts)}")
+        lines = text.splitlines()
+        end = next(i for i in range(starts[0] + 1, len(lines))
+                   if lines[i].strip() == "```")
+        cls.block = tomllib.loads("\n".join(lines[starts[0] + 1:end]))
+
+    def test_block_schema_and_exact_requirements(self):
+        self.assertEqual("1.0", self.block["schema_version"])
+        requirements = self.block["requirement"]
+        self.assertEqual(set(self.EXPECTED), {r["id"] for r in requirements})
+        qualified = {f"{self.DOCUMENT_ID}#{r['id']}" for r in requirements}
+        self.assertEqual(len(requirements), len(qualified))
+        for requirement in requirements:
+            with self.subTest(requirement=requirement["id"]):
+                self.assertEqual(self.ALLOWED_FIELDS, set(requirement))
+                self.assertEqual(1, requirement["generation"])
+                self.assertIn(requirement["status"], self.NORMATIVE_STATUSES)
+                self.assertEqual("accepted", requirement["status"])
+                self.assertEqual("runtime_behavior", requirement["claim_class"])
+                self.assertEqual(
+                    self.EXPECTED[requirement["id"]], requirement["statement"])
+
+    def test_only_this_spec_carries_a_requirement_block_yet(self):
+        carriers = [
+            path.name for path in sorted((ledger.ROOT / "docs/specs").glob("*.md"))
+            if "```toml cargo-allow-requirements" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual([Path(self.SPEC).name], carriers)
+
+
 if __name__ == "__main__":
     unittest.main()
