@@ -27,9 +27,14 @@ pub mod ir_repeat {
     include!(concat!(env!("OUT_DIR"), "/ir_repeat.rs"));
 }
 
+pub mod ir_repeat_one {
+    const GRAMMAR_NAME: &str = "occurrence_ir_repeat_one_baseline";
+    include!(concat!(env!("OUT_DIR"), "/ir_repeat_one.rs"));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ir_repeat, nullable};
+    use super::{ir_repeat, ir_repeat_one, nullable};
     use adze::document::{AdzeDocument, NodeId, ParseOutcome};
     use adze::generated_identity::NativeLanguageIdentityV1;
     use adze::generated_schema::GeneratedLanguageDescriptorV2;
@@ -131,6 +136,88 @@ mod tests {
         // empty repeat above which yields no occurrence at all.
         let direct = nullable::parse("1,").expect("retained nullable typed input");
         assert_eq!(number_values(&direct), [(Some(1), (0, 1)), (None, (2, 2))]);
+    }
+
+    #[test]
+    fn test_repeat_one_values_and_spans_match_physical_letters() {
+        // Independent oracle: the declared letter identity (grammar 1) with
+        // literal texts and byte ranges, without calling field projection.
+        let cases: &[(&str, &[(&str, (usize, usize))])] = &[
+            ("[a]", &[("a", (1, 2))]),
+            ("[abc]", &[("a", (1, 2)), ("b", (2, 3)), ("c", (3, 4))]),
+        ];
+        for (source, expected) in cases {
+            let document = ir_repeat_one::parse_document(source).expect("valid explicit IR input");
+            assert_complete(&document, source);
+            let actual: Vec<_> = (0..document.tree().node_count())
+                .map(|index| document.tree().node(NodeId::new(index)).unwrap())
+                .filter(|node| node.grammar_id().0 == 1)
+                .map(|node| {
+                    let bytes = node.byte_range();
+                    let points = node.point_range();
+                    assert_eq!((points.start.row, points.end.row), (0, 0));
+                    assert_eq!(points.start.column as usize, bytes.start);
+                    assert_eq!(points.end.column as usize, bytes.end);
+                    (node.utf8_text().unwrap(), (bytes.start, bytes.end))
+                })
+                .collect();
+            assert_eq!(actual.as_slice(), *expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_repeat_one_projection_one_several_node_ids_order_and_ranges() {
+        // Independent oracle: item nodes (grammar 11) found by scanning the
+        // physical tree, with their literal texts and byte ranges. The
+        // projection must return exactly those NodeIds, in source order.
+        // The base alternative holds exactly one item, so one target is the
+        // minimum; zero stays impossible.
+        for source in ["[a]", "[abc]"] {
+            let document = ir_repeat_one::parse_document(source).expect("valid explicit IR input");
+            assert_complete(&document, source);
+            let expected: Vec<_> = (0..document.tree().node_count())
+                .map(|index| document.tree().node(NodeId::new(index)).unwrap())
+                .filter(|node| node.grammar_id().0 == 11)
+                .map(|node| {
+                    (
+                        node.node_id(),
+                        node.utf8_text().unwrap().to_owned(),
+                        node.byte_range(),
+                    )
+                })
+                .collect();
+            assert!(!expected.is_empty(), "one/several inputs hold items");
+            let root = document.tree().root().node_id();
+            assert_eq!(document.validate_fields_strict_at(root), Ok(()));
+            let view = document
+                .field_projection_view(root, &["items"])
+                .expect("repeat-one owner must have a checked projection");
+            let actual: Vec<_> = view
+                .nodes("items")
+                .map(|target| {
+                    let node = document.tree().node(target.node_id()).unwrap();
+                    // Opaque named target: the item node itself, never its
+                    // letter child (grammar 1).
+                    assert_eq!(node.grammar_id().0, 11);
+                    (
+                        target.node_id(),
+                        node.utf8_text().unwrap().to_owned(),
+                        node.byte_range(),
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected, "{source:?}");
+        }
+        // Zero occurrences are impossible for `OneOrMore`: the empty input
+        // cannot parse Complete, and a failed document reports explicit
+        // Incomplete instead of a silent empty projection.
+        let failed =
+            ir_repeat_one::parse_document("[]").expect("a failed parse still yields a document");
+        assert_ne!(failed.outcome(), ParseOutcome::Complete);
+        assert!(!failed.diagnostics().is_empty());
+        let owner = failed.tree().root().node_id();
+        assert!(failed.validate_fields_strict_at(owner).is_err());
+        assert!(failed.field_projection_view(owner, &["items"]).is_err());
     }
 
     #[test]
@@ -313,6 +400,10 @@ mod tests {
             let document = ir_repeat::parse_document(source).unwrap();
             cases.push(physical_record("explicit_ir_repeat", source, &document));
         }
+        for source in ["[a]", "[abc]"] {
+            let document = ir_repeat_one::parse_document(source).unwrap();
+            cases.push(physical_record("explicit_ir_repeat_one", source, &document));
+        }
         for source in ["", "1", "1, 2", "1,", "1,, 2", "1,, 2,"] {
             let document = nullable::parse_document(source).unwrap();
             cases.push(physical_record("annotated_nullable", source, &document));
@@ -328,6 +419,10 @@ mod tests {
             "origin_inputs": origin_inputs,
             "explicit_ir_descriptor": descriptor_record(
                 &ir_repeat::LANGUAGE_DESCRIPTOR_V2, &ir_repeat::START_IDENTITY,
+            ),
+            "repeat_one_descriptor": descriptor_record(
+                &ir_repeat_one::LANGUAGE_DESCRIPTOR_V2,
+                &ir_repeat_one::START_IDENTITY,
             ),
             "annotated_descriptor": descriptor_record(
                 &nullable::LANGUAGE_DESCRIPTOR_V2, &nullable::START_IDENTITY,
