@@ -454,3 +454,392 @@ fn test_reviewed_legacy_build_receipt_still_matches_its_actual_source() {
     assert_eq!(report["matched"], 1);
     assert_eq!(report["stale_entries"].as_array().unwrap().len(), 0);
 }
+
+// ---------- production debt ceiling (#867) ----------
+
+/// Minimal valid ceiling ledger for fixtures.
+fn ceiling_ledger(
+    expires: &str,
+    total: usize,
+    files: usize,
+    by_family: &str,
+    rows: &str,
+) -> String {
+    format!(
+        "schema_version = \"1.0\"\n\
+         policy = \"no-panic-production-ceiling\"\n\
+         owner = \"test\"\n\
+         audited_at = \"2026-01-01\"\n\
+         audited_head = \"fixture\"\n\
+         expires = \"{expires}\"\n\
+         \n[baseline]\n\
+         total = {total}\n\
+         files = {files}\n\
+         by_family = {{ {by_family} }}\n\
+         \n{rows}"
+    )
+}
+
+fn ceiling_row(path: &str, counts: &str) -> String {
+    format!("[[file]]\npath = \"{path}\"\ncounts = {{ {counts} }}\n\n")
+}
+
+fn write_ceiling(dir: &Path, body: &str) {
+    std::fs::write(dir.join("policy/no-panic-production-ceiling.toml"), body).unwrap();
+}
+
+#[test]
+fn test_ceiling_mode_passes_at_the_audited_baseline() {
+    let dir = fixture_root("ceiling-baseline");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            1,
+            1,
+            "unwrap = 1",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 1"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(output.status.success(), "baseline must pass: {text}");
+    let report = report_json(&dir);
+    assert_eq!(report["ceiling"]["ceiling_total"], 1);
+    assert_eq!(report["ceiling"]["observed_total"], 1);
+    assert_eq!(report["ceiling"]["reductions"], 0);
+    assert_eq!(
+        report["ceiling"]["over_ceiling"].as_array().unwrap().len(),
+        0
+    );
+}
+
+#[test]
+fn test_ceiling_mode_fails_on_new_production_finding_in_an_existing_file() {
+    let dir = fixture_root("ceiling-increase");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn first(x: Option<i32>) -> i32 { x.unwrap() }\npub fn second(y: Option<i32>) -> i32 { y.unwrap() }\n",
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            1,
+            1,
+            "unwrap = 1",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 1"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(!output.status.success(), "increase must fail: {text}");
+    assert!(
+        text.contains("above the audited ceiling"),
+        "failure must name the ceiling: {text}"
+    );
+    assert!(
+        text.contains("runtime/src/lib.rs [unwrap]: 1 -> 2"),
+        "{text}"
+    );
+    // The breach lists candidate call sites for review.
+    assert!(text.contains("candidate line"), "{text}");
+
+    let report = report_json(&dir);
+    let breaches = report["ceiling"]["over_ceiling"].as_array().unwrap();
+    assert_eq!(breaches.len(), 1);
+    assert_eq!(breaches[0]["ceiling"], 1);
+    assert_eq!(breaches[0]["observed"], 2);
+    assert_eq!(breaches[0]["candidates"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn test_ceiling_mode_fails_on_new_production_file() {
+    let dir = fixture_root("ceiling-new-file");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    write_file(
+        &dir,
+        "runtime/src/added.rs",
+        "pub fn g(y: Option<i32>) -> i32 { y.unwrap() }\n",
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            1,
+            1,
+            "unwrap = 1",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 1"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    assert!(!output.status.success(), "new file must fail");
+    let report = report_json(&dir);
+    let breaches = report["ceiling"]["over_ceiling"].as_array().unwrap();
+    assert_eq!(breaches.len(), 1);
+    assert_eq!(breaches[0]["path"], "runtime/src/added.rs");
+    assert_eq!(breaches[0]["ceiling"], 0);
+}
+
+#[test]
+fn test_ceiling_mode_allows_and_reports_reductions() {
+    let dir = fixture_root("ceiling-reduction");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            3,
+            1,
+            "unwrap = 3",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 3"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(output.status.success(), "burn-down must pass: {text}");
+    let report = report_json(&dir);
+    assert_eq!(report["ceiling"]["observed_total"], 1);
+    assert_eq!(report["ceiling"]["reductions"], 1);
+}
+
+#[test]
+fn test_ceiling_mode_ignores_test_only_and_dev_only_debt() {
+    let dir = fixture_root("ceiling-scopes");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    write_file(
+        &dir,
+        "runtime/tests/it.rs",
+        "fn a(x: Option<i32>) { let _ = x.unwrap(); }\nfn b(y: Option<i32>) { let _ = y.unwrap(); }\n",
+    );
+    write_file(
+        &dir,
+        "tooling/src/main.rs",
+        "fn main() { let x: Option<i32> = None; let _ = x.unwrap(); }\n",
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            1,
+            1,
+            "unwrap = 1",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 1"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(
+        output.status.success(),
+        "test-only and dev-only debt must stay advisory: {text}"
+    );
+    let report = report_json(&dir);
+    assert_eq!(report["ceiling"]["observed_total"], 1);
+    assert_eq!(report["test_only_findings"], 2);
+    assert_eq!(report["out_of_scope_findings"], 1);
+}
+
+#[test]
+fn test_ceiling_mode_missing_ledger_fails_closed() {
+    let dir = fixture_root("ceiling-missing");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(!output.status.success(), "missing ledger must fail: {text}");
+    assert!(
+        text.contains("missing audited production ceiling ledger"),
+        "{text}"
+    );
+    assert!(
+        report_json(&dir)["ceiling_error"]
+            .as_str()
+            .unwrap()
+            .contains("missing audited production ceiling ledger")
+    );
+}
+
+#[test]
+fn test_ceiling_mode_expired_ledger_fails() {
+    let dir = fixture_root("ceiling-expired");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2026-02-01",
+            1,
+            1,
+            "unwrap = 1",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 1"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(!output.status.success(), "expired ledger must fail: {text}");
+    assert!(text.contains("expired on 2026-02-01"), "{text}");
+}
+
+#[test]
+fn test_ceiling_mode_rejects_an_inconsistent_total() {
+    let dir = fixture_root("ceiling-inconsistent");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            5,
+            1,
+            "unwrap = 1",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 1"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(
+        !output.status.success(),
+        "inconsistent ledger must fail: {text}"
+    );
+    assert!(text.contains("does not match the row sum"), "{text}");
+}
+
+#[test]
+fn test_ceiling_mode_enforces_receipt_freshness() {
+    let dir = fixture_root("ceiling-receipt-freshness");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn covered(x: Option<i32>) -> i32 { x.unwrap() }\npub fn open(y: Option<i32>) -> i32 { y.unwrap() }\n",
+    );
+    write_allowlist(
+        &dir,
+        &format!(
+            "schema_version = \"0.3\"\n{}",
+            allow_entry("panic-0001", "covered", "x", "2000-01-01")
+        ),
+    );
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            1,
+            1,
+            "unwrap = 1",
+            &ceiling_row("runtime/src/lib.rs", "unwrap = 1"),
+        ),
+    );
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(
+        !output.status.success(),
+        "expired receipt must fail ceiling mode: {text}"
+    );
+    assert!(text.contains("expired receipt(s)"), "{text}");
+}
+
+#[test]
+fn test_generate_ceiling_writes_a_verified_ledger_and_refuses_broken_scans() {
+    let dir = fixture_root("ceiling-generate");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("generate-no-panic-ceiling")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", combined(&output));
+    let ledger = std::fs::read_to_string(dir.join("policy/no-panic-production-ceiling.toml"))
+        .expect("ledger must be written");
+    assert!(ledger.contains("total = 1"), "{ledger}");
+    assert!(ledger.contains("policy = \"no-panic-production-ceiling\""));
+
+    let output = run(&dir, "blocking-ceiling");
+    assert!(
+        output.status.success(),
+        "generated ledger must verify: {}",
+        combined(&output)
+    );
+
+    // A broken scan must not authorize a ledger.
+    std::fs::remove_file(dir.join("policy/no-panic-production-ceiling.toml")).unwrap();
+    write_file(&dir, "runtime/src/broken.rs", "fn broken( {\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("generate-no-panic-ceiling")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", combined(&output));
+    assert!(
+        combined(&output).contains("unreadable/unparseable"),
+        "{}",
+        combined(&output)
+    );
+    assert!(!dir.join("policy/no-panic-production-ceiling.toml").exists());
+}
+
+#[test]
+fn test_ceiling_mode_accepts_a_zero_debt_ledger_and_fails_on_the_first_new_finding() {
+    let dir = fixture_root("ceiling-zero");
+    write_file(&dir, "runtime/src/lib.rs", "pub fn clean() {}\n");
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(
+        output.status.success(),
+        "a fully burned-down ceiling must stay valid: {text}"
+    );
+
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    let output = run(&dir, "blocking-ceiling");
+    assert!(
+        !output.status.success(),
+        "the first production finding must exceed a zero ceiling"
+    );
+    assert_eq!(report_json(&dir)["ceiling"]["observed_total"], 1);
+}

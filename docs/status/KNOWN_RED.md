@@ -38,6 +38,12 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
 - `cargo clippy` (supported crates, `-D warnings`)
 - `cargo test` (supported crates: lib, tests, bins)
 - `adze-glr-core` doctests with `serialization` feature
+- `cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling` before the
+  proof above (#867): unreceipted production panic-family debt may not exceed the
+  audited ceiling in `policy/no-panic-production-ceiling.toml`, and allowlist
+  receipts may not be stale or expired. Test-only and dev-only debt stay advisory.
+  This is a scoped static debt policy, not a panic-freedom claim; see
+  [`docs/NO_PANIC_POLICY.md`](../NO_PANIC_POLICY.md).
 - On merge groups that change the receipt implementation, its test targets, or their shared build and routing inputs, Supported Proof enumerates and executes the complete `executed_proof` and `proof_receipts` targets once each. It also runs both if the checkout cannot establish a distinct ancestor for the merge-group base.
 
 This lane is intentionally bounded so it stays reliable and fast enough for day-to-day work.

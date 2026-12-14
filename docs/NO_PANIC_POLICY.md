@@ -10,12 +10,47 @@ Test assertion macros (`assert!`, `assert_eq!`, `assert_ne!`) are **not**
 panic-family for v1. They are oracles. We may revisit this once a fallible
 assertion helper exists.
 
-## The ledger
+This is a **scoped static debt policy**, not proof that production code cannot
+panic. See [Coverage limits](#coverage-limits).
 
-Exceptions are recorded in [`policy/no-panic-allowlist.toml`](../policy/no-panic-allowlist.toml).
-Identity is `(path, family, kind, container, callee, receiver_fingerprint)`.
-Line and column drift do not invalidate an entry; every identity field must
-match, including the presence or absence of a receiver fingerprint.
+## What is enforced, and where
+
+| Surface | Command | Mode |
+| --- | --- | --- |
+| Local, all checks | `just policy-no-panic` | `blocking-ceiling` |
+| Supported proof → required `Rust Small Result` (merge queue) | `just ci-supported` | runs the same blocking command before the fmt/clippy/test proof |
+| Policy job on `main` and manual dispatch | `.github/workflows/ci-policy.yml` → `No-Panic Policy` | same command, with uploaded receipts |
+
+`blocking-ceiling` fails when:
+
+- any `(path, family)` pair of **unreceipted production** findings exceeds the
+  audited ceiling in [`policy/no-panic-production-ceiling.toml`](../policy/no-panic-production-ceiling.toml);
+- an allowlist receipt is stale (matches no current finding) or expired;
+- the ceiling ledger is missing, malformed, internally inconsistent, or past its
+  review date;
+- the scan is incomplete: an unreadable/unparseable selected file, a directory
+  traversal error, or an empty production denominator.
+
+Test-only and dev-only debt stays visible under its own scope and never fails
+this mode. Intentional production debt is admitted only through a reviewed
+allowlist receipt with an owner, explanation, and expiry — never by widening the
+ceiling silently.
+
+PR-time rendering is limited: the required Rust context executes the supported
+proof in the merge queue, not on `pull_request`. The policy therefore fails at
+queue admission, after the PR's cheap formatting admission. Add the same command
+to the `pr-admission` job (`.github/workflows/em-ci-routed-rust.yml`) if PR-time
+blocking admission is wanted; promoting a new required check is a branch
+protection decision and is not made by this policy.
+
+## The ledgers
+
+### Receipts — `policy/no-panic-allowlist.toml`
+
+Exceptions are recorded per call shape. Identity is
+`(path, family, kind, container, callee, receiver_fingerprint)`. Line and column
+drift do not invalidate an entry; every identity field must match, including the
+presence or absence of a receiver fingerprint.
 
 Each entry must specify:
 
@@ -43,63 +78,86 @@ column = 17
 `last_seen` is advisory only. The checker updates it via
 `cargo xtask no-panic-propose --update-last-seen` (planned).
 
+### Debt ceiling — `policy/no-panic-production-ceiling.toml`
+
+The ceiling records the unreceipted production findings that existed at an exact
+audited source head, per `(path, family)`. It is **not an authorization**: no
+call in it is approved, and it must be re-reviewed before `expires`.
+
+Generate it only from a clean scan and review the printed delta:
+
+```bash
+just policy-no-panic-generate-ceiling
+```
+
+The generator refuses an incomplete scan, prints every increased pair with
+candidate call sites, and never edits the allowlist. Increasing the ceiling is a
+policy decision (new accepted debt); decreasing it is ordinary burn-down and
+needs no receipt. A decrease leaves the ceiling above the observed count, which
+is allowed and reported until the next regeneration.
+
 ## Workflow
 
 1. **Inspect debt.** Run:
    ```bash
-   cargo xtask check-no-panic-family
+   just policy-no-panic
    ```
-   The checker reports unallowlisted findings, expired entries, and stale
-   entries (allowlist entries with no matching code).
+   The checker reports unallowlisted findings, expired/stale receipts, and — in
+   `blocking-ceiling` — the ceiling comparison. The same data is written to
+   `target/policy/no-panic.md` and `target/policy/no-panic.json`.
 
-2. **Propose receipts.** For new debt, run:
+2. **Propose receipts.** For new intentional debt, run:
    ```bash
-   cargo xtask no-panic-propose
+   just policy-no-panic-propose
    ```
    This writes `target/policy/no-panic-proposed.toml`. **It never edits
-   `policy/no-panic-allowlist.toml` automatically.** Review the proposal,
-   set owner/reason/expires, and copy entries in by hand.
+   `policy/no-panic-allowlist.toml` automatically.** Review the proposal, set
+   owner/reason/expires, and copy entries in by hand.
 
-3. **Burn down.** Cleanup happens by replacing the panic-family call with a
-   `Result`-returning equivalent. Update or remove the allowlist entry once
-   the call is gone.
+3. **Burn down.** Replace the panic-family call with a `Result`-returning
+   equivalent, delete the now-stale receipt, and (optionally) regenerate the
+   ceiling to tighten it.
+
+4. **Record a reviewed increase.** If the increase is the intended outcome of
+   the change, regenerate the ceiling, review every `+` line and candidate call
+   site, and commit the ledger with the code change.
 
 ## Classifications
 
-| Classification     | Meaning                                                         |
-| ------------------ | --------------------------------------------------------------- |
-| `test_helper`      | Setup/teardown plumbing inside a test module.                   |
-| `fixture_setup`    | Deterministic fixture construction, e.g. `Path::new`.           |
-| `invariant`        | Genuinely unreachable; documented invariant nearby.             |
-| `external_contract`| Forced by an external API that does not return `Result`.        |
-| `legacy`           | Pre-existing debt; must have an `expires` date.                 |
-| `placeholder`      | `todo!` / `unimplemented!` for in-flight work.                  |
-| `governance`       | Required by a policy framework or proc macro contract.          |
+| Classification      | Meaning                                                         |
+| ------------------- | --------------------------------------------------------------- |
+| `test_helper`       | Setup/teardown plumbing inside a test module.                   |
+| `fixture_setup`     | Deterministic fixture construction, e.g. `Path::new`.           |
+| `invariant`         | Genuinely unreachable; documented invariant nearby.             |
+| `external_contract` | Forced by an external API that does not return `Result`.        |
+| `legacy`            | Pre-existing debt; must have an `expires` date.                 |
+| `placeholder`       | `todo!` / `unimplemented!` for in-flight work.                  |
+| `governance`        | Required by a policy framework or proc macro contract.          |
 
 `legacy` entries must expire within 6 months. `placeholder` entries must
-expire within 3 months.
+expire within 3 months. An expired receipt is never "currently authorized": it
+fails `blocking-strict` and `blocking-ceiling`.
 
 ## What the checker does
 
-`cargo xtask check-no-panic-family` walks the workspace, parses Rust source
-with `syn`, finds panic-family calls, builds a selector for each, and
-matches against the allowlist. It emits Markdown + JSON reports in
-`target/policy/`:
+`cargo run -q -p xtask -- check-no-panic-family --mode <mode>` walks the
+workspace, parses Rust source with `syn`, finds panic-family calls, builds a
+selector for each, and matches against the allowlist. It emits Markdown + JSON
+reports in `target/policy/`:
 
 - `target/policy/no-panic.md` — human-readable summary.
-- `target/policy/no-panic.json` — machine-readable findings.
+- `target/policy/no-panic.json` — machine-readable findings, including the
+  ceiling comparison in `blocking-ceiling` mode.
 
-The default **advisory** mode reports panic-family debt without enforcing
-allowlist coverage. Every mode fails on selected unreadable/unparseable files or an
-empty production-file denominator. `no-panic-propose` applies these same
-integrity checks before writing its proposal, including with `--baseline`.
-Proposals require individual review and never update the allowlist.
+Every mode fails on selected unreadable/unparseable files or an empty
+production-file denominator. `no-panic-propose` applies these same integrity
+checks before writing its proposal, including with `--baseline`.
 
 Directory traversal errors (an unreadable directory, a missing scan root, a
 filesystem loop) are included in the failed-file report as
 `traversal_error: ...` and fail scan integrity in every mode, like unreadable
-or unparseable selected files. A scan whose walker could not visit part of
-the selected tree therefore cannot report a successful complete scan.
+or unparseable selected files. A scan whose walker could not visit part of the
+selected tree therefore cannot report a successful complete scan.
 
 Production prefixes come from published packages marked `production_use` in
 `policy/package-boundary.toml`. Counts classify files: conventional test,
@@ -115,10 +173,33 @@ types or prove that replacing any particular call with `?` would compile.
 
 ## Exit modes
 
-| Mode                              | Description                                  |
-| --------------------------------- | -------------------------------------------- |
-| `advisory` (current default)      | Report debt; fail on scan-integrity errors. |
-| `blocking-allowlist`              | Also fail on unallowlisted findings; freshness is reported. |
-| `blocking-strict`                 | Also fail on unallowlisted, stale, or expired entries. |
+| Mode | Description |
+| --- | --- |
+| `advisory` | Report debt; fail only on scan-integrity errors. |
+| `blocking-allowlist` | Also fail on unallowlisted findings; freshness is reported only. |
+| `blocking-strict` | Also fail on stale or expired entries. Requires complete allowlist coverage, which the workspace does not have. |
+| `blocking-ceiling` | Also fail when unreceipted production findings exceed the audited ceiling, and on stale/expired receipts. Test-only debt stays advisory. |
 
-The mode is chosen via `--mode` on the command line.
+The mode is chosen via `--mode` on the command line. `just policy-no-panic`
+defaults to `blocking-ceiling`.
+
+## Coverage limits
+
+The gate proves the scanned classes did not regress against the audited
+ceiling. It does not prove panic-freedom. Known limits:
+
+- **Ceiling granularity.** Counts are per `(path, family)`. A change that
+  removes one call and adds an identical-family call in the same file does not
+  change the count and is not detected; the mode proves "production
+  panic-family debt did not grow", not "the exact call sites are unchanged".
+- **Detection is syntactic.** Method/qualified detection is name-based
+  (`syn` has no type information). `serde_json::Value` indexing is reported as
+  `indexing` even though a missing key yields `Null`; classify such findings
+  explicitly instead of suppressing them.
+- **Not covered at all.** `assert!` oracles, `unsafe` code, integer overflow,
+  resource exhaustion, allocation failure, and panics inside dependencies.
+- **Test-only debt is advisory.** Inline `#[cfg(test)]` modules inside ordinary
+  source files keep the file's production scope; that inflates the production
+  count and is recorded in the ceiling rather than repaired here.
+- **Static only.** Passing this gate is not runtime evidence. Scoped executed
+  evidence is tracked separately (#879/#1071).

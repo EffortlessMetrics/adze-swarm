@@ -50,12 +50,30 @@
 //! | `advisory` | report | report | report | FAIL (hard) | FAIL (hard) |
 //! | `blocking-allowlist` | FAIL | report only | report only | FAIL (hard) | FAIL (hard) |
 //! | `blocking-strict` | FAIL | FAIL | FAIL | FAIL (hard) | FAIL (hard) |
+//! | `blocking-ceiling` | FAIL above the audited production ceiling | FAIL | FAIL | FAIL (hard) | FAIL (hard) |
 //!
 //! Scan-integrity failures (directory-traversal errors, unreadable or
 //! unparseable inputs, an empty production denominator) fail in every mode
 //! so a broken scan can never report a successful complete scan. Proposal
 //! generation applies the same integrity checks before writing a proposal;
 //! it never adopts exceptions.
+//!
+//! ## Production debt ceiling (`blocking-ceiling`)
+//!
+//! The selected production baseline is `policy/no-panic-production-ceiling.toml`
+//! — a reviewed, generated record of the unreceipted production findings that
+//! existed at an exact audited source head. It is a **debt ceiling, not an
+//! authorization**: no finding is approved, and the file carries the policy
+//! owner and a required review expiry.
+//!
+//! The ceiling mode compares the current unreceipted production findings per
+//! `(path, family)` against that record and fails when a pair exceeds its
+//! recorded count. Reductions are allowed and reported so burn-down work does
+//! not require ledger churn; increases require either a repair or a reviewed
+//! allowlist receipt. Because the record counts pairs rather than identities,
+//! a same-count swap inside one file and family is not distinguishable
+//! statically — the mode proves "production panic-family debt did not grow",
+//! not "the exact call sites are unchanged".
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -63,7 +81,52 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use syn::spanned::Spanned as _;
 
-use super::{Mode, ensure_report_dir, workspace_root};
+use super::{ensure_report_dir, workspace_root};
+
+/// Operating mode for the no-panic check.
+///
+/// Deliberately local to this module (rather than the shared `policy::Mode`)
+/// because `blocking-ceiling` is specific to panic-family debt. The other
+/// policy checks keep the shared three-mode contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckMode {
+    /// Report findings; fail only on scan-integrity errors.
+    Advisory,
+    /// Fail on unallowlisted findings; report stale/expired receipts.
+    BlockingAllowlist,
+    /// Fail on unallowlisted, stale, or expired findings/receipts.
+    BlockingStrict,
+    /// Fail when unreceipted production debt exceeds the audited ceiling,
+    /// and on stale or expired receipts. Test-only debt stays advisory.
+    BlockingCeiling,
+}
+
+impl CheckMode {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "advisory" => Ok(CheckMode::Advisory),
+            "blocking-allowlist" => Ok(CheckMode::BlockingAllowlist),
+            "blocking-strict" => Ok(CheckMode::BlockingStrict),
+            "blocking-ceiling" => Ok(CheckMode::BlockingCeiling),
+            other => anyhow::bail!(
+                "unknown no-panic mode: {other} (expected advisory|blocking-allowlist|blocking-strict|blocking-ceiling)"
+            ),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            CheckMode::Advisory => "advisory",
+            CheckMode::BlockingAllowlist => "blocking-allowlist",
+            CheckMode::BlockingStrict => "blocking-strict",
+            CheckMode::BlockingCeiling => "blocking-ceiling",
+        }
+    }
+
+    fn uses_ceiling(self) -> bool {
+        matches!(self, CheckMode::BlockingCeiling)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -170,6 +233,41 @@ pub struct CheckReport {
     pub production_findings: usize,
     pub test_only_findings: usize,
     pub out_of_scope_findings: usize,
+    /// Present only in `blocking-ceiling` mode: the audited production debt
+    /// ceiling and the comparison against it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<CeilingReport>,
+    /// Present only when the ceiling mode could not evaluate the ledger
+    /// (missing, malformed, inconsistent, or past review). Hard failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ceiling_error: Option<String>,
+}
+
+/// One `(path, family)` pair whose observed count exceeds the audited ceiling.
+#[derive(Debug, Clone, Serialize)]
+pub struct CeilingBreach {
+    pub path: String,
+    pub family: String,
+    pub ceiling: usize,
+    pub observed: usize,
+    /// Current findings in this file/family, for review. The ceiling cannot
+    /// distinguish a newly added call from an identical pre-existing one, so
+    /// these are candidates, not proven additions.
+    pub candidates: Vec<Finding>,
+}
+
+/// Audited production debt ceiling compared against the current scan.
+#[derive(Debug, Clone, Serialize)]
+pub struct CeilingReport {
+    pub ledger_path: String,
+    pub audited_at: String,
+    pub audited_head: String,
+    pub expires: String,
+    pub ceiling_total: usize,
+    pub observed_total: usize,
+    /// Pairs where the current count is below the ceiling (burn-down).
+    pub reductions: usize,
+    pub over_ceiling: Vec<CeilingBreach>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -184,7 +282,7 @@ pub struct ExpiredEntry {
     pub expires: String,
 }
 
-pub fn run_check(mode: Mode) -> Result<()> {
+pub fn run_check(mode: CheckMode) -> Result<()> {
     let root = workspace_root()?;
     let report_dir = ensure_report_dir(&root)?;
     let allowlist = load_allowlist(&root)?;
@@ -192,7 +290,7 @@ pub fn run_check(mode: Mode) -> Result<()> {
 
     let (findings, stats) = scan_workspace(&root, &prefixes)?;
     let mut report = CheckReport {
-        mode: format!("{mode:?}"),
+        mode: mode.as_str().to_string(),
         total_findings: findings.len(),
         allowlist_size: allowlist.entries.len(),
         selected_files: stats.selected,
@@ -233,6 +331,16 @@ pub fn run_check(mode: Mode) -> Result<()> {
         }
     }
 
+    // The ceiling mode is the only mode that consumes the audited production
+    // baseline. A missing or inconsistent ledger must fail closed, and the
+    // report is still written so a CI failure carries a receipt.
+    if mode.uses_ceiling() {
+        match evaluate_ceiling(&root, &report.unallowlisted) {
+            Ok(ceiling) => report.ceiling = Some(ceiling),
+            Err(err) => report.ceiling_error = Some(format!("{err:#}")),
+        }
+    }
+
     write_reports(&report_dir, &report, &findings)?;
     print_summary(&report);
 
@@ -240,12 +348,16 @@ pub fn run_check(mode: Mode) -> Result<()> {
     // broken scan must never report a successful complete scan (#867).
     ensure_scan_integrity(&report.failed_details, report.production_files)?;
 
+    if let Some(err) = &report.ceiling_error {
+        anyhow::bail!("no-panic ceiling check failed: {err}");
+    }
+
     match mode {
-        Mode::Advisory => Ok(()),
+        CheckMode::Advisory => Ok(()),
         // blocking-allowlist enforces allowlist coverage ONLY. Stale and
         // expired entries are reported (stale_entries/expired_entries) but
         // do not fail this mode; use blocking-strict for freshness.
-        Mode::BlockingAllowlist => {
+        CheckMode::BlockingAllowlist => {
             if !report.unallowlisted.is_empty() {
                 anyhow::bail!(
                     "no-panic check failed: {} unallowlisted findings",
@@ -254,7 +366,7 @@ pub fn run_check(mode: Mode) -> Result<()> {
             }
             Ok(())
         }
-        Mode::BlockingStrict => {
+        CheckMode::BlockingStrict => {
             let bad = report.unallowlisted.len()
                 + report.stale_entries.len()
                 + report.expired_entries.len();
@@ -264,6 +376,50 @@ pub fn run_check(mode: Mode) -> Result<()> {
                     report.unallowlisted.len(),
                     report.stale_entries.len(),
                     report.expired_entries.len()
+                );
+            }
+            Ok(())
+        }
+        // blocking-ceiling admits the audited production debt and fails on
+        // any increase plus any stale or expired receipt. Test-only and
+        // out-of-scope findings stay advisory.
+        CheckMode::BlockingCeiling => {
+            let Some(ceiling) = report.ceiling.as_ref() else {
+                anyhow::bail!(
+                    "no-panic ceiling check failed: {}",
+                    report
+                        .ceiling_error
+                        .as_deref()
+                        .unwrap_or("ceiling was not evaluated")
+                );
+            };
+            if !ceiling.over_ceiling.is_empty() {
+                println!("  production debt increase vs audited ceiling:");
+                for breach in &ceiling.over_ceiling {
+                    println!(
+                        "    {} [{}]: {} -> {}",
+                        breach.path, breach.family, breach.ceiling, breach.observed
+                    );
+                    for candidate in breach.candidates.iter().take(5) {
+                        println!(
+                            "      candidate line {}: {} ({})",
+                            candidate.last_seen.line,
+                            candidate.selector.callee,
+                            candidate.selector.container
+                        );
+                    }
+                }
+            }
+            if !ceiling.over_ceiling.is_empty()
+                || !report.stale_entries.is_empty()
+                || !report.expired_entries.is_empty()
+            {
+                anyhow::bail!(
+                    "no-panic check failed: {} production file/family pair(s) above the audited ceiling, {} stale receipt(s), {} expired receipt(s). Repair the finding or add a reviewed allowlist receipt; if the increase is this change's reviewed outcome, regenerate {}",
+                    ceiling.over_ceiling.len(),
+                    report.stale_entries.len(),
+                    report.expired_entries.len(),
+                    ceiling.ledger_path
                 );
             }
             Ok(())
@@ -289,6 +445,474 @@ fn ensure_scan_integrity(failed: &[FailedFile], production_files: usize) -> Resu
         );
     }
     Ok(())
+}
+
+// ---------- production debt ceiling ----------
+
+/// Committed production debt ledger consumed by `blocking-ceiling`. It records
+/// the audited unreceipted production findings per `(path, family)` at an exact
+/// source head. Never an authorization: see the module docs.
+const CEILING_LEDGER: &str = "policy/no-panic-production-ceiling.toml";
+
+#[derive(Debug, Deserialize)]
+struct CeilingFile {
+    schema_version: String,
+    policy: String,
+    owner: String,
+    audited_at: String,
+    audited_head: String,
+    expires: String,
+    baseline: CeilingBaseline,
+    #[serde(default, rename = "file")]
+    files: Vec<CeilingFileRow>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[allow(dead_code)] // Recorded audit context; only total/files/by_family are enforced.
+struct CeilingBaseline {
+    total: usize,
+    files: usize,
+    #[serde(default)]
+    allowlist_receipts: usize,
+    #[serde(default)]
+    production_files: usize,
+    #[serde(default)]
+    selected_files: usize,
+    #[serde(default)]
+    scanned_files: usize,
+    #[serde(default)]
+    excluded_files: usize,
+    #[serde(default)]
+    test_only_findings: usize,
+    #[serde(default)]
+    out_of_scope_findings: usize,
+    #[serde(default)]
+    by_family: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CeilingFileRow {
+    path: String,
+    counts: BTreeMap<String, usize>,
+}
+
+/// Validated ceiling ledger: enforcement denominator plus audit metadata.
+#[derive(Debug, Default)]
+struct CeilingLedger {
+    rows: BTreeMap<(String, Family), usize>,
+    total: usize,
+    audited_at: String,
+    audited_head: String,
+    expires: String,
+}
+
+impl CeilingLedger {
+    fn parse(text: &str, rel: &str) -> Result<Self> {
+        let file: CeilingFile = toml::from_str(text).with_context(|| format!("parsing {rel}"))?;
+        if file.schema_version != "1.0" {
+            anyhow::bail!(
+                "{rel}: unsupported schema_version {:?} (expected \"1.0\")",
+                file.schema_version
+            );
+        }
+        if file.policy != "no-panic-production-ceiling" {
+            anyhow::bail!(
+                "{rel}: policy is {:?}, expected \"no-panic-production-ceiling\"",
+                file.policy
+            );
+        }
+        if file.owner.trim().is_empty() {
+            anyhow::bail!("{rel}: ceiling ledger must name an owner");
+        }
+        let audited =
+            parse_iso_date(&file.audited_at).with_context(|| format!("{rel}: audited_at"))?;
+        let expires = parse_iso_date(&file.expires).with_context(|| format!("{rel}: expires"))?;
+        if expires < audited {
+            anyhow::bail!(
+                "{rel}: expires ({}) precedes audited_at ({})",
+                file.expires,
+                file.audited_at
+            );
+        }
+
+        let mut rows: BTreeMap<(String, Family), usize> = BTreeMap::new();
+        let mut by_family: BTreeMap<String, usize> = BTreeMap::new();
+        for row in &file.files {
+            let path = row.path.trim();
+            if path.is_empty() || path.starts_with('/') || path.contains('\\') {
+                anyhow::bail!("{rel}: invalid ceiling path {:?}", row.path);
+            }
+            if row.counts.is_empty() {
+                anyhow::bail!("{rel}: {path} has no family counts");
+            }
+            for (family_name, count) in &row.counts {
+                let family = parse_family(family_name).ok_or_else(|| {
+                    anyhow::anyhow!("{rel}: unknown panic family {family_name:?} for {path}")
+                })?;
+                if *count == 0 {
+                    anyhow::bail!(
+                        "{rel}: zero ceiling for {path} [{family_name}]; remove the row instead"
+                    );
+                }
+                if rows.insert((path.to_string(), family), *count).is_some() {
+                    anyhow::bail!("{rel}: duplicate ceiling row for {path} [{family_name}]");
+                }
+                *by_family.entry(family_name.clone()).or_default() += count;
+            }
+        }
+
+        let total: usize = rows.values().sum();
+        if rows.is_empty() && file.baseline.total != 0 {
+            anyhow::bail!(
+                "{rel}: no ceiling rows but baseline.total is {}; record the audited rows",
+                file.baseline.total
+            );
+        }
+        if total != file.baseline.total {
+            anyhow::bail!(
+                "{rel}: baseline.total ({}) does not match the row sum ({total})",
+                file.baseline.total
+            );
+        }
+        if file.baseline.files != file.files.len() {
+            anyhow::bail!(
+                "{rel}: baseline.files ({}) does not match the {} file row(s)",
+                file.baseline.files,
+                file.files.len()
+            );
+        }
+        if file.baseline.by_family != by_family {
+            anyhow::bail!(
+                "{rel}: baseline.by_family does not match the row sums (recorded {:?}, rows {by_family:?})",
+                file.baseline.by_family
+            );
+        }
+
+        Ok(Self {
+            rows,
+            total,
+            audited_at: file.audited_at,
+            audited_head: file.audited_head,
+            expires: file.expires,
+        })
+    }
+}
+
+fn parse_family(s: &str) -> Option<Family> {
+    [
+        Family::Unwrap,
+        Family::Expect,
+        Family::PanicMacro,
+        Family::Todo,
+        Family::Unimplemented,
+        Family::Unreachable,
+        Family::Indexing,
+        Family::StringSlice,
+        Family::GetUnwrap,
+        Family::UnwrapInResult,
+    ]
+    .into_iter()
+    .find(|family| family.as_str() == s)
+}
+
+fn parse_iso_date(s: &str) -> Result<jiff::civil::Date> {
+    jiff::civil::Date::strptime("%Y-%m-%d", s)
+        .map_err(|err| anyhow::anyhow!("invalid ISO date {s:?}: {err}"))
+}
+
+/// Compare unreceipted production findings against the audited ceiling.
+/// Missing, malformed, inconsistent, or over-age ledgers are hard errors: the
+/// mode must never pass on an absent baseline.
+fn evaluate_ceiling(root: &Path, unallowlisted: &[Finding]) -> Result<CeilingReport> {
+    let path = root.join("policy").join("no-panic-production-ceiling.toml");
+    if !path.exists() {
+        anyhow::bail!(
+            "missing audited production ceiling ledger at {CEILING_LEDGER}; generate and review it with `cargo run -q -p xtask -- generate-no-panic-ceiling`"
+        );
+    }
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let ledger = CeilingLedger::parse(&text, CEILING_LEDGER)?;
+    if parse_iso_date(&ledger.expires)? < utc_today() {
+        anyhow::bail!(
+            "audited production ceiling ledger expired on {} (audited {} at {}); review current production debt and regenerate it",
+            ledger.expires,
+            ledger.audited_at,
+            ledger.audited_head
+        );
+    }
+
+    let mut observed: BTreeMap<(String, Family), Vec<&Finding>> = BTreeMap::new();
+    for finding in unallowlisted
+        .iter()
+        .filter(|finding| finding.scope == "production")
+    {
+        observed
+            .entry((finding.path.clone(), finding.family))
+            .or_default()
+            .push(finding);
+    }
+
+    let observed_total: usize = observed.values().map(Vec::len).sum();
+    let mut over_ceiling = Vec::new();
+    for (key, findings) in &observed {
+        let ceiling = ledger.rows.get(key).copied().unwrap_or(0);
+        if findings.len() > ceiling {
+            over_ceiling.push(CeilingBreach {
+                path: key.0.clone(),
+                family: key.1.as_str().to_string(),
+                ceiling,
+                observed: findings.len(),
+                candidates: findings.iter().map(|finding| (*finding).clone()).collect(),
+            });
+        }
+    }
+    let reductions = ledger
+        .rows
+        .iter()
+        .filter(|(key, ceiling)| {
+            observed
+                .get(*key)
+                .is_none_or(|found| found.len() < **ceiling)
+        })
+        .count();
+
+    Ok(CeilingReport {
+        ledger_path: CEILING_LEDGER.to_string(),
+        audited_at: ledger.audited_at,
+        audited_head: ledger.audited_head,
+        expires: ledger.expires,
+        ceiling_total: ledger.total,
+        observed_total,
+        reductions,
+        over_ceiling,
+    })
+}
+
+/// Regenerate the committed ceiling from the current scan. This is the only
+/// writer of the ledger; it never touches the allowlist, refuses broken scans,
+/// and prints the full delta so the change is reviewable.
+pub fn run_generate_ceiling() -> Result<()> {
+    let root = workspace_root()?;
+    let allowlist = load_allowlist(&root)?;
+    let prefixes = production_prefixes(&root)?;
+    let (findings, stats) = scan_workspace(&root, &prefixes)?;
+    ensure_scan_integrity(&stats.failed, stats.production_files)?;
+
+    let test_only_findings = findings
+        .iter()
+        .filter(|finding| finding.scope == "test_only")
+        .count();
+    let out_of_scope_findings = findings
+        .iter()
+        .filter(|finding| finding.scope != "production" && finding.scope != "test_only")
+        .count();
+
+    let mut counts: BTreeMap<(String, Family), usize> = BTreeMap::new();
+    let mut by_family: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut detail: BTreeMap<(String, Family), Vec<&Finding>> = BTreeMap::new();
+    for finding in &findings {
+        if finding.scope != "production" || allowlist.match_finding(finding).is_some() {
+            continue;
+        }
+        *counts
+            .entry((finding.path.clone(), finding.family))
+            .or_default() += 1;
+        *by_family.entry(finding.family.as_str()).or_default() += 1;
+        detail
+            .entry((finding.path.clone(), finding.family))
+            .or_default()
+            .push(finding);
+    }
+    let total: usize = counts.values().sum();
+
+    let path = root.join("policy").join("no-panic-production-ceiling.toml");
+    let previous_text = std::fs::read_to_string(&path).ok();
+    let previous = previous_text
+        .as_deref()
+        .and_then(|text| CeilingLedger::parse(text, CEILING_LEDGER).ok());
+    if previous_text.is_some() && previous.is_none() {
+        println!(
+            "warning: the existing {CEILING_LEDGER} could not be parsed; it will be replaced after the delta review"
+        );
+    }
+
+    if let Some(previous) = &previous
+        && previous.rows == counts
+    {
+        println!(
+            "no-panic production ceiling unchanged: {total} unreceipted production finding(s) in {} file(s) at {}",
+            counts
+                .keys()
+                .map(|key| &key.0)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            audited_head(&root)
+        );
+        return Ok(());
+    }
+
+    let head = audited_head(&root);
+    let text = render_ceiling(
+        &counts,
+        &by_family,
+        total,
+        &CeilingAudit {
+            stats: &stats,
+            test_only_findings,
+            out_of_scope_findings,
+            allowlist_receipts: allowlist.entries.len(),
+            head: &head,
+        },
+    );
+    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+
+    println!(
+        "wrote {CEILING_LEDGER}: {total} unreceipted production finding(s) in {} file(s) across {} family/path pair(s)",
+        counts
+            .keys()
+            .map(|key| &key.0)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        counts.len()
+    );
+    match &previous {
+        None => println!("  no previous ceiling; this is the initial audited baseline"),
+        Some(previous) => {
+            let mut increased = 0usize;
+            let mut decreased = 0usize;
+            for (key, observed) in &counts {
+                let old = previous.rows.get(key).copied().unwrap_or(0);
+                if *observed > old {
+                    increased += 1;
+                    println!("  + {} [{}]: {old} -> {observed}", key.0, key.1.as_str());
+                    for finding in detail.get(key).into_iter().flatten().take(3) {
+                        println!(
+                            "      line {}: {} in `{}`",
+                            finding.last_seen.line,
+                            finding.selector.callee,
+                            finding.selector.container
+                        );
+                    }
+                }
+            }
+            for (key, old) in &previous.rows {
+                let observed = counts.get(key).copied().unwrap_or(0);
+                if observed < *old {
+                    decreased += 1;
+                    println!("  - {} [{}]: {old} -> {observed}", key.0, key.1.as_str());
+                }
+            }
+            println!(
+                "  audited total: {} -> {total}; {increased} pair(s) increased, {decreased} pair(s) decreased",
+                previous.total
+            );
+            println!(
+                "  Review every `+` line and its candidate call sites before committing; increasing the ceiling is a policy decision, not a repair."
+            );
+        }
+    }
+    Ok(())
+}
+
+fn audited_head(root: &Path) -> String {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|head| !head.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Audit context recorded alongside the ceiling: denominator and scope counts.
+struct CeilingAudit<'a> {
+    stats: &'a ScanStats,
+    test_only_findings: usize,
+    out_of_scope_findings: usize,
+    allowlist_receipts: usize,
+    head: &'a str,
+}
+
+fn render_ceiling(
+    counts: &BTreeMap<(String, Family), usize>,
+    by_family: &BTreeMap<&'static str, usize>,
+    total: usize,
+    audit: &CeilingAudit<'_>,
+) -> String {
+    let stats = audit.stats;
+    let mut files: BTreeMap<&str, BTreeMap<&'static str, usize>> = BTreeMap::new();
+    for ((path, family), count) in counts {
+        files
+            .entry(path.as_str())
+            .or_default()
+            .insert(family.as_str(), *count);
+    }
+
+    let mut out = String::new();
+    out.push_str(
+        "# Audited production panic-family debt ceiling (#867).\n\
+         #\n\
+         # Generated by `cargo run -q -p xtask -- generate-no-panic-ceiling`.\n\
+         # Do not hand-edit: review the generator's printed delta and commit the\n\
+         # regenerated file. This ledger is a debt ceiling, NOT an authorization:\n\
+         # it records unreceipted production findings observed at an exact source\n\
+         # head. `check-no-panic-family --mode blocking-ceiling` fails when any\n\
+         # (path, family) pair exceeds its recorded count, and when the ledger or\n\
+         # any allowlist receipt is past review. Reductions are allowed and\n\
+         # reported; intentional new debt belongs in policy/no-panic-allowlist.toml\n\
+         # with an owner, explanation, and expiry.\n\n",
+    );
+    out.push_str(
+        "# Scope: packages marked published + production_use in policy/package-boundary.toml.\n\
+         # Test-only files, dev-only packages, and allowlisted call shapes are excluded.\n\n",
+    );
+    out.push_str("schema_version = \"1.0\"\n");
+    out.push_str("policy = \"no-panic-production-ceiling\"\n");
+    out.push_str("owner = \"policy/no-panic (#867)\"\n");
+    out.push_str(&format!("audited_at = \"{}\"\n", utc_today()));
+    out.push_str(&format!("expires = \"{}\"\n", default_expiry()));
+    out.push_str(&format!("audited_head = \"{}\"\n", audit.head));
+    out.push_str("\n[baseline]\n");
+    out.push_str(&format!("total = {total}\n"));
+    out.push_str(&format!("files = {}\n", files.len()));
+    out.push_str(&format!(
+        "allowlist_receipts = {}\n",
+        audit.allowlist_receipts
+    ));
+    out.push_str(&format!("production_files = {}\n", stats.production_files));
+    out.push_str(&format!("selected_files = {}\n", stats.selected));
+    out.push_str(&format!("scanned_files = {}\n", stats.scanned));
+    out.push_str(&format!("excluded_files = {}\n", stats.excluded));
+    out.push_str(&format!(
+        "test_only_findings = {}\n",
+        audit.test_only_findings
+    ));
+    out.push_str(&format!(
+        "out_of_scope_findings = {}\n",
+        audit.out_of_scope_findings
+    ));
+    let family_entries: Vec<String> = by_family
+        .iter()
+        .map(|(family, count)| format!("{family} = {count}"))
+        .collect();
+    out.push_str(&format!(
+        "by_family = {{ {} }}\n",
+        family_entries.join(", ")
+    ));
+
+    for (path, families) in files {
+        out.push_str("\n[[file]]\n");
+        out.push_str(&format!("path = {}\n", toml_string_literal(path)));
+        let counts: Vec<String> = families
+            .iter()
+            .map(|(family, count)| format!("{family} = {count}"))
+            .collect();
+        out.push_str(&format!("counts = {{ {} }}\n", counts.join(", ")));
+    }
+    out
 }
 
 pub fn run_propose(baseline: bool) -> Result<()> {
@@ -519,6 +1143,32 @@ fn write_reports(report_dir: &Path, report: &CheckReport, findings: &[Finding]) 
     ));
     md.push_str("\n> blocking-allowlist fails on unallowlisted findings only; stale and\n> expired entries are reported but not enforced (use blocking-strict).\n");
 
+    if let Some(ceiling) = &report.ceiling {
+        md.push_str(&format!(
+            "\n## Production debt ceiling\n\n- ledger: `{}`\n- audited: {} at `{}`\n- review expires: {}\n- ceiling total: {}\n- observed unreceipted production total: {}\n- burned-down pairs: {}\n- pairs above the ceiling: {}\n",
+            ceiling.ledger_path,
+            ceiling.audited_at,
+            ceiling.audited_head,
+            ceiling.expires,
+            ceiling.ceiling_total,
+            ceiling.observed_total,
+            ceiling.reductions,
+            ceiling.over_ceiling.len()
+        ));
+        if !ceiling.over_ceiling.is_empty() {
+            md.push_str("\n| path | family | ceiling | observed |\n|---|---|---|---|\n");
+            for breach in &ceiling.over_ceiling {
+                md.push_str(&format!(
+                    "| {} | {} | {} | {} |\n",
+                    breach.path, breach.family, breach.ceiling, breach.observed
+                ));
+            }
+        }
+    }
+    if let Some(error) = &report.ceiling_error {
+        md.push_str(&format!("\n## Production debt ceiling error\n\n{error}\n"));
+    }
+
     md.push_str("\n## Family breakdown\n\n");
     let mut by_family: BTreeMap<&'static str, usize> = BTreeMap::new();
     for f in findings {
@@ -605,6 +1255,21 @@ fn print_summary(report: &CheckReport) {
         "  findings by scope: production={} test_only={} out_of_scope={}",
         report.production_findings, report.test_only_findings, report.out_of_scope_findings
     );
+    if let Some(ceiling) = &report.ceiling {
+        println!(
+            "  ceiling:        {} audited {} at {} (expires {}), observed {}, reductions {}",
+            ceiling.ceiling_total,
+            ceiling.audited_at,
+            ceiling.audited_head,
+            ceiling.expires,
+            ceiling.observed_total,
+            ceiling.reductions
+        );
+        println!("  above ceiling:  {}", ceiling.over_ceiling.len());
+    }
+    if let Some(error) = &report.ceiling_error {
+        println!("  ceiling error:  {error}");
+    }
 }
 
 // ---------- scanning ----------
@@ -1086,16 +1751,23 @@ mod tests {
 
     #[test]
     fn test_mode_parse_round_trips() {
-        assert!(matches!(Mode::parse("advisory"), Ok(Mode::Advisory)));
         assert!(matches!(
-            Mode::parse("blocking-allowlist"),
-            Ok(Mode::BlockingAllowlist)
+            CheckMode::parse("advisory"),
+            Ok(CheckMode::Advisory)
         ));
         assert!(matches!(
-            Mode::parse("blocking-strict"),
-            Ok(Mode::BlockingStrict)
+            CheckMode::parse("blocking-allowlist"),
+            Ok(CheckMode::BlockingAllowlist)
         ));
-        assert!(Mode::parse("nope").is_err());
+        assert!(matches!(
+            CheckMode::parse("blocking-strict"),
+            Ok(CheckMode::BlockingStrict)
+        ));
+        assert!(matches!(
+            CheckMode::parse("blocking-ceiling"),
+            Ok(CheckMode::BlockingCeiling)
+        ));
+        assert!(CheckMode::parse("nope").is_err());
     }
 
     #[test]

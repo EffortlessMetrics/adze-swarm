@@ -10,7 +10,7 @@ pub fn run() -> Result<()> {
     let root = workspace_root()?;
     let dir = ensure_report_dir(&root)?;
 
-    let _ = super::no_panic::run_check(super::Mode::Advisory);
+    let _ = super::no_panic::run_check(super::no_panic::CheckMode::Advisory);
     let _ = super::file_policy::run_check(super::Mode::Advisory);
     let _ = super::lint_policy::run_check(super::Mode::Advisory);
 
