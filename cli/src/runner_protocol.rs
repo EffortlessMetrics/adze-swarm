@@ -6,6 +6,13 @@
 //! payload bytes are forwarded unchanged to the existing output interpreter.
 //! `terminal: "output"` means serialization completed, not syntax success:
 //! the public document remains the only authority for parse outcomes.
+//!
+//! Descendant custody is deliberately *not* a wire field. Only the parent can
+//! observe the runner's descendants, so a child's claim would be untrusted; the
+//! fact is proved by `runner_custody` from the platform primitive and required
+//! before any zero-exit response is admitted. This private version therefore
+//! does not change when custody evidence becomes available, and every older or
+//! differently shaped runner remains refused by the checks below.
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;

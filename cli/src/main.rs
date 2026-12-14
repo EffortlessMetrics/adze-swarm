@@ -12,6 +12,7 @@ mod grammar_analysis;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
+mod runner_custody;
 mod runner_invocation;
 mod runner_output;
 #[cfg(target_os = "linux")]
@@ -1132,13 +1133,24 @@ fn run_static_parse_runner_uncached(
     admit_runner_output(spec.grammar, output_format, output)
 }
 
-/// A failed child retains status/root-cause precedence. Only completed zero-exit
-/// output reaches private framing, then the unchanged public interpreter.
+/// A failed child retains status/root-cause precedence. A zero-exit result must
+/// first carry the parent's positive descendant-custody receipt, then pass
+/// private framing, and only then reach the unchanged public interpreter.
 fn admit_runner_output(
     grammar: &Path,
     output_format: &str,
-    mut output: std::process::Output,
+    captured: runner_custody::CapturedOutput,
 ) -> Result<runner_output::RunnerOutput> {
+    if let Some(custody) = captured.custody() {
+        log::debug!(
+            "static runner descendant custody: {:?} ({} reaped)",
+            custody.evidence(),
+            custody.reaped_descendants()
+        );
+    }
+    runner_custody::require_success_custody(&captured)
+        .with_context(|| format!("static runner custody rejected for {}", grammar.display()))?;
+    let mut output = captured.into_output_without_custody_claim();
     if output.status.success() {
         runner_protocol::unframe(&mut output.stdout, output_format).with_context(|| {
             format!("static runner protocol rejected for {}", grammar.display())
@@ -2007,6 +2019,71 @@ mod tests {
                 .unwrap();
         assert!(error.to_string().contains("owned failure"));
         assert!(error.to_string().contains("exit status: 7"));
+    }
+
+    fn success_status() -> std::process::ExitStatus {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt as _;
+            std::process::ExitStatus::from_raw(0)
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            std::process::ExitStatus::from_raw(0)
+        }
+    }
+
+    #[cfg(windows)]
+    fn owned_receipt() -> super::runner_custody::DescendantCustody {
+        super::runner_custody::DescendantCustody::job_empty()
+    }
+
+    #[cfg(unix)]
+    fn owned_receipt() -> super::runner_custody::DescendantCustody {
+        super::runner_custody::DescendantCustody::group_terminated()
+    }
+
+    /// #1066: admission refuses a zero-exit result which did not carry the
+    /// parent's descendant receipt, and admits the same bytes when it did.
+    #[test]
+    fn admit_runner_output_requires_descendant_custody_for_success() {
+        let payload = r#"{"schema":"adze.ambiguity.v1","document_schema":"adze.document.v1","language":{"name":"fixture"},"ambiguities":[]}"#;
+        let header = format!(
+            "{{\"protocol\":\"adze.static-runner\",\"version\":2,\"operation\":\"ambiguity-json\",\"terminal\":\"output\",\"payload_bytes\":{}}}\n",
+            payload.len()
+        );
+        let mut framed = header.into_bytes();
+        framed.extend_from_slice(payload.as_bytes());
+        let completed = || std::process::Output {
+            status: success_status(),
+            stdout: framed.clone(),
+            stderr: Vec::new(),
+        };
+        let grammar = std::path::Path::new("grammar λ.rs");
+
+        let refused = match super::admit_runner_output(
+            grammar,
+            "ambiguity-json",
+            super::runner_custody::CapturedOutput::owned(completed(), None),
+        ) {
+            Ok(_) => panic!("a success without descendant custody must be refused"),
+            Err(error) => error,
+        };
+        let text = format!("{refused:#}");
+        assert!(text.contains("did not prove"), "{text}");
+        assert!(
+            !text.contains("static parse failed"),
+            "custody refusal became a parse outcome: {text}"
+        );
+
+        let admitted = super::admit_runner_output(
+            grammar,
+            "ambiguity-json",
+            super::runner_custody::CapturedOutput::owned(completed(), Some(owned_receipt())),
+        )
+        .expect("the same completed bytes are admitted with a receipt");
+        assert_eq!(admitted.text(), payload);
     }
 
     #[test]

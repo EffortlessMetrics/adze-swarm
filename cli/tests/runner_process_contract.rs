@@ -5,9 +5,12 @@
 //! The unchanged cli_test envelope and recovery canaries must run separately.
 #![cfg(target_os = "linux")]
 
+#[path = "../src/runner_custody.rs"]
+mod runner_custody;
 #[path = "../src/runner_process.rs"]
 mod runner_process;
 
+use runner_custody::CustodyEvidence;
 use runner_process::{CaptureCause, CapturePolicy, Channel};
 use rustix::process::{Pid, Signal, getpid, kill_process};
 use std::io::Read;
@@ -147,7 +150,9 @@ fn fixture_controller() {
                 .arg(argument)
                 .current_dir(&cwd)
                 .env("ADZE_USE_PURE_RUST", "1");
-            let output = runner_process::capture(&mut command, policy()).unwrap();
+            let captured = runner_process::capture(&mut command, policy()).unwrap();
+            assert_eq!(captured.cleanup.problem, None);
+            let output = captured.output;
             assert_eq!(output.status.code(), Some(7));
             assert_eq!(
                 output.stdout,
@@ -166,9 +171,15 @@ fn fixture_controller() {
                 limits.stderr_bytes = 8;
             }
             let suffix = if stdout { "" } else { " >&2" };
-            let output =
+            let captured =
                 runner_process::capture(&mut shell(&format!("printf 12345678{suffix}")), limits)
                     .unwrap();
+            assert_eq!(captured.cleanup.problem, None);
+            assert_eq!(
+                captured.custody.evidence(),
+                CustodyEvidence::GroupTerminated
+            );
+            let output = captured.output;
             assert_eq!(
                 if stdout { output.stdout } else { output.stderr },
                 b"12345678"
@@ -228,7 +239,9 @@ fn fixture_controller() {
             };
             let mut command =
                 shell("head -c 1048576 /dev/zero & head -c 1048576 /dev/zero >&2 & wait");
-            let output = runner_process::capture(&mut command, limits).unwrap();
+            let output = runner_process::capture(&mut command, limits)
+                .unwrap()
+                .output;
             assert!(output.status.success());
             assert_eq!(output.stdout.len(), bytes);
             assert_eq!(output.stderr.len(), bytes);
@@ -301,7 +314,9 @@ fn fixture_controller() {
                 "sleep 30 >/dev/null 2>&1 & printf '%s' \"$!\" > \"$PID_FILE\"; printf done; exit 0",
             );
             command.env("PID_FILE", &pid_file);
-            let output = runner_process::capture(&mut command, policy()).unwrap();
+            let captured = runner_process::capture(&mut command, policy()).unwrap();
+            assert_eq!(captured.cleanup.problem, None);
+            let output = captured.output;
             assert!(output.status.success());
             assert_eq!(output.stdout, b"done");
             assert_not_running(read_pid(&pid_file));
@@ -354,7 +369,9 @@ fn setup_controls() {
 
     set_handler(libc::SIGINT, libc::SIG_IGN);
     set_handler(libc::SIGTERM, libc::SIG_IGN);
-    let output = runner_process::capture(&mut shell("printf ignored"), policy()).unwrap();
+    let output = runner_process::capture(&mut shell("printf ignored"), policy())
+        .unwrap()
+        .output;
     assert_eq!(output.stdout, b"ignored");
     assert_eq!(read_action(libc::SIGINT).sa_sigaction, libc::SIG_IGN);
     assert_eq!(read_action(libc::SIGTERM).sa_sigaction, libc::SIG_IGN);
@@ -393,7 +410,9 @@ fn setup_controls() {
         read_action(libc::SIGTERM).sa_sigaction,
         original_term.sa_sigaction
     );
-    let output = runner_process::capture(&mut shell("printf after-failure"), policy()).unwrap();
+    let output = runner_process::capture(&mut shell("printf after-failure"), policy())
+        .unwrap()
+        .output;
     assert_eq!(output.stdout, b"after-failure");
 }
 

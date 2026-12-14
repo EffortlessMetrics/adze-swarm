@@ -2,9 +2,11 @@
 //!
 //! This module owns one child process group, nonblocking pipe reads and finite
 //! wait/drain/cleanup phases. It does not interpret JSON, parser outcomes or
-//! cache entries. Descendants which deliberately leave the group are outside
-//! this local execution boundary; this is not a sandbox.
+//! cache entries. A successful capture returns the group evidence required
+//! before a success is reported. Descendants which deliberately leave the
+//! group are outside this local execution boundary; this is not a sandbox.
 
+use crate::runner_custody::DescendantCustody;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process, kill_process_group, waitid,
@@ -220,6 +222,26 @@ pub(crate) struct Cleanup {
     pub(crate) group_signal_sent: bool,
     pub(crate) leader_reaped: bool,
     pub(crate) problem: Option<String>,
+}
+
+/// A successful capture keeps its own cleanup evidence.
+///
+/// `Ok` is only returned after the owned group was absent or signalled and the
+/// leader was reaped, so this evidence is what makes a zero exit reportable.
+pub(crate) struct CaptureSuccess {
+    pub(crate) output: Output,
+    pub(crate) cleanup: Cleanup,
+    pub(crate) custody: DescendantCustody,
+}
+
+impl fmt::Debug for CaptureSuccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CaptureSuccess")
+            .field("output", &self.output)
+            .field("cleanup", &self.cleanup)
+            .field("custody", &self.custody)
+            .finish()
+    }
 }
 
 impl fmt::Debug for Cleanup {
@@ -783,7 +805,7 @@ fn capture_owned(
     command: &mut Command,
     policy: CapturePolicy,
     deadline: Instant,
-) -> Result<(Output, Cleanup), CaptureError> {
+) -> Result<CaptureSuccess, CaptureError> {
     if cancellation().is_some() {
         return Err(CaptureError::before_spawn(CaptureCause::Cancelled));
     }
@@ -813,19 +835,24 @@ fn capture_owned(
     }
     let (cleanup, status) = child.cleanup();
     streams.close();
-    if cleanup.problem.is_some() || !cleanup.leader_reaped {
+    // The owned group ended (absent or signalled) and its leader was reaped:
+    // that is this boundary's positive descendant evidence.
+    let custody = (cleanup.leader_reaped && cleanup.problem.is_none())
+        .then(DescendantCustody::group_terminated);
+    if cause.is_none() && (custody.is_none() || status.is_none()) {
         cause.get_or_insert(CaptureCause::Cleanup);
     }
-    match (cause, status) {
-        (None, Some(status)) => Ok((
-            Output {
+    match (cause, status, custody) {
+        (None, Some(status), Some(custody)) => Ok(CaptureSuccess {
+            output: Output {
                 status,
                 stdout: streams.out,
                 stderr: streams.err,
             },
             cleanup,
-        )),
-        (cause, _) => Err(CaptureError {
+            custody,
+        }),
+        (cause, _, _) => Err(CaptureError {
             cause: cause.unwrap_or(CaptureCause::Cleanup),
             natural_status: child.natural_status,
             stdout: streams.out,
@@ -842,10 +869,11 @@ fn capture_owned(
 /// Capture one command while preserving its argv, environment and cwd.
 /// Stdin is closed, matching Command::output. Only this boundary's pipes and
 /// process group are changed. Policies may narrow, not enlarge, capture caps.
+/// `Ok` carries the group evidence; a zero exit without it is not reportable.
 pub(crate) fn capture(
     command: &mut Command,
     policy: CapturePolicy,
-) -> Result<Output, CaptureError> {
+) -> Result<CaptureSuccess, CaptureError> {
     if getpid().is_init() {
         return Err(CaptureError::before_spawn(
             CaptureCause::UnsupportedInitProcess,
@@ -878,19 +906,19 @@ pub(crate) fn capture(
     };
     let (signal, restore_error) = guard.finish();
     match result {
-        Ok((output, _)) if signal.is_none() && restore_error.is_none() => Ok(output),
-        Ok((output, cleanup)) => Err(CaptureError {
+        Ok(captured) if signal.is_none() && restore_error.is_none() => Ok(captured),
+        Ok(captured) => Err(CaptureError {
             cause: if signal.is_some() {
                 CaptureCause::Cancelled
             } else {
                 CaptureCause::Restore
             },
-            natural_status: Some(output.status),
-            stdout: output.stdout,
-            stderr: output.stderr,
+            natural_status: Some(captured.output.status),
+            stdout: captured.output.stdout,
+            stderr: captured.output.stderr,
             stdout_limit_exceeded: false,
             stderr_limit_exceeded: false,
-            cleanup: Box::new(cleanup),
+            cleanup: Box::new(captured.cleanup),
             cancellation: signal,
             restore_error,
         }),

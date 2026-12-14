@@ -11,6 +11,8 @@ mod runner_cache;
 mod runner_cache_io;
 #[path = "../src/runner_cache_store.rs"]
 mod runner_cache_store;
+#[path = "../src/runner_custody.rs"]
+mod runner_custody;
 #[path = "../src/runner_invocation.rs"]
 mod runner_invocation;
 #[cfg(target_os = "linux")]
@@ -127,14 +129,21 @@ fn capture_fixture(
     args: Vec<OsString>,
     directory: &Path,
 ) -> std::process::Output {
-    require(
+    let captured = require(
         process.capture(&RunnerInvocation {
             program: executable.as_os_str().to_owned(),
             args,
             environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
         }),
         directory,
-    )
+    );
+    // The owned platform boundary must return positive descendant evidence
+    // with every successful invocation, including this published fixture.
+    assert!(
+        captured.custody().is_some(),
+        "native capture returned no descendant custody receipt"
+    );
+    captured.into_output_without_custody_claim()
 }
 
 fn native_contract(directory: &Path) {

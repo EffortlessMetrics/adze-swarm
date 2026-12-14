@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 // referenced, so the uncaptured API is expectedly dead in this binary.
 #[cfg(windows)]
 #[allow(dead_code)]
+#[path = "../src/runner_custody.rs"]
+mod runner_custody;
+#[cfg(windows)]
+#[allow(dead_code)]
 #[path = "../src/runner_windows.rs"]
 mod runner_windows;
 #[cfg(windows)]

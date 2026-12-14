@@ -5,6 +5,8 @@
 //! separate product proof. The ignored owner registration is fixture plumbing.
 #![cfg(windows)]
 
+#[path = "../src/runner_custody.rs"]
+mod runner_custody;
 #[path = "../src/runner_windows.rs"]
 mod runner_windows;
 #[path = "../src/runner_windows_handles.rs"]
@@ -14,6 +16,7 @@ mod runner_windows_request;
 #[path = "support/windows_fixture.rs"]
 mod windows_fixture;
 
+use runner_custody::{CapturedOutput, CustodyEvidence};
 use runner_windows::{CaptureCause, CapturePolicy, Channel};
 use runner_windows_handles::{BOOTSTRAP_MODE, OwnedChild, ReadResult};
 use runner_windows_request::{
@@ -79,7 +82,9 @@ fn capture(
     request: &RunnerRequest,
     policy: CapturePolicy,
 ) -> Result<Output, runner_windows::CaptureError> {
-    runner_windows::capture(request, &adze(), policy)
+    // The existing oracles keep their completed-output shape; the custody
+    // receipt is asserted by the dedicated tests below.
+    runner_windows::capture(request, &adze(), policy).map(|captured| captured.output)
 }
 
 fn assert_cleanup(error: &runner_windows::CaptureError) {
@@ -874,6 +879,56 @@ fn test_success_also_stops_descendants_which_closed_both_pipes() {
     let output = capture(&request, policy()).unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_stopped(wait_pid(&pid_file));
+}
+
+/// #1066: a successful capture returns the parent's positive descendant
+/// receipt, minted only after job accounting reported zero active processes.
+#[test]
+fn test_success_returns_the_job_accounting_descendant_receipt() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let pid_file = directory.path().join("descendant.pid");
+    let mut request = request(&["descendant"]);
+    request.args.extend([
+        pid_file.clone().into_os_string(),
+        "closed".into(),
+        "0".into(),
+    ]);
+    let captured = runner_windows::capture(&request, &adze(), policy()).unwrap();
+    assert!(captured.output.status.success(), "{:?}", captured.output);
+    let receipt = captured.custody;
+    assert_eq!(receipt.evidence(), CustodyEvidence::JobEmpty);
+    assert_eq!(receipt.reaped_descendants(), 0);
+    // The descendant is stopped before the receipt can exist, and the receipt
+    // is what makes the zero exit admissible.
+    assert_stopped(wait_pid(&pid_file));
+    let admitted = CapturedOutput::owned(captured.output, Some(receipt));
+    assert!(runner_custody::require_success_custody(&admitted).is_ok());
+}
+
+/// The control: an ordinary success with no descendant still reports, because
+/// job accounting proves the (empty) descendant set.
+#[test]
+fn test_plain_success_reports_with_its_receipt() {
+    let _serial = serial();
+    let captured = runner_windows::capture(&request(&["exit", "0"]), &adze(), policy()).unwrap();
+    assert!(captured.output.status.success());
+    let receipt = captured.custody;
+    assert_eq!(receipt.evidence(), CustodyEvidence::JobEmpty);
+    let admitted = CapturedOutput::owned(captured.output, Some(receipt));
+    assert!(runner_custody::require_success_custody(&admitted).is_ok());
+}
+
+/// A successful exit whose receipt is absent must never be reported as a
+/// successful parse, even though its status and bytes look valid.
+#[test]
+fn test_success_without_the_receipt_is_refused() {
+    let _serial = serial();
+    let captured = runner_windows::capture(&request(&["exit", "0"]), &adze(), policy()).unwrap();
+    assert!(captured.output.status.success());
+    let generic = CapturedOutput::owned(captured.output, None);
+    let refusal = runner_custody::require_success_custody(&generic).unwrap_err();
+    assert!(refusal.to_string().contains("did not prove"), "{refusal}");
 }
 
 #[test]

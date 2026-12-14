@@ -3,23 +3,29 @@
 //! These four call sites inherit the CLI's cwd and environment and apply only
 //! ordered environment sets. This is deliberately narrower than `Command`:
 //! there is no `env_clear`, removal, raw argument or arbitrary creation option.
-//! Linux and Windows use the existing bounded custody implementation. Other
-//! platforms retain the existing output path without claiming those bounds.
+//! Linux and Windows use the existing bounded custody implementation and must
+//! return a positive descendant receipt with their result. Other platforms
+//! retain the existing output path without claiming those bounds.
 
+use crate::runner_custody::CapturedOutput;
+#[cfg(target_os = "linux")]
+use crate::runner_custody::DescendantCustody;
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::fmt;
 #[cfg(windows)]
 use std::path::PathBuf;
-use std::process::Output;
 
 /// Reserved authority boundary for a platform-proved empty execution owner.
 ///
-/// No platform receipt is bound to a cache owner yet. This uninhabited facade
-/// has no constructor, including under cfg(test); generic Output, exit status,
-/// an error name, pipe EOF and a destructor cannot produce release authority.
-/// The future platform-only producer must bind its private invocation/cleanup
-/// evidence to the exact opaque durable-owner binding supplied by its caller.
+/// This is the *cache-owner* authority, not the success receipt: a capture may
+/// report a runner success with [`crate::runner_custody::DescendantCustody`]
+/// while this type stays uninhabited. No platform receipt is bound to a cache
+/// owner yet. It has no constructor, including under cfg(test); generic Output,
+/// exit status, an error name, pipe EOF, a descendant receipt and a destructor
+/// cannot produce release authority. The future platform-only producer must
+/// bind its private invocation/cleanup evidence to the exact opaque
+/// durable-owner binding supplied by its caller.
 pub(crate) enum OwnedCleanupReceipt {}
 
 impl OwnedCleanupReceipt {
@@ -58,11 +64,11 @@ pub(crate) struct ProcessRunner {
 }
 
 impl ProcessRunner {
-    pub(crate) fn capture(&self, invocation: &RunnerInvocation) -> Result<Output> {
+    pub(crate) fn capture(&self, invocation: &RunnerInvocation) -> Result<CapturedOutput> {
         self.capture_inner(invocation).context(ProcessFailure)
     }
 
-    fn capture_inner(&self, invocation: &RunnerInvocation) -> Result<Output> {
+    fn capture_inner(&self, invocation: &RunnerInvocation) -> Result<CapturedOutput> {
         #[cfg(windows)]
         {
             use crate::runner_windows_request::{
@@ -81,16 +87,23 @@ impl ProcessRunner {
                 // Preserve Cargo's inherited cwd/config discovery.
                 cwd: None,
             };
-            Ok(crate::runner_windows::capture(
+            let captured = crate::runner_windows::capture(
                 &request,
                 &self.bootstrap,
                 crate::runner_windows::CARGO_RUN_POLICY,
-            )?)
+            )?;
+            // The job-accounting receipt is the parent's proof; a generic
+            // `Output` cannot produce one.
+            Ok(CapturedOutput::owned(
+                captured.output,
+                Some(captured.custody),
+            ))
         }
         #[cfg(target_os = "linux")]
         if self.warden {
             use crate::runner_process::CARGO_RUN_POLICY;
             use crate::runner_warden::{WardenPolicy, WardenRequest};
+            use std::process::Output;
 
             let request = WardenRequest {
                 program: invocation.program.clone(),
@@ -105,16 +118,23 @@ impl ProcessRunner {
                 cleanup_timeout: CARGO_RUN_POLICY.cleanup_timeout,
             };
             let output = capture_warden(&request, policy)?;
-            // This is proof of descendant exhaustion for this invocation,
-            // not an authority to release a durable cache owner.
+            // The cache-authority receipt stays separate; the warden terminal's
+            // exhaustion flag is the positive fact this boundary returns.
             if output.status.success() && output.owned_cleanup_receipt().is_none() {
                 anyhow::bail!("static runner warden custody produced no cleanup receipt");
             }
-            return Ok(Output {
-                status: output.status,
-                stdout: output.stdout,
-                stderr: output.stderr,
-            });
+            let custody = output
+                .terminal
+                .descendants_exhausted
+                .then(|| DescendantCustody::reaped_exhausted(output.terminal.reaped_descendants));
+            return Ok(CapturedOutput::owned(
+                Output {
+                    status: output.status,
+                    stdout: output.stdout,
+                    stderr: output.stderr,
+                },
+                custody,
+            ));
         }
         #[cfg(not(windows))]
         {
@@ -125,14 +145,18 @@ impl ProcessRunner {
             }
             #[cfg(target_os = "linux")]
             {
-                Ok(crate::runner_process::capture(
+                let captured = crate::runner_process::capture(
                     &mut command,
                     crate::runner_process::CARGO_RUN_POLICY,
-                )?)
+                )?;
+                Ok(CapturedOutput::owned(
+                    captured.output,
+                    Some(captured.custody),
+                ))
             }
             #[cfg(not(target_os = "linux"))]
             {
-                Ok(command.output()?)
+                Ok(CapturedOutput::portable(command.output()?))
             }
         }
     }

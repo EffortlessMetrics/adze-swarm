@@ -619,7 +619,12 @@ pub(crate) fn rustc_fingerprint(process: &ProcessRunner) -> anyhow::Result<Optio
             args: vec!["-vV".into()],
             environment: Vec::new(),
         };
-        let output = process.capture(&invocation).context("rustc fingerprint")?;
+        // A compiler fingerprint is not a runner success, so it deliberately
+        // drops the descendant receipt by name instead of claiming it.
+        let output = process
+            .capture(&invocation)
+            .context("rustc fingerprint")?
+            .into_output_without_custody_claim();
         if !output.status.success() {
             // A completed natural nonzero means no candidate identity. This is
             // not a process refusal, and cannot enable production cache reuse.
@@ -838,7 +843,13 @@ pub(crate) fn build_and_publish(
         ],
     };
     let assembly = (|| -> anyhow::Result<()> {
-        let output = process.capture(&invocation).context("cached runner Cargo build")?;
+        // A build result is not a reported runner success. Cache publication
+        // still needs its own immutable-input and execution-owner proof, so the
+        // descendant receipt is dropped by name rather than reused as authority.
+        let output = process
+            .capture(&invocation)
+            .context("cached runner Cargo build")?
+            .into_output_without_custody_claim();
         if !output.status.success() {
             return Err(anyhow::Error::new(CargoFailed {
                 status: output.status,
