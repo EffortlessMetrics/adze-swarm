@@ -897,6 +897,17 @@ fn recovery_diagnostics_for_document_root_with_missing(
         failure_expected,
         &mut diagnostics,
     );
+    // Match the typed projection: recovery insertions at one byte are one
+    // native failure frontier, not one diagnostic per inserted terminal
+    // (#1030/#875).
+    keep_first_failure_per_frontier(&mut diagnostics, |diagnostic| {
+        (
+            diagnostic.start_byte,
+            diagnostic.end_byte,
+            diagnostic.message.clone(),
+            diagnostic.expected.clone(),
+        )
+    });
     diagnostics
 }
 
@@ -971,6 +982,23 @@ fn adze_document_from_streaming_parse_with_schema(
         diagnostics,
         ambiguities,
     )
+}
+
+/// Keep one failure fact per frontier (#1030/#875).
+///
+/// The streaming GLR driver repairs a single failure frontier by inserting
+/// every terminal the surviving stack tops accept there, so one byte can
+/// arrive as several error nodes. Byte-keyed projection would then repeat the
+/// same span/class/message/expected tuple once per insertion. Exact repeats
+/// carry no extra fact; a different span, class, message or expected set is a
+/// distinct native fact and stays reported.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn keep_first_failure_per_frontier<T>(
+    items: &mut Vec<T>,
+    key: impl Fn(&T) -> (usize, usize, String, Vec<String>),
+) {
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|item| seen.insert(key(item)));
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -1112,6 +1140,17 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
                 expected: vec![],
             });
         }
+        // Recovery insertions at one byte are one native failure frontier,
+        // not one failure per inserted terminal (#1030/#875). The key is the
+        // full reason, so only structurally identical facts collapse.
+        keep_first_failure_per_frontier(&mut errors, |error| {
+            (
+                error.start,
+                error.end,
+                format!("{:?}", error.reason),
+                error.expected.clone(),
+            )
+        });
         return Err(errors);
     }
 
