@@ -275,6 +275,7 @@ class WorkflowWiring(unittest.TestCase):
             "cli/tests/cli_test.rs",
             "cli/tests/doctor_cli.rs",
             "cli/tests/doctor_report.rs",
+            "cli/tests/first_hour_journey.rs",
             "cli/tests/fixtures/doctor_probe.rs",
             "cli/tests/runner_output_contract.rs",
             "cli/tests/runner_process_contract.rs",
