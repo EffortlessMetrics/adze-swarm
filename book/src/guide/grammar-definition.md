@@ -20,9 +20,10 @@ From the library directory, run the tests.
 cargo test --lib
 ```
 
-All three should pass. Start by changing `worker:8080` to `worker:443` in
-the input. The assertion shows both the value the parser produced and the
-one the test expected. Update the expected port and run the tests again.
+All three should pass. In `parses_services`, change `worker:8080` to
+`worker:443` in `input`. Run `cargo test --lib` to see the difference
+between the new value and the expected one. Update the expected worker
+port to `443` and run the tests again.
 
 ## Language root
 
@@ -83,8 +84,11 @@ records, so whitespace alone cannot separate them.
 ## Extra tokens
 
 `Whitespace` is an extra. It can occur between tokens without becoming
-another application field. To try this, change the first test's input to
-`" api : 80 , worker : 8080 "` and rerun it with the same expected pairs.
+another application field. In `parses_services`, `input.replace` adds spaces
+around each colon and checks that the entries stay the same. Try adding
+spaces around the comma in `input` too. Keep both ports unchanged. If you
+edited the worker port above, the input is now `"api:80 , worker:443"`.
+Run `cargo test --lib` again.
 For line comments and an optional clause, continue to
 [grammar design patterns](grammar_patterns.md#optional-and-vec-fields).
 

@@ -154,13 +154,18 @@ mod service_tests {
 
     #[test]
     fn parses_services() {
-        let list = services::parse("api:80, worker:8080").expect("valid list");
+        let input = "api:80, worker:8080";
+        let list = services::parse(input).expect("valid list");
         let pairs: Vec<_> = list
             .entries
             .iter()
             .map(|s| (s.name.as_str(), s.port))
             .collect();
         assert_eq!(pairs, [("api", 80), ("worker", 8080)]);
+
+        let spaced = input.replace(':', " : ");
+        let again = services::parse(&spaced).expect("spaces around colons");
+        assert_eq!(again, list);
     }
 
     #[test]
@@ -193,8 +198,9 @@ cargo test --lib
 
 With both grammars in the file, all four tests should pass. The new ones
 check the two entries in order, a missing comma or colon, and numeric
-overflow. Try changing `worker:8080` to `worker:443` in the input. The first
-service test should fail until you change its expected port to `443` too.
+overflow. In `parses_services`, change `worker:8080` to `worker:443` in
+`input`. Run `cargo test --lib`. The assertion should fail until you change
+the expected worker port to `443` too. Run the tests again after that edit.
 
 ## Working Examples
 
