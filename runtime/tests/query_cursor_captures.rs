@@ -78,6 +78,25 @@ fn test_public_cursor_and_legacy_matcher_keep_distinct_equal_text_occurrences() 
 }
 
 #[test]
+fn test_public_cursor_visits_deep_subtree_before_following_sibling() {
+    let mut left = node(1, 0..1, vec![]);
+    for _ in 0..32_768 {
+        left = node(2, 0..1, vec![left]);
+    }
+    let tree = node(0, 0..3, vec![left, node(1, 2..3, vec![])]);
+    let mut query = query(vec![], vec![]);
+    query.patterns[0].root = capture(1, 0);
+
+    let mut cursor = QueryCursor::new();
+    assert_eq!(
+        facts(&cursor.collect_matches(&query, &tree)),
+        [vec![(0, 0..1)], vec![(0, 2..3)]]
+    );
+    cursor.set_match_root(true);
+    assert!(cursor.collect_matches(&query, &tree).is_empty());
+}
+
+#[test]
 fn test_public_cursor_orders_capture_ids_then_preserves_occurrence_order() {
     let tree = node(
         0,
