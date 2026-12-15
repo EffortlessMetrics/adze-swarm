@@ -58,11 +58,18 @@ class Projection(unittest.TestCase):
         self.assertEqual(self.rows, tomllib.loads(rendered)["artifact"])
 
     def test_primitive_cfg_receipt_has_one_advisory_row(self):
-        tiers = ledger.support_tiers((ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8"))
-        self.assertEqual(
-            [level for surface, level in tiers.items() if "cfg.nullable_first_follow.v1" in surface],
-            ["advisory"],
-        )
+        markdown = (ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8")
+        tiers = ledger.support_tiers(markdown)
+        profile = "`cfg.nullable_first_follow.v1`"
+        surfaces = [surface for surface in tiers if profile in surface]
+        self.assertEqual(len(surfaces), 1)
+        self.assertEqual(tiers[surfaces[0]], "advisory")
+        row = next(line for line in markdown.splitlines() if line.lstrip().startswith("|") and surfaces[0] in line)
+        _, _, claim, proof, lane, limits = row.strip().strip("|").split("|")
+        self.assertIn("13 primitive CFG cases", claim)
+        self.assertIn("cargo build -p adze-glr-core --example conformance_sets", proof)
+        self.assertIn("Local advisory only", lane)
+        self.assertIn("cfg.nullable_first_follow.v1/receipt.json", limits)
 
     def test_support_table_rejects_split_and_malformed_rows(self):
         header = "## Feature-to-proof map\n|Surface|Tier|Claim|Proof command|CI lane|Limitations|\n"
