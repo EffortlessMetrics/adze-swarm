@@ -12,6 +12,26 @@ use super::{MANIFEST, RunOptions, command_stdout, run_command, sha256_hex, track
 
 pub(super) const ORACLE: &str =
     "verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar";
+pub(super) const ORACLE_ARGS: &[&str] = &[
+    "test",
+    "--locked",
+    "--release",
+    "-p",
+    "adze-benchmarks",
+    "--test",
+    "verify_fixture_parsing",
+    ORACLE,
+    "--",
+    "--exact",
+    "--nocapture",
+    "--format=pretty",
+    "--color=never",
+];
+
+pub(super) fn oracle_command() -> String {
+    format!("cargo {}", ORACLE_ARGS.join(" "))
+}
+
 // Schema 1 of benchmarks/src/bin/perf_runner.rs.
 pub(super) const GRAMMAR: &str = "arithmetic (adze-example, pure-rust)";
 const CASE_ORACLE: &str =
@@ -164,7 +184,7 @@ pub(super) fn cases<'a>(
     let rows = runner["cases"]
         .as_array()
         .context("missing perf_runner cases")?;
-    measurements(rows, fixtures, opts.iterations, opts.warmup, false)?;
+    measurements(rows, fixtures, opts.iterations, opts.warmup, None)?;
     Ok(rows)
 }
 
@@ -173,7 +193,7 @@ fn measurements(
     fixtures: &Fixtures,
     iterations: u32,
     warmup: u32,
-    with_cli: bool,
+    receipt: Option<ReceiptFormat>,
 ) -> Result<()> {
     let mut required = BTreeSet::new();
     for entry in MANIFEST
@@ -184,7 +204,7 @@ fn measurements(
             required.insert((entry.surface, fixture.as_str()));
         }
     }
-    if with_cli {
+    if receipt.is_some() {
         required.insert(("cli_starter", CLI_FIXTURE));
     }
     for case in rows {
@@ -196,13 +216,21 @@ fn measurements(
         );
         let timing = &case["timing"];
         if surface == "cli_starter" {
+            let matches_producer = if receipt == Some(ReceiptFormat::Current) {
+                case["oracle"] == CLI_ORACLE
+                    && hex_id(&case["cli_sha256"], 64)
+                    && case["cargo_fresh"].is_boolean()
+            } else {
+                case["oracle"] == OLD_CLI_ORACLE
+                    && case.get("cli_sha256").is_none()
+                    && case.get("cargo_fresh").is_none()
+            };
             ensure!(
-                (case["oracle"] == CLI_ORACLE || case["oracle"] == OLD_CLI_ORACLE)
+                matches_producer
                     && case["cli_version_output"]
                         .as_str()
                         .and_then(|s| s.strip_prefix("adze "))
                         .is_some_and(|s| semver::Version::parse(s).is_ok())
-                    && case.get("cli_sha256").is_none_or(|id| hex_id(id, 64))
                     && timing["warm_samples"] == 3
                     && ["cold_first_spawn_ns", "warm_median_ns"]
                         .iter()
@@ -238,9 +266,59 @@ fn hex_id(value: &Value, len: usize) -> bool {
         .is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Schema 1 predates the optional source object, grammar and ordered oracle
-/// facts. Accept the historical form only with its full original case set.
+/// The three schema-1 producers used distinct oracle commands. Each added
+/// fields together. Missing current evidence cannot select an older format.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiptFormat {
+    Original,
+    Locked,
+    Current,
+}
+
+fn receipt_format(receipt: &Value) -> Result<ReceiptFormat> {
+    let command = receipt["oracle_command"]
+        .as_str()
+        .context("missing oracle command")?;
+    let legacy =
+        format!("-p adze-benchmarks --test verify_fixture_parsing {ORACLE} -- --exact --nocapture");
+    if command == oracle_command() {
+        Ok(ReceiptFormat::Current)
+    } else if command == format!("cargo test -q --locked {legacy}") {
+        Ok(ReceiptFormat::Locked)
+    } else if command == format!("cargo test -q {legacy}") {
+        Ok(ReceiptFormat::Original)
+    } else {
+        anyhow::bail!("unrecognized product-smoke oracle command")
+    }
+}
+
+fn nonblank(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn valid_source(source: &Value, commit: &str, format: ReceiptFormat) -> bool {
+    let Some(status) = source["tracked_dirty_status"].as_array() else {
+        return false;
+    };
+    let dirty = !status.is_empty();
+    source["commit"] == commit
+        && hex_id(&source["tree"], commit.len())
+        && hex_id(&source["cargo_lock_sha256"], 64)
+        && status.iter().all(nonblank)
+        && source["tracked_dirty"] == dirty
+        && if dirty && format == ReceiptFormat::Current {
+            hex_id(&source["tracked_diff_sha256"], 64)
+        } else {
+            source.get("tracked_diff_sha256").is_none()
+        }
+}
+
 pub(super) fn receipt(receipt: &Value, fixtures: &Fixtures) -> Result<()> {
+    let format = receipt_format(receipt)?;
+    let commit = receipt["commit"]
+        .as_str()
+        .context("missing receipt commit")?;
+    let env = &receipt["environment"];
     ensure!(
         receipt["schema"] == 1
             && receipt["kind"] == "adze-perf-receipt"
@@ -248,21 +326,30 @@ pub(super) fn receipt(receipt: &Value, fixtures: &Fixtures) -> Result<()> {
             && receipt["status"] == "advisory"
             && receipt["blocking"] == false
             && (hex_id(&receipt["commit"], 40) || hex_id(&receipt["commit"], 64))
-            && receipt
-                .get("source")
-                .is_none_or(|s| s["commit"] == receipt["commit"]
-                    && (hex_id(&s["tree"], 40) || hex_id(&s["tree"], 64))
-                    && hex_id(&s["cargo_lock_sha256"], 64))
-            && receipt["environment"]["profile"] == "release"
+            && env["profile"] == "release"
+            && ["os", "arch", "cpu", "rustc", "cargo", "features"]
+                .iter()
+                .all(|key| nonblank(&env[*key]))
             && receipt["oracle_result"] == "pass (before timing)"
-            && receipt["runner_class"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
-            && receipt.get("grammar").is_none_or(|g| g == GRAMMAR)
-            && receipt
-                .get("oracle_facts")
-                .is_none_or(|facts| facts == &json!(fixtures.facts)),
+            && nonblank(&receipt["runner_class"]),
         "invalid product-smoke receipt"
+    );
+    ensure!(
+        if format == ReceiptFormat::Original {
+            receipt.get("source").is_none() && receipt.get("oracle_facts").is_none()
+        } else {
+            valid_source(&receipt["source"], commit, format)
+                && receipt["oracle_facts"] == json!(fixtures.facts)
+        },
+        "missing or inconsistent source or fixture evidence"
+    );
+    ensure!(
+        if format == ReceiptFormat::Current {
+            receipt["grammar"] == GRAMMAR
+        } else {
+            receipt.get("grammar").is_none()
+        },
+        "grammar does not match the receipt format"
     );
     let count = |name: &str| {
         receipt["settings"][name]
@@ -277,7 +364,7 @@ pub(super) fn receipt(receipt: &Value, fixtures: &Fixtures) -> Result<()> {
         fixtures,
         count("iterations")?,
         count("warmup")?,
-        true,
+        Some(format),
     )
 }
 

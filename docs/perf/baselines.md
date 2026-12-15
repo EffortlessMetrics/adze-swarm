@@ -104,8 +104,14 @@ paths and a digest of the tracked diff. Use a clean checkout for the candidate.
 
 `--compare` requires an intact product-smoke receipt. The tool checks the
 baseline before timing, including fixture hashes, successful validation
-and consistent sample counts and timing summaries. It rejects an output
-that aliases the baseline, including symbolic links and hard links. It
+and consistent sample counts and timing summaries. It recognizes the
+original schema-1 receipts and the later locked receipts that added source
+identity and fixture facts. Current receipts also require the grammar, CLI
+digest, Cargo freshness and, for a dirty checkout, the tracked diff digest.
+The recorded oracle command identifies which fields must be present.
+
+The harness rejects output paths that alias the baseline, including
+symbolic links and hard links. It
 rechecks the reference before replacing the output. A difference in
 environment, runner class or settings makes the comparison advisory only.
 

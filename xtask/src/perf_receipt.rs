@@ -298,22 +298,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     let source = verify::source()?;
     let fixtures = verify::fixtures()?;
     let baseline = files::Baseline::load(opts, &fixtures)?;
-    let oracle_args = [
-        "test",
-        "--locked",
-        "--release",
-        "-p",
-        "adze-benchmarks",
-        "--test",
-        "verify_fixture_parsing",
-        verify::ORACLE,
-        "--",
-        "--exact",
-        "--nocapture",
-        "--format=pretty",
-        "--color=never",
-    ];
-    let oracle = run_command("cargo", &oracle_args)?;
+    let oracle = run_command("cargo", verify::ORACLE_ARGS)?;
     if !oracle.status.success() {
         bail!(
             "correctness oracle failed (exit {:?}); refusing to time\n{}",
@@ -451,7 +436,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             "features": "adze-benchmarks defaults (adze pure-rust, serialization); adze-cli defaults",
         },
         "settings": {"warmup": opts.warmup, "iterations": opts.iterations},
-        "oracle_command": format!("cargo {}", oracle_args.join(" ")),
+        "oracle_command": verify::oracle_command(),
         "oracle_result": "pass (before timing)",
         "oracle_facts": oracle_facts,
         "cases": cases,

@@ -326,6 +326,120 @@ fn invalid_comparison_cannot_replace_an_existing_output() {
 }
 
 #[test]
+fn comparison_accepts_the_two_historical_receipt_formats() {
+    let tmp = setup();
+    let root = tmp.path();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/perf/receipts");
+    for suffix in [
+        "",
+        "-ryzen9-9950x3d-20261214-run1",
+        "-ryzen9-9950x3d-20261214-run2",
+        "-ryzen9-9950x3d-20261214-run3",
+    ] {
+        let path = dir.join(format!("0.10.0-product-smoke-windows-x86_64{suffix}.json"));
+        fs::copy(path, root.join("ref.json")).unwrap();
+        request(root, "out.json", &["--compare", "ref.json"], None);
+    }
+
+    // The next producer added --locked, source and oracle facts together,
+    // before the command ran in release mode or the CLI had a digest.
+    let mut locked: Value =
+        serde_json::from_slice(&fs::read(root.join("ref.json")).unwrap()).unwrap();
+    let current: Value = serde_json::from_slice(&fs::read(root.join("out.json")).unwrap()).unwrap();
+    locked["oracle_command"] = json!(
+        locked["oracle_command"]
+            .as_str()
+            .unwrap()
+            .replace("-q -p", "-q --locked -p")
+    );
+    locked["commit"] = current["commit"].clone();
+    locked["source"] = current["source"].clone();
+    locked["oracle_facts"] = current["oracle_facts"].clone();
+    fs::write(root.join("ref.json"), locked.to_string()).unwrap();
+    request(root, "out.json", &["--compare", "ref.json"], None);
+    locked.as_object_mut().unwrap().remove("oracle_facts");
+    fs::write(root.join("ref.json"), locked.to_string()).unwrap();
+    request(
+        root,
+        "out.json",
+        &["--compare", "ref.json"],
+        Some("invalid comparison baseline"),
+    );
+}
+
+#[test]
+fn comparison_rejects_partial_or_contradictory_current_receipts() {
+    let tmp = setup();
+    let root = tmp.path();
+    smoke(root, None);
+    let current: Value = serde_json::from_slice(&fs::read(root.join("out.json")).unwrap()).unwrap();
+    let reject = |reference: Value| {
+        fs::write(root.join("ref.json"), reference.to_string()).unwrap();
+        request(
+            root,
+            "replay.json",
+            &["--compare", "ref.json"],
+            Some("invalid comparison baseline"),
+        );
+        assert!(!root.join("replay.json").exists());
+    };
+    for path in [
+        "/oracle_command",
+        "/grammar",
+        "/source",
+        "/oracle_facts",
+        "/environment/rustc",
+        "/environment/features",
+        "/source/tracked_dirty",
+        "/source/tracked_dirty_status",
+        "/cases/12/cli_sha256",
+        "/cases/12/cargo_fresh",
+    ] {
+        let mut broken = current.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        broken
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap();
+        reject(broken);
+    }
+    let other_width = if current["commit"].as_str().unwrap().len() == 40 {
+        64
+    } else {
+        40
+    };
+    for (path, value) in [
+        ("/oracle_command", json!("cargo test wrong")),
+        ("/environment/cargo", json!(" ")),
+        ("/cases/12/cargo_fresh", json!("false")),
+        (
+            "/cases/12/oracle",
+            json!("every spawn exits 0 with non-empty --version output"),
+        ),
+        ("/source/tree", json!("a".repeat(other_width))),
+        ("/source/tracked_dirty_status", json!([" M file"])),
+        ("/source/tracked_dirty", json!(true)),
+    ] {
+        let mut broken = current.clone();
+        *broken.pointer_mut(path).unwrap() = value;
+        reject(broken);
+    }
+    let mut clean = current.clone();
+    clean["source"]["tracked_diff_sha256"] = json!("a".repeat(64));
+    reject(clean);
+    let mut dirty = current;
+    dirty["source"]["tracked_dirty"] = json!(true);
+    dirty["source"]["tracked_dirty_status"] = json!([" M file"]);
+    reject(dirty.clone());
+    dirty["source"]["tracked_diff_sha256"] = json!("a".repeat(64));
+    fs::write(root.join("ref.json"), dirty.to_string()).unwrap();
+    request(root, "replay.json", &["--compare", "ref.json"], None);
+}
+
+#[test]
 fn refuses_wrong_grammar_failed_oracle_and_impossible_times() {
     let tmp = setup();
     let root = tmp.path();
