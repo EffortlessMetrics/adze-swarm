@@ -38,14 +38,22 @@ schema and look up rows by `id`. Their order can change with the findings.
 ## A new starter has no Cargo.lock
 
 This is expected before Cargo first resolves its dependencies. If the project
-tracks a lockfile, restore that file. For a new project you trust, run the
-following in the package directory, then repeat the same doctor command.
+tracks a lockfile, restore that file. For a new starter you trust, run this
+from the parent of `calc` with the CLI available on your PATH.
 
 ```bash
+cd ./calc
 cargo generate-lockfile
+adze doctor --path .
 ```
 
-This separate Cargo step writes the lockfile and may access the registry.
+Here `.` selects the package you just entered. If you used the checkout
+command above, run `cargo generate-lockfile` in the starter, then return to
+the **original checkout directory** before repeating the original command.
+A relative path such as `./calc` would select a different directory after
+the `cd`.
+
+The separate Cargo step writes the lockfile and may access the registry.
 Use `cargo generate-lockfile --offline` if the required packages and index
 are already cached. If you are ready to build, the starter's first
 `cargo test` also creates the lockfile.

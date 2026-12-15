@@ -179,8 +179,9 @@ fn test_doctor_missing_manifest_is_blocked_not_success() {
 #[test]
 fn test_doctor_without_lockfile_is_incomplete_and_creates_nothing() {
     let temp = tempfile::tempdir().expect("tempdir");
-    write_project(temp.path(), false);
-    let (json, output) = doctor_json(temp.path());
+    let project = temp.path().join("calc");
+    write_project(&project, false);
+    let (json, output) = doctor_json(&project);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(json["summary"], "incomplete");
     let deps = check(&json, "dependencies");
@@ -189,9 +190,10 @@ fn test_doctor_without_lockfile_is_incomplete_and_creates_nothing() {
     let action = deps["next_action"].as_str().unwrap();
     assert!(message.contains("Cargo.lock is missing"), "{message}");
     assert!(action.contains("cargo generate-lockfile"), "{action}");
+    assert!(action.contains("original directory"), "{action}");
     let text = doctor_command()
-        .args(["doctor", "--path"])
-        .arg(temp.path())
+        .current_dir(temp.path())
+        .args(["doctor", "--path", "./calc"])
         .assert()
         .code(2);
     let stdout = String::from_utf8_lossy(&text.get_output().stdout);
@@ -199,15 +201,22 @@ fn test_doctor_without_lockfile_is_incomplete_and_creates_nothing() {
         stdout.contains(message) && stdout.contains(action),
         "{stdout}"
     );
-    assert!(!temp.path().join("Cargo.lock").exists());
-    assert!(!temp.path().join("target").exists());
+    assert!(!project.join("Cargo.lock").exists());
+    assert!(!project.join("target").exists());
 
     // Only the explicit user step creates the lockfile.
-    lock(temp.path());
-    let before = snapshot(temp.path());
-    let (json, output) = doctor_json(temp.path());
-    assert!(output.status.success(), "{json}");
-    assert_eq!(snapshot(temp.path()), before);
+    lock(&project);
+    let before = snapshot(&project);
+    // A relative target is only correct from the original directory.
+    for (cwd, target) in [(temp.path(), "./calc"), (project.as_path(), ".")] {
+        doctor_command()
+            .current_dir(cwd)
+            .args(["doctor", "--path", target])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("package 'fixture'"));
+    }
+    assert_eq!(snapshot(&project), before);
 }
 
 #[test]
@@ -230,6 +239,19 @@ fn test_doctor_workspace_member_uses_workspace_root_lockfile() {
     );
     assert_eq!(check(&json, "dependencies")["status"], "passed");
     assert!(!member.join("Cargo.lock").exists());
+
+    // Cargo also accepts an explicit path relative to the workspace root.
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"./member\"]\n",
+    )
+    .unwrap();
+    lock(&member);
+    let before = snapshot(root.path());
+    let (json, output) = doctor_json(&member);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(check(&json, "dependencies")["status"], "passed");
+    assert_eq!(snapshot(root.path()), before);
 }
 
 #[test]
@@ -300,7 +322,9 @@ fn test_doctor_malformed_manifest_requires_manual_repair() {
     assert_eq!(row["status"], "blocked");
     let action = row["next_action"].as_str().expect("repair guidance");
     assert!(
-        action.contains("TOML") && action.contains("rerun"),
+        action.contains("TOML")
+            && action.contains("rerun")
+            && action.contains("original directory"),
         "{action}"
     );
     for id in ["dependencies", "features"] {

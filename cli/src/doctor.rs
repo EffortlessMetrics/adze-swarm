@@ -64,7 +64,7 @@ fn selected(requested: &Path) -> Result<(PathBuf, toml::Table), Finding> {
         problem(
             Status::Blocked,
             "Selected Cargo.toml contains invalid TOML",
-            "Fix the TOML syntax in the selected Cargo.toml, then rerun 'adze doctor'",
+            "Fix the TOML syntax in the selected Cargo.toml, then rerun the same doctor command from the original directory.",
         )
     })?;
     Ok((dir, table))
@@ -105,7 +105,7 @@ pub(crate) fn build_report(requested: &Path) -> anyhow::Result<DoctorReport> {
                     problem(
                         Status::NotRun,
                         "No readable target project was selected",
-                        "Resolve the project check and rerun 'adze doctor'",
+                        "Resolve the project check, then retry from the original directory with the intended --path.",
                     ),
                 )?;
             }

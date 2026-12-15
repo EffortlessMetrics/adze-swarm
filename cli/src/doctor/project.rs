@@ -55,7 +55,9 @@ fn lock_dir(dir: &Path, manifest: &Table) -> Option<PathBuf> {
             let relative = dir.strip_prefix(parent).ok()?;
             return members
                 .iter()
-                .any(|m| m.as_str().is_some_and(|m| Path::new(m) == relative))
+                .filter_map(Value::as_str)
+                .map(Path::new)
+                .any(|member| member.strip_prefix(".").unwrap_or(member) == relative)
                 .then(|| parent.to_owned());
         }
     }
@@ -226,7 +228,7 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
         return problem(
             Status::Unknown,
             "Could not determine which Cargo.lock belongs to the selected package",
-            "Check the package and workspace membership. Doctor recognizes standalone packages and explicit workspace members.",
+            "Check the package and workspace membership. Doctor recognizes standalone packages and simple, literal workspace member paths.",
         );
     };
     let lockfile = root.join("Cargo.lock");
@@ -243,7 +245,7 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
             } else {
                 "Cargo.lock is missing at the workspace root"
             },
-            "Restore Cargo.lock if tracked. For a new project, run 'cargo generate-lockfile' in the selected package. Then repeat the same doctor command.",
+            "Restore Cargo.lock if tracked. For a new project, run 'cargo generate-lockfile' in the selected package. Rerun the same doctor command from the original directory.",
         );
     }
     if let Some(count) = locked(dir, manifest, &lockfile) {
@@ -255,7 +257,7 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
         problem(
             Status::Unknown,
             "Could not confirm the selected package, direct dependency versions and matching Adze runtime and build tool in Cargo.lock",
-            "Check the workspace, adze and adze-tool requirements. Review the lockfile with Cargo before repeating the same doctor command.",
+            "Check the workspace, adze and adze-tool requirements. Review the lockfile with Cargo, then rerun the same doctor command from the original directory.",
         )
     }
 }
