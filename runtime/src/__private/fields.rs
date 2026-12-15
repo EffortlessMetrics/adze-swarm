@@ -15,7 +15,7 @@ pub fn extract_struct_or_variant_try<T>(
 
 /// Shared navigation for native fallible and infallible extraction. Only
 /// consume a matched child once conversion succeeds.
-fn extract_field_with<'tree, T, E>(
+pub(super) fn extract_field_with<'tree, T, E>(
     cursor_opt: &mut Option<TreeCursor<'tree>>,
     last_idx: &mut usize,
     field_name: &str,
@@ -96,13 +96,7 @@ pub fn extract_struct_or_variant<T>(
     node: &ParsedNode,
     construct_expr: impl Fn(&mut Option<TreeCursor>, &mut usize) -> T,
 ) -> T {
-    let mut cursor = TreeCursor::new(node);
-    let mut cursor_opt = if cursor.goto_first_child() {
-        Some(cursor)
-    } else {
-        None
-    };
-    let mut start_byte = node.start_byte;
+    let (mut cursor_opt, mut start_byte) = super::extraction::fields(node);
     construct_expr(&mut cursor_opt, &mut start_byte)
 }
 

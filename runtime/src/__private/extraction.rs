@@ -1,0 +1,175 @@
+//! The generated constructor is a small state machine. Rust supplies its
+//! suspended locals via `async`, but extraction is entirely synchronous.
+//! A constructor can suspend only to request one child. The driver polls
+//! that child *after* the parent returns, so neither polling nor cancelling
+//! a deep chain involves recursive calls. No executor or thread-local state.
+
+use crate::Extract;
+use crate::errors::{ParseError, ParseErrorReason};
+use crate::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT;
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+#[cfg(feature = "pure-rust")]
+pub type Node<'tree> = &'tree crate::pure_parser::ParsedNode;
+#[cfg(not(feature = "pure-rust"))]
+pub type Node<'tree> = crate::tree_sitter::Node<'tree>;
+
+type Constructor<'tree> = Pin<Box<dyn Future<Output = ()> + 'tree>>;
+
+pub struct Stack<'tree> {
+    next: Rc<Cell<Option<Constructor<'tree>>>>,
+    depth: usize,
+}
+
+/// A concrete return type breaks the dependency between the sizes of
+/// mutually recursive constructors. Only the result crosses this boundary.
+pub struct Child<T>(Rc<Cell<Option<Result<T, ParseError>>>>);
+
+impl<T> Future for Child<T> {
+    type Output = Result<T, ParseError>;
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        self.0.take().map_or(Poll::Pending, Poll::Ready)
+    }
+}
+
+impl<'tree> Stack<'tree> {
+    pub fn construct<T: 'tree, F>(
+        &self,
+        node: Option<Node<'tree>>,
+        at: usize,
+        build: impl FnOnce(Self) -> F,
+    ) -> Child<T>
+    where
+        F: Future<Output = Result<T, ParseError>> + 'tree,
+    {
+        let result = Rc::new(Cell::new(None));
+        if self.depth > TYPED_EXTRACTION_DEPTH_LIMIT {
+            // The previous sibling can end before whitespace or extras.
+            let at = node.map_or(at, |node| node.start_byte());
+            result.set(Some(Err(ParseError {
+                reason: ParseErrorReason::RecursionLimit {
+                    depth: self.depth,
+                    limit: TYPED_EXTRACTION_DEPTH_LIMIT,
+                },
+                start: at,
+                end: at,
+                expected: Vec::new(),
+            })));
+        } else {
+            let output = Rc::clone(&result);
+            let frame = build(Self {
+                next: Rc::clone(&self.next),
+                depth: self.depth + 1,
+            });
+            self.next.set(Some(Box::pin(async move {
+                output.set(Some(frame.await));
+            })));
+        }
+        Child(result)
+    }
+}
+
+pub fn run<'tree, T: Extract<T>>(
+    node: Option<Node<'tree>>,
+    source: &'tree [u8],
+    at: usize,
+) -> Result<T, ParseError> {
+    let stack = Stack {
+        next: Rc::default(),
+        depth: 0,
+    };
+    let mut root = std::pin::pin!(T::__adze_extract(&stack, node, source, at, None));
+    let mut active: Vec<Constructor<'_>> = Vec::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Some(frame) = active.last_mut() {
+            if frame.as_mut().poll(&mut cx).is_ready() {
+                active.pop();
+                continue;
+            }
+        } else if let Poll::Ready(value) = root.as_mut().poll(&mut cx) {
+            return value;
+        }
+        // A handwritten override of the hidden protocol must also make
+        // progress. Never spin or panic on an unrelated pending future.
+        let Some(child) = stack.next.take() else {
+            return Err(ParseError {
+                reason: ParseErrorReason::MissingToken(
+                    "generated extractor suspended without a child".into(),
+                ),
+                start: at,
+                end: at,
+                expected: Vec::new(),
+            });
+        };
+        active.push(child);
+    }
+}
+
+/// Strip syntax-only wrappers without recursion or per-level allocation.
+#[inline]
+pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, &'tree str, usize) {
+    loop {
+        // The native ABI stores a C string. Resolve and validate it once for
+        // both wrapper removal and all variant comparisons.
+        let kind = node.kind();
+        #[cfg(feature = "pure-rust")]
+        let mut semantic = node.children.iter().filter(|n| !n.is_extra);
+        #[cfg(not(feature = "pure-rust"))]
+        let mut cursor = node.walk();
+        #[cfg(not(feature = "pure-rust"))]
+        let mut semantic = node.children(&mut cursor).filter(|n| !n.is_extra());
+
+        let Some(first) = semantic.next() else {
+            return (node, kind, 0);
+        };
+        let count = 1 + semantic.count();
+        if kind == "source_file" || kind.starts_with('_') || (kind == name && count == 1) {
+            node = first;
+        } else {
+            return (node, kind, count);
+        }
+    }
+}
+
+#[cfg(feature = "pure-rust")]
+use super::{TreeCursor, fields::extract_field_with};
+#[cfg(not(feature = "pure-rust"))]
+use {super::extract_field_with, crate::tree_sitter::TreeCursor};
+
+#[inline]
+pub fn fields(node: Node<'_>) -> (Option<TreeCursor<'_>>, usize) {
+    #[cfg(feature = "pure-rust")]
+    let (mut cursor, at) = (TreeCursor::new(node), node.start_byte);
+    #[cfg(not(feature = "pure-rust"))]
+    let (mut cursor, at) = (node.walk(), node.start_byte());
+    (cursor.goto_first_child().then_some(cursor), at)
+}
+
+/// Reuse the same field selection as the synchronous helpers. Advancing
+/// this constructor's private cursor before awaiting the value is safe:
+/// on failure the whole constructor is discarded.
+#[inline]
+pub fn field<'tree, LT: Extract<T>, T>(
+    stack: &Stack<'tree>,
+    cursor: &mut Option<TreeCursor<'tree>>,
+    source: &'tree [u8],
+    last_idx: &mut usize,
+    name: &str,
+    leaf: Option<&LT::LeafFn>,
+) -> impl Future<Output = Result<T, ParseError>> {
+    let Ok((node, at)): Result<_, core::convert::Infallible> = extract_field_with(
+        cursor,
+        last_idx,
+        name,
+        #[cfg(feature = "pure-rust")]
+        LT::OPTIONAL_TUPLE_SLOT,
+        |node, at| Ok((node, at)),
+    );
+    LT::__adze_extract(stack, node, source, at, leaf)
+}

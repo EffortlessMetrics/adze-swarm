@@ -356,12 +356,18 @@ mod tests {
         writeln!(file, "{code}").unwrap();
         drop(file);
 
-        Command::new("rustfmt")
-            .arg(file_path.to_str().unwrap())
-            .spawn()
-            .unwrap()
-            .wait()
+        // A temporary file has no Cargo edition. Check the formatter exit
+        // so a parse failure never looks like a one-line snapshot update.
+        let output = Command::new("rustfmt")
+            .args(["--edition", "2024"])
+            .arg(&file_path)
+            .output()
             .unwrap();
+        assert!(
+            output.status.success(),
+            "rustfmt rejected the expansion: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
         let mut file = File::open(file_path).unwrap();
         let mut data = String::new();

@@ -12,95 +12,117 @@ mod grammar {
         type LeafFn = ();
         const GRAMMAR_NAME: &'static str = "test";
         fn extract(
-            node: ::core::option::Option<&::adze::pure_parser::ParsedNode>,
+            node: ::core::option::Option<::adze::__private::extraction::Node<'_>>,
             source: &[u8],
-            _last_idx: usize,
-            _leaf_fn: ::core::option::Option<&Self::LeafFn>,
+            last_idx: usize,
+            leaf_fn: ::core::option::Option<&Self::LeafFn>,
         ) -> Self {
-            let node = node.expect("Extract called with None node for enum");
-            fn unwrap_hidden_rules<'a>(
-                node: &'a ::adze::pure_parser::ParsedNode,
-            ) -> &'a ::adze::pure_parser::ParsedNode {
-                let non_extra_children: ::std::vec::Vec<_> =
-                    node.children.iter().filter(|c| !c.is_extra).collect();
-                if (node.kind() == "source_file" || node.kind().starts_with('_'))
-                    && !non_extra_children.is_empty()
-                {
-                    return unwrap_hidden_rules(non_extra_children[0]);
+            <Self as ::adze::Extract<Self>>::try_extract(node, source, last_idx, leaf_fn)
+                .unwrap_or_else(|error| panic!("{error}"))
+        }
+        fn try_extract(
+            node: ::core::option::Option<::adze::__private::extraction::Node<'_>>,
+            source: &[u8],
+            last_idx: usize,
+            _leaf_fn: ::core::option::Option<&Self::LeafFn>,
+        ) -> ::core::result::Result<Self, ::adze::errors::ParseError> {
+            ::adze::__private::extraction::run::<Self>(node, source, last_idx)
+        }
+        fn __adze_extract<'tree>(
+            stack: &::adze::__private::extraction::Stack<'tree>,
+            node: ::core::option::Option<::adze::__private::extraction::Node<'tree>>,
+            source: &'tree [u8],
+            last_idx: usize,
+            _leaf_fn: ::core::option::Option<&Self::LeafFn>,
+        ) -> impl ::core::future::Future<Output = ::core::result::Result<Self, ::adze::errors::ParseError>>
+        {
+            let constructor = move |__adze_stack| async move {
+                let ::core::option::Option::Some(node) = node else {
+                    return ::core::result::Result::Err(::adze::errors::ParseError {
+                        reason: ::adze::errors::ParseErrorReason::MissingToken(format!(
+                            "Extract called with None node for enum {}",
+                            stringify!(Keyword)
+                        )),
+                        start: last_idx,
+                        end: last_idx,
+                        expected: ::std::vec::Vec::new(),
+                    });
+                };
+                let (node, __adze_kind, child_count) =
+                    ::adze::__private::extraction::variant_node(node, stringify!(Keyword));
+                if __adze_kind == "Keyword_If" {
+                    return {
+                        let (mut __adze_cursor, mut __adze_at) =
+                            ::adze::__private::extraction::fields(node);
+                        let cursor = &mut __adze_cursor;
+                        let last_idx = &mut __adze_at;
+                        ::core::result::Result::Ok({
+                            {
+                                ::adze::__private::extract_field_try::<(), _>(
+                                    cursor,
+                                    source,
+                                    last_idx,
+                                    "unit",
+                                    ::core::option::Option::None,
+                                )?
+                            };
+                            Keyword::If
+                        })
+                    };
                 }
-                node
-            }
-            let unwrapped_node = unwrap_hidden_rules(node);
-            let non_extra_children: ::std::vec::Vec<_> = unwrapped_node
-                .children
-                .iter()
-                .filter(|c| !c.is_extra)
-                .collect();
-            if unwrapped_node.kind() == stringify!(Keyword) && non_extra_children.len() == 1 {
-                let child_node = non_extra_children[0];
-                return Self::extract(
-                    ::core::option::Option::Some(child_node),
-                    source,
-                    _last_idx,
-                    _leaf_fn,
-                );
-            }
-            let node = unwrapped_node;
-            if node.kind() == "Keyword_If" {
-                return ::adze::__private::extract_struct_or_variant(
-                    node,
-                    move |cursor, last_idx| {
-                        {
-                            ::adze::__private::extract_field::<(), _>(
-                                cursor,
-                                source,
-                                last_idx,
-                                "unit",
-                                ::core::option::Option::None,
-                            )
-                        };
-                        Keyword::If
-                    },
-                );
-            }
-            if node.kind() == "Keyword_Else" {
-                return ::adze::__private::extract_struct_or_variant(
-                    node,
-                    move |cursor, last_idx| {
-                        {
-                            ::adze::__private::extract_field::<(), _>(
-                                cursor,
-                                source,
-                                last_idx,
-                                "unit",
-                                ::core::option::Option::None,
-                            )
-                        };
-                        Keyword::Else
-                    },
-                );
-            }
-            if node.kind() == "Keyword_While" {
-                return ::adze::__private::extract_struct_or_variant(
-                    node,
-                    move |cursor, last_idx| {
-                        {
-                            ::adze::__private::extract_field::<(), _>(
-                                cursor,
-                                source,
-                                last_idx,
-                                "unit",
-                                ::core::option::Option::None,
-                            )
-                        };
-                        Keyword::While
-                    },
-                );
-            }
-            if non_extra_children.is_empty() {
-                let node = unwrapped_node;
-            }
-            panic ! ("Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}" , unwrapped_node . kind () , unwrapped_node . symbol , unwrapped_node . children . len ())
+                if __adze_kind == "Keyword_Else" {
+                    return {
+                        let (mut __adze_cursor, mut __adze_at) =
+                            ::adze::__private::extraction::fields(node);
+                        let cursor = &mut __adze_cursor;
+                        let last_idx = &mut __adze_at;
+                        ::core::result::Result::Ok({
+                            {
+                                ::adze::__private::extract_field_try::<(), _>(
+                                    cursor,
+                                    source,
+                                    last_idx,
+                                    "unit",
+                                    ::core::option::Option::None,
+                                )?
+                            };
+                            Keyword::Else
+                        })
+                    };
+                }
+                if __adze_kind == "Keyword_While" {
+                    return {
+                        let (mut __adze_cursor, mut __adze_at) =
+                            ::adze::__private::extraction::fields(node);
+                        let cursor = &mut __adze_cursor;
+                        let last_idx = &mut __adze_at;
+                        ::core::result::Result::Ok({
+                            {
+                                ::adze::__private::extract_field_try::<(), _>(
+                                    cursor,
+                                    source,
+                                    last_idx,
+                                    "unit",
+                                    ::core::option::Option::None,
+                                )?
+                            };
+                            Keyword::While
+                        })
+                    };
+                }
+                ::core::result::Result::Err(::adze::errors::ParseError {
+                    reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
+                        "Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
+                        __adze_kind,
+                        node.symbol,
+                        node.children.len()
+                    )),
+                    start: node.start_byte,
+                    end: node.end_byte,
+                    expected: ::std::vec::Vec::new(),
+                })
+            };
+            stack.construct(node, last_idx, constructor)
         }
     }
     include!(concat!(
