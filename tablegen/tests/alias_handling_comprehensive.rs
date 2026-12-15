@@ -337,6 +337,18 @@ fn alias_abi_emits_non_null_pointers_when_counters_nonzero() {
     grammar.max_alias_sequence_length = 1;
 
     let table = make_empty_table(1, 1, 1, 0);
+    assert_eq!(direct_alias_column(&grammar, &table), 1);
+
+    let generated = AbiLanguageBuilder::new(&grammar, &table)
+        .generate()
+        .to_string();
+    assert!(generated.contains("static ALIAS_MAP"));
+    assert!(generated.contains("static ALIAS_SEQUENCES"));
+    assert!(generated.contains("alias_map : ALIAS_MAP . as_ptr ()"));
+    assert!(generated.contains("alias_sequences : ALIAS_SEQUENCES . as_ptr ()"));
+}
+
+fn direct_alias_column(grammar: &Grammar, table: &ParseTable) -> u16 {
     let builder = LanguageBuilder::new(grammar.clone(), table.clone());
     let lang = builder
         .generate_language()
@@ -353,15 +365,88 @@ fn alias_abi_emits_non_null_pointers_when_counters_nonzero() {
     // SAFETY: production_id_count * max_alias_sequence_length == 1 here.
     let alias_sequences = unsafe { std::slice::from_raw_parts(lang.alias_sequences, 1) };
     assert_eq!(alias_map, &[0]);
-    assert_eq!(alias_sequences, &[1]);
+    alias_sequences[0]
+}
 
-    let generated = AbiLanguageBuilder::new(&grammar, &table)
-        .generate()
+fn external_alias_inputs() -> (Grammar, ParseTable) {
+    let mut grammar = GrammarBuilder::new("external_alias")
+        .token("t", "t")
+        .rule("root", vec!["t"])
+        .start("root")
+        .build();
+    grammar.externals.push(adze_ir::ExternalToken {
+        name: "INDENT".into(),
+        symbol_id: SymbolId(200),
+    });
+    grammar.alias_sequences.insert(
+        ProductionId(0),
+        AliasSequence {
+            aliases: vec![Some("INDENT".into())],
+        },
+    );
+    grammar.validate().expect("valid external alias");
+    let sets = adze_glr_core::FirstFollowSets::compute(&grammar).expect("FIRST/FOLLOW");
+    let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).expect("LR(1)");
+    // EOF, internal t, external INDENT, nonterminal root.
+    assert_eq!(table.symbol_to_index[&SymbolId(200)], 2);
+    (grammar, table)
+}
+
+#[test]
+fn test_external_alias_codegen_uses_declared_external_column() {
+    let (grammar, table) = external_alias_inputs();
+    let code = AbiLanguageBuilder::new(&grammar, &table)
+        .try_generate()
+        .expect("external alias")
         .to_string();
-    assert!(generated.contains("static ALIAS_MAP"));
-    assert!(generated.contains("static ALIAS_SEQUENCES"));
-    assert!(generated.contains("alias_map : ALIAS_MAP . as_ptr ()"));
-    assert!(generated.contains("alias_sequences : ALIAS_SEQUENCES . as_ptr ()"));
+    assert!(code.contains("EXTERNAL_SCANNER_SYMBOL_MAP : & [u16] = & [2u16]"));
+    assert!(code.contains("ALIAS_SEQUENCES : & [u16] = & [2u16]"));
+}
+
+#[test]
+fn test_external_alias_direct_uses_declared_external_column() {
+    let (grammar, table) = external_alias_inputs();
+    assert_eq!(direct_alias_column(&grammar, &table), 2);
+}
+
+#[test]
+fn test_external_alias_refuses_missing_column_in_both_builders() {
+    let (grammar, mut table) = external_alias_inputs();
+    table.symbol_to_index.remove(&SymbolId(200));
+    let generated =
+        invalid_table(AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module());
+    let direct = invalid_table(LanguageBuilder::new(grammar, table).generate_language());
+    assert_eq!(generated, direct);
+    assert_eq!(
+        generated,
+        "grammar 'external_alias' alias 'INDENT' resolves to symbol 200 which has no column in the parse-table symbol index: regenerate the table from the same grammar"
+    );
+}
+
+#[test]
+fn test_external_alias_refuses_oversized_column_in_both_builders() {
+    let (grammar, mut table) = external_alias_inputs();
+    table.symbol_to_index.insert(SymbolId(200), 65_536);
+    let generated =
+        invalid_table(AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module());
+    let direct = invalid_table(LanguageBuilder::new(grammar, table).generate_language());
+    assert_eq!(generated, direct);
+    assert_eq!(
+        generated,
+        "grammar 'external_alias' alias 'INDENT' resolved to symbol 200, whose table column 65536 exceeds the generated ABI symbol domain"
+    );
+}
+
+#[test]
+fn test_external_alias_unknown_name_still_uses_zero_cell() {
+    let (mut grammar, table) = external_alias_inputs();
+    grammar.alias_sequences[&ProductionId(0)].aliases[0] = Some("UNKNOWN".into());
+    assert_eq!(direct_alias_column(&grammar, &table), 0);
+    let code = AbiLanguageBuilder::new(&grammar, &table)
+        .try_generate()
+        .expect("unresolved alias")
+        .to_string();
+    assert!(code.contains("ALIAS_SEQUENCES : & [u16] = & [0u16]"));
 }
 
 /// LanguageBuilder preserves alias_count=0 with multiple tokens.

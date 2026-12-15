@@ -116,11 +116,10 @@ fn checked_alias_map_offset(
 
 /// Resolve an alias name to its parse-table symbol column.
 ///
-/// `Ok(None)` means the alias names no declared token or rule, so the
-/// caller keeps the "no alias at this position" sentinel. A name that
-/// resolves to a declared symbol which has no table column is a
-/// grammar/table skew and fails closed: the ABI stores a table column,
-/// so the raw `SymbolId` would alias an unrelated symbol.
+/// External tokens have their own parse-table columns. Check them after
+/// internal tokens and rules to preserve existing name precedence. Only
+/// undeclared names return `Ok(None)` and leave a zero cell. Reject declared
+/// symbols missing a column because a raw `SymbolId` could name another column.
 fn resolve_alias_symbol(grammar: &Grammar, table: &ParseTable, alias: &str) -> Result<Option<u16>> {
     let Some(symbol_id) = grammar
         .tokens
@@ -131,6 +130,12 @@ fn resolve_alias_symbol(grammar: &Grammar, table: &ParseTable, alias: &str) -> R
                 .rule_names
                 .iter()
                 .find_map(|(id, name)| (name == alias).then_some(*id))
+        })
+        .or_else(|| {
+            grammar
+                .externals
+                .iter()
+                .find_map(|token| (token.name == alias).then_some(token.symbol_id))
         })
     else {
         return Ok(None);
