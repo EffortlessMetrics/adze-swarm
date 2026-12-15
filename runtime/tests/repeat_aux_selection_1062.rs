@@ -264,3 +264,50 @@ fn spanned_container_with_only_extra_child_keeps_full_span() {
     assert!(val.value.is_empty());
     assert_eq!(val.span, (0, 1));
 }
+
+/// Native list carriers can be thousands of levels deep even when the
+/// extracted value is flat. The list length must not consume call stack or
+/// count toward the typed nesting limit.
+#[test]
+fn long_generated_lists_keep_order_and_spans_on_a_small_stack() {
+    use adze_example::repetitions::{grammar, grammar2};
+
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            for delimiter in [", ", " "] {
+                let mut source = String::new();
+                let mut expected = Vec::new();
+                for value in 0..1024 {
+                    if value > 0 {
+                        source.push_str(delimiter);
+                    }
+                    let start = source.len();
+                    source.push_str(&value.to_string());
+                    expected.push((value, (start, source.len())));
+                }
+                let check = |items: Vec<Spanned<i32>>| {
+                    let values: Vec<_> = items.into_iter().map(|n| (n.value, n.span)).collect();
+                    assert_eq!(values, expected);
+                };
+                if delimiter == ", " {
+                    check(grammar::parse(&source).unwrap().numbers.value);
+                    let document = grammar::parse_document(&source).unwrap();
+                    check(document.ast::<grammar::NumberList>().unwrap().numbers.value);
+                } else {
+                    check(grammar2::parse(&source).unwrap().numbers.value);
+                    let document = grammar2::parse_document(&source).unwrap();
+                    check(
+                        document
+                            .ast::<grammar2::NumberList>()
+                            .unwrap()
+                            .numbers
+                            .value,
+                    );
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
