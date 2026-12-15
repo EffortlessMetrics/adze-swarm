@@ -1280,6 +1280,9 @@ fn test_parse_document_projection_modes_emit_schema_envelopes() {
 
         let json: serde_json::Value = serde_json::from_slice(&output)
             .unwrap_or_else(|err| panic!("{mode} output should be JSON: {err}"));
+        let mut expected = serde_json::to_vec_pretty(&json).unwrap();
+        expected.push(b'\n');
+        assert_eq!(output, expected, "{mode} pretty JSON with one final LF");
         assert_eq!(json["schema"].as_str(), Some(schema), "{mode} schema");
         assert_eq!(json["language"]["name"].as_str(), Some("parsejson"));
         assert!(
