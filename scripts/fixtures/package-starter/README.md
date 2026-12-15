@@ -26,7 +26,9 @@ third-party packages or index entries, pass `--fetch` to the preparation script
 and use a new output path. The consumer run always uses a new offline Cargo
 home. Keep the prepared directory to repeat the check with the same inputs.
 Each run needs a fresh output directory. A debug install and a separate
-consumer build can take several minutes.
+consumer build can take several minutes. The installed CLI also compiles a
+temporary parser. Prepare a fresh directory if an older one lacks the
+serialization dependencies for that parser (for example, `postcard`).
 
 ## What a pass establishes
 
@@ -43,10 +45,19 @@ consumer build can take several minutes.
    with a byte range, source line and caret. Three new tests compare typed
    values and document trees, check failed and recovered syntax including
    UTF-8 and CRLF, and distinguish integer conversion errors from syntax errors.
-4. The same starter and target directory went through four grammar states.
+4. `adze parse src/grammar.rs INPUT --output document-json` ran from the
+   starter with the installed binary. For `1 + 2 * 3` the document places
+   multiplication inside addition. For `1 + @` the command exits successfully
+   because it produced a document. The document reports a failed parse and
+   two diagnostics at bytes `4..5` and `5..5`.
+5. The same starter and target directory went through four grammar states.
    Subtraction first fails, then parses after an edit. A missing operand type
    must break the build with exit 101 and the expected diagnostic. The repair
    accepts both `-` and a new `~` alias, catching a stale generated parser.
+   The installed CLI reports a recovered document and two diagnostics
+   for `9 ~ 2` before the repair. The same input must produce a clean
+   subtraction tree with the new operator after the repair. The checks cover
+   token kinds, source spans, error flags, messages and diagnostic locations.
    All six tests pass again. The lockfile, read-only README and other original
    files stay intact.
 
@@ -61,7 +72,9 @@ This quick check uses a Cargo directory source and a debug CLI. Preparation
 omits per-archive lockfiles so Cargo can package the workspace together
 despite development dependency cycles. It skips Cargo's per-crate package
 verification. The starter creates a real lockfile before its first build
-and uses `--locked` thereafter. Keep this evidence separate from the
+and uses `--locked` thereafter. The temporary CLI parsers resolve separately
+from the same offline directory source. Their temporary lockfiles are not
+part of the starter lockfile check. Keep this evidence separate from the
 [release receipt plan](../../../docs/release/candidate-receipt-plan-0.10.0.md)
 and its registry, locked CLI installation, command journals, platform checks
 and qualification predicates. Both local records set

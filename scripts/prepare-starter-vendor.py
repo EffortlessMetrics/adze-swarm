@@ -66,12 +66,19 @@ def prepare(out, fetch):
     seed = out / "seed"
     (seed / "src").mkdir(parents=True)
     (seed / "src/lib.rs").touch()
-    pins = "".join(f'{name} = "={version}"\n' for name in ("adze", "adze-tool", "adze-cli"))
+    # The temporary parser built by the installed CLI uses additional
+    # features. Match parse_runner_cargo_toml without changing the starter.
+    pins = (
+        f'adze = {{ version = "={version}", features = ["serialization", "glr"] }}\n'
+        f'adze-tool = "={version}"\n'
+        f'adze-cli = "={version}"\n'
+        'serde_json = { version = "1", features = ["raw_value"] }\n'
+    )
     patches = "".join(f'{name} = {{ path = "../archives/{name}-{version}" }}\n' for name in names)
     (seed / "Cargo.toml").write_text(
         '[package]\nname = "starter-vendor-seed"\nversion = "0.0.0"\nedition = "2024"\n'
         'publish = false\n[workspace]\n[dependencies]\n' + pins +
-        'insta = "1.40"\n[patch.crates-io]\n' + patches, encoding="utf-8")
+        '[patch.crates-io]\n' + patches, encoding="utf-8")
     subprocess.run(["cargo", "generate-lockfile", *mode], env=env, cwd=seed, check=True)
     lock = seed / "Cargo.lock"
     rows = tomllib.loads(lock.read_text("utf-8"))["package"]

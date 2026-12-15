@@ -179,6 +179,95 @@ def check_packages(vendor, candidate, version):
     return packages
 
 
+def cli_expectations(source, before_alias):
+    """Describe each grammar phase independently of the captured document."""
+    def digit(i):
+        return (r"/\d+/", i, i + 1)
+
+    def number(i):
+        return ("Expr", i, i + 1, digit(i))
+
+    def space(i):
+        return (r"_/\s+/", i, i + 1)
+
+    # Trees are (kind, start byte, end byte, *children). Check the two
+    # identical alias inputs against independent expectations for each edit.
+    problems = []
+    outcome = "complete"
+    if source == "1 + 2 * 3":
+        product = ("Expr_Mul", 4, 9, number(4), space(5), ('"*"', 6, 7), space(7), number(8))
+        addition = ("Expr_Add", 0, 9, number(0), space(1), ('"+"', 2, 3), space(3), ("Expr", 4, 9, product))
+        expected = ("Expr", 0, 9, addition)
+    elif source == "1 + @":
+        outcome = "failed"
+        expected = ("end", 4, 5)
+        problems = [("@", 4, 5, ["number"], 4), ("end of input", 5, 5, ["number"], 4)]
+    elif source == "9 ~ 2" and before_alias:
+        outcome = "recovered"
+        expected = ("Expr", 0, 5, digit(0), space(1), ("end", 2, 3), space(3), ("end", 4, 5))
+        choices = ['"*"', '"+"', '"-"', 'end']
+        problems = [("~", 2, 3, choices, 2), ("2", 4, 5, choices, 4)]
+    else:
+        require(source == "9 ~ 2", "unknown CLI rehearsal input")
+        sub = ("Expr_Sub", 0, 5, number(0), space(1), ("_/[-~]/", 2, 3), space(3), number(4))
+        expected = ("Expr", 0, 5, sub)
+
+    return outcome, ("source_file", 0, len(source), expected), problems
+
+
+def expected_cli_document(source, stdout, *, before_alias=False):
+    """Check the installed parser against known single-line ASCII examples."""
+    outcome, expected, problems = cli_expectations(source, before_alias)
+
+    def point(column):
+        return {"row": 0, "column": column}
+
+    error_ids = {}
+
+    def tree(node):
+        kind, span, flags = node["kind"], node["range"], node["flags"]
+        start, end = span["start_byte"], span["end_byte"]
+        require(type(start) is int and type(end) is int
+                and span["start_point"] == point(start) and span["end_point"] == point(end),
+                f"wrong CLI source points on {kind}")
+        require(isinstance(node["children"], list), "expected a CLI child list")
+        children = [child["node"] for child in node["children"]]
+        error = kind == "end"
+        if error:
+            require(type(node["id"]) is int and node["id"] not in error_ids.values(),
+                    "expected distinct error node IDs")
+            error_ids[start] = node["id"]
+        has_error = error or any(child["flags"]["has_error"] for child in children)
+        require(node["grammar_kind"] == kind and flags["error"] is error and flags["missing"] is False
+                and flags["has_error"] is has_error and flags["extra"] is (kind == r"_/\s+/")
+                and flags["terminal"] is (not children)
+                and node["text"] == (None if children else source[start:end]),
+                f"wrong CLI kind, text or flags on {kind} at {start}..{end}")
+        return (kind, start, end, *(tree(child) for child in children))
+
+    try:
+        doc = json.loads(stdout.decode("utf-8"))
+        require(doc["schema"] == "adze.document.v1" and doc["language"]["name"] == "calc"
+                and doc["source"]["byte_len"] == len(source)
+                and doc["metadata"]["outcome"] == outcome and type(doc["metadata"]["error_count"]) is int
+                and doc["metadata"]["error_count"] == len(problems),
+                f"unexpected CLI document or outcome for {source!r}")
+        require(tree(doc["tree"]["root"]) == expected,
+                f"unexpected CLI tree for {source!r}")
+        diagnostics = doc["diagnostics"]
+        require(isinstance(diagnostics, list) and len(diagnostics) == len(problems),
+                f"wrong number of CLI diagnostics for {source!r}")
+        for actual, (found, start, end, choices, related) in zip(diagnostics, problems):
+            require(actual["found"] == found and actual["expected"] == choices
+                    and actual["start_byte"] == start and actual["end_byte"] == end
+                    and actual["point_range"] == {"start": point(start), "end": point(end)}
+                    and actual["related_nodes"] == [error_ids[related]]
+                    and actual["message"] == f"{found}; expected one of: {', '.join(choices)}",
+                    f"unexpected CLI diagnostic at {start}..{end} for {source!r}")
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"incomplete CLI document for {source!r}: {error}") from error
+
+
 def run(args):
     vendor = args.vendor.resolve(strict=True)
     out = args.output.resolve()
@@ -242,6 +331,14 @@ def run(args):
                                status=1 if expected is None else 0)
         expected_parse(source, stdout, stderr, expected)
 
+    def cli_parse(label, source, *, before_alias=False):
+        sample = out / f"{label}.txt"
+        sample.write_bytes(source.encode("utf-8"))
+        files[sample] = sample.read_bytes()
+        stdout, _ = command(label, [str(binary), "parse", "src/grammar.rs", str(sample),
+                                    "--output", "document-json"])
+        expected_cli_document(source, stdout, before_alias=before_alias)
+
     for program in ("rustc", "cargo"):
         identity, _ = command(program, [program, "-vV"], cwd=out)
         require(identity.startswith(f"{program} {toolchain} ".encode()), f"unexpected {program}")
@@ -274,6 +371,8 @@ def run(args):
     tests("generated", "parse", GENERATED)
     parse("precedence", "1 + 2 * 3", PRECEDENCE)
     parse("invalid", "1 + @", None)
+    cli_parse("cli-precedence", "1 + 2 * 3")
+    cli_parse("cli-invalid", "1 + @")
     test = project / "tests/consumer.rs"
     with test.open("xb") as stream:
         stream.write(FIXTURE.read_bytes())
@@ -294,8 +393,10 @@ def run(args):
         elif label == "extend":
             parse("subtraction", "9 - 2", SUBTRACTION)
             parse("alias-before", "9 ~ 2", None)
+            cli_parse("cli-alias-before", "9 ~ 2", before_alias=True)
         else:
             parse("alias-after", "9 ~ 2", SUBTRACTION)
+            cli_parse("cli-alias-after", "9 ~ 2")
             parse("subtraction-after", "9 - 2", SUBTRACTION)
     tests("regression", "parse", GENERATED)
     tests("public-api-after", "consumer", CONSUMER)
