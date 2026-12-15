@@ -3653,6 +3653,20 @@ mod tests {
             &table,
         );
         assert_eq!(ok.validate_children(), Ok(()));
+        // A genuinely absent named child still fails, even if an
+        // anonymous token is present in its place.
+        let missing = AdzeDocument::from_parse_result(
+            "+",
+            item(0, leaf(3, 0)),
+            0,
+            "child-fixture",
+            &grammar,
+            &table,
+        );
+        assert!(matches!(
+            missing.validate_children(),
+            Err(ChildValidationError::MissingRequiredChild { owner, .. }) if owner == SymbolId(11)
+        ));
         // A word under item (which admits only num) is not granted.
         let bad = AdzeDocument::from_parse_result(
             "ab",

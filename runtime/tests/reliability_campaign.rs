@@ -435,7 +435,10 @@ fn test_flat_document_invariants_across_input_classes() {
             seeds_with_fielded_edges += 1;
         }
         match document.outcome() {
-            ParseOutcome::Complete => complete += 1,
+            ParseOutcome::Complete => {
+                assert_eq!(document.validate_children(), Ok(()), "{}", label(seed));
+                complete += 1;
+            }
             ParseOutcome::Recovered => recovered += 1,
             ParseOutcome::Failed => failed += 1,
         }
@@ -454,24 +457,8 @@ fn test_flat_document_invariants_across_input_classes() {
         "every seed produced one outcome"
     );
 
-    // W4-2 (reported, unpatched): one Complete nullable-repetition document is
-    // rejected by the production required-child validator. Exactly this known
-    // seed may fail; any additional failure is a new finding and fails here.
-    let mut children_rejections: Vec<String> = Vec::new();
-    for seed in CLEAN_SEEDS.iter().chain(REJECTED_SEEDS.iter()).copied() {
-        let document = parse_document(seed.grammar, seed.source);
-        if document.outcome() == ParseOutcome::Complete && document.validate_children().is_err() {
-            children_rejections.push(label(seed));
-        }
-    }
-    assert_eq!(
-        children_rejections,
-        vec!["rep3:\"1,, 2,\"".to_string()],
-        "only the documented nullable-repetition required-child defect (W4-2) fails"
-    );
-
     eprintln!(
-        "w4-receipt flat-document seeds={} complete={complete} recovered={recovered} failed={failed} nodes={} edges={} diagnostics={} zero_width={} fielded_edges={} extras={} children_rejections={children_rejections:?} elapsed={elapsed:?}",
+        "w4-receipt flat-document seeds={} complete={complete} recovered={recovered} failed={failed} nodes={} edges={} diagnostics={} zero_width={} fielded_edges={} extras={} elapsed={elapsed:?}",
         CLEAN_SEEDS.len() + REJECTED_SEEDS.len(),
         totals.nodes,
         totals.edges,
@@ -920,55 +907,34 @@ fn test_nullable_and_repetition_cases() {
     );
 }
 
-/// DEFECT W4-2 (reported, unpatched): a `Complete` nullable-repetition document
-/// is rejected by the production required-child validator.
-///
-/// Minimized reproducer (5 bytes):
-///
-/// ```text
-/// cargo test -p adze --features "pure-rust,glr,runtime-e2e" \
-///   --test reliability_campaign \
-///   defect_nullable_repetition_document_fails_required_child_validation \
-///   -- --exact --ignored --nocapture
-/// ```
-///
-/// Observed raw failure text:
-///
-/// ```text
-/// assertion `left == right` failed: Complete nullable-repetition document
-///   left: Err(MissingRequiredChild { parent: NodeId(9), owner: SymbolId(2) })
-///  right: Ok(())
-/// ```
-///
-/// Scope facts collected by this campaign:
-/// * `repetitions::grammar3` (a delimited `Spanned<Vec<Spanned<Option<i32>>>>`)
-///   parses `"1, 2"` with exact typed values `[(Some(1),0..1),(Some(2),3..4)]`
-///   and outcome `Complete`, yet `AdzeDocument::validate_children()` returns
-///   `MissingRequiredChild { owner: SymbolId(2) }`;
-/// * `"1,, 2,"` shows the same at `NodeId(14)`;
-/// * single-element `"1"`/`"1,"`, the non-nullable `repetitions::grammar`,
-///   `optionals`, `csv_list`, `fielded_typed_cst_contract` and every other
-///   campaign seed return `Ok(())`;
-/// * two public contract surfaces therefore disagree for the same document:
-///   `outcome() == Complete` (and typed extraction succeeds) versus the
-///   required-child validator rejecting it.
-///
-/// The selected tree hides the nullable element under an unnamed aux node, so
-/// the visible parent carries no named child although the transported child
-/// schema marks one required. This is a schema/validator projection gap (owner:
-/// document child-schema projection, cf. #1187), not tree corruption: ranges,
-/// parent/child/edge symmetry and typed values all hold. Not patched here
-/// because `runtime/src` belongs to other lanes.
+/// The named number wrapper in the nullable tail has only a hidden
+/// regex token. That token is a typed value, never a required named child.
 #[test]
-#[ignore = "genuine unpatched defect: Complete nullable-repetition document fails validate_children (W4-2)"]
-fn defect_nullable_repetition_document_fails_required_child_validation() {
+fn test_nullable_repetition_validates_present_and_absent_elements() {
     use adze_example::repetitions::grammar3;
 
-    let document = grammar3::parse_document("1, 2").expect("document facts");
-    assert_eq!(document.outcome(), ParseOutcome::Complete);
-    assert_eq!(
-        document.validate_children(),
-        Ok(()),
-        "a Complete document must satisfy its declared required children"
-    );
+    for (source, expected) in [
+        ("1, 2", vec![(Some(1), (0, 1)), (Some(2), (3, 4))]),
+        (
+            "1,, 2,",
+            vec![
+                (Some(1), (0, 1)),
+                (None, (2, 2)),
+                (Some(2), (4, 5)),
+                (None, (6, 6)),
+            ],
+        ),
+    ] {
+        let document = grammar3::parse_document(source).expect("document facts");
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert_eq!(document.validate_children(), Ok(()), "{source:?}");
+        let ast = document.ast::<grammar3::NumberList>().expect("list");
+        let actual: Vec<_> = ast
+            .numbers
+            .value
+            .iter()
+            .map(|n| (n.value, n.span))
+            .collect();
+        assert_eq!(actual, expected, "{source:?}");
+    }
 }
