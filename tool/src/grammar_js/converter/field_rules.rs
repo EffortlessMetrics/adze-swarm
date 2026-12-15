@@ -11,7 +11,10 @@ impl GrammarJsConverter {
         content: &JsRule,
     ) -> Result<()> {
         let field_id = self.get_or_create_field(name);
-        self.convert_field_symbol_dependency(grammar, content)?;
+        // collect_symbols reserves every rule up front. convert_rules visits
+        // each declaration once and rule_to_symbol handles forward token
+        // references. Re-entering the referenced body here allocates fresh
+        // repeat/choice helpers and can recurse indefinitely on cyclic fields.
 
         eprintln!(
             "Debug: FIELD conversion - lhs: SymbolId({}), field: {}, content: {:?}",
@@ -23,21 +26,6 @@ impl GrammarJsConverter {
         } else {
             let symbol = self.rule_to_symbol(grammar, content)?;
             self.add_rule_with_fields(grammar, lhs, vec![symbol], None, None, vec![(field_id, 0)]);
-        }
-        Ok(())
-    }
-
-    fn convert_field_symbol_dependency(
-        &mut self,
-        grammar: &mut Grammar,
-        content: &JsRule,
-    ) -> Result<()> {
-        if let JsRule::Symbol { name } = content
-            && let Some(&content_symbol_id) = self.symbol_names.get(name)
-            && let Some(content_rule) = self.grammar_js.rules.get(name).cloned()
-        {
-            eprintln!("Debug: Converting nested rule {} for field", name);
-            self.convert_rule_body(grammar, &content_rule, content_symbol_id)?;
         }
         Ok(())
     }
@@ -309,11 +297,98 @@ mod tests {
         assert_eq!(shared_count, 1, "duplicate field names must dedupe");
     }
 
+    fn recursive_field_source() -> JsRule {
+        JsRule::Field {
+            name: "items".into(),
+            content: Box::new(JsRule::Symbol {
+                name: "list".into(),
+            }),
+        }
+    }
+
+    fn assert_single_recursive_list(reverse: bool) {
+        // source_file -> list[items], list -> "[" source_file* "]".
+        // A second conversion of list would allocate a fresh repeat helper,
+        // making two competing alternatives for every nonempty list.
+        let mut source = GrammarJs::new("recursive_list".into());
+        let list = JsRule::Seq {
+            members: vec![
+                JsRule::String { value: "[".into() },
+                JsRule::Repeat {
+                    content: Box::new(JsRule::Symbol {
+                        name: "source_file".into(),
+                    }),
+                },
+                JsRule::String { value: "]".into() },
+            ],
+        };
+        source
+            .rules
+            .insert("source_file".into(), recursive_field_source());
+        source.rules.insert("list".into(), list);
+        if reverse {
+            source.rules.reverse();
+        }
+        let grammar = GrammarJsConverter::new(source).convert().unwrap();
+        let [owner] = grammar.rules[&source_file_id(&grammar)].as_slice() else {
+            panic!("one owner");
+        };
+        assert_eq!(owner.fields.len(), 1);
+        assert_eq!(owner.fields[0].1, 0);
+        assert_eq!(grammar.fields[&owner.fields[0].0], "items");
+        let [Symbol::NonTerminal(list)] = owner.rhs.as_slice() else {
+            panic!("the declared list stays a named nonterminal");
+        };
+        assert_eq!(grammar.rule_names[list], "list");
+        let rules = &grammar.rules[list];
+        assert_eq!(
+            rules.len(),
+            1,
+            "one source declaration, one list alternative"
+        );
+        let [
+            Symbol::Terminal(_),
+            Symbol::NonTerminal(tail),
+            Symbol::Terminal(_),
+        ] = rules[0].rhs.as_slice()
+        else {
+            panic!("the only helper is the recursive repetition");
+        };
+        let repeat = &grammar.rules[tail];
+        assert_eq!(repeat.len(), 2);
+        assert!(repeat[0].rhs.is_empty());
+        assert_eq!(
+            repeat[1].rhs,
+            [Symbol::NonTerminal(*tail), Symbol::NonTerminal(owner.lhs)]
+        );
+        assert_eq!(grammar.rules.len(), 3);
+    }
+
     #[test]
-    fn field_with_nested_symbol_triggers_dependency_conversion() {
-        // When the field content is a JsRule::Symbol referencing another rule,
-        // convert_field_symbol_dependency recursively converts that rule body
-        // so the dependency has IR rules emitted.
+    fn field_forward_reference_lowers_recursive_list_once() {
+        assert_single_recursive_list(false);
+    }
+
+    #[test]
+    fn field_reverse_reference_lowers_recursive_list_once() {
+        assert_single_recursive_list(true);
+    }
+
+    #[test]
+    fn field_missing_reference_remains_an_error() {
+        let mut source = GrammarJs::new("missing_list".into());
+        source
+            .rules
+            .insert("source_file".into(), recursive_field_source());
+        let err = GrammarJsConverter::new(source).convert().unwrap_err();
+        assert_eq!(
+            err.root_cause().to_string(),
+            "Symbol 'list' referenced in 'source_file' not found"
+        );
+    }
+
+    #[test]
+    fn field_with_nested_symbol_keeps_dependency_and_its_token() {
         let mut grammar_js = GrammarJs::new("test".to_string());
         grammar_js.rules.insert(
             "source_file".to_string(),
@@ -337,10 +412,12 @@ mod tests {
             .iter()
             .find_map(|(id, name)| (name == "ident").then_some(*id))
             .expect("ident symbol exists");
-        // Even though the field path also performs its own conversion of
-        // the dependency, ident must have at least one IR rule populated.
         let ident_rules = grammar.rules.get(&ident).expect("ident has rules");
-        assert!(!ident_rules.is_empty());
+        assert_eq!(ident_rules.len(), 1);
+        assert_eq!(
+            grammar.rules[&source_file_id(&grammar)][0].rhs,
+            ident_rules[0].rhs
+        );
         assert!(matches!(
             ident_rules[0].rhs.as_slice(),
             [Symbol::Terminal(_)]
