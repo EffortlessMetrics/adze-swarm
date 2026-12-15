@@ -13,6 +13,7 @@
 // and one AdzeDocument backing AST, ranges, and diagnostics. Limitation:
 // i64 arithmetic only, no overflow diagnostics (see Recipe 4).
 // Proof: cargo test --manifest-path examples/cookbook/Cargo.toml arithmetic -- --nocapture
+// ANCHOR: arithmetic
 #[adze::grammar("cookbook_arithmetic")]
 pub mod arithmetic {
     #[adze::language]
@@ -34,6 +35,7 @@ pub mod arithmetic {
         _ws: (),
     }
 }
+// ANCHOR_END: arithmetic
 
 // Recipe 2: CSV-like delimited repetition.
 // Prerequisites: Recipe 1 (grammar module shape, extras).

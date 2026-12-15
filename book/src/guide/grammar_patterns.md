@@ -1,617 +1,173 @@
-# Grammar Design Patterns
+# Grammar design patterns
 
-This chapter covers practical design patterns for building grammars with adze.
-Each pattern is illustrated with working examples drawn from real grammars in the
-repository.
+Start with a short input and the Rust value you want for it. Choose a
+struct for a sequence, an enum for a choice, `Option<T>` for an optional
+part and `Vec<T>` for a list. This chapter uses complete grammars from the
+repository. Run the commands from the checkout root. To experiment in
+your own library, use the [setup instructions](../getting-started/installation.md)
+and put one example at a time in `src/lib.rs`.
 
-## Operator Precedence
+## Operator precedence
 
-When a grammar has multiple operators, you need precedence levels to control
-which operators bind more tightly. Assign higher numbers to operators that
-should bind first.
-
-### Standard arithmetic precedence
-
-```rust
-#[adze::grammar("calc")]
-mod grammar {
-    #[adze::language]
-    #[derive(PartialEq, Eq, Debug)]
-    pub enum Expression {
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] i32),
-
-        // Level 1 – additive (loosest)
-        #[adze::prec_left(1)]
-        Add(Box<Expression>, #[adze::leaf(text = "+")] (), Box<Expression>),
-
-        #[adze::prec_left(1)]
-        Sub(Box<Expression>, #[adze::leaf(text = "-")] (), Box<Expression>),
-
-        // Level 2 – multiplicative
-        #[adze::prec_left(2)]
-        Mul(Box<Expression>, #[adze::leaf(text = "*")] (), Box<Expression>),
-
-        #[adze::prec_left(2)]
-        Div(Box<Expression>, #[adze::leaf(text = "/")] (), Box<Expression>),
-
-        // Level 3 – exponentiation (tightest)
-        #[adze::prec_right(3)]
-        Pow(Box<Expression>, #[adze::leaf(text = "^")] (), Box<Expression>),
-    }
-
-    #[adze::extra]
-    struct Whitespace {
-        #[adze::leaf(pattern = r"\s")]
-        _whitespace: (),
-    }
-}
-```
-
-With these levels `1 + 2 * 3` parses as `1 + (2 * 3)` because multiplication
-(level 2) binds tighter than addition (level 1).
-
-### Tip: leave gaps between levels
-
-Use increments of 10 instead of 1 so you can insert new levels later without
-renumbering everything:
+An expression like `1 + 2 * 3` needs a rule for which operator groups
+first. Give multiplication the higher precedence. The [cookbook](../cookbook.md)
+tests both the resulting tree and the evaluated value, `7`.
 
 ```rust
-#[adze::prec_left(10)]  // additive
-Add(/* ... */),
-
-#[adze::prec_left(20)]  // multiplicative
-Mul(/* ... */),
-
-#[adze::prec_right(30)] // exponentiation
-Pow(/* ... */),
+{{#include ../../../examples/cookbook/src/lib.rs:arithmetic}}
 ```
+
+```bash
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib arithmetic
+```
+
+Reading the expected tree from the outside in, the outer variant is
+`Add`. Its right operand is `Mul` with operands `2` and `3`. Checking this
+structure catches mistakes that an evaluation alone can miss.
 
 ## Associativity
 
-Associativity decides how operators of the **same** precedence level group.
+Precedence resolves different operator levels. Associativity determines
+how to group operators at the same level.
 
-### Left associativity (`prec_left`)
+| Input | Attribute on the variant | Grouping |
+| --- | --- | --- |
+| `1 + 2 + 3` | `#[adze::prec_left(1)]` | `(1 + 2) + 3` |
+| `2^3^4` | `#[adze::prec_right(1)]` | `2^(3^4)` |
 
-Most arithmetic operators are left-associative. `1 - 2 - 3` becomes `(1 - 2) - 3`:
-
-```rust
-#[adze::prec_left(1)]
-Sub(Box<Expression>, #[adze::leaf(text = "-")] (), Box<Expression>),
-```
-
-### Right associativity (`prec_right`)
-
-Assignment and exponentiation are typically right-associative. `2 ^ 3 ^ 4`
-becomes `2 ^ (3 ^ 4)`:
+Here is the second grammar. It accepts digits and `^` without spaces.
+Each operand is itself an expression.
 
 ```rust
-#[adze::prec_right(3)]
-Pow(Box<Expression>, #[adze::leaf(text = "^")] (), Box<Expression>),
+{{#include ../../../example/src/right_associative_power.rs}}
 ```
 
-### Non-associative (`prec`)
+```bash
+cargo test --locked -p adze --features pure-rust --test generated_grammar_matrix test_prec_right_power_exact_shape -- --exact
+```
 
-Comparison operators are often non-associative. Chaining `a == b == c` should
-produce a parse error rather than silently grouping:
+Choose a single precedence attribute with an integer level on each
+operator variant. Use `#[adze::prec(N)]` to set a level without specifying
+associativity. To debug a surprising grouping, test a three-operand chain
+first. Check the [precedence guide](glr-precedence-resolution.md) for
+conflicts that involve multiple alternatives.
+
+## Field names
+
+If tooling needs to find the right operand, give it a field name.
+`#[adze::field("right")]` labels the edge from a parent to that operand.
+The same grammar can use `#[adze::field("operator")]` on the punctuation
+field. The typed value is still `()` while the syntax tree retains the
+source range of the operator.
+
+The [named-field grammar](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/fielded_precedence_typed_cst_contract.rs)
+uses struct variants for `Add` and `Mul`. For `1 + 2 * 3`, the outer
+`right` field contains the whole product. Check that shape in the
+[generated grammar matrix](../reference/grammar-examples.md#run-the-examples).
+
+## Recursive grammars
+
+An expression can contain another expression. Rust needs to know the size
+of `Expr` at compile time, so the recursive operands sit behind `Box`.
+`Number` supplies a base case. The operator field of type `()` consumes
+punctuation while keeping each operand's value.
+
+For a flat sequence of peers, a `Vec<T>` gives callers the list directly.
+A list of services, for instance, needs no binary tree to represent its
+commas.
+
+## Optional and Vec fields
+
+The retry policy example combines repetition, an optional clause and two
+kinds of extras. Read this input before the grammar.
+
+```text
+# API and background jobs
+retries=3;
+targets=[api,worker];
+timeout=30;
+```
+
+The application receives retry count `3`, the targets `["api", "worker"]`
+and a timeout of `30` seconds. This language has a fixed field order.
 
 ```rust
-#[adze::prec(5)]
-Equal(Box<Expression>, #[adze::leaf(text = "==")] (), Box<Expression>),
+{{#include ../../../samples/config-dsl/src/lib.rs}}
 ```
 
-### Combining multiple tiers
-
-A real-world expression grammar often combines all three:
-
-```rust
-// Logical (lowest)
-#[adze::prec_left(1)]
-Or(Box<Expr>, #[adze::leaf(text = "||")] (), Box<Expr>),
-
-#[adze::prec_left(2)]
-And(Box<Expr>, #[adze::leaf(text = "&&")] (), Box<Expr>),
-
-// Comparison (non-associative)
-#[adze::prec(3)]
-Equal(Box<Expr>, #[adze::leaf(text = "==")] (), Box<Expr>),
-
-// Arithmetic
-#[adze::prec_left(4)]
-Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
-
-#[adze::prec_left(5)]
-Mul(Box<Expr>, #[adze::leaf(text = "*")] (), Box<Expr>),
+```bash
+cargo test --locked --manifest-path samples/config-dsl/Cargo.toml --test contract
 ```
 
-## Recursive Grammars
+### Optional fields
 
-Recursive types let you describe nested structures. Use `Box<T>` to break the
-size cycle that Rust would otherwise reject.
-
-### Direct recursion through an enum
-
-The arithmetic grammar above is directly recursive — each `Expression` variant
-contains `Box<Expression>`.
-
-### Mutual recursion
-
-Statements and expressions often refer to each other:
-
-```rust
-#[adze::language]
-#[derive(Debug)]
-pub enum Statement {
-    IfThen(
-        #[adze::leaf(text = "if")] (),
-        Box<Expr>,
-        #[adze::leaf(text = "then")] (),
-        Box<Statement>,
-    ),
-    IfThenElse(
-        #[adze::leaf(text = "if")] (),
-        Box<Expr>,
-        #[adze::leaf(text = "then")] (),
-        Box<Statement>,
-        #[adze::leaf(text = "else")] (),
-        Box<Statement>,
-    ),
-    ExprStmt(Box<Expr>),
-}
-```
-
-### Lambda calculus — a compact recursive grammar
-
-This example shows recursive enums with keyword literals and backslash-dot
-abstraction syntax:
-
-```rust
-#[adze::grammar("lambda")]
-mod grammar {
-    #[adze::language]
-    #[derive(PartialEq, Eq, Debug, Clone)]
-    pub enum Expr {
-        Var(#[adze::leaf(pattern = r"[a-z][a-z0-9]*")] String),
-
-        Abs(
-            #[adze::leaf(text = r"\")] (),
-            #[adze::leaf(pattern = r"[a-z][a-z0-9]*")] String,
-            #[adze::leaf(text = ".")] (),
-            Box<Expr>,
-        ),
-
-        #[adze::prec_left(1)]
-        App(Box<Expr>, Box<Expr>),
-
-        Paren(
-            #[adze::leaf(text = "(")] (),
-            Box<Expr>,
-            #[adze::leaf(text = ")")] (),
-        ),
-    }
-
-    #[adze::extra]
-    struct Whitespace {
-        #[adze::leaf(pattern = r"\s")]
-        _whitespace: (),
-    }
-}
-```
-
-## Optional and Vec Fields
-
-### Optional fields with `Option<T>`
-
-Wrap a field in `Option` when the element may be absent:
-
-```rust
-pub struct Function {
-    pub name: Identifier,
-    pub params: Option<ParameterList>,
-    pub return_type: Option<Type>,
-}
-```
-
-You can also make leaf tokens optional:
-
-```rust
-pub struct Language {
-    #[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())]
-    v: Option<i32>,
-    #[adze::leaf(text = "_")]
-    _sep: (),
-    #[adze::leaf(text = ".")]
-    _dot: Option<()>,
-}
-```
-
-With this grammar `_`, `1_`, `_.`, and `1_.` are all valid inputs.
-
-### Repeated fields with `Vec<T>`
-
-Use `Vec` for zero-or-more repetitions:
-
-```rust
-pub struct IniFile {
-    entries: Vec<Entry>,
-}
-```
-
-For one-or-more, add `non_empty`:
-
-```rust
-#[adze::repeat(non_empty = true)]
-#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())]
-numbers: Vec<i32>,
-```
+Put the entire optional clause in a type of its own. The field
+`timeout: Option<Timeout>` keeps the keyword, equals sign, number and
+semicolon together. Omitting the clause gives `None`. Writing `timeout=0;`
+gives a present timeout with a zero value. A missing value after `timeout=`
+is an error.
 
 ### Delimited lists
 
-Combine `#[adze::delimited]` with `Vec` for separator-separated lists:
-
-```rust
-#[adze::repeat(non_empty = true)]
-#[adze::delimited(
-    #[adze::leaf(text = ",")]
-    ()
-)]
-#[adze::leaf(pattern = r"[a-zA-Z_]\w*", transform = |v| v.to_string())]
-items: Vec<String>,
-```
-
-This accepts `alpha, beta, gamma` but rejects a trailing comma.
-
-### Optional elements inside a list
-
-When a list element itself is optional, use `Vec<Option<T>>`:
-
-```rust
-#[adze::delimited(
-    #[adze::leaf(text = ",")]
-    ()
-)]
-#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())]
-numbers: Vec<Option<i32>>,
-```
-
-This lets you parse `1,, 2` where the middle slot is empty.
-
-## Enums for Choice Rules
-
-Enums map naturally to grammar alternatives. Each variant is one possible
-production.
-
-### Simple alternatives
-
-```rust
-#[derive(Debug)]
-pub enum Entry {
-    Section(Section),
-    Pair(Pair),
-    Comment(Comment),
-}
-```
-
-### Inline leaf alternatives
-
-For simple token choices you can use a regex instead of a full enum:
-
-```rust
-pub struct Statement {
-    #[adze::leaf(pattern = r"(let|const|var)")]
-    keyword: (),
-    decl: Declaration,
-}
-```
-
-### Tagged enums with operator variants
-
-The arithmetic grammar earlier shows this pattern: each enum variant carries its
-own literal operator token and precedence annotation.
-
-### Nesting enums
-
-Enums can be nested. For example, separate `Statement` and `Expression` enums
-where `Statement` has a variant wrapping `Expression`:
-
-```rust
-pub enum Statement {
-    Assign(Assignment),
-    Expr(Expression),
-    Return(ReturnStmt),
-}
-
-pub enum Expression {
-    Number(Number),
-    Binary(BinaryOp),
-    Call(FnCall),
-}
-```
-
-## Error Recovery Patterns
-
-### Whitespace and comments as extras
-
-Defining `#[adze::extra]` for whitespace (and optionally comments) lets the
-parser skip over them automatically, which prevents many trivial parse failures:
-
-```rust
-#[adze::extra]
-struct Whitespace {
-    #[adze::leaf(pattern = r"\s")]
-    _whitespace: (),
-}
-```
-
-### Handling parse results gracefully
-
-Always match on `Result` to avoid panicking on invalid input:
-
-```rust
-match grammar::parse(input) {
-    Ok(tree) => process(tree),
-    Err(errs) => {
-        for e in &errs {
-            eprintln!("parse error: {:?}", e);
-        }
-    }
-}
-```
-
-### Defensive span extraction
-
-When working with parsed `Spanned` values, use the safe API to avoid panics on
-truncated input:
-
-```rust
-match span.try_slice_str(source) {
-    Ok(text) => Some(text.to_string()),
-    Err(SpanError::OutOfBounds { .. }) => {
-        // Extract what we can
-        if span.span.0 < source.len() {
-            Some(source[span.span.0..].to_string())
-        } else {
-            None
-        }
-    }
-    Err(_) => None,
-}
-```
-
-### GLR ambiguity as a recovery tool
-
-With adze's GLR backend, ambiguous grammars do not cause hard failures. The
-parser explores multiple interpretations and picks the highest-precedence one.
-This means a slightly ambiguous grammar will still parse, giving you time to
-refine rather than blocking all progress.
-
-## Performance Tips
-
-### Keep grammars small and focused
-
-Each additional rule increases the parse table size. Split unrelated sub-languages
-into separate grammar modules when possible.
-
-### Prefer `Vec` over deep recursion
-
-A grammar like `List → Item List | ε` creates a deeply nested AST.
-Using `Vec<Item>` produces a flat list and a smaller parse table:
-
-```rust
-// ❌ Deep recursion
-pub enum List {
-    Cons(Item, Box<List>),
-    Nil,
-}
-
-// ✅ Flat repetition
-pub struct List {
-    items: Vec<Item>,
-}
-```
-
-### Use `#[adze::extra]` for whitespace
-
-Handling whitespace inside every rule bloats the grammar. Declare it once as an
-extra token and the parser skips it everywhere:
-
-```rust
-#[adze::extra]
-struct Whitespace {
-    #[adze::leaf(pattern = r"\s")]
-    _whitespace: (),
-}
-```
-
-### Avoid overly broad regex patterns
-
-A pattern like `r".*"` matches everything and causes conflicts. Be as specific
-as possible:
-
-```rust
-// ❌ Too broad
-#[adze::leaf(pattern = r".+")]
-token: (),
-
-// ✅ Specific
-#[adze::leaf(pattern = r"[a-zA-Z_]\w*")]
-identifier: (),
-```
-
-### Use snapshot tests to catch regressions
-
-The `insta` crate is used throughout the example grammars for snapshot testing.
-This catches accidental changes to parse tree shapes:
-
-```rust
-#[test]
-fn parse_simple() {
-    insta::assert_debug_snapshot!(grammar::parse("1 + 2"));
-}
-```
-
-### Enable artifact output for debugging
-
-Set `ADZE_EMIT_ARTIFACTS=true` to inspect the generated grammar JSON and
-understand what the tool produced:
-
-```bash
-ADZE_EMIT_ARTIFACTS=true cargo build 2>&1
-# Artifacts appear in target/debug/build/<crate>-<hash>/out/
-```
-
-## Common Pitfalls and How to Avoid Them
-
-### 1. Left recursion without `prec_left`
-
-Direct left recursion in an enum without a precedence annotation produces
-infinite loops or parse failures. Always annotate recursive binary operators:
-
-```rust
-// ❌ Infinite loop risk
-pub enum Expr {
-    Add(Box<Expr>, Box<Expr>),
-}
-
-// ✅ Annotated
-#[adze::prec_left(1)]
-Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
-```
-
-### 2. Forgetting `Box` for recursive types
-
-Rust requires indirection for recursive types. Omitting `Box` causes a compile
-error about infinite size:
-
-```rust
-// ❌ Compile error: recursive type has infinite size
-pub enum Expr {
-    Add(Expr, Expr),
-}
-
-// ✅ Box breaks the cycle
-pub enum Expr {
-    Add(Box<Expr>, Box<Expr>),
-}
-```
-
-### 3. Multiple precedence attributes on one rule
-
-Only one of `prec`, `prec_left`, or `prec_right` may appear per rule.
-The grammar processor will reject duplicates with a clear error message:
-
-```rust
-// ❌ Error: multiple precedence attributes
-#[adze::prec(1)]
-#[adze::prec_left(2)]
-pub struct Conflict { /* ... */ }
-```
-
-### 4. Non-integer precedence values
-
-Precedence must be a `u32` integer literal. Strings, floats, and constants are
-rejected:
-
-```rust
-// ❌ Rejected
-#[adze::prec("high")]
-#[adze::prec(3.14)]
-
-// ✅ Valid
-#[adze::prec(10)]
-```
-
-### 5. Ambiguous grammars without precedence
-
-If two operators share a precedence level and associativity unintentionally, the
-parser may pick an unexpected grouping. Compare operators should usually have
-their own distinct level:
-
-```rust
-// ❌ Same level — "a + b < c" is ambiguous
-#[adze::prec_left(1)]
-Add(/* ... */),
-#[adze::prec_left(1)]
-LessThan(/* ... */),
-
-// ✅ Separate levels
-#[adze::prec_left(2)]
-Add(/* ... */),
-#[adze::prec(1)]
-LessThan(/* ... */),
-```
-
-### 6. Missing `#[adze::extra]` for whitespace
-
-Without an extra-token declaration the parser requires exact whitespace
-placement, which is almost never what you want:
-
-```rust
-// ❌ Only parses "1+2", not "1 + 2"
-// (no whitespace handling)
-
-// ✅ Parses "1+2", "1 + 2", "1  +  2", etc.
-#[adze::extra]
-struct Whitespace {
-    #[adze::leaf(pattern = r"\s")]
-    _whitespace: (),
-}
-```
-
-### 7. Trailing separators in delimited lists
-
-`#[adze::delimited]` with `#[adze::repeat(non_empty = true)]` rejects trailing
-separators. If you need to allow them, use `Vec<Option<T>>` for the element type
-so the final empty slot is legal.
-
-### 8. Overly complex leaf transforms
-
-Keep `transform` closures simple. Complex logic should live in a separate
-function to keep the grammar readable:
-
-```rust
-// ❌ Hard to read inline
-#[adze::leaf(
-    pattern = r#""([^"\\]|\\.)*""#,
-    transform = |s| {
-        s[1..s.len()-1]
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
-            .replace("\\\"", "\"")
-    }
-)]
-pub value: String,
-
-// ✅ Extract into a helper
-fn unescape(s: &str) -> String {
-    s[1..s.len()-1]
-        .replace("\\n", "\n")
-        .replace("\\t", "\t")
-        .replace("\\\"", "\"")
-}
-
-#[adze::leaf(pattern = r#""([^"\\]|\\.)*""#, transform = unescape)]
-pub value: String,
-```
-
-## Quick Reference
-
-| Pattern | Attribute / Type | Example |
-|---|---|---|
-| Zero-or-more | `Vec<T>` | `entries: Vec<Entry>` |
-| One-or-more | `#[adze::repeat(non_empty = true)]` | `items: Vec<Item>` |
-| Optional | `Option<T>` | `ret: Option<Type>` |
-| Delimited list | `#[adze::delimited(...)]` | `args: Vec<Expr>` |
-| Left-associative op | `#[adze::prec_left(N)]` | `Add(Box<E>, (), Box<E>)` |
-| Right-associative op | `#[adze::prec_right(N)]` | `Pow(Box<E>, (), Box<E>)` |
-| Non-associative op | `#[adze::prec(N)]` | `Eq(Box<E>, (), Box<E>)` |
-| Skip whitespace | `#[adze::extra]` | `struct Whitespace { ... }` |
-| Exact token | `#[adze::leaf(text = "...")]` | `_plus: ()` |
-| Pattern token | `#[adze::leaf(pattern = r"...")]` | `name: ()` |
-| Transform token | `transform = \|v\| ...` | `value: i32` |
-
-## Next Steps
-
-- [Grammar Definition](grammar-definition.md) — full attribute reference
-- [GLR Precedence Resolution](glr-precedence-resolution.md) — deep dive on GLR conflict handling
-- [Error Recovery](error-recovery.md) — robust parsing of malformed input
-- [Performance Optimization](performance.md) — tuning large grammars
+The `targets` field accepts one or more identifiers separated by commas.
+The bracket fields belong to the surrounding policy. The list owns the
+separator. Check a single item, multiple items, the empty input and a
+missing separator separately. This grammar requires at least one target.
+For lists of records, see [the services grammar](grammar-definition.md).
+
+### Whitespace and comments
+
+`Whitespace` consumes spaces, tabs and line endings between tokens.
+`Comment` starts at `#` and stops before either form of line break. The
+sample checks that UTF-8 comments with LF and CRLF endings leave the policy
+unchanged.
+
+## Enums for choice rules
+
+When alternatives have distinct meanings, give each its own variant. In
+the arithmetic example, `Number` contains a value while `Add` and `Mul`
+contain two operands. In the [configuration recipe](https://github.com/EffortlessMetrics/adze-swarm/blob/main/examples/cookbook/src/lib.rs),
+two variants represent the fixed keywords `true` and `false`.
+
+For an identifier that shares a prefix with a keyword, use a
+[designated word token](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/words.rs).
+The words example accepts `if iffy` and rejects `ifhello` as a single
+word where the grammar expects a keyword followed by an identifier.
+
+## Error recovery patterns
+
+Test the first failure a user is likely to see.
+
+| Symptom | Check | Example repair |
+| --- | --- | --- |
+| Generation identifies two roots | The `language` attributes in the module | Keep it on the returned type only |
+| The generated lexer rejects a pattern | The named leaf and pattern in the build error | Split the pattern into a sequence of simpler leaves |
+| Input fails at a space | The grammar's extras | Add whitespace handling and test both spaced and compact input |
+| Valid digits overflow the destination type | The `try_transform` result and diagnostic span | Choose the right numeric type or show the conversion error |
+| A list loses its first or last item | The exact typed output for one and several items | Check which rule owns each delimiter and separator |
+
+Use `parse` when the caller needs a typed value. When a tool needs ranges
+or partial syntax, inspect the outcome and diagnostics of `parse_document`.
+A complete syntax tree can still contain a number that fails typed
+conversion. The [fallible conversion recipe](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#fallible-numeric-conversion)
+tests both stages.
+
+## Common pitfalls and how to avoid them
+
+When a grammar grows, keep one example for each ambiguity or boundary
+you resolve. Add a nearby input that must still fail. A positive test for
+`if iffy` alone would miss a parser that also splits `ifhello` into two
+tokens. For a numeric leaf, test the largest accepted value and the next
+larger one.
+
+If you need to see how a declaration was lowered, run
+`ADZE_EMIT_ARTIFACTS=true cargo build` in the grammar crate. In its Cargo
+build output, look under `out/grammar_<name>/` for `grammar.ir.json` and
+`NODE_TYPES.json`. Keep the grammar source and tests as the place to make
+changes. The next generation can replace the emitted files.
+
+## Next steps
+
+Run the [grammar examples](../reference/grammar-examples.md) or check the
+[generated grammar feature matrix](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
+for the exact combinations covered by tests.
