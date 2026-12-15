@@ -52,6 +52,16 @@ adze build . --output path/to/artifacts
 ### Inspecting a project
 
 Run `adze doctor --path <directory-or-Cargo.toml>` to check local setup.
+The project row shows the selected package name when it contains up to 64
+ASCII letters, digits, hyphens or underscores. Other names and full paths
+are omitted. Select a member package when the workspace root has no package.
+
+A fresh starter has no `Cargo.lock` until Cargo resolves its dependencies.
+In a new starter, run `cargo generate-lockfile` or the first `cargo test`.
+Then run `adze doctor --path .` there, or repeat your original command
+from the original directory. These separate Cargo commands can access the
+network. Restore a tracked lockfile if one is missing.
+
 On Linux and Windows, the CLI runs the Rust and Cargo version probes in
 the selected project with toolchain auto-install disabled. Each probe
 has a five-second limit and bounded output. Doctor checks compiler
@@ -64,7 +74,8 @@ produce an incomplete check.
 Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including
 the matching Adze runtime and build tool. It recognizes standalone
-projects and explicit workspace members, and checks the starter's
+projects and simple literal workspace members like `calc` and `./calc`.
+It checks the starter's
 `default` → `pure-rust` → `adze/pure-rust` forwarding. For local path
 dependencies it also reads the `adze` and `adze-tool` manifests to check
 that they declare the requested features. More complex layouts, inherited
