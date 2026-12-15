@@ -23,6 +23,7 @@ use super::{
 
 #[path = "local_registry_install_build.rs"]
 mod install_build;
+pub(crate) use install_build::parse_compiler_output;
 #[path = "local_registry_starter_resolution.rs"]
 mod starter_resolution;
 
@@ -305,7 +306,7 @@ impl Provenance {
         self.stage("qualification")?;
         self.record_starter_journal()?;
         let graph = crate::release_graph::ordered_crate_names(&self.source_root)?;
-        let qualification = crate::local_release_predicates::derive(
+        let qualification = crate::local_release_predicates::derive_initial(
             &self.root,
             Some(&graph),
             &self.receipt.selected_version,

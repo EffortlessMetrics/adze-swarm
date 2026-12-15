@@ -15,11 +15,11 @@ use anyhow::{Context, Result};
 use super::CapturedCommand;
 use super::starter_inputs::StarterInputs;
 use crate::local_release_command::{
-    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, RecordedObservation,
-    ReleaseCommand,
+    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, JournalSlice,
+    RecordedObservation, ReleaseCommand,
 };
 
-const PLAN: [(&str, &[&str]); 3] = [
+pub(crate) const PLAN: [(&str, &[&str]); 3] = [
     ("starter-cargo-test", &["test"]),
     (
         "starter-parse-valid",
@@ -54,6 +54,7 @@ pub(super) fn run(
     cargo: &OsStr,
     cargo_home: &Path,
     target: &Path,
+    prior_journals: &[JournalSlice<'_>],
 ) -> Result<Vec<CapturedCommand>> {
     let before = inputs.observe(None, "not_started");
     if inputs.changed || before.is_err() {
@@ -69,7 +70,7 @@ pub(super) fn run(
             recorded,
         );
     }
-    let result = run_commands(inputs, cargo, cargo_home, target);
+    let result = run_commands(inputs, cargo, cargo_home, target, prior_journals);
     let verified = inputs.verify(result.is_ok());
     with_evidence(result, verified)
 }
@@ -89,6 +90,7 @@ fn run_commands(
     cargo: &OsStr,
     cargo_home: &Path,
     target: &Path,
+    prior_journals: &[JournalSlice<'_>],
 ) -> Result<Vec<CapturedCommand>> {
     let mut journal = CommandJournal::create(&inputs.root, inputs.source.clone(), limits())?;
     let env = [("CARGO_HOME", cargo_home), ("CARGO_TARGET_DIR", target)].map(|(name, value)| {
@@ -168,18 +170,41 @@ fn run_commands(
         }
     }
     let journey = project_plan(&inputs.root, &observations).and_then(|commands| {
-        crate::local_release_command::write_whole_run_receipt(
-            &inputs.root,
-            "starter",
-            &PLAN.map(|(name, _)| name),
-            &observations,
-        )?;
-        crate::local_release_command::verify_whole_run_receipt(
-            &inputs.root,
-            "starter",
-            &PLAN.map(|(name, _)| name),
-            &observations,
-        )?;
+        if prior_journals.is_empty() {
+            crate::local_release_command::write_whole_run_receipt(
+                &inputs.root,
+                "starter",
+                &PLAN.map(|(name, _)| name),
+                &observations,
+            )?;
+            crate::local_release_command::verify_whole_run_receipt(
+                &inputs.root,
+                "starter",
+                &PLAN.map(|(name, _)| name),
+                &observations,
+            )?;
+        } else {
+            // Single receipt for the whole run: prior install/init journals
+            // plus this starter journal, one file at the provenance root
+            // (which is also the starter journal root). No per-journal
+            // receipt is written for install or init.
+            let starter_names = PLAN.map(|(name, _)| name);
+            let mut journals: Vec<JournalSlice<'_>> = prior_journals.to_vec();
+            journals.push(JournalSlice {
+                name: "starter",
+                root: &inputs.root,
+                ordered_names: &starter_names,
+                observations: &observations,
+            });
+            crate::local_release_command::write_multi_journal_whole_run_receipt(
+                &inputs.root,
+                &journals,
+            )?;
+            crate::local_release_command::verify_multi_journal_whole_run_receipt(
+                &inputs.root,
+                &journals,
+            )?;
+        }
         crate::local_release_receipt::validate_starter_proof(&commands)?;
         Ok(commands)
     });
