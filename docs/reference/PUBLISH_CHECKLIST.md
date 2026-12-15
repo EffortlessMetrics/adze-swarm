@@ -142,8 +142,8 @@ For each crate, before running `cargo publish`:
 
 ## Publishing a release
 
-Prepare any version edits, including path dependencies and `Cargo.lock`, in
-the candidate commit before running the checks. If any file changes, qualify
+Prepare version edits for the crates, their published dependencies and
+`Cargo.lock` in the candidate commit. If any file changes, qualify
 the new commit. Promote that candidate through the public promotion PR.
 Only continue from a clean checkout of the matching public
 `EffortlessMetrics/adze` main after explicit release authorization.
@@ -191,16 +191,21 @@ receipt command shape.
 
 ### "no matching package named X found"
 
-This means a path dependency hasn't been published yet. Publish dependencies
-first, in the order listed above.
+Check the dependency name, version and registry. In offline mode, check
+whether the required index entry is cached. If the missing crate is part
+of this release, use the [local archive check](#check-archives-before-publication)
+until its version is available on crates.io.
 
 ### "failed to verify package tarball"
 
-The crate's `include` directive may be too restrictive. Check that all
-referenced source files are included with `cargo package --list -p <crate>`.
+Read the underlying Cargo error. For a missing file, check the crate's
+`include` list with `cargo package --list -p <crate>`. For a lockfile
+collision, compare the two source paths and check the
+[test-only dependencies](#check-archives-before-publication).
 
 ### Version mismatch
 
-All inter-workspace path dependencies must have matching version strings.
-For example, if `adze-ir` is `0.8.0`, then `adze-glr-core`'s dep on
-`adze-ir` must also say `version = "0.8.0"`.
+For every workspace path dependency carried into the published manifest,
+match its version to the selected crate. For example, the production
+dependency on `adze-ir` in `adze-glr-core` uses `version = "0.10.0"` for
+the 0.10.0 release. Leave checkout-only test dependencies path-only.
