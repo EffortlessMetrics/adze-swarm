@@ -31,25 +31,39 @@ macro_rules! eprintln {
 /// Import a grammar.js declaration containing `name` and a `rules` object.
 ///
 /// The importer handles common arrow rules, grammar helpers, regex literals
-/// and comments. Unsupported rule declarations return an error. Arbitrary
+/// and comments. A rule can nest 64 helpers. Because separated-list helpers
+/// duplicate their item when expanded, at most 12 of those may be nested
+/// through list items. Sibling rules and members do not consume these limits.
+///
+/// Unsupported declarations and regex flags return an error. Arbitrary
 /// JavaScript expressions and evaluation of user functions are out of scope.
 pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
     let parser = ImprovedGrammarJsParser::new(content)?;
     parser.parse()
 }
 
+const MAX_HELPERS: usize = 64;
+const MAX_LIST_ITEMS: usize = 12;
+
+#[derive(Clone, Copy)]
 struct ImprovedGrammarJsParser<'a> {
     content: &'a str,
-    symbol: Regex,
+    symbol: &'static Regex,
+    helpers: usize,
+    list_items: usize,
 }
 
 impl<'a> ImprovedGrammarJsParser<'a> {
     fn new(content: &'a str) -> Result<Self> {
+        // Use the same Unicode word characters as declarations, including
+        // combining marks in decomposed spellings. Share across nested calls.
+        static SYMBOL: std::sync::LazyLock<Result<Regex, regex::Error>> =
+            std::sync::LazyLock::new(|| Regex::new(r"^\$\.(\w+)$"));
         Ok(Self {
             content,
-            // Keep the same Unicode word characters as rule declarations,
-            // including combining marks in decomposed spellings.
-            symbol: Regex::new(r"^\$\.(\w+)$")?,
+            symbol: SYMBOL.as_ref().context("Compiling symbol matcher")?,
+            helpers: 0,
+            list_items: 0,
         })
     }
 
@@ -285,7 +299,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                     );
 
                     let rule = self
-                        .parse_rule(&rule_def)
+                        .parse_rule(rule_def)
                         .with_context(|| format!("Failed to parse rule '{}'", rule_name))?;
 
                     rules.insert(rule_name, rule);
@@ -305,37 +319,51 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     fn parse_rule(&self, rule_def: &str) -> Result<Rule> {
         let trimmed = rule_def.trim();
 
-        // Check for different rule patterns
+        if self.helpers > MAX_HELPERS {
+            bail!("grammar.js supports at most {MAX_HELPERS} nested rule helpers")
+        }
+        // Pass a copy to descendants. A sibling starts with the same budget
+        // even when the previous child failed or used the last allowed level.
+        let child = Self {
+            helpers: self.helpers + 1,
+            ..*self
+        };
         if trimmed.starts_with("seq(") {
-            self.parse_seq_rule(trimmed)
+            child.parse_seq_rule(trimmed)
         } else if trimmed.starts_with("choice(") {
-            self.parse_choice_rule(trimmed)
+            child.parse_choice_rule(trimmed)
         } else if trimmed.starts_with("optional(") {
-            self.parse_optional_rule(trimmed)
+            child.parse_optional_rule(trimmed)
         } else if trimmed.starts_with("repeat(") {
-            self.parse_repeat_rule(trimmed)
+            child.parse_repeat_rule(trimmed)
         } else if trimmed.starts_with("repeat1(") {
-            self.parse_repeat1_rule(trimmed)
+            child.parse_repeat1_rule(trimmed)
         } else if trimmed.starts_with("prec(") {
-            self.parse_prec_rule(trimmed)
+            child.parse_prec_rule(trimmed)
         } else if trimmed.starts_with("prec.left(") {
-            self.parse_prec_left_rule(trimmed)
+            child.parse_prec_left_rule(trimmed)
         } else if trimmed.starts_with("prec.right(") {
-            self.parse_prec_right_rule(trimmed)
+            child.parse_prec_right_rule(trimmed)
         } else if trimmed.starts_with("prec.dynamic(") {
-            self.parse_prec_dynamic_rule(trimmed)
+            child.parse_prec_dynamic_rule(trimmed)
         } else if trimmed.starts_with("field(") {
-            self.parse_field_rule(trimmed)
+            child.parse_field_rule(trimmed)
         } else if trimmed.starts_with("alias(") {
-            self.parse_alias_rule(trimmed)
+            child.parse_alias_rule(trimmed)
         } else if trimmed.starts_with("token(") {
-            self.parse_token_rule(trimmed)
+            child.parse_token_rule(trimmed)
         } else if trimmed.starts_with("token.immediate(") {
-            self.parse_immediate_token_rule(trimmed)
+            child.parse_immediate_token_rule(trimmed)
         } else if trimmed.starts_with("/") {
             // Regular expression pattern - handle both single-line and multi-line regexes
             if let Some(end_pos) = self.find_regex_end(trimmed) {
-                let pattern = trimmed[1..end_pos].to_string();
+                if end_pos + 1 != trimmed.len() {
+                    bail!("Unsupported flags or extra text after regex literal")
+                }
+                let pattern = trimmed
+                    .get(1..end_pos)
+                    .context("Invalid pattern boundary")?
+                    .to_owned();
                 Ok(Rule::Pattern { value: pattern })
             } else {
                 bail!("Unterminated regex pattern: {}", trimmed)
@@ -350,22 +378,22 @@ impl<'a> ImprovedGrammarJsParser<'a> {
             })
         } else if trimmed.starts_with("commaSep(") {
             // Handle commaSep helper function
-            self.parse_comma_sep(trimmed, false)
+            child.parse_comma_sep(trimmed, false)
         } else if trimmed.starts_with("commaSep1(") {
             // Handle commaSep1 helper function
-            self.parse_comma_sep(trimmed, true)
+            child.parse_comma_sep(trimmed, true)
         } else if trimmed.starts_with("sepBy(") {
             // Handle sepBy helper function (separated by)
-            self.parse_sep_by(trimmed, false)
+            child.parse_sep_by(trimmed, false)
         } else if trimmed.starts_with("sepBy1(") {
             // Handle sepBy1 helper function (separated by, at least one)
-            self.parse_sep_by(trimmed, true)
+            child.parse_sep_by(trimmed, true)
         } else if trimmed == "blank()" {
             // Handle blank rule
             Ok(Rule::Blank)
         } else if self.is_function_call(trimmed) {
             // Handle custom helper functions by trying to expand them
-            self.parse_custom_helper(trimmed)
+            child.parse_custom_helper(trimmed)
         } else {
             bail!(
                 "Unknown rule pattern: {}. Expected one of: seq(), choice(), optional(), repeat(), repeat1(), prec(), prec.left(), prec.right(), prec.dynamic(), field(), alias(), token(), token.immediate(), /regex/, 'string', $.symbol",
@@ -403,23 +431,23 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_seq_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "seq")?;
-        let members = self.parse_rule_list(&content)?;
+        let members = self.parse_rule_list(content)?;
         Ok(Rule::Seq { members })
     }
 
     fn parse_choice_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "choice")?;
-        let members = self.parse_rule_list(&content)?;
+        let members = self.parse_rule_list(content)?;
         Ok(Rule::Choice { members })
     }
 
     fn unary_argument(&self, rule_def: &str, name: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, name)?;
-        let (item, rest) = self.extract_rule_definition(&content)?;
+        let (item, rest) = self.extract_rule_definition(content)?;
         if item.is_empty() || !rest.trim().is_empty() {
             bail!("{name}() requires exactly one argument")
         }
-        self.parse_rule(&item)
+        self.parse_rule(item)
     }
 
     fn parse_optional_rule(&self, rule_def: &str) -> Result<Rule> {
@@ -445,7 +473,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_prec_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec")?;
-        let (first, second) = Self::argument_pair(&content, "prec")?;
+        let (first, second) = Self::argument_pair(content, "prec")?;
         let value: i32 = first.parse().context("Failed to parse precedence value")?;
         let content_rule = self.parse_rule(second)?;
 
@@ -457,7 +485,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_prec_left_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec.left")?;
-        let (first, second) = Self::argument_pair(&content, "prec.left")?;
+        let (first, second) = Self::argument_pair(content, "prec.left")?;
         let value: i32 = first.parse().context("Failed to parse precedence value")?;
         let content_rule = self.parse_rule(second)?;
 
@@ -469,7 +497,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_prec_right_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec.right")?;
-        let (first, second) = Self::argument_pair(&content, "prec.right")?;
+        let (first, second) = Self::argument_pair(content, "prec.right")?;
         let value: i32 = first.parse().context("Failed to parse precedence value")?;
         let content_rule = self.parse_rule(second)?;
 
@@ -481,7 +509,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_prec_dynamic_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec.dynamic")?;
-        let (first, second) = Self::argument_pair(&content, "prec.dynamic")?;
+        let (first, second) = Self::argument_pair(content, "prec.dynamic")?;
         let value: i32 = first.parse().context("Failed to parse precedence value")?;
         let content_rule = self.parse_rule(second)?;
 
@@ -493,7 +521,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_field_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "field")?;
-        let (first, second) = Self::argument_pair(&content, "field")?;
+        let (first, second) = Self::argument_pair(content, "field")?;
         let name = Self::quoted_value(first)?;
         let content_rule = self.parse_rule(second)?;
 
@@ -505,7 +533,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_alias_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "alias")?;
-        let (first, second) = Self::argument_pair(&content, "alias")?;
+        let (first, second) = Self::argument_pair(content, "alias")?;
         let content_rule = self.parse_rule(first)?;
         let (value, named) = if second.starts_with("$.") {
             (self.symbol_name(second)?, true)
@@ -534,7 +562,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         })
     }
 
-    fn extract_function_args(&self, rule_def: &str, func_name: &str) -> Result<String> {
+    fn extract_function_args<'b>(&self, rule_def: &'b str, func_name: &str) -> Result<&'b str> {
         let arguments = rule_def
             .strip_prefix(func_name)
             .and_then(|rest| rest.strip_prefix('('))
@@ -548,10 +576,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         {
             bail!("Unexpected text after {func_name}()")
         }
-        Ok(arguments
-            .get(..end)
-            .context("Invalid argument boundary")?
-            .to_owned())
+        arguments.get(..end).context("Invalid argument boundary")
     }
 
     fn argument_pair<'b>(content: &'b str, name: &str) -> Result<(&'b str, &'b str)> {
@@ -577,7 +602,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
             if rule.is_empty() {
                 bail!("Expected a rule before ','")
             }
-            rules.push(self.parse_rule(&rule)?);
+            rules.push(self.parse_rule(rule)?);
             content = tail;
         }
         Ok(rules)
@@ -955,6 +980,18 @@ impl<'a> ImprovedGrammarJsParser<'a> {
             .to_owned())
     }
 
+    // separated() stores two copies of the item. Count only paths through
+    // the duplicated child, so separate lists don't compound each other.
+    fn list_item_parser(&self) -> Result<Self> {
+        if self.list_items >= MAX_LIST_ITEMS {
+            bail!("grammar.js supports at most {MAX_LIST_ITEMS} nested separated-list items")
+        }
+        Ok(Self {
+            list_items: self.list_items + 1,
+            ..*self
+        })
+    }
+
     /// Parse commaSep/commaSep1 helper functions
     fn parse_comma_sep(&self, rule_def: &str, require_one: bool) -> Result<Rule> {
         let func_name = if require_one { "commaSep1" } else { "commaSep" };
@@ -962,7 +999,8 @@ impl<'a> ImprovedGrammarJsParser<'a> {
             Rule::String {
                 value: ",".to_owned(),
             },
-            self.unary_argument(rule_def, func_name)?,
+            self.list_item_parser()?
+                .unary_argument(rule_def, func_name)?,
             require_one,
         ))
     }
@@ -997,15 +1035,12 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         Self::literal_end(&mut chars, '/')
     }
 
-    fn extract_rule_definition<'b>(&self, content: &'b str) -> Result<(String, &'b str)> {
+    fn extract_rule_definition<'b>(&self, content: &'b str) -> Result<(&'b str, &'b str)> {
         let end = Self::boundary(content, ',')?;
         let (definition, rest) = content
             .split_at_checked(end)
             .context("Invalid rule boundary")?;
-        Ok((
-            definition.trim().to_owned(),
-            rest.strip_prefix(',').unwrap_or(rest),
-        ))
+        Ok((definition.trim(), rest.strip_prefix(',').unwrap_or(rest)))
     }
 
     /// Parse sepBy/sepBy1 helper functions
@@ -1013,10 +1048,10 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         let func_name = if require_one { "sepBy1" } else { "sepBy" };
 
         let args = self.extract_function_args(rule_def, func_name)?;
-        let (separator, item) = Self::argument_pair(&args, func_name)?;
+        let (separator, item) = Self::argument_pair(args, func_name)?;
         Ok(Self::separated(
             self.parse_rule(separator)?,
-            self.parse_rule(item)?,
+            self.list_item_parser()?.parse_rule(item)?,
             require_one,
         ))
     }
@@ -1204,7 +1239,7 @@ module.exports = grammar({
             );
             assert_eq!(
                 parser.extract_rule_definition(&rule).unwrap(),
-                (quoted, " next: $ => 'ok'")
+                (quoted.as_str(), " next: $ => 'ok'")
             );
         }
     }
@@ -1418,5 +1453,53 @@ module.exports = grammar({
                 "{end:?}"
             );
         }
+    }
+
+    #[test]
+    fn helper_depth_is_checked_before_recursive_conversion() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for (prefix, suffix) in
+                    [("optional(", ")"), ("seq('x',", ")"), ("prec.left(1,", ")")]
+                {
+                    let nested =
+                        |depth| format!("{}'界'{}", prefix.repeat(depth), suffix.repeat(depth));
+                    let grammar = import_rule(&nested(64)).unwrap();
+                    assert!(grammar.rules.contains_key("root"));
+                    drop(grammar);
+                    for depth in [65, 2048] {
+                        let error = import_rule(&nested(depth))
+                            .err()
+                            .expect("excessive nesting");
+                        assert!(format!("{error:#}").contains("64 nested"), "{error:#}");
+                    }
+                }
+                assert!(import_rule(&format!("choice({})", "'雪',".repeat(2048))).is_ok());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn separated_lists_bound_the_cost_of_copying_the_item() {
+        let nested = |depth| format!("{}'界'{}", "commaSep1(".repeat(depth), ")".repeat(depth));
+        assert!(import_rule(&nested(12)).is_ok());
+        let error = import_rule(&nested(13))
+            .err()
+            .expect("duplicated items grow exponentially");
+        assert!(format!("{error:#}").contains("12 nested"), "{error:#}");
+        let nested = |depth| format!("{}'界'{}", "sepBy(',',".repeat(depth), ")".repeat(depth));
+        assert!(import_rule(&nested(12)).is_ok());
+        assert!(import_rule(&nested(13)).is_err());
+    }
+
+    #[test]
+    fn unicode_regex_requires_the_complete_supported_literal() {
+        for bad in ["/é/ + 'x'", "/É/i", "/é/extra", "seq(/é/ $.next)"] {
+            assert!(import_rule(bad).is_err(), "{bad}");
+        }
+        assert!(import_rule(r"seq(/[\u{1F600},]/, /é/ ,)").is_ok());
     }
 }
