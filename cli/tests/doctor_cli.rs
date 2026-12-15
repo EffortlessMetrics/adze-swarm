@@ -275,6 +275,16 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     write_project(dir.path(), true);
     let lock = dir.path().join("Cargo.lock");
     let valid = fs::read_to_string(&lock).unwrap();
+    // Cargo accepts one ASCII space between name and version. Extra
+    // whitespace can make the lock unparsable or force an unlocked update.
+    let versioned = valid.replace(r#" "adze","#, r#" "adze 0.10.0","#);
+    assert_ne!(versioned, valid);
+    fs::write(&lock, &versioned).unwrap();
+    let before = snapshot(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert_eq!(snapshot(dir.path()), before);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(check(&json, "dependencies")["status"], "passed");
     for invalid in [
         "# lock\n".into(),
         "version = [".into(),
@@ -284,6 +294,15 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
         valid.replace(" \"adze-tool\",", " \"other\","),
         valid.replace("name = \"adze\"", "name = \"other\""),
         valid.replace("0.10.0", "garbage"),
+        valid.replace(r#" "adze","#, r#" " adze","#),
+        valid.replace(r#" "adze","#, r#" "adze ","#),
+        versioned.replace("adze 0.10.0", "adze  0.10.0"),
+        versioned.replace("adze 0.10.0", "adze\t0.10.0"),
+        valid.replace(r#"name = "adze""#, "name = \"adze\"\nreplace = []"),
+        format!(
+            "{valid}\n[[package]]\nname = \"other\"\nversion = \"0.1.0\"\nsource = \"sparse+garbage\"\nchecksum = \"{}\"\n",
+            "a".repeat(64)
+        ),
     ] {
         assert_ne!(invalid, valid);
         fs::write(&lock, &invalid).unwrap();
@@ -319,13 +338,70 @@ fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
         text.replace("[\"pure-rust\"]", "[]"),
         text.replace("[\"pure-rust\"]", "[\"pure-rust\", \"unknown\"]"),
         text.replace("pure-rust = [\"adze/pure-rust\"]", "pure-rust = 42"),
+        text.replace(
+            r#"path = "deps/adze""#,
+            r#"path = "deps/adze", default-features = "no""#,
+        ),
+        text.replace(
+            r#"path = "deps/adze-tool""#,
+            r#"path = "deps/adze-tool", optional = "no""#,
+        ),
+        text.replace(
+            r#"path = "deps/adze-tool""#,
+            r#"path = "deps/adze-tool", features = ["absent"]"#,
+        ),
+        format!("{text}arbitrary = 42\n"),
+        format!("{text}arbitrary = [\"missing-local-feature\"]\n"),
     ] {
         assert_ne!(invalid, text);
         fs::write(&manifest, &invalid).unwrap();
+        let before = snapshot(dir.path());
         let (json, output) = doctor_json(dir.path());
+        assert_eq!(snapshot(dir.path()), before);
         assert!(!output.status.success(), "{invalid} {json}");
         assert_ne!(check(&json, "features")["status"], "passed");
     }
+
+    // The forwarded feature must exist when its declaration is local.
+    fs::write(&manifest, &text).unwrap();
+    let runtime = dir.path().join("deps/adze/Cargo.toml");
+    let original = fs::read_to_string(&runtime).unwrap();
+    for replacement in [
+        "different = []",
+        "pure-rust = [42]",
+        r#"pure-rust = ["missing"]"#,
+    ] {
+        fs::write(&runtime, original.replace("pure-rust = []", replacement)).unwrap();
+        let before = snapshot(dir.path());
+        let (json, output) = doctor_json(dir.path());
+        assert_eq!(output.status.code(), Some(2), "{json}");
+        assert_eq!(check(&json, "features")["status"], "unknown");
+        assert_eq!(snapshot(dir.path()), before);
+    }
+    fs::write(&runtime, original).unwrap();
+    // A supported optional dependency can combine explicit activation and
+    // weak feature forwarding. Its prerelease is pinned by the requirement.
+    let helper = dir.path().join("deps/helper");
+    fs::create_dir_all(helper.join("src")).unwrap();
+    fs::write(helper.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        helper.join("Cargo.toml"),
+        "[package]\nname = 'helper'\nversion = '1.0.0-rc.1'\nedition = '2024'\n[features]\nextra = []\n",
+    )
+    .unwrap();
+    let supported = text.replace(
+        "[dependencies]",
+        "[dependencies]\nhelper = { path = 'deps/helper', optional = true, version = '=1.0.0-rc.1' }",
+    );
+    fs::write(
+        &manifest,
+        format!("{supported}alias = ['pure-rust', 'dep:helper', 'helper?/extra']\n"),
+    )
+    .unwrap();
+    lock(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert!(output.status.success(), "{json}");
+    assert_eq!(check(&json, "features")["status"], "passed");
 }
 
 #[test]
@@ -469,6 +545,12 @@ mod native {
             ("old", 1),
             ("old-cargo", 1),
             ("unstable", 2),
+            ("custom", 2),
+            ("bad-month", 2),
+            ("bad-day", 2),
+            ("non-leap", 2),
+            ("leap", 0),
+            ("short-stable", 0),
             ("malformed", 2),
             ("garbage", 2),
             ("nonzero", 2),
@@ -482,7 +564,12 @@ mod native {
             assert_eq!(output.status.code(), Some(expected), "{scenario}: {json}");
             assert_eq!(json["exit_code"], expected);
             let status = check(&json, "toolchain")["status"].as_str().unwrap();
-            assert_eq!(status == "passed", expected == 0, "{scenario}: {json}");
+            let expected_status = match expected {
+                0 => "passed",
+                1 => "blocked",
+                _ => "unknown",
+            };
+            assert_eq!(status, expected_status, "{scenario}: {json}");
             assert!(!json.to_string().contains("sensitive-canary"));
             assert!(output.stderr.is_empty());
             let text = bounded(command(&target, scenario, "text").spawn().unwrap());
@@ -499,6 +586,17 @@ mod native {
         let (_root, target) = fixture();
         // Cargo reads its home config as well as the selected path's ancestors.
         // A successful PATH probe cannot vouch for that compiler override.
+        let relative = target.join("local-home");
+        fs::create_dir(&relative).unwrap();
+        fs::write(relative.join("config.toml"), "[build]\nrustc = 'missing'\n").unwrap();
+        let mut cmd = command(&target, "good", "json");
+        cmd.env("CARGO_HOME", "local-home");
+        let before = snapshot(&target);
+        let output = bounded(cmd.spawn().unwrap());
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{json}");
+        assert_eq!(check(&json, "toolchain")["status"], "unknown");
+        assert_eq!(snapshot(&target), before);
         let home = target.parent().unwrap().join("cargo home");
         fs::create_dir(&home).unwrap();
         fs::write(home.join("config.toml"), "[build]\nrustc = 'missing'\n").unwrap();
