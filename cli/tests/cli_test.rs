@@ -1092,6 +1092,7 @@ pub mod codes {
         /// Keep zeros.
         ///
         ///     00017
+        #[doc = "    12345"]
         #[adze::leaf(pattern = r"\d+", text = true)]
         pub number: String,
     }
@@ -1106,7 +1107,7 @@ fn test_doc_walks_only_grammar_docs_and_preserves_indentation() {
         "/// Unrelated\npub fn helper() {{}}\nconst RAW: &str = \"\n/// Plain text\n\";\nmod api {{\n{DOC_GRAMMAR}\n}}\n"
     )).unwrap();
     cargo_bin_cmd!("adze").arg("doc").arg(root).assert().success().stdout(
-        "# Grammar Documentation\n\nProduct IDs.\nThe order number.\nKeep zeros.\n\n    00017\n"
+        "# Grammar Documentation\n\nProduct IDs.\nThe order number.\nKeep zeros.\n\n    00017\n    12345\n"
     );
 }
 
@@ -1257,6 +1258,41 @@ fn test_doc_replaces_only_regular_writable_outputs() {
             .contains("Product IDs.")
     );
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_doc_replacement_respects_the_callers_actual_write_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    std::fs::write(&root, DOC_GRAMMAR).unwrap();
+    let dest = temp.path().join("guide.md");
+    for mode in [0o464, 0o200] {
+        std::fs::write(&dest, "existing documentation").unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode)).unwrap();
+        // Privileged test users can still write 0464. Compare with an
+        // actual non-truncating open, not the presence of any write bit.
+        let writable = std::fs::OpenOptions::new().write(true).open(&dest).is_ok();
+        let result = cargo_bin_cmd!("adze")
+            .arg("doc")
+            .arg(&root)
+            .arg("-o")
+            .arg(&dest)
+            .assert();
+        assert_eq!(dest.metadata().unwrap().permissions().mode() & 0o777, mode);
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let contents = std::fs::read_to_string(&dest).unwrap();
+        if writable {
+            result.success();
+            assert!(contents.contains("Product IDs."));
+        } else {
+            result
+                .failure()
+                .stderr(predicate::str::contains("preserved"));
+            assert_eq!(contents, "existing documentation");
+        }
+    }
 }
 
 #[test]

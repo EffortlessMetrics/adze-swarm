@@ -233,8 +233,11 @@ Without `--output` the command writes Markdown alone to standard output.
 For a project with several grammars, each gets a heading. Use `///` above
 the grammar module, types, variants and fields. Blank lines and Markdown
 indentation are preserved. Literal `#[doc = "..."]` attributes also work.
-The command follows Rust module files, including `#[path]` declarations.
-It does not evaluate macros such as `include_str!` in doc attributes.
+Module lookup follows the parser generator. It handles the starter's
+`#[path = "grammar.rs"]` in `src/lib.rs`. Some nested `#[path]` declarations
+resolve differently from rustc. If the reported location is wrong, pass the
+grammar file directly. Macros such as `include_str!` in doc attributes
+are not evaluated.
 
 `--output` (or `-o`) creates missing parent directories. Choose a separate
 Markdown file. The command refuses to replace any source file it read,

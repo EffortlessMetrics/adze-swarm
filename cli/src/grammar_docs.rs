@@ -25,7 +25,14 @@ impl<'ast> Visit<'ast> for Comments {
             // Only remove the conventional space after ///. Additional
             // spaces and empty lines carry meaning in Markdown.
             let line = text.value();
-            self.0.push_str(line.strip_prefix(' ').unwrap_or(&line));
+            let is_comment = attr.pound_token.spans[0]
+                .source_text()
+                .is_some_and(|source| source.starts_with("//"));
+            self.0.push_str(if is_comment {
+                line.strip_prefix(' ').unwrap_or(&line)
+            } else {
+                &line
+            });
             self.0.push('\n');
         }
     }
@@ -119,17 +126,25 @@ fn write_document(path: &Path, inputs: &[PathBuf], docs: &[u8]) -> Result<()> {
                 metadata.is_file(),
                 "Expected a regular file. The destination was preserved."
             );
-            for input in inputs {
-                ensure!(
-                    !same_file::is_same_file(input, path)?,
-                    "This is a grammar source file ({}), which was preserved.",
-                    input.display()
-                );
-            }
             ensure!(
                 !metadata.permissions().readonly(),
                 "The read-only destination was preserved."
             );
+            // Replacing a file requires directory access, which does not
+            // imply permission to update the file. Open without truncating.
+            // Use this handle to compare identities even for write-only files.
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .context("Cannot open the existing file for writing. It was preserved.")?;
+            let destination = same_file::Handle::from_file(file)?;
+            for input in inputs {
+                ensure!(
+                    same_file::Handle::from_path(input)? != destination,
+                    "This is a grammar source file ({}), which was preserved.",
+                    input.display()
+                );
+            }
             Some(metadata.permissions())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
