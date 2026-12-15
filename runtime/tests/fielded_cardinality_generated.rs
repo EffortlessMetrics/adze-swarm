@@ -7,18 +7,9 @@
 //! from the observed tree; nothing is copied out of the generated metadata, so
 //! two consumers sharing one wrong generator cannot make a test pass.
 //!
-//! The green rows establish the shapes that travel correctly today, including
-//! two same-named bindings in one alternative. The `#[ignore]` rows are
-//! durable reproductions of the two remaining defects this fixture found
-//! (both originate before `adze-tablegen`'s consumers):
-//!
-//! * a repeated `Vec<T>` field is transported as an optional *singular* helper
-//!   nonterminal (`List_item_vec_contents`) instead of a repeated field whose
-//!   target is the element kind;
-//! * a field declared on inlined enum variants (`Payload::value`) is dropped
-//!   because a bare `FIELD` cannot live inside the enum's `CHOICE` member.
-//!
-//! Run them with `cargo test -p adze --features pure-rust
+//! The active rows include both repeated bindings and inlined enum variants.
+//! The ignored Vec case still observes the generated container in place of
+//! its elements. Run that case with `cargo test -p adze --features pure-rust
 //! --test fielded_cardinality_generated -- --ignored`.
 
 #![cfg(feature = "pure-rust")]
@@ -289,7 +280,6 @@ fn test_repeated_field_is_transported_as_multiple_element_targets() {
 }
 
 #[test]
-#[ignore = "open #1467: a field on inlined enum variants is dropped from generated metadata"]
 fn test_same_named_field_across_alternatives_keeps_every_target_kind() {
     let number = cardinality::parse_document("(1)[7]{}").expect("parse");
     let number_payload = find(&number, |candidate| {
@@ -311,6 +301,31 @@ fn test_same_named_field_across_alternatives_keeps_every_target_kind() {
     let word_token = find(&word, |candidate| {
         candidate.utf8_text().ok() == Some("x") && candidate.child_count() == 0
     });
+
+    for (document, token, is_number) in [(&number, number_token, true), (&word, word_token, false)]
+    {
+        let payload = kind_named(document, "Payload");
+        let view = document
+            .field_projection_view(payload.node_id(), &["value"])
+            .unwrap();
+        let projected: Vec<_> = view.nodes("value").map(|target| target.node_id()).collect();
+        assert_eq!(projected, [token.node_id()]);
+        let typed = cardinality::syntax::Payload::try_cast(document, payload.node_id())
+            .expect("checked field projection")
+            .expect("selected Payload");
+        assert_eq!(
+            typed.value_d().map(|child| child.node_id()),
+            is_number.then_some(token.node_id())
+        );
+        assert_eq!(
+            typed.value_a_z().map(|child| child.node_id()),
+            (!is_number).then_some(token.node_id())
+        );
+        assert_eq!(
+            payload.child_by_field_name("value").unwrap().node_id(),
+            token.node_id()
+        );
+    }
 
     let semantics = fact(&number, owner_id(&number, "Payload"), "value");
     assert!(

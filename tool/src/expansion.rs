@@ -626,6 +626,13 @@ fn gen_struct_or_variant(
         && fields_unnamed.unnamed.len() == 1
     {
         let field = &fields_unnamed.unnamed[0];
+        let inline_leaf = |leaf: Value| -> ToolResult<Option<Value>> {
+            let label = declared_field_name(&field.attrs)?;
+            Ok(Some(match label {
+                Some(name) => json!({"type": "FIELD", "name": name, "content": leaf}),
+                None => leaf,
+            }))
+        };
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
@@ -660,8 +667,7 @@ fn gen_struct_or_variant(
                         });
 
                         if inline {
-                            // Inline: return the pattern directly
-                            return Ok(Some(pattern_rule));
+                            return inline_leaf(pattern_rule);
                         } else {
                             // Not inline: create named rule
                             out.insert(path.clone(), pattern_rule);
@@ -687,8 +693,7 @@ fn gen_struct_or_variant(
                     });
 
                     if inline {
-                        // Inline: return the string directly
-                        return Ok(Some(string_rule));
+                        return inline_leaf(string_rule);
                     } else {
                         // Not inline: create named rule
                         out.insert(path.clone(), string_rule);
@@ -1249,6 +1254,31 @@ mod tests {
             Err(other) => panic!("expected a spanned syntax error, got: {other}"),
             Ok(_) => panic!("malformed grammar unexpectedly expanded without error"),
         }
+    }
+
+    #[test]
+    fn test_declared_tuple_leaf_fields_survive_variant_inlining() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("tuple_fields")]
+            mod grammar {
+                #[adze::language]
+                pub enum Payload {
+                    Number(#[adze::field("value")] #[adze::leaf(pattern = "[0-9]+")] usize),
+                    Word(#[adze::field("value")] #[adze::leaf(text = "w")] ()),
+                    Empty(#[adze::leaf(text = "-")] ()),
+                }
+            }
+        };
+        let generated = generate_grammar(&module).unwrap();
+        let members = &generated["rules"]["Payload"]["members"];
+        assert_eq!(
+            members,
+            &serde_json::json!([
+                {"type": "FIELD", "name": "value", "content": {"type": "PATTERN", "value": "[0-9]+"}},
+                {"type": "FIELD", "name": "value", "content": {"type": "STRING", "value": "w"}},
+                {"type": "STRING", "value": "-"},
+            ])
+        );
     }
 
     #[test]

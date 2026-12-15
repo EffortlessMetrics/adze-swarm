@@ -18,10 +18,8 @@
 //! - a field after a leading token/sequence (`pair.first` follows `"("`).
 //!
 //! `fielded_repeated_binding_contract` isolates one field bound twice in a
-//! single alternative -- mandatorily and optionally -- over two target kinds.
-//! That shape currently reproduces open defects in the generated path; the
-//! acceptance test carries it as an explicit red reproduction rather than a
-//! supported claim.
+//! single alternative. The mandatory number and optional word share their
+//! field name and keep distinct symbol identities.
 
 #[adze::grammar("fielded_cardinality_contract")]
 pub mod grammar {
