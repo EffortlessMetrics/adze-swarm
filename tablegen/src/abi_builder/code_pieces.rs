@@ -84,12 +84,11 @@ impl<'a> AbiLanguageBuilder<'a> {
     /// back to typed null pointers.
     pub(super) fn build_alias_table_pieces(
         &self,
-        counts: &LanguageCounts,
-        alias_map: &[TokenStream],
-        alias_sequences: &[TokenStream],
+        aliases: &crate::alias_abi::AliasTables,
     ) -> AliasTablePieces {
-        let has_aliases = counts.alias_count > 0 && counts.max_alias_sequence_length > 0;
-        if has_aliases {
+        if aliases.alias_count > 0 && aliases.stride > 0 {
+            let alias_map = &aliases.map;
+            let alias_sequences = &aliases.cells;
             AliasTablePieces {
                 tables: quote! {
                     static ALIAS_MAP: &[u16] = &[#(#alias_map),*];

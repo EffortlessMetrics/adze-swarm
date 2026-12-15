@@ -11,7 +11,6 @@ use adze_glr_core::ParseTable;
 use adze_ir::{Grammar, SymbolId};
 use proc_macro2::TokenStream;
 use quote::quote;
-use std::collections::HashSet;
 use std::os::raw::c_char;
 
 /// Language builder that produces validated Language structs
@@ -44,6 +43,8 @@ impl LanguageBuilder {
     ///   has no parse-table column, or its column exceeds the `u16` ABI symbol
     ///   domain. Alias sequences store parse-table *columns*, so emitting the
     ///   raw `SymbolId` would silently alias an unrelated symbol.
+    /// - [`crate::TableGenError::InvalidTable`] when the alias row width or
+    ///   a row start exceeds 65,535 cells.
     /// - [`crate::TableGenError::TableGeneration`] when a token, external or
     ///   rule name cannot be represented as a NUL-terminated C string.
     #[must_use = "generation result must be checked"]
@@ -73,9 +74,13 @@ impl LanguageBuilder {
         let external_token_count = self.grammar.externals.len() as u32;
         let field_count = self.grammar.fields.len() as u32;
 
-        let (alias_count, max_alias_sequence_length) = self.calculate_alias_metrics();
         let large_state_count = 0;
-        let production_id_count = self.calculate_alias_production_count() as u32;
+        let production_count = self.calculate_alias_production_count();
+        let aliases = crate::alias_abi::checked_alias_tables(
+            &self.grammar,
+            &self.parse_table,
+            production_count,
+        )?;
 
         // Build symbol names array
         let symbol_names = self.build_symbol_names()?;
@@ -90,28 +95,26 @@ impl LanguageBuilder {
         // For now, create dummy tables - in real implementation these would be
         // generated from the compressed parse table data
         let small_parse_table = self.build_small_parse_table(compressed);
-        let alias_tables = self.build_alias_tables(max_alias_sequence_length)?;
-        let (alias_map_ptr, alias_sequences_ptr) =
-            if let Some((alias_map, alias_sequences)) = alias_tables {
-                (
-                    Box::leak(alias_map.into_boxed_slice()).as_ptr(),
-                    Box::leak(alias_sequences.into_boxed_slice()).as_ptr(),
-                )
-            } else {
-                (std::ptr::null(), std::ptr::null())
-            };
+        let (alias_map_ptr, alias_sequences_ptr) = if aliases.map.is_empty() {
+            (std::ptr::null(), std::ptr::null())
+        } else {
+            (
+                Box::leak(aliases.map.into_boxed_slice()).as_ptr(),
+                Box::leak(aliases.cells.into_boxed_slice()).as_ptr(),
+            )
+        };
 
         Ok(TSLanguage {
             version: 15,
             symbol_count,
-            alias_count,
+            alias_count: aliases.alias_count,
             token_count,
             external_token_count,
             state_count,
             large_state_count,
-            production_id_count,
+            production_id_count: production_count as u32,
             field_count,
-            max_alias_sequence_length,
+            max_alias_sequence_length: aliases.stride,
             parse_table: std::ptr::null(),
             small_parse_table: Box::leak(Box::new(small_parse_table)).as_ptr(),
             small_parse_table_map: std::ptr::null(),
@@ -210,23 +213,6 @@ impl LanguageBuilder {
         (name, "rule symbol")
     }
 
-    /// Calculate alias-related ABI counters from grammar alias sequences.
-    fn calculate_alias_metrics(&self) -> (u32, u16) {
-        let mut aliases = HashSet::new();
-        let mut max_len = self.grammar.max_alias_sequence_length;
-
-        for seq in self.grammar.alias_sequences.values() {
-            max_len = max_len.max(seq.aliases.len());
-            for alias in seq.aliases.iter().flatten() {
-                aliases.insert(alias.as_str());
-            }
-        }
-
-        let alias_count = aliases.len() as u32;
-        let max_alias_sequence_length = u16::try_from(max_len).unwrap_or(u16::MAX);
-        (alias_count, max_alias_sequence_length)
-    }
-
     fn calculate_alias_production_count(&self) -> usize {
         self.grammar
             .alias_sequences
@@ -234,90 +220,6 @@ impl LanguageBuilder {
             .map(|production_id| production_id.0 as usize + 1)
             .max()
             .unwrap_or(0)
-    }
-
-    fn build_alias_tables(
-        &self,
-        max_alias_sequence_length: u16,
-    ) -> crate::Result<Option<(Vec<u16>, Vec<crate::validation::TSSymbol>)>> {
-        let production_count = self.calculate_alias_production_count();
-        let stride = max_alias_sequence_length as usize;
-        if production_count == 0 || stride == 0 {
-            return Ok(None);
-        }
-
-        let mut alias_map = Vec::with_capacity(production_count);
-        let mut alias_sequences = vec![0; production_count * stride];
-
-        for production_index in 0..production_count {
-            let offset = production_index * stride;
-            let production_id = adze_ir::ProductionId(production_index as u16);
-            // Same shared encoder as `AbiLanguageBuilder`: a row start that
-            // does not fit `u16` is unrepresentable, not a sentinel.
-            alias_map.push(crate::alias_abi::checked_alias_map_offset(
-                &self.grammar.name,
-                production_id,
-                offset,
-            )?);
-
-            if let Some(sequence) = self.grammar.alias_sequences.get(&production_id) {
-                for (position, alias) in sequence.aliases.iter().take(stride).enumerate() {
-                    if let Some(alias_name) = alias.as_deref()
-                        && let Some(symbol_index) = self.resolve_alias_symbol(alias_name)?
-                    {
-                        alias_sequences[offset + position] = symbol_index;
-                    }
-                }
-            }
-        }
-
-        Ok(Some((alias_map, alias_sequences)))
-    }
-
-    /// Resolve an alias name to its parse-table symbol column.
-    ///
-    /// `Ok(None)` means the alias names no declared token or rule, so the
-    /// caller keeps the "no alias at this position" sentinel. A name that
-    /// resolves to a declared symbol which has no table column is a
-    /// grammar/table skew and fails closed: the ABI stores a table column,
-    /// so the raw `SymbolId` would alias an unrelated symbol.
-    fn resolve_alias_symbol(
-        &self,
-        alias: &str,
-    ) -> crate::Result<Option<crate::validation::TSSymbol>> {
-        let Some(symbol_id) = self
-            .grammar
-            .tokens
-            .iter()
-            .find_map(|(id, token)| (token.name == alias).then_some(*id))
-            .or_else(|| {
-                self.grammar
-                    .rule_names
-                    .iter()
-                    .find_map(|(id, name)| (name == alias).then_some(*id))
-            })
-        else {
-            return Ok(None);
-        };
-
-        let index = self
-            .parse_table
-            .symbol_to_index
-            .get(&symbol_id)
-            .copied()
-            .ok_or_else(|| {
-                crate::TableGenError::InvalidTable(format!(
-                    "grammar '{}' alias '{}' resolves to symbol {} which has no column in the parse-table symbol index: regenerate the table from the same grammar",
-                    self.grammar.name, alias, symbol_id.0
-                ))
-            })?;
-        let index = u16::try_from(index).map_err(|_| {
-            crate::TableGenError::InvalidTable(format!(
-                "grammar '{}' alias '{}' resolved to symbol {}, whose table column {} exceeds the generated ABI symbol domain",
-                self.grammar.name, alias, symbol_id.0, index
-            ))
-        })?;
-        Ok(Some(index))
     }
 
     fn build_field_names(&self) -> Result<Vec<*const c_char>, String> {
