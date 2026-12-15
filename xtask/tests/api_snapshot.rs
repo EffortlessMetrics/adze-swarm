@@ -99,6 +99,16 @@ fn test_api_snapshot_format_version_mismatch_is_diff() {
     assert!(parse_snapshot(&render_snapshot(&small).unwrap()).is_err());
 }
 
+#[test]
+fn test_api_snapshot_extractor_drift_is_a_diff_even_with_identical_items() {
+    let baseline = snap(Profile::Default, &[]);
+    let mut candidate = baseline.clone();
+    candidate.extractor = "another nightly with the same rustdoc format".into();
+    let diff = diff_snapshots(&baseline, &candidate);
+    assert!(!diff.is_empty());
+    assert!(diff.to_string().contains("extractor mismatch"));
+}
+
 fn rustdoc_with_method(input_ty: &str) -> String {
     let mut index = String::from(
         "\"0\":{\"name\":\"adze\",\"visibility\":\"public\",\"inner\":{\"module\":{\"is_stripped\":false,\"items\":[",
@@ -133,6 +143,19 @@ fn test_api_snapshot_associated_method_signature_change_is_captured() {
         "{a:?}"
     );
     assert_ne!(a, b, "method signature change must change extracted items");
+}
+
+#[test]
+fn test_api_snapshot_rejects_unidentified_or_foreign_rustdoc() {
+    let doc: serde_json::Value = serde_json::from_str(&rustdoc_with_method("u32")).unwrap();
+    for name in [serde_json::Value::Null, "other_crate".into()] {
+        let mut foreign = doc.clone();
+        foreign["index"]["0"]["name"] = name;
+        assert!(items_from_rustdoc_json(&foreign.to_string()).is_err());
+    }
+    let mut no_version = doc;
+    no_version.as_object_mut().unwrap().remove("format_version");
+    assert!(items_from_rustdoc_json(&no_version.to_string()).is_err());
 }
 
 #[test]
