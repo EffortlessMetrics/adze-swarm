@@ -275,14 +275,12 @@ impl GrammarJsParserV3 {
                 .trim();
             let rule_def = rule_def.trim_end_matches(',');
 
-            let def_preview = if rule_def.len() > 50 {
-                format!("{}...", &rule_def[..50])
-            } else {
-                rule_def.to_string()
-            };
+            // Keep preview work inside the gated trace and never split UTF-8.
             eprintln!(
-                "Debug: Parsing rule '{}' with definition: {}",
-                rule_name, def_preview
+                "Debug: Parsing rule '{}' with definition: {}{}",
+                rule_name,
+                &rule_def[..rule_def.floor_char_boundary(50)],
+                if rule_def.len() > 50 { "..." } else { "" }
             );
 
             let rule = self
@@ -1068,6 +1066,21 @@ module.exports = grammar({
             matches!(grammar.rules.get("second"), Some(Rule::String { value }) if value == "hello")
         );
     }
+    #[test]
+    fn test_rule_preview_keeps_a_multibyte_character_at_the_byte_limit() {
+        // The opening quote plus 48 ASCII bytes put byte 50 inside the emoji.
+        let literal = format!("{}🦀tail", "a".repeat(48));
+        let content = format!(
+            "module.exports = grammar({{ name: 'preview', rules: {{ word: $ => '{literal}' }} }})"
+        );
+        let grammar = GrammarJsParserV3::new(content)
+            .parse()
+            .expect("a trace preview must not affect grammar import");
+        assert!(
+            matches!(grammar.rules.get("word"), Some(Rule::String { value }) if value == &literal)
+        );
+    }
+
     #[test]
     fn test_parse_nested_unicode_rule_values_are_preserved() {
         let content = r#"module.exports = grammar({ name: 'unicode', rules: { program: $ => seq('€', choice('é', 'x')), tail: $ => 'done' } })"#;

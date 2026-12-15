@@ -3,7 +3,7 @@
 
 use crate::compress::CompressedTables;
 use adze_glr_core::ParseTable;
-use adze_ir::{Grammar, SymbolId};
+use adze_ir::Grammar;
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -29,6 +29,7 @@ macro_rules! debug_trace {
 // They are declared after `debug_trace!` so the macro is in scope.
 mod code_pieces;
 mod counts;
+#[cfg(debug_assertions)]
 mod diagnostics;
 mod fields;
 mod metadata;
@@ -65,7 +66,8 @@ impl<'a> AbiLanguageBuilder<'a> {
     }
 
     /// Get the name of a symbol for debugging
-    fn get_symbol_name(&self, symbol_id: SymbolId) -> String {
+    #[cfg(debug_assertions)]
+    fn get_symbol_name(&self, symbol_id: adze_ir::SymbolId) -> String {
         if symbol_id == self.parse_table.eof_symbol {
             "end".to_string()
         } else if let Some(name) = self.grammar.rule_names.get(&symbol_id) {
@@ -163,8 +165,11 @@ impl<'a> AbiLanguageBuilder<'a> {
             Some(self.parse_table),
         )?;
 
-        self.log_generation_start(language_name);
-        self.log_state0_actions();
+        #[cfg(debug_assertions)]
+        {
+            self.log_generation_start(language_name);
+            self.log_state0_actions();
+        }
 
         // Check the alias layout before the independent u8 syntax RHS limit.
         let aliases = self.generate_alias_tables()?;
@@ -202,6 +207,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         let alias_pieces = self.build_alias_table_pieces(&aliases);
         let field_names_array = self.build_field_names_array(&counts, &field_name_ptrs);
 
+        #[cfg(debug_assertions)]
         self.log_lexer_token_mapping(&counts);
 
         // Bind LanguageCounts fields and alias fragments into named locals so
