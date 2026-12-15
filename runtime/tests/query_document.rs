@@ -1,11 +1,25 @@
-//! Document queries against generated parsers. Only the ABI-only negative
-//! control bypasses the generated entry point to omit the schema on purpose.
+//! Document queries against generated parsers. The names-only grammar and
+//! ABI-only document are controls for missing canonical schema facts.
 
 #![cfg(all(test, feature = "pure-rust", feature = "query"))]
 
 use adze::document::NodeId;
 use adze::query::matcher_v2::{DocumentQueryMatch, QueryMatcher};
 use adze::query::{DocumentQueryError, QueryError, QuerySchemaError, compile_query_for_document};
+use adze_ir::Grammar;
+
+// Reproduce the old workaround: copy the names and IDs but no schema facts.
+// Even matching the language name must not make this a trusted query.
+fn query_grammar_for(document: &adze::document::AdzeDocument) -> Grammar {
+    let mut grammar = Grammar::new(document.language().name().to_owned());
+    for symbol in document.language().symbols() {
+        grammar
+            .rule_names
+            .insert(symbol.symbol_id(), symbol.name().to_string());
+        grammar.rules.entry(symbol.symbol_id()).or_default();
+    }
+    grammar
+}
 
 fn captured_texts<'a>(
     document: &'a adze::document::AdzeDocument,
@@ -410,6 +424,24 @@ fn document_query_literal_requires_a_terminal_even_when_text_matches() {
     let sum = compile_query_for_document(r#"(Expr_Add "+") @sum"#, &doc).unwrap();
     let matches = sum.matches_document(&doc).unwrap();
     assert_eq!(match_facts(&doc, source, &matches), [vec!["1+20"]]);
+}
+
+#[test]
+fn checked_document_query_refuses_a_names_only_reconstruction() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let doc = grammar::parse_document("1+20").unwrap();
+    let pattern = "(Expr_Add right: (Expr) @rhs)";
+    let names_only = query_grammar_for(&doc);
+    let legacy = adze::query::compile_query(pattern, &names_only).unwrap();
+    let unchecked = QueryMatcher::new(&legacy, doc.source_text(), &[]).matches_document(&doc);
+    assert_eq!(match_facts(&doc, "1+20", &unchecked), [vec!["20"]]);
+    assert!(matches!(
+        legacy.matches_document(&doc),
+        Err(QuerySchemaError::SchemaMismatch { .. })
+    ));
+
+    let checked = compile_query_for_document(pattern, &doc).unwrap();
+    assert_eq!(checked.matches_document(&doc).unwrap(), unchecked);
 }
 
 #[test]
