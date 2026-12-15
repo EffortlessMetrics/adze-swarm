@@ -111,6 +111,13 @@ enum Journey {
     OtherInput,
     InvalidValue,
     NonUtf8Diagnostic,
+    MissingCompilerDependency,
+    UnlockedCompilerPackage,
+    MissingCompilerSource,
+    ExtraCompilerMessage,
+    MalformedCompilerMessage,
+    OtherCompilerImage,
+    OtherCompilerCount,
 }
 
 struct Fixture {
@@ -238,6 +245,17 @@ impl Fixture {
             "/starter_resolution_artifacts",
         ] {
             self.refresh_artifacts(pointer);
+        }
+    }
+
+    fn journey(journey: Journey) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        build(dir.path(), journey);
+        let root = dir.path().join("evidence");
+        Self {
+            _dir: dir,
+            provenance: read_value(&root.join(PROVENANCE_RECEIPT)),
+            root,
         }
     }
 
@@ -410,13 +428,19 @@ fn build(dir: &Path, journey: Journey) {
         &root.join("install-lock/served.Cargo.lock"),
         served_lock.as_bytes(),
     );
+    let cli_source = if journey == Journey::MissingCompilerSource {
+        "src/absent.rs"
+    } else {
+        "src/main.rs"
+    };
+    let dep_id = format!("{INDEX}#demo-dep@{VERSION}");
     let metadata = json!({
         "workspace_members": ["path+fixture#demo-cli@0.10.0"],
         "resolve": {
             "root": "path+fixture#demo-cli@0.10.0",
             "nodes": [
-                {"id": "path+fixture#demo-cli@0.10.0", "dependencies": ["registry#demo-dep@0.10.0"]},
-                {"id": "registry#demo-dep@0.10.0", "dependencies": []},
+                {"id": "path+fixture#demo-cli@0.10.0", "dependencies": [dep_id]},
+                {"id": dep_id, "dependencies": []},
             ],
         },
         "packages": [
@@ -425,13 +449,16 @@ fn build(dir: &Path, journey: Journey) {
                 "version": VERSION,
                 "id": "path+fixture#demo-cli@0.10.0",
                 "source": Value::Null,
-                "manifest_path": cli.join("Cargo.toml").display().to_string(),
+                "manifest_path": cli.join("Cargo.toml"),
+                "targets": [{"kind": ["bin"], "name": BIN, "src_path": cli.join(cli_source)}],
             },
             {
                 "name": "demo-dep",
                 "version": VERSION,
-                "id": "registry#demo-dep@0.10.0",
+                "id": dep_id,
                 "source": INDEX,
+                "manifest_path": dep.join("Cargo.toml"),
+                "targets": [{"kind": ["lib"], "name": "demo_dep", "src_path": dep.join("src/lib.rs")}],
             },
         ],
     });
@@ -487,11 +514,50 @@ fn build(dir: &Path, journey: Journey) {
     );
     let image = b"compiler produced demo binary bytes\n";
     write(&root.join("install/compiler-image.bin"), image);
-    let installed_stdout = format!(
-        "{}\n{}\n",
-        json!({"reason": "compiler-artifact", "package_id": format!("{INDEX}#demo-cli@{VERSION}"), "executable": "/tmp/target/release/demo"}),
-        json!({"reason": "build-finished", "success": true}),
-    );
+    // Cargo's installation home is disposable. The retained reader must use
+    // the archived files even when this absolute source path no longer exists.
+    let installed_dep = dir.join("expired-home/demo-dep");
+    let installed_cli = dir.join("expired-home/demo-cli");
+    let executable = dir
+        .join("target/release")
+        .join(format!("{BIN}{}", std::env::consts::EXE_SUFFIX));
+    let dep_artifact = json!({
+        "reason": "compiler-artifact", "package_id": dep_id,
+        "target": {"kind":["lib"],"name":"demo_dep","src_path":installed_dep.join("src/lib.rs")},
+        "manifest_path": installed_dep.join("Cargo.toml"), "profile":{"test":false},
+        "fresh":false,"executable":null,
+    });
+    let mut cli_artifact = json!({
+        "reason": "compiler-artifact", "package_id": format!("{INDEX}#demo-cli@{VERSION}"),
+        "target": {"kind":["bin"],"name":BIN,"src_path":installed_cli.join(cli_source)},
+        "manifest_path": installed_cli.join("Cargo.toml"), "profile":{"test":false},
+        "fresh":false,"executable":executable,"filenames":[executable],
+    });
+    let mut messages = Vec::new();
+    if journey != Journey::MissingCompilerDependency {
+        messages.push(dep_artifact);
+    }
+    if journey == Journey::UnlockedCompilerPackage {
+        messages.push(json!({
+            "reason":"compiler-artifact","package_id":format!("{INDEX}#demo-runtime@{VERSION}")
+        }));
+    }
+    messages.push(cli_artifact.clone());
+    messages.push(json!({"reason":"build-finished","success":true}));
+    if journey == Journey::ExtraCompilerMessage {
+        messages.push(json!({"reason":"compiler-message","package_id":dep_id}));
+    }
+    if journey == Journey::OtherCompilerImage {
+        cli_artifact["executable"] = json!("unrelated");
+    }
+    let mut installed_stdout = messages
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if journey == Journey::MalformedCompilerMessage {
+        installed_stdout.insert_str(0, "not JSON\n");
+    }
     let install_root = dir.join("install-root");
     let requested_root = if journey == Journey::OtherInstallRoot {
         dir.join("unrelated")
@@ -534,14 +600,9 @@ fn build(dir: &Path, journey: Journey) {
             "intent_sha256": install.intent_sha256(),
             "stdout_sha256": sha256(install.stdout()),
             "locked_metadata_sha256": sha256(&metadata_bytes),
-            "compiler_units": 2,
+            "compiler_units": if journey == Journey::OtherCompilerCount { 3 } else { 2 },
             "verified_package_archives": {"demo-dep": dep_checksum, "demo-cli": cli_checksum},
-            "binary_artifact": {
-                "reason": "compiler-artifact",
-                "package_id": format!("{INDEX}#demo-cli@{VERSION}"),
-                "target": {"kind": ["bin"], "name": BIN},
-                "executable": "/tmp/target/release/demo",
-            },
+            "binary_artifact": cli_artifact,
             "installed_package": package_key,
             "tracking": tracking_record,
             "matching_deps_image": format!("/tmp/target/release/deps/{BIN}-0123456789abcdef"),
@@ -997,14 +1058,7 @@ fn test_whole_run_rejects_a_different_executable_project_or_starter_result() {
         (Journey::InvalidValue, "exit 1 and no value"),
         (Journey::NonUtf8Diagnostic, "UTF-8"),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        build(dir.path(), journey);
-        let root = dir.path().join("evidence");
-        let fixture = Fixture {
-            _dir: dir,
-            provenance: read_value(&root.join(PROVENANCE_RECEIPT)),
-            root,
-        };
+        let fixture = Fixture::journey(journey);
         match fixture.starter_predicate() {
             Ok(_) => accepted.push(journey),
             Err(error) => assert!(
@@ -1463,6 +1517,44 @@ fn test_served_lock_must_name_the_verified_registry() {
 
 #[test]
 fn test_install_journal_defects_refuse_qualification() {
+    let mut accepted = Vec::new();
+    for (journey, reason) in [
+        (
+            Journey::MissingCompilerDependency,
+            "missing release package compiler artifacts",
+        ),
+        (Journey::UnlockedCompilerPackage, "compiler package absent"),
+        (
+            Journey::MissingCompilerSource,
+            "missing from the served archive",
+        ),
+        (
+            Journey::ExtraCompilerMessage,
+            "messages follow build-finished",
+        ),
+        (
+            Journey::OtherCompilerImage,
+            "different binary compiler artifact",
+        ),
+        (Journey::OtherCompilerCount, "different compiler unit count"),
+        (
+            Journey::MalformedCompilerMessage,
+            "parsing Cargo install JSON",
+        ),
+    ] {
+        let qualification = Fixture::journey(journey).derive();
+        if qualification.derived(INSTALL_JOURNAL) {
+            accepted.push(journey);
+        } else {
+            assert_reason(&qualification, INSTALL_JOURNAL, reason);
+            assert!(!qualification.package_first_qualified);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted bad compiler evidence: {accepted:?}"
+    );
+
     for name in ["demo-dep", "demo-cli", "demo-runtime"] {
         let mut fixture = Fixture::new();
         let path = fixture.path("install/verified-build.json");

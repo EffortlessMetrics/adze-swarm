@@ -38,6 +38,7 @@ use installed_image::InstalledImage;
 pub(crate) use install_lock::prepare as prepare_install_lock;
 /// Re-extract one retained package archive with the production archive helper.
 pub(crate) use provenance::extract_package_to;
+pub(crate) use provenance::parse_compiler_output;
 pub(crate) use starter::PLAN as STARTER_PLAN;
 
 pub const REGISTRY_NAME: &str = "adze-local";

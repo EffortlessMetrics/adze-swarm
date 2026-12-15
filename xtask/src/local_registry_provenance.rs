@@ -23,6 +23,7 @@ use super::{
 
 #[path = "local_registry_install_build.rs"]
 mod install_build;
+pub(crate) use install_build::parse_compiler_output;
 #[path = "local_registry_starter_resolution.rs"]
 mod starter_resolution;
 

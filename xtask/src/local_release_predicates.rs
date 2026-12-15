@@ -1349,34 +1349,54 @@ fn journaled_cargo_install(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if step.intent_sha256()? != pstr(&verified, "/intent_sha256")? {
         bail!("verified install build report does not bind the retained install intent");
     }
-    let stdout = fs::read(ctx.root.join("install/commands/00000001/stdout.bin"))?;
-    if sha256(&stdout) != pstr(&verified, "/stdout_sha256")? {
+    if sha256(&step.stdout) != pstr(&verified, "/stdout_sha256")? {
         bail!("retained install stdout no longer matches the verified build report");
     }
-    let lines = std::str::from_utf8(&stdout)
-        .context("install stdout is not UTF-8 Cargo JSON")?
-        .lines()
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>();
-    let finished = lines
-        .iter()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|message| message["reason"] == "build-finished")
-        .collect::<Vec<_>>();
-    if finished.len() != 1 || finished[0]["success"] != Value::Bool(true) {
-        bail!("retained install stdout has no single successful build-finished record");
-    }
-    let locked_metadata = sha256(
-        &fs::read(ctx.root.join("install-lock/metadata.json"))
-            .context("missing locked metadata projection")?,
-    );
-    if pstr(&verified, "/locked_metadata_sha256")? != locked_metadata {
+    let metadata = fs::read(ctx.root.join("install-lock/metadata.json"))
+        .context("missing locked metadata projection")?;
+    if pstr(&verified, "/locked_metadata_sha256")? != sha256(&metadata) {
         bail!("install build report does not bind the verified locked resolution");
     }
-    if pstr_and_map(&verified, "/verified_package_archives")?
-        != install_archives(ctx, install_root)?.checksums
-    {
+    let expected = install_archives(ctx, install_root)?.checksums;
+    if pstr_and_map(&verified, "/verified_package_archives")? != expected {
         bail!("install build report compiled different package bytes than the registry serves");
+    }
+    let build = crate::local_registry::parse_compiler_output(
+        &step.stdout,
+        &serde_json::from_slice(&metadata).context("reading locked install metadata")?,
+        ctx.install_index()?,
+        install_root,
+        version,
+        bin,
+        |name, relative, _| {
+            let checksum = expected
+                .get(name)
+                .with_context(|| format!("unexpected compiler input package {name}"))?;
+            let path = format!("registry/crates/{name}/{version}/download");
+            plain_relative(&path)?;
+            let archive = ctx.root.join(path);
+            if sha256_hex_file(&archive)? != *checksum {
+                bail!("served compiler input changed for {name}");
+            }
+            let members = archive_inventory(&archive, &format!("{name}-{version}"))?;
+            let member = relative
+                .to_str()
+                .context("non-UTF-8 Cargo target path")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if !members.contains_key(&member) {
+                bail!("compiler target {member} missing from the served archive for {name}");
+            }
+            Ok(())
+        },
+    )?;
+    if build.manifests.keys().ne(expected.keys()) {
+        bail!("compiler output omits a required CLI input");
+    }
+    if &build.root != pointer_value(&verified, "/binary_artifact")? {
+        bail!("install build report records a different binary compiler artifact");
+    }
+    if pointer_value(&verified, "/compiler_units")?.as_u64() != Some(u64::try_from(build.units)?) {
+        bail!("install build report records a different compiler unit count");
     }
     evidence.push("install/commands/00000001/intent.json".to_string());
     evidence.push("install/commands/00000001/completion.json".to_string());
