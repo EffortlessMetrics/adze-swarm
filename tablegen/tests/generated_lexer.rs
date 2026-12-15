@@ -178,6 +178,44 @@ fn main() {
 }
 
 #[test]
+fn test_declared_fraction_needs_a_complete_match_to_block_a_literal() {
+    for (pattern, control) in [
+        (
+            r"[0-9]+\.[0-9]+",
+            r#"fn main() {
+                check("123456", Some((1, 2)));
+                check("123456.", Some((1, 2)));
+                check("123456.7", None);
+            }"#,
+        ),
+        (
+            r"[0-9]+(\.[0-9]+)?",
+            r#"fn main() {
+                check("12.", Some((1, 2)));
+                check("12.3", None);
+                check("123456", None);
+            }"#,
+        ),
+    ] {
+        let grammar = GrammarBuilder::new("fraction_boundary")
+            .token("literal", "12")
+            .token("number", pattern)
+            .word_token("number")
+            .rule("S", vec!["literal", "number"])
+            .start("S")
+            .build();
+        // In the first mode only the literal can be shifted.
+        run_generated_lexer_control(&grammar, Some(&build_table(&grammar)), control);
+        // With both candidates eligible the winner must consume the full number.
+        run_generated_lexer_control(
+            &grammar,
+            None,
+            r#"fn main() { check("123456.789;", Some((2, 10))); }"#,
+        );
+    }
+}
+
+#[test]
 fn generated_lexer_duplicate_patterns_keep_distinct_symbols() {
     use adze_ir::{Grammar, Token, TokenPattern};
     let mut grammar = Grammar::new("dup".to_string());

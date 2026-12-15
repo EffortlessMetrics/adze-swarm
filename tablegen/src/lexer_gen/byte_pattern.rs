@@ -109,22 +109,31 @@ impl BytePattern {
                     (len > 0).then_some(len)
                 }
             }
-            Self::Fraction { required } => quote! {
-                let mut pos = 0usize;
-                while (lexer_byte_at_rel(lexer, pos) as u8).is_ascii_digit() {
-                    pos += 1;
+            Self::Fraction { required } => {
+                // An optional fraction already accepts the integer prefix.
+                // A required fraction needs the dot and at least one digit
+                // before a longer match can rule out a literal.
+                let integer_stop = if required { None } else { stop };
+                quote! {
+                    let mut len = 0usize;
+                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                        len += 1;
+                        #integer_stop
+                    }
+                    if len == 0 { return None; }
+                    if lexer_byte_at_rel(lexer, len) != u32::from(b'.')
+                        || !(lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
+                        return (!#required).then_some(len);
+                    }
+                    len += 2;
+                    #stop
+                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                        len += 1;
+                        #stop
+                    }
+                    Some(len)
                 }
-                if pos == 0 { return None; }
-                if lexer_byte_at_rel(lexer, pos) != u32::from(b'.')
-                    || !(lexer_byte_at_rel(lexer, pos + 1) as u8).is_ascii_digit() {
-                    return (!#required).then_some(pos);
-                }
-                pos += 2;
-                while (lexer_byte_at_rel(lexer, pos) as u8).is_ascii_digit() {
-                    pos += 1;
-                }
-                Some(pos)
-            },
+            }
             Self::Alphanumeric => quote! {
                 (lexer_byte_at_rel(lexer, 0) as u8).is_ascii_alphanumeric().then_some(1usize)
             },

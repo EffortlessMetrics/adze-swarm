@@ -1090,6 +1090,7 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
             let mut len = 1usize;
             while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_whitespace() {
                 len += 1;
+                #stop
             }
             Some(len)
         },

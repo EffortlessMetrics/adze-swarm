@@ -56,15 +56,10 @@ recipe covers the single-item list shape:
 let list = grammar::parse("alpha")?;
 ```
 
-The tested recipe uses `adze_example::csv_list::grammar`. Comma-separated
-multi-item delimiter parsing is a known follow-up and is not promoted by this
-cookbook proof yet.
-
-Multi-item comma-separated lists of identifiers are additionally proved by
-the `examples/cookbook` crate (`cookbook_csv_multi_item_row_is_exact`):
-cells use the identifier token shape, which is inside the generated lexer's
-fixed pattern subset (`\s+`, `\d+`, identifiers, text literals). Richer cell
-patterns are a follow-up until the lexer subset grows.
+The `adze_example::csv_list::grammar` test parses one identifier. The
+`examples/cookbook` crate covers multiple comma-separated identifiers in
+`cookbook_csv_multi_item_row_is_exact`. Each cell matches
+`[a-zA-Z_][a-zA-Z0-9_]*`. This recipe covers unquoted cells.
 
 ## Object-Like Records
 
@@ -111,6 +106,12 @@ so `debug: truex` fails. When a longer word is disallowed, recovery can
 produce several diagnostics. See
 [the generated parser tests](../../runtime/tests/generated_lexer_contract.rs)
 for diagnostic spans and both parser routes.
+
+For a keyword boundary, an identifier can rule out a literal as soon as
+the match is longer. A word pattern with a required suffix may need to
+scan the rest of the input. For example, `[0-9]+\.[0-9]+` must reach a dot
+and one more digit before it can rule out the literal `12` in `123456.7`.
+A quoted string must reach its closing quote.
 
 ## Fallible Numeric Conversion
 
@@ -299,13 +300,13 @@ tracks the same gaps.
 
 | Shape | Blocker |
 | --- | --- |
-| Comma-separated multi-item lists | Identifier-cell lists proved by `examples/cookbook`; richer cell patterns need lexer-subset growth (see below) |
+| Comma-separated multi-item lists | The `examples/cookbook` crate proves identifier cells. Quoting and escaping need a separate recipe. |
 | Word-leaf byte spans | The `words` example returns a plain `String`. It proves the value and keyword boundary but carries no identifier span. |
 | Optional and repeated fields | `Vec` repetition proved by `examples/cookbook`; skipping `Option<Struct>` mis-generates the continuation (`{ a: x, b: y }` fails where the trailing clause is present-tense fine), so `Option` stays unproved |
 | Fallible numeric transforms | Proved by `examples/cookbook` (`cookbook_fallible_*`); matrix row now has a cookbook recipe |
-| General regex leaf patterns | The generated `lex_fn` lowers only `\s+`, `\d+`, the identifier shape, and text literals; other patterns (e.g. `[^...]`, `#[ -~]*`) produce no lexer code and never match — no build error is emitted |
+| General regex leaf patterns | The pure Rust lexer supports a subset that includes [ASCII classes](../../tablegen/README.md#generated-ascii-character-classes). Unsupported patterns [fail during generation](diagnostics-and-recovery.md#lexer-errors-during-generation). |
 | Empty delimited lists | `non_empty = false` with `#[adze::delimited]` still requires an element (`tags: []` fails); use `non_empty = true` until proved |
-| Comment extras | Blocked on the regex-subset row above; `#` comment patterns do not lex |
+| Comment extras | The [generated lexer tests](../../tablegen/tests/generated_lexer.rs) cover `#[^\r\n]*`. The configuration recipe skips whitespace only. |
 | Document-backed queries | The query recipe builds its tree by hand; queries over a parsed document are a named gap (#861/#878) |
 | Performance claims | No cookbook speed claims; see [perf baselines](../perf/baselines.md) for how performance receipts are produced |
 

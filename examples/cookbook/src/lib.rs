@@ -56,9 +56,8 @@ pub mod csv {
 
     #[derive(Debug, PartialEq)]
     pub struct Cell {
-        // NOTE: the generated lexer lowers only a fixed pattern subset
-        // (`\s+`, `\d+`, the identifier shape below, and text literals);
-        // other regex shapes produce no lexer code and never match.
+        // This recipe accepts identifier cells. Unsupported regex patterns
+        // produce a build error during lexer generation.
         #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |v| v.to_string())]
         pub value: String,
     }
@@ -182,9 +181,8 @@ pub mod config {
         #[adze::leaf(pattern = r"\s+")]
         _ws: (),
     }
-    // NOTE: no comment extra: comment shapes need character classes outside
-    // the generated lexer's fixed pattern subset (see Recipe 2), so `#`
-    // comments are a tracked follow-up, not part of this recipe.
+    // This recipe skips whitespace only. See the cookbook index for the
+    // supported line-comment pattern.
 }
 
 // Recipe 4: fallible numeric conversion with structured failure (no unwrap
