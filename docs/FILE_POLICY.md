@@ -53,7 +53,8 @@ bytes. On Unix, a literal backslash belongs to the file name.
 
 A complete scan writes `target/policy/file-policy.md` and
 `target/policy/file-policy.json`, including when a blocking mode reports
-findings. If the checker cannot read the ledger or enumerate files, it
+findings. A missing ledger counts as an empty allowlist. If the checker
+cannot read or parse an existing ledger, or cannot enumerate files, it
 exits before updating these reports. Resolve the terminal error and rerun
 the check before using any earlier report. For a missing match, check the
 path against the ledger. For an unused entry, check whether its files moved.
