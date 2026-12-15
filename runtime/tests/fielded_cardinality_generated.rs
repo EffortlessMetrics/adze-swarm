@@ -327,6 +327,25 @@ fn test_same_named_field_across_alternatives_keeps_every_target_kind() {
         );
     }
 
+    // Both extraction routes must choose the selected named variant and
+    // apply its transform. The variants have identical field names and arity.
+    for (source, document, expected) in [
+        (
+            "(1)[7]{}",
+            &number,
+            cardinality::Payload::Number { value: 7 },
+        ),
+        (
+            "(1)[x]{}",
+            &word,
+            cardinality::Payload::Word { value: "x".into() },
+        ),
+    ] {
+        let ast: cardinality::Document = document.ast().expect("document AST");
+        assert_eq!(ast.content.value, expected);
+        assert_eq!(cardinality::parse(source).expect("direct AST"), ast);
+    }
+
     let semantics = fact(&number, owner_id(&number, "Payload"), "value");
     assert!(
         semantics.required,
