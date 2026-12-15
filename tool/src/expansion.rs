@@ -36,6 +36,23 @@ macro_rules! debug_trace {
     };
 }
 
+// A present but malformed leaf cannot be treated like an unannotated
+// field. That fallback turns the Rust type (e.g. i32) into a rule name.
+fn leaf_parameters(
+    attrs: &[Attribute],
+) -> ToolResult<Option<Punctuated<NameValueExpr, Token![,]>>> {
+    attrs
+        .iter()
+        .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
+        .map(|attr| {
+            attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
+                .map_err(|error| {
+                    syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}")).into()
+                })
+        })
+        .transpose()
+}
+
 fn gen_field(
     path: String,
     leaf_type: Type,
@@ -44,10 +61,6 @@ fn gen_field(
     out: &mut Map<String, Value>,
     wrapper_relations: &mut IndexMap<String, String>,
 ) -> ToolResult<(Value, bool)> {
-    let leaf_attr = leaf_attrs
-        .iter()
-        .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-
     if leaf_attrs
         .iter()
         .any(|attr| attr.path() == &syn::parse_quote!(adze::word))
@@ -59,10 +72,7 @@ fn gen_field(
         *word_rule = Some(path.clone());
     }
 
-    let leaf_params = leaf_attr.and_then(|a| {
-        a.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
-            .ok()
-    });
+    let leaf_params = leaf_parameters(&leaf_attrs)?;
 
     let pattern_param = leaf_params.as_ref().and_then(|p| {
         p.iter()
@@ -629,21 +639,8 @@ fn gen_struct_or_variant(
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
-        if let Some(leaf_attrs) = field
-            .attrs
-            .iter()
-            .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-            .or_else(|| {
-                attrs
-                    .iter()
-                    .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-            })
-        {
-            // This is a single-leaf variant - return the token directly
-            let params = leaf_attrs
-                .parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
-                .ok();
-            if let Some(params) = params {
+        for candidate in [&field.attrs, &attrs] {
+            if let Some(params) = leaf_parameters(candidate)? {
                 if let Some(pattern) = params
                     .iter()
                     .find(|param| param.path == "pattern")
@@ -696,6 +693,8 @@ fn gen_struct_or_variant(
                         return Ok(None);
                     }
                 }
+                // A field annotation takes precedence over the variant.
+                break;
             }
         }
     }
@@ -754,68 +753,30 @@ fn gen_struct_or_variant(
             if is_skipped_field(field) {
                 None
             } else {
-                // Check if this is a leaf field with text parameter (operator)
-                let is_operator_field = field.attrs.iter().any(|attr| {
-                    if attr.path() == &syn::parse_quote!(adze::leaf) {
-                        if let Ok(params) = attr.parse_args_with(
-                            Punctuated::<NameValueExpr, Token![,]>::parse_terminated,
-                        ) {
-                            params.iter().any(|param| param.path == "text")
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                });
-
                 let field_name = match declared_field_name(&field.attrs) {
                     Ok(name) => name,
                     Err(err) => return Some(Err(err.into())),
                 };
 
                 // Try to inline operator fields for precedence (only if this variant has precedence)
-                let inlined_operator = if is_operator_field && has_precedence {
-                    field
-                        .attrs
-                        .iter()
-                        .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-                        .and_then(|leaf_attr| {
-                            leaf_attr
-                                .parse_args_with(
-                                    Punctuated::<NameValueExpr, Token![,]>::parse_terminated,
-                                )
-                                .ok()
-                                .and_then(|params| {
-                                    params
-                                        .iter()
-                                        .find(|param| param.path == "text")
-                                        .and_then(|p| {
-                                            if let Expr::Lit(ExprLit {
-                                                lit: Lit::Str(s), ..
-                                            }) = &p.expr
-                                            {
-                                                // Only inline simple operators (single chars or simple symbols)
-                                                let text_val = s.value();
-                                                if text_val.len() <= 2
-                                                    || text_val == "&&"
-                                                    || text_val == "||"
-                                                    || text_val == "=="
-                                                    || text_val == "!="
-                                                {
-                                                    Some(json!({
-                                                        "type": "STRING",
-                                                        "value": text_val
-                                                    }))
-                                                } else {
-                                                    None
-                                                }
-                                            } else {
-                                                None
-                                            }
-                                        })
-                                })
-                        })
+                let inlined_operator = if has_precedence {
+                    let params = match leaf_parameters(&field.attrs) {
+                        Ok(params) => params,
+                        Err(err) => return Some(Err(err)),
+                    };
+                    params.and_then(|params| {
+                        let text = params.iter().find(|param| param.path == "text")?;
+                        if let Expr::Lit(ExprLit {
+                            lit: Lit::Str(s), ..
+                        }) = &text.expr
+                        {
+                            let value = s.value();
+                            if value.len() <= 2 {
+                                return Some(json!({ "type": "STRING", "value": value }));
+                            }
+                        }
+                        None
+                    })
                 } else {
                     None
                 };
@@ -956,7 +917,75 @@ fn gen_struct_or_variant(
     }
 }
 
+// The inliner preserves offsets, but spans do not carry their source
+// path. Only on a syntax error, match the entire declaration against the
+// files loaded by that same resolver. A repeated token is not sufficient.
+fn declaration_source(
+    root: &std::path::Path,
+    declaration: proc_macro2::Span,
+) -> Option<std::path::PathBuf> {
+    let text = declaration.source_text().filter(|text| !text.is_empty())?;
+    let mut matches = std::collections::BTreeSet::new();
+    syn_inline_mod::InlinerBuilder::default()
+        .inline_with_callback(root, |path, src| {
+            if src.get(declaration.byte_range()) == Some(text.as_str()) {
+                matches.insert(path.to_owned());
+            }
+        })
+        .ok()?;
+    let mut files = matches.into_iter();
+    let file = files.next()?;
+    files.next().is_none().then_some(file)
+}
+
+fn declaration_error(
+    error: ToolError,
+    root: Option<&std::path::Path>,
+    declaration: proc_macro2::Span,
+    fields: &Fields,
+    owner: std::fmt::Arguments<'_>,
+) -> ToolError {
+    let ToolError::SynError { syn_error } = &error else {
+        return error;
+    };
+    let span = syn_error.span();
+    let offset = span.byte_range().start;
+    if declaration.join(span).is_none() || !declaration.byte_range().contains(&offset) {
+        return error;
+    }
+    let field = fields
+        .iter()
+        .find(|field| field.span().byte_range().contains(&offset))
+        .and_then(|field| field.ident.as_ref());
+    let message = match field {
+        Some(name) => format!("{owner}, field `{name}`: {syn_error}"),
+        None => format!("{owner}: {syn_error}"),
+    };
+    let Some(file) = root.and_then(|root| declaration_source(root, declaration)) else {
+        return syn::Error::new(span, message).into();
+    };
+    let start = span.start();
+    syn::Error::new(
+        span,
+        format!(
+            "{}:{}:{}: {message}",
+            file.display(),
+            start.line,
+            start.column + 1
+        ),
+    )
+    .into()
+}
+
+#[cfg(test)]
 pub fn generate_grammar(module: &ItemMod) -> ToolResult<Value> {
+    generate_grammar_from(module, None)
+}
+
+pub(crate) fn generate_grammar_from(
+    module: &ItemMod,
+    root_file: Option<&std::path::Path>,
+) -> ToolResult<Value> {
     let mut rules_map = Map::new();
     let mut wrapper_relations = IndexMap::new();
     // for some reason, source_file must be the first key for things to work
@@ -1077,7 +1106,16 @@ pub fn generate_grammar(module: &ItemMod) -> ToolResult<Value> {
                         &mut word_rule,
                         inline, // Pass inline flag
                         &mut wrapper_relations,
-                    )?;
+                    )
+                    .map_err(|error| {
+                        declaration_error(
+                            error,
+                            root_file,
+                            v.span(),
+                            &v.fields,
+                            format_args!("grammar `{grammar_name}`, `{}::{}`", e.ident, v.ident),
+                        )
+                    })?;
 
                     // Add to CHOICE members
                     let variant_member = if let Some(rule) = inline_rule {
@@ -1149,7 +1187,16 @@ pub fn generate_grammar(module: &ItemMod) -> ToolResult<Value> {
                         &mut word_rule,
                         false, // Structs are never inlined (only enum variants can be inlined)
                         &mut wrapper_relations,
-                    )?;
+                    )
+                    .map_err(|error| {
+                        declaration_error(
+                            error,
+                            root_file,
+                            s.span(),
+                            &s.fields,
+                            format_args!("grammar `{grammar_name}`, `{}`", s.ident),
+                        )
+                    })?;
                 }
 
                 (s.ident.to_string(), s.attrs.clone())
