@@ -7,10 +7,8 @@
 //! from the observed tree; nothing is copied out of the generated metadata, so
 //! two consumers sharing one wrong generator cannot make a test pass.
 //!
-//! The active rows include both repeated bindings and inlined enum variants.
-//! The ignored Vec case still observes the generated container in place of
-//! its elements. Run that case with `cargo test -p adze --features pure-rust
-//! --test fielded_cardinality_generated -- --ignored`.
+//! A repeated Rust field supplies zero or more concrete element edges.
+//! Inlined enum alternatives select a field by its token and label.
 
 #![cfg(feature = "pure-rust")]
 
@@ -215,14 +213,87 @@ fn test_generated_typed_cst_accessors_project_exact_children() {
 
 #[test]
 fn test_generated_repeated_field_keeps_zero_one_and_several_children_in_order() {
-    for (source, expected) in [
-        ("(1)[7]{}", vec!["7"]),
-        ("(1)[7]{8}", vec!["7", "8"]),
-        ("(1)[7]{8,9}", vec!["7", "8", "9"]),
-        ("(1)[7]{8,9,10}", vec!["7", "8", "9", "10"]),
+    for (source, expected, ranges) in [
+        ("(1)[7]{}", vec!["7"], vec![]),
+        ("(1)[7]{8}", vec!["7", "8"], vec![7..8]),
+        ("(1)[7]{8,9}", vec!["7", "8", "9"], vec![7..8, 9..10]),
+        (
+            "(1)[7]{8,9,10}",
+            vec!["7", "8", "9", "10"],
+            vec![7..8, 9..10, 11..13],
+        ),
+        (
+            "(1)[7]{8, x,
+10}",
+            vec!["7", "8", "x", "10"],
+            vec![7..8, 10..11, 13..15],
+        ),
     ] {
         let document = cardinality::parse_document(source).expect("parse");
         assert_eq!(document.metadata().error_count, 0, "{source}");
+        let list = kind_named(&document, "List");
+        let typed = cardinality::syntax::List::try_cast(&document, list.node_id())
+            .expect("complete projection")
+            .expect("List");
+        let view = document
+            .field_projection_view(list.node_id(), &["item"])
+            .unwrap();
+        let items = typed.item();
+        let ids: Vec<_> = items.iter().map(SyntaxNode::node_id).collect();
+        let edges: Vec<_> = list
+            .child_edges()
+            .filter(|e| e.field_name() == Some("item"))
+            .map(|e| e.child().unwrap().node_id())
+            .collect();
+        assert_eq!(ids, edges, "{source}");
+        assert_eq!(
+            ids,
+            view.nodes("item")
+                .map(|item| item.node_id())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.text().unwrap())
+                .collect::<Vec<_>>(),
+            &expected[1..]
+        );
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.byte_range().unwrap())
+                .collect::<Vec<_>>(),
+            ranges
+        );
+        for (item, range) in items.iter().zip(&ranges) {
+            assert_eq!(
+                item.point_range(),
+                Some(adze::document::PointRange::from_byte_range(
+                    source,
+                    range.clone()
+                ))
+            );
+        }
+        assert_eq!(edge_texts_with_field(&list, "_close"), ["}"]);
+        assert_eq!(document.validate_children(), Ok(()));
+        assert_eq!(document.validate_fields_strict_at(list.node_id()), Ok(()));
+        let ast: cardinality::Document = document.ast().expect("whole document AST");
+        assert_eq!(ast, cardinality::parse(source).expect("direct AST"));
+        let extracted = document
+            .ast_from_node::<cardinality::List>(list.node_id())
+            .unwrap()
+            .into_value();
+        assert_eq!(ast.list, extracted);
+        let actual: Vec<_> = extracted
+            .items
+            .into_iter()
+            .map(|payload| match payload {
+                cardinality::Payload::Number { value } => value.to_string(),
+                cardinality::Payload::Word { value } => value,
+            })
+            .collect();
+        assert_eq!(actual, &expected[1..]);
         let payloads = payload_texts(kind_named(&document, "Document"));
         assert_eq!(
             payloads, expected,
@@ -253,7 +324,6 @@ fn test_generated_content_field_targets_its_declared_payload_kind() {
 }
 
 #[test]
-#[ignore = "open #1061: Vec field transports a singular helper nonterminal, not a repeated element field"]
 fn test_repeated_field_is_transported_as_multiple_element_targets() {
     let document = cardinality::parse_document("(1)[7]{8,9}").expect("parse");
     assert_eq!(document.metadata().error_count, 0);

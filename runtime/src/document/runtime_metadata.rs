@@ -6,7 +6,10 @@ use adze_ir::Grammar;
 #[derive(Clone, Copy)]
 pub(crate) enum DocumentFieldSchema {
     CompleteIr,
-    Generated(&'static crate::generated_schema::GeneratedFieldSchemaV1),
+    Generated(
+        &'static crate::generated_schema::GeneratedFieldSchemaV1,
+        Option<&'static crate::generated_schema::GeneratedFieldProjectionV1>,
+    ),
     Unavailable,
 }
 

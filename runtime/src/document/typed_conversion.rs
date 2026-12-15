@@ -35,6 +35,50 @@ pub(super) fn flat_subtree_to_parsed_node(
             }
             children.push(child);
         }
+        if let Some(Some(selection)) = tree.vectors.get(&node_id) {
+            // Typed extraction consumes one slot per Rust field. Rebuild
+            // only that slot from the selected concrete elements, without
+            // replaying input or feeding separators into leaf transforms.
+            for group in selection.groups.iter().rev() {
+                let field = field_id_for_name(parsed_language, group.field)?;
+                let element = field_id_for_name(parsed_language, group.element)?;
+                let symbol = table_symbol_for_public_id(parsed_language, group.symbol);
+                let (is_named, is_extra) = symbol_flags(parsed_language, symbol);
+                if group.children.end > children.len() {
+                    return None;
+                }
+                let items = children
+                    .drain(group.children.clone())
+                    .filter(|child| child.field_id == Some(field))
+                    .map(|mut child| {
+                        child.field_id = Some(element);
+                        child
+                    })
+                    .collect();
+                let point = |p: DocumentPoint| crate::pure_parser::Point {
+                    row: p.row,
+                    column: p.column,
+                };
+                children.insert(
+                    group.children.start,
+                    crate::pure_parser::ParsedNode {
+                        symbol,
+                        children: items,
+                        start_byte: group.bytes.start,
+                        end_byte: group.bytes.end,
+                        start_point: point(group.points.start),
+                        end_point: point(group.points.end),
+                        is_named,
+                        is_extra,
+                        is_error: false,
+                        is_missing: false,
+                        field_id: Some(field),
+                        language: Some(parsed_language as *const _),
+                    },
+                );
+            }
+        }
+
         // The next unconsumed node is the following sibling of this
         // subtree or of an ancestor. Its preorder id bounds this subtree.
         let next = completed.last().map_or(end, |(id, _)| id.as_usize());

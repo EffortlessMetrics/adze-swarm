@@ -1,5 +1,6 @@
 #[cfg(debug_assertions)]
 use super::open_builder_debug_file;
+use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::{Grammar, Symbol, SymbolId};
@@ -18,6 +19,7 @@ pub(super) struct BuildPipeline {
     grammar: Grammar,
     options: BuildOptions,
     grammar_name: String,
+    vectors: VectorOrigins,
 }
 
 impl BuildPipeline {
@@ -28,7 +30,14 @@ impl BuildPipeline {
             grammar,
             options,
             grammar_name,
+            vectors: VectorOrigins::default(),
         })
+    }
+
+    pub(super) fn from_json(value: &serde_json::Value, options: BuildOptions) -> Result<Self> {
+        let mut pipeline = Self::new(super::grammar_from_value(value)?, options)?;
+        pipeline.vectors = VectorOrigins::from_json(&pipeline.grammar, value)?;
+        Ok(pipeline)
     }
 
     pub(super) fn run(mut self) -> Result<BuildResult> {
@@ -55,8 +64,9 @@ impl BuildPipeline {
             );
         }
 
-        let language_code = self.generate_language_code(&parse_table, &first_follow)?;
-        let node_types_json = self.generate_node_types_json()?;
+        let fields = self.vectors.prepare(&self.grammar, &first_follow)?;
+        let node_types_json = Self::generate_node_types_json(&fields.source)?;
+        let language_code = self.generate_language_code(&parse_table, &first_follow, fields)?;
         let parser_path = self.write_outputs(&parse_table, &language_code, &node_types_json)?;
 
         Ok(BuildResult {
@@ -127,13 +137,14 @@ impl BuildPipeline {
         &self,
         parse_table: &ParseTable,
         first_follow: &FirstFollowSets,
+        fields: PreparedFields<'_>,
     ) -> Result<TokenStream> {
         let language_code = self.generate_abi_language_code(parse_table, first_follow)?;
         // Project the canonical authority while the complete prepared grammar
         // is available. Native production metadata cannot reconstruct these facts.
         let mut schema_facts = Vec::new();
         for (owner, fields) in
-            adze_tablegen::field_schema::field_semantics_for_grammar(&self.grammar)
+            adze_tablegen::field_schema::field_semantics_for_grammar(&fields.source)
         {
             let owner = owner.0;
             for (name, fact) in fields {
@@ -164,7 +175,8 @@ impl BuildPipeline {
             }
         };
         let mut child_facts = Vec::new();
-        for (owner, fact) in adze_tablegen::field_schema::child_semantics_for_grammar(&self.grammar)
+        for (owner, fact) in
+            adze_tablegen::field_schema::child_semantics_for_grammar(&fields.source)
         {
             let owner = owner.0;
             let required = fact.required;
@@ -179,7 +191,7 @@ impl BuildPipeline {
         }
         let mut subtype_facts = Vec::new();
         for (supertype, targets) in
-            adze_tablegen::field_schema::subtype_semantics_for_grammar(&self.grammar)
+            adze_tablegen::field_schema::subtype_semantics_for_grammar(&fields.source)
         {
             let supertype = supertype.0;
             let targets: Vec<_> = targets.iter().filter_map(leaf_id).collect();
@@ -209,13 +221,15 @@ impl BuildPipeline {
                     },
                 };
         };
-        let projection_owners = adze_tablegen::field_projection::for_grammar(&self.grammar)
-            .into_iter().map(|owner| {
+        let projection_owners = fields.programs.into_iter().map(|owner| {
                 let id = owner.owner.0;
-                let alternatives = owner.alternatives.into_iter().map(|alternative| {
+                let alternatives = owner.alternatives.into_iter().enumerate().map(|(ordinal, alternative)| {
                     let rhs: Vec<_> = alternative.rhs.iter().map(|id| id.0).collect();
                     let fields = alternative.fields.into_iter().map(|field| {
-                        let name = field.name; let position = field.position; let target = field.target.0;
+                        let name = field.name;
+                        let position = field.position;
+                        let vector = fields.vectors.get(&(owner.owner, ordinal, position));
+                        let target = vector.map_or(field.target, |v| v.item).0;
                         let optional = match field.optional {
                             Some(optional) => {
                                 let helper = optional.helper.0;
@@ -227,7 +241,7 @@ impl BuildPipeline {
                             }
                             None => quote::quote!(::core::option::Option::None),
                         };
-                        let repeat = match field.repeat {
+                        let repeat = match vector.map(|v| &v.repeat).or(field.repeat.as_ref()) {
                             Some(repeat) => {
                                 let helper = repeat.helper.0;
                                 let recursive = repeat.recursive_alternative;
@@ -237,14 +251,17 @@ impl BuildPipeline {
                                 // split it from the loop the ordinals index. A
                                 // missing slot degrades to entry == helper,
                                 // which validation then refuses.
-                                let entry = rhs.get(position).copied().unwrap_or(helper);
+                                let entry = vector.map_or_else(
+                                    || rhs.get(position).copied().unwrap_or(helper),
+                                    |v| v.entry.0,
+                                );
                                 quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedRepeatCarrier {
                                     entry: #entry, helper: #helper, recursive_alternative: #recursive, empty_alternative: #empty,
                                 }))
                             }
                             None => quote::quote!(::core::option::Option::None),
                         };
-                        let transparent = match field.transparent {
+                        let transparent = match vector.map(|v| &v.transition).or(field.transparent.as_ref()) {
                             Some(transparent) => {
                                 let helper = transparent.helper.0;
                                 let inner = transparent.position;
@@ -267,7 +284,11 @@ impl BuildPipeline {
                     owner: #id, alternatives: &[#(#alternatives),*],
                 })
             });
-        let projection_revision = adze_tablegen::field_projection::FIELD_PROJECTION_REVISION;
+        let projection_revision = if fields.vectors.is_empty() {
+            adze_tablegen::field_projection::FIELD_PROJECTION_REVISION
+        } else {
+            adze_tablegen::field_projection::VECTOR_PROJECTION_REVISION
+        };
         let projection_code = quote::quote! {
             /// Canonical optional-origin projection, versioned separately from field facts.
             pub static LANGUAGE_DESCRIPTOR_V2: ::adze::generated_schema::GeneratedLanguageDescriptorV2 =
@@ -303,7 +324,7 @@ impl BuildPipeline {
                 ::adze::__private::parse_document_with_descriptor_v2_and_identity(input, &LANGUAGE_DESCRIPTOR_V2, ::core::option::Option::Some(&START_IDENTITY), GRAMMAR_NAME)
             }
         };
-        let typed_cst_code = TypedCstGenerator::new(&self.grammar).generate();
+        let typed_cst_code = TypedCstGenerator::new(&fields.source).generate();
 
         Ok(quote::quote! {
             #language_code
@@ -343,8 +364,8 @@ impl BuildPipeline {
         }
     }
 
-    fn generate_node_types_json(&self) -> Result<String> {
-        NodeTypesGenerator::new(&self.grammar)
+    fn generate_node_types_json(source: &Grammar) -> Result<String> {
+        NodeTypesGenerator::new(source)
             .generate()
             .map_err(|e| anyhow::anyhow!("Failed to generate NODE_TYPES: {}", e))
     }

@@ -252,7 +252,9 @@ pub struct GeneratedFieldOccurrence {
     pub optional: Option<GeneratedOptionalCarrier>,
     /// Explicit repeat carrier transition, if present (revision 3 and later).
     pub repeat: Option<GeneratedRepeatCarrier>,
-    /// Explicit hidden-helper transition, if present (revision 4 only).
+    /// Explicit hidden-helper transition from revision 4 onward. In a
+    /// revision-5 vector, this accompanies `repeat` and identifies the
+    /// element site in the base or delimiter pair.
     pub transparent: Option<GeneratedTransparentCarrier>,
 }
 /// A producer-declared optional carrier with retained or unary-elided form.
@@ -284,7 +286,7 @@ pub struct GeneratedRepeatCarrier {
     /// repeat moves from this base to the entry rule during optimization.
     pub empty_alternative: usize,
 }
-/// A producer-declared hidden-helper transition (revision 4 only).
+/// A producer-declared helper transition (revision 4 and later).
 #[derive(Clone, Copy, Debug)]
 pub struct GeneratedTransparentCarrier {
     /// Hidden helper occupying the field's prepared slot.
@@ -292,6 +294,89 @@ pub struct GeneratedTransparentCarrier {
     /// Slot inside that helper's single alternative holding the target.
     pub position: usize,
 }
+/// A checked, producer-declared vector path. Combining a repeat with a
+/// transition has this meaning only in a revision-5 generated program.
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratedVector {
+    pub(crate) repeat: GeneratedRepeatCarrier,
+    pub(crate) element: &'static str,
+    /// Sequence helper and separator grammar identity for a delimited tail.
+    pub(crate) separator: Option<(u16, u16)>,
+}
+
+impl GeneratedVector {
+    pub(crate) fn checked(
+        owner: u16,
+        field: &GeneratedFieldOccurrence,
+        programs: &std::collections::BTreeMap<u16, &GeneratedOwnerProjection>,
+    ) -> Option<Self> {
+        let (repeat, transition) = field.repeat.zip(field.transparent)?;
+        let entry = repeat.entry;
+        let helper = repeat.helper;
+        let target = field.target;
+        if repeat.empty_alternative != 0
+            || repeat.recursive_alternative != 1
+            || [entry, helper, transition.helper].contains(&target)
+            || [entry, helper, transition.helper].contains(&owner)
+            || field
+                .optional
+                .is_some_and(|o| [entry, helper, transition.helper, owner].contains(&o.helper))
+        {
+            return None;
+        }
+        let binding = |rule: &GeneratedOwnerAlternative, position| {
+            let [inner] = rule.fields else { return None };
+            (inner.target == target
+                && inner.position == position
+                && inner.optional.is_none()
+                && inner.repeat.is_none()
+                && inner.transparent.is_none())
+            .then_some(inner.name)
+        };
+        let rules = programs.get(&entry)?.alternatives;
+        let (element, separator) = if entry == helper {
+            // Nonempty plain list: entry -> item | entry item.
+            let [first, recursive] = rules else {
+                return None;
+            };
+            if transition.helper != entry
+                || transition.position != 0
+                || first.rhs != [target]
+                || recursive.rhs != [entry, target]
+                || !recursive.fields.is_empty()
+            {
+                return None;
+            }
+            (binding(first, 0)?, None)
+        } else {
+            // Nonempty delimited list: entry -> item loop,
+            // loop -> empty | loop pair, pair -> delimiter item.
+            let [first] = rules else { return None };
+            let [pair] = programs.get(&transition.helper)?.alternatives else {
+                return None;
+            };
+            let [delimiter, item] = pair.rhs else {
+                return None;
+            };
+            let element = binding(first, 0)?;
+            if transition.position != 1
+                || first.rhs != [target, helper]
+                || *item != target
+                || [entry, helper].contains(&transition.helper)
+                || binding(pair, 1)? != element
+            {
+                return None;
+            }
+            (element, Some((transition.helper, *delimiter)))
+        };
+        Some(Self {
+            repeat,
+            element,
+            separator,
+        })
+    }
+}
+
 /// One prepared alternative of one generated owner program.
 #[derive(Clone, Copy, Debug)]
 pub struct GeneratedOwnerAlternative {
@@ -318,6 +403,7 @@ pub struct GeneratedFieldProjectionV1 {
     /// on admitted owners without optional transitions; revision 3 adds repeat
     /// carriers expanding to zero/one/several targets; revision 4 adds
     /// per-alternative owner programs and explicit hidden-helper transitions.
+    /// Revision 5 is reserved for programs carrying annotated Vec declarations.
     pub projection_revision: u32,
     /// Co-generated native language identity.
     pub language: &'static TSLanguage,
@@ -347,8 +433,17 @@ impl GeneratedLanguageDescriptorV2 {
         let Some(projection) = &self.field_projection else {
             return Ok(());
         };
+        let vectors = projection.projection_revision
+            == adze_tablegen::field_projection::VECTOR_PROJECTION_REVISION;
+        let has_vectors = projection
+            .owners
+            .iter()
+            .flat_map(|owner| owner.alternatives)
+            .flat_map(|rule| rule.fields)
+            .any(|field| field.repeat.is_some() && field.transparent.is_some());
         if projection.format_version != 1
-            || !matches!(projection.projection_revision, 1..=4)
+            || (!vectors && !matches!(projection.projection_revision, 1..=4))
+            || vectors != has_vectors
             || projection.schema_revision != self.field_schema.schema_revision
             || !matches_language(projection.language, self.language)
         {
@@ -393,7 +488,7 @@ impl GeneratedLanguageDescriptorV2 {
         // and leaves an empty loop base. Only revision 4 supplies the entry
         // program needed to verify both symbols of that transition.
         let mandatory_entry = |repeat: GeneratedRepeatCarrier, target: u16| {
-            projection.projection_revision == 4
+            projection.projection_revision >= 4
                 && repeat.entry != repeat.helper
                 && matches!(owners.get(&repeat.entry).map(|owner| owner.alternatives),
                     Some([entry]) if entry.fields.is_empty() && entry.rhs == [target, repeat.helper])
@@ -456,7 +551,9 @@ impl GeneratedLanguageDescriptorV2 {
                     fields.iter().any(|field| {
                         field.optional.is_none()
                             && field.repeat.is_none_or(|repeat| {
-                                widths_for(repeat.helper).get(repeat.empty_alternative) == Some(&1)
+                                field.transparent.is_some()
+                                    || widths_for(repeat.helper).get(repeat.empty_alternative)
+                                        == Some(&1)
                                     || mandatory_entry(repeat, field.target)
                             })
                     })
@@ -478,12 +575,12 @@ impl GeneratedLanguageDescriptorV2 {
             for alternative in owner.alternatives {
                 // In revision 4 multiple fields may share a hidden owner slot,
                 // but each must name a distinct inner edge in source order.
-                if projection.projection_revision == 4
+                if projection.projection_revision >= 4
                     && !alternative.fields.is_sorted_by(|left, right| {
                         left.position < right.position
                             || (left.position == right.position
                                 && matches!((left.transparent, right.transparent),
-                                (Some(a), Some(b)) if a.position < b.position))
+                                (Some(a), Some(b)) if left.repeat.is_none() && right.repeat.is_none() && a.position < b.position))
                     })
                 {
                     return Err(GeneratedSchemaError::InvalidProjection);
@@ -491,6 +588,24 @@ impl GeneratedLanguageDescriptorV2 {
                 let mut occurrences = std::collections::BTreeSet::new();
                 for field in alternative.fields {
                     let carrier = match (field.optional, field.repeat, field.transparent) {
+                        (optional, Some(_), Some(_)) if vectors => {
+                            let vector = GeneratedVector::checked(owner.owner, field, &owners)
+                                .ok_or(GeneratedSchemaError::InvalidProjection)?;
+                            if let Some((_, delimiter)) = vector.separator
+                                && (widths_for(vector.repeat.helper) != [0, 2]
+                                    || self
+                                        .field_schema
+                                        .public_symbols
+                                        .iter()
+                                        .position(|id| *id == delimiter)
+                                        .is_none_or(|index| {
+                                            index >= self.language.token_count as usize
+                                        }))
+                            {
+                                return Err(GeneratedSchemaError::InvalidProjection);
+                            }
+                            optional.map_or(vector.repeat.entry, |o| o.helper)
+                        }
                         (Some(optional), None, None) => optional.helper,
                         // The owner's prepared slot names the producer-declared
                         // entry helper; left-recursion elimination can split it
@@ -500,6 +615,13 @@ impl GeneratedLanguageDescriptorV2 {
                         (None, None, None) => field.target,
                         _ => return Err(GeneratedSchemaError::InvalidProjection),
                     };
+                    let (standalone_repeat, standalone_transition) =
+                        if field.repeat.is_some() && field.transparent.is_some() {
+                            // The compound transition was validated above.
+                            (None, None)
+                        } else {
+                            (field.repeat, field.transparent)
+                        };
                     if alternative.rhs.get(field.position) != Some(&carrier)
                         || (projection.projection_revision < 4
                             && !occurrences.insert((field.position, field.name)))
@@ -514,7 +636,7 @@ impl GeneratedLanguageDescriptorV2 {
                                 || widths.get(optional.present_alternative) != Some(&1)
                                 || widths.get(optional.empty_alternative) != Some(&0)
                         })
-                        || field.repeat.is_some_and(|repeat| {
+                        || standalone_repeat.is_some_and(|repeat| {
                             let widths = widths_for(repeat.helper);
                             // Preserve the loop, unit wrapper and copied-loop
                             // shapes. A two-symbol entry needs an explicit
@@ -542,7 +664,7 @@ impl GeneratedLanguageDescriptorV2 {
                                         && widths.get(repeat.empty_alternative) == Some(&0)
                                         && mandatory_entry(repeat, field.target)))
                         })
-                        || field.transparent.is_some_and(|transparent| {
+                        || standalone_transition.is_some_and(|transparent| {
                             // A width alone cannot distinguish two children
                             // with the same token kind. Check the helper's
                             // own program, including its declared FIELD site.

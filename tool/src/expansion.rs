@@ -205,6 +205,15 @@ fn gen_field(
         let delimited_params =
             delimited_attr.and_then(|a| a.parse_args_with(FieldThenParams::parse).ok());
 
+        // A named delimiter is a real grammar child. Promoting it would
+        // require a corresponding unfielded child grant on the source owner.
+        let token_separator = delimited_params.as_ref().is_none_or(|params| {
+            params
+                .field
+                .attrs
+                .iter()
+                .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
+        });
         let delimiter_json = if let Some(p) = delimited_params {
             Some(gen_field(
                 format!("{path}_vec_delimiter"),
@@ -236,6 +245,23 @@ fn gen_field(
             .map(|e| e == syn::parse_quote!(true))
             .unwrap_or(false);
 
+        // Only the producer knows this container belongs to a Vec.
+        // Preserve the declaration alongside the physical Tree-sitter rule.
+        // Fielded nullable elements retain their distinct occurrence shape.
+        let vector = (!field_optional
+            && token_separator
+            && field_json["type"] == "SYMBOL"
+            && delimiter_json
+                .as_ref()
+                .is_none_or(|(rule, optional)| !optional && rule["type"] == "SYMBOL"))
+        .then(|| {
+            json!({
+                "element_field": format!("{path}_vec_element"),
+                "item": field_json["name"],
+                "delimiter": delimiter_json.as_ref().map(|(rule, _)| &rule["name"]),
+            })
+        });
+
         let field_rule_non_optional = json!({
             "type": "FIELD",
             "name": format!("{path}_vec_element"),
@@ -263,7 +289,7 @@ fn gen_field(
             field_rule_non_optional
         };
 
-        let vec_contents = if let Some((delimiter_json, delimiter_optional)) = delimiter_json {
+        let mut vec_contents = if let Some((delimiter_json, delimiter_optional)) = delimiter_json {
             let delim_made_optional = if delimiter_optional {
                 json!({
                     "type": "CHOICE",
@@ -305,6 +331,9 @@ fn gen_field(
 
         // Always create a named rule with REPEAT1 (never empty)
         let contents_ident = format!("{path}_vec_contents");
+        if let Some(origin) = vector {
+            vec_contents["adze_vector"] = origin;
+        }
         out.insert(contents_ident.clone(), vec_contents);
 
         // Return a reference to the named rule

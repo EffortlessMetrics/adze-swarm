@@ -432,7 +432,21 @@ fn project_owner(
     // alternatives exactly one may describe these children. A single
     // alternative keeps the historical positional-and-semantic order, so the
     // owner's own fact violations keep their precise error kinds.
-    let alternative = if owner.alternatives.len() == 1 {
+    let expanded;
+    let alternative = if let Some(selection) = document.syntax().vectors.get(&id) {
+        expanded = selection
+            .as_ref()
+            .and_then(|selection| selection.expand(&owner.alternatives))
+            .ok_or_else(incomplete)?;
+        &expanded
+    } else if owner
+        .alternatives
+        .iter()
+        .flat_map(|rule| &rule.fields)
+        .any(|field| field.repeat.is_some() && field.transparent.is_some())
+    {
+        return Err(incomplete());
+    } else if owner.alternatives.len() == 1 {
         &owner.alternatives[0]
     } else {
         alternative_for(owner, &children, programs).ok_or_else(incomplete)?

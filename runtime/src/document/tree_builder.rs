@@ -34,7 +34,28 @@ pub(super) fn build_flat_tree(
     language: &LanguageMetadata,
     error_count: usize,
 ) -> SyntaxTree {
+    build_from_index(root, &SourceLineIndex::new(source), language, error_count)
+}
+
+pub(super) fn build_vector_tree(
+    root: &mut ParseNode,
+    source: &str,
+    language: &LanguageMetadata,
+    program: &crate::generated_schema::GeneratedFieldProjectionV1,
+) -> SyntaxTree {
     let positions = SourceLineIndex::new(source);
+    let vectors = vector_fields::prepare(root, program, language, &positions);
+    let mut tree = build_from_index(root, &positions, language, 0);
+    tree.vectors = vectors;
+    tree
+}
+
+fn build_from_index(
+    root: &ParseNode,
+    positions: &SourceLineIndex,
+    language: &LanguageMetadata,
+    error_count: usize,
+) -> SyntaxTree {
     // Keep the first occurrence, just like LanguageMetadata::field_id_for_name.
     let mut fields = HashMap::with_capacity(language.fields.len());
     for (field, id) in language
@@ -107,6 +128,7 @@ pub(super) fn build_flat_tree(
         nodes,
         edges,
         links,
+        vectors: Default::default(),
     };
     debug_assert_eq!(tree.validate(), Ok(()));
     tree
