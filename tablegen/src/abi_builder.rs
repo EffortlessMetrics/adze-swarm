@@ -105,6 +105,9 @@ impl<'a> AbiLanguageBuilder<'a> {
     /// Generate the complete language module, rejecting unsupported lexer
     /// patterns and productions whose RHS length exceeds [`MAX_ABI_RHS_LENGTH`] before any code is emitted.
     ///
+    /// Returns [`crate::TableGenError::InvalidTable`] if the alias row width
+    /// or a row start exceeds 65,535 cells.
+    ///
     /// The generated library exports `tree_sitter_<name>` with C calling
     /// convention. It returns Adze's native `TSLanguage`. Each export must
     /// be unique in the linked library and use an ASCII identifier. For
@@ -160,6 +163,9 @@ impl<'a> AbiLanguageBuilder<'a> {
         self.log_generation_start(language_name);
         self.log_state0_actions();
 
+        // Check the alias layout before the independent u8 syntax RHS limit.
+        let aliases = self.generate_alias_tables()?;
+
         // Generate all static data with deterministic ordering.
         let (symbol_names, symbol_name_ptrs) = self.generate_symbol_names();
         let (field_names, field_name_ptrs) = self.generate_field_names();
@@ -174,12 +180,11 @@ impl<'a> AbiLanguageBuilder<'a> {
         let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
         let variant_symbol_map = self.generate_variant_symbol_map();
-        let (alias_map, alias_sequences) = self.generate_alias_tables()?;
 
         // Build conditional fragments via the SRP-decomposed helpers.
         let (external_scanner_code, external_scanner_struct) = self.build_external_scanner_pieces();
         let counts = self.calculate_counts();
-        let alias_pieces = self.build_alias_table_pieces(&counts, &alias_map, &alias_sequences);
+        let alias_pieces = self.build_alias_table_pieces(&aliases);
         let field_names_array = self.build_field_names_array(&counts, &field_name_ptrs);
 
         self.log_lexer_token_mapping(&counts);
@@ -187,14 +192,14 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Bind LanguageCounts fields and alias fragments into named locals so
         // the `quote!` template below can interpolate them directly.
         let symbol_count = counts.symbol_count;
-        let alias_count = counts.alias_count;
+        let alias_count = aliases.alias_count;
         let token_count = counts.token_count;
         let external_token_count = counts.external_token_count;
         let state_count = counts.state_count;
         let large_state_count = counts.large_state_count;
         let production_id_count = counts.production_id_count;
         let field_count = counts.field_count;
-        let max_alias_sequence_length = counts.max_alias_sequence_length;
+        let max_alias_sequence_length = aliases.stride;
         let alias_tables = &alias_pieces.tables;
         let alias_map_ptr = &alias_pieces.map_ptr;
         let alias_sequences_ptr = &alias_pieces.sequences_ptr;
@@ -331,14 +336,12 @@ impl<'a> AbiLanguageBuilder<'a> {
 
 pub(super) struct LanguageCounts {
     pub(super) symbol_count: u32,
-    pub(super) alias_count: u32,
     pub(super) token_count: u32,
     pub(super) external_token_count: u32,
     pub(super) state_count: u32,
     pub(super) large_state_count: u32,
     pub(super) production_id_count: u32,
     pub(super) field_count: u32,
-    pub(super) max_alias_sequence_length: u16,
 }
 
 #[cfg(test)]
@@ -1271,8 +1274,7 @@ mod tests {
     fn build_alias_table_pieces_falls_back_to_null_when_empty() {
         let (grammar, table) = minimal_builder_fixture();
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let counts = builder.calculate_counts();
-        let pieces = builder.build_alias_table_pieces(&counts, &[], &[]);
+        let pieces = builder.build_alias_table_pieces(&crate::alias_abi::AliasTables::default());
 
         assert!(pieces.tables.is_empty(), "empty alias case → no tables");
         assert!(
@@ -1291,21 +1293,13 @@ mod tests {
     fn build_alias_table_pieces_emits_statics_when_aliases_present() {
         let (grammar, table) = minimal_builder_fixture();
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        // Synthesize counts that drive the "has aliases" branch.
-        let counts = LanguageCounts {
-            symbol_count: 1,
+        let aliases = crate::alias_abi::AliasTables {
             alias_count: 1,
-            token_count: 1,
-            external_token_count: 0,
-            state_count: 1,
-            large_state_count: 0,
-            production_id_count: 1,
-            field_count: 0,
-            max_alias_sequence_length: 1,
+            stride: 1,
+            map: vec![0],
+            cells: vec![9],
         };
-        let map_token: TokenStream = quote! { 7u16 };
-        let seq_token: TokenStream = quote! { 9u16 };
-        let pieces = builder.build_alias_table_pieces(&counts, &[map_token], &[seq_token]);
+        let pieces = builder.build_alias_table_pieces(&aliases);
 
         let tables_str = pieces.tables.to_string();
         assert!(

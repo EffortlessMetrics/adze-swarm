@@ -4,6 +4,20 @@
 `adze` pipeline. It converts parser IR and GLR artifacts into runtime-ready
 parse tables and related generated outputs.
 
+## Native alias table limits
+
+An alias row has one cell per position, including positions without an
+alias. The row width (stride) is the larger of the longest sequence and
+`Grammar::max_alias_sequence_length`. Both the stride and each row start
+(`production_id * stride`) must fit in `u16` (0 through 65,535). For example,
+two rows of width 65,535 fit because the second starts at 65,535. A third
+row would start at 131,070.
+
+`AbiLanguageBuilder::try_generate` and `LanguageBuilder::generate_language`
+return `TableGenError::InvalidTable` for either overflow. Check the reported
+production, remove unnecessary padding or reduce gaps in production IDs.
+The separate 255-symbol limit on generated rule bodies still applies.
+
 ## Generated ASCII character classes
 
 The pure Rust lexer supports a single ASCII bracket class such as `[a-cX-Z]`

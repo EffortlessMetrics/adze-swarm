@@ -802,3 +802,198 @@ fn language_builder_start_empty_alias_unaffected() {
     assert!(lang.alias_map.is_null());
     assert!(lang.alias_sequences.is_null());
 }
+
+// #1492: Exercise raw alias metadata separately from the u8 syntax RHS limit.
+// A sparse production ID gives the second row a nonzero, observable start.
+fn alias_rows(production: u16, width: usize) -> Grammar {
+    let mut grammar = Grammar::new("alias_width".into());
+    let production_id = ProductionId(production);
+    let lhs = SymbolId(3);
+    grammar.rule_names.insert(lhs, "root".into());
+    grammar.add_rule(adze_ir::Rule {
+        lhs,
+        rhs: vec![],
+        precedence: None,
+        associativity: None,
+        fields: vec![],
+        production_id,
+    });
+    let mut aliases = vec![None; width];
+    if let Some(last) = aliases.last_mut() {
+        *last = Some("root".into());
+    }
+    grammar
+        .alias_sequences
+        .insert(production_id, AliasSequence { aliases });
+    grammar
+}
+
+fn invalid_table<T>(result: adze_tablegen::Result<T>) -> String {
+    match result {
+        Err(adze_tablegen::TableGenError::InvalidTable(message)) => message,
+        Err(other) => panic!("expected InvalidTable, got {other}"),
+        Ok(_) => panic!("generated a language with unrepresentable alias metadata"),
+    }
+}
+
+const STRIDE_REFUSAL: &str = "grammar 'alias_width' production 1 has alias sequence length 65536, which exceeds the generated ABI alias-map stride domain (maximum 65535)";
+
+#[test]
+fn abi_builder_refuses_oversized_alias_stride() {
+    let grammar = alias_rows(1, 65_536);
+    let table = make_empty_table(1, 1, 1, 0);
+    let builder = AbiLanguageBuilder::new(&grammar, &table);
+    assert_eq!(invalid_table(builder.try_generate()), STRIDE_REFUSAL);
+}
+
+#[test]
+fn language_builder_refuses_oversized_alias_stride() {
+    let grammar = alias_rows(1, 65_536);
+    let table = make_empty_table(1, 1, 1, 0);
+    let builder = LanguageBuilder::new(grammar, table);
+    assert_eq!(invalid_table(builder.generate_language()), STRIDE_REFUSAL);
+}
+
+fn assert_both_refuse(grammar: Grammar, expected: &str) {
+    let table = make_empty_table(1, 1, 1, 0);
+    let abi = AbiLanguageBuilder::new(&grammar, &table);
+    let generated = invalid_table(abi.try_generate_for_module());
+    let direct = invalid_table(LanguageBuilder::new(grammar, table).generate_language());
+    assert_eq!(generated, direct);
+    assert_eq!(generated, expected);
+}
+
+#[test]
+fn alias_stride_reports_production_even_when_declared_width_matches() {
+    let mut grammar = alias_rows(1, 65_536);
+    grammar.max_alias_sequence_length = 65_536;
+    // Empty cells still occupy positions, even with no alias names.
+    grammar.alias_sequences[&ProductionId(1)].aliases.fill(None);
+    assert_both_refuse(grammar, STRIDE_REFUSAL);
+}
+
+#[test]
+fn alias_stride_checks_sequences_beyond_the_last_rule_slot() {
+    let mut grammar = alias_rows(1, 65_536);
+    grammar.rules[&SymbolId(3)][0].production_id = ProductionId(0);
+    grammar.max_alias_sequence_length = 1;
+    grammar.alias_sequences.insert(
+        ProductionId(0),
+        AliasSequence {
+            aliases: vec![None],
+        },
+    );
+    assert_both_refuse(grammar, STRIDE_REFUSAL);
+}
+
+#[test]
+fn alias_stride_reports_oversized_declared_width_without_sequences() {
+    let mut grammar = Grammar::new("alias_width".into());
+    grammar.max_alias_sequence_length = 65_536;
+    assert_both_refuse(
+        grammar,
+        "grammar 'alias_width' declares max_alias_sequence_length 65536, which exceeds the generated ABI alias-map stride domain (maximum 65535)",
+    );
+}
+
+#[test]
+fn alias_stride_refusal_precedes_narrower_syntax_limit() {
+    let mut grammar = alias_rows(1, 65_536);
+    grammar.tokens.insert(
+        SymbolId(1),
+        adze_ir::Token {
+            name: "x".into(),
+            pattern: adze_ir::TokenPattern::String("x".into()),
+            fragile: false,
+        },
+    );
+    grammar.rules[&SymbolId(3)][0].rhs = vec![adze_ir::Symbol::Terminal(SymbolId(1)); 65_536];
+    grammar
+        .validate()
+        .expect("the IR permits this wide production");
+    assert_both_refuse(grammar, STRIDE_REFUSAL);
+}
+
+#[test]
+fn alias_stride_rejects_first_unrepresentable_offset() {
+    assert_both_refuse(
+        alias_rows(5, 32_768),
+        "grammar 'alias_width' production 2 has alias-map offset 65536, which exceeds the generated ABI alias-map offset domain (maximum 65535)",
+    );
+}
+
+#[test]
+fn alias_stride_accepts_maximum_width_and_last_row_start() -> adze_tablegen::Result<()> {
+    let grammar = alias_rows(1, 65_535);
+    let table = make_empty_table(1, 1, 1, 0);
+    let code = AbiLanguageBuilder::new(&grammar, &table)
+        .try_generate()?
+        .to_string();
+    assert!(code.contains("max_alias_sequence_length : 65535u16"));
+    assert!(code.contains("ALIAS_MAP : & [u16] = & [0u16 , 65535u16]"));
+    let (_, start) = code
+        .split_once("static ALIAS_SEQUENCES : & [u16] = & [")
+        .expect("alias data");
+    let (cells, _) = start.split_once(']').expect("alias data end");
+    let expected = std::iter::repeat_n("0u16", 131_069).chain(["3u16"]);
+    assert!(cells.split(',').map(str::trim).eq(expected));
+
+    let language = LanguageBuilder::new(grammar, table).generate_language()?;
+    assert_eq!(language.production_id_count, 2);
+    assert_eq!(language.max_alias_sequence_length, 65_535);
+    assert_eq!(language.alias_count, 1);
+    assert!(!language.alias_map.is_null());
+    assert!(!language.alias_sequences.is_null());
+    // SAFETY: generate_language leaks the dense arrays for this language.
+    // The checked dimensions above give two starts and 2 * 65,535 cells.
+    let (map, cells) = unsafe {
+        (
+            std::slice::from_raw_parts(language.alias_map, 2),
+            std::slice::from_raw_parts(language.alias_sequences, 131_070),
+        )
+    };
+    assert_eq!(map, [0, 65_535]);
+    assert!(cells[..131_069].iter().all(|&cell| cell == 0));
+    assert_eq!(cells[131_069], 3);
+    Ok(())
+}
+
+#[test]
+fn alias_stride_zero_keeps_empty_sequences_absent() -> adze_tablegen::Result<()> {
+    let grammar = alias_rows(1, 0);
+    let table = make_empty_table(1, 1, 1, 0);
+    let code = AbiLanguageBuilder::new(&grammar, &table)
+        .try_generate()?
+        .to_string();
+    assert!(code.contains("max_alias_sequence_length : 0u16"));
+    assert!(!code.contains("static ALIAS_"));
+    let language = LanguageBuilder::new(grammar, table).generate_language()?;
+    assert_eq!(language.max_alias_sequence_length, 0);
+    assert!(language.alias_map.is_null());
+    assert!(language.alias_sequences.is_null());
+    Ok(())
+}
+
+#[test]
+fn alias_stride_pads_to_declared_width_with_distinct_slot_counts() -> adze_tablegen::Result<()> {
+    let mut grammar = alias_rows(0, 1);
+    grammar.max_alias_sequence_length = 3;
+    let mut unaliased = grammar.rules[&SymbolId(3)][0].clone();
+    unaliased.production_id = ProductionId(2);
+    grammar.add_rule(unaliased);
+    let table = make_empty_table(1, 1, 1, 0);
+
+    // Static generation covers every production slot, including the gap.
+    let code = AbiLanguageBuilder::new(&grammar, &table)
+        .try_generate()?
+        .to_string();
+    assert!(code.contains("max_alias_sequence_length : 3u16"));
+    assert!(code.contains("ALIAS_MAP : & [u16] = & [0u16 , 3u16 , 6u16]"));
+    assert!(code.contains("ALIAS_SEQUENCES : & [u16] = & [3u16 , 0u16 , 0u16 , 0u16 , 0u16 , 0u16 , 0u16 , 0u16 , 0u16]"));
+
+    // The direct builder stops at the last alias-bearing production.
+    let language = LanguageBuilder::new(grammar, table).generate_language()?;
+    assert_eq!(language.production_id_count, 1);
+    assert_eq!(language.max_alias_sequence_length, 3);
+    Ok(())
+}
