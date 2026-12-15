@@ -106,6 +106,14 @@ def render(root: Path) -> str:
     return "\n".join(out) + "\n"
 
 
+def support_row_count(markdown: str) -> int:
+    """Count every authored row, even after prose stops the pinned scanner."""
+    section = markdown.split("## Feature-to-proof map\n", 1)[1].split("\n## ", 1)[0]
+    # Skip the header and separator. Spaces around cell boundaries are optional.
+    rows = [line for line in section.splitlines() if line.lstrip().startswith("|")]
+    return len(rows[2:])
+
+
 def verify_report(root: Path, report: dict, rows: list[dict], command: str) -> None:
     """Audit mode may exit zero even for an unreadable registry."""
     if (report.get("profile"), report.get("command")) != ("spec-system", command):
@@ -134,14 +142,15 @@ def verify_report(root: Path, report: dict, rows: list[dict], command: str) -> N
     )
     if observed != expected:
         raise ValueError(f"{command} did not read the expected artifact relationships")
-    # cargo-allow reads a single contiguous table. An intervening paragraph
-    # once concealed eight more support surfaces from the scanner.
-    support = (root / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
-    lines = support.split("## Feature-to-proof map\n", 1)[1].split("\n## ", 1)[0].splitlines()
-    surfaces = [line for line in lines if line.startswith("| ") and not line.startswith("| Surface |")]
-    if not surfaces or summary["support_tier_rows"] != len(surfaces):
-        raise ValueError(f"{command} did not read all {len(surfaces)} support rows")
-    print(f"{command} scanned {len(rows)} current artifacts, {len(expected)} links and {len(surfaces)} support rows")
+    support = root / "docs/status/SUPPORT_TIERS.md"
+    count = support_row_count(support.read_text(encoding="utf-8"))
+    scanned = summary["support_tier_rows"]
+    if not count or scanned != count:
+        raise ValueError(
+            f"{command} read {scanned} of {count} support rows in docs/status/SUPPORT_TIERS.md. "
+            "Check doctor.txt for invalid cells and keep all rows in one contiguous table."
+        )
+    print(f"{command} scanned {len(rows)} current artifacts, {len(expected)} links and {count} support rows")
 
 
 def main() -> int:

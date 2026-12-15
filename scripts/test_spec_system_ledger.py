@@ -57,11 +57,49 @@ class Projection(unittest.TestCase):
         self.assertEqual((ledger.ROOT / ledger.OUTPUT).read_text(encoding="utf-8"), rendered)
         self.assertEqual(self.rows, tomllib.loads(rendered)["artifact"])
 
+    def test_support_claims_and_proofs_share_one_contiguous_table(self):
+        tiers = (ledger.ROOT / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
+        lines = tiers.split("## Feature-to-proof map\n", 1)[1].split("\n## ", 1)[0].splitlines()
+        header = "| Surface | Tier | Claim | Proof command | CI lane | Limitations |"
+        body = lines[lines.index(header) + 2:]
+        surfaces = {}
+        for index, row in enumerate(body):
+            if not row.lstrip().startswith("|"):
+                continue
+            cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+            self.assertEqual(6, len(cells), cells[0])
+            self.assertEqual(len(surfaces), index, f"Support table interrupted before {cells[0]}")
+            self.assertNotIn(cells[0], surfaces)
+            surfaces[cells[0]] = cells[1:]
+        cfg = "Primitive CFG conformance (`cfg.nullable_first_follow.v1`)"
+        self.assertIn(cfg, surfaces)
+        tier, claim, proof, lane, limitations = surfaces[cfg]
+        self.assertEqual("Advisory", tier)
+        self.assertIn("FIRST", claim)
+        self.assertIn("cargo build -p adze-glr-core --example conformance_sets", proof)
+        self.assertIn("Local advisory only", lane)
+        self.assertIn("receipt.json", limitations)
+
+    def test_support_inventory_includes_compact_rows_after_prose(self):
+        support = """## Feature-to-proof map
+| Surface | Tier | Claim | Proof command | CI lane | Limitations |
+| --- | --- | --- | --- | --- | --- |
+| First | Advisory | A | a | Local | A only |
+
+Intervening addendum.
+
+|Second|Advisory|B|b|Local|B only|
+
+## Other table
+| Unrelated |
+"""
+        self.assertEqual(2, ledger.support_row_count(support))
+
     def test_advisory_success_cannot_mask_an_empty_or_partial_scan(self):
         tiers = (ledger.ROOT / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
         section = tiers.split("## Feature-to-proof map", 1)[1].split("## How to", 1)[0]
-        count = sum(line.startswith("| ") for line in section.splitlines()) - 1
-        self.assertGreaterEqual(count, 21)
+        count = sum(line.lstrip().startswith("|") for line in section.splitlines()) - 2
+        self.assertGreaterEqual(count, 22)
         kinds = {r["id"]: r["kind"] for r in self.rows}
         links = [
             {"source_id": r["id"], "field": field, "target": target, "target_kind": kinds[target]}
@@ -87,10 +125,14 @@ class Projection(unittest.TestCase):
             ("source_tree_root", str(ledger.ROOT.parent)),
             ("artifacts", []),
             ("artifacts", self.rows[:-1] + [self.rows[0]]),
-            ("summary", dict(report["summary"], support_tier_rows=count - 1)),
         ]:
             with self.subTest(column=column), self.assertRaises(ValueError):
                 ledger.verify_report(ledger.ROOT, {**report, column: value}, self.rows, "check")
+        for observed in (0, count - 1):
+            summary = dict(report["summary"], support_tier_rows=observed)
+            with self.subTest(observed=observed), self.assertRaisesRegex(
+                    ValueError, f"check read {observed} of {count} support rows"):
+                ledger.verify_report(ledger.ROOT, dict(report, summary=summary), self.rows, "check")
 
     def test_stale_explain_is_rejected_before_fetch_or_execution(self):
         with tempfile.TemporaryDirectory() as directory:
