@@ -27,6 +27,7 @@ pub mod matcher_v2;
 pub mod parser;
 pub mod pattern;
 pub mod predicate_eval;
+pub mod schema_identity;
 
 pub use ast::{Query, QueryError};
 pub use compiler::{compile_query, compile_query_validated};
@@ -35,3 +36,4 @@ pub use highlights::{Color, Highlight, Highlighter, Theme};
 pub use matcher::{QueryCapture, QueryMatch, QueryMatches};
 pub use pattern::{Pattern, Predicate};
 pub use predicate_eval::PredicateContext;
+pub use schema_identity::{QuerySchemaError, QuerySchemaIdentity};

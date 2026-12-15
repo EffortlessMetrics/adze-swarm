@@ -57,6 +57,7 @@ env:
     cli/tests/cli_test.rs
     cli/tests/doctor_cli.rs
     cli/tests/doctor_report.rs
+    cli/tests/first_hour_journey.rs
     cli/tests/fixtures/doctor_probe.rs
     cli/tests/runner_output_contract.rs
     cli/tests/runner_process_contract.rs
@@ -240,7 +241,12 @@ jobs:
         run: scripts/ci-product-stable.sh --dry-run
 
   ci-product-stable:
-    timeout-minutes: 30
+    # Budget: the README/quickstart canaries plus the checkout-built
+    # first-hour journey (#874, ~470 s) run sequentially in one step. The
+    # former 30-minute ceiling no longer covers that documented journey, so
+    # the ceiling is raised rather than letting a slow-but-correct journey be
+    # cancelled by the job timeout.
+    timeout-minutes: 45
     name: ci-product stable canaries
     needs: detect-stable-product-paths
     if: needs.detect-stable-product-paths.outputs.run_stable == 'true' && github.event_name != 'pull_request'
@@ -430,6 +436,17 @@ jobs:
           run_release_contract 'local release planning' cargo test --locked -p xtask --bin xtask local_release_install:: -- --nocapture
           run_release_contract 'local release receipt boundaries' cargo test --locked -p xtask --bin xtask local_release_receipt:: -- --nocapture
           run_release_contract 'Linux release command journal data' cargo test --locked -p xtask --test local_release_command_contract -- --nocapture
+
+      - name: Qualify executed-proof negative controls
+        shell: bash
+        # #1058: the executed-proof guards must stay discriminating in CI, not
+        # only in a historical local run. Both suites drive the real
+        # `xtask proof run` / `xtask queue-admission` entry points against tiny
+        # Cargo-built fixtures and assert the exact guard text.
+        run: |
+          set -euo pipefail
+          python3 scripts/run-required-test.py --label "executed-proof negative controls" --expected-tests 5 -- cargo test --locked -p xtask --test proof_negative_controls -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "queue authorization controls" --expected-tests 1 -- cargo test --locked -p xtask --test queue_authorization_controls -- --format pretty --test-threads=1
 
       - name: Run stable product lane
         run: scripts/ci-product-stable.sh
@@ -693,7 +710,7 @@ jobs:
           if-no-files-found: error
 
       - name: Qualify Windows doctor setup checks
-        run: python scripts/run-required-test.py --label "Windows doctor_cli" --expected-tests 15 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
+        run: python scripts/run-required-test.py --label "Windows doctor_cli" --expected-tests 20 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
 
       - name: Qualify Windows doctor report
         run: python scripts/run-required-test.py --label "Windows doctor_report" --expected-tests 12 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_report -- --format pretty --test-threads=1

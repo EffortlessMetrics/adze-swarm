@@ -34,6 +34,9 @@ use crate::local_release_command::{
 };
 use installed_image::InstalledImage;
 
+/// Re-extract one retained package archive with the production archive helper.
+pub(crate) use provenance::extract_package_to;
+
 pub const REGISTRY_NAME: &str = "adze-local";
 
 pub struct PublishedCrate {
@@ -187,6 +190,7 @@ impl IsolatedRegistry {
             .context("qualified source evidence is required")?;
         let result = result.and_then(|()| {
             provenance.verify_archive_artifacts()?;
+            provenance.verify_qualification()?;
             provenance.finished()
         });
         if let Err(error) = result {
@@ -198,6 +202,22 @@ impl IsolatedRegistry {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Derive the package-first qualification from retained evidence.
+    pub fn qualify(&mut self) -> Result<crate::local_release_predicates::Qualification> {
+        self.provenance
+            .as_mut()
+            .context("qualified source evidence is required")?
+            .qualify()
+    }
+
+    /// Re-derive and require agreement with the recorded aggregate.
+    pub fn verify_qualification(&self) -> Result<()> {
+        self.provenance
+            .as_ref()
+            .context("qualified source evidence is required")?
+            .verify_qualification()
     }
 
     pub fn published_crates(&self) -> &[PublishedCrate] {
@@ -2207,7 +2227,7 @@ fn write_sparse_index_entry(
     Ok(())
 }
 
-fn sparse_index_file(index_dir: &Path, crate_name: &str) -> PathBuf {
+pub(crate) fn sparse_index_file(index_dir: &Path, crate_name: &str) -> PathBuf {
     let lower = crate_name.to_ascii_lowercase();
     match lower.len() {
         1 => index_dir.join("1").join(&lower),

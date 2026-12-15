@@ -24,6 +24,7 @@ tree-sitter-c2rust = { version = "0.25.2", optional = true }
 
 [build-dependencies]
 adze-tool = { path = "../tool" }
+adze-ir = { path = "../ir" }
 toml = "0.8"
 
 [dev-dependencies]

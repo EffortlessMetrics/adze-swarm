@@ -652,6 +652,16 @@ source_of_truth_for = ["record of the dev-only runtime2 classification in #811 a
 links_to = ["ADZE-SPEC-0001", "ADR-0007", "policy/package-boundary.toml", "docs/status/SUPPORT_TIERS.md"]
 
 [[artifact]]
+id = "ADZE-ADR-0010"
+kind = "adr"
+path = "docs/adr/ADZE-ADR-0010-extraction-depth-safety.md"
+status = "proposed"
+owner = "runtime/api"
+milestone = "0.10.0"
+source_of_truth_for = ["generated extraction depth-safety decision", "Extract signature retained; generated emission becomes fallible by default"]
+links_to = ["ADZE-ADR-0008"]
+
+[[artifact]]
 id = "plans/0.9.0/implementation-plan.md"
 kind = "plan"
 path = "plans/0.9.0/implementation-plan.md"

@@ -151,7 +151,51 @@ row remains quarantined in the static screen. The two `adze` Batch 1 rows
 (`glr_`, `parse_error`) and all later batches remain unexecuted here;
 executing the `adze` rows package-wide builds every `adze` test target and
 exhausted local disk (`no space on device`) before selection, so they need
-a scoped-build runner or a larger build volume.
+a scoped-build runner or a larger build volume. That is the historical record
+of the 2026-11-29 run; the 2026-12-15 rerun below executed them on a shared
+build volume.
+
+Executed addendum (#1058 Gate A2, Batches 2-5): on 2026-12-15 the executed
+runner (xtask proof run; Windows host; candidate = the inspected worktree
+head) ran the remaining package-wide rows. Commands are the unchanged rows
+above; each run built that row's test executables with Cargo, selected from
+the compiled harness listing, executed the selected tests directly, and
+re-validated the retained receipt against the raw output. Counts are this
+candidate's observations, not a tier promotion, and every package-wide row
+remains statically quarantined.
+
+    rows 0-4 (compatible package each):
+      downstream-demo package row: selected=33 executed=33 passed=33 failed=0 ignored=0
+      adze-python test_python_language_exists: 1/1/1/0/0
+      example-manifest external-token matrix: 1/1/1/0/0
+      adze-golden-tests javascript canary: 1/1/1/0/0
+      adze-cli parse-help canary: 1/1/1/0/0
+
+    rows 15-29 (one shared adze-cli default-feature compile batch, 15 rows):
+      every row selected=1 executed=1 passed=1 failed=0 ignored=0
+
+    rows 8-9 (adze feature tuples):
+      glr_ (pure-rust,glr,runtime-e2e): selected=132 executed=132 passed=132 failed=0 ignored=0
+      parse_error (pure-rust,glr): selected=91 executed=91 passed=91 failed=0 ignored=0
+
+    rows 10-14 (adze feature tuples):
+      package-wide adze suite (external_scanners, no filter): selected=11279 executed=11247 passed=11247 failed=0 ignored=32 (32 listed-ignored tests retained, not counted as executed)
+      parser_v4 external-scanner canary: 1/1/1/0/0
+      parser_v4 invalid-symbol rejection: 1/1/1/0/0
+      parser_v4 diagnostic-document matrix: 1/1/1/0/0
+      reparse_fallback_metadata (incremental_glr): selected=1 executed=1 passed=1 failed=0 ignored=0
+
+Two executed-runner defects surfaced and are repaired in this slice, each with
+a focused falsifier in xtask/tests/executed_proof.rs. First, Cargo reports a
+library test harness with the crate's declared crate types (rlib/cdylib/...)
+rather than the bare lib kind, so lib-only selection silently skipped every
+library unit test; the four external-scanner and incremental_glr rows above
+had reported zero selection for that reason. Second, libtest annotates
+should_panic tests on stdout as "test <id> - should panic ... ok" while the
+listing and logfile use the bare ID; that annotation made a package-wide
+receipt disagree with its own selection. Neither defect changed a ledger
+command or lifted a quarantine.
+
 
 ## How to use this file
 

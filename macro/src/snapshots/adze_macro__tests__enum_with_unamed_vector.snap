@@ -1,6 +1,5 @@
 ---
 source: macro/src/lib.rs
-assertion_line: 564
 expression: "rustfmt_code(&expand_grammar(parse_quote!\n{\n    #[adze::grammar(\"test\")] mod grammar\n    {\n        pub struct Number\n        {\n            #[adze::leaf(pattern = r\"\\d+\", transform = |v|\n            v.parse().unwrap())] value: u32\n        } #[adze::language] pub enum Expr\n        { Numbers(#[adze::repeat(non_empty = true)] Vec<Number>) }\n    }\n})? .to_token_stream().to_string())"
 ---
 mod grammar {
@@ -10,10 +9,10 @@ mod grammar {
     impl ::adze::Extract<Number> for Number {
         type LeafFn = ();
         fn extract(
-            node: Option<::adze::tree_sitter::Node>,
+            node: ::core::option::Option<::adze::tree_sitter::Node>,
             source: &[u8],
             last_idx: usize,
-            _leaf_fn: Option<&Self::LeafFn>,
+            _leaf_fn: ::core::option::Option<&Self::LeafFn>,
         ) -> Self {
             let node = node.expect("Extract called with None node for struct");
             ::adze::__private::extract_struct_or_variant(node, move |cursor, last_idx| Number {
@@ -23,7 +22,7 @@ mod grammar {
                         source,
                         last_idx,
                         "value",
-                        Some(&|v| v.parse().unwrap()),
+                        ::core::option::Option::Some(&|v| v.parse().unwrap()),
                     )
                 },
             })
@@ -35,22 +34,22 @@ mod grammar {
     impl ::adze::Extract<Expr> for Expr {
         type LeafFn = ();
         fn extract(
-            node: Option<::adze::tree_sitter::Node>,
+            node: ::core::option::Option<::adze::tree_sitter::Node>,
             source: &[u8],
             _last_idx: usize,
-            _leaf_fn: Option<&Self::LeafFn>,
+            _leaf_fn: ::core::option::Option<&Self::LeafFn>,
         ) -> Self {
             let node = node.expect("Extract called with None node for enum");
             fn unwrap_hidden_rules(node: ::adze::tree_sitter::Node) -> ::adze::tree_sitter::Node {
                 let mut cursor = node.walk();
-                let non_extra_children: Vec<_> = node
+                let non_extra_children: ::std::vec::Vec<_> = node
                     .children(&mut cursor)
                     .filter(|c| !c.is_extra())
                     .collect();
                 if (node.kind() == "source_file" || node.kind().starts_with('_'))
                     && !non_extra_children.is_empty()
                 {
-                    if let Some(child) = non_extra_children.first() {
+                    if let ::core::option::Option::Some(child) = non_extra_children.first() {
                         return unwrap_hidden_rules(*child);
                     }
                 }
@@ -58,13 +57,18 @@ mod grammar {
             }
             let unwrapped_node = unwrap_hidden_rules(node);
             let mut cursor = unwrapped_node.walk();
-            let non_extra_children: Vec<_> = unwrapped_node
+            let non_extra_children: ::std::vec::Vec<_> = unwrapped_node
                 .children(&mut cursor)
                 .filter(|c| !c.is_extra())
                 .collect();
             if unwrapped_node.kind() == stringify!(Expr) && non_extra_children.len() == 1 {
                 let child = non_extra_children[0];
-                return Self::extract(Some(child), source, _last_idx, _leaf_fn);
+                return Self::extract(
+                    ::core::option::Option::Some(child),
+                    source,
+                    _last_idx,
+                    _leaf_fn,
+                );
             }
             let child_node = unwrapped_node;
             if child_node.kind() == "Expr_Numbers" {
@@ -73,7 +77,11 @@ mod grammar {
                     move |cursor, last_idx| {
                         Expr::Numbers({
                             ::adze::__private::extract_field::<Vec<Number>, _>(
-                                cursor, source, last_idx, "0", None,
+                                cursor,
+                                source,
+                                last_idx,
+                                "0",
+                                ::core::option::Option::None,
                             )
                         })
                     },
@@ -91,7 +99,9 @@ mod grammar {
     #[doc = r" Parse an input string according to the grammar. Returns either any parsing errors that happened, or a"]
     #[doc = "[`Expr`]"]
     #[doc = r" instance containing the parsed structured data."]
-    pub fn parse(input: &str) -> core::result::Result<Expr, Vec<::adze::errors::ParseError>> {
+    pub fn parse(
+        input: &str,
+    ) -> ::core::result::Result<Expr, ::std::vec::Vec<::adze::errors::ParseError>> {
         ::adze::__private::parse::<Expr>(input, language)
     }
 }

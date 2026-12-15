@@ -1,0 +1,6 @@
+---
+source: runtime/tests/parse_tree_snapshots.rs
+expression: "alternatives.join(\"\\n\")"
+---
+(expression (expression (number "1")) (plus "+") (expression (expression (number "2")) (star "*") (expression (number "3"))))
+(expression (expression (expression (number "1")) (plus "+") (expression (number "2"))) (star "*") (expression (number "3")))

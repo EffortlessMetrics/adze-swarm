@@ -275,6 +275,7 @@ class WorkflowWiring(unittest.TestCase):
             "cli/tests/cli_test.rs",
             "cli/tests/doctor_cli.rs",
             "cli/tests/doctor_report.rs",
+            "cli/tests/first_hour_journey.rs",
             "cli/tests/fixtures/doctor_probe.rs",
             "cli/tests/runner_output_contract.rs",
             "cli/tests/runner_process_contract.rs",
@@ -906,7 +907,7 @@ if mode == "extra_summary": print(summary)
     def test_doctor_requires_complete_native_suites(self) -> None:
         for platform, job, python, target, count in [
             ("Linux", "ci-product-stable", "python3", "", 16),
-            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 15),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 20),
         ]:
             block = self._job_block(".github/workflows/product-proof.yml", job)
             for suite, expected in [("doctor_cli", count), ("doctor_report", 12)]:

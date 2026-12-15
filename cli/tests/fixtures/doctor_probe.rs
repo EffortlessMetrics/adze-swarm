@@ -5,8 +5,52 @@ use std::io::Write;
 use std::process::Command;
 use std::time::Duration;
 
+#[cfg(windows)]
+static SWALLOW_MARKER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[link_name = "SetConsoleCtrlHandler"]
+    fn set_console_handler(
+        handler: Option<unsafe extern "system" fn(u32) -> i32>,
+        add: i32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn swallow_group_break(event: u32) -> i32 {
+    // Swallow Ctrl-C (0) and Ctrl-Break (1) so a group event addressed at a
+    // doctor child cannot kill the probe directly. Other events keep the
+    // default disposition.
+    if event != 0 && event != 1 {
+        return 0;
+    }
+    if let Some(marker) = SWALLOW_MARKER.get() {
+        // Best effort: proves the event reached a live probe. The direct
+        // probe test polls for this file; the doctor test never waits on it
+        // (the doctor may win the race to stop the probe).
+        let _ = fs::write(marker, b"swallowed");
+    }
+    1
+}
+
 fn hold() {
     let path = env::var_os("ADZE_FIXTURE_LEASE").unwrap();
+    #[cfg(windows)]
+    {
+        // Install the swallow handler before the lease is visible so no group
+        // event can kill the probe directly: with the handler present the
+        // doctor must stop the probe through job cleanup (non-vacuous), and
+        // the fixture-level test can prove the event reached a live probe.
+        // Best effort: without a console the install fails and the probe
+        // simply holds; event delivery then fails too and the tests skip.
+        let _ = SWALLOW_MARKER.set(std::path::Path::new(&path).with_extension("swallowed"));
+        // SAFETY: static handler with static lifetime; fixture process only.
+        unsafe {
+            set_console_handler(Some(swallow_group_break), 1);
+        }
+    }
     let mut file = fs::File::create(path).unwrap();
     file.lock().unwrap();
     file.write_all(b"running").unwrap();

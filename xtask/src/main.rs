@@ -29,6 +29,7 @@ mod local_registry;
 mod local_release_capture;
 mod local_release_command;
 mod local_release_install;
+mod local_release_predicates;
 mod local_release_receipt;
 mod no_mangle;
 mod perf_receipt;

@@ -35,6 +35,10 @@ mod alpha {
     #[test]
     fn failing_canary() { println!("test result: fixture diagnostic"); panic!("fixture failure"); }
 
+    #[test]
+    #[should_panic]
+    fn panicking_canary() { panic!("expected panic"); }
+
     #[cfg(feature = "special")]
     #[test]
     fn cfg_gated_canary() {}
@@ -757,6 +761,65 @@ fn progress_and_legacy_startup_diagnostics_are_not_outcomes() {
             assert_eq!(result.is_ok(), valid, "{result:?}\n{text}");
         }
     }
+}
+
+#[test]
+fn should_panic_annotation_is_not_part_of_the_test_identity() {
+    // libtest prints `test <id> - should panic ... ok` on stdout while the
+    // listing and the logfile use the bare ID. The receipt must record the
+    // compiled ID, not the presentation annotation (#1058: found by executing
+    // the ledger rows, where `arena_with_zero_capacity` broke a package-wide
+    // row).
+    let receipt = run_executed_proof(&spec(
+        manifest_command("alpha::panicking_canary -- --exact"),
+        "should-panic.txt",
+    ))
+    .expect("a should_panic test is an ordinary selected test");
+    assert_eq!(receipt.selected_test_ids, vec!["alpha::panicking_canary"]);
+    assert_eq!(receipt.counts.selected, 1);
+    assert_eq!(receipt.counts.executed, 1);
+    assert_eq!(receipt.counts.passed, 1);
+    let raw = std::fs::read_to_string(&receipt.raw_output_ref).unwrap();
+    assert!(
+        raw.contains("test alpha::panicking_canary - should panic ... ok"),
+        "the retained stdout must keep libtest's annotation: {raw}"
+    );
+    receipt.validate_against_output(&raw).unwrap();
+}
+
+#[test]
+fn library_test_harness_with_declared_crate_types_is_selected() {
+    // A library that declares `crate-type = ["cdylib", "rlib"]` (like `adze`)
+    // reports its unit-test harness with those kinds instead of `lib`. A
+    // lib-only selector that matched `lib` exactly silently selected zero
+    // tests for every `--lib` row (#1058).
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='declared-types'\nversion='0.1.0'\nedition='2021'\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "#[test]\nfn library_unit_canary() { assert_eq!(2 + 2, 4); }\n",
+    )
+    .unwrap();
+    let command = format!(
+        r#"cargo test --manifest-path "{}" --lib library_unit_canary -- --exact"#,
+        root.join("Cargo.toml").display()
+    );
+    let receipt = run_executed_proof(&ProofSpec {
+        root: root.into(),
+        command,
+        raw_output_path: dir.path().join("lib-crate-type.log"),
+        include_ignored: false,
+    })
+    .expect("the library unit-test harness must be selected, not skipped");
+    assert_eq!(receipt.selected_test_ids, vec!["library_unit_canary"]);
+    assert_eq!(receipt.counts.executed, 1);
+    assert_eq!(receipt.counts.passed, 1);
 }
 
 #[test]

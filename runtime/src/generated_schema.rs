@@ -266,7 +266,14 @@ pub struct GeneratedOptionalCarrier {
 /// A producer-declared recursive repeat carrier (revision 3).
 #[derive(Clone, Copy, Debug)]
 pub struct GeneratedRepeatCarrier {
-    /// Allocated helper grammar identity.
+    /// Producer-certified entry grammar identity named by the owner slot.
+    ///
+    /// Equal to [`Self::helper`] for an untransformed carrier. After
+    /// left-recursion elimination the slot names an entry helper that leads to
+    /// the self-recursive loop helper carrying the ordinals below.
+    pub entry: u16,
+    /// Allocated loop-helper grammar identity; the ordinals below index its
+    /// rule list.
     pub helper: u16,
     /// Recursive syntax alternative ordinal (`helper item`).
     pub recursive_alternative: usize,
@@ -407,7 +414,12 @@ impl GeneratedLanguageDescriptorV2 {
             for field in owner.fields {
                 let carrier = match (field.optional, field.repeat) {
                     (Some(optional), None) => optional.helper,
-                    (None, Some(repeat)) => repeat.helper,
+                    // The owner's prepared slot names the producer-declared
+                    // entry helper. Left-recursion elimination splits that
+                    // entry from the self-recursive loop helper whose rule
+                    // list carries the ordinals, so the slot is the entry, not
+                    // necessarily the loop helper.
+                    (None, Some(repeat)) => repeat.entry,
                     (None, None) => field.target,
                     (Some(_), Some(_)) => return Err(GeneratedSchemaError::InvalidProjection),
                 };
@@ -426,9 +438,19 @@ impl GeneratedLanguageDescriptorV2 {
                     })
                     || field.repeat.is_some_and(|repeat| {
                         let widths = widths_for(repeat.helper);
+                        // The declared entry must lead to that loop. RHS
+                        // identities are not transported, so this is a shape
+                        // check: the loop itself (untransformed carrier), the
+                        // optimizer's single-symbol entry wrapper, or its
+                        // verbatim copy of the loop's alternatives.
+                        let mut entry_widths = widths_for(repeat.entry);
+                        let mut loop_widths = widths.clone();
+                        entry_widths.sort_unstable();
+                        loop_widths.sort_unstable();
                         projection.projection_revision != 3
                             || repeat.recursive_alternative == repeat.empty_alternative
                             || repeat.helper == field.target
+                            || repeat.entry == field.target
                             || widths.len() != 2
                             || widths.get(repeat.recursive_alternative) != Some(&2)
                             // Zero occurrences admit width 0; the admitted
@@ -437,6 +459,9 @@ impl GeneratedLanguageDescriptorV2 {
                                 widths.get(repeat.empty_alternative),
                                 Some(0) | Some(1)
                             )
+                            || !(repeat.entry == repeat.helper
+                                || entry_widths == [1]
+                                || entry_widths == loop_widths)
                     })
                 {
                     return Err(GeneratedSchemaError::InvalidProjection);
