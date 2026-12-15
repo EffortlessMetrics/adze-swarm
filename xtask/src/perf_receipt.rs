@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+mod files;
 mod verify;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -291,7 +292,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn run_measurement(opts: &RunOptions) -> Result<()> {
     // 1. Correctness oracle before timing (SPEC-0014 B1): faster wrong
     //    output must not produce a receipt.
+    if opts.runner_class.trim().is_empty() {
+        bail!("--runner-class must identify the measurement host");
+    }
     let source = verify::source()?;
+    let fixtures = verify::fixtures()?;
+    let baseline = files::Baseline::load(opts, &fixtures)?;
     let oracle_args = [
         "test",
         "--locked",
@@ -315,8 +321,11 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             String::from_utf8_lossy(&oracle.stderr)
         );
     }
-    let oracle_facts = oracle_fact_lines(&String::from_utf8_lossy(&oracle.stderr));
-    let fixtures = verify::oracle(&oracle.stdout, &oracle_facts)?;
+    let oracle_facts = verify::oracle(
+        &oracle.stdout,
+        std::str::from_utf8(&oracle.stderr)?,
+        &fixtures,
+    )?;
     println!("oracle: {} ok", verify::ORACLE);
 
     // 2. Product-path timing via the correctness-first runner (release).
@@ -372,10 +381,13 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         );
     }
     let (exe, cargo_fresh, version_line) = verify::cli_image(&build.stdout)?;
+    let image = files::Image::open(&exe)?;
     let spawn_once = || -> Result<u64> {
+        image.check()?;
         let start = Instant::now();
         let out = run_command(&exe, &["--version"])?;
         let ns = start.elapsed().as_nanos() as u64;
+        image.check()?;
         if !out.status.success() || std::str::from_utf8(&out.stdout)?.trim() != version_line {
             bail!("CLI starter must report {version_line}");
         }
@@ -391,10 +403,10 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     // Do not warm the file cache by hashing the image before its first spawn.
     cases.push(serde_json::json!({
         "surface": "cli_starter",
-        "fixture": "adze --version (release binary spawn)",
+        "fixture": verify::CLI_FIXTURE,
         "fixture_bytes": null, "fixture_sha256": null,
-        "oracle": "every spawn exits 0 with the expected CLI version",
-        "cli_sha256": sha256_hex(&std::fs::read(&exe)?),
+        "oracle": verify::CLI_ORACLE,
+        "cli_sha256": image.digest()?,
         "cargo_fresh": cargo_fresh,
         "cli_version_output": version_line,
         "timing": {"cold_first_spawn_ns": cold_ns, "warm_median_ns": warm_median_ns, "warm_samples": 3}
@@ -425,6 +437,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         "issue": 869,
         "status": "advisory",
         "blocking": false,
+        "grammar":verify::GRAMMAR,
         "commit": source["commit"],
         "source": source,
         "runner_class": opts.runner_class,
@@ -460,17 +473,18 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         ],
     });
 
+    verify::receipt(&receipt, &fixtures)?;
+    if let Some(reference) = baseline {
+        reference.compare(&receipt, opts.output.as_deref())?;
+    }
     let text = serde_json::to_string_pretty(&receipt)?;
     if let Some(out) = &opts.output {
-        std::fs::write(out, format!("{text}\n"))?;
+        files::write_receipt(out, &text)?;
         println!("receipt written: {}", out.display());
     } else {
         println!("{text}");
     }
 
-    if let Some(baseline_path) = &opts.compare {
-        compare_receipts(baseline_path, &receipt)?;
-    }
     Ok(())
 }
 
@@ -485,10 +499,12 @@ pub fn comparison_lines(baseline: &serde_json::Value, current: &serde_json::Valu
                     .filter_map(|c| {
                         let surface = c.get("surface")?.as_str()?.to_owned();
                         let fixture = c.get("fixture")?.as_str().unwrap_or("");
-                        let median = c
-                            .get("timing")
-                            .and_then(|t| t.get("median_ns").or_else(|| t.get("warm_median_ns")))?
-                            .as_f64()?;
+                        let key = if surface == "cli_starter" {
+                            "warm_median_ns"
+                        } else {
+                            "median_ns"
+                        };
+                        let median = c.get("timing")?.get(key)?.as_f64()?;
                         Some((format!("{surface}/{fixture}"), median))
                     })
                     .collect()
@@ -540,18 +556,27 @@ pub fn comparison_lines(baseline: &serde_json::Value, current: &serde_json::Valu
     lines
 }
 
-/// Advisory median comparison; prints noise-aware deltas, never fails.
-pub fn compare_receipts(baseline_path: &Path, current: &serde_json::Value) -> Result<()> {
-    let baseline: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(baseline_path)?).context("baseline is not JSON")?;
+/// Print the advisory comparison only after validating both receipts.
+fn compare_receipts(
+    baseline_path: &Path,
+    baseline: &serde_json::Value,
+    current: &serde_json::Value,
+) {
     println!(
         "comparison vs {} (advisory, noise threshold {NOISE_THRESHOLD_PCT}%):",
         baseline_path.display()
     );
-    for line in comparison_lines(&baseline, current) {
+    if ["runner_class", "environment", "settings"]
+        .iter()
+        .any(|k| baseline[*k] != current[*k])
+    {
+        println!(
+            "ADVISORY: different host, toolchain or settings. Deltas cannot establish a regression."
+        );
+    }
+    for line in comparison_lines(baseline, current) {
         println!("{line}");
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -684,16 +709,21 @@ mod tests {
     #[test]
     fn compare_treats_small_delta_as_noise_and_large_as_advisory() {
         let baseline = serde_json::json!({"cases": [
-            {"surface": "parse", "fixture": "arithmetic/small.expr", "timing": {"median_ns": 1000}}
+            {"surface": "parse", "fixture": "arithmetic/small.expr", "timing": {"median_ns": 1000}},
+            {"surface": "cli_starter", "fixture": "cli", "timing": {"warm_median_ns": 1000}}
         ]});
         let current = serde_json::json!({"cases": [
             {"surface": "parse", "fixture": "arithmetic/small.expr", "timing": {"median_ns": 1050}},
-            {"surface": "parse", "fixture": "arithmetic/large.expr", "timing": {"median_ns": 1}}
+            {"surface": "parse", "fixture": "arithmetic/large.expr", "timing": {"median_ns": 1}},
+            {"surface": "cli_starter", "fixture": "cli", "timing": {"warm_median_ns": 1500, "median_ns": 1}}
         ]});
-        // Exercise the same key extraction compare_receipts uses via a temp file.
-        let path = std::env::temp_dir().join("adze-perf-baseline-test.json");
-        std::fs::write(&path, serde_json::to_string(&baseline).unwrap()).unwrap();
-        compare_receipts(&path, &current).expect("advisory compare must not fail");
-        std::fs::remove_file(&path).ok();
+        let lines = comparison_lines(&baseline, &current);
+        assert!(lines.iter().any(|line| line.contains("within noise")));
+        assert!(lines.iter().any(|line| line.contains("no baseline case")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("ADVISORY: slower beyond noise"))
+        );
     }
 }

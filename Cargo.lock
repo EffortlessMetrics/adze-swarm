@@ -3353,6 +3353,7 @@ dependencies = [
  "quote",
  "regex",
  "rustix",
+ "same-file",
  "semver 1.0.28",
  "serde",
  "serde_json",

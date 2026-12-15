@@ -92,9 +92,22 @@ is the first launch after the build, which can reuse an existing binary.
 the median of the next three launches. The harness hashes the CLI after
 timing and records `cli_sha256`. Build and install time are excluded.
 
-A failed Git command or a change to HEAD, tree, tracked status or lockfile
-during measurement prevents receipt generation. Local dirty runs retain
-their warning and recorded paths. Use a clean checkout for the candidate.
+The harness holds the Cargo image open throughout the launches and checks
+file identity, size and modification time around each one. A changed image
+invalidates the run. It trusts existing Cargo cache contents. Start candidate
+measurements in a fresh, isolated `CARGO_TARGET_DIR`, keep the build log
+and check `cli_sha256` across repeats before comparing results.
+
+A failed Git command or a change to HEAD, tree, tracked changes or lockfile
+during measurement prevents receipt generation. Local dirty runs record
+paths and a digest of the tracked diff. Use a clean checkout for the candidate.
+
+`--compare` requires an intact product-smoke receipt. The tool checks the
+baseline before timing, including fixture hashes, successful validation
+and consistent sample counts and timing summaries. It rejects an output
+that aliases the baseline, including symbolic links and hard links. It
+rechecks the reference before replacing the output. A difference in
+environment, runner class or settings makes the comparison advisory only.
 
 The JSON receipt records commit, OS/arch/CPU, Rust/Cargo versions, profile,
 features, fixture bytes/SHA-256, warmup/iterations, per-case

@@ -102,7 +102,7 @@ fn setup() -> tempfile::TempDir {
             cases.push(json!({
                 "surface": surface, "fixture": fixture,
                 "fixture_bytes": bytes.len(), "fixture_sha256": digest,
-                "oracle": "synthetic fixture only",
+                "oracle": "parse ok; parse_document ok; zero diagnostics; typed AST ok; JSON schema+tree present",
                 "timing": {
                     "warmup": 0, "samples": 1,
                     "min_ns": 1, "mean_ns": 1, "median_ns": 1, "max_ns": 1,
@@ -168,22 +168,26 @@ fn setup() -> tempfile::TempDir {
     tmp
 }
 
+fn request(root: &Path, output: &str, extra: &[&str], error: Option<&str>) {
+    let mut args = vec![
+        "perf-receipt",
+        "--run",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--output",
+        output,
+    ];
+    args.extend_from_slice(extra);
+    run(root, env!("CARGO_BIN_EXE_xtask"), &args, error);
+}
+
 fn smoke(root: &Path, error: Option<&str>) {
-    run(
+    request(
         root,
-        env!("CARGO_BIN_EXE_xtask"),
-        &[
-            "perf-receipt",
-            "--run",
-            "--iterations",
-            "1",
-            "--warmup",
-            "0",
-            "--runner-class",
-            "synthetic-fixture",
-            "--output",
-            "out.json",
-        ],
+        "out.json",
+        &["--runner-class", "synthetic-fixture"],
         error,
     );
     assert_eq!(root.join("out.json").exists(), error.is_none());
@@ -276,4 +280,118 @@ fn refuses_a_wrong_cli_version_and_source_drift() {
     )
     .unwrap();
     smoke(root, Some("source identity changed"));
+}
+
+#[test]
+fn comparison_never_overwrites_its_baseline_or_aliases() {
+    let tmp = setup();
+    let root = tmp.path();
+    smoke(root, None);
+    let reference = root.join("out.json");
+    let bytes = fs::read(&reference).unwrap();
+    fs::hard_link(&reference, root.join("hardlink.json")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&reference, root.join("symlink.json")).unwrap();
+    for alias in [
+        "./out.json",
+        "hardlink.json",
+        #[cfg(unix)]
+        "symlink.json",
+    ] {
+        request(root, alias, &["--compare", "out.json"], Some("same file"));
+        assert_eq!(fs::read(&reference).unwrap(), bytes);
+    }
+    request(root, "replay.json", &["--compare", "out.json"], None);
+    assert_eq!(fs::read(&reference).unwrap(), bytes);
+}
+
+#[test]
+fn invalid_comparison_cannot_replace_an_existing_output() {
+    let tmp = setup();
+    let root = tmp.path();
+    smoke(root, None);
+    let original = fs::read(root.join("out.json")).unwrap();
+    let mut wrong: Value = serde_json::from_slice(&original).unwrap();
+    wrong["cases"][1]["fixture_sha256"] = json!("0".repeat(64));
+    for reference in ["{}".to_owned(), "{invalid".to_owned(), wrong.to_string()] {
+        fs::write(root.join("ref.json"), reference).unwrap();
+        request(
+            root,
+            "out.json",
+            &["--compare", "ref.json"],
+            Some("baseline"),
+        );
+        assert_eq!(fs::read(root.join("out.json")).unwrap(), original);
+    }
+}
+
+#[test]
+fn refuses_wrong_grammar_failed_oracle_and_impossible_times() {
+    let tmp = setup();
+    let root = tmp.path();
+    let path = root.join("cases.json");
+    let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (field, value) in [
+        ("/grammar", json!("wrong parser")),
+        ("/cases/1/oracle", json!("FAILED: typed AST invalid")),
+        ("/cases/1/timing/min_ns", json!(0)),
+        ("/cases/1/timing/max_ns", json!(100)),
+    ] {
+        let mut broken = original.clone();
+        *broken.pointer_mut(field).unwrap() = value;
+        fs::write(&path, broken.to_string()).unwrap();
+        smoke(root, Some("case"));
+    }
+}
+
+#[test]
+fn refuses_blank_runner_and_new_content_in_an_already_dirty_path() {
+    let tmp = setup();
+    let root = tmp.path();
+    request(
+        root,
+        "out.json",
+        &["--runner-class", "  "],
+        Some("runner-class"),
+    );
+    let cases = root.join("cases.json");
+    let mut before = fs::read(&cases).unwrap();
+    before.push(b' ');
+    fs::write(cases, before).unwrap();
+    fs::write(
+        root.join("cli/src/main.rs"),
+        r#"
+        fn main() {
+            std::fs::write("cases.json","further tracked change").unwrap();
+            println!("adze 0.10.0");
+        }
+    "#,
+    )
+    .unwrap();
+    smoke(root, Some("source identity changed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_executable_replaced_during_last_launch() {
+    let tmp = setup();
+    let root = tmp.path();
+    fs::write(
+        root.join("cli/src/main.rs"),
+        r#"
+        fn main() {
+            let n=std::fs::read_to_string("count").unwrap_or_default()+"1";
+            std::fs::write("count",&n).unwrap();
+            if n.len()==4 {
+                let path=std::env::current_exe().unwrap();
+                std::fs::rename(&path,"original").unwrap();
+                std::fs::write(path,"untimed replacement").unwrap();
+            }
+            println!("adze 0.10.0");
+        }
+    "#,
+    )
+    .unwrap();
+    smoke(root, Some("CLI image changed"));
+    assert_eq!(fs::read_to_string(root.join("count")).unwrap(), "1111");
 }
