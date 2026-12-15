@@ -8,23 +8,11 @@
 Run the `glr_ambiguity` example commands on this page from the repository root.
 The example uses workspace grammar dependencies.
 
-For most users, GLR does not change the first-use path:
-
-```rust
-let ast = grammar::parse(source)?;
-```
-
-Use the generated document path when you need GLR facts for tooling:
-
-```rust
-let document = grammar::parse_document(source)?;
-let ambiguities = document.ambiguities();
-let diagnostics = document.diagnostics();
-```
-
-`AdzeDocument` remains the one parse truth. Typed AST, generic CST, typed CST,
-diagnostics, ambiguity summaries, Tree-sitter-compatible output, JSON, CLI, and
-future WASM/editor views are projections from the generated document path.
+Call `grammar::parse(source)` for the selected typed value. If a tool also
+needs diagnostics or alternative parses, call `grammar::parse_document(source)`
+and inspect `document.diagnostics()` and `document.ambiguities()`. The
+typed value, syntax nodes and compatibility views all come from the same
+selected tree. The [walkthrough](#ambiguity-walkthrough) shows both paths.
 
 ## When GLR Matters
 
@@ -57,61 +45,63 @@ as stable.
 
 ## Minimal Generated GLR Shape
 
-An ambiguous grammar still starts as Rust types:
+The [walkthrough grammar](../../example/src/ambiguous_expr.rs) deliberately
+omits precedence and associativity. In `1 + 2 * 3`, the parser can shift `*`
+to build `1 + (2 * 3)` or reduce `1 + 2` first to build `(1 + 2) * 3`.
+To make `*` bind more tightly than `+`, see the
+[grammar with explicit precedence](../../example/src/fielded_precedence_typed_cst_contract.rs).
 
 ```rust
-#[adze::grammar("expr")]
+#[adze::grammar("ambiguous_expr")]
 pub mod grammar {
     #[adze::language]
-    #[derive(Debug, PartialEq)]
+    #[derive(PartialEq, Eq, Debug, Clone)]
     pub enum Expr {
-        Number(
-            #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
-            i32,
+        Binary(
+            Box<Expr>,
+            #[adze::leaf(pattern = r"[-+*/]")] String,
+            Box<Expr>,
         ),
 
-        #[adze::prec_left(1)]
-        Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
-
-        #[adze::prec_left(2)]
-        Mul(Box<Expr>, #[adze::leaf(text = "*")] (), Box<Expr>),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
     }
 
     #[adze::extra]
-    #[allow(dead_code)]
-    struct Whitespace {
-        #[adze::leaf(pattern = r"\s+")]
-        _ws: (),
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
     }
 }
 ```
 
-Use `parse()` when you only need the typed result:
+The following test uses the workspace grammar to inspect the alternatives
+and extract the selected value. In your own project, import your grammar
+module in place of `adze_example::ambiguous_expr::grammar`.
 
 ```rust
-let ast = grammar::parse("1 + 2 * 3")?;
-```
+use adze_example::ambiguous_expr::grammar::{self, Expr};
 
-Use `parse_document()` when the application needs document facts:
+let source = "1 + 2 + 3";
+let document = grammar::parse_document(source).expect("valid expression");
+assert!(document.diagnostics().is_empty());
+let summary = &document.ambiguities()[0];
+assert_eq!(summary.span, 0..source.len());
+assert_eq!(summary.alternatives.len(), 2);
+let selected = document.ast::<Expr>().expect("all operands fit in i32");
 
-```rust
-let document = grammar::parse_document("1 + 2 * 3")?;
-
-println!("diagnostics: {}", document.diagnostics().len());
-println!("ambiguities: {}", document.ambiguities().len());
-println!("root: {:?}", document.tree().root().kind_name());
+// Compare the two entry points in a test. An application needs only one.
+assert_eq!(selected, grammar::parse(source).expect("valid expression"));
 ```
 
 ## Ambiguity Walkthrough
 
-The runnable walkthrough is:
+Run the example from the repository root.
 
 ```bash
 cargo run -p adze --features "pure-rust,glr" --example glr_ambiguity
 ```
 
-It uses the generated `ambiguous_expr` grammar and demonstrates the supported
-product boundary:
+Compare the three inputs and their results.
 
 1. `grammar::parse(source)` returns the selected typed AST.
 2. `grammar::parse_document(source)` returns an `AdzeDocument` backed by the

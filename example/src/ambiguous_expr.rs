@@ -136,19 +136,7 @@ mod tests {
             summary.states_with_conflicts.len()
         );
 
-        // Expected: At least 1 shift/reduce conflict on operators
-        //
-        // For input "1 + 2 * 3", after parsing "1 + 2" on lookahead "*":
-        //
-        // Conflict: Shift/Reduce on operator lookahead
-        //   State X (after "Expr Op Expr"), Symbol "*":
-        //     - Shift(Y):   Continue reading, form "(1 + 2) * 3"
-        //     - Reduce(Z):  Complete "1 + 2", then form "1 + (2 * 3)"
-        //
-        // This conflict WILL be detected because:
-        //   1. Single Binary variant (no enum disambiguation)
-        //   2. No precedence annotations
-        //   3. LR(1) cannot resolve without precedence
+        // With no precedence rule, both actions described above must survive.
         assert!(
             summary.shift_reduce >= 1,
             "Ambiguous expr grammar must have at least 1 S/R conflict, got {}",
