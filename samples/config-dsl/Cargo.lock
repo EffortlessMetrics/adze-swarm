@@ -22,6 +22,7 @@ dependencies = [
  "regex-automata",
  "smallvec",
  "thiserror",
+ "unicode-width",
 ]
 
 [[package]]

@@ -76,6 +76,8 @@ fn generated_typed_parser_multibyte_bad_token_reports_utf8_byte_span() {
     assert_eq!(span.end.column, 7);
 
     let rendered = first.display_with_source(source).to_string();
+    // λ spans two UTF-8 bytes but occupies one terminal cell.
+    assert_eq!(rendered.lines().last(), Some("    ^"), "{rendered}");
     assert!(
         rendered.contains("bytes 4..6"),
         "rendered diagnostic should include full UTF-8 byte span: {rendered}"
@@ -1571,7 +1573,7 @@ fn generated_object_like_parser_counts_mixed_ascii_multibyte_lines() {
         "rendered diagnostic should count ASCII and multibyte columns on the second line: {rendered}"
     );
     assert!(
-        rendered.contains(" namé: 1 }\n    ^^"),
+        rendered.ends_with(" namé: 1 }\n    ^"),
         "rendered diagnostic should mark the multibyte scalar on the second line: {rendered}"
     );
 }

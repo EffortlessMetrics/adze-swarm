@@ -118,6 +118,95 @@ fn parse_error_display_with_source_marks_zero_width_spans() {
     );
 }
 
+#[cfg(feature = "pure-rust")]
+fn check_source_excerpt(source: &str, span: std::ops::Range<usize>, expected: &str) {
+    use adze::document::{ParseDiagnostic, PointRange};
+
+    let error = ParseError {
+        reason: ParseErrorReason::UnexpectedToken("@".into()),
+        start: span.start,
+        end: span.end,
+        expected: vec![],
+    };
+    let points = PointRange::from_byte_range(source, span.clone());
+    let diagnostic = ParseDiagnostic {
+        message: source.get(span.clone()).unwrap_or_default().into(),
+        start_byte: span.start,
+        end_byte: span.end,
+        point_range: points,
+        found: None,
+        expected: vec![],
+        related_nodes: vec![],
+    };
+    let position = error.source_span(source.as_bytes()).start;
+    let typed = error.display_with_source(source).to_string();
+    assert!(
+        typed.contains(&format!("at {position} (bytes {span:?})")),
+        "{typed}"
+    );
+    let document = diagnostic.display_with_source(source).to_string();
+    assert!(
+        document.contains(&format!(
+            "at {}:{} (bytes {span:?})",
+            points.start.row + 1,
+            points.start.column + 1
+        )),
+        "{document}"
+    );
+    for rendered in [typed, document] {
+        assert!(
+            !rendered.contains(['\u{1b}', '\u{202e}', '\u{2067}']),
+            "{rendered:?}"
+        );
+        assert_eq!(
+            rendered.split_once('\n').map(|(_, context)| context),
+            Some(expected),
+            "source {source:?}, span {span:?}, rendered {rendered:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "pure-rust")]
+fn source_excerpt_uses_terminal_cells_and_keeps_byte_positions() {
+    for (source, span, expected) in [
+        ("日日日?", 9..10, "日日日?\n      ^"),
+        ("é🤔!", 2..6, "é🤔!\n ^^"),
+        ("a\u{301}?", 3..4, "a\u{301}?\n ^"),
+        ("a\u{301}?", 0..3, "a\u{301}?\n^"),
+        ("a\u{301}?", 1..3, "a\u{301}?\n^"),
+        ("👩‍💻?", 11..12, "👩‍💻?\n  ^"),
+        ("λ日", 5..5, "λ日\n   ^"),
+        ("日\tλ\t?", 7..8, "日      λ       ?\n                ^"),
+        ("a\tb", 1..2, "a       b\n ^^^^^^^"),
+    ] {
+        check_source_excerpt(source, span, expected);
+    }
+}
+
+#[test]
+#[cfg(feature = "pure-rust")]
+fn source_excerpt_handles_line_breaks_and_imprecise_offsets() {
+    for (source, span, expected) in [
+        ("first\r\nλ日!\nnext", 9..16, "λ日!\n ^^^"),
+        ("a\r\nb", 2..2, "a\n ^"),
+        ("a\n", 2..2, "\n^"),
+        ("a日?", 2..3, "a日?\n ^^"),
+        ("a日?", std::ops::Range { start: 4, end: 0 }, "a日?\n   ^"),
+        ("a日?", 100..200, "a日?\n    ^"),
+    ] {
+        check_source_excerpt(source, span, expected);
+    }
+}
+
+#[test]
+#[cfg(feature = "pure-rust")]
+fn source_excerpt_shows_control_characters_safely() {
+    check_source_excerpt("x\u{1b}?", 2..3, "x\\u{1b}?\n       ^");
+    check_source_excerpt("x\u{202e}?", 1..4, "x\\u{202e}?\n ^^^^^^^^");
+    check_source_excerpt("x\u{2067}?", 4..5, "x\\u{2067}?\n         ^");
+}
+
 #[test]
 fn reporting_parse_error_includes_position_in_display() {
     let err = ReportingParseError {

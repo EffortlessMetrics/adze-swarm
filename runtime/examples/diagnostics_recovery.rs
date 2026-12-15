@@ -39,7 +39,7 @@ fn generated_bad_input() {
         PointRange::from_byte_range(source, diagnostic.byte_span())
     );
     assert!(
-        diagnostic.expected.iter().any(|token| token == r"/\d+/"),
+        diagnostic.expected.iter().any(|token| token == "number"),
         "diagnostic should preserve generated expected-token names: {:?}",
         diagnostic.expected
     );
@@ -53,13 +53,10 @@ fn generated_bad_input() {
     );
     assert_eq!(json_diagnostic["start_byte"].as_u64(), Some(3));
     assert_eq!(json_diagnostic["end_byte"].as_u64(), Some(3));
-    assert!(
-        json_diagnostic["expected"]
-            .as_array()
-            .is_some_and(|expected| expected
-                .iter()
-                .any(|token| token.as_str() == Some(r"/\d+/"))),
-        "JSON diagnostic should preserve public expected-token names: {json_diagnostic:?}"
+    assert_eq!(
+        json_diagnostic["expected"],
+        serde_json::json!(diagnostic.expected),
+        "JSON and document diagnostics should name the same expected tokens"
     );
 
     println!("generated bad input:");
