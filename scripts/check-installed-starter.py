@@ -79,13 +79,20 @@ def expected_parse(source, stdout, stderr, expected):
         require(not stderr and stdout.replace(b"\r\n", b"\n") == expected,
                 f"unexpected parser output for {source!r}")
         return
-    messages = stderr.decode("utf-8").splitlines()
-    offset = 4 if source == "1 + @" else 2
-    require(not stdout and len(messages) >= 3
-            and messages[0].startswith(f'unexpected token "{source[offset]}", expected one of: ')
-            and messages[0].endswith(f" at 1:{offset + 1} (bytes {offset}..{offset + 1})")
-            and messages[1] == source and messages[2] == " " * offset + "^",
-            f"missing diagnostic at the rejected input in {source!r}")
+    if source == "1 + @":
+        messages = (
+            'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n'
+            'unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n'
+        )
+    else:
+        require(source in ("9 - 2", "9 ~ 2"), f"unknown rejection probe {source!r}")
+        tokens = '"*", "+", end' if source == "9 - 2" else '"*", "+", "-", end'
+        messages = (
+            f'unexpected token "{source[2]}", expected one of: {tokens} at 1:3 (bytes 2..3)\n{source}\n  ^\n'
+            f'unexpected token "2", expected one of: {tokens} at 1:5 (bytes 4..5)\n{source}\n    ^\n'
+        )
+    require(not stdout and stderr.replace(b"\r\n", b"\n") == messages.encode("utf-8"),
+            f"expected exactly two diagnostics for {source!r}")
 
 
 def grammar_edits(original):
