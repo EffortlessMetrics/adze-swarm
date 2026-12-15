@@ -62,6 +62,30 @@ cargo run -q -p xtask -- print-release-graph
 Do not maintain a separate hand-written crate list in documentation or scripts.
 The graph above is the complete 12-crate release surface for 0.10.0 work.
 
+## Check archives before publication
+
+From a clean source checkout, verify a crate against the local versions
+of its unpublished dependencies. For example, run these checks for the
+grammar IR and GLR core.
+
+```bash
+./scripts/package-local-release.sh adze-ir --locked
+./scripts/package-local-release.sh adze-glr-core --locked
+```
+
+Look for Cargo to verify each packaged crate and finish successfully.
+`--list` only inventories files. `--no-verify` skips the archive build.
+Local patches cannot establish that the dependencies are available on
+crates.io.
+
+If Cargo reports a lockfile collision between an extracted package and
+the checkout, check the development dependencies. The IR integration
+tests use GLR core, and GLR core's integration tests use tablegen. Both
+test suites live outside their crate archives. Keep those two test-only
+dependencies as local paths without versions so Cargo omits them from
+the packaged manifests. Keep version requirements on the production
+dependencies from tablegen to GLR core and from GLR core to IR.
+
 ## Pre-publish verification
 
 For a local candidate, [check the install receipt](verification.md#check-an-install-receipt)
@@ -105,7 +129,7 @@ cargo package --locked -p <crate>
 For each crate, before running `cargo publish`:
 
 - [ ] Version matches the selected release
-- [ ] All path dependencies also have their version bumped
+- [ ] Path dependencies included in the published manifest have the correct versions
 - [ ] `cargo package -p <crate>` succeeds (no `--allow-dirty`)
 - [ ] README.md is present and accurate
 - [ ] LICENSE-MIT and LICENSE-APACHE are present
