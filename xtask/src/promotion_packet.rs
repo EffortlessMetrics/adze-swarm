@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::policy;
 use crate::release_graph;
 
+mod evidence;
 mod receipt_time;
 use receipt_time::{ReceiptTime, parse_timestamp};
 
@@ -63,10 +64,14 @@ pub struct Receipt {
     pub kind: Option<String>,
     pub command: String,
     pub exit_code: i32,
+    #[serde(deserialize_with = "evidence::read_counts")]
     pub executed_counts: serde_json::Value,
     pub source_commit: String,
     pub timestamp_utc: String,
     pub artifact: String,
+    /// Digest of the tracked artifact, or a supplied digest for a remote link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -171,9 +176,12 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
     for path in &args.receipts {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading receipt {}", path.display()))?;
-        let receipt: Receipt = serde_json::from_str(&text)
+        let mut receipt: Receipt = serde_json::from_str(&text)
             .with_context(|| format!("parsing receipt {}", path.display()))?;
         validate_receipt_at(&receipt, &source_commit, source_time, generation_time)?;
+        evidence::bind_artifact(root, &mut receipt).with_context(|| {
+            format!("receipt `{}` artifact {:?}", receipt.name, receipt.artifact)
+        })?;
         receipts.push(receipt);
     }
 
@@ -346,6 +354,9 @@ fn validate_receipt_at(
 /// A receipt only counts as evidence on success: exit 0, no failures, and
 /// at least one executed test.
 pub fn validate_receipt_outcome(receipt: &Receipt) -> Result<()> {
+    if receipt.name.trim().is_empty() || receipt.command.trim().is_empty() {
+        bail!("receipt name and command must be nonempty");
+    }
     if receipt.exit_code != 0 {
         bail!(
             "receipt `{}` has non-zero exit_code {}; only successful receipts are accepted",
@@ -353,67 +364,16 @@ pub fn validate_receipt_outcome(receipt: &Receipt) -> Result<()> {
             receipt.exit_code
         );
     }
-    let (executed, failed) = executed_and_failed_counts(&receipt.executed_counts);
-    if failed > 0 {
-        bail!(
-            "receipt `{}` reports {failed} failed test(s); only successful receipts are accepted",
-            receipt.name
-        );
-    }
+    let executed = evidence::successful_tests(&receipt.executed_counts).map_err(|err| {
+        anyhow::anyhow!("receipt `{}` invalid executed_counts: {err}", receipt.name)
+    })?;
     if executed == 0 {
         bail!(
-            "receipt `{}` reports zero executed tests; only receipts with executed tests are accepted",
+            "receipt `{}` executed_counts reports zero executed tests; only receipts with executed tests are accepted",
             receipt.name
         );
     }
     Ok(())
-}
-
-/// Extract (executed, failed) from varied `executed_counts` shapes:
-/// a bare number, or an object with passed/failed/executed/total keys.
-pub fn executed_and_failed_counts(counts: &serde_json::Value) -> (i64, i64) {
-    if let Some(n) = counts.as_i64() {
-        return (n, 0);
-    }
-    if let Some(n) = counts.as_u64() {
-        return (i64::try_from(n).unwrap_or(i64::MAX), 0);
-    }
-    let Some(obj) = counts.as_object() else {
-        return (0, 0);
-    };
-    let mut failed: i64 = 0;
-    let mut explicit_executed: Option<i64> = None;
-    let mut summed: i64 = 0;
-    for (key, value) in obj {
-        let Some(n) = value
-            .as_i64()
-            .or_else(|| value.as_u64().map(|u| i64::try_from(u).unwrap_or(i64::MAX)))
-        else {
-            continue;
-        };
-        let k = key.to_ascii_lowercase();
-        if k.contains("fail") {
-            failed = failed.saturating_add(n);
-            summed = summed.saturating_add(n);
-        } else if k.contains("ignor") || k.contains("skip") {
-            // Not executed.
-        } else if matches!(
-            k.as_str(),
-            "executed"
-                | "executed_count"
-                | "tests_executed"
-                | "total"
-                | "total_executed"
-                | "run"
-                | "ran"
-                | "count"
-        ) {
-            explicit_executed = Some(n);
-        } else {
-            summed = summed.saturating_add(n);
-        }
-    }
-    (explicit_executed.unwrap_or(summed), failed)
 }
 
 /// Artifacts must be repo-relative paths or durable CI run/job URLs.
@@ -429,7 +389,7 @@ pub fn validate_artifact(name: &str, artifact: &str) -> Result<()> {
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
-        if trimmed.chars().any(char::is_whitespace) {
+        if !evidence::is_location(trimmed) {
             bail!(
                 "receipt `{name}` artifact {artifact:?} must be a repo-relative path or a CI run/job URL"
             );
@@ -446,6 +406,7 @@ pub fn validate_artifact(name: &str, artifact: &str) -> Result<()> {
     // home shortcut, or parent escape is not a repo-relative path.
     if trimmed.contains('\\')
         || trimmed.contains(':')
+        || trimmed.chars().any(char::is_control)
         || trimmed.starts_with('/')
         || trimmed.starts_with('~')
         || Path::new(trimmed).is_absolute()
@@ -657,21 +618,24 @@ pub fn render_json(packet: &PromotionPacket) -> Result<String> {
     ))
 }
 
-/// Normalize a packet file for `--check`: mask only the packet-commit
-/// line/field, so the check is not self-defeating after the packet commit
-/// itself lands. Every other byte is compared exactly.
-pub fn normalize_for_check(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            if line.contains("\"packet_commit\"") || line.contains("| Packet commit |") {
-                "<packet-commit-excluded>"
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + if text.ends_with('\n') { "\n" } else { "" }
+/// Locate the exact, generated commit field. Keep every other byte, including
+/// newlines and any similar text in a receipt, visible to the comparison.
+fn packet_parts(text: &str) -> Option<(&str, &str, &str)> {
+    let (prefix, suffix) = if text.starts_with('{') {
+        ("\n  \"packet_commit\": \"", "\",\n")
+    } else {
+        ("\n| Packet commit | `", "` |\n")
+    };
+    let (before, tail) = text.split_once(prefix)?;
+    let (commit, after) = tail.split_once(suffix)?;
+    (commit.len() == 40
+        && !commit.bytes().all(|b| b == b'0')
+        && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some((before, commit, after))
+}
+
+fn normalize_for_check(text: &str) -> Option<(&str, &str)> {
+    packet_parts(text).map(|(before, _, after)| (before, after))
 }
 
 /// Return the names of committed files that differ from generated files.
@@ -682,6 +646,7 @@ pub fn diff_packet_files(
     committed_json: &Path,
 ) -> Result<Vec<String>> {
     let mut diffs = Vec::new();
+    let mut saved_commit = None;
     for (generated, committed) in [
         (generated_md, committed_md),
         (generated_json, committed_json),
@@ -695,9 +660,16 @@ pub fn diff_packet_files(
                 continue;
             }
         };
-        if normalize_for_check(&generated_text) != normalize_for_check(&committed_text) {
+        let commit = packet_parts(&committed_text).map(|(_, commit, _)| commit);
+        if commit.is_none()
+            || saved_commit
+                .as_deref()
+                .is_some_and(|prior| Some(prior) != commit)
+            || normalize_for_check(&generated_text) != normalize_for_check(&committed_text)
+        {
             diffs.push(committed.display().to_string());
         }
+        saved_commit = commit.map(str::to_owned);
     }
     Ok(diffs)
 }
@@ -767,7 +739,10 @@ pub fn render_markdown(packet: &PromotionPacket) -> String {
                 r.executed_counts,
                 r.source_commit,
                 r.timestamp_utc,
-                r.artifact
+                r.artifact_sha256.as_deref().map_or_else(
+                    || r.artifact.clone(),
+                    |digest| format!("{} (SHA-256 `{digest}`)", r.artifact)
+                )
             ));
         }
         out.push('\n');
@@ -977,6 +952,7 @@ mod tests {
             source_commit: "abc123".to_string(),
             timestamp_utc: timestamp.to_string(),
             artifact: artifact.to_string(),
+            artifact_sha256: None,
         }
     }
 
@@ -1167,6 +1143,24 @@ mod tests {
             r.executed_counts = counts;
             assert!(validate_receipt_at(&r, "abc123", source_time(), gen_time()).is_ok());
         }
+    }
+
+    #[test]
+    fn a_later_counter_cannot_hide_a_failure() {
+        let raw = r#"{"name":"probe","command":"cargo test","exit_code":0,
+            "executed_counts":{"passed":1,"failed":1,"failed":0},
+            "source_commit":"abc123","timestamp_utc":"2026-10-30T22:00:00Z","artifact":"a.log"}"#;
+        let error = serde_json::from_str::<Receipt>(raw).expect_err("duplicate failed counter");
+        assert!(error.to_string().contains("duplicate executed_counts"));
+    }
+
+    #[test]
+    fn an_explicit_artifact_digest_must_match_the_tracked_bytes() {
+        let root = crate::policy::workspace_root().expect("root");
+        let mut r = receipt("2026-10-30T22:00:00Z", "Cargo.lock");
+        r.artifact_sha256 = Some("0".repeat(64));
+        let error = evidence::bind_artifact(&root, &mut r).expect_err("wrong digest");
+        assert!(error.to_string().contains("SHA-256 mismatch"));
     }
 
     #[test]

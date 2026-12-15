@@ -1,3 +1,5 @@
 .gitattributes text eol=lf
 justfile text eol=lf
 scripts/check-msrv.sh text eol=lf
+docs/release/promotion-packet-*.json text eol=lf
+docs/release/promotion-packet-*.md text eol=lf

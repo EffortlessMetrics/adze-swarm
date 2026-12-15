@@ -237,11 +237,22 @@ the packet's [`Receipt` format](../../xtask/src/promotion_packet.rs). Supply
 (for example, counts keyed by `passed`, `failed` and `ignored`), the exact
 `source_commit` (`$C`), the run's RFC 3339 `timestamp_utc`, and `artifact`.
 `kind` is optional. Record the actual counts. An accepted test receipt has
-exit code zero, at least one executed test and zero failures.
+exit code zero, at least one executed test and zero failures. Use a positive
+integer or an object of nonnegative integer counts. A successful run has
+equal `passed` and `executed` counts when both are present. The optional
+`selected` count equals `executed` plus `ignored`. A supplied `total`
+also includes any `ignored`, `skipped`, `filtered_out` and `measured` cases.
+Keep durations and other metadata in the artifact.
 
 `artifact` identifies the underlying evidence, such as a ci-supported log or
 the install verifier's §4 JSON. Use a tracked checkout-relative artifact path
-or a durable CI run/job URL. The file passed to `--receipt` is the packet
+or a durable CI run/job URL. Stage the final, nonempty evidence file before
+generation. The packet records the SHA-256 of its Git blob. If the receipt
+supplies `artifact_sha256`, it must agree. The offline check validates the
+structure of remote links and preserves supplied digests. The reviewer
+must check the linked run and its contents.
+
+The file passed to `--receipt` is the packet
 receipt itself. Commit it alongside the packet under
 `docs/release/receipts/<source-commit>/` so a fresh checkout can read it.
 Use paths without spaces or shell metacharacters because the generator prints
@@ -263,7 +274,9 @@ cargo run -q -p xtask -- promotion-packet --source $C \
 git status --short -- docs/release/
 ```
 
-A packet with no receipts attached cannot satisfy C1/C2.
+A packet with no receipts attached cannot satisfy C1/C2. A successful
+`--check` confirms that the two files match regeneration. Empty and partial
+packets retain the incomplete status and uncomputed counts.
 
 ## 7. Landing sequence (parent executes, #1028)
 
