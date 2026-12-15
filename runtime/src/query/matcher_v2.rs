@@ -57,6 +57,23 @@ pub struct DocumentQueryCapture {
     pub node_id: NodeId,
 }
 
+#[cfg(feature = "query")]
+impl Query {
+    /// Match the selected tree using this document's source, after checking
+    /// the schema the query was compiled against. Resolve captured node IDs
+    /// on this same document. A valid pattern with no matches returns an
+    /// empty vector, while an incompatible schema returns an error.
+    ///
+    /// For a subtree or byte range, use
+    /// [`QueryMatcher::matches_document_with_options_checked`].
+    pub fn matches_document(
+        &self,
+        document: &AdzeDocument,
+    ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
+        QueryMatcher::new(self, document.source_text(), &[]).matches_document_checked(document)
+    }
+}
+
 /// A node view for the single shared matching engine.
 ///
 /// The engine traverses, captures, and backtracks through this interface;
@@ -77,6 +94,8 @@ trait ViewNode<'s>: Clone + Copy {
     fn child(self, index: usize) -> Option<Self>;
     /// Whether this node counts as named for pattern matching
     fn is_named(self) -> Option<bool>;
+    /// Whether metadata identifies this node as a token.
+    fn is_terminal(self) -> bool;
     /// Whether source-dependent capabilities are available to this view.
     fn source_available(self) -> bool {
         true
@@ -127,6 +146,12 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
                 .map(|metadata| metadata.is_named)
                 .unwrap_or(true)
         })
+    }
+
+    fn is_terminal(self) -> bool {
+        self.symbol_metadata
+            .get(self.node.symbol.0 as usize)
+            .is_some_and(|metadata| metadata.is_terminal)
     }
 
     fn source_available(self) -> bool {
@@ -210,6 +235,11 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
                 .map(|kind| kind.is_named())
                 .unwrap_or(true),
         )
+    }
+
+    fn is_terminal(self) -> bool {
+        self.record()
+            .is_some_and(|record| record.flags().is_terminal())
     }
 
     fn is_extra(self) -> bool {
@@ -341,8 +371,8 @@ impl<'a> QueryMatcher<'a> {
     /// resolve from canonical flat records, and captures are document-local
     /// node ids.
     /// It does **not** verify that the query was compiled against this
-    /// document's schema, so a schema mismatch can only surface as an empty
-    /// capture list — indistinguishable from "no match". Use
+    /// document's schema. Mismatched symbol IDs can silently miss matches
+    /// or select unrelated nodes. Use
     /// [`matches_document_checked`](Self::matches_document_checked) when that
     /// distinction matters.
     #[cfg(feature = "query")]
@@ -1146,7 +1176,7 @@ impl<'a> QueryMatcher<'a> {
             .into_iter()
             .filter_map(|candidate_idx| {
                 let child = parent.child(candidate_idx)?;
-                (child.text() == Some(token))
+                (child.is_terminal() && child.text() == Some(token))
                     .then(|| {
                         self.match_child_sequence_from(
                             pattern_children,
@@ -2121,6 +2151,19 @@ mod tests {
         let matches = matcher.matches(&root);
 
         assert_eq!(matches.len(), 1);
+    }
+
+    #[test]
+    fn literal_child_requires_terminal_metadata() {
+        let source = "+";
+        let root = make_root(vec![make_node(1, 0, 1)], source.len());
+        let query = literal_child_query("+");
+        let mut metadata = test_symbol_metadata();
+        metadata[1].is_terminal = false;
+        for symbols in [metadata.as_slice(), &[]] {
+            let matcher = QueryMatcher::new(&query, source, symbols);
+            assert!(matcher.matches(&root).is_empty());
+        }
     }
 
     #[test]

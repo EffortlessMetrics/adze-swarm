@@ -15,6 +15,16 @@ Queries match the selected tree and language metadata.
 GLR ambiguity summaries stay native to `AdzeDocument`; query matching does not
 iterate every GLR forest alternative by default.
 
+## Start with a generated parser
+
+Enable `pure-rust` and `query` on `adze`. Use
+`compile_query_for_document(pattern, &document)` on the result of
+`grammar::parse_document`, then call `query.matches_document(&document)`.
+This path validates named kinds, fields, child kinds and quantifiers
+against the document's schema. The matcher reads the document's own text
+and checks the schema again on every run. The [CSV example](parser-cookbook.md#query-captures)
+shows how to turn captured node IDs into byte ranges.
+
 ## Current Status
 
 | Feature | Status | Notes |
@@ -23,7 +33,7 @@ iterate every GLR forest alternative by default.
 | Captures | Supported subset | Captures are returned by capture index. |
 | Child sequences | Supported subset | Ordered child patterns are matched. |
 | Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
-| Anonymous token patterns | Source-aware only | Source-free matching fails closed. |
+| Anonymous token patterns | Source-aware only | Literal text must match a terminal. Missing source or terminal metadata yields no match. |
 | Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. |
 | Anchors | Supported subset | Covered for first-child, last-child, and adjacent sibling constraints. |
 | Alternation | Advisory/future | Requires parser and matcher matrix coverage. |
@@ -41,8 +51,10 @@ iterate every GLR forest alternative by default.
 (expression) @expr
 ```
 
-Named node patterns are the base supported shape. Query compilation should reject
-unknown node kinds instead of treating them as wildcard matches.
+Both `compile_query_for_document` and `compile_query_validated` reject
+unknown node kinds and multiple captures on the same node. To collect both
+operands under one name, put `@side` on each child, as in
+`(Expr_Add (Expr) @side (Expr) @side)`. Each match retains both occurrences.
 
 ### Child sequences and quantifiers
 
@@ -59,8 +71,10 @@ The covered quantifiers are:
 - `*`: zero or more;
 - `+`: one or more.
 
-Quantified child patterns must leave enough input for later sibling patterns to
-match.
+Checked compilation allows a single quantifier on a child or field when the
+schema admits it. Applying a quantifier to the pattern root or writing two
+suffixes such as `+*` raises a syntax error at the offending byte. Quantified
+children can backtrack to leave input for later siblings.
 
 ### Cursor filtering
 
@@ -108,7 +122,8 @@ When source text is unavailable, text predicates and literal token patterns must
 fail closed. Missing captures, invalid regexes, and invalid source ranges also
 fail closed.
 
-The source-aware path is:
+For existing callers that have a `ParseNode`, IR grammar and symbol metadata,
+the source-aware adapter takes all three inputs.
 
 ```rust
 let query = adze::query::compile_query(
@@ -122,13 +137,11 @@ let matches =
 
 ## Execution-Time Schema Binding
 
-Compile-time validation answers "does this query name things this schema
-admits?" Execution has a second, separate question: "was this query compiled
-against *this* document's schema?" Until #1464 the document entry could not
-answer it, so a query executed against a foreign schema could only surface as
-an empty capture list — indistinguishable from a genuine no-match.
+A compiled query can outlive the grammar revision used to compile it.
+Checking the schema before execution keeps raw symbol IDs from silently
+referring to a different kind on a later parse.
 
-`compile_query` now records the schema it compiled against on the returned
+Each compiler records the schema it used on the returned
 `Query` (`Query::schema_identity`: the language name plus a digest of the
 canonical, name-keyed field/child/subtype facts) and the kind name of every
 symbol its patterns reference (`Query::kind_names`). The document-backed checked
@@ -142,9 +155,9 @@ let matches = adze::query::matcher_v2::QueryMatcher::new(&query, source, &[])
 
 | Call | On a schema mismatch |
 | --- | --- |
-| `matches_document_checked`, `matches_document_with_options_checked` | `Err(QuerySchemaError)`: structured refusal |
+| `Query::matches_document`, `QueryMatcher::matches_document_checked`, `QueryMatcher::matches_document_with_options_checked` | `Err(QuerySchemaError)`: structured refusal |
 | `verify_document_schema` | the same refusal, without matching |
-| `matches_document`, `matches_document_with_options` | unchecked entry: returns an empty capture list |
+| `QueryMatcher::matches_document`, `QueryMatcher::matches_document_with_options` | Unchecked. IDs alone can miss matches or select unrelated nodes. |
 
 A verified query that genuinely does not match still returns `Ok(vec![])`, so a
 caller can tell a refusal from "nothing matched".
@@ -166,11 +179,9 @@ The digest is name-keyed, so the per-pattern binding is what catches a
 renumbered schema that keeps every name.
 
 The identity does **not** cover per-kind flags (named/visible/extra/terminal),
-token patterns, precedence, or parser tables. Schema-bound matching is opt-in:
-the unchecked entries are unchanged for callers that cannot act on a refusal.
-The checked entries recompute the document's canonical projection on each call,
-so for repeated verification of one document, call `verify_document_schema`
-once and then use the unchecked entry.
+token patterns, precedence, or parser tables. Each checked call recomputes
+the document's canonical projection. Use the checked API whenever you
+switch documents.
 
 ## Field Constraints And Anchors
 
@@ -193,7 +204,8 @@ parity promotion.
 
 ## Runnable Cookbook Example
 
-The `query_highlighting` example demonstrates the current useful subset in one
+Start with [the generated CSV example](parser-cookbook.md#query-captures).
+The separate `query_highlighting` example demonstrates the current useful subset in one
 small hand-built parse tree:
 
 - capture-based highlight ranges;

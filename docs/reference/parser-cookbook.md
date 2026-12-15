@@ -30,7 +30,7 @@ and regression fixtures for maintainers.
 | Serialize a document for tools | Document JSON Projection | `cookbook_document_json_projection_uses_pinned_schema_recipe` (serialization feature) |
 | Inspect bad input | Diagnostics | `cookbook_document_and_diagnostic_recipes_cover_tooling_path` |
 | Work with ambiguous grammars | GLR Ambiguity | `cookbook_glr_and_ts_compat_recipes_cover_selected_tree_and_ambiguity` |
-| Match nodes with queries | Query Captures | `cookbook_query_capture_recipe_matches_identifier_nodes` |
+| Find exact cell values and their byte ranges | [Query captures](#query-captures) | `cookbook_document_query_selects_whole_cells_and_their_ranges` in the `query` example |
 
 Support tiers for every surface below live in
 [SUPPORT_TIERS](../status/SUPPORT_TIERS.md); this page does not restate them.
@@ -264,24 +264,43 @@ This is a selected-tree subset. It does not claim full Tree-sitter parity.
 
 ## Query Captures
 
-The supported query subset matches the selected tree. Use it for editor and
-tooling recipes that can live inside the documented subset:
-
-```rust
-let query = adze::query::compile_query("(root (identifier @name))", &grammar)?;
-let matches = adze::query::matcher_v2::QueryMatcher::new(&query, source, &metadata)
-    .matches(&tree);
-```
-
-Use the source-aware matcher when a query has text predicates or anonymous token
-literals. Source-free matching intentionally fails closed for those patterns.
-See [Query Compatibility](./query-compatibility.md) for the supported subset,
-known gaps, and promotion rule.
-
-For a runnable query/highlighting walkthrough:
+Find the cells whose entire text equals `blue`. This uses the
+[CSV grammar](../../examples/cookbook/src/lib.rs) and the Stabilizing query
+subset. In your own crate, enable `adze/query` alongside `adze/pure-rust`.
+In this checkout the [runnable example](../../examples/cookbook/examples/query.rs)
+already declares those features.
 
 ```bash
-cargo run -p adze --features query --example query_highlighting
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --features query --example query
+```
+
+For `blue, green, blue` the output gives two half-open byte ranges.
+
+```text
+0..4 blue
+13..17 blue
+2 matches
+```
+
+1. Parse once with `csv::parse_document(source)`. This example requires
+   `ParseOutcome::Complete` before presenting matches.
+2. Pass `(Cell) @cell (#eq? @cell "blue")` and the document to
+   `adze::query::compile_query_for_document`. The compiler looks up kinds,
+   fields and allowed children in the grammar metadata on the document.
+3. Call `query.matches_document(&document)`. Resolve each capture with
+   `document.tree().node(capture.node_id)` on that same parse. Pass the
+   node's `byte_range()` to `document.source_slice` to read the text.
+
+Append `-- "blueberry, red"` to the command for a valid row with zero
+matches. Append `-- "blue, @"` to see a diagnostic at bytes `6..7` and exit
+code 1. A query compiled against a different schema can also return an error.
+See [Query with metadata](../how-to/query-with-metadata.md) for how to handle
+these cases and [Query compatibility](query-compatibility.md) for the limits.
+
+Run both checks with the same feature selected.
+
+```bash
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
 ```
 
 ## External Scanners
@@ -307,7 +326,6 @@ tracks the same gaps.
 | General regex leaf patterns | The pure Rust lexer supports a subset that includes [ASCII classes](../../tablegen/README.md#generated-ascii-character-classes). Unsupported patterns [fail during generation](diagnostics-and-recovery.md#lexer-errors-during-generation). |
 | Empty delimited lists | `non_empty = false` with `#[adze::delimited]` still requires an element (`tags: []` fails); use `non_empty = true` until proved |
 | Comment extras | The [generated lexer tests](../../tablegen/tests/generated_lexer.rs) cover `#[^\r\n]*`. The configuration recipe skips whitespace only. |
-| Document-backed queries | The query recipe builds its tree by hand; queries over a parsed document are a named gap (#861/#878) |
 | Performance claims | No cookbook speed claims; see [perf baselines](../perf/baselines.md) for how performance receipts are produced |
 
 ## Proof
@@ -330,10 +348,12 @@ The `examples/cookbook` crate proof is:
 ```bash
 cargo test --manifest-path examples/cookbook/Cargo.toml -- --test-threads=1 --nocapture
 cargo test --manifest-path examples/cookbook/Cargo.toml --features serialization -- --test-threads=1 --nocapture
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
 ```
 
-Expected counts: 15 tests pass without `serialization`, 16 with it
-(the document JSON projection recipe is feature-gated). The crate is a
+The library runs 15 tests by default and 16 with `serialization` (including
+the document JSON projection). The `query` example runs two tests over
+generated CSV documents, including malformed input. The crate is a
 standalone workspace-detached package (same pattern as `test-example/`),
 so these commands run from the checkout without touching workspace
 manifests.

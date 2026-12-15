@@ -18,6 +18,7 @@ the tutorial path.
 | CSV-like delimited repetition | `csv` | `cookbook_csv_*` |
 | Object-like grammar with named fields, repetition, keywords versus identifiers, whitespace extras | `config` | `cookbook_config_*` |
 | Fallible numeric conversion with structured failure | `fallible` | `cookbook_fallible_*` |
+| Find whole cells and their byte ranges | [Document queries](guide/query-patterns.md) | `cookbook_document_query_*` |
 
 Each recipe states its prerequisites, support tier, expected output,
 limitations, and exact proof command in its module header. Support tiers
@@ -28,13 +29,13 @@ Run the proof:
 ```bash
 cargo test --manifest-path examples/cookbook/Cargo.toml -- --test-threads=1 --nocapture
 cargo test --manifest-path examples/cookbook/Cargo.toml --features serialization -- --test-threads=1 --nocapture
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
 ```
 
 ## Follow-ups (owned by [#882](https://github.com/EffortlessMetrics/adze-swarm/issues/882))
 
 Remaining required recipes stay out until their behavior is proved:
 optional-field syntax, comment extras, richer leaf patterns, empty delimited
-lists, ambiguity summaries, ts-compat selected trees, document-backed
-queries, external scanners, and performance receipts. The reference page's
+lists, ambiguity summaries, ts-compat selected trees, external scanners, and performance receipts. The reference page's
 "Not Yet Promoted" table records each blocker with its failing-input
 evidence.
