@@ -100,6 +100,7 @@ uses format version 1 and a separate interpretation revision.
 | 2 | Direct field observations on admitted owners without optional transitions |
 | 3 | Repeated fields with zero, one or several targets in source order |
 | 4 | Separate right-hand sides and bindings per alternative, explicit hidden-helper steps and optimized repeat entries |
+| 5 | Generated vector fields, including the nonempty base, recursive tail, token separator and optional entry |
 
 For a multi-alternative owner, the runtime matches prepared symbol identities
 against the selected children. Exactly one alternative must match. A missing
@@ -107,6 +108,64 @@ or ambiguous match gives `Incomplete`. An owner without a usable program gives
 `Unavailable`, even when field facts exist. Hidden steps must identify the
 helper and slot explicitly. An arbitrary search through descendants could
 select a sibling with the same field name.
+
+## Reading generated list and enum fields
+
+A `Vec<Payload>` annotated with `#[adze::field("item")]` generates a
+`List::item()` accessor returning `Vec<Payload<'doc>>` in source order.
+Update callers that expected an optional `ListItemVecContents` wrapper
+to iterate over the returned vector. The accessor returns an empty
+vector for an absent field. Use `#[adze::repeat(non_empty = true)]`
+to require at least one element.
+The same field facts drive node-types, generated accessors and document
+metadata.
+
+This example uses the annotated grammar in
+`example/src/fielded_cardinality_contract.rs`.
+
+```rust
+use adze::document::SyntaxNode;
+use adze_example::fielded_cardinality_contract::grammar;
+
+let document = grammar::parse_document("(1)[7]{8,x}").unwrap();
+let root = grammar::syntax::source_file(&document).unwrap();
+let body = grammar::syntax::Document::try_cast(
+    &document,
+    root.child(0).unwrap().node_id(),
+).unwrap().unwrap();
+let items = body.list().unwrap().item();
+assert_eq!(items[0].value_d().unwrap().text(), Some("8"));
+assert_eq!(items[1].value_a_z().unwrap().text(), Some("x"));
+assert_eq!(items[1].byte_range(), Some(9..10));
+```
+
+A single inlined enum field keeps its label on the selected token.
+When alternatives bind the same label to different kinds, the generated
+kind-specific accessors return a value only for the selected kind.
+
+Revision 5 applies to generated programs with a recorded vector declaration.
+The generator records the element field and item and delimiter identities
+in `adze_vector` on the container rule. It verifies that declaration against
+the prepared grammar before restoring the repeat for schema analysis.
+A repeat paired with a transparent transition identifies the element site
+in the nonempty base or delimiter pair. An optional transition may surround
+that entry. The interpreter validates each step against the selected nodes
+before exposing concrete elements as direct field edges. It retains
+delimiters and whitespace as unfielded children. The AST extractor uses
+the recorded groups to supply one constructor slot per Rust field.
+
+When storing an expanded grammar as JSON, keep the `adze_vector` metadata
+and use `adze_tool::pure_rust_builder::build_parser_from_json` to regenerate
+the parser. Reconstructing the physical IR alone loses that declaration.
+An imported rule with the same spelling or shape has no implicit grant.
+Only mandatory token separators are admitted. A named struct used as a
+separator keeps its original container and may still fail AST extraction.
+Nullable elements such as `Vec<Option<T>>` retain their separate physical
+representation, including zero-width `None` occurrences. Bare native
+tables and facts-only descriptors keep the physical container. Programs
+without a vector transition use their existing revision. Use
+`try_cast` or `field_projection_view` to distinguish a valid empty list
+from an unavailable or incomplete projection.
 
 ## Upgrading generated parsers
 
@@ -130,12 +189,12 @@ and generated accessors.
 ```sh
 cargo test --locked -p adze --features pure-rust \
   --test generated_schema_transport --test field_projection_multi_alternative \
-  --test generated_repeat_carrier_entry
+  --test generated_repeat_carrier_entry --test fielded_cardinality_generated
+cargo test --locked -p adze-tool --lib -- pure_rust_builder::vector_fields::
 cargo test --locked -p adze-tablegen --test typed_cst_schema_consumer
 ```
 
-Strict validation is node-scoped. Some annotated enum fields and list
-wrappers still lack the complete source-to-selected-edge mapping. The
-explicit controls in `fielded_cardinality_generated` track those cases
-under #1467 and #1061. Alias and whole-document strict validation remain
-separate questions.
+Strict validation is node-scoped. The generated cardinality fixture checks
+the original field labels, element identities and source spans as well as
+typed extraction. Broader alias support, nested nullable occurrences and
+whole-document strict validation remain separate questions.
