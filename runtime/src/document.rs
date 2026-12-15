@@ -1776,6 +1776,26 @@ impl ParseDiagnostic {
         }
     }
 
+    fn display_message(&self) -> &str {
+        // The GLR bridge retains the complete native error in the message
+        // (and JSON). Omit its location only when the structured facts
+        // reproduce that exact error. Custom messages remain verbatim.
+        if let Some(found) = &self.found
+            && let Some((summary, _)) = self.message.rsplit_once(" at bytes ")
+        {
+            let native = crate::errors::ParseError {
+                reason: crate::errors::ParseErrorReason::UnexpectedToken(found.clone()),
+                start: self.start_byte,
+                end: self.end_byte,
+                expected: self.expected.clone(),
+            };
+            if self.message == native.to_string() {
+                return summary;
+            }
+        }
+        &self.message
+    }
+
     fn to_parse_error(&self) -> crate::errors::ParseError {
         let reason = if self.found.as_deref() == Some("end of input") {
             crate::errors::ParseErrorReason::UnexpectedEof
@@ -1796,7 +1816,7 @@ impl std::fmt::Display for ParseDiagnostic {
         write!(
             f,
             "{} at {}:{} (bytes {}..{})",
-            self.message,
+            self.display_message(),
             self.point_range.start.row + 1,
             self.point_range.start.column + 1,
             self.start_byte,
