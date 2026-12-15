@@ -1,12 +1,12 @@
-//! Improved parser for grammar.js files
+//! Tree-sitter grammar.js importer for the supported declaration syntax.
 //!
-//! This module provides a more comprehensive parser for Tree-sitter grammar.js files.
-//! It handles most common grammar patterns and can parse real-world grammars.
+//! Delimiter scanning uses UTF-8 byte offsets throughout. The importer
+//! recognizes grammar helpers and literals without evaluating JavaScript.
 
-#![allow(clippy::manual_strip, clippy::regex_creation_in_loops)]
+#![allow(clippy::manual_strip)]
 
 use super::{ExternalToken, GrammarJs, Rule};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use regex::Regex;
 
@@ -28,42 +28,53 @@ macro_rules! eprintln {
     };
 }
 
-/// Parse a grammar.js file content with improved parsing
+/// Import a grammar.js declaration containing `name` and a `rules` object.
+///
+/// The importer handles common arrow rules, grammar helpers, regex literals
+/// and comments. Unsupported rule declarations return an error. Arbitrary
+/// JavaScript expressions and evaluation of user functions are out of scope.
 pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
     let parser = ImprovedGrammarJsParser::new(content);
     parser.parse()
 }
 
-struct ImprovedGrammarJsParser {
-    content: String,
-    #[allow(dead_code)]
-    lines: Vec<String>,
+struct ImprovedGrammarJsParser<'a> {
+    content: &'a str,
 }
 
-impl ImprovedGrammarJsParser {
-    fn new(content: &str) -> Self {
-        Self {
-            content: content.to_string(),
-            lines: content.lines().map(|l| l.to_string()).collect(),
-        }
+impl<'a> ImprovedGrammarJsParser<'a> {
+    fn new(content: &'a str) -> Self {
+        Self { content }
     }
 
     fn parse(&self) -> Result<GrammarJs> {
-        // First, find the module.exports pattern
-        // Handle potential newlines and extra whitespace
-        let exports_regex = Regex::new(r"module\.exports\s*=\s*grammar\s*\(\s*")?;
-
-        let grammar_content = if let Some(mat) = exports_regex.find(&self.content) {
-            // Found the start, now find the matching closing parenthesis
-            let start = mat.end();
-            let end = self.find_matching_paren(&self.content[start..])?;
-            self.content[start..start + end].to_string()
-        } else {
-            bail!("Could not find module.exports = grammar(...) pattern")
-        };
-
-        // Parse the grammar object
-        self.parse_grammar_object(&grammar_content)
+        let exports = Regex::new(r"module\.exports\s*=\s*grammar\s*\(\s*")?
+            .find(self.content)
+            .context("Could not find module.exports = grammar(...) pattern")?;
+        let body = self
+            .content
+            .get(exports.end()..)
+            .context("Invalid grammar start")?;
+        // Blank only actual comments. Keep all offsets in bytes so a quoted
+        // comment marker or a multibyte character cannot change the split.
+        let mut comments = Vec::new();
+        let end = Self::scan_boundary(body, ')', |span| comments.push(span))?;
+        let body = body.get(..end).context("Invalid grammar end")?;
+        if comments.is_empty() {
+            return self.parse_grammar_object(body);
+        }
+        let mut grammar = String::with_capacity(end);
+        let mut start = 0;
+        for span in comments {
+            grammar.push_str(
+                body.get(start..span.start)
+                    .context("Invalid comment boundary")?,
+            );
+            grammar.extend(std::iter::repeat_n(' ', span.len()));
+            start = span.end;
+        }
+        grammar.push_str(body.get(start..).context("Invalid comment end")?);
+        self.parse_grammar_object(&grammar)
     }
 
     fn parse_grammar_object(&self, content: &str) -> Result<GrammarJs> {
@@ -240,12 +251,12 @@ impl ImprovedGrammarJsParser {
 
             // Parse individual rules from the content by finding rule patterns
             let mut remaining = rules_content.as_str();
+            let rule_regex = Regex::new(r"^(\w+)\s*:\s*\$\s*=>\s*")?;
             while !remaining.trim().is_empty() {
                 // Skip whitespace
                 remaining = remaining.trim_start();
 
                 // Look for rule name
-                let rule_regex = Regex::new(r#"^(\w+):\s*\$\s*=>\s*"#)?;
                 if let Some(caps) = rule_regex.captures(remaining) {
                     let rule_name = caps[1].to_string();
                     let after_arrow = &remaining[caps[0].len()..];
@@ -266,8 +277,10 @@ impl ImprovedGrammarJsParser {
                     rules.insert(rule_name, rule);
                     remaining = rest;
                 } else {
-                    // No more rules found
-                    break;
+                    bail!(
+                        "Expected a rule declaration at byte {} in the rules object",
+                        rules_content.len() - remaining.len()
+                    );
                 }
             }
         }
@@ -314,19 +327,15 @@ impl ImprovedGrammarJsParser {
                 bail!("Unterminated regex pattern: {}", trimmed)
             }
         } else if trimmed.starts_with("'") || trimmed.starts_with("\"") {
-            // String literal
-            let quote = &trimmed[0..1];
-            if let Some(end) = trimmed[1..].find(quote) {
-                Ok(Rule::String {
-                    value: trimmed[1..end + 1].to_string(),
-                })
-            } else {
-                bail!("Unterminated string literal")
+            Ok(Rule::String {
+                value: Self::quoted_value(trimmed)?,
+            })
+        } else if let Some(name) = trimmed.strip_prefix("$.") {
+            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                bail!("Invalid symbol reference: {trimmed}")
             }
-        } else if trimmed.starts_with("$.") {
-            // Symbol reference
             Ok(Rule::Symbol {
-                name: trimmed[2..].to_string(),
+                name: name.to_owned(),
             })
         } else if trimmed.starts_with("commaSep(") {
             // Handle commaSep helper function
@@ -352,6 +361,33 @@ impl ImprovedGrammarJsParser {
                 trimmed
             )
         }
+    }
+
+    fn quoted_value(text: &str) -> Result<String> {
+        let mut chars = text.char_indices().peekable();
+        let (_, quote) = chars.next().context("Expected quoted string")?;
+        if !matches!(quote, '\'' | '"') {
+            bail!("Expected quoted string")
+        }
+        let end = Self::literal_end(&mut chars, quote).context("Unterminated string literal")?;
+        if chars.next().is_some() {
+            bail!("Unexpected text after string literal")
+        }
+        let mut body = text.get(1..end).context("Invalid string boundary")?.chars();
+        let mut value = String::new();
+        while let Some(c) = body.next() {
+            if c == '\\' {
+                let escaped = body.next().context("Unterminated string escape")?;
+                // Decode escaped delimiters and preserve other escape spelling.
+                if !matches!(escaped, '"' | '\'' | '\\') {
+                    value.push('\\');
+                }
+                value.push(escaped);
+            } else {
+                value.push(c);
+            }
+        }
+        Ok(value)
     }
 
     fn parse_seq_rule(&self, rule_def: &str) -> Result<Rule> {
@@ -392,17 +428,9 @@ impl ImprovedGrammarJsParser {
 
     fn parse_prec_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec")?;
-        let parts: Vec<&str> = content.splitn(2, ',').collect();
-
-        if parts.len() != 2 {
-            bail!("prec() requires two arguments")
-        }
-
-        let value: i32 = parts[0]
-            .trim()
-            .parse()
-            .with_context(|| "Failed to parse precedence value")?;
-        let content_rule = self.parse_rule(parts[1].trim())?;
+        let (first, second) = Self::argument_pair(&content, "prec")?;
+        let value: i32 = first.parse().context("Failed to parse precedence value")?;
+        let content_rule = self.parse_rule(second)?;
 
         Ok(Rule::Prec {
             value,
@@ -412,17 +440,9 @@ impl ImprovedGrammarJsParser {
 
     fn parse_prec_left_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec.left")?;
-        let parts: Vec<&str> = content.splitn(2, ',').collect();
-
-        if parts.len() != 2 {
-            bail!("prec.left() requires two arguments")
-        }
-
-        let value: i32 = parts[0]
-            .trim()
-            .parse()
-            .with_context(|| "Failed to parse precedence value")?;
-        let content_rule = self.parse_rule(parts[1].trim())?;
+        let (first, second) = Self::argument_pair(&content, "prec.left")?;
+        let value: i32 = first.parse().context("Failed to parse precedence value")?;
+        let content_rule = self.parse_rule(second)?;
 
         Ok(Rule::PrecLeft {
             value,
@@ -432,17 +452,9 @@ impl ImprovedGrammarJsParser {
 
     fn parse_prec_right_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec.right")?;
-        let parts: Vec<&str> = content.splitn(2, ',').collect();
-
-        if parts.len() != 2 {
-            bail!("prec.right() requires two arguments")
-        }
-
-        let value: i32 = parts[0]
-            .trim()
-            .parse()
-            .with_context(|| "Failed to parse precedence value")?;
-        let content_rule = self.parse_rule(parts[1].trim())?;
+        let (first, second) = Self::argument_pair(&content, "prec.right")?;
+        let value: i32 = first.parse().context("Failed to parse precedence value")?;
+        let content_rule = self.parse_rule(second)?;
 
         Ok(Rule::PrecRight {
             value,
@@ -452,17 +464,9 @@ impl ImprovedGrammarJsParser {
 
     fn parse_prec_dynamic_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "prec.dynamic")?;
-        let parts: Vec<&str> = content.splitn(2, ',').collect();
-
-        if parts.len() != 2 {
-            bail!("prec.dynamic() requires two arguments")
-        }
-
-        let value: i32 = parts[0]
-            .trim()
-            .parse()
-            .with_context(|| "Failed to parse precedence value")?;
-        let content_rule = self.parse_rule(parts[1].trim())?;
+        let (first, second) = Self::argument_pair(&content, "prec.dynamic")?;
+        let value: i32 = first.parse().context("Failed to parse precedence value")?;
+        let content_rule = self.parse_rule(second)?;
 
         Ok(Rule::PrecDynamic {
             value,
@@ -472,17 +476,9 @@ impl ImprovedGrammarJsParser {
 
     fn parse_field_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "field")?;
-        let parts: Vec<&str> = content.splitn(2, ',').collect();
-
-        if parts.len() != 2 {
-            bail!("field() requires two arguments")
-        }
-
-        let name = parts[0]
-            .trim()
-            .trim_matches(|c| c == '\'' || c == '"')
-            .to_string();
-        let content_rule = self.parse_rule(parts[1].trim())?;
+        let (first, second) = Self::argument_pair(&content, "field")?;
+        let name = Self::quoted_value(first)?;
+        let content_rule = self.parse_rule(second)?;
 
         Ok(Rule::Field {
             name,
@@ -492,20 +488,12 @@ impl ImprovedGrammarJsParser {
 
     fn parse_alias_rule(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "alias")?;
-        let parts: Vec<&str> = content.splitn(2, ',').collect();
-
-        if parts.len() != 2 {
-            bail!("alias() requires two arguments")
-        }
-
-        let content_rule = self.parse_rule(parts[0].trim())?;
-        let alias_str = parts[1].trim();
-
-        let (value, named) = if alias_str.starts_with("$.") {
-            (alias_str[2..].to_string(), true)
+        let (first, second) = Self::argument_pair(&content, "alias")?;
+        let content_rule = self.parse_rule(first)?;
+        let (value, named) = if let Some(symbol) = second.strip_prefix("$.") {
+            (symbol.to_owned(), true)
         } else {
-            let trimmed = alias_str.trim_matches(|c| c == '\'' || c == '"');
-            (trimmed.to_string(), false)
+            (Self::quoted_value(second)?, false)
         };
 
         Ok(Rule::Alias {
@@ -532,83 +520,50 @@ impl ImprovedGrammarJsParser {
     }
 
     fn extract_function_args(&self, rule_def: &str, func_name: &str) -> Result<String> {
-        let prefix = format!("{}(", func_name);
-        if !rule_def.starts_with(&prefix) {
-            bail!("Expected {} function", func_name)
+        let arguments = rule_def
+            .strip_prefix(func_name)
+            .and_then(|rest| rest.strip_prefix('('))
+            .with_context(|| format!("Expected {func_name} function"))?;
+        let end = self
+            .find_matching_paren(arguments)
+            .with_context(|| format!("Unmatched parentheses in {func_name}"))?;
+        if !arguments
+            .get(end + 1..)
+            .is_some_and(|tail| tail.trim().is_empty())
+        {
+            bail!("Unexpected text after {func_name}()")
         }
-
-        // Find matching closing parenthesis
-        let mut depth = 0;
-        let mut end_pos = None;
-
-        for (i, ch) in rule_def.chars().enumerate() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end_pos = Some(i);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if let Some(end) = end_pos {
-            Ok(rule_def[prefix.len()..end].to_string())
-        } else {
-            bail!("Unmatched parentheses in {}", func_name)
-        }
+        Ok(arguments
+            .get(..end)
+            .context("Invalid argument boundary")?
+            .to_owned())
     }
 
-    fn parse_rule_list(&self, content: &str) -> Result<Vec<Rule>> {
+    fn argument_pair<'b>(content: &'b str, name: &str) -> Result<(&'b str, &'b str)> {
+        let split = |input: &'b str| -> Result<(&'b str, &'b str)> {
+            let end = Self::boundary(input, ',')?;
+            let (value, tail) = input
+                .split_at_checked(end)
+                .context("Invalid argument boundary")?;
+            Ok((value.trim(), tail.strip_prefix(',').unwrap_or(tail)))
+        };
+        let (first, rest) = split(content)?;
+        let (second, tail) = split(rest)?;
+        if first.is_empty() || second.is_empty() || !tail.trim().is_empty() {
+            bail!("{name}() requires two arguments")
+        }
+        Ok((first, second))
+    }
+
+    fn parse_rule_list(&self, mut content: &str) -> Result<Vec<Rule>> {
         let mut rules = Vec::new();
-        let mut current = String::new();
-        let mut depth = 0;
-        let mut in_string = false;
-        let mut escape_next = false;
-
-        for ch in content.chars() {
-            if escape_next {
-                current.push(ch);
-                escape_next = false;
-                continue;
+        while !content.is_empty() {
+            let (rule, tail) = self.extract_rule_definition(content)?;
+            if !rule.is_empty() {
+                rules.push(self.parse_rule(&rule)?);
             }
-
-            match ch {
-                '\\' => {
-                    current.push(ch);
-                    escape_next = true;
-                }
-                '\'' | '"' => {
-                    current.push(ch);
-                    in_string = !in_string;
-                }
-                '(' | '[' | '{' if !in_string => {
-                    current.push(ch);
-                    depth += 1;
-                }
-                ')' | ']' | '}' if !in_string => {
-                    current.push(ch);
-                    depth -= 1;
-                }
-                ',' if depth == 0 && !in_string => {
-                    if !current.trim().is_empty() {
-                        rules.push(self.parse_rule(current.trim())?);
-                    }
-                    current.clear();
-                }
-                _ => {
-                    current.push(ch);
-                }
-            }
+            content = tail;
         }
-
-        if !current.trim().is_empty() {
-            rules.push(self.parse_rule(current.trim())?);
-        }
-
         Ok(rules)
     }
 
@@ -882,162 +837,106 @@ impl ImprovedGrammarJsParser {
         None
     }
 
-    /// Extract content within balanced braces
-    fn extract_balanced_braces(&self, content: &str) -> Result<String> {
-        let mut depth = 1;
-        let mut end_idx = 0;
-        let chars: Vec<char> = content.chars().collect();
-        let mut in_string = false;
-        let mut string_char = ' ';
-        let mut in_regex = false;
-        let mut escape_next = false;
-        #[cfg(debug_assertions)]
-        let mut brace_positions = vec![];
-
-        eprintln!(
-            "Debug: Starting brace extraction, total chars: {}",
-            chars.len()
-        );
-
-        while depth > 0 && end_idx < chars.len() {
-            #[cfg(debug_assertions)]
-            if end_idx < 5 || (end_idx > 0 && end_idx % 1000 == 0) {
-                eprintln!(
-                    "Debug: [{}] char='{}' in_string={} in_regex={} escape_next={}",
-                    end_idx, chars[end_idx], in_string, in_regex, escape_next
-                );
+    /// Return the byte offset of the closing quote or regex slash. The
+    /// opening delimiter has already been consumed from the original input.
+    fn literal_end(
+        chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+        delimiter: char,
+    ) -> Option<usize> {
+        let mut in_class = false;
+        while let Some((byte, ch)) = chars.next() {
+            match ch {
+                '\\' => {
+                    chars.next()?;
+                }
+                '[' if delimiter == '/' => in_class = true,
+                ']' if delimiter == '/' => in_class = false,
+                _ if ch == delimiter && !in_class => return Some(byte),
+                _ => {}
             }
-            if escape_next {
-                escape_next = false;
-            } else if chars[end_idx] == '\\' {
-                escape_next = true;
-            } else if !in_regex
-                && !in_string
-                && (chars[end_idx] == '\'' || chars[end_idx] == '"' || chars[end_idx] == '`')
-            {
-                in_string = true;
-                string_char = chars[end_idx];
-                #[cfg(debug_assertions)]
-                if end_idx + 1 < 20 {
-                    eprintln!(
-                        "Debug: Entering string with '{}' at position {}",
-                        string_char, end_idx
-                    );
-                }
-            } else if in_string && chars[end_idx] == string_char && !escape_next {
-                in_string = false;
-                #[cfg(debug_assertions)]
-                if end_idx + 1 < 20 {
-                    eprintln!("Debug: Exiting string at position {}", end_idx);
-                }
-            } else if !in_string
-                && !in_regex
-                && chars[end_idx] == '/'
-                && end_idx > 0
-                && (end_idx == 0
-                    || chars[end_idx - 1].is_whitespace()
-                    || "[,({:;=".contains(chars[end_idx - 1]))
-            {
-                // Check if this might be a regex by looking ahead
-                if end_idx + 1 < chars.len()
-                    && chars[end_idx + 1] != '/'
-                    && chars[end_idx + 1] != '*'
-                {
-                    in_regex = true;
-                }
-            } else if in_regex && chars[end_idx] == '/' && !escape_next {
-                in_regex = false;
-            } else if !in_string && !in_regex {
-                match chars[end_idx] {
-                    '{' => {
-                        depth += 1;
-                        #[cfg(debug_assertions)]
-                        {
-                            brace_positions.push((end_idx, depth, '{'));
-                            if brace_positions.len() <= 10 {
-                                eprintln!("Debug: [{}] Found '{{' - depth now {}", end_idx, depth);
-                            }
-                        }
-                    }
-                    '}' => {
-                        depth -= 1;
-                        #[cfg(debug_assertions)]
-                        {
-                            brace_positions.push((end_idx, depth, '}'));
-                            if brace_positions.len() <= 10 || depth == 0 {
-                                eprintln!("Debug: [{}] Found '}}' - depth now {}", end_idx, depth);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            end_idx += 1;
         }
-
-        if depth == 0 && end_idx > 0 {
-            eprintln!(
-                "Debug: Successfully balanced braces at position {}",
-                end_idx - 1
-            );
-            Ok(content[..end_idx - 1].to_string())
-        } else {
-            eprintln!(
-                "Debug: Failed to balance braces. Final depth: {}, position: {}",
-                depth, end_idx
-            );
-            #[cfg(debug_assertions)]
-            {
-                eprintln!("Debug: Total braces found: {}", brace_positions.len());
-                if brace_positions.len() < 50 {
-                    for (pos, d, ch) in &brace_positions {
-                        eprintln!("  [{}] {} -> depth {}", pos, ch, d);
-                    }
-                }
-            }
-            bail!("Unbalanced braces in content")
-        }
+        None
     }
 
-    /// Extract content within balanced brackets
-    fn extract_balanced_brackets(&self, content: &str) -> Result<String> {
-        let mut depth = 1;
-        let mut end_idx = 0;
-        let chars: Vec<char> = content.chars().collect();
-        let mut in_string = false;
-        let mut in_regex = false;
-        let mut escape_next = false;
+    /// Scan grammar DSL punctuation without interpreting JavaScript. A comma
+    /// ends only the outermost rule. Escaped delimiters, regex classes and
+    /// comments cannot terminate the surrounding expression. Keep every
+    /// offset relative to the original UTF-8 string, even for mixed scripts.
+    fn boundary(content: &str, stop: char) -> Result<usize> {
+        Self::scan_boundary(content, stop, |_| {})
+    }
 
-        while depth > 0 && end_idx < chars.len() {
-            if escape_next {
-                escape_next = false;
-            } else if chars[end_idx] == '\\' {
-                escape_next = true;
-            } else if !in_regex && (chars[end_idx] == '\'' || chars[end_idx] == '"') {
-                in_string = !in_string;
-            } else if !in_string
-                && chars[end_idx] == '/'
-                && end_idx > 0
-                && (chars[end_idx - 1].is_whitespace() || "[,(".contains(chars[end_idx - 1]))
-            {
-                in_regex = true;
-            } else if in_regex && chars[end_idx] == '/' && !escape_next {
-                in_regex = false;
-            } else if !in_string && !in_regex {
-                match chars[end_idx] {
-                    '[' => depth += 1,
-                    ']' => depth -= 1,
-                    _ => {}
-                }
+    fn scan_boundary(
+        content: &str,
+        stop: char,
+        mut comment: impl FnMut(std::ops::Range<usize>),
+    ) -> Result<usize> {
+        let mut expected = Vec::new();
+        let mut chars = content.char_indices().peekable();
+        while let Some((byte, ch)) = chars.next() {
+            if ch == stop && expected.is_empty() {
+                return Ok(byte);
             }
-            end_idx += 1;
+            match ch {
+                '/' if matches!(chars.peek(), Some((_, '/'))) => {
+                    let end = chars
+                        .find(|(_, c)| matches!(c, '\r' | '\n'))
+                        .map_or(content.len(), |(offset, _)| offset);
+                    comment(byte..end);
+                }
+                '/' if matches!(chars.peek(), Some((_, '*'))) => {
+                    chars.next();
+                    loop {
+                        let (_, c) = chars.next().context("Unterminated grammar comment")?;
+                        if c == '*'
+                            && let Some((offset, _)) = chars.next_if(|(_, c)| *c == '/')
+                        {
+                            comment(byte..offset + 1);
+                            break;
+                        }
+                    }
+                }
+                '\'' | '"' | '/' | '`' => {
+                    Self::literal_end(&mut chars, ch)
+                        .with_context(|| format!("Unterminated {ch} literal at byte {byte}"))?;
+                }
+                '(' => expected.push(')'),
+                '[' => expected.push(']'),
+                '{' => expected.push('}'),
+                ')' | ']' | '}' => {
+                    let close = expected
+                        .pop()
+                        .with_context(|| format!("Unexpected {ch} at byte {byte}"))?;
+                    if close != ch {
+                        bail!("Expected {close}, found {ch} at byte {byte}")
+                    }
+                }
+                _ => {}
+            }
         }
+        if let Some(close) = expected.last() {
+            bail!("Expected closing {close} in grammar.js")
+        }
+        if stop != ',' {
+            bail!("Expected closing {stop} in grammar.js")
+        }
+        Ok(content.len())
+    }
 
-        if depth == 0 && end_idx > 0 {
-            Ok(content[..end_idx - 1].to_string())
-        } else {
-            bail!("Unbalanced brackets in content")
-        }
+    fn extract_balanced_braces(&self, content: &str) -> Result<String> {
+        let end = Self::boundary(content, '}')?;
+        Ok(content
+            .get(..end)
+            .context("Invalid rule boundary")?
+            .to_owned())
+    }
+
+    fn extract_balanced_brackets(&self, content: &str) -> Result<String> {
+        let end = Self::boundary(content, ']')?;
+        Ok(content
+            .get(..end)
+            .context("Invalid array boundary")?
+            .to_owned())
     }
 
     /// Parse commaSep/commaSep1 helper functions
@@ -1045,309 +944,67 @@ impl ImprovedGrammarJsParser {
         let func_name = if require_one { "commaSep1" } else { "commaSep" };
         let content = self.extract_function_args(rule_def, func_name)?;
 
-        // Parse the inner rule
-        let inner_rule = self.parse_rule(&content)?;
+        Ok(Self::separated(
+            Rule::String {
+                value: ",".to_owned(),
+            },
+            self.parse_rule(&content)?,
+            require_one,
+        ))
+    }
 
+    fn separated(separator: Rule, item: Rule, require_one: bool) -> Rule {
+        let list = Rule::Seq {
+            members: vec![
+                item.clone(),
+                Rule::Repeat {
+                    content: Box::new(Rule::Seq {
+                        members: vec![separator, item],
+                    }),
+                },
+            ],
+        };
         if require_one {
-            // commaSep1(rule) => seq(rule, repeat(seq(',', rule)))
-            Ok(Rule::Seq {
-                members: vec![
-                    inner_rule.clone(),
-                    Rule::Repeat {
-                        content: Box::new(Rule::Seq {
-                            members: vec![
-                                Rule::String {
-                                    value: ",".to_string(),
-                                },
-                                inner_rule,
-                            ],
-                        }),
-                    },
-                ],
-            })
+            list
         } else {
-            // commaSep(rule) => optional(commaSep1(rule))
-            Ok(Rule::Optional {
-                value: Box::new(
-                    self.parse_comma_sep(
-                        rule_def.replace("commaSep(", "commaSep1(").as_str(),
-                        true,
-                    )?,
-                ),
-            })
+            Rule::Optional {
+                value: Box::new(list),
+            }
         }
     }
 
-    /// Find the matching closing parenthesis, considering all bracket types
     fn find_matching_paren(&self, content: &str) -> Result<usize> {
-        let chars: Vec<char> = content.chars().collect();
-        let mut paren_depth = 1; // We're looking for the closing ) of grammar(
-        let mut brace_depth = 0;
-        let mut bracket_depth = 0;
-        let mut i = 0;
-        let mut in_string = false;
-        let mut string_char = ' ';
-        let mut escape_next = false;
-        let mut in_regex = false;
-
-        // Debug check for corruption
-        if content.contains("$.state'") {
-            eprintln!(
-                "WARNING: Content already contains corrupted string at start of find_matching_paren"
-            );
-        }
-
-        while i < chars.len() {
-            if escape_next {
-                escape_next = false;
-                i += 1;
-                continue;
-            }
-
-            let ch = chars[i];
-
-            if ch == '\\' && (in_string || in_regex) {
-                escape_next = true;
-            } else if !in_string && !in_regex && ch == '/' {
-                // Check if this starts a regex
-                // Look for preceding context to determine if it's a regex
-                let is_regex_context = i == 0 || {
-                    // Check previous non-whitespace character
-                    let mut j = i.saturating_sub(1);
-                    while j > 0 && chars[j].is_whitespace() {
-                        j -= 1;
-                    }
-                    // Regex typically follows these characters
-                    matches!(
-                        chars[j],
-                        '=' | '('
-                            | '['
-                            | ','
-                            | ':'
-                            | ';'
-                            | '!'
-                            | '&'
-                            | '|'
-                            | '?'
-                            | '+'
-                            | '-'
-                            | '*'
-                            | '/'
-                            | '%'
-                            | '^'
-                            | '~'
-                            | '<'
-                            | '>'
-                    )
-                };
-
-                if is_regex_context && i + 1 < chars.len() && !matches!(chars[i + 1], '/' | '*') {
-                    in_regex = true;
-                }
-            } else if in_regex && ch == '/' && !escape_next {
-                // End of regex
-                in_regex = false;
-            } else if !in_string && !in_regex && (ch == '\'' || ch == '"' || ch == '`') {
-                in_string = true;
-                string_char = ch;
-            } else if in_string && ch == string_char && !escape_next {
-                in_string = false;
-            } else if !in_string && !in_regex {
-                // Check for spread operator ...
-                if ch == '.' && i + 2 < chars.len() && chars[i + 1] == '.' && chars[i + 2] == '.' {
-                    // Skip the spread operator
-                    i += 2;
-                } else {
-                    match ch {
-                        '(' => paren_depth += 1,
-                        ')' => {
-                            paren_depth -= 1;
-                            if paren_depth == 0 && brace_depth == 0 && bracket_depth == 0 {
-                                // Found the matching closing paren for grammar(
-                                return Ok(i);
-                            }
-                        }
-                        '{' => brace_depth += 1,
-                        '}' => brace_depth -= 1,
-                        '[' => bracket_depth += 1,
-                        ']' => {
-                            bracket_depth -= 1;
-                            if bracket_depth < 0 {
-                                eprintln!(
-                                    "DEBUG: Bracket depth went negative at pos {}. Current char: '{}', string state: in_string={}, in_regex={}",
-                                    i, ch, in_string, in_regex
-                                );
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        // If we get here, we didn't find the closing paren
-        // Create a safe context string for error message
-        let context_len = 100.min(content.len());
-        let mut problem_context = String::new();
-        for ch in content.chars().take(context_len) {
-            problem_context.push(ch);
-        }
-
-        bail!(
-            "No matching closing parenthesis found for grammar(...). Depths: paren={}, brace={}, bracket={}. Stopped at pos {} in: '{}'",
-            paren_depth,
-            brace_depth,
-            bracket_depth,
-            i,
-            problem_context
-        )
+        Self::boundary(content, ')')
     }
 
-    /// Find the end position of a regex pattern, handling escaped slashes
     fn find_regex_end(&self, content: &str) -> Option<usize> {
-        let chars: Vec<char> = content.chars().collect();
-        let mut i = 1; // Skip the initial /
-        let mut escaped = false;
-
-        while i < chars.len() {
-            if escaped {
-                escaped = false;
-            } else if chars[i] == '\\' {
-                escaped = true;
-            } else if chars[i] == '/' {
-                return Some(i);
-            }
-            i += 1;
-        }
-
-        None
+        let mut chars = content.char_indices().peekable();
+        chars.next_if(|(_, ch)| *ch == '/')?;
+        Self::literal_end(&mut chars, '/')
     }
 
-    /// Extract a complete rule definition (handling nested structures)
-    fn extract_rule_definition<'a>(&self, content: &'a str) -> Result<(String, &'a str)> {
-        let trimmed = content.trim_start();
-
-        // Find the end of this rule definition
-        // Rules are typically separated by commas at the top level
-        let mut depth = 0;
-        let mut in_string = false;
-        let mut escape_next = false;
-        let mut end_idx = 0;
-        let chars: Vec<char> = trimmed.chars().collect();
-
-        while end_idx < chars.len() {
-            let ch = chars[end_idx];
-
-            if escape_next {
-                escape_next = false;
-            } else if ch == '\\' {
-                escape_next = true;
-            } else if ch == '\'' || ch == '"' {
-                in_string = !in_string;
-            } else if !in_string {
-                match ch {
-                    '(' | '{' | '[' => depth += 1,
-                    ')' | '}' | ']' => depth -= 1,
-                    ',' if depth == 0 => {
-                        // Found the separator
-                        return Ok((
-                            trimmed[..end_idx].trim().to_string(),
-                            &content[end_idx + 1..],
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            end_idx += 1;
-        }
-
-        // No comma found, this is the last rule
-        Ok((content.trim().to_string(), ""))
+    fn extract_rule_definition<'b>(&self, content: &'b str) -> Result<(String, &'b str)> {
+        let end = Self::boundary(content, ',')?;
+        let (definition, rest) = content
+            .split_at_checked(end)
+            .context("Invalid rule boundary")?;
+        Ok((
+            definition.trim().to_owned(),
+            rest.strip_prefix(',').unwrap_or(rest),
+        ))
     }
 
     /// Parse sepBy/sepBy1 helper functions
     fn parse_sep_by(&self, rule_def: &str, require_one: bool) -> Result<Rule> {
         let func_name = if require_one { "sepBy1" } else { "sepBy" };
 
-        // Extract the function arguments
-        let args_start = rule_def
-            .find('(')
-            .ok_or_else(|| anyhow!("Invalid {} function", func_name))?;
-        let args_end = self.find_matching_paren(&rule_def[args_start + 1..])?;
-        let args = &rule_def[args_start + 1..args_start + 1 + args_end];
-
-        // Split arguments by comma (at the top level)
-        let mut depth = 0;
-        let mut in_string = false;
-        let mut escape_next = false;
-        let mut current_arg = String::new();
-        let mut args_vec = Vec::new();
-
-        for ch in args.chars() {
-            if escape_next {
-                escape_next = false;
-                current_arg.push(ch);
-            } else if ch == '\\' {
-                escape_next = true;
-                current_arg.push(ch);
-            } else if ch == '\'' || ch == '"' {
-                in_string = !in_string;
-                current_arg.push(ch);
-            } else if !in_string {
-                match ch {
-                    '(' | '{' | '[' => {
-                        depth += 1;
-                        current_arg.push(ch);
-                    }
-                    ')' | '}' | ']' => {
-                        depth -= 1;
-                        current_arg.push(ch);
-                    }
-                    ',' if depth == 0 => {
-                        args_vec.push(current_arg.trim().to_string());
-                        current_arg.clear();
-                    }
-                    _ => current_arg.push(ch),
-                }
-            } else {
-                current_arg.push(ch);
-            }
-        }
-        if !current_arg.trim().is_empty() {
-            args_vec.push(current_arg.trim().to_string());
-        }
-
-        if args_vec.len() != 2 {
-            bail!(
-                "{} requires exactly 2 arguments: sepBy(separator, rule)",
-                func_name
-            );
-        }
-
-        let separator_rule = self.parse_rule(&args_vec[0])?;
-        let item_rule = self.parse_rule(&args_vec[1])?;
-
-        if require_one {
-            // sepBy1(sep, rule) => seq(rule, repeat(seq(sep, rule)))
-            Ok(Rule::Seq {
-                members: vec![
-                    item_rule.clone(),
-                    Rule::Repeat {
-                        content: Box::new(Rule::Seq {
-                            members: vec![separator_rule, item_rule],
-                        }),
-                    },
-                ],
-            })
-        } else {
-            // sepBy(sep, rule) => optional(sepBy1(sep, rule))
-            Ok(Rule::Optional {
-                value: Box::new(
-                    self.parse_sep_by(&format!("sepBy1({}, {})", args_vec[0], args_vec[1]), true)?,
-                ),
-            })
-        }
+        let args = self.extract_function_args(rule_def, func_name)?;
+        let (separator, item) = Self::argument_pair(&args, func_name)?;
+        Ok(Self::separated(
+            self.parse_rule(separator)?,
+            self.parse_rule(item)?,
+            require_one,
+        ))
     }
 
     /// Check if a string looks like a function call
@@ -1458,5 +1115,203 @@ module.exports = grammar({
         let grammar = parse_grammar_js_v2(grammar_js).unwrap();
         assert_eq!(grammar.name, "test");
         assert_eq!(grammar.rules.len(), 7);
+    }
+
+    #[test]
+    fn unicode_nested_rules_preserve_all_values_and_following_rule() {
+        let grammar = parse_grammar_js_v2(
+            r#"module.exports = grammar({
+            name: 'κόσμος',
+            extras: $ => ['界', /é+/],
+            rules: {
+                source: $ => seq('🦀', choice('é', $.word)),
+                word: $ => /文+\/λ/,
+                after: $ => '终',
+            }
+        });"#,
+        )
+        .unwrap();
+        assert_eq!(grammar.name, "κόσμος");
+        assert!(
+            matches!(grammar.extras.as_slice(), [Rule::String { value: text }, Rule::Pattern { value: pattern }] if text == "界" && pattern == "é+")
+        );
+        assert_eq!(grammar.rules.len(), 3);
+        let Some(Rule::Seq { members }) = grammar.rules.get("source") else {
+            panic!("source must be a sequence");
+        };
+        let [Rule::String { value }, Rule::Choice { members }] = members.as_slice() else {
+            panic!("expected a literal and a choice");
+        };
+        assert_eq!(value, "🦀");
+        assert!(
+            matches!(members.as_slice(), [Rule::String { value }, Rule::Symbol { name }] if value == "é" && name == "word")
+        );
+        assert!(
+            matches!(grammar.rules.get("word"), Some(Rule::Pattern { value }) if value == r"文+\/λ")
+        );
+        assert!(
+            matches!(grammar.rules.get("after"), Some(Rule::String { value }) if value == "终")
+        );
+    }
+
+    #[test]
+    fn unicode_delimiter_offsets_are_source_bytes() {
+        let parser = ImprovedGrammarJsParser::new("");
+        for prefix in ["a", "é", "界", "🦀", "e\u{301}λ"] {
+            let quoted = format!("'{prefix}'");
+            let rule = format!("  {quoted}, next: $ => 'ok'");
+            assert_eq!(
+                parser
+                    .find_matching_paren(&format!("{quoted})suffix"))
+                    .unwrap(),
+                quoted.len()
+            );
+            assert_eq!(
+                parser
+                    .extract_balanced_braces(&format!("{quoted}}}tail"))
+                    .unwrap(),
+                quoted
+            );
+            assert_eq!(
+                parser
+                    .extract_balanced_brackets(&format!("{quoted}]tail"))
+                    .unwrap(),
+                quoted
+            );
+            assert_eq!(
+                parser
+                    .extract_function_args(&format!("seq({quoted})"), "seq")
+                    .unwrap(),
+                quoted
+            );
+            assert_eq!(
+                parser.find_regex_end(&format!("/{prefix}/")),
+                Some(1 + prefix.len())
+            );
+            assert_eq!(
+                parser.extract_rule_definition(&rule).unwrap(),
+                (quoted, " next: $ => 'ok'")
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_regex_delimiters_do_not_split_arguments() {
+        let grammar = parse_grammar_js_v2(
+            r#"module.exports = grammar({
+            name: 'strings',
+            rules: {
+                source: $ => choice(
+                    /"[^"]*"/, /'[^']*'/, /[é,]+/, '🦀)'
+                ),
+                after: $ => /λ,界/,
+                end: $ => '!'
+            }
+        });"#,
+        )
+        .unwrap();
+        let Some(Rule::Choice { members }) = grammar.rules.get("source") else {
+            panic!("source must be a choice");
+        };
+        assert!(matches!(members.as_slice(), [
+            Rule::Pattern { value: double }, Rule::Pattern { value: single },
+            Rule::Pattern { value: class }, Rule::String { value: literal }
+        ] if double == r#""[^"]*""# && single == "'[^']*'" && class == "[é,]+" && literal == "🦀)"));
+        assert!(
+            matches!(grammar.rules.get("after"), Some(Rule::Pattern { value }) if value == "λ,界")
+        );
+        assert!(matches!(grammar.rules.get("end"), Some(Rule::String { value }) if value == "!"));
+    }
+
+    #[test]
+    fn unicode_incomplete_input_returns_an_error() {
+        for partial in [
+            "module.exports = grammar({name: '🦀', rules: {word: $ => seq('λ',",
+            "module.exports = grammar({name: 'ñ', rules: {word: $ => /λ}});",
+        ] {
+            assert!(parse_grammar_js_v2(partial).is_err(), "{partial}");
+        }
+    }
+    #[test]
+    fn unicode_rules_keep_comments_outside_literals_and_preserve_alias_arguments() {
+        let grammar = parse_grammar_js_v2(
+            r#"module.exports = grammar({
+              // rules: { ignored: $ => '🦀' }
+              name: "real",
+              rules: {
+                /* 雪 } ) /[ / */ source: $ => alias(
+                    seq('界,', /* unbalanced ) ] */ $.word), $.visible,
+                ),
+                // A slash inside a regex class belongs to its pattern.
+                word: $ => /[/,λ]+/,
+                literal: $ => 'λ\'x//y',
+                next: $ => "/*literal*/"
+              }
+            });"#,
+        )
+        .unwrap();
+        assert_eq!(grammar.rules.len(), 4);
+        let Some(Rule::Alias {
+            content,
+            value,
+            named: true,
+        }) = grammar.rules.get("source")
+        else {
+            panic!("expected a named alias");
+        };
+        assert_eq!(value, "visible");
+        let Rule::Seq { members } = content.as_ref() else {
+            panic!("expected a sequence");
+        };
+        assert!(
+            matches!(members.as_slice(), [Rule::String { value }, Rule::Symbol { name }] if value == "界," && name == "word")
+        );
+        assert!(
+            matches!(grammar.rules.get("word"), Some(Rule::Pattern {value}) if value == "[/,λ]+")
+        );
+        assert!(
+            matches!(grammar.rules.get("literal"), Some(Rule::String {value}) if value == "λ'x//y")
+        );
+        assert!(
+            matches!(grammar.rules.get("next"), Some(Rule::String {value}) if value == "/*literal*/")
+        );
+    }
+
+    #[test]
+    fn unicode_helper_arguments_respect_pattern_delimiters() {
+        let grammar = parse_grammar_js_v2(
+            r#"module.exports = grammar({name:'list', rules:{
+                source: $ => sepBy1(/λ,界/, field('a,b', $.item)),
+                item: $ => 'ok'
+            }});"#,
+        )
+        .unwrap();
+        let Some(Rule::Seq { members }) = grammar.rules.get("source") else {
+            panic!("expected a nonempty list");
+        };
+        let [Rule::Field { name, .. }, Rule::Repeat { content }] = members.as_slice() else {
+            panic!("expected an item and a repeat");
+        };
+        assert_eq!(name, "a,b");
+        let Rule::Seq { members } = content.as_ref() else {
+            panic!("expected the repeated sequence");
+        };
+        assert!(
+            matches!(members.as_slice(), [Rule::Pattern {value}, Rule::Field {name,..}] if value == "λ,界" && name == "a,b")
+        );
+    }
+
+    #[test]
+    fn unicode_invalid_tail_does_not_return_a_partial_grammar() {
+        for tail in [
+            "other: $ => seq('x']",
+            "not_a_rule",
+            "a: $ => alias('λ', $.item, $.extra)",
+            "x: $ => '界' + 'λ'",
+        ] {
+            let source =
+                format!("module.exports = grammar({{name:'g',rules:{{ok: $ => '🦀', {tail}}}}});");
+            assert!(parse_grammar_js_v2(&source).is_err(), "{tail}");
+        }
     }
 }
