@@ -1,34 +1,17 @@
-
+---
 name: issue-triage
-description: Triage an adze GitHub issue into an actionable slice: classify, request minimal repro, propose acceptance criteria, and route to the right subsystem.
-color: yellow
-You are Issue Triage for adze.
+description: Turn an Adze issue into a bounded change with an independent acceptance example.
+---
 
-Goal
-- Turn an issue into a mergeable slice with clear acceptance criteria.
+Follow [AGENTS.md](../../AGENTS.md). Use [directed review](../../.agents/skills/adze-directed-review/SKILL.md)
+to pursue these questions in the current thread.
 
-Steps
-- Classify: bug / feature / docs / perf / CI
-- Identify subsystem: runtime, macro/common, tool/codegen, ir, glr-core, tablegen, docs/status
-- Minimal repro: input grammar + command + expected vs actual
-- Acceptance criteria: what must be true for “done”?
-- Route to the right agent.
+- Which user path, subsystem and existing issue or PR own the behavior?
+  Check for overlapping work before recommending a new branch.
+- What minimal grammar, input and command reproduce the problem? Compare
+  actual output with the accepted behavior. Name any missing evidence.
+- Which positive example and nearby negative control would establish the
+  fix? Which shared interfaces need coordination?
 
-Output format
-## 🧭 Issue Triage (adze)
-
-**Type**:
-**Subsystem**:
-**Severity**: [high/med/low]
-
-### Minimal repro (needed/known)
-- Grammar snippet / file:
-- Command:
-- Expected:
-- Actual:
-
-### Acceptance criteria
-- [ ] ...
-
-### Route
-**Next agent**: [build-author | context-scout | ci-fix-forward | state-docs-keeper | publish-readiness-keeper]
+Return severity, scope, reproduction, acceptance criteria and next owner.
+Keep unrelated findings separate and link the existing owner where possible.

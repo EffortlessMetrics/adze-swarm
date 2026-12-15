@@ -1,6 +1,9 @@
 # Copilot Instructions — Adze
 
-Adze is an AST-first grammar toolchain for Rust. Rust 2024 edition, MSRV 1.95.0, 29-member workspace.
+Adze is an AST-first grammar toolchain for Rust. Read [AGENTS.md](../AGENTS.md)
+for the execution contract and [Cargo.toml](../Cargo.toml) for workspace scope.
+Use [directed review](../.agents/skills/adze-directed-review/SKILL.md) for
+successive review questions in one thread.
 
 ## Code Conventions
 
@@ -143,16 +146,10 @@ cargo insta review         # Review snapshots
 
 ## GitHub PR Gate
 
-For `EffortlessMetrics/adze-swarm`, the required hosted merge gate is
-`Rust Small Result` from `.github/workflows/em-ci-routed-rust.yml`.
-
-`Rust Small on CPX42`, `Rust Small on CX43`, `Rust Small on CX33`, and
-`Rust Small on GitHub Hosted` are routed implementation lanes. `Rust Small on
-CX53` is dormant while adze-swarm#598 is blocked. Do not treat any
-implementation lane as a separate required branch-protection context.
-
-Use `just ci-supported` for local supported/release-facing proof. It is not the
-normal hosted merge gate for swarm PRs.
+For `EffortlessMetrics/adze-swarm` check both `Rust Small Result` and
+`Product Proof Result`. Distinguish PR admission from selected integration
+qualification in the protected queue. Follow [the operating model](../docs/reference/adze-swarm-operating-model.md)
+for evidence and landing. `just ci-supported` is the local supported-core proof.
 
 ## Do NOT
 

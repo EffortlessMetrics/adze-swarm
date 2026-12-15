@@ -114,9 +114,9 @@ clean reviews do not suppress new findings.
 Follow the actual protected path and #1025–#1028's deployment readback. The target
 is focused local proof/review, cheap exact-head admission, one qualification on
 the actual integration composition, then protected landing and cheap readback.
-The October 22, 2026 deployed #1070 workaround still qualifies non-draft PRs and
-the queue separately. Do not treat this as the final spending policy or remove
-required producers before a protected replacement works.
+The [December 12, 2026 readback](docs/reference/adze-swarm-operating-model.md)
+records formatting and planning on non-draft PRs, with selected native proof
+in the merge queue. Keep required producers until a protected replacement works.
 
 The observed required contexts are `Rust Small Result` and `Product Proof Result`;
 recheck effective protection before landing. Individual routed jobs can be
