@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -49,7 +50,7 @@ pub struct LocalCliInstall {
     install_root: TempDir,
     binary_path: PathBuf,
     image: InstalledImage,
-    cargo: Option<RecordedObservation>,
+    cargo: Option<Arc<RecordedObservation>>,
 }
 
 impl LocalCliInstall {
@@ -65,6 +66,8 @@ impl LocalCliInstall {
 
 pub struct StarterProject {
     inputs: starter_inputs::StarterInputs,
+    install: Arc<RecordedObservation>,
+    init: RecordedObservation,
     pub _parent: TempDir,
     pub project_dir: PathBuf,
 }
@@ -95,8 +98,6 @@ pub struct IsolatedRegistry {
     #[cfg(test)]
     last_started: Option<tests::ChildObservation>,
     provenance: Option<provenance::Provenance>,
-    install_observation: Option<RecordedObservation>,
-    init_observation: Option<RecordedObservation>,
 }
 
 impl IsolatedRegistry {
@@ -131,8 +132,6 @@ impl IsolatedRegistry {
             #[cfg(test)]
             last_started: None,
             provenance: None,
-            install_observation: None,
-            init_observation: None,
         })
     }
 
@@ -579,8 +578,7 @@ impl IsolatedRegistry {
                     .natural_status()
                     .context("install observation has no natural status")?;
                 reconcile_single(&artifact_root, "install", &observed)?;
-                self.install_observation = Some(observed.clone());
-                (status, Some(observed))
+                (status, Some(Arc::new(observed)))
             }
             None => {
                 let appended = arguments.len() - command.get_args().len();
@@ -642,7 +640,7 @@ impl IsolatedRegistry {
             .context("checking installed CLI image before init")?;
         let adze_binary = install.binary_path();
         let journal = self.command_journal("init")?;
-        let status = match journal {
+        let (status, init) = match journal {
             Some((artifact_root, mut journal)) => {
                 // The unjournaled path inherits the process cwd; record that
                 // effective cwd instead of moving execution to the parent.
@@ -671,17 +669,19 @@ impl IsolatedRegistry {
                     .natural_status()
                     .context("init observation has no natural status")?;
                 reconcile_single(&artifact_root, "init", &observed)?;
-                self.init_observation = Some(observed);
-                status
+                (status, Some(observed))
             }
-            None => Command::new(adze_binary)
-                .args(["init", project_name, "--output"])
-                .arg(&parent_path)
-                .env("CARGO_HOME", self.cargo_home.path())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .status()
-                .with_context(|| format!("running `{}` init", adze_binary.display()))?,
+            None => (
+                Command::new(adze_binary)
+                    .args(["init", project_name, "--output"])
+                    .arg(&parent_path)
+                    .env("CARGO_HOME", self.cargo_home.path())
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .status()
+                    .with_context(|| format!("running `{}` init", adze_binary.display()))?,
+                None,
+            ),
         };
         if !status.success() {
             bail!(
@@ -745,6 +745,11 @@ impl IsolatedRegistry {
         inputs.expect_effective(pinned.as_bytes())?;
         Ok(StarterProject {
             inputs,
+            install: install
+                .cargo
+                .clone()
+                .context("starter requires a journaled install")?,
+            init: init.context("starter requires a journaled init")?,
             _parent: parent,
             project_dir,
         })
@@ -756,36 +761,33 @@ impl StarterProject {
         &mut self,
         registry: &mut IsolatedRegistry,
     ) -> Result<Vec<CapturedCommand>> {
+        if registry
+            .provenance
+            .as_ref()
+            .map(provenance::Provenance::root)
+            != Some(self.inputs.root.as_path())
+        {
+            bail!("starter provenance does not match the supplied registry");
+        }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
-        // The whole-run receipt is single: it binds install and init (their
-        // own journals under the provenance root, which is also the starter
-        // journal root) together with the starter operations. A journey
-        // with only one prior journal cannot produce that receipt.
+        // The project retains the two original observations. The registry
+        // supplies the execution environment and cannot replace that history.
         let install_root = self.inputs.root.join("install");
         let init_root = self.inputs.root.join("init");
-        let prior: Vec<JournalSlice<'_>> = match (
-            &registry.install_observation,
-            &registry.init_observation,
-        ) {
-            (Some(install), Some(init)) => vec![
-                JournalSlice {
-                    name: "install",
-                    root: &install_root,
-                    ordered_names: &["cargo-install-cli"],
-                    observations: std::slice::from_ref(install),
-                },
-                JournalSlice {
-                    name: "init",
-                    root: &init_root,
-                    ordered_names: &["installed-cli-init"],
-                    observations: std::slice::from_ref(init),
-                },
-            ],
-            (None, None) => Vec::new(),
-            _ => bail!(
-                "whole-run receipt requires both install and init journals; only one was retained"
-            ),
-        };
+        let prior = [
+            JournalSlice {
+                name: "install",
+                root: &install_root,
+                ordered_names: &["cargo-install-cli"],
+                observations: std::slice::from_ref(self.install.as_ref()),
+            },
+            JournalSlice {
+                name: "init",
+                root: &init_root,
+                ordered_names: &["installed-cli-init"],
+                observations: std::slice::from_ref(&self.init),
+            },
+        ];
         let commands = starter::run(
             &mut self.inputs,
             &cargo,
@@ -2691,6 +2693,27 @@ binary.write_text('installed fixture')
                 .windows(2)
                 .any(|pair| pair == ["install", "--locked"]),
             "{recorded_args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_starter_rejects_an_unrelated_registry_before_journaling() {
+        let workspace = tempfile::tempdir().unwrap();
+        let evidence = tempfile::tempdir().unwrap();
+        let evidence_root = evidence.path().join("retained");
+        let (mut registry, install) =
+            fixture_installed_image_journey(workspace.path(), &evidence_root, false);
+        let mut starter = registry
+            .init_starter_project(&install, workspace.path(), "calc")
+            .unwrap();
+        let mut unrelated = IsolatedRegistry::new().unwrap();
+        let error = starter.run_starter_proof(&mut unrelated).unwrap_err();
+        assert!(!evidence_root.join("commands").exists(), "{error:#}");
+        assert!(!evidence_root.join("whole-run-receipt.json").exists());
+        assert!(
+            error.to_string().contains("starter provenance"),
+            "{error:#}"
         );
     }
 

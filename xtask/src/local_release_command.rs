@@ -533,7 +533,6 @@ struct CompletionRecord {
     package_first_qualified: bool,
 }
 
-#[derive(Clone)]
 pub(crate) struct RecordedObservation {
     request: ReleaseCommand,
     completion_path: PathBuf,
