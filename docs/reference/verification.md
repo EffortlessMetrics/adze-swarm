@@ -85,7 +85,9 @@ Add `--offline` with a warm Cargo cache. Keep `replay.log` and
 `build.jsonl` together. They identify the revision, working changes,
 compiler, locked dependencies, build profile, features, executables,
 corpus digest, commands and outcomes. The runner checks Cargo's selected
-artifacts and uses the [required-test guard](../../scripts/run-required-test.py)
+artifacts and requires five distinct executable paths and SHA-256 digests.
+Three suites each have six tests, so a repeated executable could pass the
+count check twice. It uses the [required-test guard](../../scripts/run-required-test.py)
 for each complete suite. Check for a zero exit and the final
 `complete suites=5 passed=34` line. A timeout, cancellation, missing target,
 failed initialization, crash or truncated run cannot establish a pass.

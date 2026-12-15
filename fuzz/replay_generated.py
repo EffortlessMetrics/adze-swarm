@@ -57,7 +57,10 @@ def artifacts(build):
             raise ValueError(f"wrong checkout for {name}")
         if name in binaries or set(item["features"]) != {"default", *FEATURES}:
             raise ValueError(f"duplicate or wrong feature profile for {name}")
-        binaries[name] = Path(item["executable"])
+        executable = Path(item["executable"])
+        if executable in binaries.values():
+            raise ValueError(f"duplicate executable path for {name}")
+        binaries[name] = executable
     if not finished:
         raise ValueError("missing final Cargo build result")
     if binaries.keys() != SUITES.keys():
@@ -79,12 +82,18 @@ def run(log, command, *, stdout=None):
     result.check_returncode()
 
 
-def run_suite(log, name, exe, seconds):
+def run_suite(log, name, exe, seconds, images):
     # Time the existing test guard and child together. The address space
     # limit belongs to the native test process, never to the compiler.
     count = SUITES[name]
     print(f"target={name} expected={count} executable={exe}", file=log)
-    print(f"sha256={digest(exe)}", file=log)
+    fingerprint = digest(exe)
+    print(f"sha256={fingerprint}", file=log)
+    # Several targets have exactly six tests. Counts alone cannot
+    # distinguish a second run of a copied or aliased test binary.
+    if fingerprint in images:
+        raise ValueError(f"{name} has the same executable as {images[fingerprint]}")
+    images[fingerprint] = name
     run(log, ["timeout", "-k", "2s", f"{seconds}s", sys.executable,
               "scripts/run-required-test.py", "--label", name, "--expected-tests", str(count),
               "--", "prlimit", "--as=1073741824", "--core=0", "--", exe,
@@ -112,12 +121,13 @@ def replay(output, offline):
             build.seek(0)
             binaries = artifacts(build)
 
+        images = {}
         deadline = time.monotonic() + 120
         for name in SUITES:
             seconds = min(20, int(deadline - time.monotonic()))
             if seconds <= 0:
                 raise TimeoutError("runtime replay budget exhausted")
-            run_suite(log, name, binaries[name], seconds)
+            run_suite(log, name, binaries[name], seconds, images)
         if time.monotonic() > deadline or corpus() != initial:
             raise RuntimeError("replay exceeded its budget or the corpus changed")
         print(f"complete suites={len(SUITES)} passed={sum(SUITES.values())}", file=log)

@@ -32,10 +32,30 @@ class GeneratedReplay(unittest.TestCase):
             [], rows, [*rows[1:], done], [*rows, rows[0], done],
             [artifact(name, features=["pure-rust"]), *rows[1:], done],
             [artifact(name, manifest_path="elsewhere"), *rows[1:], done],
+            [artifact(name, executable="/tmp/reliability_campaign"), *rows[1:], done],
             [*rows, '{"reason":'],
         ):
             with self.subTest(rows=len(bad)), self.assertRaises(ValueError):
                 replay.artifacts(bad)
+
+    def test_equal_counts_do_not_let_one_image_stand_in_for_two_suites(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            # A copied image can pass a path-only check and each count.
+            a = directory / "reliability_campaign"
+            b = directory / "reliability_bounded_nesting"
+            a.write_bytes(b"one image")
+            b.write_bytes(a.read_bytes())
+            seen = {}
+            output = directory / "replay.log"
+            with output.open("w") as log, patch.object(replay, "run") as run:
+                replay.run_suite(log, a.name, a, 1, seen)
+                with self.assertRaisesRegex(ValueError, "same executable"):
+                    replay.run_suite(log, b.name, b, 1, seen)
+                run.assert_called_once()
+                b.write_bytes(b"another image")
+                replay.run_suite(log, b.name, b, 1, seen)
+                self.assertEqual(run.call_count, 2)
 
     def test_seed_identity_and_size_limit_include_raw_bytes(self):
         with TemporaryDirectory() as temp, patch.object(replay, "TESTS", Path(temp)):
@@ -60,7 +80,7 @@ class GeneratedReplay(unittest.TestCase):
             output = Path(temp) / "continued.log"
             with output.open("w", buffering=1) as log:
                 with self.assertRaises(FileNotFoundError):
-                    replay.run_suite(log, name, exe, 3)
+                    replay.run_suite(log, name, exe, 3, {})
                 for code in (
                     "print('running 0 tests')",
                     f"print({summary!r}, end='')",
@@ -71,8 +91,8 @@ class GeneratedReplay(unittest.TestCase):
                     exe.write_text(f"#!/usr/bin/env python3\n{code}\n")
                     exe.chmod(0o700)
                     with self.subTest(code=code), self.assertRaises(subprocess.CalledProcessError):
-                        replay.run_suite(log, name, exe, 1)
+                        replay.run_suite(log, name, exe, 1, {})
                 self.assertIn("exit 124\n", output.read_text())
                 self.assertIn("running 0 tests", output.read_text())
                 exe.write_text(f"#!/usr/bin/env python3\nprint({summary!r})\n")
-                replay.run_suite(log, name, exe, 3)
+                replay.run_suite(log, name, exe, 3, {})
