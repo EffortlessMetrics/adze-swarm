@@ -1,30 +1,22 @@
 # Parser Cookbook
 
-Status: advisory recipes backed by `runtime/tests/cookbook.rs` and the
-`examples/cookbook` crate (`cargo test --manifest-path examples/cookbook/Cargo.toml`, 15 tests by
-default, 16 with `--features serialization`).
+Run these examples from the repository root with Rust 1.95.0. The
+[standalone cookbook](../../examples/cookbook/src/lib.rs) and the
+[workspace tests](../../runtime/tests/cookbook.rs) use generated parsers
+from the checkout. The [test commands](#proof) select each example and
+its features explicitly.
 
-Run the example commands on this page from the repository root. The
-`diagnostics_recovery` and `glr_ambiguity` examples use workspace grammar
-dependencies.
-
-This cookbook shows the canonical Adze product ladder:
-
-```text
-Rust grammar types
-  -> generated parser
-  -> grammar::parse(...)
-  -> typed Rust value
-  -> grammar::parse_document(...)
-  -> diagnostics, typed CST, GLR ambiguity, Tree-sitter-compatible, and query projections
-```
-
-The recipes below are intentionally small. They are starting points for users
-and regression fixtures for maintainers.
+Choose a path based on what your application needs. Call `grammar::parse`
+for a typed value. Call `grammar::parse_document` for diagnostics, syntax
+nodes or source ranges. If you already have a document, use `document.ast()`
+to get a typed value from it.
 
 | Task | Recipe | Proof test |
 | --- | --- | --- |
 | Parse to a typed value with precedence | Arithmetic With Precedence | `cookbook_typed_parser_recipes_cover_common_grammar_shapes` |
+| Read an optional flag, comment lines and an empty list | [Settings](#settings-with-optional-fields-and-lists) | `config_tests::cookbook_config_*` and the `config` example |
+| Read multiple identifiers in order | [Lists](#list-shape) | `cookbook_csv_multi_item_row_is_exact` and `test_delimited_nonempty_repetition_exact_values` |
+| Reject numeric overflow | [Fallible conversion](#fallible-numeric-conversion) | `cookbook_fallible_overflow_is_structured_not_panic` |
 | Tell clean input from recovered input | Clean Versus Recovered Documents | `cookbook_document_status_range_and_slice_recipe_distinguishes_clean_and_recovered_input` |
 | Read fields without leaving the document | Typed CST Fields On The Document | `cookbook_typed_cst_fields_stay_on_document_recipe` |
 | Serialize a document for tools | Document JSON Projection | `cookbook_document_json_projection_uses_pinned_schema_recipe` (serialization feature) |
@@ -32,49 +24,84 @@ and regression fixtures for maintainers.
 | Work with ambiguous grammars | GLR Ambiguity | `cookbook_glr_and_ts_compat_recipes_cover_selected_tree_and_ambiguity` |
 | Find exact cell values and their byte ranges | [Query captures](#query-captures) | `cookbook_document_query_selects_whole_cells_and_their_ranges` in the `query` example |
 
-Support tiers for every surface below live in
-[SUPPORT_TIERS](../status/SUPPORT_TIERS.md); this page does not restate them.
+The Rust blocks use test assertions so you can see the expected values.
+`adze_example` names the workspace's test grammars. `adze_cookbook` names
+the standalone recipes. In your own code, import your grammar and handle
+parse errors before using the result. See [support tiers](../status/SUPPORT_TIERS.md)
+for each API's stability.
 
 ## Arithmetic With Precedence
 
-Use precedence attributes when the typed AST should encode operator binding:
+With multiplication at higher precedence, the right operand of the
+addition is a product. The [fielded grammar](../../example/src/fielded_precedence_typed_cst_contract.rs)
+names the two operands `left` and `right`.
 
 ```rust
-let expr = grammar::parse("1 + 2 * 3")?;
-```
+use adze_example::fielded_precedence_typed_cst_contract::grammar::{self, Expr};
 
-The tested recipe uses
-`adze_example::fielded_precedence_typed_cst_contract::grammar` and proves that
-`*` binds tighter than `+`.
+let expr = grammar::parse("1 + 2 * 3").expect("valid expression");
+let Expr::Add { left, right, .. } = expr else { panic!("expected addition") };
+assert_eq!(*left, Expr::Number(1));
+assert!(matches!(*right, Expr::Mul { .. }));
+```
 
 ## List Shape
 
-Use `#[adze::repeat(non_empty = true)]` for repeated data. The current tested
-recipe covers the single-item list shape:
-
-```rust
-let list = grammar::parse("alpha")?;
-```
-
-The `adze_example::csv_list::grammar` test parses one identifier. The
-`examples/cookbook` crate covers multiple comma-separated identifiers in
-`cookbook_csv_multi_item_row_is_exact`. Each cell matches
-`[a-zA-Z_][a-zA-Z0-9_]*`. This recipe covers unquoted cells.
+The [CSV recipe](../../examples/cookbook/src/lib.rs) combines
+`#[adze::repeat(non_empty = true)]` and `#[adze::delimited(...)]` for one or
+more unquoted identifiers. The [generated grammar matrix](../../runtime/tests/generated_grammar_matrix.rs)
+also checks byte ranges. Parsing `alpha, beta` with
+[`csv_list`](../../example/src/csv_list.rs) yields `alpha` at `0..5` and
+`beta` at `7..11`. An empty row, a leading comma or a trailing comma fails.
 
 ## Object-Like Records
 
-Use explicit token leaves for punctuation and typed fields for semantic values:
+The [single-entry grammar](../../example/src/object_like_contract.rs) uses
+token leaves for punctuation and exposes the key and value as typed fields.
 
 ```rust
-let object = grammar::parse("{ answer: 42 }")?;
+use adze_example::object_like_contract::grammar;
+
+let object = grammar::parse("{ answer: 42 }").expect("valid record");
+assert_eq!(object.key, "answer");
+assert_eq!(object.value, 42);
 ```
 
-The tested recipe uses `adze_example::object_like_contract::grammar`.
+## Settings With Optional Fields and Lists
 
-The `examples/cookbook` crate adds a fuller object recipe
-(`cookbook_config_full_object_is_exact`): fixed-order named fields, a
-repeated tag list, keyword leaves for keys and boolean values, and word-token
-identifiers for values, with whitespace extras.
+Try the [settings example](../../examples/cookbook/examples/config.rs) with
+the built-in input or pass a record as one argument.
+
+```bash
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config -- "{ host: web, port: 80, debug: false, tags: [a, b] }"
+```
+
+```text
+host=api port=8080 debug=unset tags=[]
+host=web port=80 debug=false tags=[a, b]
+```
+
+The [grammar](../../examples/cookbook/src/lib.rs) reads `host`, `port`, an
+optional `debug` clause and `tags` in that order. It skips whitespace and
+`#` comments through the end of a line. Host names and tags are unquoted
+identifiers. The port is parsed as an `i64`. Applications can check their
+own port range.
+
+- `Option<DebugFlag>` includes the comma **after** the flag. If the whole
+  clause is absent, `tags` comes next. An explicit `false` stays distinct
+  from an omitted flag.
+- `#[adze::repeat(non_empty = false)]` inside the brackets allows `[]`.
+  Nonempty lists preserve order and duplicate identifiers.
+- Append `-- "{ host: web, port: 80, tags: [x,] }"` to the first command.
+  The example exits with code 1 and points at `]` at bytes `32..33`.
+  A comma requires another identifier. Change `[x,]` to `[x]` to fix it.
+
+For a larger example, [edit a retry policy](../../samples/config-dsl/README.md#extend-break-and-repair-the-grammar).
+Its [contract tests](../../samples/config-dsl/tests/contract.rs) cover
+an optional timeout, a required nonempty list, CRLF comments and numeric
+overflow. The [edit exercise](../../samples/config-dsl/tests/edit_debug.rs)
+adds a setting, breaks the build and repairs it without cleaning.
 
 ## Fixed Tokens And Identifiers
 
@@ -115,12 +142,14 @@ A quoted string must reach its closing quote.
 
 ## Fallible Numeric Conversion
 
-Use `try_transform` (never an unwrapping `transform`) for user-supplied
-numbers. Overflow fails as a structured `ConversionFailed` diagnostic over
-the token's byte range instead of panicking:
+Use `try_transform` for user-supplied numbers. An overflowing `u8` returns
+`ConversionFailed` with the entire token's byte range.
 
 ```rust
-let errors = grammar::parse("256").expect_err("u8 overflow fails");
+use adze::errors::ParseErrorReason;
+use adze_cookbook::fallible;
+
+let errors = fallible::parse("256").expect_err("u8 overflow fails");
 assert!(matches!(errors[0].reason, ParseErrorReason::ConversionFailed(_)));
 assert_eq!(errors[0].byte_span(), 0..3);
 ```
@@ -131,31 +160,33 @@ The tested recipes live in the `examples/cookbook` crate.
 
 ## Document Tooling Path
 
-Use `parse_document()` when building tools instead of only typed semantic
-values:
+Use one `AdzeDocument` for syntax, diagnostics and typed values.
 
 ```rust
-let document = grammar::parse_document("1+2*3").expect("document parses recoverably");
-let root = grammar::syntax::source_file(&document)?;
-let ast: grammar::Expr = document.ast()?;
-```
+use adze::document::SyntaxNode;
+use adze_example::fielded_precedence_typed_cst_contract::grammar::{self, Expr};
 
-This keeps typed AST, typed CST, diagnostics, and serialized projections tied to
-one `AdzeDocument`.
+let document = grammar::parse_document("1+2*3").expect("document");
+let root = grammar::syntax::source_file(&document).expect("typed root");
+assert_eq!(root.text(), Some("1+2*3"));
+let ast: Expr = document.ast().expect("clean input");
+assert!(matches!(ast, Expr::Add { .. }));
+```
 
 ## Clean Versus Recovered Documents
 
-`AdzeDocument::outcome()` reports the parse outcome explicitly:
-`ParseOutcome::Complete`, `ParseOutcome::Recovered`, or
-`ParseOutcome::Failed`. A recovered document keeps a trustworthy selected
-tree alongside its diagnostics; a failed document has diagnostics but no
-trustworthy tree content (only a synthetic error/missing placeholder), so
-it must not be treated as a recovered parse.
+Check `document.outcome()` even when `parse_document` returns `Ok`.
+
+- `Complete` means the syntax parsed cleanly. A conversion can still fail.
+- `Recovered` keeps a usable selected tree alongside diagnostics.
+- `Failed` can carry a synthetic error or missing node. Display the
+  diagnostics and avoid using that placeholder as a value.
 
 ```rust
 use adze::document::ParseOutcome;
+use adze_example::{fielded_precedence_typed_cst_contract::grammar, object_like_contract};
 
-let clean = grammar::parse_document("1+2*3").expect("document parses recoverably");
+let clean = grammar::parse_document("1+2*3").expect("clean document");
 assert_eq!(clean.outcome(), ParseOutcome::Complete);
 assert!(clean.diagnostics().is_empty());
 assert!(!clean.tree().has_errors());
@@ -165,12 +196,13 @@ assert_eq!(
     Some("1+2*3")
 );
 
-// "{ answer: 42, }" (object-like grammar) recovers with a real tree:
-// assert_eq!(recovered.outcome(), ParseOutcome::Recovered);
+let recovered = object_like_contract::grammar::parse_document("{ answer: 42, }")
+    .expect("document with a recoverable error");
+assert_eq!(recovered.outcome(), ParseOutcome::Recovered);
+assert!(!recovered.diagnostics().is_empty());
 
-// "1 +" in the fielded grammar retains only a synthetic missing node, so
-// its outcome is Failed, not Recovered:
-let failed = grammar::parse_document("1 +").expect("document parses recoverably");
+// This grammar retains only a synthetic missing node for "1 +".
+let failed = grammar::parse_document("1 +").expect("document with a missing operand");
 assert_eq!(failed.outcome(), ParseOutcome::Failed);
 assert!(!failed.diagnostics().is_empty());
 ```
@@ -182,14 +214,20 @@ object-like grammar for the recovered case.
 
 ## Typed CST Fields On The Document
 
-Generic field edges and the typed AST describe the same fields, so tools can
-stay on the document instead of re-parsing:
+The fielded expression grammar places the `Expr_Add` variant inside `Expr`.
+Once you reach the variant, look up the operands by their field names.
 
 ```rust
-let document = grammar::parse_document("1+2").expect("document parses recoverably");
-let add = find_kind(document.tree().root(), "Expr_Add")?;
-let left = add.edge_by_field_name("left")?.child()?;
+use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+let document = grammar::parse_document("1+2").expect("document");
+let expr = document.tree().root().child(0).expect("expression");
+let add = expr.child(0).expect("expression variant");
+assert_eq!(add.kind_name(), Some("Expr_Add"));
+let left = add.child_by_field_name("left").expect("left operand");
+let right = add.child_by_field_name("right").expect("right operand");
 assert_eq!(left.utf8_text().ok(), Some("1"));
+assert_eq!(right.utf8_text().ok(), Some("2"));
 ```
 
 The tested recipe compares the `left`/`right` field-edge text with the typed
@@ -197,45 +235,50 @@ The tested recipe compares the `left`/`right` field-edge text with the typed
 
 ## Document JSON Projection
 
-With the `serialization` feature, the document JSON carries the pinned
-experimental schema id:
+Enable `serialization` to inspect the schema ID in the document JSON.
 
 ```rust
+use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+let document = grammar::parse_document("1+2").expect("document");
 let json = document.to_json_value();
 assert_eq!(json["schema"].as_str(), Some(adze::document::ADZE_DOCUMENT_JSON_SCHEMA));
 ```
 
-The schema id is `adze.document.v1`. Treat the projection as experimental:
-the id is pinned, the full payload shape is not a Stable contract.
+The schema ID is `adze.document.v1`. The full payload shape is Experimental.
 
 ## Diagnostics
 
-Bad input should produce structured parse facts when the parser can still build
-a trustworthy document:
+For a missing operand at the end of the input, the diagnostic has a zero-width byte range.
 
 ```rust
-let document = grammar::parse_document("1 +").expect("document parses recoverably");
-let diagnostic = &document.diagnostics()[0];
+use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+let document = grammar::parse_document("1 +").expect("document");
+let diagnostic = document.diagnostics().first().expect("missing operand");
 assert_eq!(diagnostic.byte_span(), 3..3);
 ```
 
-The stable contract is the structured span and expected-token data. Diagnostic
-wording is still not frozen.
+Check the structured span and expected tokens in your tests. The diagnostics
+API is Stabilizing and the wording can change.
 
 For a runnable example that prints source excerpts, multibyte spans, GLR bad
 input diagnostics, and document JSON diagnostic bytes:
 
 ```bash
-cargo run -p adze --features "pure-rust,glr,serialization" --example diagnostics_recovery
+cargo run --locked -p adze --features "pure-rust,glr,serialization" --example diagnostics_recovery
 ```
 
 ## GLR Ambiguity
 
-Use GLR grammars when the language is genuinely ambiguous:
+Here both groupings of `1 + 2 + 3` are possible. Check how many alternatives the document retains.
 
 ```rust
-let document = grammar::parse_document("1 + 2 + 3").expect("document parses recoverably");
-let ambiguities = document.ambiguities();
+use adze_example::ambiguous_expr::grammar;
+
+let document = grammar::parse_document("1 + 2 + 3").expect("document");
+let ambiguity = document.ambiguities().first().expect("two groupings");
+assert!(ambiguity.alternatives.len() > 1);
 ```
 
 Tree-sitter-compatible output exposes the selected tree. Native Adze APIs expose
@@ -245,22 +288,21 @@ For a runnable example that prints the selected typed AST, document root,
 ambiguity summary, retained alternatives, and bad-input diagnostics:
 
 ```bash
-cargo run -p adze --features "pure-rust,glr" --example glr_ambiguity
+cargo run --locked -p adze --features "pure-rust,glr" --example glr_ambiguity
 ```
 
 ## Tree-Sitter-Compatible Selected Tree
 
-Use the compatibility adapter when an editor or ecosystem tool expects
-Tree-sitter-shaped traversal:
+For an editor that expects Tree-sitter traversal, use the compatibility adapter.
 
 ```rust
 let mut parser = adze::ts_compat::Parser::new();
-parser.set_language(adze_example::ts_langs::arithmetic())?;
-let tree = parser.parse("1-2", None)?;
-let root = tree.root_node();
+parser.set_language(adze_example::ts_langs::arithmetic()).expect("language");
+let tree = parser.parse("1-2", None).expect("selected tree");
+assert_eq!(tree.root_node().kind(), "source_file");
 ```
 
-This is a selected-tree subset. It does not claim full Tree-sitter parity.
+The adapter exposes the selected tree. See [support tiers](../status/SUPPORT_TIERS.md) for the compatibility subset.
 
 ## Query Captures
 
@@ -310,50 +352,41 @@ External scanners remain an advanced integration surface. Use
 do not treat scanner examples as Stable unless their support-tier row lists a
 proof command.
 
-## Not Yet Promoted
+## Recipe limits
 
-These shapes have no exact-value cookbook proof yet. They stay out of the
-recipes above until a fixture proves them; the generated-grammar matrix in
-[GENERATED_GRAMMAR_FEATURE_MATRIX](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
-tracks the same gaps.
-
-| Shape | Blocker |
-| --- | --- |
-| Comma-separated multi-item lists | The `examples/cookbook` crate proves identifier cells. Quoting and escaping need a separate recipe. |
-| Word-leaf byte spans | The `words` example returns a plain `String`. It proves the value and keyword boundary but carries no identifier span. |
-| Optional and repeated fields | `Vec` repetition proved by `examples/cookbook`; skipping `Option<Struct>` mis-generates the continuation (`{ a: x, b: y }` fails where the trailing clause is present-tense fine), so `Option` stays unproved |
-| Fallible numeric transforms | Proved by `examples/cookbook` (`cookbook_fallible_*`); matrix row now has a cookbook recipe |
-| General regex leaf patterns | The pure Rust lexer supports a subset that includes [ASCII classes](../../tablegen/README.md#generated-ascii-character-classes). Unsupported patterns [fail during generation](diagnostics-and-recovery.md#lexer-errors-during-generation). |
-| Empty delimited lists | `non_empty = false` with `#[adze::delimited]` still requires an element (`tags: []` fails); use `non_empty = true` until proved |
-| Comment extras | The [generated lexer tests](../../tablegen/tests/generated_lexer.rs) cover `#[^\r\n]*`. The configuration recipe skips whitespace only. |
-| Performance claims | No cookbook speed claims; see [perf baselines](../perf/baselines.md) for how performance receipts are produced |
+- The CSV grammar accepts identifier cells. Quoting, escapes and embedded
+  commas require additional rules.
+- The `words` example returns a plain `String`. Use a `Spanned<T>` field
+  when you also need source positions, as in the [CSV example](../../example/src/csv_list.rs).
+- The pure Rust lexer supports a subset of regex syntax, including
+  [ASCII classes](../../tablegen/README.md#generated-ascii-character-classes).
+  Patterns such as `[0-9a-f]+(-[0-9a-f]+)*`
+  [fail during generation](diagnostics-and-recovery.md#lexer-errors-during-generation).
+- See the [generated grammar matrix](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
+  for the tested shapes and [performance baselines](../perf/baselines.md)
+  for the measurement process. These examples make no speed claims.
 
 ## Proof
 
-The tested cookbook proof is:
+Run the [cookbook library](../../examples/cookbook/src/lib.rs) and both
+runnable examples. The library has 19 tests by default and 20 with
+`serialization`. Each example has two tests.
 
 ```bash
-cargo test -p adze --features "pure-rust,glr,ts-compat" --test cookbook cookbook -- --nocapture
-cargo test -p adze --features "pure-rust,glr,ts-compat,serialization" --test cookbook cookbook -- --nocapture
-cargo run -p adze --features "pure-rust,glr" --example glr_ambiguity
-cargo run -p adze --features query --example query_highlighting
-cargo run -p adze --features "pure-rust,glr,serialization" --example diagnostics_recovery
-```
-
-Expected counts: at least 6 tests pass without `serialization`, at least 7
-with it (the JSON projection recipe is feature-gated).
-
-The `examples/cookbook` crate proof is:
-
-```bash
-cargo test --manifest-path examples/cookbook/Cargo.toml -- --test-threads=1 --nocapture
-cargo test --manifest-path examples/cookbook/Cargo.toml --features serialization -- --test-threads=1 --nocapture
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib --features serialization
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --example config
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
 ```
 
-The library runs 15 tests by default and 16 with `serialization` (including
-the document JSON projection). The `query` example runs two tests over
-generated CSV documents, including malformed input. The crate is a
-standalone workspace-detached package (same pattern as `test-example/`),
-so these commands run from the checkout without touching workspace
-manifests.
+For the workspace and retry-policy checks, run the commands below.
+The runtime cookbook covers six cases plus one JSON projection when
+`serialization` is enabled. The matrix checks exact values and ranges.
+The retry-policy suite checks nine contracts.
+
+```bash
+cargo test --locked -p adze --features pure-rust,glr,ts-compat --test cookbook
+cargo test --locked -p adze --features pure-rust,glr,ts-compat,serialization --test cookbook
+cargo test --locked -p adze --features pure-rust --test generated_grammar_matrix
+cargo test --locked --manifest-path samples/config-dsl/Cargo.toml --test contract
+```
