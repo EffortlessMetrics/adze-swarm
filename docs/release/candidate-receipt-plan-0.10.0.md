@@ -191,7 +191,7 @@ cases and still exit successfully. Retain the oracle output including SHA-256.
 
 ```bash
 filter='^arithmetic_parsing/parse/(small|medium|large)$'
-cargo test --locked -p adze-benchmarks --bench glr_performance_real -- --test "$filter"
+cargo test --locked --release -p adze-benchmarks --bench glr_performance_real -- --test "$filter"
 ```
 
 Only for an authorized measurement on one named fixed machine, in the same
