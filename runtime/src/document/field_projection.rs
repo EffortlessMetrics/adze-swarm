@@ -4,7 +4,7 @@
 //! several alternatives is matched to exactly one of them by the selected
 //! children's identities; a node matching none, or more than one, is reported
 //! as `Incomplete` instead of borrowing another alternative's targets.
-use super::{AdzeDocument, NodeId, ParseOutcome};
+use super::{AdzeDocument, AdzeNode, NodeId, ParseOutcome};
 use crate::generated_schema::GeneratedFieldProjectionV1;
 use adze_tablegen::field_projection::{
     FieldOccurrence, OptionalCarrier, OwnerAlternative, OwnerProjection, RepeatCarrier,
@@ -189,6 +189,7 @@ impl AdzeDocument {
         direct_certified: bool,
         incomplete_owners: &BTreeSet<adze_ir::SymbolId>,
     ) {
+        let programs: Programs<'_> = owners.iter().map(|owner| (owner.owner, owner)).collect();
         let mut index = ProjectionIndex {
             available: true,
             fields: BTreeMap::new(),
@@ -215,9 +216,8 @@ impl AdzeDocument {
             // fail closed as explicit Incomplete; every other owner with
             // no admitted program stays facts-only Unavailable (the
             // downstream transitive-target contract relies on that split).
-            let result = owners
-                .iter()
-                .find(|owner| owner.owner == record.grammar_id())
+            let result = programs
+                .get(&record.grammar_id())
                 .ok_or_else(|| {
                     if incomplete_owners.contains(&record.grammar_id()) {
                         FieldProjectionError::Incomplete { node }
@@ -225,7 +225,7 @@ impl AdzeDocument {
                         FieldProjectionError::Unavailable { node }
                     }
                 })
-                .and_then(|owner| project_owner(self, node, owner, direct_certified));
+                .and_then(|owner| project_owner(self, node, owner, direct_certified, &programs));
             index.fields.insert(node, result);
         }
         std::sync::Arc::make_mut(&mut self.snapshot).projection = index;
@@ -321,13 +321,53 @@ fn check_node(
     Ok(())
 }
 
+type Programs<'a> = BTreeMap<adze_ir::SymbolId, &'a OwnerProjection>;
+
+fn single_rule<'a>(
+    programs: &Programs<'a>,
+    helper: adze_ir::SymbolId,
+) -> Option<&'a OwnerAlternative> {
+    let [rule] = programs.get(&helper)?.alternatives.as_slice() else {
+        return None;
+    };
+    Some(rule)
+}
+
+/// RHS positions exclude extras, but a missing child must fail the path.
+fn rhs_children<'doc>(node: AdzeNode<'doc>) -> Option<Vec<AdzeNode<'doc>>> {
+    node.child_edges()
+        .map(|edge| edge.child())
+        .filter(|child| child.is_none_or(|node| !node.is_extra()))
+        .collect()
+}
+
+/// Match the complete set of observed FIELD edges, including their positions.
+/// An occurrence allowed only by a sibling alternative cannot be borrowed here.
+fn direct_bindings_match(rule: &OwnerAlternative, children: &[AdzeNode<'_>]) -> bool {
+    let count = children
+        .iter()
+        .filter(|child| child.field_name().is_some())
+        .count();
+    count == rule.fields.len()
+        && rule.fields.iter().all(|field| {
+            children.get(field.position).is_some_and(|child| {
+                child.field_name() == Some(field.name.as_str())
+                    && child.grammar_id() == field.target
+            })
+        })
+}
+
 /// Whether one prepared alternative describes these selected children.
 ///
 /// Identity is compared position by position. The only admitted substitutions
 /// are the two producer-recorded unary elisions: an optional carrier reduced to
 /// its present child, and a hidden wrapper whose single leaf is spliced into the
 /// owner. Both are declared by the alternative itself, never inferred here.
-fn alternative_matches(alternative: &OwnerAlternative, children: &[super::AdzeNode<'_>]) -> bool {
+fn alternative_matches(
+    alternative: &OwnerAlternative,
+    children: &[AdzeNode<'_>],
+    programs: &Programs<'_>,
+) -> bool {
     alternative.rhs.len() == children.len()
         && alternative
             .rhs
@@ -343,10 +383,12 @@ fn alternative_matches(alternative: &OwnerAlternative, children: &[super::AdzeNo
                                 .optional
                                 .as_ref()
                                 .is_some_and(|optional| optional.helper == *expected)
-                                || field
-                                    .transparent
-                                    .as_ref()
-                                    .is_some_and(|transparent| transparent.helper == *expected))
+                                || field.transparent.as_ref().is_some_and(|transparent| {
+                                    transparent.helper == *expected
+                                        && transparent.position == 0
+                                        && single_rule(programs, *expected)
+                                            .is_some_and(|rule| rule.rhs == [field.target])
+                                }))
                     })
             })
 }
@@ -357,11 +399,12 @@ fn alternative_matches(alternative: &OwnerAlternative, children: &[super::AdzeNo
 /// alternative for this node never falls back to another alternative's targets.
 fn alternative_for<'projection, 'doc>(
     owner: &'projection OwnerProjection,
-    children: &[super::AdzeNode<'doc>],
+    children: &[AdzeNode<'doc>],
+    programs: &Programs<'_>,
 ) -> Option<&'projection OwnerAlternative> {
     let mut found = None;
     for alternative in &owner.alternatives {
-        if !alternative_matches(alternative, children) {
+        if !alternative_matches(alternative, children, programs) {
             continue;
         }
         if found.is_some() {
@@ -377,20 +420,14 @@ fn project_owner(
     id: NodeId,
     owner: &OwnerProjection,
     direct_certified: bool,
+    programs: &Programs<'_>,
 ) -> Result<BTreeMap<String, Vec<NodeId>>, FieldProjectionError> {
     let incomplete = || FieldProjectionError::Incomplete { node: id };
     if document.outcome() != ParseOutcome::Complete {
         return Err(incomplete());
     }
     let node = document.tree().node(id).ok_or_else(incomplete)?;
-    let children = node
-        .child_edges()
-        .map(|edge| edge.child().ok_or_else(incomplete))
-        .collect::<Result<Vec<_>, _>>()?;
-    let children: Vec<_> = children
-        .into_iter()
-        .filter(|child| !child.is_extra())
-        .collect();
+    let children = rhs_children(node).ok_or_else(incomplete)?;
     // The owner's alternatives are identity-bearing: with several prepared
     // alternatives exactly one may describe these children. A single
     // alternative keeps the historical positional-and-semantic order, so the
@@ -398,93 +435,47 @@ fn project_owner(
     let alternative = if owner.alternatives.len() == 1 {
         &owner.alternatives[0]
     } else {
-        alternative_for(owner, &children).ok_or_else(incomplete)?
+        alternative_for(owner, &children, programs).ok_or_else(incomplete)?
     };
+    // A declared field omitted by this alternative is empty. Use the complete
+    // admitted program for the keys so a facts-only field still fails closed.
+    let mut fields: BTreeMap<String, Vec<NodeId>> = owner
+        .alternatives
+        .iter()
+        .flat_map(|alternative| &alternative.fields)
+        .map(|field| (field.name.clone(), Vec::new()))
+        .collect();
     if direct_certified
         && alternative.fields.iter().all(|field| {
             field.optional.is_none() && field.repeat.is_none() && field.transparent.is_none()
         })
     {
-        // Revision 2 certifies direct FIELD occurrences only for these admitted
-        // single-rule, leaf-RHS owners. Do not search descendants or infer
-        // transparency from names. Preserve every actual NodeId for diagnostics.
-        let mut fields: BTreeMap<String, Vec<NodeId>> = alternative
-            .fields
-            .iter()
-            .map(|field| (field.name.clone(), Vec::new()))
-            .collect();
-        for edge in node.child_edges() {
-            let child = edge.child().ok_or_else(incomplete)?;
-            if child.is_extra() {
-                continue;
-            }
+        // Observe actual FIELD edges first to preserve WrongTarget,
+        // MissingRequired and TooMany diagnostics, even on malformed trees.
+        for child in &children {
             if child.is_error() || child.is_missing() {
                 return Err(incomplete());
             }
-            if let Some(name) = edge.field_name() {
-                let targets = fields.get_mut(name).ok_or_else(incomplete)?;
-                targets.push(child.node_id());
+            if let Some(name) = child.field_name() {
+                fields
+                    .get_mut(name)
+                    .ok_or_else(incomplete)?
+                    .push(child.node_id());
             }
         }
         validate_observed_fields(document, id, &fields)?;
-        // Semantic errors take precedence above; a valid grant alone does not
-        // establish a positional producer path for checked typed handles.
-        if children.len() != alternative.rhs.len()
-            || children
-                .iter()
-                .zip(&alternative.rhs)
-                .any(|(child, expected)| child.grammar_id() != *expected)
+        if !alternative_matches(alternative, &children, programs)
+            || !direct_bindings_match(alternative, &children)
         {
             return Err(incomplete());
-        }
-        for field in &alternative.fields {
-            if node
-                .child_edges()
-                .filter(|edge| edge.child().is_some_and(|child| !child.is_extra()))
-                .nth(field.position)
-                .and_then(|edge| edge.field_name())
-                != Some(field.name.as_str())
-                // The observed edge is validated against the shared facts
-                // above; the declared per-alternative target must also name
-                // the selected child, so a stale or cross-alternative target
-                // never projects as this alternative's field.
-                || children
-                    .get(field.position)
-                    .is_none_or(|child| child.grammar_id() != field.target)
-            {
-                return Err(incomplete());
-            }
         }
         return Ok(fields);
     }
-    if children.len() != alternative.rhs.len() {
+    if !alternative_matches(alternative, &children, programs) {
         return Err(incomplete());
     }
-    // Every slot must match its declared original identity or the explicitly
-    // sanctioned unary elision of the optional or hidden-wrapper carrier in
-    // that exact slot.
-    for (position, child) in children.iter().enumerate() {
-        let expected = alternative.rhs[position];
-        if child.grammar_id() != expected
-            && !alternative.fields.iter().any(|field| {
-                field.position == position
-                    && child.grammar_id() == field.target
-                    && (field
-                        .optional
-                        .as_ref()
-                        .is_some_and(|optional| optional.helper == expected)
-                        || field
-                            .transparent
-                            .as_ref()
-                            .is_some_and(|transparent| transparent.helper == expected))
-            })
-        {
-            return Err(incomplete());
-        }
-    }
-    let mut fields: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
     for field in &alternative.fields {
-        let targets = fields.entry(field.name.to_owned()).or_default();
+        let targets = fields.get_mut(&field.name).ok_or_else(incomplete)?;
         let selected = children.get(field.position).ok_or_else(incomplete)?;
         if let Some(repeat) = field.repeat.as_ref() {
             // Zero occurrences is the empty carrier alone: it contributes no
@@ -532,14 +523,7 @@ fn project_owner(
                 if carrier.grammar_id() != repeat.helper && !is_entry {
                     return Err(incomplete());
                 }
-                let carrier_children = carrier
-                    .child_edges()
-                    .map(|edge| edge.child().ok_or_else(incomplete))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let carrier_children: Vec<_> = carrier_children
-                    .into_iter()
-                    .filter(|child| !child.is_extra())
-                    .collect();
+                let carrier_children = rhs_children(carrier).ok_or_else(incomplete)?;
                 if carrier_children
                     .iter()
                     .any(|child| child.is_error() || child.is_missing())
@@ -580,14 +564,7 @@ fn project_owner(
             }
         } else if let Some(optional) = field.optional.as_ref() {
             if selected.grammar_id() == optional.helper {
-                let selected_children = selected
-                    .child_edges()
-                    .map(|edge| edge.child().ok_or_else(incomplete))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let selected_children: Vec<_> = selected_children
-                    .into_iter()
-                    .filter(|child| !child.is_extra())
-                    .collect();
+                let selected_children = rhs_children(*selected).ok_or_else(incomplete)?;
                 match selected_children.as_slice() {
                     [] => {}
                     [child] if child.grammar_id() == field.target => targets.push(child.node_id()),
@@ -599,33 +576,39 @@ fn project_owner(
                 return Err(incomplete());
             }
         } else if let Some(transparent) = field.transparent.as_ref() {
-            // The producer recorded one hidden wrapper at this slot. Either the
-            // wrapper is still selected (descend through its single recorded
-            // inner slot) or the wrapper's own child was spliced directly into
-            // the owner; both name the declared target and nothing else.
+            let helper = single_rule(programs, transparent.helper).ok_or_else(incomplete)?;
+            let name = Some(field.name.as_str());
             if selected.grammar_id() == transparent.helper {
-                let wrapper_children = selected
-                    .child_edges()
-                    .map(|edge| edge.child().ok_or_else(incomplete))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let wrapper_children: Vec<_> = wrapper_children
-                    .into_iter()
-                    .filter(|child| !child.is_extra())
-                    .collect();
-                if wrapper_children
-                    .iter()
-                    .any(|child| child.is_error() || child.is_missing())
+                let wrapper_children = rhs_children(*selected).ok_or_else(incomplete)?;
+                if wrapper_children.len() != helper.rhs.len()
+                    || !direct_bindings_match(helper, &wrapper_children)
+                    || wrapper_children
+                        .iter()
+                        .zip(&helper.rhs)
+                        .any(|(child, expected)| {
+                            child.grammar_id() != *expected
+                                || child.is_error()
+                                || child.is_missing()
+                        })
                 {
                     return Err(incomplete());
                 }
                 let inner = wrapper_children
                     .get(transparent.position)
                     .ok_or_else(incomplete)?;
-                if inner.grammar_id() != field.target {
+                // For an outer binding the edge leads to the unfielded
+                // wrapper. A hoisted binding belongs to the inner edge.
+                // Equal token kinds in another slot do not certify either.
+                let binding_matches = if helper.fields.is_empty() {
+                    selected.field_name() == name && inner.field_name().is_none()
+                } else {
+                    selected.field_name().is_none() && inner.field_name() == name
+                };
+                if !binding_matches || inner.grammar_id() != field.target {
                     return Err(incomplete());
                 }
                 targets.push(inner.node_id());
-            } else if selected.grammar_id() == field.target {
+            } else if selected.grammar_id() == field.target && selected.field_name() == name {
                 targets.push(selected.node_id());
             } else {
                 return Err(incomplete());
@@ -869,6 +852,18 @@ mod tests {
             .expect("node exists")
     }
 
+    fn run_plan(
+        document: &AdzeDocument,
+        node: NodeId,
+        plan: &OwnerProjection,
+        direct: bool,
+        grammar: &Grammar,
+    ) -> Result<BTreeMap<String, Vec<NodeId>>, FieldProjectionError> {
+        let owners = adze_tablegen::field_projection::for_grammar(grammar);
+        let programs = owners.iter().map(|owner| (owner.owner, owner)).collect();
+        project_owner(document, node, plan, direct, &programs)
+    }
+
     fn plan_for(grammar: &Grammar, owner: SymbolId) -> OwnerProjection {
         adze_tablegen::field_projection::for_grammar(grammar)
             .into_iter()
@@ -915,15 +910,30 @@ mod tests {
         // The number alternative must not project the word target.
         plan.alternatives[0].fields[0].target = SymbolId(2);
         assert_eq!(
-            project_owner(&document, payload, &plan, true),
+            run_plan(&document, payload, &plan, true, &grammar),
             Err(FieldProjectionError::Incomplete { node: payload }),
             "a wrong per-alternative target must still fail"
         );
         // The same refuses without the direct-certified shortcut.
         assert_eq!(
-            project_owner(&document, payload, &plan, false),
+            run_plan(&document, payload, &plan, false, &grammar),
             Err(FieldProjectionError::Incomplete { node: payload })
         );
+    }
+
+    #[test]
+    fn test_zero_or_multiple_matching_alternatives_are_incomplete() {
+        let grammar = direct_grammar();
+        let mut plan = plan_for(&grammar, SymbolId(11));
+        plan.alternatives[1] = plan.alternatives[0].clone();
+        for (source, token) in [("7", 1), ("x", 2)] {
+            let document = flat_document(&grammar, source, SymbolId(token));
+            let payload = node_with_id(&document, SymbolId(11));
+            assert_eq!(
+                run_plan(&document, payload, &plan, true, &grammar),
+                Err(FieldProjectionError::Incomplete { node: payload }),
+            );
+        }
     }
 
     #[test]
@@ -937,7 +947,7 @@ mod tests {
         // projecting the number target.
         plan.alternatives.remove(1);
         assert_eq!(
-            project_owner(&document, payload, &plan, true),
+            run_plan(&document, payload, &plan, true, &grammar),
             Err(FieldProjectionError::Incomplete { node: payload }),
             "a stale alternative list must refuse the owner"
         );
@@ -1008,14 +1018,14 @@ mod tests {
             .unwrap()
             .position = 1;
         assert_eq!(
-            project_owner(&document, payload, &plan, true),
+            run_plan(&document, payload, &plan, true, &grammar),
             Err(FieldProjectionError::Incomplete { node: payload })
         );
         // A different target identity is refused too.
         let mut plan = plan_for(&grammar, SymbolId(11));
         plan.alternatives[0].fields[0].target = SymbolId(2);
         assert_eq!(
-            project_owner(&document, payload, &plan, true),
+            run_plan(&document, payload, &plan, true, &grammar),
             Err(FieldProjectionError::Incomplete { node: payload })
         );
     }

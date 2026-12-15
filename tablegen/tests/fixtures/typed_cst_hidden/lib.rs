@@ -325,3 +325,64 @@ mod external_field_consumer {
         assert!(absent.is_empty());
     }
 }
+
+#[cfg(test)]
+pub mod variants {
+    use adze::document::{ParseOutcome, SyntaxNode};
+    use adze::generated_schema::GeneratedSchemaError;
+    const GRAMMAR_NAME: &str = "schema_hidden_variants";
+    include!(concat!(env!("OUT_DIR"), "/variants.rs"));
+
+    #[test]
+    fn test_hoisted_repeated_and_absent_fields() {
+        assert_eq!(LANGUAGE_DESCRIPTOR_V2.validate(), Ok(()));
+        for (source, numbers, words) in [
+            ("7,8,9", vec![("7", 0..1), ("9", 4..5)], vec![]),
+            ("word", vec![], vec!["word"]),
+            ("-", vec![], vec![]),
+        ] {
+            let doc = parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+            let root = syntax::source_file(&doc).unwrap();
+            assert_eq!(doc.validate_fields_strict_at(root.node_id()), Ok(()));
+            assert_eq!(
+                root.value_num()
+                    .iter()
+                    .map(|n| (n.text().unwrap(), n.byte_range().unwrap()))
+                    .collect::<Vec<_>>(),
+                numbers,
+            );
+            assert_eq!(
+                root.value_word()
+                    .iter()
+                    .map(|n| n.text().unwrap())
+                    .collect::<Vec<_>>(),
+                words
+            );
+        }
+    }
+
+    #[test]
+    fn test_reject_stale_or_duplicate_inner_occurrence() {
+        assert_eq!(LANGUAGE_DESCRIPTOR_V2.validate(), Ok(()));
+        for stale_slot in [2, 4] {
+            let mut descriptor = LANGUAGE_DESCRIPTOR_V2;
+            let program = descriptor.field_projection.as_mut().unwrap();
+            let mut owners = program.owners.to_vec();
+            let owner = owners.iter_mut().find(|o| o.owner == 10).unwrap();
+            let mut alternatives = owner.alternatives.to_vec();
+            let numbers = alternatives.iter_mut().find(|a| a.rhs == [11]).unwrap();
+            let mut fields = numbers.fields.to_vec();
+            let carrier = fields[0].transparent.as_mut().unwrap();
+            assert_eq!(carrier.position, 0);
+            carrier.position = stale_slot;
+            numbers.fields = Box::leak(fields.into_boxed_slice());
+            owner.alternatives = Box::leak(alternatives.into_boxed_slice());
+            program.owners = Box::leak(owners.into_boxed_slice());
+            assert_eq!(
+                descriptor.validate(),
+                Err(GeneratedSchemaError::InvalidProjection)
+            );
+        }
+    }
+}

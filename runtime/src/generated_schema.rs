@@ -356,9 +356,16 @@ impl GeneratedLanguageDescriptorV2 {
         }
         let public: std::collections::BTreeSet<_> =
             self.field_schema.public_symbols.iter().copied().collect();
-        let mut owners = std::collections::BTreeSet::new();
         if projection.owners.is_empty() {
             return Ok(());
+        }
+        let owners: std::collections::BTreeMap<_, _> = projection
+            .owners
+            .iter()
+            .map(|owner| (owner.owner, owner))
+            .collect();
+        if owners.len() != projection.owners.len() {
+            return Err(GeneratedSchemaError::InvalidProjection);
         }
         if self.language.rules.is_null() || self.language.rule_count == 0 {
             return Err(GeneratedSchemaError::InvalidProjection);
@@ -383,10 +390,7 @@ impl GeneratedLanguageDescriptorV2 {
                 .collect::<Vec<_>>()
         };
         for owner in projection.owners {
-            if !public.contains(&owner.owner)
-                || !owners.insert(owner.owner)
-                || owner.alternatives.is_empty()
-            {
+            if !public.contains(&owner.owner) || owner.alternatives.is_empty() {
                 return Err(GeneratedSchemaError::InvalidProjection);
             }
             // The prepared rule list and the declared alternatives must agree
@@ -463,6 +467,18 @@ impl GeneratedLanguageDescriptorV2 {
                 }
             }
             for alternative in owner.alternatives {
+                // In revision 4 multiple fields may share a hidden owner slot,
+                // but each must name a distinct inner edge in source order.
+                if projection.projection_revision == 4
+                    && !alternative.fields.is_sorted_by(|left, right| {
+                        left.position < right.position
+                            || (left.position == right.position
+                                && matches!((left.transparent, right.transparent),
+                                (Some(a), Some(b)) if a.position < b.position))
+                    })
+                {
+                    return Err(GeneratedSchemaError::InvalidProjection);
+                }
                 let mut occurrences = std::collections::BTreeSet::new();
                 for field in alternative.fields {
                     let carrier = match (field.optional, field.repeat, field.transparent) {
@@ -476,7 +492,8 @@ impl GeneratedLanguageDescriptorV2 {
                         _ => return Err(GeneratedSchemaError::InvalidProjection),
                     };
                     if alternative.rhs.get(field.position) != Some(&carrier)
-                        || !occurrences.insert((field.position, field.name))
+                        || (projection.projection_revision < 4
+                            && !occurrences.insert((field.position, field.name)))
                         || !facts.iter().any(|fact| {
                             fact.name == field.name && fact.targets.contains(&field.target)
                         })
@@ -516,14 +533,29 @@ impl GeneratedLanguageDescriptorV2 {
                                     || entry_widths == loop_widths)
                         })
                         || field.transparent.is_some_and(|transparent| {
-                            // The helper's own rule list must be the single
-                            // all-leaf alternative the program claims; the
-                            // inner slot has to exist and stay a real child.
-                            let widths = widths_for(transparent.helper);
+                            // A width alone cannot distinguish two children
+                            // with the same token kind. Check the helper's
+                            // own program, including its declared FIELD site.
+                            let Some([helper]) =
+                                owners.get(&transparent.helper).map(|o| o.alternatives)
+                            else {
+                                return true;
+                            };
                             projection.projection_revision < 4
                                 || transparent.helper == field.target
-                                || widths.len() != 1
-                                || widths[0] <= transparent.position
+                                || transparent.helper == owner.owner
+                                || helper.rhs.get(transparent.position) != Some(&field.target)
+                                || (!helper.fields.is_empty()
+                                    && (alternative.rhs.len() != 1
+                                        || alternative.fields.len() != helper.fields.len()
+                                        || !helper.fields.iter().any(|inner| {
+                                            inner.position == transparent.position
+                                                && inner.name == field.name
+                                                && inner.target == field.target
+                                                && inner.optional.is_none()
+                                                && inner.repeat.is_none()
+                                                && inner.transparent.is_none()
+                                        })))
                         })
                     {
                         return Err(GeneratedSchemaError::InvalidProjection);

@@ -106,9 +106,7 @@ fn hidden_variant_grammar() -> Grammar {
 }
 
 fn parser(grammar: Grammar) -> Parser {
-    let first_follow = FirstFollowSets::compute(&grammar).expect("fixture FIRST/FOLLOW");
-    let table = build_lr1_automaton(&grammar, &first_follow).expect("fixture LR(1) table");
-    let table = with_generated_fields(&grammar, table);
+    let table = table_for(&grammar);
     Parser::new(grammar, table, "multi_alternative_projection".to_string())
 }
 
@@ -279,4 +277,150 @@ fn test_single_alternative_owner_still_projects_positionally() {
     let mut parser = parser(grammar);
     let document = parser.parse_document("7").expect("fixture parses");
     assert_case(&document, "7", "7");
+}
+
+#[test]
+fn test_optional_field_omitted_by_the_selected_alternative_is_empty() {
+    for (mut grammar, binding_owner, alternative) in
+        [(direct_grammar(), 11, 1), (hidden_variant_grammar(), 13, 0)]
+    {
+        grammar.rules.get_mut(&SymbolId(binding_owner)).unwrap()[alternative]
+            .fields
+            .clear();
+        let mut parser = parser(grammar);
+        assert_case(&parser.parse_document("7").unwrap(), "7", "7");
+        let document = parser.parse_document("word").unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        let fact = document
+            .language()
+            .checked_field_semantics(SymbolId(11), "value")
+            .unwrap()
+            .unwrap();
+        assert!(!fact.required && !fact.multiple);
+        assert_eq!(fact.target_kinds, vec![SymbolId(1)]);
+        let id = payload(&document);
+        assert_eq!(document.validate_fields_strict_at(id), Ok(()));
+        assert!(projected_text(&document, id).is_empty());
+    }
+}
+
+fn table_for(grammar: &Grammar) -> ParseTable {
+    let first_follow = FirstFollowSets::compute(grammar).unwrap();
+    with_generated_fields(
+        grammar,
+        build_lr1_automaton(grammar, &first_follow).unwrap(),
+    )
+}
+
+fn assert_incomplete(grammar: Grammar, table: ParseTable, source: &str) {
+    let mut parser = Parser::new(grammar, table, "stale_fields".into());
+    let doc = parser.parse_document(source).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    let id = payload(&doc);
+    let expected = adze::document::FieldProjectionError::Incomplete { node: id };
+    assert_eq!(doc.validate_fields_strict_at(id), Err(expected.clone()));
+    assert_eq!(
+        doc.field_projection_view(id, &["value"]).unwrap_err(),
+        expected
+    );
+}
+
+#[test]
+fn test_extra_binding_allowed_only_in_another_alternative_is_rejected() {
+    // num[value] word  |  word[value] num[value]. The merged owner fact
+    // admits two targets, but the selected number-first rule admits one.
+    let mut grammar = direct_grammar();
+    let rules = grammar.rules.get_mut(&SymbolId(11)).unwrap();
+    rules[0].rhs.push(Symbol::Terminal(SymbolId(2)));
+    rules[1].rhs.push(Symbol::Terminal(SymbolId(1)));
+    rules[1].fields.push((FieldId(1), 1));
+
+    let mut valid = parser(grammar.clone());
+    assert_case(&valid.parse_document("7x").unwrap(), "7x", "7");
+    let doc = valid.parse_document("x7").unwrap();
+    assert_eq!(projected_text(&doc, payload(&doc)), ["x", "7"]);
+
+    let mut table = table_for(&grammar);
+    let number_first = grammar
+        .all_rules_with_ids()
+        .find(|(_, r)| r.lhs == SymbolId(11) && r.rhs[0] == Symbol::Terminal(SymbolId(1)))
+        .unwrap()
+        .0;
+    table.field_map.insert((number_first, 1), 1);
+    assert_incomplete(grammar, table, "7x");
+}
+
+#[test]
+fn test_hoisted_binding_requires_the_inner_field_edge() {
+    let grammar = hidden_variant_grammar();
+    let mut table = table_for(&grammar);
+    assert!(!table.field_map.is_empty());
+    table.field_map.clear();
+    assert_incomplete(grammar, table, "7");
+}
+
+#[test]
+fn test_hidden_rule_rejects_an_undeclared_inner_binding() {
+    let mut grammar = hidden_variant_grammar();
+    let rule = &mut grammar.rules.get_mut(&SymbolId(12)).unwrap()[0];
+    rule.rhs.push(Symbol::Terminal(SymbolId(2)));
+    let mut table = table_for(&grammar);
+    let hidden = grammar
+        .all_rules_with_ids()
+        .find(|(_, r)| r.lhs == SymbolId(12))
+        .unwrap()
+        .0;
+    table.field_map.insert((hidden, 1), 1);
+    assert_incomplete(grammar, table, "7x");
+}
+
+#[test]
+fn test_outer_field_over_unfielded_hidden_wrapper_keeps_the_outer_binding() {
+    let mut grammar = hidden_variant_grammar();
+    for id in [12, 13] {
+        grammar.rules.get_mut(&SymbolId(id)).unwrap()[0]
+            .fields
+            .clear();
+    }
+    for rule in grammar.rules.get_mut(&SymbolId(11)).unwrap() {
+        rule.fields.push((FieldId(1), 0));
+    }
+    let mut valid = parser(grammar.clone());
+    assert_case(&valid.parse_document("7").unwrap(), "7", "7");
+    let mut table = table_for(&grammar);
+    table.field_map.clear();
+    assert_incomplete(grammar, table, "7");
+}
+
+#[test]
+fn test_hoisted_bindings_use_inner_slot_order() {
+    let mut grammar = hidden_variant_grammar();
+    let rule = &mut grammar.rules.get_mut(&SymbolId(12)).unwrap()[0];
+    rule.rhs.push(Symbol::Terminal(SymbolId(2)));
+    rule.fields.insert(0, (FieldId(1), 1));
+    let doc = parser(grammar).parse_document("7x").unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    assert_eq!(projected_text(&doc, payload(&doc)), ["7", "x"]);
+}
+
+#[test]
+fn test_multi_child_hidden_rule_does_not_shadow_a_direct_unary_alternative() {
+    // Payload -> num[value] | _Word, _Word -> word num[value]. A single
+    // selected number cannot be an elision of a two-child helper.
+    let mut grammar = hidden_variant_grammar();
+    grammar.rules.get_mut(&SymbolId(11)).unwrap()[0] = rule(
+        11,
+        vec![Symbol::Terminal(SymbolId(1))],
+        vec![(FieldId(1), 0)],
+        1,
+    );
+    grammar.rules.get_mut(&SymbolId(13)).unwrap()[0] = rule(
+        13,
+        vec![Symbol::Terminal(SymbolId(2)), Symbol::Terminal(SymbolId(1))],
+        vec![(FieldId(1), 1)],
+        12,
+    );
+    let mut parser = parser(grammar);
+    assert_case(&parser.parse_document("7").unwrap(), "7", "7");
+    assert_case(&parser.parse_document("x7").unwrap(), "x7", "7");
 }

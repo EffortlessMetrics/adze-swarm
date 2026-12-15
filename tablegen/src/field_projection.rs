@@ -88,11 +88,9 @@ pub struct RepeatCarrier {
 }
 /// Explicit producer-sanctioned pass-through through one hidden helper rule.
 ///
-/// The owner slot holds `helper`; that helper has exactly one alternative whose
-/// right-hand side is all leaves and carries no bindings of its own, so the
-/// declared target is the leaf at `position` inside it. The helper is admitted
-/// only when a prepared origin or its hidden rule name makes the transition
-/// explicit; a shape-only guess is never enough.
+/// The owner slot holds `helper`, a hidden rule with one all-leaf alternative.
+/// A field on the owner can pass through an unfielded helper. Fields declared
+/// on a hidden variant instead keep their individual inner binding positions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransparentCarrier {
     /// Hidden helper symbol occupying the field's prepared slot.
@@ -151,10 +149,8 @@ fn leaf(symbol: &Symbol) -> Option<SymbolId> {
 pub fn unadmitted_nested_repeat_owners(grammar: &Grammar) -> Vec<SymbolId> {
     let mut denied = Vec::new();
     for (owner, rules) in &grammar.rules {
-        // Any alternative can carry the fielded nested repeat; admission
-        // (`for_grammar`) only certifies single-rule owners, but denial
-        // must not silently downgrade a multi-alternative owner to
-        // facts-only `Unavailable`.
+        // A nested repeat in any alternative denies the entire owner. This
+        // preserves explicit Incomplete on multi-alternative owners too.
         let is_denied = rules.iter().any(|rule| {
             rule.fields.iter().any(|(field, position)| {
                 if !grammar.fields.contains_key(field) {
@@ -414,7 +410,9 @@ fn hoisted_fields(
             }),
         });
     }
-    fields.sort_by_key(|field| field.position);
+    // Every hoisted binding has the same outer position. The helper's RHS,
+    // not the order in which its bindings were registered, orders the targets.
+    fields.sort_by_key(|field| field.transparent.as_ref().map(|inner| inner.position));
     Some(fields)
 }
 
@@ -524,9 +522,14 @@ fn alternative_program(
     for origin in &grammar.optional_field_origins {
         if origin.source_rule.owner == owner && origin.source_rule.alternative == alternative {
             let binding = (origin.field, origin.lowered_rhs_position);
-            if rule.rhs.get(binding.1) == Some(&Symbol::NonTerminal(origin.helper))
-                && !bindings.contains(&binding)
+            // A stale record is a denial, even when the field is also in
+            // rule.fields and another alternative happens to use the helper.
+            if rule.rhs.get(binding.1) != Some(&Symbol::NonTerminal(origin.helper))
+                || !grammar.optional_origins.contains_key(&origin.helper)
             {
+                return None;
+            }
+            if !bindings.contains(&binding) {
                 bindings.push(binding);
             }
         }
@@ -538,9 +541,10 @@ fn alternative_program(
             // left-recursion elimination that entry wraps the loop helper
             // carrying the recursive alternatives, so the slot identity is
             // the entry, not `origin.helper()`.
-            if rule.rhs.get(binding.1) == Some(&Symbol::NonTerminal(origin.entry_helper()))
-                && !bindings.contains(&binding)
-            {
+            if rule.rhs.get(binding.1) != Some(&Symbol::NonTerminal(origin.entry_helper())) {
+                return None;
+            }
+            if !bindings.contains(&binding) {
                 bindings.push(binding);
             }
         }
@@ -679,13 +683,22 @@ fn alternative_program(
             transparent,
         });
     }
-    if fields.is_empty()
-        && rule.rhs.len() == 1
-        && let Some(owner_facts) = facts
-        && let Some(Symbol::NonTerminal(helper)) = rule.rhs.first()
-        && let Some(hoisted) = hoisted_fields(grammar, owner_facts, *helper)
-    {
-        fields = hoisted;
+    // A real hidden binding must either be encoded or deny this owner. An
+    // optional name in the aggregate facts cannot prove this rule omits it.
+    for symbol in &rule.rhs {
+        if let Symbol::NonTerminal(helper) = symbol
+            && hidden_wrapper(grammar, *helper)
+            && !grammar.supertypes.contains(helper)
+            && grammar
+                .rules
+                .get(helper)
+                .is_some_and(|rules| rules.iter().any(|rule| !rule.fields.is_empty()))
+        {
+            if !fields.is_empty() || rule.rhs.len() != 1 {
+                return None;
+            }
+            fields = hoisted_fields(grammar, facts?, *helper)?;
+        }
     }
     Some(OwnerAlternative { rhs, fields })
 }
@@ -1350,6 +1363,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_origin_in_range_but_pointing_at_a_different_alternative_is_stale() {
+        // Both alternatives bind 'value', but only the first uses the optional
+        // carrier. Pointing its origin at the word cannot authorize the owner.
+        let mut grammar = fixture();
+        grammar.rule_names.insert(SymbolId(10), "Payload".into());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![Symbol::Terminal(SymbolId(2))],
+            fields: vec![(FieldId(0), 0)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(3),
+        });
+        let admitted = |grammar: &Grammar| {
+            for_grammar(grammar)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(10))
+        };
+        assert!(admitted(&grammar));
+        grammar.optional_field_origins[0].source_rule.alternative = 1;
+        assert!(!admitted(&grammar));
+    }
+
     /// The enum-variant shape: the owner alternative is one hidden wrapper and
     /// every declared field lives on that wrapper's own all-leaf rule.
     fn hidden_variant_fixture() -> Grammar {
@@ -1454,6 +1491,27 @@ mod tests {
                 .iter()
                 .any(|owner| owner.owner == SymbolId(11)),
             "an alternative whose target cannot be encoded refuses the owner"
+        );
+        // A third, unfielded alternative makes the name optional. The first
+        // variant already covers the other helper's target kind. Matching the
+        // aggregate facts must not disguise that missing projection as absence.
+        grammar.rules.get_mut(&SymbolId(13)).unwrap()[0].rhs[0] = Symbol::Terminal(SymbolId(1));
+        grammar.rules.get_mut(&SymbolId(13)).unwrap()[1].rhs =
+            vec![Symbol::Terminal(SymbolId(1)), Symbol::Terminal(SymbolId(2))];
+        grammar.add_rule(Rule {
+            lhs: SymbolId(11),
+            rhs: vec![Symbol::Terminal(SymbolId(3))],
+            fields: vec![],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(5),
+        });
+        let facts = crate::field_schema::field_semantics_for_grammar(&grammar);
+        assert!(!facts[&SymbolId(11)]["value"].required);
+        assert!(
+            !for_grammar(&grammar)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(11))
         );
     }
 }
