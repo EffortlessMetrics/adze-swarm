@@ -21,24 +21,50 @@ fn continues_setting(source: &str, left: &ParseError, right: &ParseError) -> boo
     let (Some(a), Some(b)) = (character(left), character(right)) else {
         return false;
     };
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
-    (word(a) && (word(b) || matches!(b, '=' | ';'))) || (a == '=' && word(b))
+    let part = |ch: char| !ch.is_whitespace() && !matches!(ch, '=' | ';' | ',' | '[' | ']');
+    (part(a) && (part(b) || matches!(b, '=' | ';'))) || (a == '=' && part(b))
 }
 
-pub(super) fn report(source: &str, errors: &[ParseError]) {
-    if errors.is_empty() {
-        eprintln!("parser returned failure without a diagnostic");
+// Work in Unicode scalar values for display and keep the parser's original
+// byte offsets in every heading.
+fn clip(text: &str, limit: usize) -> (&str, &'static str) {
+    match text.char_indices().nth(limit) {
+        Some((cut, _)) => (&text[..cut], "…"),
+        None => (text, ""),
     }
-    for group in errors.chunk_by(|a, b| continues_setting(source, a, b)) {
-        let first = &group[0];
-        if group.len() == 1 {
-            eprintln!("{}", first.display_with_source(source));
-            continue;
+}
+
+fn report_group(source: &str, group: &[ParseError]) -> bool {
+    const WIDTH: usize = 80;
+    let first = &group[0];
+    let start = first.start;
+    let end = group[group.len() - 1].end;
+    let before = source
+        .get(..start)
+        .and_then(|s| s.rsplit(['\r', '\n']).next())
+        .unwrap_or_default();
+    let after = source
+        .get(start..)
+        .and_then(|s| s.split(['\r', '\n']).next())
+        .unwrap_or_default();
+    let long = before.chars().chain(after.chars()).nth(WIDTH).is_some();
+    if group.len() == 1 && !long {
+        eprintln!("{}", first.display_with_source(source));
+        return false;
+    }
+    let position = first.source_span(source.as_bytes()).start;
+    let text = source.get(start..end).unwrap_or_default();
+    let heading = if group.len() == 1 {
+        if matches!(first.reason, ParseErrorReason::UnexpectedEof) && !first.expected.is_empty() {
+            format!(
+                "{}, expected one of: {}",
+                first.reason,
+                first.expected.join(", ")
+            )
+        } else {
+            first.reason.to_string()
         }
-        let start = first.start;
-        let end = group[group.len() - 1].end;
-        let position = first.source_span(source.as_bytes()).start;
-        let text = &source[start..end];
+    } else {
         // This grammar has no token named "end". It denotes physical EOF.
         let expected = first
             .expected
@@ -49,23 +75,60 @@ pub(super) fn report(source: &str, errors: &[ParseError]) {
             })
             .collect::<Vec<_>>()
             .join(" or ");
+        let (preview, more) = clip(text, 32);
+        let preview = format!("{preview}{more}");
         let count = group.len();
+        format!("unexpected input {preview:?} ({count} characters), expected {expected}")
+    };
+    let (heading, more) = clip(&heading, 120);
+    eprintln!("{heading}{more} at {position} (bytes {start}..{end})");
+
+    let (left, prefix) = match before.char_indices().rev().nth(24) {
+        Some((i, c)) if long => ("…", &before[i + c.len_utf8()..]),
+        _ => ("", before),
+    };
+    let (rest, right) = clip(after, WIDTH - prefix.chars().count());
+    let indent: String = prefix
+        .chars()
+        .map(|ch| if ch == '\t' { '\t' } else { ' ' })
+        .collect();
+    let pad = if left.is_empty() { "" } else { " " };
+    let count = text.chars().take(rest.chars().count()).count().max(1);
+    eprintln!(
+        "{left}{prefix}{rest}{right}\n{pad}{indent}{}",
+        "^".repeat(count)
+    );
+    long || !more.is_empty()
+}
+
+pub(super) fn report(source: &str, errors: &[ParseError]) {
+    if errors.is_empty() {
+        eprintln!("parser returned failure without a diagnostic");
+        return;
+    }
+    // Keep both ends so a long series of distinct failures cannot crowd out
+    // a later setting. Count the native diagnostics, not just the excerpts.
+    const EACH_END: usize = 4;
+    let mut groups = errors.chunk_by(|a, b| continues_setting(source, a, b));
+    let mut shortened = false;
+    for group in groups.by_ref().take(EACH_END) {
+        shortened |= report_group(source, group);
+    }
+    let tail: Vec<_> = groups.by_ref().rev().take(EACH_END).collect();
+    let omitted: usize = groups.map(<[ParseError]>::len).sum();
+    if omitted > 0 {
+        let plural = if omitted == 1 { "" } else { "s" };
+        eprintln!("… {omitted} diagnostic{plural} omitted …");
+    }
+    for group in tail.into_iter().rev() {
+        shortened |= report_group(source, group);
+    }
+    if shortened || omitted > 0 {
+        let count = errors.len();
+        let plural = if count == 1 { "" } else { "s" };
         eprintln!(
-            "unexpected input {text:?} ({count} characters), expected {expected} at {position} (bytes {start}..{end})"
+            "{count} parser diagnostic{plural} in total. Fix the first highlighted input and rerun adze-config-dsl."
         );
-        let prefix = source[..start]
-            .rsplit(['\r', '\n'])
-            .next()
-            .unwrap_or_default();
-        let rest = source[start..]
-            .split(['\r', '\n'])
-            .next()
-            .unwrap_or_default();
-        let indent: String = prefix
-            .chars()
-            .map(|ch| if ch == '\t' { '\t' } else { ' ' })
-            .collect();
-        eprintln!("{prefix}{rest}\n{indent}{}", "^".repeat(count));
     }
 }
 

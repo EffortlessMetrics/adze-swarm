@@ -99,3 +99,85 @@ fn unrelated_failures_keep_the_native_diagnostics_in_order() {
         assert_eq!(reject(source), native, "{source:?}");
     }
 }
+
+#[test]
+fn long_values_and_punctuation_get_bounded_context_and_the_next_setting() {
+    let prefix = "retries=3;targets=[api];";
+    for bad in [
+        format!("backoff={};", "7".repeat(2048)),
+        format!("{};", "?".repeat(1024)),
+        format!("{};", "🤔".repeat(512)),
+    ] {
+        let next = prefix.len() + bad.len();
+        let source = format!("{prefix}{bad}delay=9;");
+        let total = grammar::parse(&source).expect_err("bad settings").len();
+        let stderr = reject(&source);
+        assert!(stderr.len() < 1600, "{} bytes on stderr", stderr.len());
+        assert!(
+            stderr.contains(&format!("{total} parser diagnostics")),
+            "{stderr}"
+        );
+        assert!(stderr.contains("rerun adze-config-dsl"), "{stderr}");
+        assert!(stderr.contains(&format!("(bytes 24..{next})")), "{stderr}");
+        assert!(
+            stderr.contains(&format!("(bytes {next}..{})", source.len())),
+            "{stderr}"
+        );
+        assert!(stderr.contains("\"delay=9;\""), "{stderr}");
+        assert!(stderr.contains("…"), "{stderr}");
+        assert!(
+            stderr.lines().all(|line| line.chars().count() < 160),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn many_independent_errors_keep_first_last_and_the_omitted_count() {
+    let source = format!("retries=3;targets=[api];{}delay=9;", ";".repeat(256));
+    let errors = grammar::parse(&source).expect_err("unexpected delimiters");
+    let stderr = reject(&source);
+    assert!(stderr.len() < 2200, "{} bytes on stderr", stderr.len());
+    assert!(stderr.contains("(bytes 24..25)"), "{stderr}");
+    assert!(stderr.contains("\"delay=9;\""), "{stderr}");
+    assert!(stderr.contains("(bytes 280..288)"), "{stderr}");
+    let shown = stderr
+        .lines()
+        .filter(|line| line.contains("(bytes "))
+        .count();
+    // The last excerpt accounts for all eight characters of delay=9;.
+    let omitted = errors.len() - (shown - 1) - 8;
+    assert!(omitted > 0);
+    assert!(
+        stderr.contains(&format!("{omitted} diagnostics omitted")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("{} parser diagnostics", errors.len())),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_long_single_conversion_or_eof_error_keeps_its_cause_and_range() {
+    for (value, reason, range) in [
+        (
+            format!("{};", "9".repeat(2048)),
+            "leaf conversion failed",
+            "32..2080",
+        ),
+        ("0".repeat(2048), "unexpected end of input", "2080..2080"),
+    ] {
+        let source = format!("retries=3;targets=[api];timeout={value}");
+        let stderr = reject(&source);
+        assert!(stderr.len() < 600, "{} bytes on stderr", stderr.len());
+        assert!(
+            stderr.contains(reason) && stderr.contains(range),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains('^') && stderr.contains("rerun adze-config-dsl"),
+            "{stderr}"
+        );
+    }
+}
