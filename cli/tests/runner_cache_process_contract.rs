@@ -522,6 +522,62 @@ printf '%s\n%s' '{{"protocol":"adze.static-runner","version":2,"operation":"ambi
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn test_late_restore_failure_preserves_captured_runner_diagnostics() {
+    use std::sync::atomic::Ordering;
+
+    // A failed restoration deliberately poisons process-wide signal state.
+    // Keep the injected failure in a separate copy of this one test.
+    const CHILD: &str = "ADZE_TEST_RESTORE_FAILURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = assert_cmd::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_late_restore_failure_preserves_captured_runner_diagnostics",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .timeout(std::time::Duration::from_secs(15))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("checked restore failure"));
+        return;
+    }
+
+    runner_process::signal_probe::FAIL_RESTORE.store(libc::SIGTERM, Ordering::Release);
+    let process = ProcessRunner {
+        bootstrap: PathBuf::from(env!("CARGO_BIN_EXE_adze")),
+    };
+    let error = process
+        .capture(&RunnerInvocation {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'owned stdout'; printf 'owned stderr' >&2; exit 37".into(),
+            ],
+            environment: Vec::new(),
+        })
+        .unwrap_err();
+    assert!(error.is::<ProcessFailure>());
+    let observed = error
+        .downcast_ref::<runner_warden::WardenObservation>()
+        .unwrap_or_else(|| panic!("missing capture evidence: {error:#}"));
+    assert!(observed.helper_reaped);
+    assert!(observed.terminal.as_ref().unwrap().descendants_exhausted);
+    assert_eq!(observed.natural_status.unwrap().code(), Some(37));
+    assert!(observed.stdout.eof && observed.stderr.eof);
+    assert_eq!(observed.stdout.bytes, b"owned stdout");
+    assert_eq!(observed.stderr.bytes, b"owned stderr");
+    let diagnostic = format!("{error:#}");
+    assert!(diagnostic.contains("signal restore"), "{diagnostic}");
+    assert!(diagnostic.contains("37"), "{diagnostic}");
+    assert!(diagnostic.contains("owned stderr"), "{diagnostic}");
+    assert!(!diagnostic.contains("owned stdout"), "{diagnostic}");
+    println!("checked restore failure");
+}
+
 /// A missing kernel facility or host policy must not allow the runner to
 /// mutate the project before returning an infrastructure error. Run this
 /// opt-in fault test on Linux with strace and permission to trace children.

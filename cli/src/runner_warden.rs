@@ -1298,9 +1298,29 @@ pub(crate) struct WardenObservation {
     pub(crate) stderr: CapturedChannel,
 }
 
+// A late cancellation or failed signal restoration can turn a completed
+// capture into a refusal. Keep the bounded evidence and drop any receipt.
+impl From<WardenOutput> for WardenObservation {
+    fn from(output: WardenOutput) -> Self {
+        let complete = |bytes| CapturedChannel {
+            bytes,
+            eof: true,
+            ..Default::default()
+        };
+        Self {
+            terminal: Some(output.terminal),
+            helper_reaped: true,
+            natural_status: Some(output.status),
+            stdout: complete(output.stdout),
+            stderr: complete(output.stderr),
+            ..Default::default()
+        }
+    }
+}
+
 impl fmt::Display for WardenObservation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(status) = self.natural_status.filter(|status| !status.success()) {
+        if let Some(status) = self.natural_status {
             write!(f, "static runner exited with {status}")?;
         } else {
             f.write_str("static runner capture failed")?;

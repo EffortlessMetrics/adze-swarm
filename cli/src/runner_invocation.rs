@@ -155,7 +155,7 @@ fn capture_warden(
         return result;
     }
     let mut error = match result {
-        Ok(output) => anyhow::anyhow!("static runner finished with {}", output.status),
+        Ok(output) => anyhow::Error::msg(runner_warden::WardenObservation::from(output)),
         Err(error) => error,
     };
     if let Some(problem) = restore_error {
