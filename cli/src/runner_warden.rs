@@ -722,6 +722,11 @@ impl Drop for Pidfd {
 /// A successful preflight cannot substitute for the actual exhaustion checks.
 #[cfg(target_os = "linux")]
 fn check_custody_support(pid: i32) -> Result<(), &'static str> {
+    // A procfs mount from an outer PID namespace can describe unrelated
+    // processes under our local PID numbers. Reject that mapping up front.
+    if !std::fs::read_link("/proc/self").is_ok_and(|path| path == Path::new(&pid.to_string())) {
+        return Err("Linux runner cleanup requires /proc mounted for this PID namespace");
+    }
     if std::fs::read_dir("/proc").is_err() || proc_identity(pid).is_none() {
         return Err("Linux runner cleanup requires readable /proc process information");
     }

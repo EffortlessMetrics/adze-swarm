@@ -561,7 +561,9 @@ fn test_runner_refuses_denied_pidfd_before_starting_cargo() {
                 "-o",
                 "trace",
                 "-e",
-                "trace=pidfd_open,pidfd_send_signal",
+                "trace=pidfd_open,pidfd_send_signal,execve",
+                "-s",
+                "4096",
             ]);
         if let Some(fault) = fault {
             command.arg("-e").arg(format!("inject={fault}"));
@@ -573,9 +575,18 @@ fn test_runner_refuses_denied_pidfd_before_starting_cargo() {
             .unwrap()
     };
 
+    let launched_cargo = |trace: &str| {
+        trace
+            .lines()
+            .any(|line| line.contains("execve(") && line.contains("/cargo\","))
+    };
+
     // Check that this exact fixture can launch Cargo under the tracer.
     let control = run(None);
     assert!(!control.status.success());
+    assert!(launched_cargo(
+        &fs::read_to_string(root.join("trace")).unwrap()
+    ));
     assert_eq!(fs::read(root.join("called")).unwrap(), b"launched\n");
     fs::remove_file(root.join("called")).unwrap();
 
@@ -592,6 +603,7 @@ fn test_runner_refuses_denied_pidfd_before_starting_cargo() {
             );
             assert!(!output.status.success(), "{fault}: {output:?}");
             assert!(output.stdout.is_empty(), "{fault}: {output:?}");
+            assert!(!launched_cargo(&trace), "{fault}: {trace}");
             assert!(!root.join("called").try_exists().unwrap(), "{fault}");
             assert!(
                 String::from_utf8_lossy(&output.stderr).contains(syscall),
