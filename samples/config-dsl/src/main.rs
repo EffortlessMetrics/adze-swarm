@@ -1,3 +1,5 @@
+mod diagnostics;
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -31,12 +33,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(errors) => {
-            if errors.is_empty() {
-                eprintln!("parser returned failure without a diagnostic");
-            }
-            for error in errors {
-                eprintln!("{}", error.display_with_source(&source));
-            }
+            diagnostics::report(&source, &errors);
             ExitCode::from(1)
         }
     }
