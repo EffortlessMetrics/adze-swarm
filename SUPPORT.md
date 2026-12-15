@@ -5,7 +5,7 @@
 Use public `EffortlessMetrics/adze` for released-user support:
 
 - **Bug reports**: [Open a public Adze issue](https://github.com/EffortlessMetrics/adze/issues/new?template=bug_report.yml)
-- For questions, check the [public FAQ](https://github.com/EffortlessMetrics/adze/blob/main/FAQ.md) and [search existing issues](https://github.com/EffortlessMetrics/adze/issues).
+- For questions, check the [FAQ](./FAQ.md) and [search public issues](https://github.com/EffortlessMetrics/adze/issues). If you still need help, [open a public issue](https://github.com/EffortlessMetrics/adze/issues/new).
 - **Feature requests**: [Open a public Adze feature request](https://github.com/EffortlessMetrics/adze/issues/new?template=feature_request.yml)
 
 ## adze-swarm Work
