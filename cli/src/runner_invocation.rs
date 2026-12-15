@@ -93,7 +93,7 @@ impl ProcessRunner {
         #[cfg(target_os = "linux")]
         {
             use crate::runner_process::CARGO_RUN_POLICY;
-            use crate::runner_warden::{WardenPolicy, WardenRequest};
+            use crate::runner_warden::WardenRequest;
 
             let request = WardenRequest {
                 program: invocation.program.clone(),
@@ -101,13 +101,8 @@ impl ProcessRunner {
                 env: invocation.environment.clone(),
                 cwd: None,
             };
-            let policy = WardenPolicy {
-                stdout_bytes: CARGO_RUN_POLICY.stdout_bytes,
-                stderr_bytes: CARGO_RUN_POLICY.stderr_bytes,
-                total_timeout: CARGO_RUN_POLICY.total_timeout,
-                cleanup_timeout: CARGO_RUN_POLICY.cleanup_timeout,
-            };
-            capture_warden(&request, policy, &self.bootstrap).map(CapturedOutput::from_warden)
+            capture_warden(&request, CARGO_RUN_POLICY, &self.bootstrap)
+                .map(CapturedOutput::from_warden)
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
@@ -121,12 +116,21 @@ impl ProcessRunner {
     }
 }
 
+// Keep the process-group entry point used by xtask and the signal contract
+// tests type-checked against the same policy. CLI probes use the warden.
+#[cfg(target_os = "linux")]
+const _: fn(
+    &mut std::process::Command,
+    crate::runner_process::CapturePolicy,
+) -> std::result::Result<std::process::Output, crate::runner_process::CaptureError> =
+    crate::runner_process::capture;
+
 /// The CLI must remain alive until the warden has finished its cleanup attempt.
 /// Relay an owned signal only after run_cli unwinds all temporary resources.
 #[cfg(target_os = "linux")]
-fn capture_warden(
+pub(crate) fn capture_warden(
     request: &crate::runner_warden::WardenRequest,
-    policy: crate::runner_warden::WardenPolicy,
+    policy: crate::runner_process::CapturePolicy,
     bootstrap: &std::path::Path,
 ) -> Result<crate::runner_warden::WardenOutput> {
     use crate::{runner_process, runner_warden};
@@ -143,8 +147,13 @@ fn capture_warden(
         .and_then(|()| {
             runner_warden::capture_polling(
                 request,
-                policy,
-                runner_process::CARGO_RUN_POLICY.drain_timeout,
+                runner_warden::WardenPolicy {
+                    stdout_bytes: policy.stdout_bytes,
+                    stderr_bytes: policy.stderr_bytes,
+                    total_timeout: policy.total_timeout,
+                    cleanup_timeout: policy.cleanup_timeout,
+                },
+                policy.drain_timeout,
                 bootstrap,
                 || runner_process::cancellation().is_some(),
             )
