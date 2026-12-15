@@ -2,17 +2,19 @@
 
 pub use adze_linecol_core::*;
 
-/// Zero-based row and byte column at the end of a source prefix.
+/// Zero-based row and byte column at a byte offset, clamped at EOF.
 /// Document points and diagnostics count only LF as a row break.
 /// The scanner's `LineCol` also treats a lone CR as a line ending.
-pub(crate) fn document_point_after(prefix: &[u8]) -> (usize, usize) {
+pub(crate) fn document_point_at(source: &[u8], offset: usize) -> (usize, usize) {
     let mut row = 0;
-    let mut line_start = 0;
-    for (index, &byte) in prefix.iter().enumerate() {
+    let mut column = 0;
+    for &byte in source.iter().take(offset) {
         if byte == b'\n' {
             row += 1;
-            line_start = index + 1;
+            column = 0;
+        } else {
+            column += 1;
         }
     }
-    (row, prefix.len() - line_start)
+    (row, column)
 }

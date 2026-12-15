@@ -20,8 +20,7 @@ impl DocumentPoint {
     /// Out-of-range byte offsets are clamped to the end of `source`.
     #[must_use]
     pub fn from_byte_offset(source: &str, byte: usize) -> Self {
-        let end = byte.min(source.len());
-        let (row, column) = crate::linecol::document_point_after(&source.as_bytes()[..end]);
+        let (row, column) = crate::linecol::document_point_at(source.as_bytes(), byte);
         Self {
             row: saturating_position(row),
             column: saturating_position(column),

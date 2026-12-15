@@ -1860,7 +1860,7 @@ pub mod errors {
         #[must_use]
         pub fn from_byte_offset(source: &[u8], byte: usize) -> Self {
             let byte = byte.min(source.len());
-            let (row, column) = crate::linecol::document_point_after(&source[..byte]);
+            let (row, column) = crate::linecol::document_point_at(source, byte);
             Self {
                 byte,
                 line: row + 1,
