@@ -16,10 +16,22 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A word that cannot be shifted in this mode can still delimit a keyword.
+/// It must never be registered as an eligible candidate in that mode.
+#[derive(Debug)]
+struct ModeCandidates {
+    eligible: Vec<LexCandidate>,
+    word_boundary: Option<(CandidatePattern, usize)>,
+}
+
 /// Prepared lexer candidate at tablegen time.
 #[derive(Debug, Clone)]
 struct LexCandidate {
     symbol_index: u16,
+    // A regex can also lower to a byte literal. Only a declared text token
+    // participates in the extra boundary check against an ineligible word.
+    text_len: Option<usize>,
+    is_word: bool,
     pattern: CandidatePattern,
     metadata: LexicalMetadata,
 }
@@ -86,7 +98,7 @@ pub(crate) fn try_generate_lexer_with_table(
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     parse_table: Option<&ParseTable>,
 ) -> crate::Result<TokenStream> {
-    let word_token = grammar.word_token_symbol();
+    let word_token = word_terminal(grammar);
     let mode_candidates = build_mode_candidates(grammar, symbol_to_index, parse_table, word_token)?;
     let helper_needs = helper_needs_for(&mode_candidates);
 
@@ -319,25 +331,25 @@ struct HelperNeeds {
     unicode_ident: bool,
 }
 
-fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> HelperNeeds {
+fn helper_needs_for(mode_candidates: &BTreeMap<u16, ModeCandidates>) -> HelperNeeds {
     let mut needs = HelperNeeds::default();
     for candidates in mode_candidates.values() {
-        for candidate in candidates {
-            match &candidate.pattern {
+        let boundary = candidates.word_boundary.iter().map(|(word, _)| word);
+        for pattern in candidates
+            .eligible
+            .iter()
+            .map(|c| &c.pattern)
+            .chain(boundary)
+        {
+            match pattern {
                 CandidatePattern::WordPlus => needs.word_char = true,
                 CandidatePattern::Identifier => {
                     needs.word_char = true;
                     needs.identifier_start = true;
                 }
                 CandidatePattern::UnicodeIdentifier => needs.unicode_ident = true,
-                CandidatePattern::Literal(bytes) => {
-                    let is_keyword = bytes.iter().all(|b| b.is_ascii_alphabetic() || *b == b'_')
-                        && bytes.len() > 1;
-                    if is_keyword {
-                        needs.word_char = true;
-                    }
-                }
-                CandidatePattern::DigitPlus
+                CandidatePattern::Literal(_)
+                | CandidatePattern::DigitPlus
                 | CandidatePattern::LowerPlus
                 | CandidatePattern::CharClass(_)
                 | CandidatePattern::ByteClassPlus(_)
@@ -354,12 +366,32 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, Vec<LexCandidate>>) -> Helpe
     needs
 }
 
+/// Rust word leaves name a wrapper in the IR. Resolve its declared terminal
+/// by identity, never by the spelling of the rule or its regex.
+fn word_terminal(grammar: &Grammar) -> Option<SymbolId> {
+    let word = grammar.word_token_symbol()?;
+    if grammar.tokens.contains_key(&word) {
+        return Some(word);
+    }
+    if let Some(token) = grammar.wrapper_token_for(word) {
+        return Some(token);
+    }
+    // A word-marked struct can also directly wrap a single token.
+    let [rule] = grammar.rules.get(&word)?.as_slice() else {
+        return None;
+    };
+    let [adze_ir::Symbol::Terminal(token)] = rule.rhs.as_slice() else {
+        return None;
+    };
+    Some(*token)
+}
+
 fn build_mode_candidates(
     grammar: &Grammar,
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     parse_table: Option<&ParseTable>,
     word_token: Option<SymbolId>,
-) -> crate::Result<BTreeMap<u16, Vec<LexCandidate>>> {
+) -> crate::Result<BTreeMap<u16, ModeCandidates>> {
     let mut all_candidates = collect_candidates(grammar, symbol_to_index, word_token)?;
     all_candidates.sort_by(|left, right| {
         right
@@ -370,29 +402,43 @@ fn build_mode_candidates(
             .then_with(|| left.symbol_index.cmp(&right.symbol_index))
     });
 
-    let Some(parse_table) = parse_table else {
-        let mut modes = BTreeMap::new();
-        modes.insert(0, all_candidates);
-        return Ok(modes);
-    };
-
-    let eligibility = build_lex_state_eligibility(parse_table);
+    let eligibility = parse_table
+        .map(build_lex_state_eligibility)
+        .unwrap_or_default();
     if eligibility.is_empty() {
-        let mut modes = BTreeMap::new();
-        modes.insert(0, all_candidates);
-        return Ok(modes);
+        let unfiltered = ModeCandidates {
+            eligible: all_candidates,
+            word_boundary: None,
+        };
+        return Ok(BTreeMap::from([(0, unfiltered)]));
     }
 
-    let mut modes: BTreeMap<u16, Vec<LexCandidate>> = BTreeMap::new();
+    let word = all_candidates.iter().find(|candidate| candidate.is_word);
+    let mut modes = BTreeMap::new();
     for (lex_state, columns) in eligibility {
         let mode_candidates = all_candidates
             .iter()
             .filter(|candidate| columns.contains(&(candidate.symbol_index as usize)))
             .cloned()
             .collect::<Vec<_>>();
-        // An explicitly empty mode rejects all candidates. It must not fall
-        // back to the unfiltered lexer used when no table was supplied.
-        modes.insert(lex_state, mode_candidates);
+        // Eligible words already compete via maximal munch. Otherwise only
+        // test the declared word as a boundary on a matching literal (#1500).
+        let word_boundary = word
+            .filter(|word| !columns.contains(&usize::from(word.symbol_index)))
+            .and_then(|word| {
+                let longest = mode_candidates
+                    .iter()
+                    .filter_map(|candidate| candidate.text_len)
+                    .max()?;
+                Some((word.pattern.clone(), longest))
+            });
+        modes.insert(
+            lex_state,
+            ModeCandidates {
+                eligible: mode_candidates,
+                word_boundary,
+            },
+        );
     }
 
     Ok(modes)
@@ -405,12 +451,18 @@ fn collect_candidates(
 ) -> crate::Result<Vec<LexCandidate>> {
     let mut candidates = Vec::new();
     for (symbol_id, token) in &grammar.tokens {
-        let pattern = checked_candidate(grammar, token, word_token == Some(*symbol_id))?;
+        let is_word = word_token == Some(*symbol_id);
+        let pattern = checked_candidate(grammar, token, is_word)?;
         let Some(&idx) = symbol_to_index.get(symbol_id) else {
             continue;
         };
         candidates.push(LexCandidate {
             symbol_index: idx as u16,
+            text_len: match &token.pattern {
+                TokenPattern::String(text) => Some(text.len()),
+                TokenPattern::Regex(_) => None,
+            },
+            is_word,
             pattern,
             metadata: grammar.lexical_metadata_for(*symbol_id),
         });
@@ -422,7 +474,7 @@ fn collect_candidates(
 /// Crate builders can check all modules before replacing the first output.
 /// Actual emission uses the same lowering and repeats the check on final IR.
 pub fn validate_lexer(grammar: &Grammar) -> crate::Result<()> {
-    let word = grammar.word_token_symbol();
+    let word = word_terminal(grammar);
     for (id, token) in &grammar.tokens {
         checked_candidate(grammar, token, word == Some(*id))?;
     }
@@ -645,20 +697,6 @@ fn unicode_ident_match_len(input: &[u8]) -> Option<usize> {
     Some(len)
 }
 
-/// Keyword-boundary oracle: after a keyword of `len` bytes, `false` means a
-/// longer identifier continues here, so the keyword must not match. ASCII
-/// word bytes block as before; ANY non-ASCII byte (`>= 0x80`, valid UTF-8 or
-/// not) also blocks, so `ifé` never lexes keyword `if`. Invalid UTF-8 fails
-/// closed (`false`). Mirrors the generated literal guard; the two must agree.
-#[cfg(test)]
-fn keyword_boundary_ok(input: &[u8], len: usize) -> bool {
-    match input.get(len) {
-        None => true,
-        Some(&next) if next < 0x80 => !(next.is_ascii_alphanumeric() || next == b'_'),
-        Some(_) => false,
-    }
-}
-
 /// Decimal-number oracle for `(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`. Mirrors
 /// the generated `DecimalNumber` match expression; the two must agree.
 #[cfg(test)]
@@ -755,13 +793,23 @@ impl CandidatePattern {
     }
 }
 
-fn generate_mode_arm(lex_state: u16, candidates: &[LexCandidate]) -> TokenStream {
-    if candidates.is_empty() {
+fn generate_mode_arm(lex_state: u16, mode: &ModeCandidates) -> TokenStream {
+    if mode.eligible.is_empty() {
         return quote! { #lex_state => false, };
     }
-    let candidate_blocks = candidates
+    let boundary = mode.word_boundary.as_ref().map(|(word, longest)| {
+        // A rejected word may be retried at each subsequent byte during
+        // recovery. For greedy runs, one scalar past the longest literal
+        // settles every boundary in this mode without scanning the tail.
+        let matcher = generate_match_expr(word, Some(*longest));
+        quote! {
+            let word_len = ::std::cell::LazyCell::new(|| unsafe { #matcher });
+        }
+    });
+    let candidate_blocks = mode
+        .eligible
         .iter()
-        .map(generate_candidate_block)
+        .map(|candidate| generate_candidate_block(candidate, boundary.is_some()))
         .collect::<Vec<_>>();
 
     quote! {
@@ -770,6 +818,7 @@ fn generate_mode_arm(lex_state: u16, candidates: &[LexCandidate]) -> TokenStream
             let mut best_len: usize = 0;
             let mut best_pri: i16 = i16::MIN;
 
+            #boundary
             #(#candidate_blocks)*
 
             let _ = best_pri;
@@ -788,14 +837,16 @@ fn generate_mode_arm(lex_state: u16, candidates: &[LexCandidate]) -> TokenStream
     }
 }
 
-fn generate_candidate_block(candidate: &LexCandidate) -> TokenStream {
+fn generate_candidate_block(candidate: &LexCandidate, check_word: bool) -> TokenStream {
     let sym = candidate.symbol_index;
     let pri = candidate.metadata.lexical_priority;
-    let match_expr = generate_match_expr(&candidate.pattern);
+    let match_expr = generate_match_expr(&candidate.pattern, None);
+    let boundary = (check_word && candidate.text_len.is_some())
+        .then(|| quote! { && word_len.is_none_or(|word| word <= len) });
 
     quote! {
         match (|| unsafe { #match_expr })() {
-            Some(len) if len > 0 => {
+            Some(len) if len > 0 #boundary => {
                 let replace = match best_sym {
                     None => true,
                     Some(old_sym) => better_match(#sym, len, #pri, old_sym, best_len, best_pri),
@@ -811,7 +862,10 @@ fn generate_candidate_block(candidate: &LexCandidate) -> TokenStream {
     }
 }
 
-fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
+fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>) -> TokenStream {
+    // Only monotone runs may stop early. Matchers with required suffixes or
+    // trailing exclusions (e.g. quoted strings and decimals) must finish.
+    let stop = literal_limit.map(|limit| quote! { if len > #limit { return Some(len); } });
     match pattern {
         CandidatePattern::Literal(bytes) => {
             let byte_checks = bytes.iter().enumerate().map(|(idx, byte)| {
@@ -824,32 +878,12 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                 }
             });
             let len = bytes.len();
-            let is_keyword =
-                bytes.iter().all(|b| b.is_ascii_alphabetic() || *b == b'_') && bytes.len() > 1;
-            if is_keyword {
-                quote! {
-                    if (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer)) < #len {
-                        return None;
-                    }
-                    #(#byte_checks)*
-                    let next = lexer_byte_at_rel(lexer, #len);
-                    // Any non-ASCII byte (>= 0x80) also extends the identifier:
-                    // it may start or continue a multi-byte (unicode) identifier,
-                    // so the keyword must not match its own prefix (e.g. `ifé`
-                    // never lexes keyword `if`). Invalid UTF-8 fails closed.
-                    if next != 0 && (is_word_char(next) || next >= 0x80) {
-                        return None;
-                    }
-                    Some(#len)
+            quote! {
+                if (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer)) < #len {
+                    return None;
                 }
-            } else {
-                quote! {
-                    if (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer)) < #len {
-                        return None;
-                    }
-                    #(#byte_checks)*
-                    Some(#len)
-                }
+                #(#byte_checks)*
+                Some(#len)
             }
         }
         CandidatePattern::DigitPlus => quote! {
@@ -859,6 +893,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             let mut len = 1usize;
             while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
                 len += 1;
+                #stop
             }
             Some(len)
         },
@@ -869,6 +904,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             let mut len = 1usize;
             while is_word_char(lexer_byte_at_rel(lexer, len)) {
                 len += 1;
+                #stop
             }
             Some(len)
         },
@@ -879,11 +915,12 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             let mut len = 1usize;
             while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_lowercase() {
                 len += 1;
+                #stop
             }
             Some(len)
         },
-        CandidatePattern::Byte(pattern) => pattern.generate(),
-        CandidatePattern::Simple(pattern) => pattern.code.clone(),
+        CandidatePattern::Byte(pattern) => pattern.generate(stop.as_ref()),
+        CandidatePattern::Simple(pattern) => pattern.generate(literal_limit),
         CandidatePattern::Identifier => quote! {
             if !is_identifier_start(lexer_byte_at_rel(lexer, 0)) {
                 return None;
@@ -891,6 +928,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
             let mut len = 1usize;
             while is_word_char(lexer_byte_at_rel(lexer, len)) {
                 len += 1;
+                #stop
             }
             Some(len)
         },
@@ -906,6 +944,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                         break;
                     }
                     len += width;
+                    #stop
                 }
                 Some(len)
             }
@@ -940,6 +979,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                         break;
                     }
                     len += 1;
+                    #stop
                 }
                 if len == 0 {
                     return None;
@@ -959,6 +999,7 @@ fn generate_match_expr(pattern: &CandidatePattern) -> TokenStream {
                     break;
                 }
                 len += 1;
+                #stop
             }
             Some(len)
         },
@@ -1139,9 +1180,9 @@ mod unicode_candidate_tests {
             );
         }
         // Generated matchers must contain the distinguishing checks.
-        let ident = generate_match_expr(&CandidatePattern::DollarIdentifier).to_string();
+        let ident = generate_match_expr(&CandidatePattern::DollarIdentifier, None).to_string();
         assert!(ident.contains("36u8") || ident.contains("b'$'") || ident.contains("$"));
-        let quoted = generate_match_expr(&CandidatePattern::QuotedString(b'\'')).to_string();
+        let quoted = generate_match_expr(&CandidatePattern::QuotedString(b'\''), None).to_string();
         assert!(
             quoted.contains("92u32"),
             "quoted matcher must handle escapes: {quoted}"
@@ -1484,25 +1525,24 @@ mod unicode_candidate_tests {
     }
 
     #[test]
-    fn keyword_boundary_holds_on_unicode_and_invalid_bytes() {
-        // ASCII behavior unchanged.
-        assert!(keyword_boundary_ok(b"if x", 2));
-        assert!(keyword_boundary_ok(b"if(x", 2));
-        assert!(keyword_boundary_ok(b"if", 2));
-        assert!(!keyword_boundary_ok(b"ifx", 2));
-        assert!(!keyword_boundary_ok(b"if_", 2));
-        assert!(!keyword_boundary_ok(b"if9", 2));
-        // Non-ASCII always extends the identifier: `ifé` never lexes `if`.
-        assert!(!keyword_boundary_ok("ifé".as_bytes(), 2));
-        assert!(!keyword_boundary_ok("if日本".as_bytes(), 2));
-        // Truncated/invalid UTF-8 fails closed (keyword must not match).
-        assert!(!keyword_boundary_ok(b"if\xc3", 2));
-        assert!(!keyword_boundary_ok(b"if\xff", 2));
+    fn test_word_boundary_resolves_the_explicit_token_identity() {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("word_identity")
+            .token("other", "[a-z]+")
+            .token("actual", "[a-z]+")
+            .rule("name", vec!["actual"])
+            .word_token("name")
+            .wrapper_token("name", "actual")
+            .start("name")
+            .build();
+        assert_eq!(word_terminal(&grammar), Some(SymbolId(2)));
+        // A direct one-token struct rule has the same unambiguous backing.
+        grammar.wrapper_token_relations.clear();
+        assert_eq!(word_terminal(&grammar), Some(SymbolId(2)));
     }
 
     #[test]
     fn generated_unicode_matcher_decodes_utf8() {
-        let tokens = generate_match_expr(&CandidatePattern::UnicodeIdentifier).to_string();
+        let tokens = generate_match_expr(&CandidatePattern::UnicodeIdentifier, None).to_string();
         for needle in [
             "lexer_utf8_char_at_rel",
             "is_unicode_ident_start",
@@ -1516,27 +1556,39 @@ mod unicode_candidate_tests {
     }
 
     #[test]
-    fn generated_keyword_guard_covers_non_ascii() {
-        let tokens = generate_match_expr(&CandidatePattern::Literal(b"if".to_vec())).to_string();
-        assert!(
-            tokens.contains("0x80"),
-            "keyword guard must treat bytes >= 0x80 as identifier-continue: {tokens}"
-        );
-        assert!(
-            tokens.contains("is_word_char"),
-            "keyword guard must keep the ASCII word-char check: {tokens}"
-        );
+    fn test_boundary_only_word_emits_the_declared_matcher_helpers() {
+        let mode = ModeCandidates {
+            eligible: vec![LexCandidate {
+                symbol_index: 1,
+                text_len: Some(2),
+                is_word: false,
+                pattern: CandidatePattern::Literal(b"if".to_vec()),
+                metadata: LexicalMetadata::default(),
+            }],
+            word_boundary: Some((CandidatePattern::UnicodeIdentifier, 2)),
+        };
+        let needs = helper_needs_for(&BTreeMap::from([(0, mode)]));
+        assert!(needs.unicode_ident);
+        assert!(!needs.word_char);
     }
 
     #[test]
     fn helper_needs_tracks_unicode_identifier() {
         let candidate = LexCandidate {
             symbol_index: 0,
+            text_len: None,
+            is_word: true,
             pattern: CandidatePattern::UnicodeIdentifier,
             metadata: LexicalMetadata::default(),
         };
         let mut modes = BTreeMap::new();
-        modes.insert(0u16, vec![candidate]);
+        modes.insert(
+            0u16,
+            ModeCandidates {
+                eligible: vec![candidate],
+                word_boundary: None,
+            },
+        );
         let needs = helper_needs_for(&modes);
         assert!(needs.unicode_ident);
         assert!(
@@ -1581,8 +1633,8 @@ mod unicode_candidate_tests {
             );
         }
         assert!(
-            tokens.contains("0x80"),
-            "generated keyword guard must cover non-ASCII bytes"
+            !tokens.contains("is_word_char"),
+            "Unicode word matching must not add an implicit ASCII word class"
         );
     }
 }

@@ -226,12 +226,10 @@ fn named_tokens_before_auto_generated() {
 // ══════════════════════════════════════════════════════════════════════
 
 #[test]
-fn keyword_has_word_boundary_guard() {
+fn test_keyword_only_mode_has_no_implicit_word_class() {
     let code = lexer_code(vec![(1, "kw_fn", TokenPattern::String("fn".into()))]);
-    assert!(
-        code.contains("is_ascii_alphanumeric"),
-        "word boundary check"
-    );
+    assert!(better_match_pos(&code, 1).is_some());
+    assert!(!code.contains("is_ascii_alphanumeric"));
 }
 
 #[test]
@@ -250,12 +248,14 @@ fn identifier_pattern_emitted_after_keywords() {
 }
 
 #[test]
-fn keyword_with_underscore_treated_as_keyword() {
-    let code = lexer_code(vec![(1, "kw", TokenPattern::String("my_kw".into()))]);
-    assert!(
-        code.contains("is_ascii_alphanumeric"),
-        "underscore keyword gets boundary"
-    );
+fn test_underscore_keyword_and_identifier_both_compete() {
+    let code = lexer_code(vec![
+        (1, "kw", TokenPattern::String("my_kw".into())),
+        (2, "ident", TokenPattern::Regex(r"[a-z_]+".into())),
+    ]);
+    assert_eq!(candidate_registration_count(&code), 2);
+    assert!(code.contains("is_ascii_lowercase"));
+    assert!(!code.contains("is_ascii_alphanumeric"));
 }
 
 #[test]

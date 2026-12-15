@@ -85,7 +85,7 @@ impl BytePattern {
         }
     }
 
-    pub(super) fn generate(self) -> TokenStream {
+    pub(super) fn generate(self, stop: Option<&TokenStream>) -> TokenStream {
         match self {
             Self::AsciiClass { mask, repeated } => {
                 // A class may contain NUL, which is also the byte reader's
@@ -104,6 +104,7 @@ impl BytePattern {
                             break;
                         }
                         len += 1;
+                        #stop
                     }
                     (len > 0).then_some(len)
                 }
@@ -135,6 +136,7 @@ impl BytePattern {
                         return (len > 0).then_some(len);
                     }
                     len += 1;
+                    #stop
                 }
             },
             Self::LowerIdentifier => quote! {
@@ -148,6 +150,7 @@ impl BytePattern {
                         return Some(len);
                     }
                     len += 1;
+                    #stop
                 }
             },
             // No backslash escapes in "[^"]*". The escaped string matcher
@@ -212,6 +215,7 @@ impl BytePattern {
                             break;
                         }
                         len += 1;
+                        #stop
                     }
                     (len > 0).then_some(len)
                 }
@@ -248,11 +252,11 @@ mod tests {
         // Generated parsers are compiled with -D warnings by consumers;
         // a literal `true &&` / `false &&` fails clippy::nonminimal_bool.
         for pattern in [BytePattern::PlainQuoted, BytePattern::EitherPlainQuote] {
-            let generated = pattern.generate().to_string();
+            let generated = pattern.generate(None).to_string();
             assert!(!generated.contains("true &&"), "{generated}");
             assert!(!generated.contains("false &&"), "{generated}");
         }
-        let either = BytePattern::EitherPlainQuote.generate().to_string();
+        let either = BytePattern::EitherPlainQuote.generate(None).to_string();
         assert!(
             either.contains("delimiter != u32 :: from (b'\"')"),
             "{either}"

@@ -83,23 +83,34 @@ identifiers for values, with whitespace extras.
 
 ## Fixed Tokens And Identifiers
 
-Use text leaves for fixed punctuation or operators and regex leaves for
-identifier-like values:
+Use a text leaf for a fixed keyword such as `#[adze::leaf(text = "true")]`.
+The generated Rust lexer matches the literal bytes. The next character can
+start another token immediately, as in `true&&false`. In the
+[boolean grammar](../../example/src/boolean_expr.rs), `truex` produces one
+diagnostic at bytes `4..5` and `true😀` produces one at `4..8`. Both preserve
+the keyword and reject typed extraction.
+
+When identifiers and keywords overlap, the lexer chooses the longest match
+among tokens allowed at the current position. Lexical priority breaks
+equal-length ties, then the lower symbol index wins. To keep a keyword from
+splitting a longer word even where an identifier cannot be shifted, mark the
+identifier leaf with `#[adze::word]`. In the
+[words grammar](../../example/src/words.rs), this field follows a literal
+`if` and accepts only lowercase ASCII letters and underscores.
 
 ```rust
-let object = grammar::parse("{ answer: 42 }")?;
+#[adze::word]
+#[adze::leaf(pattern = r"[a-z_]+", transform = |v| v.to_string())]
+_word: String,
 ```
 
-The tested recipes use `adze_example::object_like_contract::grammar` and
-`adze_example::fielded_precedence_typed_cst_contract::grammar`. Word-boundary
-keyword grammar behavior is intentionally not promoted by this cookbook until
-its happy path has a repeatable proof.
-
-The `examples/cookbook` crate proves the working boundary
-(`cookbook_config_keywords_survive_as_identifiers`): identifier values may
-start with or contain keyword text (`hostname`, `truex`) because the longer
-identifier match wins. Bare keyword text as an identifier value still lexes
-as the keyword, so that shape stays a follow-up.
+Here `if hello` parses and `ifhello` is refused. In the
+[configuration recipe](../../examples/cookbook/src/lib.rs), `true` and
+`truex` are both valid tag names. The `debug` field requires a boolean,
+so `debug: truex` fails. When a longer word is disallowed, recovery can
+produce several diagnostics. See
+[the generated parser tests](../../runtime/tests/generated_lexer_contract.rs)
+for diagnostic spans and both parser routes.
 
 ## Fallible Numeric Conversion
 
@@ -289,7 +300,7 @@ tracks the same gaps.
 | Shape | Blocker |
 | --- | --- |
 | Comma-separated multi-item lists | Identifier-cell lists proved by `examples/cookbook`; richer cell patterns need lexer-subset growth (see below) |
-| Keywords versus identifiers | Prefix/superstring identifiers proved by `examples/cookbook`; bare keyword text as an identifier value still lexes as the keyword |
+| Word-leaf byte spans | The `words` example returns a plain `String`. It proves the value and keyword boundary but carries no identifier span. |
 | Optional and repeated fields | `Vec` repetition proved by `examples/cookbook`; skipping `Option<Struct>` mis-generates the continuation (`{ a: x, b: y }` fails where the trailing clause is present-tense fine), so `Option` stays unproved |
 | Fallible numeric transforms | Proved by `examples/cookbook` (`cookbook_fallible_*`); matrix row now has a cookbook recipe |
 | General regex leaf patterns | The generated `lex_fn` lowers only `\s+`, `\d+`, the identifier shape, and text literals; other patterns (e.g. `[^...]`, `#[ -~]*`) produce no lexer code and never match — no build error is emitted |
