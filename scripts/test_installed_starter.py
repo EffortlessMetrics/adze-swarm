@@ -100,6 +100,123 @@ class StarterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(root, metadata, vendor, selected)
 
+    def test_original_archives_must_match_the_selected_release_inventory(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            evidence = base / "adze-release-evidence"
+            candidate, tree = "a" * 40, "b" * 40
+            version, name = "0.10.0", "adze-cli"
+            key = f"{name}-{version}"
+
+            def file(path, data):
+                target = evidence / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                return {"path": path, "bytes": len(data), "sha256": proof["fingerprint"](target)}
+
+            archive = file(f"original/{key}.crate", b"mock .crate")
+            members = file(f"metadata/{key}/original-files.json", b'{"lib.rs": {"sha256": "abc"}}')
+            row = {"name": name, "version": version, "original": archive, "original_members": members}
+            data = {"selected_version": version, "ordered_crates": [name], "archives": [row],
+                    "source": {"commit": candidate, "tree": tree}, "package_first_qualified": True}
+
+            def select():
+                file("archive-provenance.json", json.dumps(data).encode())
+                return proof["original_packages"](base, candidate, tree, version, [name])
+
+            expected = {"package": archive["sha256"], "files": {"lib.rs": "abc"}}
+            self.assertEqual(expected, select()[name][1])
+            for obj, field, wrong in [
+                (data["source"], "tree", candidate), (data, "selected_version", "other"),
+                (data, "archives", [row, row]), (data, "ordered_crates", []),
+                (data, "package_first_qualified", 1), (row, "version", "9.0.0"),
+                (members, "path", "metadata/other.json"), (members, "sha256", "f" * 64),
+                (archive, "bytes", 1), (archive, "sha256", "f" * 64),
+            ]:
+                previous, obj[field] = obj[field], wrong
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    select()
+                obj[field] = previous
+            (evidence / archive["path"]).write_bytes(b"swap .crate")
+            with self.assertRaises(ValueError):
+                select()
+
+    def test_only_the_matching_local_registry_image_is_reused(self):
+        import hashlib
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            evidence = base / "adze-release-evidence"
+            install = evidence / "install"
+            install.mkdir(parents=True)
+            candidate, tree = "a" * 40, "b" * 40
+            target, version = "x86_64-unknown-linux-gnu", "0.10.0"
+            data = b"fixture only, never executed"
+            digest = hashlib.sha256(data).hexdigest()
+            image = install / "compiler-image.bin"
+            served = "d" * 64
+            report = {"source_commit": candidate, "version": version, "target": target,
+                      "crates": [{"name": "adze-cli", "version": version, "checksum": served}],
+                      "package_first_qualified": True}
+            build = {
+                "source": {"source_commit": candidate, "source_tree": tree, "selected_version": version},
+                "installed": {"size_bytes": len(data), "sha256": digest},
+                "retained": {"bytes": len(data), "sha256": digest, "path": "install/compiler-image.bin"},
+            }
+
+            def read():
+                return proof["retained_cli"](base, candidate, tree, version, target)
+
+            def write():
+                image.write_bytes(data)
+                raw = json.dumps(report).encode()
+                (base / "receipt.json").write_bytes(raw)
+                (evidence / "journey-observations.json").write_bytes(raw)
+                record = json.dumps(build).encode()
+                (install / "verified-build.json").write_bytes(record)
+                inventory = {
+                    "archives": [{"name": "adze-cli", "version": version, "served": {"sha256": served}}],
+                    "installed_image_observation": {"observed_image": build["installed"]},
+                    "install_build_artifacts": [build["retained"], {
+                        "path": "install/verified-build.json", "bytes": len(record),
+                        "sha256": hashlib.sha256(record).hexdigest(),
+                    }],
+                }
+                (evidence / "archive-provenance.json").write_text(json.dumps(inventory), "utf-8")
+
+            write()
+            self.assertEqual(data, read()[0])
+            for obj, key, wrong in [
+                (report, "source_commit", "c" * 40), (report, "target", "x86_64-pc-windows-msvc"),
+                (report["crates"][0], "checksum", "c" * 64),
+                (report, "version", "9.0.0"), (report, "package_first_qualified", False),
+                (build["source"], "source_tree", "c" * 40), (build["installed"], "sha256", "f" * 64),
+                (build["retained"], "bytes", 1), (build["retained"], "path", "other.bin"),
+            ]:
+                previous, obj[key] = obj[key], wrong
+                write()
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    read()
+                obj[key] = previous
+            write()
+            (base / "receipt.json").write_bytes(b"{}")
+            with self.assertRaises(ValueError):
+                read()
+            write()
+            with (install / "verified-build.json").open("ab") as record:
+                record.write(b" ")
+            with self.assertRaises(ValueError):
+                read()
+            write()
+            image.write_bytes(b"X" + data[1:])
+            build["retained"]["sha256"] = proof["fingerprint"](image)
+            (install / "verified-build.json").write_text(json.dumps(build), "utf-8")
+            with self.assertRaises(ValueError):
+                read()
+
 
 if __name__ == "__main__":
     unittest.main()
