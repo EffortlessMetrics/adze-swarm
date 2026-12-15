@@ -128,7 +128,7 @@ live at the repository root and under [`docs/`](./docs/).
 ### Stuck?
 1. Check [FAQ.md](./FAQ.md)
 2. Search [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
-3. Ask in [GitHub Discussions](https://github.com/EffortlessMetrics/adze/discussions)
+3. For a new question, follow the [support guide](./SUPPORT.md).
 
 ---
 
@@ -138,4 +138,3 @@ live at the repository root and under [`docs/`](./docs/).
 - **Crates.io**: <https://crates.io/crates/adze>
 - **Docs.rs**: <https://docs.rs/adze>
 - **Issues**: <https://github.com/EffortlessMetrics/adze/issues>
-- **Discussions**: <https://github.com/EffortlessMetrics/adze/discussions>
