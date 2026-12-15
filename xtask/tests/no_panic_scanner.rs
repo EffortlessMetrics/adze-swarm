@@ -663,6 +663,99 @@ fn test_ceiling_mode_ignores_test_only_and_dev_only_debt() {
 }
 
 #[test]
+fn test_inline_test_items_stay_visible_without_consuming_the_production_ceiling() {
+    let dir = fixture_root("inline-test-items");
+    let path = "runtime/src/lib.rs";
+    let helpers = r#"
+#[cfg(test)]
+mod tests {
+    fn helper() { panic!("test helper"); }
+    mod nested {
+        fn check(x: Option<i32>) -> Result<i32, ()> { Ok(x.unwrap()) }
+    }
+}
+#[cfg(all(feature = "x", test))]
+fn extra() { unreachable!() }
+struct Parser;
+impl Parser {
+    #[cfg(test)]
+    fn fixture() { todo!() }
+}
+"#;
+    write_file(&dir, path, helpers);
+    write_file(
+        &dir,
+        "tooling/src/lib.rs",
+        "#[cfg(test)] fn dev() { panic!() }",
+    );
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+
+    let output = run(&dir, "blocking-ceiling");
+    assert!(output.status.success(), "{}", combined(&output));
+    let report = report_json(&dir);
+    assert_eq!(report["production_files"], 1);
+    assert_eq!(report["test_only_findings"], 4);
+    assert_eq!(report["out_of_scope_findings"], 1);
+    assert_eq!(report["ceiling"]["observed_total"], 0);
+    let nested = report["unallowlisted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["selector"]["container"] == "tests::nested::check")
+        .expect("nested helper stays in the report");
+    assert_eq!(nested["scope"], "test_only");
+    assert_eq!(nested["family"], "unwrap_in_result");
+    assert_eq!(nested["selector"]["receiver_fingerprint"], "x");
+
+    write_file(
+        &dir,
+        path,
+        &format!("{helpers}\nfn shipped() {{ panic!() }}"),
+    );
+    let output = run(&dir, "blocking-ceiling");
+    assert!(!output.status.success(), "{}", combined(&output));
+    let report = report_json(&dir);
+    assert_eq!(report["test_only_findings"], 4);
+    assert_eq!(report["ceiling"]["observed_total"], 1);
+    let excess = &report["ceiling"]["over_ceiling"];
+    assert_eq!(excess.as_array().unwrap().len(), 1);
+    assert_eq!(excess[0]["path"], path);
+    assert_eq!(excess[0]["family"], "panic_macro");
+}
+
+#[test]
+fn test_cfg_that_can_compile_outside_tests_still_blocks() {
+    let dir = fixture_root("mixed-cfg");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        r#"
+#[cfg(any(test, feature = "enabled"))] fn mixed() { panic!() }
+#[cfg(not(test))] fn shipped() { panic!() }
+#[cfg(not(feature = "enabled"))] fn fallback() { panic!() }
+#[cfg_attr(test, cfg(test))] fn conditional() { panic!() }
+#[cfg(all(test, not(feature = "enabled")))] fn only_tests() { panic!() }
+"#,
+    );
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    let output = run(&dir, "blocking-ceiling");
+    assert!(!output.status.success(), "{}", combined(&output));
+    let report = report_json(&dir);
+    assert_eq!(report["ceiling"]["observed_total"], 4);
+    assert_eq!(report["test_only_findings"], 1);
+    let findings = report["unallowlisted"].as_array().unwrap();
+    assert_eq!(findings.len(), 5);
+    for finding in findings {
+        let expected = if finding["selector"]["container"] == "only_tests" {
+            "test_only"
+        } else {
+            "production"
+        };
+        assert_eq!(finding["scope"], expected, "{finding}");
+    }
+}
+
+#[test]
 fn test_ceiling_mode_missing_ledger_fails_closed() {
     let dir = fixture_root("ceiling-missing");
     write_file(

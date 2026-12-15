@@ -40,8 +40,8 @@
 //! `tests.rs` / `*_test.rs` / `*_tests.rs` file inside a production prefix),
 //! or `out_of_scope` (dev-only packages). Test-only findings stay visible
 //! under their own scope and are never counted in the production denominator.
-//! Scope is file-level: inline `#[cfg(test)]` modules in an ordinary source
-//! file retain that file's scope. Counts do not classify individual items.
+//! In production files, items gated on `cfg(test)` and their descendants
+//! contribute test-only findings. The file denominator stays path-based.
 //!
 //! ## Exit-mode contract (blocking-allowlist does NOT enforce freshness)
 //!
@@ -867,7 +867,7 @@ fn render_ceiling(
     );
     out.push_str(
         "# Scope: packages marked published + production_use in policy/package-boundary.toml.\n\
-         # Test-only files, dev-only packages, and allowlisted call shapes are excluded.\n\n",
+         # Test-only files and items, dev-only packages, and allowlisted call shapes are excluded.\n\n",
     );
     out.push_str("schema_version = \"1.0\"\n");
     out.push_str("policy = \"no-panic-production-ceiling\"\n");
@@ -1432,8 +1432,7 @@ fn classify_file(rel: &str, prefixes: &[String]) -> Scope {
 /// Cargo-conventional test-only locations inside a production prefix.
 /// A directory literally named `tests` is not the whole classifier: file
 /// stems (`tests.rs`, `*_test.rs`, `*_tests.rs`) and `benches/`/`examples/`
-/// count too. `#[cfg(test)]` modules inside ordinary files are NOT split
-/// out — the file keeps its production scope and its findings stay visible.
+/// count too. The visitor separately classifies test-only items in other files.
 fn is_test_only_path(rel: &str) -> bool {
     let segments: Vec<&str> = rel.split('/').collect();
     if segments
@@ -1476,7 +1475,7 @@ fn scan_source(
     let mut out = Vec::new();
     let mut visitor = Visitor {
         path: rel.to_string(),
-        scope: scope.as_str().to_string(),
+        scope,
         out: &mut out,
         container_stack: Vec::new(),
         result_stack: Vec::new(),
@@ -1485,9 +1484,79 @@ fn scan_source(
     Ok(out)
 }
 
+/// Unknown features, targets, and other predicates can take either value in
+/// both build classes. Negating one must leave it unknown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CfgValue {
+    Yes,
+    No,
+    Unknown,
+}
+
+type Predicates = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
+
+/// Evaluate only the `test` flag. Unsupported syntax is not evidence that a
+/// gate excludes production, even if another term would short-circuit.
+fn cfg_value(meta: &syn::Meta, test: bool) -> Option<CfgValue> {
+    use CfgValue::{No, Unknown, Yes};
+    match meta {
+        syn::Meta::Path(path) if path.is_ident("test") => Some(if test { Yes } else { No }),
+        syn::Meta::Path(path) if path.get_ident().is_some() => Some(Unknown),
+        syn::Meta::NameValue(pair)
+            if pair.path.get_ident().is_some()
+                && matches!(&pair.value, syn::Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Str(_))) =>
+        {
+            Some(Unknown)
+        }
+        syn::Meta::List(list) => {
+            let args = list.parse_args_with(Predicates::parse_terminated).ok()?;
+            if list.path.is_ident("not") && args.len() == 1 {
+                return Some(match cfg_value(args.first()?, test)? {
+                    Yes => No,
+                    No => Yes,
+                    Unknown => Unknown,
+                });
+            }
+            // A single false term decides all(..), a true one decides any(..).
+            let (decisive, mut result) = if list.path.is_ident("all") {
+                (No, Yes)
+            } else if list.path.is_ident("any") {
+                (Yes, No)
+            } else {
+                return None;
+            };
+            for arg in &args {
+                let value = cfg_value(arg, test)?;
+                if value == decisive || (value == Unknown && result != decisive) {
+                    result = value;
+                }
+            }
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
+fn requires_test(attr: &syn::Attribute) -> bool {
+    if !attr.path().is_ident("cfg") {
+        return false;
+    }
+    let Ok(args) = attr.parse_args_with(Predicates::parse_terminated) else {
+        return false;
+    };
+    args.len() == 1
+        && args.first().is_some_and(|predicate| {
+            cfg_value(predicate, false) == Some(CfgValue::No)
+                && matches!(
+                    cfg_value(predicate, true),
+                    Some(CfgValue::Yes | CfgValue::Unknown)
+                )
+        })
+}
+
 struct Visitor<'a> {
     path: String,
-    scope: String,
+    scope: Scope,
     out: &'a mut Vec<Finding>,
     container_stack: Vec<String>,
     /// Tracks whether each enclosing fn returns a `Result` (name-based).
@@ -1495,6 +1564,15 @@ struct Visitor<'a> {
 }
 
 impl<'a> Visitor<'a> {
+    fn visit_scoped(&mut self, attrs: &[syn::Attribute], visit: impl FnOnce(&mut Self)) {
+        let inherited = self.scope;
+        if inherited == Scope::Production && attrs.iter().any(requires_test) {
+            self.scope = Scope::TestOnly;
+        }
+        visit(self);
+        self.scope = inherited;
+    }
+
     fn current_container(&self) -> String {
         if self.container_stack.is_empty() {
             "<file>".to_string()
@@ -1527,7 +1605,7 @@ impl<'a> Visitor<'a> {
                 receiver_fingerprint: fp,
             },
             last_seen: LastSeen { line, column },
-            scope: self.scope.clone(),
+            scope: self.scope.as_str().to_owned(),
         });
     }
 
@@ -1547,6 +1625,69 @@ impl<'a> Visitor<'a> {
 }
 
 impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
+    fn visit_file(&mut self, node: &'ast syn::File) {
+        self.visit_scoped(&node.attrs, |v| syn::visit::visit_file(v, node));
+    }
+
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        use syn::Item;
+        let attrs: &[_] = match node {
+            Item::Const(i) => &i.attrs,
+            Item::Enum(i) => &i.attrs,
+            Item::ExternCrate(i) => &i.attrs,
+            Item::Fn(i) => &i.attrs,
+            Item::ForeignMod(i) => &i.attrs,
+            Item::Impl(i) => &i.attrs,
+            Item::Macro(i) => &i.attrs,
+            Item::Mod(i) => &i.attrs,
+            Item::Static(i) => &i.attrs,
+            Item::Struct(i) => &i.attrs,
+            Item::Trait(i) => &i.attrs,
+            Item::TraitAlias(i) => &i.attrs,
+            Item::Type(i) => &i.attrs,
+            Item::Union(i) => &i.attrs,
+            Item::Use(i) => &i.attrs,
+            _ => &[],
+        };
+        self.visit_scoped(attrs, |v| syn::visit::visit_item(v, node));
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
+        use syn::ImplItem;
+        let attrs: &[_] = match node {
+            ImplItem::Const(i) => &i.attrs,
+            ImplItem::Fn(i) => &i.attrs,
+            ImplItem::Macro(i) => &i.attrs,
+            ImplItem::Type(i) => &i.attrs,
+            _ => &[],
+        };
+        self.visit_scoped(attrs, |v| syn::visit::visit_impl_item(v, node));
+    }
+
+    fn visit_trait_item(&mut self, node: &'ast syn::TraitItem) {
+        use syn::TraitItem;
+        let attrs: &[_] = match node {
+            TraitItem::Const(i) => &i.attrs,
+            TraitItem::Fn(i) => &i.attrs,
+            TraitItem::Macro(i) => &i.attrs,
+            TraitItem::Type(i) => &i.attrs,
+            _ => &[],
+        };
+        self.visit_scoped(attrs, |v| syn::visit::visit_trait_item(v, node));
+    }
+
+    fn visit_foreign_item(&mut self, node: &'ast syn::ForeignItem) {
+        use syn::ForeignItem;
+        let attrs: &[_] = match node {
+            ForeignItem::Fn(i) => &i.attrs,
+            ForeignItem::Macro(i) => &i.attrs,
+            ForeignItem::Static(i) => &i.attrs,
+            ForeignItem::Type(i) => &i.attrs,
+            _ => &[],
+        };
+        self.visit_scoped(attrs, |v| syn::visit::visit_foreign_item(v, node));
+    }
+
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
         self.push_fn(&node.sig.ident.to_string(), &node.sig.output);
         syn::visit::visit_item_fn(self, node);
@@ -1919,6 +2060,88 @@ fn expecting(x: Option<i32>) -> i32 { x.expect("boom") }
                 .iter()
                 .any(|f| f.family == Family::StringSlice && f.selector.kind == "slice_expr")
         );
+    }
+
+    #[test]
+    fn test_cfg_excludes_only_items_that_require_test() {
+        for (predicate, expected) in [
+            ("test", "test_only"),
+            ("test,", "test_only"),
+            ("all(unix, test)", "test_only"),
+            ("any(all(test, unix), all(test, windows))", "test_only"),
+            ("not(not(test))", "test_only"),
+            ("not(any(not(test), unix))", "test_only"),
+            ("not(test)", "production"),
+            ("not(feature = \"x\")", "production"),
+            ("any(test, feature = \"x\")", "production"),
+            ("any(not(unix), test)", "production"),
+            ("not(all(test, unix))", "production"),
+            ("all(test, not(test))", "production"),
+            ("any()", "production"),
+            ("all(test, invalid())", "production"),
+            ("all(test, not(unix, windows))", "production"),
+            ("test, unix", "production"),
+            ("test && unix", "production"),
+        ] {
+            let src = format!("#[cfg({predicate})] fn helper() {{ panic!() }}");
+            let findings = scan_source("demo.rs", &src, Scope::Production).unwrap();
+            assert_eq!(findings.len(), 1, "{predicate}");
+            assert_eq!(findings[0].scope, expected, "{predicate}");
+        }
+    }
+
+    #[test]
+    fn test_scope_follows_enclosing_items_and_restores_for_siblings() {
+        let src = r#"
+            trait T {
+                #[cfg(test)] fn helper() { panic!() }
+                fn actual() { panic!() }
+            }
+            impl T for Parser {
+                #[cfg(test)] const FIXTURE: u8 = panic!();
+                fn actual() { panic!() }
+            }
+            #[cfg(test)] impl Parser { fn helper() { panic!() } }
+            fn outer() {
+                #[cfg(test)] fn local() { panic!() }
+                #[cfg(test)] panic!();
+                panic!();
+            }
+            #[cfg(test)] const VALUE: u8 = panic!();
+            const ACTUAL: u8 = panic!();
+        "#;
+        let findings = scan_source("demo.rs", src, Scope::Production).unwrap();
+        let scopes: Vec<_> = findings.iter().map(|f| f.scope.as_str()).collect();
+        // The gated statement is not an item, so it stays conservative.
+        assert_eq!(
+            scopes,
+            [
+                "test_only",
+                "production",
+                "test_only",
+                "production",
+                "test_only",
+                "test_only",
+                "production",
+                "production",
+                "test_only",
+                "production",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_file_gate_never_promotes_dev_only_code() {
+        let src = "#![cfg(test)]\nfn helper() { panic!() }";
+        for (scope, expected) in [
+            (Scope::Production, "test_only"),
+            (Scope::TestOnly, "test_only"),
+            (Scope::OutOfScope, "out_of_scope"),
+        ] {
+            let findings = scan_source("demo.rs", src, scope).unwrap();
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].scope, expected);
+        }
     }
 
     #[test]

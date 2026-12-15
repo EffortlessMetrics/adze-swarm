@@ -160,10 +160,23 @@ or unparseable selected files. A scan whose walker could not visit part of the
 selected tree therefore cannot report a successful complete scan.
 
 Production prefixes come from published packages marked `production_use` in
-`policy/package-boundary.toml`. Counts classify files: conventional test,
-benchmark, and example paths are separate, but inline `#[cfg(test)]` modules
-retain their containing file's scope. The production-finding count therefore
-does not mean every reported call is compiled into a production artifact.
+`policy/package-boundary.toml`. The production file count uses paths. It
+excludes `tests/`, `benches/`, `examples/`, `tests.rs`, `*_test.rs` and
+`*_tests.rs`. Files outside the published prefixes stay `out_of_scope`.
+
+Within a production file, the checker marks findings as `test_only` when
+`#![cfg(test)]` gates the file or an enclosing item requires `test`. This
+includes inline modules, functions, and associated items. A panic in
+`#[cfg(test)] mod tests { ... }` remains in the report. A panic in an
+ordinary function beside the module counts against the production ceiling.
+The two scopes use the same selectors and receipt matching rules.
+
+The checker evaluates `all`, `any`, and `not` with unknown features and
+targets. For example, `#[cfg(all(test, feature = "extra"))]` requires tests.
+`#[cfg(any(test, feature = "extra"))]`, `#[cfg(not(test))]`, and
+`#[cfg(not(feature = "extra"))]` can apply in production. The checker keeps
+ambiguous predicates, unsupported syntax, and `cfg_attr` in the enclosing
+scope.
 
 Return-context classification is syntactic. An explicit function or closure
 return type mentioning `Result` selects `unwrap_in_result`; a closure never
@@ -198,8 +211,13 @@ ceiling. It does not prove panic-freedom. Known limits:
   explicitly instead of suppressing them.
 - **Not covered at all.** `assert!` oracles, `unsafe` code, integer overflow,
   resource exhaustion, allocation failure, and panics inside dependencies.
-- **Test-only debt is advisory.** Inline `#[cfg(test)]` modules inside ordinary
-  source files keep the file's production scope; that inflates the production
-  count and is recorded in the ceiling rather than repaired here.
+- **Item boundaries.** The checker keeps the enclosing scope for individual
+  statements, expressions, fields, and enum variants. A `#[test]` attribute
+  alone does not change scope. This can overcount test code.
+- **Source boundaries.** The checker scans each file independently. It does
+  not follow out-of-line module declarations or `include!` calls, expand
+  macros, or inspect generated code under `target/`. A separate source file
+  takes its own path and gates. A `build.rs` under a production prefix counts
+  as production by default.
 - **Static only.** Passing this gate is not runtime evidence. Scoped executed
   evidence is tracked separately (#879/#1071).
