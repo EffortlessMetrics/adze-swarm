@@ -6,7 +6,7 @@
 
 Common questions about adze, answered concisely.
 
-**Can't find your question?** Ask in [GitHub Discussions](https://github.com/EffortlessMetrics/adze/discussions) or [open an issue](https://github.com/EffortlessMetrics/adze/issues).
+**Can't find your question?** Search [public Adze issues](https://github.com/EffortlessMetrics/adze/issues) or follow the [support guide](./SUPPORT.md).
 
 ---
 
@@ -282,10 +282,8 @@ See [ROADMAP.md](./ROADMAP.md) for current status.
 
 ## Still Have Questions?
 
-- **Check**: [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
-- **Ask**: [GitHub Discussions](https://github.com/EffortlessMetrics/adze/discussions)
-- **Report Bugs**: [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
+- [Search public Adze issues](https://github.com/EffortlessMetrics/adze/issues) before reporting a bug.
 - **Tutorial**: [docs/tutorials/getting-started.md](./docs/tutorials/getting-started.md)
 - **Examples**: [example/src/](./example/src/)
 
-**Can't find an answer?** Open a discussion - we'll add it to this FAQ!
+Before opening a new issue, check the [support guide](./SUPPORT.md).
