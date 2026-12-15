@@ -97,7 +97,7 @@ pub(crate) fn build_report(requested: &Path) -> anyhow::Result<DoctorReport> {
     )?;
     add(Toolchain, toolchain::check(&dir, &manifest)?)?;
     add(Dependencies, project::dependencies(&dir, &manifest))?;
-    add(Features, project::features(&manifest))?;
+    add(Features, project::features(&dir, &manifest))?;
     Ok(report)
 }
 

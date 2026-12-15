@@ -76,13 +76,8 @@ fn stable_version(program: &str, stdout: &[u8]) -> Option<Version> {
         if !(7..=40).contains(&hash.len())
             || !hash.bytes().all(|b| b.is_ascii_hexdigit())
             || date.len() != 10
-            || !date.bytes().enumerate().all(|(i, b)| {
-                if matches!(i, 4 | 7) {
-                    b == b'-'
-                } else {
-                    b.is_ascii_digit()
-                }
-            })
+            // The TOML date parser validates calendar dates, including leap days.
+            || date.parse::<toml::value::Datetime>().ok()?.date?.year == 0
             || parts.next().is_some()
         {
             return None;
