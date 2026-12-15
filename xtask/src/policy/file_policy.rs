@@ -200,25 +200,32 @@ fn load_allowlist(root: &Path) -> Result<Vec<AllowEntry>> {
 }
 
 fn enumerate_files(root: &Path) -> Result<Vec<String>> {
-    if let Some(files) = git_ls_files(root) {
-        return Ok(files);
+    if let Some(paths) = git_ls_files(root) {
+        return tracked_paths(&paths);
     }
+    unpacked_paths(root)
+}
+
+fn unpacked_paths(root: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| !is_ignored_dir(e))
     {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
+        let entry = entry.context("cannot enumerate files for the file policy report")?;
         if !entry.file_type().is_file() {
             continue;
         }
-        if let Ok(rel) = entry.path().strip_prefix(root) {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
-        }
+        let rel = entry.path().strip_prefix(root)?;
+        let path = rel
+            .to_str()
+            .with_context(|| format!("file policy requires a UTF-8 path: {rel:?}"))?;
+        out.push(if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        });
     }
     Ok(out)
 }
@@ -233,26 +240,29 @@ fn is_ignored_dir(entry: &walkdir::DirEntry) -> bool {
     )
 }
 
-fn git_ls_files(root: &Path) -> Option<Vec<String>> {
+fn git_ls_files(root: &Path) -> Option<Vec<u8>> {
     let output = std::process::Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(root)
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let mut files = Vec::new();
-    for chunk in output.stdout.split(|b| *b == 0) {
-        if chunk.is_empty() {
-            continue;
-        }
-        match std::str::from_utf8(chunk) {
-            Ok(s) => files.push(s.replace('\\', "/")),
-            Err(_) => continue,
-        }
-    }
-    Some(files)
+    output.status.success().then_some(output.stdout)
+}
+
+fn tracked_paths(output: &[u8]) -> Result<Vec<String>> {
+    // git ls-files -z already uses forward slashes on every platform.
+    // A literal backslash in a Unix file name is part of its identity.
+    output
+        .split(|&b| b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            std::str::from_utf8(name)
+                .map(str::to_owned)
+                .with_context(|| {
+                    format!("file policy requires a UTF-8 path: {}", name.escape_ascii())
+                })
+        })
+        .collect()
 }
 
 fn write_reports(dir: &Path, report: &FileReport) -> Result<()> {
@@ -413,6 +423,54 @@ fn print_summary(report: &FileReport) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpacked_tree_uses_git_separators_and_reports_walk_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("inputs");
+        assert!(unpacked_paths(&folder).is_err());
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("seed.txt"), b"sample").unwrap();
+        assert_eq!(unpacked_paths(root).unwrap(), ["inputs/seed.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_and_unpacked_trees_distinguish_literal_backslashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("inputs")).unwrap();
+        let paths = ["inputs/seed.txt", r"inputs\seed.txt"];
+        for path in paths {
+            std::fs::write(root.join(path), b"sample").unwrap();
+        }
+        let mut unpacked = unpacked_paths(root).unwrap();
+        unpacked.sort();
+        assert_eq!(unpacked, paths);
+
+        let tracked = tracked_paths(b"inputs/seed.txt\0inputs\\seed.txt\0").unwrap();
+        assert_eq!(tracked, paths);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_path_cannot_be_omitted_from_the_report() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::ffi::OsStr::from_bytes(b"seed-\xff.txt");
+        std::fs::write(dir.path().join(path), b"sample").unwrap();
+        let error = unpacked_paths(dir.path()).unwrap_err();
+        assert!(error.to_string().contains("UTF-8"), "{error}");
+    }
+
+    #[test]
+    fn git_file_inventory_keeps_control_characters_and_rejects_invalid_names() {
+        let paths = tracked_paths(b"seed\n1.txt\0seed\t2.txt\0").unwrap();
+        assert_eq!(paths, ["seed\n1.txt", "seed\t2.txt"]);
+        let error = tracked_paths(b"valid.txt\0invalid-\xff.txt\0").unwrap_err();
+        assert!(error.to_string().contains(r"invalid-\xff.txt"), "{error}");
+    }
 
     fn entry(kind: &str, surface: &str, classification: &str) -> AllowEntry {
         AllowEntry {

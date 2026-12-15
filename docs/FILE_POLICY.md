@@ -41,6 +41,9 @@ Each `[[allow]]` entry must include:
 Run the check from the repository root. In a Git checkout it reads the
 tracked paths from `git ls-files`, so stage a new file before checking
 its registration. The ledger itself is read from the working tree.
+In an unpacked source archive, the checker walks the files on disk.
+The report requires UTF-8 file names. File contents can contain arbitrary
+bytes. On Unix, a literal backslash belongs to the file name.
 
 | Command | When a finding makes the command fail |
 |---|---|
