@@ -97,28 +97,25 @@ To reuse a clean local checkout at that revision, set
 different revision or an edited checkout. A first build needs Git access
 and the pinned dependencies. It never uses a floating installed tool.
 
-The script runs the following operations with the pinned binary. Read
-`doctor.txt`, `spec-system.json`, `spec-system.md` and
-`spec-system-worklist.json` under `target/cargo-allow/`. An advisory exit
-alone cannot establish that any records were parsed. The wrapper checks
-the returned artifact identities and the support table count.
+Read the reports under `target/cargo-allow/`. An advisory exit alone cannot
+establish that any records were parsed. The wrapper compares artifact
+identities, links and support row counts in both JSON reports with the
+checked-in sources.
 
-At the 2026-12-14 readback the wrapper's final coverage guard fails on
-`origin/main`: cargo-allow reads 21 support-tier rows while the guard counts 22.
-`docs/status/SUPPORT_TIERS.md` places the `Primitive CFG conformance` row after
-intervening addenda prose (introduced by `b8b047ff8`, 2026-12-13), and the
-pinned scanner reads one contiguous table. The structural graph itself is clean
-(88 artifacts, 226 links, 0 findings). Until the table is contiguous again,
-`scripts/spec-system.sh` exits non-zero and cannot supply the #919 parity
-receipt. The support-tier file belongs to the claim-owning lane, not to this
-migration; see [GOVERNANCE_PARITY_0.10.0.md](GOVERNANCE_PARITY_0.10.0.md).
+| Report | What to check |
+| --- | --- |
+| `doctor.txt` | Setup readiness, invalid cells and other input problems |
+| `spec-system.json` | Parsed inventory, links and structural findings from the audit |
+| `spec-system.md` | The same audit formatted for review |
+| `spec-system-worklist.json` | Suggested repairs and the inventory read by the worklist |
 
-```bash
-cargo-allow doctor --profile spec-system
-cargo-allow check --profile spec-system --mode audit --format json --output target/cargo-allow/spec-system.json
-cargo-allow check --profile spec-system --mode audit --format markdown --output target/cargo-allow/spec-system.md
-cargo-allow worklist --profile spec-system --format json --output target/cargo-allow/spec-system-worklist.json
-```
+Keep the [support map](../status/SUPPORT_TIERS.md) in one contiguous table.
+Put addenda after the last row. Use a plain tier such as `Advisory` and keep
+all six cells, including separate claim and proof command cells. If the count
+is zero, inspect the `support_tiers` entry in `doctor.txt` for a rejected
+cell. If the count is short, check for prose or a blank line between rows.
+The [parity audit](GOVERNANCE_PARITY_0.10.0.md#support-table-recheck)
+records the two failure modes and the local repair.
 
 The [retained preview](../../.allow/imports/spec-system-init-preview.txt)
 is stdout from `cargo-allow init --profile spec-system --dry-run` at this
@@ -141,13 +138,12 @@ profile when updating the tool.
    milestones, owners, claims and original statuses.
 3. Run the checks above. The profile is advisory. Review every finding and
    repair item. The existing xtask controls stay enforced pending verified
-   parity and the #920 cutover: `check-doc-artifacts` validates the native
-   registry (127 artifacts today, including 39 legacy goals);
-   `check-spec-system` checks the derived view against that registry and
-   rejects mutable work state; `check-active-goal` intentionally has no
-   cargo-allow equivalent because its singleton premise is being removed. The
-   audit reads document structure only. Product proof still needs the recorded
-   commands and their outcomes.
+   parity and the #920 cutover. `check-doc-artifacts` validates the native
+   registry, including legacy goals. `check-spec-system` compares the lossless
+   import with that registry and rejects mutable work state. `check-active-goal`
+   intentionally has no cargo-allow equivalent because its singleton premise
+   is being removed. The audit reads document structure only. Product proof
+   still needs the recorded commands and their outcomes.
 
 Legacy goals are excluded from the current graph and imported only as
 historical evidence under `.adze/goals/`. The pinned current-v2 parser rejects
