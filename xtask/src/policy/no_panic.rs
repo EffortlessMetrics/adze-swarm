@@ -729,6 +729,7 @@ pub fn run_generate_ceiling() -> Result<()> {
     ensure_scan_integrity(&stats.failed, stats.production_files)?;
 
     let head = initial_head?;
+    verify_audited_paths(&root, &head, &stats)?;
     if head != audited_head(&root)? {
         anyhow::bail!("Git HEAD changed during the scan. Repeat on a clean checkout.");
     }
@@ -853,21 +854,46 @@ fn is_commit_id(head: &str) -> bool {
     (12..=64).contains(&head.len()) && head.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Git ignores can hide a real source file from a clean status check.
+/// Compare the scanner's inventory with the recorded tree in both directions.
+fn verify_audited_paths(root: &Path, head: &str, stats: &ScanStats) -> Result<()> {
+    let files = git_source(root, &["ls-tree", "-r", "-z", "--name-only", head])?;
+    let tracked = std::str::from_utf8(&files)
+        .context("expected UTF-8 paths in the audited Git tree")?
+        .split_terminator('\0')
+        .filter(|path| path.ends_with(".rs") && !path.split('/').any(ignored_directory))
+        .collect::<BTreeSet<_>>();
+    let scanned = stats
+        .paths
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if let Some(path) = scanned.difference(&tracked).next() {
+        anyhow::bail!("scanned Rust source {path} is absent from Git commit {head}");
+    }
+    if let Some(path) = tracked.difference(&scanned).next() {
+        anyhow::bail!("Rust source {path} in Git commit {head} is absent from the scan");
+    }
+    Ok(())
+}
+
+fn git_source(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .context("checking the Git source for the production ceiling")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "cannot verify the Git source for the production ceiling: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
 fn audited_head(root: &Path) -> Result<String> {
-    let git = |args: &[&str]| -> Result<Vec<u8>> {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .output()
-            .context("checking the Git source for the production ceiling")?;
-        if !output.status.success() {
-            anyhow::bail!(
-                "cannot verify the Git source for the production ceiling: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Ok(output.stdout)
-    };
+    let git = |args: &[&str]| git_source(root, args);
     // A fixture or extracted archive nested under another checkout must not
     // claim the outer repository's HEAD. The ledger itself is the only output.
     if !git(&["rev-parse", "--show-prefix"])?
@@ -1427,6 +1453,7 @@ impl Scope {
 
 #[derive(Debug, Default)]
 struct ScanStats {
+    paths: Vec<String>,
     selected: usize,
     scanned: usize,
     excluded: usize,
@@ -1485,6 +1512,7 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
             }
         };
         stats.selected += 1;
+        stats.paths.push(rel.clone());
         let scope = classify_file(&rel, prefixes);
         match scan_file(path, &rel, scope) {
             Ok(mut file_findings) => {
@@ -1598,12 +1626,12 @@ fn is_test_only_path(rel: &str) -> bool {
 }
 
 fn is_ignored_dir(entry: &walkdir::DirEntry) -> bool {
-    let name = entry.file_name().to_string_lossy();
-    if entry.depth() == 0 {
-        return false;
-    }
+    entry.depth() != 0 && ignored_directory(&entry.file_name().to_string_lossy())
+}
+
+fn ignored_directory(name: &str) -> bool {
     matches!(
-        name.as_ref(),
+        name,
         "target" | ".git" | "node_modules" | "corpus" | "baselines" | "clippy-report"
     )
 }

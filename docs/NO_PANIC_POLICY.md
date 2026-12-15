@@ -99,7 +99,9 @@ just policy-no-panic-generate-ceiling
 ```
 
 The generator refuses incomplete scans and uncommitted changes outside the
-generated ledger. An active ledger with identical counts stays unchanged.
+generated ledger. It compares selected Rust files with the Git tree so that
+an ignored source file or an incomplete checkout cannot silently change the
+audit. An active ledger with identical counts stays unchanged.
 If it has expired, regeneration records a fresh audit even when the counts
 are identical. Review the source ID, counts and dates before committing the
 ledger separately. The checker can validate a commit ID's format without

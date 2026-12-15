@@ -1065,6 +1065,20 @@ fn test_generate_ceiling_refuses_unidentified_or_dirty_sources() {
 }
 
 #[test]
+fn test_generate_ceiling_refuses_ignored_rust_source_in_the_scan() {
+    let dir = fixture_root("ignored-source");
+    write_file(&dir, "runtime/.gitignore", "generated/\n");
+    write_file(&dir, "runtime/src/lib.rs", "pub fn f() {}\n");
+    fixture_commit(&dir);
+    let path = "runtime/src/generated/addition.rs";
+    write_file(&dir, path, "pub fn extra() { panic!() }\n");
+    let output = generate_ceiling(&dir);
+    assert!(!output.status.success(), "{}", combined(&output));
+    assert!(combined(&output).contains(path), "{}", combined(&output));
+    assert!(!dir.join("policy/no-panic-production-ceiling.toml").exists());
+}
+
+#[test]
 fn test_generate_ceiling_reaudits_expired_counts_and_keeps_fresh_ledger_stable() {
     let dir = fixture_root("ceiling-renewal");
     write_file(&dir, "runtime/src/lib.rs", "pub fn f() {}\n");
