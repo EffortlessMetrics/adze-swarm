@@ -986,11 +986,13 @@ impl ImprovedGrammarJsParser {
                 "Debug: Failed to balance braces. Final depth: {}, position: {}",
                 depth, end_idx
             );
-            eprintln!("Debug: Total braces found: {}", brace_positions.len());
             #[cfg(debug_assertions)]
-            if brace_positions.len() < 50 {
-                for (pos, d, ch) in &brace_positions {
-                    eprintln!("  [{}] {} -> depth {}", pos, ch, d);
+            {
+                eprintln!("Debug: Total braces found: {}", brace_positions.len());
+                if brace_positions.len() < 50 {
+                    for (pos, d, ch) in &brace_positions {
+                        eprintln!("  [{}] {} -> depth {}", pos, ch, d);
+                    }
                 }
             }
             bail!("Unbalanced braces in content")
