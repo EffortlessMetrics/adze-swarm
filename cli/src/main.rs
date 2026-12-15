@@ -1319,15 +1319,7 @@ fn runner_root_cause(output: &str) -> Option<String> {
                 "grammar generation failed: {cause}. Run `adze check` on the same grammar for details"
             ));
         }
-        if (trimmed.starts_with("error: no matching package named ")
-            || trimmed.starts_with("error: failed to select a version for the requirement "))
-            && lines
-                .clone()
-                .take_while(|line| !line.is_empty() && !line.starts_with("error"))
-                .any(|line| {
-                    line.starts_with("As a reminder, you're using offline mode (--offline)")
-                })
-        {
+        if offline_dependency_error(trimmed, lines.clone()) {
             return Some(format!(
                 "{trimmed}. Cargo is offline. Check the cache or vendor directory for the temporary parser's dependencies"
             ));
@@ -1346,6 +1338,22 @@ fn runner_root_cause(output: &str) -> Option<String> {
     None
 }
 
+// Cargo reports a missing index entry and a missing crate archive
+// differently. Keep the original error unless this diagnostic confirms why.
+fn offline_dependency_error<'a>(error: &str, lines: impl Iterator<Item = &'a str>) -> bool {
+    if error.starts_with("error: failed to download ") {
+        let mut cause = lines.map(str::trim).skip_while(|line| line.is_empty());
+        return cause.next() == Some("Caused by:")
+            && cause.next()
+                == Some("attempting to make an HTTP request, but --offline was specified");
+    }
+    (error.starts_with("error: no matching package named ")
+        || error.starts_with("error: failed to select a version for the requirement "))
+        && lines
+            .take_while(|line| !line.is_empty() && !line.starts_with("error"))
+            .any(|line| line.starts_with("As a reminder, you're using offline mode (--offline)"))
+}
+
 /// Cargo indents the failing build script's output. Read only our generator's
 /// stderr in this diagnostic, ending before any subsequent top-level error.
 fn grammar_build_cause<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a str> {
@@ -1356,10 +1364,22 @@ fn grammar_build_cause<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a s
         line.trim()
             .strip_prefix("Failed to build pure-Rust parser: ")
     })?;
-    let cause = block
-        .map_while(|line| line.trim().strip_prefix("Caused by: "))
-        .last();
-    Some(cause.unwrap_or(summary))
+    let mut cause = summary;
+    for line in block {
+        if let Some(next) = line.trim().strip_prefix("Caused by: ") {
+            cause = next;
+        } else if cause.ends_with("regex parse error:") && line.starts_with("      ") {
+            // The regex parser echoes the pattern and marks the offending span.
+            continue;
+        } else if cause.ends_with("regex parse error:")
+            && let Some(reason) = line.strip_prefix("  error: ")
+        {
+            cause = reason;
+        } else {
+            break;
+        }
+    }
+    Some(cause)
 }
 
 fn render_selected_tree(
@@ -2192,6 +2212,37 @@ Caused by:
     }
 
     #[test]
+    fn runner_root_cause_keeps_the_regex_diagnostic_inside_generator_stderr() {
+        let output = r#"error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0`
+  --- stderr
+  Failed to build pure-Rust parser: checking grammars in grammar.rs
+    Caused by: grammar 'calc' cannot emit a token (invalid regex: regex parse error:
+      [a
+      ^
+  error: unclosed character class (pattern: "[a"))
+    Caused by: unsupported lexical pattern for '/[a/': invalid regex: regex parse error:
+      [a
+      ^
+  error: unclosed character class (pattern: "[a")
+
+  thread 'main' panicked at tool/src/build_parsers/pure_rust.rs:48:13
+  error: duplicate
+error: another build"#;
+        for data in [output.to_owned(), output.replace('\n', "\r\n")] {
+            let cause = super::runner_root_cause(&data).unwrap();
+            assert!(cause.contains("unclosed character class"));
+            assert!(cause.contains(r#"(pattern: "[a")"#));
+            assert!(cause.contains("adze check"));
+            assert!(!cause.contains("duplicate") && !cause.contains("another build"));
+        }
+        let first = output.split("  error:").next().unwrap();
+        for unrelated in ["error: another build", "\n  error: duplicate"] {
+            let cause = super::runner_root_cause(&format!("{first}{unrelated}")).unwrap();
+            assert!(!cause.contains("duplicate") && !cause.contains("another build"));
+        }
+    }
+
+    #[test]
     fn runner_root_cause_keeps_unrelated_build_errors_separate() {
         let first =
             "error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0`";
@@ -2224,6 +2275,24 @@ Caused by:
             format!("{missing}\nerror: unrelated\n{offline}"),
         ] {
             assert_eq!(super::runner_root_cause(&output).as_deref(), Some(missing));
+        }
+    }
+
+    #[test]
+    fn runner_root_cause_distinguishes_offline_downloads_from_other_failures() {
+        let download = "error: failed to download `postcard v1.1.3`";
+        let offline = "  attempting to make an HTTP request, but --offline was specified";
+        let output = format!("{download}\n\nCaused by:\n{offline}");
+        for data in [output.to_owned(), output.replace('\n', "\r\n")] {
+            let reason = super::runner_root_cause(&data).unwrap();
+            assert!(reason.contains("postcard") && reason.contains("Cargo is offline"));
+        }
+        for data in [
+            format!("{download}\n\nCaused by:\n  connection timed out"),
+            format!("{download}\nerror: unrelated\n\nCaused by:\n{offline}"),
+            format!("{download}\n\nCaused by:\n  other error\n{offline}"),
+        ] {
+            assert_eq!(super::runner_root_cause(&data).as_deref(), Some(download));
         }
     }
 
