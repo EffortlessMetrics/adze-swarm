@@ -217,17 +217,20 @@ fn unpacked_paths(root: &Path) -> Result<Vec<String>> {
         if !entry.file_type().is_file() {
             continue;
         }
-        let rel = entry.path().strip_prefix(root)?;
-        let path = rel
-            .to_str()
-            .with_context(|| format!("file policy requires a UTF-8 path: {rel:?}"))?;
-        out.push(if cfg!(windows) {
-            path.replace('\\', "/")
-        } else {
-            path.to_owned()
-        });
+        out.push(unpacked_path(entry.path().strip_prefix(root)?)?);
     }
     Ok(out)
+}
+
+fn unpacked_path(rel: &Path) -> Result<String> {
+    let path = rel
+        .to_str()
+        .with_context(|| format!("file policy requires a UTF-8 path: {rel:?}"))?;
+    Ok(if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    })
 }
 
 fn is_ignored_dir(entry: &walkdir::DirEntry) -> bool {
@@ -455,12 +458,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn unreadable_path_cannot_be_omitted_from_the_report() {
+    fn unpacked_path_rejects_invalid_utf8() {
         use std::os::unix::ffi::OsStrExt;
-        let dir = tempfile::tempdir().unwrap();
+        // Some Unix filesystems reject such names before enumeration.
         let path = std::ffi::OsStr::from_bytes(b"seed-\xff.txt");
-        std::fs::write(dir.path().join(path), b"sample").unwrap();
-        let error = unpacked_paths(dir.path()).unwrap_err();
+        let error = unpacked_path(Path::new(path)).unwrap_err();
         assert!(error.to_string().contains("UTF-8"), "{error}");
     }
 
