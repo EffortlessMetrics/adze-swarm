@@ -527,7 +527,7 @@ fn test_parsing() {
 
 - **tree-sitter CLI**: Use `adze-cli` with enhanced features
 - **Syntax highlighting**: 100% compatible with existing queries
-- **Language servers**: Automatic LSP generation from grammars
+- The current [LSP prototype](docs/how-to/generate-lsp.md) writes files for inspection. A runnable language server remains deferred.
 - **Editors**: Works with all Tree-sitter-enabled editors
 - **VS Code**: Extension generator included
 - **Neovim**: Native support via nvim-treesitter
@@ -672,7 +672,7 @@ let matcher = QueryMatcher::new(&query, source, &metadata);
 
 1. **Quick Start**: [Getting Started](./QUICK_START.md)
 2. **Browse Examples**: [Example Grammars](./example/)
-3. **Generate LSP**: [LSP Generator Guide](./docs/LSP_GENERATOR.md)
+3. [Inspect the LSP generator prototype](docs/how-to/generate-lsp.md)
 4. **Report Issues**: [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
 
 Adze is usable today for macro-authored grammars; the GLR conflict generation and table roundtrip pipelines are still evolving.

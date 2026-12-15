@@ -1,257 +1,66 @@
-# Adze LSP Generator
+# Adze LSP generator prototype
 
-Experimental Language Server Protocol (LSP) generator prototypes for Adze
-grammars.
+Use this development tool to inspect language server templates generated
+from an Adze grammar. The generator runs from this checkout. The
+[package policy](../policy/package-boundary.toml) classifies it as
+development-only. The [deferred server work](https://github.com/EffortlessMetrics/adze-swarm/issues/794)
+includes standalone compilation, dependency resolution and editor requests.
 
-> **Support boundary:** `adze-lsp-generator` is not part of the Stable Adze
-> product contract. Treat this crate as a prototype/advisory surface until the
-> support-tier ledger names a stable LSP generation slice and proof command.
-> Published `cargo install adze-lsp-generator` usage is not claimed here.
+## Start with the calculator
 
-## Features
+The [walkthrough](../docs/how-to/generate-lsp.md) shows how to build an
+arithmetic grammar, find Cargo's `grammar.ir.json` and inspect the four
+output files. Run the generator's help and checks from the repository root.
 
-- **Server scaffolding experiments**: Generate prototype LSP server structure
-  from a grammar-oriented configuration.
-- **Feature templates**: Exercise completion, hover, and diagnostics handler
-  generation where implemented.
-- **Rust API surface**: Use `adze_ir` data and typed Rust configuration
-  structures for generation experiments.
+```sh
+cargo run --locked -p adze-lsp-generator --bin adze-lsp-gen -- generate --help
+cargo test --locked -p adze-lsp-generator --all-targets
+```
 
-## Local Checkout Usage
+The tests exercise grammar loading, configuration, template contents,
+CLI messages and file creation. They do not run a generated server.
 
-Build or run the prototype from this repository checkout:
+## Try the JavaScript example
+
+This example uses the bundled [JavaScript fixture](../grammars/javascript/README.md).
+It passes the serialized grammar to `LspBuilder`, enables the three
+templates and writes the result to a fresh directory. Run in Bash with
+Cargo's default native build layout.
 
 ```bash
-cargo build -p adze-lsp-generator
-cargo run -p adze-lsp-generator --bin adze-lsp-gen -- --help
+(
+  set -eu
+  work=$(mktemp -d)
+  ADZE_EMIT_ARTIFACTS=true cargo build --locked -p adze-javascript \
+    --target-dir "$work/build"
+
+  cargo run --locked -p adze-lsp-generator --example javascript-lsp -- \
+    "$work"/build/debug/build/adze-javascript-*/out/grammar_javascript/grammar.ir.json \
+    "$work/files"
+  ls "$work/files"
+)
 ```
 
-Do not use this README as a crates.io install receipt. A published install
-claim requires an explicit release/publish approval and post-publish install
-verification.
+The example prints the output directory. Inspect `Cargo.toml`,
+`server.rs`, `handlers.rs` and `main.rs` there. The output uses assumed
+relative paths to the runtime and grammar. Capability templates also
+contain JSON fragments that cannot compile as Rust expressions. Treat
+`--completion`, `--hover` and `--diagnostics` on the generator CLI as
+template choices.
 
-## Usage
+## Use the Rust API
 
-### CLI Tool
-
-Generate a prototype LSP server with all currently implemented templates:
-
-```bash
-adze-lsp-gen generate \
-  --name my-language-lsp \
-  --grammar ./my-grammar/src/lib.rs \
-  --output ./my-lsp-server \
-  --all-features
-```
-
-Generate with specific features:
-
-```bash
-adze-lsp-gen generate \
-  --name my-language-lsp \
-  --grammar ./my-grammar/src/lib.rs \
-  --completion \
-  --hover \
-  --diagnostics
-```
-
-### Builder API
-
-```rust
-use adze_lsp_generator::LspBuilder;
-
-fn main() -> Result<()> {
-    LspBuilder::new("my-language-lsp")
-        .version("1.0.0")
-        .grammar_path("path/to/grammar.rs")
-        .output_dir("./output")
-        .feature("completion")
-        .feature("hover")
-        .feature("diagnostics")
-        .build()?;
-    
-    Ok(())
-}
-```
-
-## Features
-
-### Completion
-
-Provides intelligent code completion based on your grammar:
-- Keywords from terminal symbols
-- Symbol names from non-terminals
-- Context-aware suggestions
-
-### Hover
-
-Shows documentation on hover with UTF-8 safe word extraction:
-- **Grammar rule information**: Detailed descriptions of grammar rules
-- **Keyword documentation**: Built-in documentation for common language keywords
-- **Multi-language support**: Covers Rust, JavaScript/TypeScript, Python, and generic programming concepts
-- **UTF-8 safe text processing**: Properly handles multi-byte characters and Unicode
-- **Smart word boundaries**: Accurate word extraction at cursor position
-- **Error recovery**: Graceful handling of invalid positions and file access errors
-
-### Diagnostics
-
-Prototype syntax error detection:
-- Parse errors with exact locations
-- Error recovery suggestions
-- Incremental-update experiments
-
-### Coming Soon
-
-- **Semantic Tokens**: Syntax highlighting
-- **Goto Definition**: Navigate to symbol definitions
-- **Find References**: Find all usages of symbols
-- **Rename**: Safe symbol renaming
-- **Code Actions**: Quick fixes and refactoring
-
-## Generated Server Structure
-
-```
-my-lsp-server/
-├── Cargo.toml          # Dependencies and build config
-├── main.rs             # Entry point
-├── server.rs           # LSP server implementation
-└── handlers.rs         # Feature handlers
-```
-
-## Running the Generated Server
-
-1. Build the server:
-   ```bash
-   cd my-lsp-server
-   cargo build --release
-   ```
-
-2. Run the server:
-   ```bash
-   ./target/release/my-language-lsp
-   ```
-
-3. Configure your editor to use the server
-
-### VS Code Configuration
-
-Create `.vscode/settings.json`:
-
-```json
-{
-  "my-language.server.path": "./my-lsp-server/target/release/my-language-lsp"
-}
-```
-
-## Configuration
-
-Create an LSP config file:
-
-```json
-{
-  "name": "my-language-lsp",
-  "version": "1.0.0",
-  "language_id": "my-language",
-  "file_extensions": [".ml", ".mli"],
-  "capabilities": {
-    "incremental_sync": true,
-    "semantic_tokens": false,
-    "code_actions": false,
-    "formatting": false,
-    "goto_definition": false,
-    "find_references": false,
-    "rename": false
-  },
-  "logging": {
-    "level": "info",
-    "stderr": true
-  }
-}
-```
-
-Then generate from config:
-
-```bash
-adze-lsp-gen from-config --config lsp-config.json
-```
-
-## Examples
-
-### Basic Hover Example
-
-Generate an LSP server with enhanced hover support:
-
-```rust
-use adze_lsp_generator::{LspGenerator, LspConfig};
-use adze_ir::Grammar;
-
-fn main() -> anyhow::Result<()> {
-    // Load your grammar
-    let grammar = Grammar::load_from_file("my_grammar.json")?;
-    
-    // Configure the LSP server
-    let config = LspConfig {
-        name: "my-language-lsp".to_string(),
-        version: "1.0.0".to_string(),
-        language_id: "my-lang".to_string(),
-        file_extensions: vec![".mylang".to_string()],
-        ..Default::default()
-    };
-    
-    // Generate LSP server with hover support
-    LspGenerator::new(grammar)
-        .with_config(config)
-        .with_hover()
-        .generate("./generated-lsp")?;
-    
-    println!("LSP server with hover support generated");
-    Ok(())
-}
-```
-
-### Hover Features in Action
-
-The generated hover handler provides documentation for:
-
-- **Rust keywords**: `fn`, `let`, `mut`, `if`, `match`, `struct`, `enum`, etc.
-- **Common types**: `String`, `Vec`, `Option`, `Result`, `bool`, `i32`, etc. 
-- **JavaScript/TypeScript**: `function`, `const`, `class`, `interface`, `type`, etc.
-- **Python constructs**: `def`, `class`, `import`, `async`, `await`, etc.
-- **Generic programming**: `return`, `break`, `continue`, `while`, `for`, `try`, etc.
-
-When the prototype hover provider recognizes one of these keywords, it can
-return formatted documentation such as:
-
-```
-**fn**: Declares a function
-```
-
-### Prototype Examples
-
-Example material is still advisory and should be treated as fixture/prototype
-coverage, not a stable editor integration contract. Current and planned example
-themes include:
-- JavaScript LSP server
-- Python LSP server with indentation
-- Go LSP server
-
-## Architecture
-
-The LSP generator prototype is intended to:
-1. Analyzing your adze grammar
-2. Extracting keywords, symbols, and structure
-3. Generating handler implementations
-4. Creating a tower-lsp based server
-5. Configuring capabilities based on features
-
-## Contributing
-
-Contributions are welcome! Areas for improvement:
-- Additional LSP features
-- Performance optimizations
-- More language examples
-- Editor integration guides
+- [`LspBuilder`](src/lib.rs) reads a serialized `adze_ir::Grammar` from
+  `grammar_path`. The [JavaScript example](examples/javascript-lsp.rs)
+  shows the complete call.
+- [`LspGenerator`](src/lib.rs) takes an in-memory `adze_ir::Grammar`.
+  Its `generate` method writes directly to the selected directory. Use
+  a fresh directory to avoid replacing earlier work.
+- [`LspConfig`](src/config.rs) contains settings for the templates. It
+  has no grammar path, so `from-config` alone cannot generate files.
+- [Feature templates](src/features.rs) supply capability declarations
+  and handler snippets to the [code generator](src/codegen.rs).
 
 ## License
 
-Same as adze project.
+MIT OR Apache-2.0.
