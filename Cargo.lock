@@ -269,16 +269,18 @@ name = "adze-playground"
 version = "0.1.0"
 dependencies = [
  "adze",
- "adze-glr-core",
  "adze-ir",
  "anyhow",
  "axum",
  "clap",
  "colored",
+ "downstream-demo",
+ "hyper",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
- "tower-http",
+ "tower",
 ]
 
 [[package]]
@@ -1237,12 +1239,6 @@ dependencies = [
  "http",
  "pin-project-lite",
 ]
-
-[[package]]
-name = "http-range-header"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "add0ab9360ddbd88cfeb3bd9574a1d85cfdfa14db10b3e21d3700dbc4328758f"
 
 [[package]]
 name = "httparse"
@@ -2641,24 +2637,6 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
-]
-
-[[package]]
-name = "tower-http"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c5bb1d698276a2443e5ecfabc1008bf15a36c12e6a7176e7bf089ea9131140"
-dependencies = [
- "bitflags 2.11.1",
- "bytes",
- "futures-core",
- "futures-util",
- "http",
- "http-body",
- "http-range-header",
- "pin-project-lite",
- "tower-layer",
- "tower-service",
 ]
 
 [[package]]

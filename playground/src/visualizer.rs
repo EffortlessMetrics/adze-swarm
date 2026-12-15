@@ -1,178 +1,130 @@
-// Tree visualization for the adze playground
+//! Outline renderers for the bundled grammar's selected-tree S-expressions.
+//! The web inspector uses document records directly for source selection.
+use anyhow::{Result, ensure};
+use std::fmt::Write;
 
-use anyhow::Result;
+struct Row<'a> {
+    label: &'a str,
+    depth: usize,
+    parent: Option<usize>,
+}
 
-/// Generate SVG visualization of a parse tree
+// The arithmetic projection contains one label per group, without string
+// literals or field predicates. Reject other shapes rather than guessing.
+fn rows(mut tree: &str) -> Result<Vec<Row<'_>>> {
+    let mut rows = vec![];
+    let mut parents = vec![];
+    while !tree.trim_start().is_empty() {
+        tree = tree.trim_start();
+        if let Some(rest) = tree.strip_prefix(')') {
+            ensure!(parents.pop().is_some(), "Unexpected closing parenthesis");
+            tree = rest;
+            continue;
+        }
+        ensure!(
+            rows.is_empty() || !parents.is_empty(),
+            "Expected a single tree"
+        );
+        let Some(rest) = tree.strip_prefix('(') else {
+            anyhow::bail!("Expected a parenthesized node");
+        };
+        let end = rest
+            .find(|ch: char| ch.is_whitespace() || ch == '(' || ch == ')')
+            .ok_or_else(|| anyhow::anyhow!("Unclosed node"))?;
+        ensure!(
+            end > 0 && parents.len() < 512,
+            "Missing label or tree too deep"
+        );
+        rows.push(Row {
+            label: &rest[..end],
+            depth: parents.len(),
+            parent: parents.last().copied(),
+        });
+        parents.push(rows.len() - 1);
+        tree = &rest[end..];
+    }
+    ensure!(
+        !rows.is_empty() && parents.is_empty(),
+        "Expected a complete tree"
+    );
+    Ok(rows)
+}
+
+/// Generate an SVG outline whose labels reflect the actual parse.
 pub fn generate_tree_svg(tree: &str) -> Result<String> {
-    // Parse the tree string into a structure
-    let root = parse_tree_string(tree)?;
-
-    // Calculate layout
-    let layout = calculate_layout(&root);
-
-    // Generate SVG
-    let svg = generate_svg(&root, &layout);
-
+    let rows = rows(tree)?;
+    let width = rows
+        .iter()
+        .map(|r| 32 + r.depth * 16 + r.label.len() * 10)
+        .max()
+        .unwrap_or(160);
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{}" font-family="monospace" font-size="14">"#,
+        rows.len() * 24 + 8
+    );
+    for (i, row) in rows.iter().enumerate() {
+        let label = row
+            .label
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        write!(
+            svg,
+            r#"<text x="{}" y="{}">{label}</text>"#,
+            12 + row.depth * 16,
+            20 + i * 24
+        )?;
+    }
+    svg.push_str("</svg>");
     Ok(svg)
 }
 
-#[derive(Debug)]
-struct TreeNode {
-    label: String,
-    children: Vec<TreeNode>,
-}
-
-#[derive(Debug)]
-struct Layout {
-    width: f64,
-    height: f64,
-    #[allow(dead_code)]
-    positions: Vec<(f64, f64)>,
-}
-
-fn parse_tree_string(_tree: &str) -> Result<TreeNode> {
-    // Simple parser for tree strings like "(expr (num 1) + (num 2))"
-    // This is a placeholder implementation
-    Ok(TreeNode {
-        label: "root".to_string(),
-        children: vec![],
-    })
-}
-
-fn calculate_layout(_root: &TreeNode) -> Layout {
-    // Calculate positions for each node
-    Layout {
-        width: 800.0,
-        height: 600.0,
-        positions: vec![],
-    }
-}
-
-fn generate_svg(root: &TreeNode, layout: &Layout) -> String {
-    format!(
-        r#"<svg width="{}" height="{}" xmlns="http://www.w3.org/2000/svg">
-  <style>
-    .node {{
-      fill: #4A90E2;
-      stroke: #2E5C8A;
-      stroke-width: 2;
-    }}
-    .node-text {{
-      fill: white;
-      font-family: monospace;
-      font-size: 14px;
-      text-anchor: middle;
-      dominant-baseline: middle;
-    }}
-    .edge {{
-      stroke: #666;
-      stroke-width: 2;
-      fill: none;
-    }}
-  </style>
-  
-  <!-- Tree visualization will be rendered here -->
-  <g transform="translate(20, 20)">
-    {}
-  </g>
-</svg>"#,
-        layout.width,
-        layout.height,
-        render_nodes(root, 0.0, 0.0)
-    )
-}
-
-fn render_nodes(node: &TreeNode, x: f64, y: f64) -> String {
-    let node_radius = 30.0;
-    let vertical_spacing = 80.0;
-    let horizontal_spacing = 100.0;
-
-    let mut svg = String::new();
-
-    // Draw node
-    svg.push_str(&format!(
-        r#"<circle cx="{}" cy="{}" r="{}" class="node"/>
-<text x="{}" y="{}" class="node-text">{}</text>"#,
-        x, y, node_radius, x, y, node.label
-    ));
-
-    // Draw edges and child nodes
-    let child_count = node.children.len();
-    if child_count > 0 {
-        let total_width = (child_count - 1) as f64 * horizontal_spacing;
-        let start_x = x - total_width / 2.0;
-
-        for (i, child) in node.children.iter().enumerate() {
-            let child_x = start_x + i as f64 * horizontal_spacing;
-            let child_y = y + vertical_spacing;
-
-            // Draw edge
-            svg.push_str(&format!(
-                r#"<line x1="{}" y1="{}" x2="{}" y2="{}" class="edge"/>"#,
-                x,
-                y + node_radius,
-                child_x,
-                child_y - node_radius
-            ));
-
-            // Recursively draw child
-            svg.push_str(&render_nodes(child, child_x, child_y));
+/// Generate DOT for Graphviz, preserving the parent of each occurrence.
+pub fn generate_dot(tree: &str) -> Result<String> {
+    let mut dot = String::from("digraph ParseTree {\n");
+    for (index, row) in rows(tree)?.into_iter().enumerate() {
+        writeln!(
+            dot,
+            "  n{index} [label={}];",
+            serde_json::to_string(row.label)?
+        )?;
+        if let Some(parent) = row.parent {
+            writeln!(dot, "  n{parent} -> n{index};")?;
         }
     }
-
-    svg
-}
-
-/// Generate DOT format for Graphviz
-pub fn generate_dot(tree: &str) -> Result<String> {
-    let root = parse_tree_string(tree)?;
-
-    let mut dot = String::from("digraph ParseTree {\n");
-    dot.push_str("  node [shape=box, style=rounded];\n");
-    dot.push_str("  edge [arrowsize=0.8];\n\n");
-
-    let mut node_id = 0;
-    generate_dot_nodes(&root, &mut node_id, &mut dot);
-
     dot.push_str("}\n");
     Ok(dot)
 }
 
-fn generate_dot_nodes(node: &TreeNode, id: &mut usize, output: &mut String) -> usize {
-    let current_id = *id;
-    *id += 1;
-
-    // Add node
-    output.push_str(&format!("  n{} [label=\"{}\"];\n", current_id, node.label));
-
-    // Add edges to children
-    for child in &node.children {
-        let child_id = generate_dot_nodes(child, id, output);
-        output.push_str(&format!("  n{} -> n{};\n", current_id, child_id));
-    }
-
-    current_id
-}
-
-/// Generate ASCII art tree
+/// Generate an indented text outline.
 pub fn generate_ascii_tree(tree: &str) -> Result<String> {
-    let root = parse_tree_string(tree)?;
     let mut output = String::new();
-    generate_ascii_node(&root, &mut output, "", true);
+    for row in rows(tree)? {
+        writeln!(output, "{}{}", "  ".repeat(row.depth), row.label)?;
+    }
     Ok(output)
 }
 
-fn generate_ascii_node(node: &TreeNode, output: &mut String, prefix: &str, is_last: bool) {
-    // Print current node
-    output.push_str(prefix);
-    output.push_str(if is_last { "└── " } else { "├── " });
-    output.push_str(&node.label);
-    output.push('\n');
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    // Print children
-    let child_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
-    for (i, child) in node.children.iter().enumerate() {
-        let is_last_child = i == node.children.len() - 1;
-        generate_ascii_node(child, output, &child_prefix, is_last_child);
+    #[test]
+    fn outlines_preserve_siblings_and_refuse_malformed_input() {
+        let tree = "(root (a (b)) (a))";
+        assert_eq!(
+            generate_ascii_tree(tree).unwrap(),
+            "root\n  a\n    b\n  a\n"
+        );
+        let dot = generate_dot(tree).unwrap();
+        assert!(dot.contains("n0 -> n3;") && dot.contains("n1 -> n2;"));
+        assert!(
+            generate_tree_svg("(<name>)")
+                .unwrap()
+                .contains("&lt;name&gt;")
+        );
+        for invalid in ["", "()", ")", "(a", "(a) (b)", "(a b)"] {
+            assert!(generate_tree_svg(invalid).is_err());
+        }
     }
 }
