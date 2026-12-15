@@ -1019,3 +1019,89 @@ fn test_ceiling_mode_accepts_a_zero_debt_ledger_and_fails_on_the_first_new_findi
     );
     assert_eq!(report_json(&dir)["ceiling"]["observed_total"], 1);
 }
+
+#[test]
+fn test_one_production_package_cannot_hide_a_missing_peer() {
+    let dir = fixture_root("partial-denominator");
+    let boundary = format!(
+        r#"{BOUNDARY}
+[[package]]
+name = "peer"
+path = "peer"
+category = "published"
+production_use = true
+"#
+    );
+    write_file(&dir, "policy/package-boundary.toml", &boundary);
+    write_file(&dir, "runtime/src/lib.rs", "pub fn shipped() {}");
+    write_file(&dir, "peer-extra/src/lib.rs", "pub fn unrelated() {}");
+    let ledger = ceiling_ledger("2099-01-01", 0, 0, "", "");
+    write_ceiling(&dir, &ledger);
+    for mode in [
+        "advisory",
+        "blocking-allowlist",
+        "blocking-strict",
+        "blocking-ceiling",
+    ] {
+        let output = run(&dir, mode);
+        let text = combined(&output);
+        assert!(
+            !output.status.success(),
+            "{mode} accepted a partial scan: {text}"
+        );
+        assert!(
+            text.contains("peer") && text.contains("missing_production_source"),
+            "{text}"
+        );
+        let report = report_json(&dir);
+        assert_eq!(report["production_files"], 1);
+        assert_eq!(report["failed_files"], 1);
+        assert_eq!(report["failed_details"][0]["path"], "peer");
+    }
+
+    // A test fixture alone cannot stand in for a second package's source.
+    write_file(&dir, "peer/tests/unit.rs", "fn test_only() { panic!() }");
+    for command in ["no-panic-propose", "generate-no-panic-ceiling"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg(command)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = combined(&output);
+        assert!(
+            !output.status.success(),
+            "{command} accepted a partial scan: {text}"
+        );
+        assert!(text.contains("missing_production_source"), "{text}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("policy/no-panic-production-ceiling.toml")).unwrap(),
+        ledger
+    );
+    assert!(!dir.join("target/policy/no-panic-proposed.toml").exists());
+    write_file(&dir, "peer/src/lib.rs", "pub fn production() {}");
+    let output = run(&dir, "blocking-ceiling");
+    assert!(output.status.success(), "{}", combined(&output));
+    let report = report_json(&dir);
+    assert_eq!(report["production_files"], 2);
+    assert_eq!(report["test_only_findings"], 1);
+}
+
+#[test]
+fn test_ceiling_requires_an_audited_head_and_rejects_future_audits() {
+    let dir = fixture_root("audit-identity");
+    write_file(&dir, "runtime/src/lib.rs", "pub fn production() {}");
+    let ledger = ceiling_ledger("2099-01-01", 0, 0, "", "");
+    for (bad, field) in [
+        (ledger.replace("fixture", "  "), "audited_head"),
+        (ledger.replace("2026-01-01", "2098-01-01"), "audited_at"),
+    ] {
+        write_ceiling(&dir, &bad);
+        let output = run(&dir, "blocking-ceiling");
+        let text = combined(&output);
+        assert!(!output.status.success(), "accepted invalid {field}: {text}");
+        assert!(text.contains(field), "{text}");
+        let report = report_json(&dir);
+        assert!(report["ceiling_error"].as_str().unwrap().contains(field));
+    }
+}

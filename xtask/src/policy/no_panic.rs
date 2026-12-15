@@ -226,7 +226,7 @@ pub struct CheckReport {
     pub scanned_files: usize,
     /// Scanned files outside the production denominator (`test_only` + `out_of_scope`).
     pub excluded_files: usize,
-    /// Candidates that could not be read or parsed.
+    /// Read, parse and traversal errors, including missing production roots.
     pub failed_files: usize,
     /// Per-file failure detail. Non-empty fails every mode (hard).
     pub failed_details: Vec<FailedFile>,
@@ -450,7 +450,7 @@ pub fn run_check(mode: CheckMode) -> Result<()> {
 fn ensure_scan_integrity(failed: &[FailedFile], production_files: usize) -> Result<()> {
     if !failed.is_empty() {
         anyhow::bail!(
-            "no-panic scan failed: {} unreadable/unparseable input(s): {}",
+            "no-panic scan failed: {} unreadable/unparseable input(s) or missing production root(s): {}",
             failed.len(),
             failed
                 .iter()
@@ -544,8 +544,14 @@ impl CeilingLedger {
         if file.owner.trim().is_empty() {
             anyhow::bail!("{rel}: ceiling ledger must name an owner");
         }
+        if file.audited_head.trim().is_empty() {
+            anyhow::bail!("{rel}: audited_head must name the reviewed source");
+        }
         let audited =
             parse_iso_date(&file.audited_at).with_context(|| format!("{rel}: audited_at"))?;
+        if audited > utc_today() {
+            anyhow::bail!("{rel}: audited_at ({audited}) is in the future");
+        }
         let expires = parse_iso_date(&file.expires).with_context(|| format!("{rel}: expires"))?;
         if expires < audited {
             anyhow::bail!(
@@ -1387,6 +1393,7 @@ struct ScanStats {
 fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, ScanStats)> {
     let mut findings = Vec::new();
     let mut stats = ScanStats::default();
+    let mut missing: BTreeSet<&str> = prefixes.iter().map(String::as_str).collect();
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -1439,12 +1446,25 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
             Ok(mut file_findings) => {
                 stats.scanned += 1;
                 match scope {
-                    Scope::Production => stats.production_files += 1,
+                    Scope::Production => {
+                        stats.production_files += 1;
+                        missing.retain(|prefix| !rel.starts_with(*prefix));
+                    }
                     Scope::TestOnly | Scope::OutOfScope => stats.excluded += 1,
                 }
                 findings.append(&mut file_findings);
             }
             Err(reason) => stats.failed.push(FailedFile { path: rel, reason }),
+        }
+    }
+    // A populated package cannot establish coverage for an absent peer.
+    // The existing empty-denominator check covers an entirely empty scan.
+    if stats.production_files > 0 {
+        for prefix in missing {
+            stats.failed.push(FailedFile {
+                path: prefix.trim_end_matches('/').to_owned(),
+                reason: "missing_production_source: no production Rust file was scanned for this package".into(),
+            });
         }
     }
     Ok((findings, stats))

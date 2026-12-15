@@ -87,8 +87,10 @@ column = 17
 ### Debt ceiling — `policy/no-panic-production-ceiling.toml`
 
 The ceiling records the unreceipted production findings that existed at an exact
-audited source head, per `(path, family)`. It is **not an authorization**: no
-call in it is approved, and it must be re-reviewed before `expires`.
+audited source head, per `(path, family)`. The checker requires a nonblank
+`audited_head` and rejects a future `audited_at`. Reviewers must verify the
+source identity and review the ledger before `expires`. The ledger grants
+no exceptions.
 
 Generate it only from a clean scan and review the printed delta:
 
@@ -158,9 +160,12 @@ reports in `target/policy/`:
 - `target/policy/no-panic.json` — machine-readable findings, including the
   ceiling comparison in `blocking-ceiling` mode.
 
-Every mode fails on selected unreadable/unparseable files or an empty
-production-file denominator. `no-panic-propose` applies these same integrity
-checks before writing its proposal, including with `--baseline`.
+Every mode requires a readable, parseable scan and at least one production
+Rust file under each published production package prefix. A partial scan
+names missing paths under `failed_details`. If the entire production set is
+empty, the checker reports an empty denominator. Both
+`generate-no-panic-ceiling` and `no-panic-propose` check coverage before
+writing, including proposals created with `--baseline`.
 
 Directory traversal errors (an unreadable directory, a missing scan root, a
 filesystem loop) are included in the failed-file report as
@@ -225,8 +230,8 @@ ceiling. It does not prove panic-freedom. Known limits:
   alone does not change scope. This can overcount test code.
 - **Source boundaries.** The checker scans each file independently. It does
   not follow out-of-line module declarations or `include!` calls, expand
-  macros, or inspect generated code under `target/`. A separate source file
-  takes its own path and gates. A `build.rs` under a production prefix counts
-  as production by default.
+  macros, follow symlinks, or inspect generated code under `target/`. Each
+  source file takes its own path and gates. A `build.rs` under a production
+  prefix counts as production by default.
 - **Static only.** Passing this gate is not runtime evidence. Scoped executed
   evidence is tracked separately (#879/#1071).
