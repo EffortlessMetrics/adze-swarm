@@ -227,8 +227,8 @@ still useful for the workspace, especially after
 ### Linting
 
 ```bash
-just fmt                   # cargo fmt --all --check
-just clippy                # clippy on core crates, -D warnings
+just fmt                   # Check declared members via scripts/fmt-workspace.sh
+just clippy                # Lint the four libraries selected in justfile with -D warnings
 cargo fmt --all            # Auto-format
 ```
 
@@ -256,37 +256,36 @@ These are checked by `just ci-supported`:
 
 ### Other Layers
 
-- **`runtime2/`** — Development-only proving ground; not the supported production runtime.
-- **`grammars/`** — Language implementations: `python`, `javascript`, `go`, `python-simple`, `test-vec-wrapper`
-- **`crates/`** — durable support crates after the microcrate-to-SRP collapse:
-  `bdd-governance-core`, `common-type-ops-core`, `linecol-core`,
-  `parsetable-metadata`, plus the excluded `ts-c-harness`
-- **`tools/ts-bridge/`** — Tree-sitter parse table extraction (excluded from workspace)
-- **`cli/`**, **`lsp-generator/`**, **`playground/`**, **`wasm-demo/`** — Developer tools
-- **`golden-tests/`** — Tree-sitter parity validation
-- **`benchmarks/`** — Criterion benchmarks
-- **`testing/`**, **`glr-test-support/`**, **`test-mini/`** — Test infrastructure
+- [`runtime2/`](runtime2/) — Development-only proving ground. The supported runtime lives in [`runtime/`](runtime/).
+- [`grammars/`](grammars/) — Python, JavaScript, Go, `python-simple` and `test-vec-wrapper` grammars
+- [`crates/`](crates/) — Support crates for [BDD governance](crates/bdd-governance-core/),
+  [type operations](crates/common-type-ops-core/), [line and column offsets](crates/linecol-core/)
+  and [parse table metadata](crates/parsetable-metadata/)
+- [`tools/ts-bridge/`](tools/ts-bridge/) — Tree-sitter parse table extraction
+- [`cli/`](cli/), [`lsp-generator/`](lsp-generator/), [`playground/`](playground/) and [`wasm-demo/`](wasm-demo/) — Developer tools
+- [`golden-tests/`](golden-tests/) — Tree-sitter parity validation
+- [`benchmarks/`](benchmarks/) — Criterion benchmarks
+- [`glr-test-support/`](glr-test-support/) and [`tests/governance/`](tests/governance/) — Test helpers and governance integration tests
 
 ### Workspace Exclusions
 
-These are excluded from workspace commands. Use the selected package’s explicit
-`--manifest-path <path>/Cargo.toml` and required features where appropriate:
-```
-runtime/fuzz, tools/ts-bridge, crates/ts-c-harness, example
-```
+The [workspace manifest](Cargo.toml) excludes [`runtime/fuzz`](runtime/fuzz/Cargo.toml),
+[`tools/ts-bridge`](tools/ts-bridge/Cargo.toml) and [`example`](example/Cargo.toml).
+Use `--manifest-path <path>/Cargo.toml` with the package's required features
+to select one explicitly.
 
 ## Code Conventions
 
 ### Dependencies
 
-Always use workspace dependencies:
+Use shared versions from `[workspace.dependencies]` in the [root manifest](Cargo.toml).
+For example, a workspace member can declare these dependencies.
+
 ```toml
 [dependencies]
 serde = { workspace = true }
 thiserror = { workspace = true }
 ```
-
-Available workspace deps: `tree-sitter`, `serde`, `serde_json`, `proptest`, `insta`, `criterion`, `thiserror`, `syn`, `quote`, `proc-macro2`, `anyhow`, `tempfile`, `indexmap`, `bincode`, `clap`, `rayon`, `rustc-hash`, `smallvec`, `regex`
 
 ### Error Types
 
@@ -303,7 +302,10 @@ Application crates use `anyhow`.
 
 ### Workspace Lints
 
-Enforced via `[workspace.lints.rust]`:
+The [root manifest](Cargo.toml) defines these settings in `[workspace.lints.rust]`.
+A member inherits them only if it sets `workspace = true` under `[lints]`.
+Check the member manifest, crate attributes and command flags for effective levels.
+
 - `unsafe_op_in_unsafe_fn = "deny"`
 - `unused_must_use = "deny"`
 - `missing_docs = "warn"`

@@ -8,9 +8,10 @@ successive review questions in one thread.
 ## Code Conventions
 
 ### Edition and Language
-- Rust 2024 edition — use `gen` keyword awareness, `unsafe_op_in_unsafe_fn` is denied
-- All crates inherit `edition = "2024"` and `rust-version = "1.95.0"` from workspace
-- Dependencies use `workspace = true` in per-crate Cargo.toml:
+- Target Rust 2024 and MSRV 1.95.0. The edition reserves `gen` as a keyword.
+- Check the member manifest for explicit values and inherited workspace settings.
+- Use shared workspace dependencies in member manifests.
+
   ```toml
   [dependencies]
   serde = { workspace = true }
@@ -48,10 +49,12 @@ successive review questions in one thread.
 
 ## Naming Conventions
 
-- **Crate names**: `kebab-case` (e.g., `adze-glr-core`, `common-type-ops-core`)
+- **Crate names**: `kebab-case` (e.g., `adze-glr-core`, `adze-common-type-ops-core`)
 - **Modules**: `snake_case`
 - **Types**: `PascalCase` with purpose suffix — `SymbolId`, `ParseTable`, `ActionCell`
-- **Features**: `kebab-case` (e.g., `test-api`, `glr-core`, `external-scanners`)
+- Use the feature spelling in each package manifest. The [runtime](../runtime/Cargo.toml)
+  declares `glr`, `external_scanners` and `ts-compat`. The [GLR core](../glr-core/Cargo.toml)
+  declares `test-api`.
 - **Test functions**: `test_<what>_<condition>_<expected>` (e.g., `test_parse_empty_input_returns_error`)
 - **Newtype IDs**: `pub struct SymbolId(pub u16)` — numeric newtypes for type safety
 
@@ -97,19 +100,15 @@ Default test thread count is 2 (`RUST_TEST_THREADS=2`). Do not spawn unbounded t
 
 ## Workspace Lints
 
-These are enforced workspace-wide via `[workspace.lints.rust]`:
-```toml
-unsafe_op_in_unsafe_fn = "deny"
-unused_must_use = "deny"
-missing_docs = "warn"
-unused_extern_crates = "deny"
-```
+See [workspace lints](../AGENTS.md#workspace-lints) for the declared levels.
+Check the member's `[lints]` opt-in, crate attributes and flags before
+claiming a lint is enforced.
 
 ## Common Imports
 
 ```rust
 // Grammar IR
-use adze_ir::{Grammar, Rule, Symbol, SymbolId, SymbolKind};
+use adze_ir::{Grammar, Rule, Symbol, SymbolId};
 
 // GLR core
 use adze_glr_core::{ParseTable, ActionCell, Action, FirstFollowSets};
