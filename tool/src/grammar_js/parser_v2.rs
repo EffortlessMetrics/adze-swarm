@@ -1469,9 +1469,7 @@ module.exports = grammar({
                     assert!(grammar.rules.contains_key("root"));
                     drop(grammar);
                     for depth in [65, 2048] {
-                        let error = import_rule(&nested(depth))
-                            .err()
-                            .expect("excessive nesting");
+                        let error = import_rule(&nested(depth)).expect_err("excessive nesting");
                         assert!(format!("{error:#}").contains("64 nested"), "{error:#}");
                     }
                 }
@@ -1486,9 +1484,7 @@ module.exports = grammar({
     fn separated_lists_bound_the_cost_of_copying_the_item() {
         let nested = |depth| format!("{}'界'{}", "commaSep1(".repeat(depth), ")".repeat(depth));
         assert!(import_rule(&nested(12)).is_ok());
-        let error = import_rule(&nested(13))
-            .err()
-            .expect("duplicated items grow exponentially");
+        let error = import_rule(&nested(13)).expect_err("duplicated items grow exponentially");
         assert!(format!("{error:#}").contains("12 nested"), "{error:#}");
         let nested = |depth| format!("{}'界'{}", "sepBy(',',".repeat(depth), ")".repeat(depth));
         assert!(import_rule(&nested(12)).is_ok());
