@@ -170,14 +170,18 @@ impl TargetSet {
     }
 }
 
-/// True when a leaf target is an anonymous (string-pattern) token, which
-/// has no named node type and so never counts as a `children` entry.
+/// Apply the ABI's named-token rule before composing child cardinality.
+/// Hidden regex and external tokens, like literals, never contribute a
+/// named child. They can still be the value of an explicit field.
 fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
     match symbol {
-        Symbol::Terminal(id) => !matches!(
-            grammar.tokens.get(id).map(|token| &token.pattern),
-            Some(adze_ir::TokenPattern::Regex(_))
-        ),
+        Symbol::Terminal(id) => grammar.tokens.get(id).is_none_or(|token| {
+            token.name.starts_with('_') || !matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
+        }),
+        Symbol::External(id) => grammar
+            .externals
+            .iter()
+            .any(|external| external.symbol_id == *id && external.name.starts_with('_')),
         _ => false,
     }
 }
@@ -1004,6 +1008,73 @@ mod tests {
             production_id: ProductionId(*pid),
         });
         *pid += 1;
+    }
+
+    #[test]
+    fn test_hidden_tokens_never_require_named_children_or_hide_fields() {
+        let mut grammar = Grammar::new("hidden".into());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("_num", TokenPattern::Regex(r"\d+".into())),
+        );
+        grammar.tokens.insert(
+            SymbolId(2),
+            token("word", TokenPattern::Regex("[a-z]+".into())),
+        );
+        grammar.externals.push(adze_ir::ExternalToken {
+            name: "_indent".into(),
+            symbol_id: SymbolId(3),
+        });
+        grammar.fields.insert(FieldId(1), "value".into());
+        for (id, name) in [(10, "number"), (11, "choice"), (12, "field")] {
+            grammar.rule_names.insert(SymbolId(id), name.into());
+        }
+        let mut pid = 0;
+        add_rule(&mut grammar, &mut pid, 10, vec![term(1)], vec![]);
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            11,
+            vec![term(1), Symbol::External(SymbolId(3))],
+            vec![],
+        );
+        add_rule(&mut grammar, &mut pid, 11, vec![term(2)], vec![]);
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            12,
+            vec![term(1)],
+            vec![(FieldId(1), 0)],
+        );
+
+        let children = child_semantics_for_grammar(&grammar);
+        assert!(!children.contains_key(&SymbolId(10)));
+        assert_eq!(
+            children[&SymbolId(11)],
+            FieldSemantics {
+                required: false,
+                multiple: false,
+                targets: vec![term(2)],
+            }
+        );
+        let fields = field_semantics_for_grammar(&grammar);
+        assert_eq!(
+            fields[&SymbolId(12)]["value"],
+            FieldSemantics {
+                required: true,
+                multiple: false,
+                targets: vec![term(1)],
+            }
+        );
+        let json = crate::NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let types: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let number = types
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["type"] == "number")
+            .unwrap();
+        assert!(number.get("children").is_none(), "{number}");
     }
 
     /// Six-shape acceptance grammar. Field ids: 1 = value, 2 = items,

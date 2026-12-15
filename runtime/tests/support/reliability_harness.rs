@@ -92,9 +92,8 @@ pub struct DocumentStats {
     pub errors: usize,
     pub missing: usize,
     /// Whether the production required-child validator accepts this document.
-    /// Recorded rather than asserted: a `Complete` document that the validator
-    /// rejects is a separately reported defect (W4-2 in the campaign target),
-    /// not something this shared checker may silently bless or hide.
+    /// The generated campaign asserts this on every Complete document.
+    /// Other targets also exercise recovery and ABI-only documents.
     pub children_valid: bool,
     /// Whether the production field validator accepts this document. A
     /// constructed fixture language without a field-schema sidecar fails
