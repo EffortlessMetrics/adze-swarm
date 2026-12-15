@@ -82,7 +82,13 @@ pub(crate) fn checked_alias_tables(
             if let Some(name) = alias
                 && let Some(column) = resolve_alias_symbol(grammar, table, &owners, name)?
             {
-                cells[usize::from(offset) + position] = column;
+                let cell = cells.get_mut(usize::from(offset) + position).ok_or_else(|| {
+                    TableGenError::InvalidTable(format!(
+                        "grammar '{}' production {id} alias position {position} exceeds the generated alias table",
+                        grammar.name
+                    ))
+                })?;
+                *cell = column;
             }
         }
     }
@@ -186,7 +192,7 @@ fn resolve_alias_symbol(
             table.symbol_count
         )));
     }
-    if owners[index] > 1 {
+    if owners.get(index) != Some(&1) {
         return Err(invalid("is shared by multiple symbols"));
     }
     // LanguageBuilder defaults to SymbolId(column) without a reverse map.
