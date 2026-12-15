@@ -106,6 +106,7 @@ dependencies = [
  "syn 2.0.117",
  "tempfile",
  "toml 0.8.23",
+ "unicode-ident",
  "walkdir",
  "windows-sys 0.61.2",
 ]

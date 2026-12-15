@@ -335,7 +335,7 @@ fn assert_invalid_feature(dir: &Path, action: &str) {
         .unwrap();
     let reason = String::from_utf8_lossy(&cargo.stderr);
     assert!(
-        !cargo.status.success() && reason.contains("feature"),
+        cargo.status.code() == Some(101) && reason.contains("feature"),
         "{reason}"
     );
     let before = snapshot(dir);
@@ -436,6 +436,8 @@ fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
         ("alias = ['dep:helper']\nsecond = ['helper']", "dep:NAME"),
         ("helper = []", "[features]"),
         ("'bad name' = []", "[features]"),
+        ("'\u{203f}connector' = []", "[features]"),
+        ("'suffix\u{1f9ea}' = []", "[features]"),
         ("alias = ['adze/typo']", "adze in [dependencies]"),
         (
             "alias = ['adze-tool/typo']",
@@ -447,7 +449,13 @@ fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
     }
     fs::write(
         &manifest,
-        format!("{supported}helper = ['dep:helper']\nalias = ['helper', 'helper?/extra']\n"),
+        // Digits and _ can start a feature. A connector and combining mark
+        // can continue one, as can Cargo's extra punctuation.
+        format!(
+            "{supported}helper = ['dep:helper']\n\
+             alias = ['helper', 'helper?/extra']\n\
+             '_ok' = []\n'1λa\u{0301}\u{203f}.+-' = []\n"
+        ),
     )
     .unwrap();
     lock(dir.path());

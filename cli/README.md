@@ -64,8 +64,10 @@ features forwarded to a local `adze` or `adze-tool`. For example, using
 `dep:helper` anywhere in a manifest removes Cargo's automatic `helper`
 feature for that optional dependency. To keep `helper` available to other
 features, define `helper = ["dep:helper"]` in the same `[features]` table.
-Doctor checks these declarations locally. Cargo still validates the full
-feature graph and Unicode identifiers.
+Doctor checks local names and references. A feature name can start with
+`_`, an ASCII digit or a character allowed at the start of a Unicode
+identifier. Later characters can include `.`, `+` and `-`. Cargo resolves
+the full feature graph.
 
 Both output formats use exit code 0 for passed checks, 1 for a known
 setup blocker and 2 for incomplete checks or an internal error. Follow the

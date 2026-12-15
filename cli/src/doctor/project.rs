@@ -230,16 +230,13 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
     }
 }
 
-// Check the ASCII syntax and separators. Cargo owns complete Unicode
-// identifier validation, as well as resolution and feature selection.
+// Cargo allows a few characters in addition to Unicode identifiers.
 fn feature_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.char_indices().all(|(i, c)| {
-            c == '_'
-                || c.is_ascii_alphanumeric()
-                || (i > 0 && matches!(c, '+' | '-' | '.'))
-                || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
-        })
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c == '_' || c.is_ascii_digit() || unicode_ident::is_xid_start(c))
+        && chars.all(|c| matches!(c, '+' | '-' | '.') || unicode_ident::is_xid_continue(c))
 }
 
 #[derive(Default)]
