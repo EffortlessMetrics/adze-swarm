@@ -47,13 +47,22 @@ pub struct FieldSemantics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuxShape {
     /// `aux -> [aux, inner] | [Epsilon]` (either nesting order): zero or more.
-    Repeat { inner: Symbol },
+    Repeat {
+        /// The symbol repeated zero or more times.
+        inner: Symbol,
+    },
     /// `aux -> [aux, inner] | [inner]`: one or more.
-    RepeatOne { inner: Symbol },
+    RepeatOne {
+        /// The symbol repeated at least once.
+        inner: Symbol,
+    },
     /// Every alternative is a single symbol: exactly one of the members is
     /// admitted. An epsilon member makes the whole choice optional without
     /// contributing a target.
-    Choice { members: Vec<Symbol> },
+    Choice {
+        /// The alternatives in grammar order, including any epsilon arm.
+        members: Vec<Symbol>,
+    },
     /// Not a recognized helper shape: treat the symbol as an opaque leaf.
     Opaque,
 }
@@ -173,7 +182,7 @@ impl TargetSet {
 /// Apply the ABI's named-token rule before composing child cardinality.
 /// Hidden regex and external tokens, like literals, never contribute a
 /// named child. They can still be the value of an explicit field.
-fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
+pub(crate) fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
     match symbol {
         Symbol::Terminal(id) => grammar.tokens.get(id).is_none_or(|token| {
             token.name.starts_with('_') || !matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
@@ -1047,6 +1056,15 @@ mod tests {
             vec![(FieldId(1), 0)],
         );
 
+        grammar.rule_names.insert(SymbolId(13), "indent".into());
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            13,
+            vec![Symbol::External(SymbolId(3))],
+            vec![(FieldId(1), 0)],
+        );
+
         let children = child_semantics_for_grammar(&grammar);
         assert!(!children.contains_key(&SymbolId(10)));
         assert_eq!(
@@ -1075,6 +1093,24 @@ mod tests {
             .find(|n| n["type"] == "number")
             .unwrap();
         assert!(number.get("children").is_none(), "{number}");
+        for (owner, hidden) in [("field", "_num"), ("indent", "_indent")] {
+            let row = types
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["type"] == owner)
+                .unwrap();
+            assert!(row.get("children").is_none(), "{row}");
+            assert_eq!(
+                row["fields"]["value"],
+                serde_json::json!({
+                    "required": true,
+                    "multiple": false,
+                    "types": [{"type": hidden, "named": false}]
+                }),
+                "{owner}"
+            );
+        }
     }
 
     /// Six-shape acceptance grammar. Field ids: 1 = value, 2 = items,
@@ -1382,6 +1418,41 @@ mod tests {
     }
 
     #[test]
+    fn test_static_node_types_agree_on_normalized_rules() {
+        let grammar = normalized_acceptance_grammar();
+        let canonical = crate::NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let canonical: Vec<serde_json::Value> = serde_json::from_str(&canonical).unwrap();
+        let generator = crate::StaticLanguageGenerator::new(
+            grammar,
+            crate::empty_table!(states: 1, terms: 0, nonterms: 0),
+        );
+        let projected: Vec<serde_json::Value> =
+            serde_json::from_str(&generator.generate_node_types()).unwrap();
+        for name in ["start", "item", "pair", "opts", "pick", "seqfield"] {
+            let expected = canonical.iter().find(|row| row["type"] == name).unwrap();
+            let actual = projected.iter().find(|row| row["type"] == name).unwrap();
+            assert_eq!(actual, expected, "{name}");
+        }
+        assert!(
+            projected
+                .iter()
+                .all(|n| !n["type"].as_str().unwrap().starts_with("rule_"))
+        );
+        // Preserve the distinct top-level token inventories.
+        assert!(
+            projected
+                .iter()
+                .any(|n| n["type"] == "num" && n["named"] == true)
+        );
+        assert!(!projected.iter().any(|n| n["type"] == "+"));
+        assert!(
+            canonical
+                .iter()
+                .any(|n| n["type"] == "+" && n["named"] == false)
+        );
+    }
+
+    #[test]
     fn test_node_types_json_reflects_canonical_schema() {
         use crate::node_types::NodeTypesGenerator;
 
@@ -1682,6 +1753,9 @@ mod tests {
             vec![(FieldId(1), 0)],
         );
 
+        grammar.rule_names.insert(SymbolId(26), "unfielded".into());
+        add_rule(&mut grammar, &mut pid, 26, vec![nt(24)], vec![]);
+
         let fields = field_semantics_for_grammar(&grammar);
         assert_eq!(field(&fields, 25, "value").targets, vec![nt(24)]);
         let subtypes = subtype_semantics_for_grammar(&grammar);
@@ -1698,6 +1772,78 @@ mod tests {
             "field must reference the declared supertype: {json}"
         );
         assert!(by_type.contains_key("_expression"));
+        assert_eq!(
+            by_type["unfielded"]["children"]["types"],
+            serde_json::json!([{"type": "_expression", "named": true}])
+        );
+        let generator = crate::StaticLanguageGenerator::new(
+            grammar,
+            crate::empty_table!(states: 1, terms: 0, nonterms: 0),
+        );
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&generator.generate_node_types()).unwrap();
+        for name in ["holder", "unfielded", "_expression"] {
+            let row = rows.iter().find(|row| row["type"] == name).unwrap();
+            assert_eq!(row, by_type[name], "{name}");
+        }
+    }
+
+    #[test]
+    fn test_choice_supertype_always_has_a_row_for_field_and_child_references() {
+        let mut grammar = Grammar::new("choice_supertype".into());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".into())),
+        );
+        grammar.tokens.insert(
+            SymbolId(2),
+            token("word", TokenPattern::Regex("[a-z]+".into())),
+        );
+        grammar.fields.insert(FieldId(1), "value".into());
+        for (id, name) in [(10, "holder"), (11, "reader"), (42, "_expr")] {
+            grammar.rule_names.insert(SymbolId(id), name.into());
+        }
+        let mut pid = 0;
+        let expr = SymbolId(42);
+        let reference = || vec![Symbol::NonTerminal(expr)];
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            10,
+            reference(),
+            vec![(FieldId(1), 0)],
+        );
+        add_rule(&mut grammar, &mut pid, 11, reference(), vec![]);
+        add_rule(&mut grammar, &mut pid, 42, vec![term(1)], vec![]);
+        add_rule(&mut grammar, &mut pid, 42, vec![term(2)], vec![]);
+        grammar.supertypes.push(expr);
+        for name in ["_expr", "rule_42"] {
+            if name == "rule_42" {
+                grammar.rule_names.shift_remove(&expr);
+            }
+            grammar.validate().unwrap();
+            let projected = crate::StaticLanguageGenerator::new(
+                grammar.clone(),
+                crate::empty_table!(states: 1, terms: 0, nonterms: 0),
+            );
+            for json in [
+                crate::NodeTypesGenerator::new(&grammar).generate().unwrap(),
+                projected.generate_node_types(),
+            ] {
+                let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+                let get = |key: &str| rows.iter().find(|row| row["type"] == key).unwrap();
+                let target = serde_json::json!([{"type": name, "named": true}]);
+                assert_eq!(get("holder")["fields"]["value"]["types"], target);
+                assert_eq!(get("reader")["children"]["types"], target);
+                assert_eq!(
+                    get(name)["subtypes"],
+                    serde_json::json!([
+                        {"type": "num", "named": true},
+                        {"type": "word", "named": true}
+                    ])
+                );
+            }
+        }
     }
 
     #[test]

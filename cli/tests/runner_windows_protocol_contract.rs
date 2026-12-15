@@ -1,9 +1,12 @@
 //! Raw private-wire fixtures reach the real CLI parent (#1066).
 //!
 //! `run_raw` writes the supplied bytes without framing or normalizing them.
-//! These are transport controls; unchanged generated tree/projection/recovery
-//! canaries separately qualify the actual grammar and document path.
+//! The shared payload tests also compile the exact producer embedded by
+//! the CLI. Generated parser canaries exercise it with a real grammar.
 #![cfg(windows)]
+
+#[path = "support/runner_payload_contract.rs"]
+mod runner_payload_contract;
 
 use serde_json::{Value, json};
 #[path = "support/windows_output.rs"]

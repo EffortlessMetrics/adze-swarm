@@ -1475,7 +1475,7 @@ publish = false
 
 [dependencies]
 adze = {adze_dependency}
-serde_json = "1"
+serde_json = {{ version = "1", features = ["raw_value"] }}
 
 [build-dependencies]
 adze-tool = {tool_dependency}
@@ -1501,9 +1501,20 @@ fn parse_runner_main_rs(grammar: &Path, module: &str) -> String {
     let protocol_name = rust_string_literal(runner_protocol::PROTOCOL_NAME);
     let protocol_version = runner_protocol::PROTOCOL_VERSION;
     let request_token = rust_string_literal(&runner_protocol::request_token());
+    let payload_source = include_str!("runner_payload.rs");
+    #[cfg(target_os = "linux")]
+    let stdout_limit = runner_process::CARGO_RUN_POLICY.stdout_bytes;
+    #[cfg(windows)]
+    let stdout_limit = runner_windows::CARGO_RUN_POLICY.stdout_bytes;
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let stdout_limit = usize::MAX;
     format!(
         r#"#[path = {grammar}]
 mod grammar_input;
+
+mod runner_payload {{
+{payload_source}
+}}
 
 use std::io::Write as _;
 
@@ -1520,45 +1531,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
 
     let document = grammar_input::{module}::parse_document(&source)
         .map_err(|errors| format!("parse_document failed: {{errors:?}}"))?;
-    let document_json = document.to_json_value();
-    let output = match operation {{
-        "document-json" => document_json,
-        "tree-json" => serde_json::json!({{
-            "schema": "adze.tree.v1",
-            "document_schema": document_json["schema"].clone(),
-            "language": document_json["language"].clone(),
-            "tree": document_json["tree"].clone(),
-        }}),
-        "diagnostics-json" => serde_json::json!({{
-            "schema": "adze.diagnostics.v1",
-            "document_schema": document_json["schema"].clone(),
-            "language": document_json["language"].clone(),
-            "diagnostics": document_json["diagnostics"].clone(),
-        }}),
-        "ambiguity-json" => serde_json::json!({{
-            "schema": "adze.ambiguity.v1",
-            "document_schema": document_json["schema"].clone(),
-            "language": document_json["language"].clone(),
-            "ambiguities": document_json["ambiguities"].clone(),
-        }}),
-        other => return Err(format!("unsupported output format: {{other}}").into()),
-    }};
-
-    // Preserve the prior public pretty-JSON bytes and its single newline.
-    // The private terminal reports completed serialization, not parse success.
-    let payload = format!("{{}}\n", serde_json::to_string_pretty(&output)?);
-    let header = serde_json::json!({{
-        "protocol": {protocol_name},
-        "version": {protocol_version},
-        "operation": operation,
-        "terminal": "output",
-        "payload_bytes": payload.len(),
-    }});
+    let frame = runner_payload::frame(
+        &document.to_json_string(), operation, {protocol_name}, {protocol_version}, {stdout_limit},
+    )?;
     let stdout = std::io::stdout();
     let mut stdout = stdout.lock();
-    serde_json::to_writer(&mut stdout, &header)?;
-    stdout.write_all(b"\n")?;
-    stdout.write_all(payload.as_bytes())?;
+    stdout.write_all(&frame)?;
     stdout.flush()?;
     Ok(())
 }}
