@@ -156,12 +156,49 @@ active manifest in `.allow/`. One legacy file, `.adze/goals/active.toml`, is
 still read by `check-active-goal` in the push-to-main `Source of Truth` job; it
 is migration evidence, not work-selection authority.
 
-#917 owns the normative requirement blocks. One spec, ADZE-SPEC-0003, carries a
-block today. Its requirement fields match the pinned parser, but the pinned
-`check`/`explain` doc-artifacts graph does not expose requirement blocks, so the
-block is fixture-guarded by `scripts/test_spec_system_ledger.py` until #917/#919
-close that gap. #918 owns schema-v2 PR-local slices; the pinned contract already
-parses them under `.allow/spec-system/slices/`, and Adze has none yet.
+## Selected 0.10 requirements
+
+Choose the behavior first, then use the issue to coordinate the work.
+Each link names a generation 1 obligation in an accepted spec. The issue
+column can change as work moves. Closing an issue leaves the obligation
+in force. The [support ledger](../status/SUPPORT_TIERS.md) owns the public
+claims and their required proof.
+
+| Requirement | Related work |
+| --- | --- |
+| [ADZE-SPEC-0001#production-dependency-closure](../specs/ADZE-SPEC-0001-package-surface-boundary.md#normative-requirements) | #880, #1065 |
+| [ADZE-SPEC-0003#canonical-parse-product](../specs/ADZE-SPEC-0003-canonical-parse-document.md#normative-requirements) | #870, #875, #901 |
+| [ADZE-SPEC-0003#parse-document-diagnostics](../specs/ADZE-SPEC-0003-canonical-parse-document.md#normative-requirements) | #875, #898 |
+| [ADZE-SPEC-0003#document-local-ids](../specs/ADZE-SPEC-0003-canonical-parse-document.md#normative-requirements) | #861, #870 |
+| [ADZE-SPEC-0003#selected-tree-storage](../specs/ADZE-SPEC-0003-canonical-parse-document.md#normative-requirements) | #898, #901, #870 |
+| [ADZE-SPEC-0004#typed-field-projection](../specs/ADZE-SPEC-0004-typed-cst-and-ast-projections.md#normative-requirements) | #1061, #1165, #1467 |
+| [ADZE-SPEC-0004#fallible-typed-extraction](../specs/ADZE-SPEC-0004-typed-cst-and-ast-projections.md#normative-requirements) | #864, #1030, #1480 |
+| [ADZE-SPEC-0005#invalid-input-diagnostics](../specs/ADZE-SPEC-0005-diagnostics-and-recovery.md#normative-requirements) | #867, #875, #1071 |
+| [ADZE-SPEC-0005#structured-recovery](../specs/ADZE-SPEC-0005-diagnostics-and-recovery.md#normative-requirements) | #875, #879 |
+| [ADZE-SPEC-0006#selected-tree-adapter](../specs/ADZE-SPEC-0006-tree-sitter-compatibility-adapter.md#normative-requirements) | #870, #878 |
+| [ADZE-SPEC-0007#canonical-ambiguity-summary](../specs/ADZE-SPEC-0007-glr-ambiguity-summary.md#normative-requirements) | #877, #1017 |
+| [ADZE-SPEC-0008#versioned-projections](../specs/ADZE-SPEC-0008-json-cli-wasm-projections.md#normative-requirements) | #870, #1128 |
+| [ADZE-SPEC-0010#declared-start-identity](../specs/ADZE-SPEC-0010-language-metadata-and-node-types.md#normative-requirements) | #862, #1426 |
+| [ADZE-SPEC-0010#lexical-wrapper-identity](../specs/ADZE-SPEC-0010-language-metadata-and-node-types.md#normative-requirements) | #862, #876 |
+| [ADZE-SPEC-0010#shared-language-schema](../specs/ADZE-SPEC-0010-language-metadata-and-node-types.md#normative-requirements) | #861, #870, #1467 |
+| [ADZE-SPEC-0012#generated-lexer-selection](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #876, #1429 |
+| [ADZE-SPEC-0012#single-engine-dispatch](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #895, #896, #897 |
+| [ADZE-SPEC-0012#streaming-glr](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #898, #1030 |
+| [ADZE-SPEC-0012#installed-first-use](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #874, #880, #1128 |
+| [ADZE-SPEC-0013#checked-query-matching](../specs/ADZE-SPEC-0013-query-compatibility.md#normative-requirements) | #861, #870, #878 |
+
+A user should be able to try the packaged parser before publication. Exercise
+the installed CLI and the generated project against the candidate registry
+outside the checkout. Record package identities, results and diagnostics
+separately. A private install cannot establish public availability or
+authorize a release.
+
+For #917, run `python3 scripts/test_spec_system_ledger.py` after editing the
+specs. The fixture checks the registered owners, identities, generation,
+status, field set and links. The pinned doc-artifact command on its own
+does not validate embedded requirements or their implementation.
+See [the authoring rules](../specs/README.md#normative-requirement-blocks)
+for how to revise an obligation.
 
 ## Legacy migration boundary
 

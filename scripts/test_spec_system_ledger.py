@@ -138,23 +138,14 @@ class Projection(unittest.TestCase):
 
 
 class RequirementBlocks(unittest.TestCase):
-    """Exact fixture check for the first #917 requirement block.
-
-    Mirrors the pinned cargo-allow 0.2.0 current-v2 contract (see
-    docs/reference/SPEC_SYSTEM.md): one ``toml cargo-allow-requirements``
-    block per spec, schema_version 1.0, spec-qualified IDs derived as
-    ``<ADZE-SPEC-ID>#<local-id>``, generation >= 1, normative status only,
-    and no mutable Git/CI/session state. The pinned ``check``/``explain``
-    doc-artifacts graph does not yet surface requirement blocks, so this
-    check keeps the block honest until that graph exposure lands.
-    """
+    """Keep the original statement canaries and check the selected 0.10 inventory."""
 
     SPEC = "docs/specs/ADZE-SPEC-0003-canonical-parse-document.md"
-    DOCUMENT_ID = "ADZE-SPEC-0003"
     EXPECTED = {
         "canonical-parse-product": "All native and compatibility views must derive from AdzeDocument.",
         "parse-document-diagnostics": "Syntax errors, recovery, missing nodes, bad tokens, and ambiguity usually produce a document with diagnostics, and infrastructure failures are separate.",
         "document-local-ids": "NodeId, token IDs, diagnostic IDs, and ambiguity IDs are local to a document and are not stable across reparses unless an explicit incremental mapping says otherwise.",
+        "selected-tree-storage": "The document owns the source snapshot, selected tree, diagnostics and parse metadata. It preserves edge order, field IDs on edges, parent relationships, node flags, ranges and separate visible and grammar identities.",
     }
     ALLOWED_FIELDS = {"id", "generation", "status", "statement", "claim_class"}
     NORMATIVE_STATUSES = {
@@ -162,41 +153,76 @@ class RequirementBlocks(unittest.TestCase):
         "removed_with_replacement",
     }
 
-    @classmethod
-    def setUpClass(cls):
-        text = (ledger.ROOT / cls.SPEC).read_text(encoding="utf-8")
-        fence = "```toml cargo-allow-requirements"
-        starts = [i for i, line in enumerate(text.splitlines())
-                  if line.strip() == fence]
-        if len(starts) != 1:
-            raise AssertionError(f"expected exactly one requirement block, found {len(starts)}")
-        lines = text.splitlines()
+    FENCE = "```toml cargo-allow-requirements"
+
+    def read_block(self, path):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        starts = [i for i, line in enumerate(lines) if line.strip() == self.FENCE]
+        self.assertEqual(len(starts), 1, f"expected one requirement block in {path}")
         end = next(i for i in range(starts[0] + 1, len(lines))
                    if lines[i].strip() == "```")
-        cls.block = tomllib.loads("\n".join(lines[starts[0] + 1:end]))
+        return tomllib.loads("\n".join(lines[starts[0] + 1:end]))
 
     def test_block_schema_and_exact_requirements(self):
-        self.assertEqual("1.0", self.block["schema_version"])
-        requirements = self.block["requirement"]
-        self.assertEqual(set(self.EXPECTED), {r["id"] for r in requirements})
-        qualified = {f"{self.DOCUMENT_ID}#{r['id']}" for r in requirements}
-        self.assertEqual(len(requirements), len(qualified))
-        for requirement in requirements:
-            with self.subTest(requirement=requirement["id"]):
-                self.assertEqual(self.ALLOWED_FIELDS, set(requirement))
-                self.assertEqual(1, requirement["generation"])
-                self.assertIn(requirement["status"], self.NORMATIVE_STATUSES)
-                self.assertEqual("accepted", requirement["status"])
-                self.assertEqual("runtime_behavior", requirement["claim_class"])
-                self.assertEqual(
-                    self.EXPECTED[requirement["id"]], requirement["statement"])
+        block = self.read_block(ledger.ROOT / self.SPEC)
+        self.assertEqual("1.0", block["schema_version"])
+        requirements = block["requirement"]
+        self.assertCountEqual(list(self.EXPECTED), [r["id"] for r in requirements])
+        for row in requirements:
+            self.assertEqual(self.EXPECTED[row["id"]], row["statement"])
 
-    def test_only_this_spec_carries_a_requirement_block_yet(self):
-        carriers = [
-            path.name for path in sorted((ledger.ROOT / "docs/specs").glob("*.md"))
-            if "```toml cargo-allow-requirements" in path.read_text(encoding="utf-8")
-        ]
-        self.assertEqual([Path(self.SPEC).name], carriers)
+    def test_registered_requirements_and_owner_links(self):
+        expected = {
+            "ADZE-SPEC-0001": {"production-dependency-closure"},
+            "ADZE-SPEC-0003": self.EXPECTED,
+            "ADZE-SPEC-0004": {"typed-field-projection", "fallible-typed-extraction"},
+            "ADZE-SPEC-0005": {"invalid-input-diagnostics", "structured-recovery"},
+            "ADZE-SPEC-0006": {"selected-tree-adapter"},
+            "ADZE-SPEC-0007": {"canonical-ambiguity-summary"},
+            "ADZE-SPEC-0008": {"versioned-projections"},
+            "ADZE-SPEC-0010": {
+                "declared-start-identity",
+                "lexical-wrapper-identity",
+                "shared-language-schema",
+            },
+            "ADZE-SPEC-0012": {
+                "generated-lexer-selection",
+                "single-engine-dispatch",
+                "streaming-glr",
+                "installed-first-use",
+            },
+            "ADZE-SPEC-0013": {"checked-query-matching"},
+        }
+        artifacts = tomllib.loads((ledger.ROOT / ledger.OUTPUT).read_text(encoding="utf-8"))
+        specs = {r["id"]: r for r in artifacts["artifact"] if r["kind"] == "spec"}
+        carriers = {path.relative_to(ledger.ROOT).as_posix()
+                    for path in (ledger.ROOT / "docs/specs").glob("*.md")
+                    if self.FENCE in path.read_text(encoding="utf-8")}
+        self.assertEqual({specs[key]["path"] for key in expected}, carriers)
+        guide = (ledger.ROOT / "docs/reference/SPEC_SYSTEM.md").read_text(encoding="utf-8")
+        for key, ids in expected.items():
+            with self.subTest(spec=key):
+                self.assertEqual(specs[key]["status"], "accepted")
+                path = ledger.ROOT / specs[key]["path"]
+                source = path.read_text(encoding="utf-8")
+                self.assertTrue(source.startswith(f"# {key}: "))
+                self.assertIn("Status: accepted", source.splitlines()[:5])
+                block = self.read_block(path)
+                self.assertEqual(set(block), {"schema_version", "requirement"})
+                self.assertEqual(block["schema_version"], "1.0")
+                rows = block["requirement"]
+                self.assertCountEqual(list(ids), [r["id"] for r in rows])
+                for row in rows:
+                    self.assertEqual(set(row), self.ALLOWED_FIELDS)
+                    self.assertIs(type(row["generation"]), int)
+                    self.assertEqual(row["generation"], 1)
+                    self.assertIn(row["status"], self.NORMATIVE_STATUSES)
+                    self.assertEqual(row["status"], "accepted")
+                    self.assertEqual(row["claim_class"], "runtime_behavior")
+                    self.assertIsInstance(row["statement"], str)
+                    self.assertTrue(row["statement"].strip())
+                    target = f"[{key}#{row['id']}](../specs/{path.name}#normative-requirements)"
+                    self.assertIn(target, guide)
 
 
 if __name__ == "__main__":
