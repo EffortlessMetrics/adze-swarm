@@ -1365,18 +1365,22 @@ fn grammar_build_cause<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a s
             .strip_prefix("Failed to build pure-Rust parser: ")
     })?;
     let mut cause = summary;
-    for line in block {
-        if let Some(next) = line.trim().strip_prefix("Caused by: ") {
+    let mut regex = false;
+    // A pattern can contain literal line breaks. Its marker, source excerpt
+    // and final reason need not share a line with the cause.
+    for line in block.take_while(|line| line.starts_with("  ") && !line.starts_with("  thread '")) {
+        if let Some(next) = line.strip_prefix("    Caused by: ") {
             cause = next;
-        } else if cause.ends_with("regex parse error:") && line.starts_with("      ") {
-            // The regex parser echoes the pattern and marks the offending span.
-            continue;
-        } else if cause.ends_with("regex parse error:")
+            regex = false;
+        }
+        if line.ends_with("regex parse error:") {
+            regex = true;
+        } else if regex
             && let Some(reason) = line.strip_prefix("  error: ")
+            && reason.contains(" (pattern: ")
         {
             cause = reason;
-        } else {
-            break;
+            regex = false;
         }
     }
     Some(cause)
@@ -2234,6 +2238,21 @@ error: another build"#;
             assert!(cause.contains(r#"(pattern: "[a")"#));
             assert!(cause.contains("adze check"));
             assert!(!cause.contains("duplicate") && !cause.contains("another build"));
+        }
+        let multiline = r#"error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0`
+  --- stderr
+  Failed to build pure-Rust parser: checking grammars in grammar.rs
+    Caused by: unsupported lexical pattern for '/ab
+  [cd/': invalid regex: regex parse error:
+  ~~~
+  1: ab
+  2: [cd
+     ^
+  ~~~
+  error: unclosed character class (pattern: "ab\n[cd")"#;
+        for data in [multiline.to_owned(), multiline.replace('\n', "\r\n")] {
+            let cause = super::runner_root_cause(&data).unwrap();
+            assert!(cause.contains(r#"unclosed character class (pattern: "ab\n[cd")"#));
         }
         let first = output.split("  error:").next().unwrap();
         for unrelated in ["error: another build", "\n  error: duplicate"] {
