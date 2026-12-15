@@ -868,6 +868,64 @@ fn test_ceiling_mode_enforces_receipt_freshness() {
 }
 
 #[test]
+fn test_one_receipt_cannot_cover_a_distinct_long_or_literal_receiver() {
+    let dir = fixture_root("receiver-fingerprints");
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    let prefix = "α".repeat(100);
+    for (left, right) in [
+        ("x".to_owned(), "y".to_owned()),
+        (format!("{prefix}x"), format!("{prefix}y")),
+        (
+            r#"lookup("a b")"#.to_owned(),
+            r#"lookup("a  b")"#.to_owned(),
+        ),
+    ] {
+        write_allowlist(&dir, EMPTY_ALLOWLIST);
+        let src = format!(
+            "fn lookup(_: &str) -> Option<u8> {{ None }}
+             fn f(x: Option<u8>, y: Option<u8>, {prefix}x: Option<u8>, {prefix}y: Option<u8>) {{
+                 {left}.unwrap();
+                 {right}.unwrap();
+             }}"
+        );
+        write_file(&dir, "runtime/src/lib.rs", &src);
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg("no-panic-propose")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", combined(&output));
+        let proposal =
+            std::fs::read_to_string(dir.join("target/policy/no-panic-proposed.toml")).unwrap();
+        let mut proposed: toml::Value = proposal.parse().unwrap();
+        let entries = proposed["allow"].as_array_mut().unwrap();
+        assert_eq!(entries.len(), 2, "merged different receivers in {src}");
+        let first = &entries[0]["selector"]["receiver_fingerprint"];
+        let second = &entries[1]["selector"]["receiver_fingerprint"];
+        assert_ne!(first, second, "{src}");
+        if left == "x" {
+            assert_eq!(first.as_str(), Some("x"));
+            assert_eq!(second.as_str(), Some("y"));
+        }
+
+        entries.truncate(1);
+        entries[0]["owner"] = "test".into();
+        entries[0]["explanation"] = "only the first fixture receiver".into();
+        write_allowlist(&dir, &toml::to_string(&proposed).unwrap());
+        for mode in ["blocking-strict", "blocking-ceiling"] {
+            let output = run(&dir, mode);
+            assert!(
+                !output.status.success(),
+                "{mode} accepted both receivers in {src}"
+            );
+            let report = report_json(&dir);
+            assert_eq!(report["matched"], 1);
+            assert_eq!(report["unallowlisted"].as_array().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
 fn test_receipt_ids_and_review_fields_must_be_valid_before_matching() {
     let dir = fixture_root("receipt-review");
     write_file(

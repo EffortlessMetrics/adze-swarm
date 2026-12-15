@@ -1944,17 +1944,17 @@ fn receiver_fingerprint(expr: &syn::Expr) -> Option<String> {
 }
 
 fn expr_fingerprint(expr: &syn::Expr) -> String {
-    let s = quote::quote!(#expr).to_string();
-    let one_line: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    // char-aware truncation so we never split a UTF-8 boundary (the very thing
-    // this policy is meant to prevent).
+    use sha2::{Digest, Sha256};
+
+    // The token printer already normalizes spacing between tokens. Splitting
+    // on whitespace here would also collapse spaces inside string literals.
+    let tokens = quote::quote!(#expr).to_string();
     const LIMIT: usize = 80;
-    if one_line.chars().count() > LIMIT {
-        let mut out: String = one_line.chars().take(LIMIT).collect();
-        out.push('…');
-        out
+    if tokens.chars().count() > LIMIT || tokens.chars().any(char::is_control) {
+        // Keep receipt keys bounded without discarding a distinguishing suffix.
+        format!("sha256:{:x}", Sha256::digest(tokens.as_bytes()))
     } else {
-        one_line
+        tokens
     }
 }
 
@@ -1981,16 +1981,19 @@ mod tests {
     }
 
     #[test]
-    fn test_fingerprint_truncation_is_utf8_safe() {
-        // Long UTF-8 string with multi-byte characters; truncation must not
-        // panic on a byte boundary mid-char.
-        let s = "α".repeat(200);
-        // Construct a fake expr fingerprint via the same join pipeline.
-        let one_line = s.clone();
-        let truncated: String = one_line.chars().take(80).collect::<String>() + "…";
-        assert!(truncated.chars().count() <= 81);
-        // Sanity: a naive byte slice would not be a valid str boundary here.
-        assert!(s.len() > 80);
+    fn test_receiver_fingerprints_are_utf8_safe_and_cover_the_full_expression() {
+        let key = |src: &str| expr_fingerprint(&syn::parse_str(src).unwrap());
+        let prefix = "α".repeat(80);
+        assert_eq!(key(&prefix), prefix);
+        let long = key(&format!("{prefix}x"));
+        assert!(long.chars().count() <= 80);
+        assert_eq!(
+            long,
+            "sha256:3647e32532c9c3ca60cf86ef236832f9c9633093b7da29a679cdacd482d5b9cc"
+        );
+        assert_ne!(long, key(&format!("{prefix}y")));
+        assert_eq!(key("items . get( 0 )"), key("items.get(0)"));
+        assert_ne!(key(r#"lookup("a b")"#), key(r#"lookup("a  b")"#));
     }
 
     #[test]

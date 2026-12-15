@@ -53,6 +53,12 @@ Exceptions are recorded per call shape. Identity is
 drift do not invalidate an entry; every identity field must match, including the
 presence or absence of a receiver fingerprint.
 
+The fingerprint uses the receiver's Rust tokens. Formatting between tokens
+can change, while spaces inside string literals remain significant. For
+expressions longer than 80 characters or containing control characters,
+the checker writes `sha256:` followed by the digest of the complete token
+text. Re-propose and review any old truncated fingerprint before reuse.
+
 The checker rejects duplicate or blank receipt IDs, unknown classifications,
 and missing review details. Replace the generated owner and explanation
 placeholders before copying an entry into the allowlist. The checker cannot
