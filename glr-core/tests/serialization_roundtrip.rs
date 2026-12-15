@@ -2,7 +2,7 @@
 
 //! Serialization round-trip integration tests for ParseTable.
 //!
-//! Run with: cargo test -p adze-glr-core --test serialization_roundtrip --features test-api
+//! Run with `cargo test --locked -p adze-glr-core --features test-api,serialization --test serialization_roundtrip`.
 
 // The serialization module is gated on `feature = "serialization"`, so all tests
 // are wrapped in a cfg block. The `test-api` gate above is the file-level guard.

@@ -23,8 +23,8 @@ pub use generated::{LANGUAGE, SMALL_PARSE_TABLE, SMALL_PARSE_TABLE_MAP};
 // Input: "1 + 2 * 3"
 //
 // Conflict: After parsing "1 + 2", on lookahead "*":
-//   - SHIFT: Continue to form potentially "(1 + 2) * 3" (left-associative)
-//   - REDUCE: Complete "1 + 2", then form "1 + (2 * 3)" (right-associative)
+//   - SHIFT: Read "*" and let "2 * 3" form the right operand of "+".
+//   - REDUCE: Complete "1 + 2" first, then form "(1 + 2) * 3".
 //
 // Key Differences from arithmetic.rs:
 //   1. NO precedence annotations (no prec_left, prec_right)
@@ -50,14 +50,8 @@ pub mod grammar {
             Box<Expr>,
         ),
 
-        /// Number terminal
-        Number(
-            #[adze::leaf(pattern = r"\d+", transform = |v| {
-            println!("DEBUG: parsing number: {:?}", v);
-            v.parse().unwrap()
-        })]
-            i32,
-        ),
+        /// A digit sequence can be valid syntax and still overflow an i32.
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
     }
 
     /// Whitespace handling

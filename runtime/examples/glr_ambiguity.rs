@@ -73,14 +73,24 @@ fn main() {
     println!("bad input: {bad_input}");
     for diagnostic in diagnostic_document.diagnostics() {
         println!(
-            "  diagnostic: {} expected={:?}",
-            diagnostic.display_with_source(bad_input),
-            diagnostic.expected
+            "  diagnostic: {}",
+            diagnostic.display_with_source(bad_input)
         );
     }
 
+    let overflow = "1 + 2147483648 * 3";
+    let syntax = grammar::parse_document(overflow).expect("digits match the grammar");
+    assert_eq!(syntax.outcome(), adze::document::ParseOutcome::Complete);
+    let errors = syntax
+        .ast::<Expr>()
+        .expect_err("the middle operand exceeds i32::MAX");
+    println!("complete syntax, invalid value: {overflow}");
+    for error in errors {
+        println!("  diagnostic: {}", error.display_with_source(overflow));
+    }
+
     println!(
-        "compatibility note: Tree-sitter-shaped output exposes the selected tree; \
-         native AdzeDocument ambiguity summaries keep the GLR ambiguity facts."
+        "The Tree-sitter view exposes the selected tree. \
+         Use document.ambiguities() to inspect the alternatives."
     );
 }

@@ -3,7 +3,7 @@
 
 use adze::errors::{ParseError, ParseErrorReason};
 use adze_example::{
-    external_word_example::grammar as external,
+    ambiguous_expr::grammar as demo, external_word_example::grammar as external,
     fielded_ambiguous_schema_contract::grammar as ambiguous,
     fielded_precedence_typed_cst_contract::grammar as precedence,
     fielded_typed_cst_contract::grammar as fields, object_like_contract::grammar as object,
@@ -66,6 +66,15 @@ fn test_number_in_an_ambiguous_expression_is_fallible() {
         ambiguous::Expr::Number(i32::MAX)
     );
     check_overflow!(ambiguous, Expr, "2+3+2147483648");
+}
+
+#[test]
+fn test_glr_walkthrough_preserves_overflow_in_the_middle_operand() {
+    assert_eq!(
+        demo::parse("2147483647").unwrap(),
+        demo::Expr::Number(i32::MAX)
+    );
+    check_overflow!(demo, Expr, "1 + 2147483648 * 3");
 }
 
 #[test]
