@@ -3,8 +3,7 @@
 // Pipeline: GrammarBuilder → normalize → FirstFollowSets → build_lr1_automaton
 //           → ParseTable → serialize → deserialize → verify
 //
-// Run with:
-//   cargo test -p adze-glr-core --test e2e_table_build_v1 -- --test-threads=2
+// cargo test -p adze-glr-core --features serialization --test e2e_table_build_v1 -- --test-threads=2
 
 #![cfg(feature = "serialization")]
 

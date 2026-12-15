@@ -62,6 +62,24 @@ adze-bdd-governance-core = { version = "0.10.0", path = "../crates/bdd-governanc
 adze-tablegen = { version = "0.10.0", path = "../tablegen" }
 indexmap = { workspace = true, features = ["serde"] }
 
+# Without the matching features these targets used to report a successful
+# run of zero tests. Cargo can tell a caller which features to enable.
+[[test]]
+name = "driver_property_tests"
+required-features = ["test-api"]
+
+[[test]]
+name = "e2e_table_build_v1"
+required-features = ["serialization"]
+
+[[test]]
+name = "serialization_roundtrip"
+required-features = ["serialization", "test-api"]
+
+[[test]]
+name = "serialization_v2_comprehensive"
+required-features = ["serialization", "test-api"]
+
 [[bench]]
 name = "automaton"
 harness = false
