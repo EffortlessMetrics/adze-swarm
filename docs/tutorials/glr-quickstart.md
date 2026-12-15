@@ -74,9 +74,13 @@ pub mod grammar {
 }
 ```
 
-The following test uses the workspace grammar to inspect the alternatives
-and extract the selected value. In your own project, import your grammar
-module in place of `adze_example::ambiguous_expr::grammar`.
+Enable the `glr` feature on the `adze` runtime alongside the default
+`pure-rust` feature for this test. The example command below enables both.
+With only the defaults, this input produces a typed value but the list of
+ambiguity summaries is empty.
+
+This test uses the workspace grammar. In your own project, import your
+grammar module in place of `adze_example::ambiguous_expr::grammar`.
 
 ```rust
 use adze_example::ambiguous_expr::grammar::{self, Expr};
@@ -84,7 +88,10 @@ use adze_example::ambiguous_expr::grammar::{self, Expr};
 let source = "1 + 2 + 3";
 let document = grammar::parse_document(source).expect("valid expression");
 assert!(document.diagnostics().is_empty());
-let summary = &document.ambiguities()[0];
+let summary = document
+    .ambiguities()
+    .first()
+    .expect("enable the adze glr feature for this ambiguity example");
 assert_eq!(summary.span, 0..source.len());
 assert_eq!(summary.alternatives.len(), 2);
 let selected = document.ast::<Expr>().expect("all operands fit in i32");
@@ -197,6 +204,12 @@ just ci-supported
 - Full performance claims require benchmark receipts, not example prose.
 
 ## Troubleshooting
+
+If the parser reports `active stack limit`, the number of alternatives
+grew too large. Try a shorter chain of operators. If the language has a
+fixed evaluation order, add precedence and associativity rules. See the
+[streaming GLR tests](../../runtime/tests/reliability_streaming_glr.rs)
+for examples of how a document records this failure.
 
 If table artifacts fail to decode or behave unexpectedly:
 
