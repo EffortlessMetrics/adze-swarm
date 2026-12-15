@@ -241,9 +241,16 @@ fn parse(tokens: &[String]) -> Result<Parsed, ProofError> {
         return Err(ProofError::Malformed(tokens.join(" ")));
     }
     let mut p = Parsed::default();
+    let mut selectors = cargo_flags::SelectorUse::default();
+    let mut record = |flag: &str| {
+        selectors
+            .record(flag)
+            .map_err(|reason| ProofError::UnsupportedFlag(reason.into()))
+    };
     let mut filters = Vec::new();
     let mut it = tokens.iter().skip(2).peekable();
     while let Some(tok) = it.next() {
+        record(tok)?;
         match tok.as_str() {
             "--" => {
                 for rest in it.by_ref() {
@@ -255,6 +262,7 @@ fn parse(tokens: &[String]) -> Result<Parsed, ProofError> {
                         // Harness flags affect selection/output; never drop one.
                         return Err(ProofError::UnsupportedFlag(rest.clone()));
                     }
+                    record(rest)?;
                 }
             }
             // Supported selectors: the accept set is the shared `cargo_flags`

@@ -105,6 +105,16 @@ so ledger rows in those forms are runner-executable. Execution remains
 batch-scoped: see the executed addendum below; unexecuted rows stay
 quarantined.
 
+For one proof command, specify at most one package (`-p` or `--package`),
+one `--manifest-path`, one `--profile` and one explicit target (`--lib` or
+`--test NAME`). Use separate proof commands and fresh output directories for
+multiple targets or packages. Repeated `--features` values accumulate. After
+`--`, use `--exact` and `--nocapture` at most once each. The static screen
+accepts separate flag and value tokens. For a named package, it recognizes
+the workspace root manifest and that package’s own manifest. The runner also
+accepts long options with `=` and resolves package and manifest together
+through Cargo.
+
 Executed proof forwards the requested harness arguments and inherits
 `RUST_TEST_NOCAPTURE`. Each new raw run section stores the process exit
 code and stderr in a single JSON metadata line followed by stdout. An

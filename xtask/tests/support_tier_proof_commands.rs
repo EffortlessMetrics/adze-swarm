@@ -115,8 +115,15 @@ struct ParsedCommand {
 fn parse_command(command: &str) -> Result<ParsedCommand, String> {
     let tokens = tokenize(command);
     let mut parsed = ParsedCommand::default();
+    let mut selectors = flag_table::SelectorUse::default();
+    let mut record = |flag: &str| {
+        selectors
+            .record(flag)
+            .map_err(|reason| format!("UNSUPPORTED[flag]: {reason}"))
+    };
     let mut iter = tokens.iter().skip(2).peekable();
     while let Some(token) = iter.next() {
+        record(token)?;
         match token.as_str() {
             "--" => {
                 for rest in iter.by_ref() {
@@ -130,6 +137,7 @@ fn parse_command(command: &str) -> Result<ParsedCommand, String> {
                             ));
                         }
                     }
+                    record(rest)?;
                 }
                 break;
             }
@@ -631,19 +639,39 @@ fn eval_cfg_gate(gate: &str, features: &[String]) -> CfgVerdict {
 fn validate_command(root: &Path, command: &str) -> Result<(), String> {
     let parsed = parse_command(command)?;
 
-    let package_dir = if let Some(manifest_path) = &parsed.manifest_path {
-        root.join(manifest_path)
-            .parent()
-            .expect("manifest path has a parent")
-            .to_path_buf()
-    } else if let Some(package) = &parsed.package {
+    let manifest = parsed.manifest_path.as_ref().map(|path| root.join(path));
+    if let Some(path) = &manifest
+        && (!path.ends_with("Cargo.toml") || !path.is_file())
+    {
+        return Err(format!(
+            "expected an existing Cargo.toml at {}",
+            path.display()
+        ));
+    }
+    let package_dir = if let Some(package) = &parsed.package {
         let dirs = package_dirs();
         let rel = dirs
             .get(package.as_str())
             .ok_or_else(|| format!("package {package} is not in the validated inventory"))?;
-        root.join(rel)
+        let dir = root.join(rel);
+        // A root workspace manifest and the package's own manifest are
+        // unambiguous. Other workspace relationships require Cargo.
+        if let Some(path) = &manifest
+            && path != &root.join("Cargo.toml")
+            && path != &dir.join("Cargo.toml")
+        {
+            return Err(format!(
+                "UNSUPPORTED[flag]: cannot resolve package {package} from --manifest-path {} statically",
+                path.display()
+            ));
+        }
+        dir
     } else {
-        root.to_path_buf()
+        manifest
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(root)
+            .to_path_buf()
     };
 
     // Feature validation applies to --manifest-path commands too (#1058):
@@ -880,6 +908,30 @@ fn test_validator_rejects_manifest_path_undeclared_feature() {
     )
     .expect_err("manifest-selected undeclared feature must be rejected (#1058)");
     assert!(error.contains("does not declare feature"), "{error}");
+}
+
+#[test]
+fn test_validator_checks_the_package_and_manifest_together() {
+    let root = workspace_root();
+    let command = |manifest: &str, package: &str| {
+        format!(
+            "cargo test --manifest-path {manifest} -p {package} --features pure-rust --test typed_ast_contract typed_ast_contract_left_associative_addition -- --exact"
+        )
+    };
+    for manifest in ["runtime/Cargo.toml", "Cargo.toml"] {
+        validate_command(&root, &command(manifest, "adze")).expect("known workspace member");
+    }
+    for (package, reason) in [
+        ("adze-cli", "UNSUPPORTED[flag]"),
+        ("absent-package", "not in the validated inventory"),
+    ] {
+        let error = validate_command(&root, &command("runtime/Cargo.toml", package))
+            .expect_err("the manifest must not hide a different package");
+        assert!(error.contains(package) && error.contains(reason), "{error}");
+    }
+    let error = validate_command(&root, &command("runtime/missing.toml", "adze"))
+        .expect_err("the directory alone cannot identify the requested manifest");
+    assert!(error.contains("runtime/missing.toml"), "{error}");
 }
 
 #[test]
@@ -1218,6 +1270,40 @@ fn test_unchanged_package_command_stays_quarantined_when_source_changes() {
 }
 
 #[test]
+fn test_validator_refuses_lossy_selector_combinations() {
+    for (tail, selector) in [
+        ("--test missing --test picked", "--test"),
+        ("--lib --test picked", "--lib"),
+        ("--test picked --lib", "--lib"),
+        ("--lib --lib", "--lib"),
+        ("-p missing --package xtask", "--package"),
+        ("--package missing -p xtask", "--package"),
+        ("--profile missing --profile test", "--profile"),
+        (
+            "--manifest-path missing --manifest-path Cargo.toml",
+            "--manifest-path",
+        ),
+        ("canary -- --exact --exact", "--exact"),
+        ("-- --nocapture --nocapture", "--nocapture"),
+    ] {
+        let error = parse_command(&format!("cargo test {tail}"))
+            .expect_err("proof selectors must never overwrite each other");
+        assert!(
+            error.contains("only one") && error.contains(selector),
+            "{tail}: {error}"
+        );
+    }
+    let parsed = parse_command(
+        "cargo test --manifest-path Cargo.toml -p adze --features pure-rust --features glr --lib",
+    )
+    .expect("features combine across occurrences");
+    assert_eq!(parsed.features, ["pure-rust", "glr"]);
+    assert_eq!(parsed.package.as_deref(), Some("adze"));
+    assert_eq!(parsed.manifest_path.as_deref(), Some("Cargo.toml"));
+    assert!(parsed.lib);
+}
+
+#[test]
 fn test_validator_rejects_unmodeled_harness_arguments() {
     // These probes stop during parsing, before any source read or child run.
     for suffix in [
@@ -1382,9 +1468,7 @@ fn test_product_proof_map_rejects_the_historical_multi_filter_projection_row() {
 
 #[test]
 fn test_shared_flag_table_agrees_with_executed_runner() {
-    // Pin the shared `xtask::cargo_flags` table against the executed
-    // runner's own inline table in `xtask/src/executed_proof.rs` (read-only
-    // for this slice). Probing runs the runner's parse only: a rejected flag
+    // Probe the executed parser against the shared flag table. A rejected flag
     // fails parse before any Cargo invocation, and `--doc` terminates parse
     // for accepted flags, so every probe is hermetic (no builds, no reads).
     use xtask::executed_proof::{ProofSpec, run_executed_proof};
@@ -1443,7 +1527,7 @@ fn test_shared_flag_table_agrees_with_executed_runner() {
     for flag in &supported {
         let bare = flag.split_whitespace().next().expect("flag has a name");
         assert!(flag_table::is_supported_flag(bare), "{flag}");
-        let error = probe_error(&format!("cargo test -p adze-glr-core {flag} --doc"));
+        let error = probe_error(&format!("cargo test {flag} --doc"));
         assert!(
             error.starts_with("unsupported test harness:"),
             "{flag}: {error}"

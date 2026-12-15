@@ -823,6 +823,102 @@ fn library_test_harness_with_declared_crate_types_is_selected() {
 }
 
 #[test]
+fn proof_cli_refuses_lossy_selector_combinations() {
+    use std::process::Command;
+    use xtask::executed_proof::ProofReceipt;
+
+    let dir = tempfile::Builder::new()
+        .prefix("proof selectors ")
+        .tempdir()
+        .unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::create_dir(root.join("tests")).unwrap();
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(
+        &manifest,
+        "[package]\nname='selector-probe'\nversion='0.1.0'\nedition='2021'\n[workspace]\n[features]\nleft=[]\nright=[]\n",
+    )
+    .unwrap();
+    // Silently keeping only --test picked would suppress the failing library.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "#[test] fn must_run() { panic!(\"library must run\"); }",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tests/picked.rs"),
+        r#"#[test] fn canary() {}
+           #[cfg(all(feature = "left", feature = "right"))]
+           #[test] fn requires_both() {}"#,
+    )
+    .unwrap();
+    let run = |tail: &str, out: &std::path::Path| {
+        let command = format!(
+            r#"cargo test --manifest-path "{}" {tail}"#,
+            manifest.display()
+        );
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(["proof", "run", "--command", &command, "--out"])
+            .arg(out)
+            .output()
+            .unwrap()
+    };
+    let out = root.join("valid");
+    let result = run(
+        "--package=selector-probe --features left --features=right --test=picked requires_both -- --exact",
+        &out,
+    );
+    assert!(result.status.success(), "{result:?}");
+    let receipt: ProofReceipt =
+        serde_json::from_slice(&std::fs::read(out.join("proof-receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt.features, ["left", "right"]);
+    assert_eq!(receipt.selected_test_ids, ["requires_both"]);
+    assert_eq!(receipt.counts.passed, 1);
+
+    let repeat_manifest = format!(r#"--manifest-path="{}" --test picked"#, manifest.display());
+    for (index, (tail, selector)) in [
+        ("--test missing --test picked", "--test"),
+        ("--test=missing --test=picked", "--test"),
+        ("--lib --test picked", "--lib"),
+        ("--test=picked --lib", "--lib"),
+        ("--lib --lib", "--lib"),
+        (
+            "-p missing --package=selector-probe --test picked",
+            "--package",
+        ),
+        (
+            "--package=missing -p selector-probe --test picked",
+            "--package",
+        ),
+        (
+            "--profile missing --profile=test --test picked",
+            "--profile",
+        ),
+        (repeat_manifest.as_str(), "--manifest-path"),
+        ("--test picked canary -- --exact --exact", "--exact"),
+        ("--test picked -- --nocapture --nocapture", "--nocapture"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = root.join(format!("rejected-{index}"));
+        let result = run(tail, &out);
+        assert!(
+            !result.status.success(),
+            "{tail} produced a successful proof"
+        );
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("only one") && error.contains(selector),
+            "{tail}: {error}"
+        );
+        assert!(!out.join("proof-receipt.json").exists(), "{tail}");
+        assert!(!out.join("raw-output.log").exists(), "{tail}");
+    }
+}
+
+#[test]
 fn proof_cli_keeps_uncaptured_diagnostics_separate_from_named_outcomes() {
     let dir = tempfile::Builder::new()
         .prefix("proof streams ")
