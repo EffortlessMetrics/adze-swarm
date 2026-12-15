@@ -175,10 +175,21 @@ fn getting_started_quickstart_builds_parses_and_reports_diagnostics() {
     let tutorial = include_str!("../../docs/tutorials/getting-started.md");
     let manifest_snippet = fenced_block_after(tutorial, "### Installation", "toml")
         .expect("Getting Started tutorial should include a TOML dependency block");
+    assert_eq!(
+        fenced_block_after(
+            include_str!("../../FAQ.md"),
+            "### How do I use Adze from a checkout?",
+            "toml"
+        ),
+        Some(manifest_snippet),
+        "FAQ setup must match the tested downstream dependencies and feature forwarding"
+    );
     let build_rs = fenced_block_after(tutorial, "Create `build.rs`", "rust")
         .expect("Getting Started tutorial should include a build.rs block");
     let lib_rs = fenced_block_after(tutorial, "Create `src/lib.rs`", "rust")
         .expect("Getting Started tutorial should include a src/lib.rs block");
+    let services = fenced_block_after(tutorial, "## Parse a list of services", "rust")
+        .expect("Getting Started should include the complete service grammar and tests");
 
     fs::write(
         project_dir.join("Cargo.toml"),
@@ -192,7 +203,12 @@ fn getting_started_quickstart_builds_parses_and_reports_diagnostics() {
     .expect("write Cargo.toml");
 
     fs::write(project_dir.join("build.rs"), build_rs).expect("write build.rs");
-    fs::write(project_dir.join("src/lib.rs"), lib_rs).expect("write lib.rs");
+    // Follow the documented append step in the same downstream crate.
+    fs::write(
+        project_dir.join("src/lib.rs"),
+        format!("{lib_rs}\n{services}"),
+    )
+    .expect("write lib.rs");
     fs::write(
         project_dir.join("tests/getting_started_quickstart.rs"),
         r#"use adze_getting_started_quickstart::grammar;
@@ -249,8 +265,15 @@ fn getting_started_bad_input_reports_useful_diagnostic() {
     .expect("write Getting Started quickstart tests");
 
     let output = Command::new("cargo")
-        .arg("test")
-        .arg("--quiet")
+        .args([
+            "test",
+            "--",
+            "--color",
+            "never",
+            "--format",
+            "pretty",
+            "--test-threads=1",
+        ])
         .current_dir(&project_dir)
         .output()
         .expect("run cargo test in Getting Started quickstart crate");
@@ -261,6 +284,22 @@ fn getting_started_bad_input_reports_useful_diagnostic() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for name in [
+        "tests::test_parse",
+        "service_tests::parses_services",
+        "service_tests::rejects_missing_separators",
+        "service_tests::reports_port_overflow",
+        "getting_started_expression_parses_into_typed_value",
+        "getting_started_bad_input_reports_useful_diagnostic",
+    ] {
+        let success = format!("test {name} ... ok");
+        assert!(
+            stdout.lines().any(|line| line == success),
+            "missing a passing test for {name} in the tutorial crate:\n{stdout}"
+        );
+    }
 }
 
 #[test]

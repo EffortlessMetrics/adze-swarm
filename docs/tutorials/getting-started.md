@@ -8,7 +8,7 @@ If you want to run a generated project first, start with
 
 1. [Quick Start](#quick-start)
 2. [Basic Concepts](#basic-concepts)
-3. [Creating Your First Grammar](#creating-your-first-grammar)
+3. [Parse a list of services](#parse-a-list-of-services)
 4. [Working Examples](#working-examples)
 5. [Common Patterns](#common-patterns)
 6. [Troubleshooting](#troubleshooting)
@@ -59,7 +59,7 @@ fn main() {
 }
 ```
 
-### Create a Simple Grammar
+### Create a simple grammar
 
 Create `src/lib.rs`:
 
@@ -80,9 +80,7 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        let result = grammar::parse("42");
-        assert!(result.is_ok());
-        let program = result.unwrap();
+        let program = grammar::parse("42").expect("decimal number");
         assert_eq!(program.number, "42");
     }
 }
@@ -99,304 +97,153 @@ set to the string `"42"`.
 
 ## Basic Concepts
 
-### Grammar Attributes
+A grammar is a Rust module with a name. Adze reads the attributes during
+the build and generates parser functions in that module.
 
-- **`#[adze::grammar("name")]`**: Marks a module as a grammar definition.
-- **`#[adze::language]`**: Marks the type returned by the generated parser.
-- **`#[adze::leaf]`**: Matches a token by literal text or a regular expression.
-- **`#[adze::extra]`**: Defines symbols to ignore (like whitespace).
-- **`#[adze::repeat]`**: Allows repetition of elements.
-- **`#[adze::prec]`**: Sets precedence levels for disambiguation.
+- Mark exactly one struct or enum with `#[adze::language]`. This root is
+  the value you get from `parse` on success.
+- Define other structs and enums inside the same module. Fields in a struct
+  describe a sequence. Variants in an enum describe alternatives.
+- Define a token with `#[adze::leaf]`. Use `text` for a literal and
+  `pattern` for a supported regular expression. A `String` field can keep
+  the matched text, as in the number parser.
 
-### Grammar Types
+## Parse a list of services
 
-1. **Structs**: Sequences of required fields.
-2. **Enums**: Alternatives (choice between variants).
-3. **Vec<T>**: Repetition of elements.
-4. **Option<T>**: Optional elements.
-5. **Box<T>**: Recursive structures.
-6. **String**: Extracts the text content of a token.
+Take the next step with `api:80, worker:8080`. The syntax has punctuation,
+a list of records and a port that must fit in a `u16`.
 
-## Creating Your First Grammar
+Append the following block to `src/lib.rs`, **outside** the first module
+and its tests. It defines a second grammar with its own name and root.
+You can also use this block alone with the same `Cargo.toml` and `build.rs`.
 
-These examples show common grammar shapes. See the
-[generated grammar feature matrix](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
-for the tested scope of repetition, optional elements, and other constructs.
-
-### Example 1: Simple Calculator
-
+<!-- ANCHOR: services -->
 ```rust
-#[adze::grammar("calc")]
-pub mod grammar {
+#[adze::grammar("services")]
+pub mod services {
     #[adze::language]
-    pub struct Program {
-        pub expression: Expression,
+    #[derive(Debug, PartialEq)]
+    pub struct Services {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
+        pub entries: Vec<Service>,
     }
 
-    #[adze::language]
-    pub enum Expression {
-        Number(NumberLiteral),
-        #[adze::prec_left(1)]
-        Add(Box<Expression>, #[adze::leaf(text = "+")] (), Box<Expression>),
-        #[adze::prec_left(2)]
-        Multiply(Box<Expression>, #[adze::leaf(text = "*")] (), Box<Expression>),
-    }
-
-    #[adze::language]
-    pub struct NumberLiteral {
-        #[adze::leaf(pattern = r"\d+")]
-        pub value: String,
-    }
-
-    #[adze::extra]
-    #[allow(dead_code)]
-    struct Whitespace {
-        #[adze::leaf(pattern = r"\s+")]
-        _ws: (),
-    }
-}
-```
-
-### Example 2: Lists and Repetition
-
-```rust
-#[adze::grammar("list")]
-pub mod grammar {
-    #[adze::language]
-    pub struct ItemList {
-        #[adze::repeat(non_empty = false)]
-        pub items: Vec<Item>,
-    }
-
-    #[adze::language]
-    pub struct Item {
-        #[adze::leaf(pattern = r"\w+")]
+    #[derive(Debug, PartialEq)]
+    pub struct Service {
+        #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |s| s.to_owned())]
         pub name: String,
-    }
-
-    #[adze::extra]
-    #[allow(dead_code)]
-    struct Whitespace {
-        #[adze::leaf(pattern = r"\s+")]
-        _ws: (),
-    }
-}
-```
-
-### Example 3: JSON-like Structure
-
-```rust
-#[adze::grammar("json_simple")]
-pub mod grammar {
-    #[adze::language]
-    pub enum Value {
-        Number(NumberLiteral),
-        String(StringLiteral),
-        Object(Object),
-        Array(Array),
-    }
-
-    #[adze::language]
-    pub struct Object {
-        #[adze::leaf(text = "{")]
-        _open: (),
-        #[adze::repeat(non_empty = false)]
-        pub pairs: Vec<Pair>,
-        #[adze::leaf(text = "}")]
-        _close: (),
-    }
-
-    #[adze::language]
-    pub struct Pair {
-        pub key: StringLiteral,
         #[adze::leaf(text = ":")]
         _colon: (),
-        pub value: Value,
-    }
-
-    #[adze::language]
-    pub struct Array {
-        #[adze::leaf(text = "[")]
-        _open: (),
-        #[adze::repeat(non_empty = false)]
-        pub items: Vec<Value>,
-        #[adze::leaf(text = "]")]
-        _close: (),
-    }
-
-    #[adze::language]
-    pub struct NumberLiteral {
-        #[adze::leaf(pattern = r"-?\d+")]
-        pub value: String,
-    }
-
-    #[adze::language]
-    pub struct StringLiteral {
-        #[adze::leaf(pattern = r#""[^"]*""#)]
-        pub value: String,
+        #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| s.parse::<u16>())]
+        pub port: u16,
     }
 
     #[adze::extra]
     #[allow(dead_code)]
     struct Whitespace {
         #[adze::leaf(pattern = r"\s+")]
-        _ws: (),
+        _space: (),
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::services;
+    use adze::errors::ParseErrorReason;
+
+    #[test]
+    fn parses_services() {
+        let input = "api:80, worker:8080";
+        let list = services::parse(input).expect("valid list");
+        let pairs: Vec<_> = list
+            .entries
+            .iter()
+            .map(|s| (s.name.as_str(), s.port))
+            .collect();
+        assert_eq!(pairs, [("api", 80), ("worker", 8080)]);
+
+        let spaced = input.replace(':', " : ");
+        let again = services::parse(&spaced).expect("spaces around colons");
+        assert_eq!(again, list);
+    }
+
+    #[test]
+    fn rejects_missing_separators() {
+        assert!(services::parse("api:80 worker:8080").is_err());
+        assert!(services::parse("api 80").is_err());
+    }
+
+    #[test]
+    fn reports_port_overflow() {
+        let input = "api:65536";
+        let errors = services::parse(input).expect_err("outside u16");
+        let first = errors.first().expect("conversion diagnostic");
+        assert!(matches!(
+            first.reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(first.byte_span(), 4..9);
+        assert_eq!(&input[first.byte_span()], "65536");
     }
 }
 ```
+<!-- ANCHOR_END: services -->
+
+Run the library tests again from `number-parser`.
+
+```bash
+cargo test --lib
+```
+
+With both grammars in the file, all four tests should pass. The new ones
+check the two entries in order, a missing comma or colon, and numeric
+overflow. In `parses_services`, change `worker:8080` to `worker:443` in
+`input`. Run `cargo test --lib`. The assertion should fail until you change
+the expected worker port to `443` too. Run the tests again after that edit.
 
 ## Working Examples
 
-The following examples are included in the repository as tutorial and smoke
-fixtures. Their support status follows
-[`SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md), local status notes, and the
-known-limitations reference; do not treat every example as a stable language
-package.
-
-### Downstream arithmetic demo
-
-[`samples/downstream-demo`](../../samples/downstream-demo) shows the parser in
-a library and a small executable. From the checkout root, run:
+From the Adze checkout, try these complete examples.
 
 ```bash
-cargo run -p downstream-demo --quiet
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib arithmetic
+cargo test --locked --manifest-path samples/config-dsl/Cargo.toml --test contract
 ```
 
-### test-vec-wrapper
-
-Demonstrates Vec repetition with multiple numbers.
-
-**Location**: `/grammars/test-vec-wrapper/`
-
-**Features**:
-- Repetition with `Vec<>`
-- Multiple statements
-- Whitespace handling
-
-### arithmetic (example crate)
-
-An arithmetic grammar with operator precedence.
-
-**Location**: `/example/src/arithmetic.rs`
-
-**Features**:
-- Operator precedence
-- Left associativity
-- Recursive expressions
+The [arithmetic recipe](../reference/parser-cookbook.md#arithmetic-with-precedence)
+checks that multiplication binds more tightly than addition. The
+[configuration sample](../../samples/config-dsl/README.md) adds optional
+fields and comments. Its tests distinguish a missing timeout from an
+explicit zero.
 
 ## Common Patterns
 
-### Text Extraction
+| Goal | Use |
+| --- | --- |
+| Accept punctuation without storing its text | `#[adze::leaf(text = ":")]` on a `()` field |
+| Keep one or more comma-separated values | `Vec<T>` with `repeat(non_empty = true)` and `delimited` |
+| Convert digits to a number that can overflow | `try_transform` with a closure returning `Result` |
+| Ignore spaces between tokens | A type marked `#[adze::extra]` that matches whitespace |
+| Get the syntax tree, diagnostics or byte ranges | `parse_document` with the same input |
 
-To extract the actual text from a token, simply use the `String` type for your field:
-
-```rust
-#[adze::leaf(pattern = r"\d+")]
-pub value: String,
-```
-
-Adze automatically extracts the text corresponding to the token.
-
-### Ignoring Whitespace
-
-Use `#[adze::extra]` for whitespace:
-
-```rust
-#[adze::extra]
-#[allow(dead_code)]
-struct Whitespace {
-    #[adze::leaf(pattern = r"\s+")]
-    _ws: (),
-}
-```
-
-### Precedence
-
-Use precedence numbers for operators (higher = tighter binding):
-
-```rust
-#[adze::prec_left(1)]  // Lower precedence
-Add(Box<Expression>, #[adze::leaf(text = "+")] (), Box<Expression>),
-
-#[adze::prec_left(2)]  // Higher precedence
-Multiply(Box<Expression>, #[adze::leaf(text = "*")] (), Box<Expression>),
-```
-
-This ensures `1 + 2 * 3` parses as `1 + (2 * 3)`.
-
-### Repetition
-
-For zero or more items:
-```rust
-#[adze::repeat(non_empty = false)]
-pub items: Vec<Item>,
-```
-
-For one or more items:
-```rust
-#[adze::repeat(non_empty = true)]
-pub items: Vec<Item>,
-```
-
-### Optional Elements
-
-Use `Option<T>` for optional elements:
-
-```rust
-pub optional_field: Option<Identifier>,
-```
+See the [grammar examples](../reference/grammar-examples.md) for a walk
+through these choices.
 
 ## Troubleshooting
 
-### Common Issues
+- **Generation reports a duplicate language root.** Leave `#[adze::language]`
+  on the return type only. In `services` that is `Services`. Remove the
+  attribute from `Service` and rerun `cargo test --lib`.
+- **Generation rejects a regular expression.** Find the token and pattern
+  in the [lexer error](../reference/diagnostics-and-recovery.md#lexer-errors-during-generation).
+  Use a supported character class or split the shape into smaller tokens.
+- **Input fails at a space or delimiter.** Check the `Whitespace` extra,
+  the order of fields and the separator. In the example, a space cannot
+  replace a comma.
+- **The input matches but conversion fails.** The port must be in
+  `0..=65535`. Print `first.display_with_source(input)` to show the original
+  line and a caret under the offending digits.
 
-#### "Could not determine enum variant from tree structure"
-
-This error occurs when the Extract trait cannot determine which variant to use. Make sure your enum variants have distinct structures.
-
-**Solution**: Ensure each variant has unique structure or use named structs instead of inline tuples.
-
-#### Parse errors at position 0
-
-Inspect the first error and its expected tokens. Check that the first token in
-the input can match the grammar, that `build.rs` points to the grammar source,
-and that `adze` and `adze-tool` come from the same checkout.
-
-#### Empty string extraction
-
-If you need the matched text, use a `String` field. If you need to convert the
-text to a typed value and that conversion can fail, use `try_transform`.
-
-### Debug Tips
-
-1. **Add Debug derives** to your types:
-   ```rust
-   #[derive(Debug)]
-   #[adze::language]
-   pub struct MyType { ... }
-   ```
-
-2. **Check parse result**:
-   ```rust
-   match grammar::parse(input) {
-       Ok(result) => println!("Success: {:?}", result),
-       Err(errors) => println!("Errors: {:?}", errors),
-   }
-   ```
-
-3. **Use `--nocapture`** with tests:
-   ```bash
-   cargo test -- --nocapture
-   ```
-
-## Next Steps
-
-- Read the [API Reference](../reference/api.md) for advanced features
-- Check out [Grammar Examples](../reference/grammar-examples.md) for more patterns
-- Explore the [Performance Guide](../how-to/optimize-performance.md) for optimization tips
-- Review the [Roadmap](../../ROADMAP.md) for planned features
-
-## Support
-
-- **Issues**: [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
-- **Examples**: See `/example/` and `/grammars/` directories
+For tooling, read [Diagnostics and recovery](../reference/diagnostics-and-recovery.md).
+For a generated command-line project, follow [Build your first parser](quickstart-10-minutes.md).

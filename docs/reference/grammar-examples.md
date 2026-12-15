@@ -1,326 +1,83 @@
-# Adze Grammar Examples
+# Adze grammar examples
 
-This document provides comprehensive examples of how to define grammars using Adze 0.8.x.
+Parse a list such as `api:80, worker:8080` into Rust values. This example
+checks the order of the entries, rejects missing punctuation and points to
+a port that does not fit in a `u16`.
 
-## Table of Contents
+## Basic grammar structure
 
-1. [Basic Grammar Structure](#basic-grammar-structure)
-2. [Leaf Patterns](#leaf-patterns)
-3. [Repetition and Optionals](#repetition-and-optionals)
-4. [Enums and Variants](#enums-and-variants)
-5. [Complex Grammars](#complex-grammars)
+[Copy the complete grammar and tests](../tutorials/getting-started.md#parse-a-list-of-services)
+after following the [library setup](../tutorials/getting-started.md#installation).
+The same `build.rs` can generate both grammars. In your library directory,
+run the following command to exercise just the service parser.
 
-## Basic Grammar Structure
-
-Every Adze grammar starts with the `#[adze::grammar]` attribute:
-
-```rust
-#[adze::grammar("my_language")]
-pub mod grammar {
-    #[adze::language]
-    pub struct Program {
-        pub statement: Statement,
-    }
-    
-    #[adze::language]
-    pub struct Statement {
-        pub value: Expression,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
-    }
-    
-    #[adze::language]
-    pub struct Expression {
-        // Automatically extracts text into the String
-        #[adze::leaf(pattern = r"\d+")]
-        pub number: String,
-    }
-}
+```bash
+cargo test --lib service_tests
 ```
 
-## Leaf Patterns
+One grammar module has **one** `#[adze::language]` type. It determines what a
+successful call to `services::parse` returns. Here `Services` is the root.
+Each `Service` is an ordinary struct reached through `Services::entries`.
 
-Leaf nodes represent terminal symbols in your grammar:
+| Test | Input | What to check |
+| --- | --- | --- |
+| `parses_services` | `api:80, worker:8080` | Two entries in order, with numeric ports |
+| `rejects_missing_separators` | `api:80 worker:8080` and `api 80` | Both calls return an error |
+| `reports_port_overflow` | `api:65536` | The diagnostic selects the digits only |
 
-### Exact Text Match
+## Leaf patterns
 
-```rust
-#[adze::language]
-pub struct Keywords {
-    #[adze::leaf(text = "if")]
-    _if: (),
-    
-    #[adze::leaf(text = "else")]
-    _else: (),
-    
-    #[adze::leaf(text = "return")]
-    _return: (),
-}
+Read `Service` from top to bottom, in the same order as the input.
+
+| Input | Declaration | Result |
+| --- | --- | --- |
+| `api` | `pattern` matches an ASCII identifier and `transform` copies its text | `name` owns the string `"api"` |
+| `:` | `text` requires exactly this punctuation | The private `_colon: ()` keeps the syntax out of the application data |
+| `80` | `pattern` matches decimal digits and `try_transform` calls `str::parse` | `port` holds the number `80` |
+
+Use `transform` when every match has a value. Use `try_transform` when
+conversion can fail. For `api:65536` the digits match, but the conversion
+returns `ConversionFailed` over bytes `4..9`. To show the location to a user,
+format `first.display_with_source(input)` using the same input you parsed.
+
+The generated lexer accepts a subset of regular expressions. If generation
+reports an unsupported pattern, [check the reported token and simplify its
+pattern](diagnostics-and-recovery.md#lexer-errors-during-generation).
+For a keyword that can also start an identifier, see
+[fixed tokens and identifiers](parser-cookbook.md#fixed-tokens-and-identifiers).
+
+## Repetition and optionals
+
+The `Vec<Service>` collects entries in source order. `repeat(non_empty = true)`
+requires at least one. `delimited` places a comma between entries. The
+`Whitespace` extra lets the user add spaces around the comma.
+
+For an optional clause, see the [retry policy grammar](../../samples/config-dsl/src/lib.rs).
+Its final field is `timeout: Option<Timeout>`. Omitting the clause yields
+`None`. Writing `timeout=0;` yields a present timeout with zero seconds.
+The grammar also shows how to skip `#` comments. Run the
+[contract tests](../../samples/config-dsl/tests/contract.rs) from the Adze checkout.
+
+```bash
+cargo test --locked --manifest-path samples/config-dsl/Cargo.toml --test contract
 ```
 
-### Pattern Matching
+## Enums and variants
 
-```rust
-#[adze::language]
-pub struct Tokens {
-    // Identifier pattern
-    #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*")]
-    pub identifier: String,
-    
-    // Number patterns
-    #[adze::leaf(pattern = r"\d+")]
-    pub integer: String,
-    
-    #[adze::leaf(pattern = r"\d+\.\d*")]
-    pub float: String,
-    
-    // String patterns
-    #[adze::leaf(pattern = r#""([^"\\]|\\.)*""#)]
-    pub string: String,
-}
+Use a struct for a sequence such as `name:port`. Use an enum for alternatives.
+In the [arithmetic grammar](../../examples/cookbook/src/lib.rs), `Expr` is the
+root and its variants represent numbers, sums and products. `Box<Expr>`
+keeps recursive operands a fixed size. `#[adze::prec_left(2)]` on multiplication
+binds more tightly than `#[adze::prec_left(1)]` on addition. The tests check
+the resulting tree for `1 + 2 * 3`.
+
+```bash
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib arithmetic
 ```
 
-### Transformation (Manual)
+## Complex grammars
 
-*Note: Built-in `transform` closures are currently disabled (see [Friction Log](../status/FRICTION_LOG.md)).*
-To transform values (e.g. string to integer), use the `String` type in your grammar and parse it in your application logic:
-
-```rust
-#[adze::language]
-pub struct Numbers {
-    // Parse integer values
-    #[adze::leaf(pattern = r"\d+")]
-    pub int_text: String,
-}
-
-impl Numbers {
-    pub fn value(&self) -> i32 {
-        self.int_text.parse().unwrap()
-    }
-}
-```
-
-## Repetition and Optionals
-
-### Optional Fields
-
-```rust
-#[adze::language]
-pub struct Function {
-    #[adze::leaf(text = "fn")]
-    _fn: (),
-    pub name: Identifier,
-    pub params: Parameters,
-    pub return_type: Option<ReturnType>,
-    pub body: Block,
-}
-
-#[adze::language]
-pub struct ReturnType {
-    #[adze::leaf(text = "->")]
-    _arrow: (),
-    pub type_name: Type,
-}
-```
-
-### Repetition (Zero or More)
-
-```rust
-#[adze::language]
-pub struct Block {
-    #[adze::leaf(text = "{")]
-    _open: (),
-    #[adze::repeat]
-    pub statements: Vec<Statement>,
-    #[adze::leaf(text = "}")]
-    _close: (),
-}
-```
-
-### Non-Empty Repetition (One or More)
-
-```rust
-#[adze::language]
-pub struct ParameterList {
-    #[adze::leaf(text = "(")]
-    _open: (),
-    #[adze::repeat(non_empty = true)]
-    pub params: Vec<Parameter>,
-    #[adze::leaf(text = ")")]
-    _close: (),
-}
-```
-
-## Enums and Variants
-
-Enums represent choice points in your grammar:
-
-```rust
-#[adze::language]
-pub enum Expression {
-    Binary(Box<BinaryExpr>), // Box recursive types!
-    Unary(Box<UnaryExpr>),
-    Literal(Literal),
-    Identifier(Identifier),
-    Call(Box<CallExpr>),
-}
-
-#[adze::language]
-pub struct BinaryExpr {
-    pub left: Expression,
-    pub op: BinaryOp,
-    pub right: Expression,
-}
-
-#[adze::language]
-pub enum BinaryOp {
-    Add(AddOp),
-    Sub(SubOp),
-    Mul(MulOp),
-    Div(DivOp),
-}
-
-#[adze::language]
-pub struct AddOp {
-    #[adze::leaf(text = "+")]
-    _op: (),
-}
-```
-
-## Complex Grammars
-
-### JSON Grammar Example
-
-```rust
-#[adze::grammar("json")]
-pub mod json_grammar {
-    #[adze::language]
-    pub struct Document {
-        pub value: Value,
-    }
-    
-    #[adze::language]
-    pub enum Value {
-        Object(Object),
-        Array(Array),
-        String(StringLit),
-        Number(Number),
-        Boolean(Boolean),
-        Null(Null),
-    }
-    
-    #[adze::language]
-    pub struct Object {
-        #[adze::leaf(text = "{")]
-        _open: (),
-        #[adze::repeat]
-        pub members: Vec<Member>,
-        #[adze::leaf(text = "}")]
-        _close: (),
-    }
-    
-    #[adze::language]
-    pub struct Member {
-        pub key: StringLit,
-        #[adze::leaf(text = ":")]
-        _colon: (),
-        pub value: Value,
-        pub comma: Option<Comma>,
-    }
-    
-    #[adze::language]
-    pub struct Comma {
-        #[adze::leaf(text = ",")]
-        _comma: (),
-    }
-    
-    #[adze::language]
-    pub struct Array {
-        #[adze::leaf(text = "[")]
-        _open: (),
-        #[adze::repeat]
-        pub elements: Vec<Element>,
-        #[adze::leaf(text = "]")]
-        _close: (),
-    }
-    
-    #[adze::language]
-    pub struct Element {
-        pub value: Value,
-        pub comma: Option<Comma>,
-    }
-    
-    #[adze::language]
-    pub struct StringLit {
-        #[adze::leaf(pattern = r#""([^"\\]|\\.)*""#)]
-        pub value: String,
-    }
-    
-    #[adze::language]
-    pub struct Number {
-        #[adze::leaf(pattern = r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")]
-        pub value: String,
-    }
-    
-    #[adze::language]
-    pub enum Boolean {
-        True(True),
-        False(False),
-    }
-    
-    #[adze::language]
-    pub struct True {
-        #[adze::leaf(text = "true")]
-        _true: (),
-    }
-    
-    #[adze::language]
-    pub struct False {
-        #[adze::leaf(text = "false")]
-        _false: (),
-    }
-    
-    #[adze::language]
-    pub struct Null {
-        #[adze::leaf(text = "null")]
-        _null: (),
-    }
-}
-```
-
-## Best Practices
-
-1. **Use underscores for syntax-only fields**: Fields that represent punctuation or keywords should start with `_` to indicate they're not semantically important.
-
-2. **Box recursive types**: When you have recursive structures (like expressions), use `Box<T>` to avoid infinite-size types.
-
-3. **Prefer enums for alternatives**: Use enums to represent different variants of a language construct.
-
-4. **Use Option for optional syntax**: When a language feature is optional, use `Option<T>`.
-
-5. **Use Vec for repetitions**: The `#[adze::repeat]` attribute works with `Vec<T>`.
-
-## Using Your Grammar
-
-Once you've defined your grammar, add it to your `build.rs`:
-
-```rust
-use adze_tool::build_parsers;
-use std::path::PathBuf;
-
-fn main() {
-    println!("cargo:rerun-if-changed=src/grammar.rs");
-    build_parsers(&PathBuf::from("src/grammar.rs"));
-}
-```
-
-And use it in your code:
-
-```rust
-use my_language::grammar::*;
-
-fn main() {
-    // Your parsing code here
-    let ast = parse("some input").unwrap();
-}
-```
+- For lists nested in a record, follow the [configuration recipe](parser-cookbook.md#object-like-records).
+- For an editable application, start with the [configuration sample](../../samples/config-dsl/README.md).
+- For syntax and source ranges even when typed conversion fails, use
+  [`parse_document` and the diagnostics guide](diagnostics-and-recovery.md).

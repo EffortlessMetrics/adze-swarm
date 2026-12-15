@@ -1,375 +1,113 @@
-# Grammar Definition
+# Grammar definition
 
-This chapter covers how to define grammars in Adze using Rust's type system.
+This chapter builds a parser for service names and port numbers. The input
+`api:80, worker:8080` should yield two records. The parser should reject
+`api:80 worker:8080` because the comma is missing and identify the exact
+digits that overflow in `api:65536`.
 
-## Grammar Module
+## Grammar module
 
-Every Adze grammar starts with a module annotated with `#[adze::grammar]`:
+Create a library crate with `cargo new --lib service-list`. Follow the
+[installation instructions](../getting-started/installation.md) for its
+`Cargo.toml` and `build.rs`. Use the default `pure-rust` feature. Replace
+`src/lib.rs` with this complete example, including the tests.
 
-```rust
-#[adze::grammar("my_language")]
-mod grammar {
-    // Grammar definitions go here
-}
+{{#include ../../../docs/tutorials/getting-started.md:services}}
+
+From the library directory, run the tests.
+
+```bash
+cargo test --lib
 ```
 
-The string parameter becomes the language name used by Tree-sitter.
+All three should pass. In `parses_services`, change `worker:8080` to
+`worker:443` in `input`. Run `cargo test --lib` to see the difference
+between the new value and the expected one. Update the expected worker
+port to `443` and run the tests again.
 
-## Language Root
+## Language root
 
-Mark the entry point of your grammar with `#[adze::language]`:
+Each `#[adze::grammar]` module defines a parser. Mark **one** type in the
+module with `#[adze::language]`. Here `services::parse` returns a `Services`
+value on success. It reaches `Service` through the `entries` field.
 
-```rust
-#[adze::language]
-pub struct Program {
-    pub statements: Vec<Statement>,
-}
-```
+If generation reports a duplicate language root, remove the attribute from
+the nested type. For two independent parsers, give each its own module,
+grammar name and root. The [Getting Started tutorial](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/tutorials/getting-started.md)
+shows a crate with two grammars.
 
-Only one type should be marked as the language root.
+## Node types
 
-## Node Types
+Read a struct's fields in input order. Each `Service` expects a name, a
+colon and a port. A field of type `()` requires the token without storing
+its text. The underscore in `_colon` follows the Rust convention for a
+field the application does not read.
 
-### Structs
+Use an enum when the parser should choose among alternatives. For example,
+an expression can be a number, a sum or a product. See [operator precedence
+and recursion](grammar_patterns.md#operator-precedence) for that grammar.
 
-Use structs for nodes with a fixed structure:
+## Leaf nodes
 
-```rust
-#[adze::language]
-pub struct BinaryOp {
-    pub left: Expression,
-    pub operator: Operator,
-    pub right: Expression,
-}
-```
-
-### Enums
-
-Use enums for nodes with alternatives:
-
-```rust
-#[adze::language]
-pub enum Statement {
-    Assignment(Assignment),
-    Expression(Expression),
-    Return(ReturnStatement),
-}
-```
-
-## Leaf Nodes
-
-Leaf nodes represent terminal symbols (tokens) in your grammar.
-
-### Pattern Matching
-
-Use regular expressions to match tokens:
-
-```rust
-pub struct Identifier {
-    #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*")]
-    pub name: (),
-}
-```
-
-### Exact Text
-
-Match specific strings:
-
-```rust
-pub struct Plus {
-    #[adze::leaf(text = "+")]
-    _plus: (),
-}
-```
+A leaf matches one token. `text = ":"` matches the literal colon.
+`pattern = r"[0-9]+"` accepts one or more ASCII digits. Raw Rust strings
+keep regex escapes readable. The generated lexer accepts a subset of regular
+expressions. If it rejects a pattern, read the token name and original
+pattern in the build output, then [simplify the token or split it into
+fields](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/diagnostics-and-recovery.md#lexer-errors-during-generation).
 
 ### Transformations
 
-Transform matched text into Rust types:
+The port illustrates why matching a token and converting it are separate
+steps. Both `80` and `65536` match the same digit pattern.
 
-```rust
-pub struct Number {
-    #[adze::leaf(
-        pattern = r"\d+", 
-        transform = |s| s.parse().unwrap()
-    )]
-    pub value: u32,
-}
-```
+| Operation | When to use it | Example |
+| --- | --- | --- |
+| Extract a `String` | You want the matched text | A decimal number kept as text |
+| `transform` | Every match can be converted | `s.to_owned()` for the name |
+| `try_transform` | Conversion can return an error | `s.parse::<u16>()` for the port |
+
+For `api:65536` the conversion error spans bytes `4..9`. This range is
+half-open. The test uses it to slice exactly `"65536"`. To show the error
+to a reader, use `first.display_with_source(input)` on the same source text.
+An application that only needs typed values can use `parse`. A tool that
+needs the syntax even if conversion fails can use `parse_document` and
+then request the typed value separately.
 
 ## Repetitions
 
-### Vectors
-
-Use `Vec` with `#[adze::repeat]` for zero or more items:
-
-```rust
-pub struct Block {
-    #[adze::repeat]
-    pub statements: Vec<Statement>,
-}
-```
-
-### Non-Empty Vectors
-
-For one or more items:
-
-```rust
-pub struct ParameterList {
-    #[adze::repeat(non_empty = true)]
-    pub params: Vec<Parameter>,
-}
-```
-
-### Separators
-
-Add separators between repeated items:
-
-```rust
-pub struct ArgumentList {
-    #[adze::repeat(separator = ",")]
-    pub args: Vec<Expression>,
-}
-```
-
-## Optional Fields
-
-Use `Option` for optional elements:
-
-```rust
-pub struct Function {
-    pub name: Identifier,
-    pub params: Option<ParameterList>,
-    pub return_type: Option<Type>,
-}
-```
-
-## Precedence and Associativity
-
-Control how ambiguous grammars are parsed:
-
-### Left Associativity
-
-```rust
-#[adze::prec_left(1)]
-pub struct Add {
-    pub left: Box<Expression>,
-    #[adze::leaf(text = "+")] _op: (),
-    pub right: Box<Expression>,
-}
-```
-
-### Right Associativity
-
-```rust
-#[adze::prec_right(1)]
-pub struct Power {
-    pub base: Box<Expression>,
-    #[adze::leaf(text = "^")] _op: (),
-    pub exponent: Box<Expression>,
-}
-```
-
-### Non-Associative
-
-```rust
-#[adze::prec(1)]
-pub struct Compare {
-    pub left: Box<Expression>,
-    pub op: CompareOp,
-    pub right: Box<Expression>,
-}
-```
-
-Higher precedence numbers bind more tightly.
-
-### Precedence Values
-
-- **Valid Range**: `0` to `4294967295` (u32 range)
-- **Zero is Valid**: `#[adze::prec(0)]` is a valid precedence level
-- **Integer Literals Only**: Must use literal integers, not variables or expressions
-
-```rust
-// ✅ Valid precedence values
-#[adze::prec(0)]        // Lowest precedence
-#[adze::prec(100)]      // Medium precedence
-#[adze::prec(4294967295)] // Highest precedence
-
-// ❌ Invalid - will produce clear error messages
-#[adze::prec("high")]   // String instead of integer
-#[adze::prec(3.14)]     // Float instead of integer
-#[adze::prec(HIGH_PREC)] // Variable instead of literal
-#[adze::prec(-1)]       // Negative number
-#[adze::prec(4294967296)] // Too large for u32
-```
-
-### Precedence Error Handling
-
-The grammar processor provides comprehensive error messages for common precedence mistakes:
-
-#### Multiple Precedence Attributes
-
-Only one precedence attribute can be used per rule:
-
-```rust
-// ❌ Error: Multiple precedence attributes
-#[adze::prec(1)]
-#[adze::prec_left(2)]
-pub struct Conflict {
-    // This will produce error:
-    // "only one of prec, prec_left, and prec_right can be specified, 
-    //  but found: prec, prec_left"
-}
-```
-
-#### Invalid Precedence Values
-
-Non-integer or out-of-range values produce specific error messages:
-
-```rust
-// ❌ Error: String literal instead of integer
-#[adze::prec("high")]
-pub struct StringPrec {
-    // Error: "Expected integer literal for precedence. 
-    //         Use #[adze::prec(123)] with a positive integer (0 to 4294967295)."
-}
-
-// ❌ Error: Float literal instead of integer  
-#[adze::prec_left(3.14)]
-pub struct FloatPrec {
-    // Error: "Expected integer literal for left-associative precedence. 
-    //         Use #[adze::prec_left(123)] with a positive integer (0 to 4294967295)."
-}
-```
-
-#### Troubleshooting Precedence Errors
-
-When you encounter precedence errors:
-
-1. **Check for Multiple Attributes**: Remove conflicting precedence attributes
-2. **Use Integer Literals**: Replace strings, floats, or variables with integer literals  
-3. **Validate Range**: Ensure values are between 0 and 4294967295
-4. **Review Compiler Output**: Error messages include the specific attributes found and expected formats
-
-## Extra Tokens
-
-Define tokens that are automatically skipped:
-
-```rust
-#[adze::extra]
-pub enum Extra {
-    Whitespace(Whitespace),
-    Comment(Comment),
-}
-
-pub struct Whitespace {
-    #[adze::leaf(pattern = r"\s+")]
-    _ws: (),
-}
-
-pub struct Comment {
-    #[adze::leaf(pattern = r"//[^\n]*")]
-    _comment: (),
-}
-```
-
-## Field Names
-
-Named fields in the generated Tree-sitter grammar:
-
-```rust
-pub struct Assignment {
-    #[adze::field("left")]
-    pub target: Identifier,
-    
-    #[adze::leaf(text = "=")] 
-    _eq: (),
-    
-    #[adze::field("right")]
-    pub value: Expression,
-}
-```
-
-## Advanced Patterns
-
-### Inline Rules
-
-For simple alternatives without creating a separate type:
-
-```rust
-pub struct Statement {
-    #[adze::leaf(pattern = r"(let|const|var)")]
-    pub keyword: (),
-    pub declaration: Declaration,
-}
-```
-
-### Complex Tokens
-
-For tokens that need more complex matching:
-
-```rust
-pub struct StringLiteral {
-    #[adze::leaf(
-        pattern = r#""([^"\\]|\\.)*""#,
-        transform = |s| {
-            s[1..s.len()-1]
-                .replace("\\n", "\n")
-                .replace("\\t", "\t")
-                .replace("\\\"", "\"")
-        }
-    )]
-    pub value: String,
-}
-```
-
-## Best Practices
-
-1. **Start Simple**: Begin with basic tokens and build up
-2. **Test Incrementally**: Add tests for each new rule
-3. **Avoid Deep Nesting**: Use separate types for clarity
-4. **Document Complex Rules**: Add comments explaining regex patterns
-5. **Use Meaningful Names**: Field names appear in the AST
-
-## Common Pitfalls
-
-### Left Recursion
-
-Avoid direct left recursion:
-
-```rust
-// ❌ Bad - causes infinite recursion
-pub enum List {
-    Cons(Box<List>, Item),  // Left recursive!
-    Nil,
-}
-
-// ✅ Good - use Vec instead
-pub struct List {
-    #[adze::repeat]
-    pub items: Vec<Item>,
-}
-```
-
-### Ambiguity
-
-Be explicit about precedence:
-
-```rust
-// ❌ Bad - ambiguous for "1 + 2 * 3"
-pub enum Expr {
-    Add(Box<Expr>, Box<Expr>),
-    Mul(Box<Expr>, Box<Expr>),
-}
-
-// ✅ Good - explicit precedence
-#[adze::prec_left(1)]
-Add(...),
-#[adze::prec_left(2)]
-Mul(...),
-```
-
-## Next Steps
-
-- Learn about [Parser Generation](parser-generation.md) to understand how grammars become parsers
-- Explore [Query and Pattern Matching](query-patterns.md) for analyzing parsed trees
-- Read about [Performance Optimization](performance.md) for large grammars
+`Vec<Service>` holds the entries in source order. The `repeat` attribute
+sets the minimum length and `delimited` describes the separator. Here
+`non_empty = true` requires at least one entry. A comma separates two
+records, so whitespace alone cannot separate them.
+
+## Extra tokens
+
+`Whitespace` is an extra. It can occur between tokens without becoming
+another application field. In `parses_services`, `input.replace` adds spaces
+around each colon and checks that the entries stay the same. Try adding
+spaces around the comma in `input` too. Keep both ports unchanged. If you
+edited the worker port above, the input is now `"api:80 , worker:443"`.
+Run `cargo test --lib` again.
+For line comments and an optional clause, continue to
+[grammar design patterns](grammar_patterns.md#optional-and-vec-fields).
+
+## Optional fields
+
+Use `Option<T>` for a part that can be absent. Make `T` describe the entire
+optional clause, including its punctuation, so the caller can distinguish
+a missing clause from a present one with a zero or empty value. See the
+[optional timeout example](grammar_patterns.md#optional-fields).
+
+## Field names
+
+A Rust field gives your application a name for a value. If a tool also
+needs to locate a child by name in the syntax tree, see
+[named syntax edges](grammar_patterns.md#field-names).
+
+## Next steps
+
+- [Grammar examples](../reference/grammar-examples.md) lists commands to
+  run the checked-in grammars.
+- [The cookbook](../cookbook.md) covers typed extraction, source ranges and
+  diagnostics for real input.
