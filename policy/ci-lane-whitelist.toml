@@ -19,7 +19,7 @@ schema_version = "1.0"
 policy = "ci-lane-whitelist"
 owner = "release/ci"
 status = "advisory"
-updated = "2026-06-22"
+updated = "2026-12-15"
 
 [budget]
 # All values in LEM (Linux-equivalent minutes).
@@ -33,6 +33,7 @@ ubuntu_latest = 1.0
 ubuntu_22_04 = 1.0
 ubuntu_24_04 = 1.0
 windows_latest = 2.0
+windows_2022 = 2.0
 macos_latest = 10.0
 docker_build = 6.0
 external_ai_review = 4.0
@@ -107,6 +108,27 @@ allowed_triggers = ["merge_group", "workflow_dispatch"]
 duplicate_of = []
 review_after = "2026-09-20"
 expires = "2026-11-07"
+
+[[lane]]
+id = "em-rust-path-detect"
+workflow = ".github/workflows/em-ci-routed-rust.yml"
+job = "detect-rust-paths"
+display_name = "Detect Rust Paths"
+kind = "control"
+tier = "frontdoor"
+default_pr = true
+blocking = false
+runner = "ubuntu_latest"
+base_lem = 1
+owner = "release/ci"
+intent = "Select Rust verification for every ready PR, merge group and manual request."
+failure_mode = "The router and required result cannot determine whether Rust verification ran."
+proof_obligation = "Emit rust_needed=true and an event-specific reason for the router and Rust Small Result."
+evidence = ["job logs", "rust_needed", "reason"]
+allowed_triggers = ["pull_request", "merge_group", "workflow_dispatch"]
+duplicate_of = []
+review_after = "2027-03-15"
+expires = "2027-06-15"
 
 [[lane]]
 id = "em-rust-small-route"
@@ -736,7 +758,7 @@ failure_mode = "Product Proof cannot safely decide whether Stable canaries are r
 proof_obligation = "Emit run_stable and reason outputs from the checked Stable product surface path list."
 evidence = ["job logs"]
 allowed_triggers = ["pull_request", "merge_group", "schedule", "workflow_dispatch"]
-routing_note = "Runs cheaply on every Product Proof event; selects Stable canaries for relevant paths on merge_group and all non-queue events."
+routing_note = "Compare actual changed paths for ready PRs and merge groups. Manual and scheduled runs select both platforms."
 duplicate_of = []
 review_after = "2026-09-20"
 expires = "2026-11-21"
@@ -757,11 +779,36 @@ intent = "Run bounded Stable README/support-tier canaries when stable-claim surf
 failure_mode = "README Stable claims drift from the support-tier proof map or from clean downstream quickstart behavior."
 proof_obligation = "Run scripts/ci-product-stable.sh and fail on missing Stable-claim proof."
 evidence = ["job logs"]
-allowed_triggers = ["pull_request", "merge_group", "schedule", "workflow_dispatch"]
+allowed_triggers = ["merge_group", "schedule", "workflow_dispatch"]
 routing_note = "Selected by Product Proof path detection for README/FAQ/quickstart/book claim-boundary docs, support-tier/product-proof/status docs, quickstart tests, downstream demo, the stable canary script, and this workflow. Manual dispatch defaults to stable-only."
 duplicate_of = ["ci-supported"]
 review_after = "2026-09-20"
 expires = "2026-11-15"
+
+[[lane]]
+id = "product-proof-windows"
+workflow = ".github/workflows/product-proof.yml"
+job = "ci-product-windows"
+display_name = "ci-product Windows runner qualification"
+kind = "product-proof"
+tier = "product"
+default_pr = false
+blocking = false
+expensive = true
+runner = "windows_2022"
+# Median of seven successful Windows merge-group jobs on 2026-12-15
+# was 16m53s. The planner applies the platform multiplier separately.
+base_lem = 17
+owner = "core/product"
+intent = "Check the selected Windows CLI, native runner and local release contracts on MSVC."
+failure_mode = "Platform-specific failures could reach main after passing only Linux checks."
+proof_obligation = "Verify checkout identity, run native Windows checks and require their selected tests to pass."
+evidence = ["job logs", "checkout SHA", "executed test summaries"]
+allowed_triggers = ["merge_group", "schedule", "workflow_dispatch"]
+routing_note = "Follows run_stable together with the Linux canaries. Product Proof Result checks both outcomes."
+duplicate_of = []
+review_after = "2027-03-15"
+expires = "2027-06-15"
 
 [[lane]]
 id = "product-proof-result"
@@ -775,13 +822,13 @@ blocking = true
 runner = "ubuntu_latest"
 base_lem = 1
 owner = "core/product"
-intent = "Expose the required aggregate Product Proof result check for Stable README/support-tier claim proof. Two-tier meaning: on pull_request it attests cheap admission (detection plus canary dry-run); on merge_group and workflow_dispatch it attests detection plus executed canaries."
-failure_mode = "Stable product canaries were selected and failed, or path detection failed."
-proof_obligation = "Pass when no Stable product surface changed, and fail when selected Stable canaries fail."
+intent = "Aggregate product path detection, the ready-PR dry run and the selected Linux and Windows qualification jobs."
+failure_mode = "Missing or unsuccessful selected evidence passes the required product check."
+proof_obligation = "Require successful detection. Accept a no-work decision only with a reason. When selected, require the PR plan on ready PRs and both platforms on qualification runs."
 evidence = ["job logs"]
 allowed_triggers = ["pull_request", "merge_group", "schedule", "workflow_dispatch"]
-routing_note = "Branch-protection required aggregate context. The implementation job remains always-present; Stable canaries are path-selected for Stable product surfaces and skipped with an explicit reason for unrelated changes."
-duplicate_of = ["product-proof-stable"]
+routing_note = "Product Proof Result evaluates skipped, failed and cancelled prerequisites as well as successful runs."
+duplicate_of = ["product-proof-stable", "product-proof-windows"]
 review_after = "2026-09-20"
 expires = "2026-11-21"
 

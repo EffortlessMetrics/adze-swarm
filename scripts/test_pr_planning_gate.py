@@ -191,6 +191,34 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('- "Product Proof Result"', settings)
         self.assertNotIn("PR Planning Result", settings)
 
+    def test_required_workflows_account_for_rust_detection_and_native_windows(self) -> None:
+        ledger = tomllib.loads((ROOT / "policy/ci-lane-whitelist.toml").read_text())
+        cases = [
+            ("em-ci-routed-rust.yml", "detect-rust-paths", "ubuntu-latest",
+             "rust-small-result", True, 1.0, {"pull_request", "merge_group", "workflow_dispatch"}),
+            ("product-proof.yml", "ci-product-stable", "ubuntu-latest",
+             "product-proof-result", False, 1.0, {"merge_group", "schedule", "workflow_dispatch"}),
+            ("product-proof.yml", "ci-product-windows", "windows-2022",
+             "product-proof-result", False, 2.0, {"merge_group", "schedule", "workflow_dispatch"}),
+        ]
+        for workflow, job, runner, result, default, multiplier, events in cases:
+            with self.subTest(job=job):
+                path = f".github/workflows/{workflow}"
+                rows = [row for row in ledger["lane"]
+                        if (row["workflow"], row["job"]) == (path, job)]
+                self.assertEqual(1, len(rows))
+                lane = rows[0]
+                producer = job_block(ROOT / path, job)
+                self.assertIn(f"name: {lane['display_name']}\n", producer)
+                self.assertIn(f"runs-on: {runner}\n", producer)
+                self.assertEqual(runner.replace("-", "_"), lane["runner"])
+                self.assertEqual(multiplier, ledger["runner_multipliers"][lane["runner"]])
+                self.assertGreater(lane["base_lem"], 0)
+                self.assertEqual(default, lane["default_pr"])
+                self.assertFalse(lane["blocking"])
+                self.assertEqual(events, set(lane["allowed_triggers"]))
+                self.assertIn(f"needs.{job}.", job_block(ROOT / path, result))
+
     def test_telemetry_steps_and_consumer_preserve_plan_and_remaining_jobs(self) -> None:
         block = job_block(WORKFLOW, "success")
         for name in ("Download ci-plan artifact", "Emit ci-actuals.json"):
