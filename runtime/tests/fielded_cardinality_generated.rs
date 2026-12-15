@@ -215,7 +215,7 @@ fn test_generated_typed_cst_accessors_project_exact_children() {
 fn test_generated_repeated_field_keeps_zero_one_and_several_children_in_order() {
     for (source, expected, ranges) in [
         ("(1)[7]{}", vec!["7"], vec![]),
-        ("(1)[7]{8}", vec!["7", "8"], vec![7..8]),
+        ("(1)[7]{8}", vec!["7", "8"], std::iter::once(7..8).collect()),
         ("(1)[7]{8,9}", vec!["7", "8", "9"], vec![7..8, 9..10]),
         (
             "(1)[7]{8,9,10}",

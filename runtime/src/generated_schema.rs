@@ -485,8 +485,8 @@ impl GeneratedLanguageDescriptorV2 {
                 .collect::<Vec<_>>()
         };
         // A split `RepeatOne` puts its mandatory first item in the entry
-        // and leaves an empty loop base. Only revision 4 supplies the entry
-        // program needed to verify both symbols of that transition.
+        // and leaves an empty loop base. Revision 4 and later supply the
+        // entry program needed to verify both symbols of that transition.
         let mandatory_entry = |repeat: GeneratedRepeatCarrier, target: u16| {
             projection.projection_revision >= 4
                 && repeat.entry != repeat.helper

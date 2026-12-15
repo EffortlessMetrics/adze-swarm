@@ -168,9 +168,8 @@ impl AdzeDocument {
                     .collect(),
             })
             .collect();
-        // Generated transport on this base carries no nested-composite
-        // marker, so its non-admitted owners keep the Unavailable split;
-        // a rev4 transport marker is the stacked follow-up.
+        // Generated programs omit unsupported nested owners, which therefore
+        // stay Unavailable. Only complete IR can identify unadmitted repeats.
         self.bind_projection_owners(&owners, program.projection_revision >= 2, &BTreeSet::new());
     }
 

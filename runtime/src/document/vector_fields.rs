@@ -112,6 +112,30 @@ pub(super) fn prepare(
     bindings
 }
 
+/// Match the same producer-declared unary elisions as ordinary fields.
+/// At this stage an optional vector still leads to its entry, and a
+/// vector's transparent transition describes an element, never a sibling.
+fn elided_child(
+    field: &GeneratedFieldOccurrence,
+    expected: u16,
+    actual: u16,
+    programs: &BTreeMap<u16, &GeneratedOwnerProjection>,
+) -> bool {
+    if let Some(optional) = field.optional {
+        return optional.helper == expected
+            && actual == field.repeat.map_or(field.target, |r| r.entry);
+    }
+    field.repeat.is_none()
+        && actual == field.target
+        && field
+            .transparent
+            .is_some_and(|t| t.helper == expected && t.position == 0)
+        && matches!(
+            programs.get(&expected).map(|owner| owner.alternatives),
+            Some([rule]) if rule.rhs == [actual]
+        )
+}
+
 fn promote(
     node: &mut ParseNode,
     owner: &GeneratedOwnerProjection,
@@ -133,9 +157,7 @@ fn promote(
                         child.symbol_id.0 == *expected
                             || rule.fields.iter().any(|field| {
                                 field.position == slot
-                                    && field.optional.is_some()
-                                    && child.symbol_id.0
-                                        == field.repeat.map_or(field.target, |r| r.entry)
+                                    && elided_child(field, *expected, child.symbol_id.0, programs)
                             })
                     },
                 )
@@ -281,4 +303,45 @@ fn steps(
         steps.push(Step::Expand);
     }
     Some(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generated_schema::{GeneratedOwnerAlternative, GeneratedTransparentCarrier};
+
+    #[test]
+    fn vector_sibling_needs_a_single_declared_unary_elision() {
+        const UNARY: GeneratedOwnerAlternative = GeneratedOwnerAlternative {
+            rhs: &[6],
+            fields: &[],
+        };
+        const PAIR: GeneratedOwnerAlternative = GeneratedOwnerAlternative {
+            rhs: &[6, 6],
+            fields: &[],
+        };
+        let field = GeneratedFieldOccurrence {
+            name: "head",
+            position: 0,
+            target: 6,
+            optional: None,
+            repeat: None,
+            transparent: Some(GeneratedTransparentCarrier {
+                helper: 2,
+                position: 0,
+            }),
+        };
+        let matches = |alternatives: &'static [GeneratedOwnerAlternative], actual| {
+            let helper = GeneratedOwnerProjection {
+                owner: 2,
+                alternatives,
+            };
+            elided_child(&field, 2, actual, &BTreeMap::from([(2, &helper)]))
+        };
+        assert!(matches(&[UNARY], 6));
+        assert!(!matches(&[UNARY], 7));
+        assert!(!matches(&[PAIR], 6));
+        assert!(!matches(&[UNARY, UNARY], 6));
+        assert!(!elided_child(&field, 2, 6, &BTreeMap::new()));
+    }
 }
