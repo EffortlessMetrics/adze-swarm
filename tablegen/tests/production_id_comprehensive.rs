@@ -849,3 +849,48 @@ fn state_count_does_not_affect_production_ids() {
     let map2 = extract_production_id_map(&gen_code(&g2, &table_large));
     assert_eq!(map1, map2);
 }
+
+/// A one-rule grammar can need 65,536 metadata slots. The IR admits the
+/// last ID, but the static language also stores the slot count in a u16.
+#[test]
+fn test_native_production_count_rejects_unrepresentable_sparse_id() {
+    let table = empty_table(1, 1, 1, 0);
+    let (mut grammar, start, token) = base_grammar("sparse_overflow", &table);
+    grammar.add_rule(rule(start, vec![Symbol::Terminal(token)], 65_535));
+    grammar.alias_sequences.insert(
+        ProductionId(65_535),
+        adze_ir::AliasSequence {
+            aliases: vec![Some("t".into())],
+        },
+    );
+    grammar.validate().expect("valid IR with unit alias stride");
+
+    match AbiLanguageBuilder::new(&grammar, &table).try_generate() {
+        Err(adze_tablegen::TableGenError::InvalidTable(message)) => assert_eq!(
+            message,
+            "grammar 'sparse_overflow' production 65535 requires 65536 metadata slots, which exceeds the generated ABI production count domain (maximum 65535)"
+        ),
+        Err(other) => panic!("expected InvalidTable, got {other}"),
+        Ok(code) => {
+            let code = code.to_string();
+            let count = code
+                .split_once("production_count : ")
+                .and_then(|(_, rest)| rest.split(',').next());
+            panic!(
+                "unexpected success with production_id_count {:?} and production_count {count:?}",
+                extract_production_id_count(&code)
+            );
+        }
+    }
+}
+
+#[test]
+fn test_native_production_count_accepts_last_fitting_sparse_id() {
+    let table = empty_table(1, 1, 1, 0);
+    let (mut grammar, start, token) = base_grammar("sparse_limit", &table);
+    grammar.add_rule(rule(start, vec![Symbol::Terminal(token)], 65_534));
+    let code = gen_code(&grammar, &table);
+    assert_eq!(extract_production_id_count(&code), Some(65_535));
+    assert_eq!(extract_production_id_map(&code), [65_534]);
+    assert_eq!(extract_production_lhs_index(&code).len(), 65_535);
+}

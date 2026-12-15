@@ -772,12 +772,12 @@ proptest! {
             .max()
             .unwrap_or(0);
         let expected = (max_prod as u32) + 1;
-        // production_count is emitted as `#production_id_count as u16`
-        let needle = format!("production_count : {expected}u32 as u16");
-        prop_assert!(
-            code.contains(&needle),
-            "production_count : {expected}u32 as u16 not found"
-        );
+        // Both count fields describe the same metadata allocation. The
+        // generator checks representability before emitting a u16 literal.
+        let wide = format!("production_id_count : {expected}u32");
+        let narrow = format!("production_count : {expected}u16");
+        prop_assert!(code.contains(&wide), "missing {wide}");
+        prop_assert!(code.contains(&narrow), "missing {narrow}");
     }
 
     // 31. Symbol metadata array is present and references SYMBOL_METADATA
