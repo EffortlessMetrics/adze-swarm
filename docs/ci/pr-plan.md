@@ -66,8 +66,12 @@ labels, without computing transitive Cargo dependencies.
 ## Workflow outputs
 
 [`pr-plan.yml`](../../.github/workflows/pr-plan.yml) supports manual dispatch
-and reusable workflow calls. A pull request event supplies its base and head
-SHAs. Other events use `origin/main` (falling back to `HEAD~1`) and `HEAD`.
+and reusable workflow calls. For a merge group it uses the event's base and
+head SHAs, even if `origin/main` has moved. The checkout must match the group
+head and include the base in its history. A pull request event supplies its
+own base and head SHAs. Manual dispatch compares `origin/main` (falling back
+to `HEAD~1`) with `HEAD`.
+
 [`pr-gate.yml`](../../.github/workflows/pr-gate.yml) calls the planner on
 merge groups and manual runs. Its optional planning result checks the plan
 and selects a formatting check when `docs_only` is true.

@@ -52,12 +52,60 @@ class PlannerWorkflow(unittest.TestCase):
                               cwd=self.root, env=env, capture_output=True, text=True)
 
     def test_dispatch_without_origin_writes_one_verified_base(self) -> None:
-        body = script("shas").replace("${{ github.event_name }}", "workflow_dispatch")
-        result = self.shell(body)
+        result = self.shell(script("shas"), EVENT_NAME="workflow_dispatch")
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual(self.outputs.read_text().splitlines(), [
             "base=" + self.git("rev-parse", "HEAD^"), "head=" + self.git("rev-parse", "HEAD"),
         ])
+
+    def group(self, base: str, head: str) -> subprocess.CompletedProcess[str]:
+        return self.shell(script("shas"), EVENT_NAME="merge_group",
+                          MERGE_GROUP_BASE_SHA=base, MERGE_GROUP_HEAD_SHA=head)
+
+    def test_payload_fields_and_history_are_wired(self) -> None:
+        checkout = WORKFLOW.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("fetch-depth: 0", checkout)
+        self.assertIn("EVENT_NAME: ${{ github.event_name }}", WORKFLOW)
+        self.assertIn("MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}", WORKFLOW)
+        self.assertIn("MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}", WORKFLOW)
+        self.assertIn("PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", WORKFLOW)
+        self.assertIn("PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}", WORKFLOW)
+
+    def test_pull_request_can_target_a_head_other_than_the_checkout(self) -> None:
+        base, head = self.git("rev-parse", "HEAD^"), self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-m", "checkout")
+        result = self.shell(script("shas"), EVENT_NAME="pull_request",
+                            PR_BASE_SHA=base, PR_HEAD_SHA=head)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.outputs.read_text().splitlines(), ["base=" + base, "head=" + head])
+
+    def test_merge_group_keeps_its_changes_when_main_catches_up(self) -> None:
+        base = self.git("rev-parse", "HEAD^")
+        # Cover two commits so substituting HEAD^ also misses a change.
+        (self.root / "second.md").write_text("more docs", encoding="utf-8")
+        self.git("add", "second.md")
+        self.git("commit", "-m", "another change in the same group")
+        head = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", head)
+        result = self.group(base, head)
+        self.assertEqual(result.returncode, 0, result)
+        resolved = dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
+        result = self.shell(script("classify"), BASE_SHA=resolved["base"],
+                            HEAD_SHA=resolved["head"], PR_LABELS_JSON="null")
+        self.assertEqual(result.returncode, 0, result)
+        plan = json.loads(self.plan.read_text())
+        self.assertEqual(plan["changed"]["files"], ["README.md", "second.md"])
+        self.assertEqual((plan["base"], plan["head"]), (base, head))
+        self.assertIn("docs_only=true", self.outputs.read_text().splitlines())
+
+    def test_merge_group_must_match_checkout_and_have_its_history(self) -> None:
+        base, head = self.git("rev-parse", "HEAD^"), self.git("rev-parse", "HEAD")
+        other = self.git("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+        for pair in [("", head), (base, "HEAD"), (base, base), ("0" * 40, head), (other, head)]:
+            with self.subTest(pair=pair):
+                result = self.group(*pair)
+                self.assertNotEqual(result.returncode, 0, result)
+                self.assertFalse(self.outputs.exists())
 
     def test_null_labels_still_allow_fallback(self) -> None:
         result = self.shell(script("classify"), BASE_SHA="HEAD^", HEAD_SHA="HEAD",

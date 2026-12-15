@@ -52,14 +52,35 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Resolve base/head SHAs
         id: shas
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
-            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          if [[ "$EVENT_NAME" == merge_group ]]; then
+            # The target branch can advance after this group was created.
+            BASE_SHA="$MERGE_GROUP_BASE_SHA"
+            HEAD_SHA="$MERGE_GROUP_HEAD_SHA"
+          elif [[ "$EVENT_NAME" == pull_request ]]; then
+            BASE_SHA="$PR_BASE_SHA"
+            HEAD_SHA="$PR_HEAD_SHA"
           else
             BASE_SHA="$(git rev-parse --verify --quiet 'origin/main^{commit}' || git rev-parse --verify 'HEAD~1^{commit}')"
             HEAD_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+          fi
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Missing or invalid planning base/head SHA."
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == merge_group ]]; then
+            if [[ "$(git rev-parse --verify HEAD)" != "$HEAD_SHA" ]] ||
+               ! git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"; then
+              echo "::error::The checkout must match the merge-group head and contain its base in history."
+              exit 1
+            fi
           fi
           echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
