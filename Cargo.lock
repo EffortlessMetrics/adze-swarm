@@ -108,6 +108,7 @@ dependencies = [
  "syn-inline-mod",
  "tempfile",
  "toml 0.8.23",
+ "unicode-ident",
  "walkdir",
  "windows-sys 0.61.2",
 ]
