@@ -2,4 +2,4 @@
 source: runtime/tests/parse_tree_snapshots.rs
 expression: "safe_ambig_parse(\"1+2\")"
 ---
-(PANIC)
+(binary "+" (number 1) (number 2))

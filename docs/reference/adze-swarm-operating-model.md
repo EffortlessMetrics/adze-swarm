@@ -3,7 +3,7 @@
 Status: active operating policy
 Owner: repo governance
 Created: 2026-05-29
-Last reviewed: 2026-10-22
+Last reviewed: 2026-12-15
 Linked issues: #853, #617, #1025–#1029, #915–#920
 Linked source-of-truth system: [SPEC_SYSTEM.md](SPEC_SYSTEM.md)
 Linked release authorization tracker: #325
@@ -87,11 +87,20 @@ membership; build/merge limits do not identify the source members. Changed heads
 new material findings and revoked authorization invalidate eligibility. Successful
 G completes the conditional landing decision without a routine new approval pause.
 
-At the October 22, 2026 readback, the native queue exists but #1070 restores full
-non-draft PR qualification before G qualification. This is deployed reality, not
-acceptance of expensive Ready CI as the final policy. #1028 holds live cutover
-status. Recheck effective repository/inherited/classic protection and workflow
-producers; a checked-in settings file or this document is not deployment proof.
+The [December 12, 2026 deployment audit](https://github.com/EffortlessMetrics/adze-swarm/issues/1028)
+supersedes October's #1070 workaround. In the audited workflows, drafts get
+no admission. Non-draft PRs get formatting, detection and a canary dry run.
+On actual `merge_group` commit `e8e4142d`,
+[Rust](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/49008997470)
+ran routed Rust and Supported Proof, and
+[Product](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/49008997530)
+ran selected Linux and Windows proof. An explicit no-work decision describes
+scope only. A passing PR result cannot establish that native tests ran.
+
+Recheck current repository, inherited and classic protection, producers and
+authorization. #1028 still tracks the incomplete protection audit, revocation
+and stale-head cases, actual group membership and cost accounting. A green
+example cannot establish these controls for another candidate.
 
 The observed required contexts are `Rust Small Result` and `Product Proof Result`,
 not individual routed runner jobs. Their absence, unexpected skip/cancellation or
@@ -101,10 +110,8 @@ not by itself a trusted live admission provider.
 
 Do not delete old producers before protected replacement admission works, spoof
 qualification success, silently introduce runner fallback, relax protection or
-use direct unqualified merging. Ready/reopen can currently trigger expensive
-work: it is not a cheap admission API. The delivery owner finishes the bounded
-protected cutover; other product lanes continue local implementation/review.
-A current infrastructure blocker is not a permanent reason to warehouse all PRs.
+bypass the protected queue. When a delivery control blocks one candidate, name
+the missing evidence and continue independent implementation and review.
 
 ## Run and worktree ownership
 

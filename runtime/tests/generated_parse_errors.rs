@@ -1024,6 +1024,74 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
     }
 }
 
+/// #1030/#875: the streaming GLR driver repairs one failure frontier by
+/// inserting every terminal the surviving stack tops accept there. Each
+/// inserted terminal becomes an error node at that byte, so a byte-keyed
+/// projection used to publish the same span/class/expected diagnostic once
+/// per insertion. One frontier must be reported once, in both the typed and
+/// the document view, while distinct facts stay reported.
+#[cfg(feature = "glr")]
+#[test]
+fn streaming_recovery_reports_one_failure_per_frontier() {
+    use adze::__private::EngineDispatch;
+    use adze::document::ParseOutcome;
+    use adze_example::streaming_lex_modes::grammar;
+    use adze_example::streaming_lex_modes::grammar::Document;
+
+    assert_eq!(
+        adze::__private::engine_dispatch_for_language(grammar::language()),
+        EngineDispatch::StreamingGlr,
+        "fixture must stay on the streaming GLR route"
+    );
+    grammar::parse("1+2\n").expect("clean control parses");
+    assert_eq!(
+        grammar::parse_document("1+2\n")
+            .expect("clean control document")
+            .outcome(),
+        ParseOutcome::Complete,
+        "clean control must stay Complete"
+    );
+
+    // `Document -> Expr "\n"` needs two recovery terminals at the bare EOF
+    // (a number to finish `Expr`, then the separator). Both are inserted at
+    // the same byte, which is one native failure frontier.
+    for (label, source, span) in [
+        ("empty input", "", 0..0usize),
+        ("truncated operand", "1+", 2..2),
+    ] {
+        let errors = grammar::parse(source).expect_err("truncated input must fail");
+        assert_eq!(errors.len(), 1, "{label}: one frontier, one typed error");
+        assert_eq!(errors[0].byte_span(), span, "{label}: byte span");
+        assert_eq!(errors[0].expected, ["number"], "{label}: expected names");
+
+        let document = grammar::parse_document(source).expect("recovered document");
+        assert_ne!(
+            document.outcome(),
+            ParseOutcome::Complete,
+            "{label}: recovery is not success"
+        );
+        assert_eq!(
+            document.diagnostics().len(),
+            errors.len(),
+            "{label}: document repeats nothing the typed path does not"
+        );
+        assert_eq!(
+            document.diagnostics()[0].byte_span(),
+            span,
+            "{label}: document byte span"
+        );
+        assert_eq!(
+            document.diagnostics()[0].expected,
+            ["number"],
+            "{label}: document expected names"
+        );
+        assert!(
+            document.ast::<Document>().is_err(),
+            "{label}: recovered syntax must reject typed extraction"
+        );
+    }
+}
+
 /// Canary: prove that generated parser errors expose structured expected-token
 /// names (not opaque IDs) end-to-end.
 #[test]

@@ -66,12 +66,12 @@ This is not a stable CLI/WASM `adze-json` contract.
 | Grammars (`grammars/*`) | Advisory | Example grammar integration checks | `cargo test -p adze-python test_python_language_exists -- --exact --nocapture` and peer grammar smokes | Product-proof advisory lane | Valuable examples/integration surfaces, but not yet a stable published support contract. The adze-python package-wide smoke previously listed 1 test during compiled enumeration; see the package-wide enumeration addendum (#1058). |
 | Golden tests | Advisory | Selected parity fixtures | `cargo test -p adze-golden-tests javascript_canary_expression_golden --features javascript-grammar -- --nocapture` | Product-proof advisory; `golden-tests / golden-tests`, `pure-rust-ci / golden-tests` | High-value parity signal, but intentionally non-blocking for merges. The javascript-canary package-wide row previously listed 1 test during compiled enumeration; see the package-wide enumeration addendum (#1058). |
 | Benchmarks | Advisory | Benchmark fixture and inventory checks | `cargo run -q -p xtask -- perf-receipt --profile product-smoke`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_parse_bench_uses_real_parser_workload -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_benchmark_fixture_families_are_documented -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_benchmark_inventory_is_exhaustive -- --exact --nocapture`; `cargo bench -p adze-benchmarks --bench parse_bench --no-run`; `cargo bench -p adze-benchmarks --bench document_projection --no-run`; `cargo bench -p adze-benchmarks --no-run` | Product-proof advisory; `criterion-smoke / benchmark`; manual/full-CI benchmark compile checks | The product-smoke receipt prints the current advisory benchmark proof set and its non-claims. Fixture-validity, fixture-family, benchmark-inventory, and parser-workload canaries prove benchmark inventory is tied to documented arithmetic fixtures, `parse_bench` uses valid arithmetic input and calls the generated parser, and `document_projection` compile-checks advisory `parse_document`, typed AST projection, and JSON projection benchmark surfaces named by `docs/specs/ADZE-SPEC-0014-performance-and-regression.md` and `docs/perf/baselines.md`. Benchmark execution and performance result collection remain explicit manual/scheduled evidence and are never treated as merge-blocking proof of parser correctness. |
+| Primitive CFG conformance (`cfg.nullable_first_follow.v1`) | **Advisory** | `cargo build -p adze-glr-core --example conformance_sets`; `python -m unittest discover -s reference/python/tests` (Python >= 3.11); `python -m unittest discover -s conformance/comparator/tests`; `python conformance/comparator/comparator.py --corpus conformance/cases/cfg.nullable_first_follow.v1/corpus.json --pyref reference/python --rust-checkout . --out-dir conformance/receipts/cfg.nullable_first_follow.v1` | Local advisory only; no CI workflow, not in `Rust Small Result`, `Product Proof Result`, or `just ci-supported` | Independent Python nullable/FIRST/FOLLOW reference and the candidate-built Rust `conformance_sets` driver agreed on all 13 required primitive-CFG cases at `8b724ce425fe4f353bf81b0ea59e7dfbedb1c2b8` (CPython 3.13.18, rustc 1.95.0): selected=13, executed=13, ok=13, failed=0, missing=0 per engine; retained receipt is `conformance/receipts/cfg.nullable_first_follow.v1/receipt.json` (semantic digest `b3081433cd4972ba2b5164d3e2a3c31b0e533737f484571bcb1ab79bb3443f62`). This proves only primitive-input nullable/FIRST/FOLLOW agreement. It does not prove `Grammar::normalize()`, generated-parser semantics, normalization/full-language equivalence, or any Stable claim; the bounded observer was not part of this receipt and hosted receipt admission remains incomplete (#977). Before this row, the checked-in receipt named pre-merge component commits and engine version `0.9.0`, so it did not prove current source. |
 
 Tree-sitter compatibility node-types addendum: `cargo test -p adze --features "pure-rust,ts-compat" --test ts_compat_node_types -- --nocapture` supports the selected-tree compatibility promotion with advisory `node-types.json` projection from grammar metadata, including field metadata and an explicit alias-visible parity gap. Full Tree-sitter node-types parity remains future work.
 
 CLI document-output addendum: `cargo test -p adze-cli test_parse_static_tree_mode_emits_document_backed_tree -- --exact --nocapture` proves default static `tree` output compiles a temporary generated parser, calls `parse_document()`, and renders a selected-tree receipt from document facts. `cargo test -p adze-cli test_parse_static_sexp_mode_emits_document_backed_sexp -- --exact --nocapture` proves static `sexp` output uses the same generated `parse_document()` path and renders a selected-tree S-expression from document facts. `cargo test -p adze-cli test_parse_static_json_mode_emits_document_json -- --exact --nocapture` proves static `json` output emits the generated document JSON. `cargo test -p adze-cli test_parse_static_dot_mode_emits_document_backed_graph -- --exact --nocapture` proves static `dot` output renders a selected-tree Graphviz graph from document facts. `cargo test -p adze-cli test_parse_document_projection_modes_emit_schema_envelopes -- --exact --nocapture` proves the `document-json`, `tree-json`, `diagnostics-json`, and `ambiguity-json` modes compile a temporary generated parser, call `parse_document()`, and emit schema-tagged projection envelopes. `cargo test -p adze-cli parse_document_json_modes_emit_recovery_diagnostics -- --exact --nocapture` proves the document JSON path carries recovery diagnostics for malformed input. These are Stabilizing CLI document-output smokes, not a stable CLI/WASM schema contract.
 
-| Primitive CFG conformance (`cfg.nullable_first_follow.v1`) | **Advisory** | `cargo build -p adze-glr-core --example conformance_sets`; `python -m unittest discover -s reference/python/tests` (Python >= 3.11); `python -m unittest discover -s conformance/comparator/tests`; `python conformance/comparator/comparator.py --corpus conformance/cases/cfg.nullable_first_follow.v1/corpus.json --pyref reference/python --rust-checkout . --out-dir conformance/receipts/cfg.nullable_first_follow.v1` | Local advisory only; no CI workflow, not in `Rust Small Result`, `Product Proof Result`, or `just ci-supported` | Independent Python nullable/FIRST/FOLLOW reference and the candidate-built Rust `conformance_sets` driver agreed on all 13 required primitive-CFG cases at `8b724ce425fe4f353bf81b0ea59e7dfbedb1c2b8` (CPython 3.13.18, rustc 1.95.0): selected=13, executed=13, ok=13, failed=0, missing=0 per engine; retained receipt is `conformance/receipts/cfg.nullable_first_follow.v1/receipt.json` (semantic digest `b3081433cd4972ba2b5164d3e2a3c31b0e533737f484571bcb1ab79bb3443f62`). This proves only primitive-input nullable/FIRST/FOLLOW agreement. It does not prove `Grammar::normalize()`, generated-parser semantics, normalization/full-language equivalence, or any Stable claim; the bounded observer was not part of this receipt and hosted receipt admission remains incomplete (#977). Before this row, the checked-in receipt named pre-merge component commits and engine version `0.9.0`, so it did not prove current source. |
 
 Package-wide enumeration addendum (#1058, 2026-11-03): the static validator
 still quarantines every package-wide row (no --test/--lib scope) as
@@ -151,7 +151,51 @@ row remains quarantined in the static screen. The two `adze` Batch 1 rows
 (`glr_`, `parse_error`) and all later batches remain unexecuted here;
 executing the `adze` rows package-wide builds every `adze` test target and
 exhausted local disk (`no space on device`) before selection, so they need
-a scoped-build runner or a larger build volume.
+a scoped-build runner or a larger build volume. That is the historical record
+of the 2026-11-29 run; the 2026-12-15 rerun below executed them on a shared
+build volume.
+
+Executed addendum (#1058 Gate A2, Batches 2-5): on 2026-12-15 the executed
+runner (xtask proof run; Windows host; candidate = the inspected worktree
+head) ran the remaining package-wide rows. Commands are the unchanged rows
+above; each run built that row's test executables with Cargo, selected from
+the compiled harness listing, executed the selected tests directly, and
+re-validated the retained receipt against the raw output. Counts are this
+candidate's observations, not a tier promotion, and every package-wide row
+remains statically quarantined.
+
+    rows 0-4 (compatible package each):
+      downstream-demo package row: selected=33 executed=33 passed=33 failed=0 ignored=0
+      adze-python test_python_language_exists: 1/1/1/0/0
+      example-manifest external-token matrix: 1/1/1/0/0
+      adze-golden-tests javascript canary: 1/1/1/0/0
+      adze-cli parse-help canary: 1/1/1/0/0
+
+    rows 15-29 (one shared adze-cli default-feature compile batch, 15 rows):
+      every row selected=1 executed=1 passed=1 failed=0 ignored=0
+
+    rows 8-9 (adze feature tuples):
+      glr_ (pure-rust,glr,runtime-e2e): selected=132 executed=132 passed=132 failed=0 ignored=0
+      parse_error (pure-rust,glr): selected=91 executed=91 passed=91 failed=0 ignored=0
+
+    rows 10-14 (adze feature tuples):
+      package-wide adze suite (external_scanners, no filter): selected=11279 executed=11247 passed=11247 failed=0 ignored=32 (32 listed-ignored tests retained, not counted as executed)
+      parser_v4 external-scanner canary: 1/1/1/0/0
+      parser_v4 invalid-symbol rejection: 1/1/1/0/0
+      parser_v4 diagnostic-document matrix: 1/1/1/0/0
+      reparse_fallback_metadata (incremental_glr): selected=1 executed=1 passed=1 failed=0 ignored=0
+
+Two executed-runner defects surfaced and are repaired in this slice, each with
+a focused falsifier in xtask/tests/executed_proof.rs. First, Cargo reports a
+library test harness with the crate's declared crate types (rlib/cdylib/...)
+rather than the bare lib kind, so lib-only selection silently skipped every
+library unit test; the four external-scanner and incremental_glr rows above
+had reported zero selection for that reason. Second, libtest annotates
+should_panic tests on stdout as "test <id> - should panic ... ok" while the
+listing and logfile use the bare ID; that annotation made a package-wide
+receipt disagree with its own selection. Neither defect changed a ledger
+command or lifted a quarantine.
+
 
 ## How to use this file
 

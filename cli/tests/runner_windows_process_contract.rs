@@ -5,6 +5,9 @@
 //! separate product proof. The ignored owner registration is fixture plumbing.
 #![cfg(windows)]
 
+#[path = "../src/runner_custody.rs"]
+#[allow(dead_code)] // Probe/build consumers are tested separately.
+mod runner_custody;
 #[path = "../src/runner_windows.rs"]
 mod runner_windows;
 #[path = "../src/runner_windows_handles.rs"]
@@ -14,6 +17,7 @@ mod runner_windows_request;
 #[path = "support/windows_fixture.rs"]
 mod windows_fixture;
 
+use runner_custody::{CapturedOutput, CustodyEvidence};
 use runner_windows::{CaptureCause, CapturePolicy, Channel};
 use runner_windows_handles::{BOOTSTRAP_MODE, OwnedChild, ReadResult};
 use runner_windows_request::{
@@ -210,7 +214,7 @@ fn raw_bootstrap(bytes: &[u8]) -> Output {
     child.terminate().unwrap();
     assert!(child.leader_closed());
     let cleanup_deadline = Instant::now() + Duration::from_secs(2);
-    while child.active_processes().unwrap() != 0 {
+    while child.accounting().unwrap().ActiveProcesses != 0 {
         assert!(
             Instant::now() < cleanup_deadline,
             "raw bootstrap job not empty"
@@ -874,6 +878,138 @@ fn test_success_also_stops_descendants_which_closed_both_pipes() {
     let output = capture(&request, policy()).unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_stopped(wait_pid(&pid_file));
+}
+
+/// A complete zero-exit result can coexist with a live orphan outside
+/// a job. Only observe its handle. Removing the registration file releases
+/// our finite fixture without authorizing termination by PID.
+#[test]
+fn test_surviving_descendant_refuses_the_success_report() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let pid_file = directory.path().join("orphan.pid");
+    let output = Command::new(windows_fixture::fixture_exe())
+        .arg("descendant")
+        .arg(&pid_file)
+        .args(["release-on-remove", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("fixture leader must run");
+    assert!(output.status.success(), "{output:?}");
+    let orphan = opened_process(wait_pid(&pid_file)).expect("open fixture orphan for observation");
+    // SAFETY: the process handle remains owned through both waits.
+    assert_eq!(
+        unsafe { WaitForSingleObject(orphan.as_raw_handle(), 0) },
+        WAIT_TIMEOUT
+    );
+    let refusal = CapturedOutput::unverified(output)
+        .into_runner_output()
+        .expect_err("a live descendant must refuse the success report");
+    assert!(refusal.to_string().contains("did not prove"), "{refusal}");
+    std::fs::remove_file(&pid_file).unwrap();
+    // SAFETY: wait only on this fixture's retained process handle.
+    assert_eq!(
+        unsafe { WaitForSingleObject(orphan.as_raw_handle(), 5000) },
+        WAIT_OBJECT_0
+    );
+}
+
+/// Exercise the variable-length job list with two live descendants. A
+/// zero-budget observation must fail after the bootstrap and pipes close.
+#[test]
+fn test_job_member_wait_requires_signaled_descendants() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ["first.pid", "second.pid"].map(|name| directory.path().join(name));
+    let mut request = request(&["descendant-pair"]);
+    request
+        .args
+        .extend(paths.iter().map(|p| p.as_os_str().to_owned()));
+    let mut child = OwnedChild::spawn(&adze(), &request.encode().unwrap(), || Ok(())).unwrap();
+    let observers = paths.map(|path| opened_process(wait_pid(&path)).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.status().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "bootstrap did not exit");
+        std::thread::yield_now();
+    }
+    assert_eq!(child.accounting().unwrap().ActiveProcesses, 2);
+    let live = child.retain_members(deadline).unwrap();
+    assert_eq!(
+        live.wait_for_exit(Instant::now()).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    let members = child.retain_members(deadline).unwrap();
+    child.terminate().unwrap();
+    let total = members.wait_for_exit(deadline).unwrap();
+    for process in observers {
+        // SAFETY: observe each independently retained fixture handle at once.
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+            WAIT_OBJECT_0
+        );
+    }
+    assert_eq!(child.accounting().unwrap().TotalProcesses, total);
+}
+
+/// #1066: a successful capture requires both signaled descendant handles
+/// and stable job accounting with zero active processes.
+#[test]
+fn test_success_returns_the_job_accounting_descendant_receipt() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let pid_file = directory.path().join("descendant.pid");
+    let mut request = request(&["descendant"]);
+    request.args.extend([
+        pid_file.clone().into_os_string(),
+        "closed".into(),
+        "0".into(),
+    ]);
+    let captured = runner_windows::capture_with_custody(&request, &adze(), policy()).unwrap();
+    let admitted = CapturedOutput::from_job(captured);
+    assert_eq!(admitted.custody(), Some(CustodyEvidence::JobEmpty));
+    // The descendant is stopped before the receipt can exist, and the receipt
+    // is what makes the zero exit admissible.
+    let pid = wait_pid(&pid_file);
+    match opened_process(pid) {
+        Ok(process) => {
+            // SAFETY: this is an owned synchronization handle. No grace
+            // period is allowed after a successful custody receipt.
+            assert_eq!(
+                unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+                WAIT_OBJECT_0,
+                "descendant survived job accounting"
+            );
+        }
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {}
+        Err(error) => panic!("could not verify descendant exit: {error}"),
+    }
+    assert!(admitted.into_runner_output().unwrap().status.success());
+}
+
+/// The control: an ordinary success with no descendant still reports, because
+/// job accounting proves the (empty) descendant set.
+#[test]
+fn test_plain_success_reports_with_its_receipt() {
+    let _serial = serial();
+    let captured =
+        runner_windows::capture_with_custody(&request(&["exit", "0"]), &adze(), policy()).unwrap();
+    let admitted = CapturedOutput::from_job(captured);
+    assert_eq!(admitted.custody(), Some(CustodyEvidence::JobEmpty));
+    assert!(admitted.into_runner_output().unwrap().status.success());
+}
+
+/// A successful exit whose receipt is absent must never be reported as a
+/// successful parse, even though its status and bytes look valid.
+#[test]
+fn test_success_without_the_receipt_is_refused() {
+    let _serial = serial();
+    let output = runner_windows::capture(&request(&["exit", "0"]), &adze(), policy()).unwrap();
+    assert!(output.status.success());
+    let generic = CapturedOutput::unverified(output);
+    let refusal = generic.into_runner_output().unwrap_err();
+    assert!(refusal.to_string().contains("did not prove"), "{refusal}");
 }
 
 #[test]

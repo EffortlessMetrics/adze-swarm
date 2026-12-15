@@ -1,4 +1,9 @@
 //! High-level language builder producing validated Language structures.
+//!
+//! [`LanguageBuilder`] builds a runtime `TSLanguage` value directly; the
+//! admitted code-generation pipeline uses [`crate::AbiLanguageBuilder`]. Both
+//! refuse grammar/table skew instead of emitting a raw `SymbolId` where a
+//! parse-table column is required.
 
 use crate::compress::CompressedParseTable;
 use crate::validation::TSLanguage;
@@ -6,7 +11,6 @@ use adze_glr_core::ParseTable;
 use adze_ir::{Grammar, SymbolId};
 use proc_macro2::TokenStream;
 use quote::quote;
-use std::collections::HashSet;
 use std::os::raw::c_char;
 
 /// Language builder that produces validated Language structs
@@ -32,8 +36,18 @@ impl LanguageBuilder {
     }
 
     /// Generate a static Language struct with full validation
+    ///
+    /// # Errors
+    ///
+    /// - [`crate::TableGenError::InvalidTable`] when a declared alias target
+    ///   lacks a unique nonzero `u16` column in the parse table, or the
+    ///   reverse mapping would identify a different symbol.
+    /// - [`crate::TableGenError::InvalidTable`] when the alias row width or
+    ///   a row start exceeds 65,535 cells.
+    /// - [`crate::TableGenError::TableGeneration`] when a token, external or
+    ///   rule name cannot be represented as a NUL-terminated C string.
     #[must_use = "generation result must be checked"]
-    pub fn generate_language(&self) -> Result<TSLanguage, String> {
+    pub fn generate_language(&self) -> crate::Result<TSLanguage> {
         // Create compressed tables
         let compressed = CompressedParseTable::from_parse_table(&self.parse_table);
 
@@ -50,7 +64,7 @@ impl LanguageBuilder {
     fn build_language_struct(
         &self,
         compressed: &CompressedParseTable,
-    ) -> Result<TSLanguage, String> {
+    ) -> crate::Result<TSLanguage> {
         // Count various elements
         let symbol_count = self.parse_table.symbol_count as u32;
         let state_count = self.parse_table.state_count as u32;
@@ -59,9 +73,13 @@ impl LanguageBuilder {
         let external_token_count = self.grammar.externals.len() as u32;
         let field_count = self.grammar.fields.len() as u32;
 
-        let (alias_count, max_alias_sequence_length) = self.calculate_alias_metrics();
         let large_state_count = 0;
-        let production_id_count = self.calculate_alias_production_count() as u32;
+        let production_count = self.calculate_alias_production_count();
+        let aliases = crate::alias_abi::checked_alias_tables(
+            &self.grammar,
+            &self.parse_table,
+            production_count,
+        )?;
 
         // Build symbol names array
         let symbol_names = self.build_symbol_names()?;
@@ -76,28 +94,26 @@ impl LanguageBuilder {
         // For now, create dummy tables - in real implementation these would be
         // generated from the compressed parse table data
         let small_parse_table = self.build_small_parse_table(compressed);
-        let alias_tables = self.build_alias_tables(max_alias_sequence_length);
-        let (alias_map_ptr, alias_sequences_ptr) =
-            if let Some((alias_map, alias_sequences)) = alias_tables {
-                (
-                    Box::leak(alias_map.into_boxed_slice()).as_ptr(),
-                    Box::leak(alias_sequences.into_boxed_slice()).as_ptr(),
-                )
-            } else {
-                (std::ptr::null(), std::ptr::null())
-            };
+        let (alias_map_ptr, alias_sequences_ptr) = if aliases.map.is_empty() {
+            (std::ptr::null(), std::ptr::null())
+        } else {
+            (
+                Box::leak(aliases.map.into_boxed_slice()).as_ptr(),
+                Box::leak(aliases.cells.into_boxed_slice()).as_ptr(),
+            )
+        };
 
         Ok(TSLanguage {
             version: 15,
             symbol_count,
-            alias_count,
+            alias_count: aliases.alias_count,
             token_count,
             external_token_count,
             state_count,
             large_state_count,
-            production_id_count,
+            production_id_count: production_count as u32,
             field_count,
-            max_alias_sequence_length,
+            max_alias_sequence_length: aliases.stride,
             parse_table: std::ptr::null(),
             small_parse_table: Box::leak(Box::new(small_parse_table)).as_ptr(),
             small_parse_table_map: std::ptr::null(),
@@ -196,23 +212,6 @@ impl LanguageBuilder {
         (name, "rule symbol")
     }
 
-    /// Calculate alias-related ABI counters from grammar alias sequences.
-    fn calculate_alias_metrics(&self) -> (u32, u16) {
-        let mut aliases = HashSet::new();
-        let mut max_len = self.grammar.max_alias_sequence_length;
-
-        for seq in self.grammar.alias_sequences.values() {
-            max_len = max_len.max(seq.aliases.len());
-            for alias in seq.aliases.iter().flatten() {
-                aliases.insert(alias.as_str());
-            }
-        }
-
-        let alias_count = aliases.len() as u32;
-        let max_alias_sequence_length = u16::try_from(max_len).unwrap_or(u16::MAX);
-        (alias_count, max_alias_sequence_length)
-    }
-
     fn calculate_alias_production_count(&self) -> usize {
         self.grammar
             .alias_sequences
@@ -220,59 +219,6 @@ impl LanguageBuilder {
             .map(|production_id| production_id.0 as usize + 1)
             .max()
             .unwrap_or(0)
-    }
-
-    fn build_alias_tables(
-        &self,
-        max_alias_sequence_length: u16,
-    ) -> Option<(Vec<u16>, Vec<crate::validation::TSSymbol>)> {
-        let production_count = self.calculate_alias_production_count();
-        let stride = max_alias_sequence_length as usize;
-        if production_count == 0 || stride == 0 {
-            return None;
-        }
-
-        let mut alias_map = Vec::with_capacity(production_count);
-        let mut alias_sequences = vec![0; production_count * stride];
-
-        for production_index in 0..production_count {
-            let offset = production_index * stride;
-            alias_map.push(u16::try_from(offset).unwrap_or(u16::MAX));
-
-            let production_id = adze_ir::ProductionId(production_index as u16);
-            if let Some(sequence) = self.grammar.alias_sequences.get(&production_id) {
-                for (position, alias) in sequence.aliases.iter().take(stride).enumerate() {
-                    if let Some(alias_name) = alias.as_deref()
-                        && let Some(symbol_index) = self.resolve_alias_symbol(alias_name)
-                    {
-                        alias_sequences[offset + position] = symbol_index;
-                    }
-                }
-            }
-        }
-
-        Some((alias_map, alias_sequences))
-    }
-
-    fn resolve_alias_symbol(&self, alias: &str) -> Option<crate::validation::TSSymbol> {
-        let symbol_id = self
-            .grammar
-            .tokens
-            .iter()
-            .find_map(|(id, token)| (token.name == alias).then_some(*id))
-            .or_else(|| {
-                self.grammar
-                    .rule_names
-                    .iter()
-                    .find_map(|(id, name)| (name == alias).then_some(*id))
-            })?;
-
-        self.parse_table
-            .symbol_to_index
-            .get(&symbol_id)
-            .copied()
-            .map(|index| index as u16)
-            .or(Some(symbol_id.0))
     }
 
     fn build_field_names(&self) -> Result<Vec<*const c_char>, String> {
@@ -450,6 +396,25 @@ mod tests {
         assert!(builder.grammar.name == "test");
     }
 
+    /// The legacy authority must refuse the same oversized alias row with the
+    /// same text as `AbiLanguageBuilder`, not clamp the offset to `u16::MAX`.
+    #[test]
+    fn test_alias_map_offset_out_of_u16_domain_is_refused() {
+        let grammar = crate::test_helpers::test::wide_alias_grammar();
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let builder = LanguageBuilder::new(grammar, table);
+
+        let err = match builder.generate_language() {
+            Ok(_) => panic!("out-of-range alias-map offset must be refused"),
+            Err(err) => err,
+        };
+        let message = match err {
+            crate::TableGenError::InvalidTable(_) => err.to_string(),
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        };
+        assert_eq!(message, crate::test_helpers::test::WIDE_ALIAS_MAP_REFUSAL);
+    }
+
     #[test]
     fn test_generate_language() {
         let grammar = create_test_grammar();
@@ -516,7 +481,7 @@ mod tests {
 
         let err = match builder.generate_language() {
             Ok(_) => panic!("interior NUL token name should be rejected"),
-            Err(err) => err,
+            Err(err) => err.to_string(),
         };
         assert!(
             err.contains("token symbol name contains interior NUL"),
@@ -536,7 +501,7 @@ mod tests {
 
         let err = match builder.generate_language() {
             Ok(_) => panic!("interior NUL external name should be rejected"),
-            Err(err) => err,
+            Err(err) => err.to_string(),
         };
         assert!(
             err.contains("external symbol name contains interior NUL"),
@@ -553,9 +518,133 @@ mod tests {
 
         let err = match builder.generate_language() {
             Ok(_) => panic!("interior NUL field name should be rejected"),
-            Err(err) => err,
+            Err(err) => err.to_string(),
         };
         assert!(err.contains("field name contains interior NUL"), "{err}");
+    }
+
+    /// Build a grammar whose production 0 aliases its single terminal as
+    /// `operator`, with that terminal at `alias_token`.
+    fn create_alias_grammar(name: &str, start: SymbolId, alias_token: SymbolId) -> Grammar {
+        let mut grammar = Grammar::new(name.to_string());
+        grammar.rule_names.insert(start, "start".to_string());
+        grammar.tokens.insert(
+            alias_token,
+            Token {
+                name: "operator".to_string(),
+                pattern: TokenPattern::String("+".to_string()),
+                fragile: false,
+            },
+        );
+        grammar.add_rule(Rule {
+            lhs: start,
+            rhs: vec![Symbol::Terminal(alias_token)],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(0),
+        });
+        grammar.alias_sequences.insert(
+            ProductionId(0),
+            AliasSequence {
+                aliases: vec![Some("operator".to_string())],
+            },
+        );
+        grammar.max_alias_sequence_length = 1;
+        grammar
+    }
+
+    /// An alias naming a declared symbol still compiles to that symbol's
+    /// parse-table column (regression guard for the fail-closed change below).
+    #[test]
+    fn test_alias_symbol_uses_table_column_not_symbol_id() {
+        let alias_token = SymbolId(2);
+        let mut parse_table = crate::empty_table!(states: 1, terms: 3, nonterms: 1);
+        let grammar = create_alias_grammar("alias_column", parse_table.start_symbol, alias_token);
+
+        // Swap two terminals in both indexes to keep a valid non-identity map.
+        parse_table.symbol_to_index.insert(alias_token, 3);
+        parse_table.symbol_to_index.insert(SymbolId(3), 2);
+        parse_table.index_to_symbol.swap(2, 3);
+
+        let language = LanguageBuilder::new(grammar, parse_table)
+            .generate_language()
+            .expect("resolvable alias compiles");
+
+        assert_eq!(language.production_id_count, 1);
+        assert_eq!(language.max_alias_sequence_length, 1);
+        assert_eq!(language.alias_count, 1);
+        // SAFETY: `generate_language` leaks `production_id_count *
+        // max_alias_sequence_length` alias entries for the returned language.
+        let alias_sequence = unsafe {
+            std::slice::from_raw_parts(
+                language.alias_sequences,
+                language.production_id_count as usize * language.max_alias_sequence_length as usize,
+            )
+        };
+        assert_eq!(
+            alias_sequence,
+            &[3],
+            "alias must emit the table column 3, not the raw SymbolId {}",
+            alias_token.0
+        );
+    }
+
+    /// A declared alias target with no parse-table column is a grammar/table
+    /// skew: alias sequences store columns, so the raw `SymbolId` would alias
+    /// an unrelated symbol. It must fail closed with a structured refusal.
+    #[test]
+    fn test_alias_symbol_missing_table_column_returns_structured_error() {
+        let alias_token = SymbolId(9);
+        let grammar = create_alias_grammar("skewed_alias", SymbolId(1), alias_token);
+
+        let parse_table = create_test_parse_table(); // columns 0 and 1 only
+        let err = LanguageBuilder::new(grammar, parse_table)
+            .generate_language()
+            .err()
+            .expect("a declared alias target without a table column must be refused");
+
+        match err {
+            crate::TableGenError::InvalidTable(message) => {
+                assert!(
+                    message.contains("alias 'operator'"),
+                    "error must name the alias: {message}"
+                );
+                assert!(
+                    message.contains("symbol 9"),
+                    "error must name the resolved symbol: {message}"
+                );
+            }
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        }
+    }
+
+    /// A table column outside the generated ABI symbol domain is refused
+    /// rather than truncated into the `u16` alias sequence.
+    #[test]
+    fn test_alias_symbol_column_outside_symbol_domain_is_refused() {
+        let alias_token = SymbolId(2);
+        let grammar = create_alias_grammar("wide_alias", SymbolId(1), alias_token);
+
+        let mut parse_table = create_test_parse_table();
+        parse_table
+            .symbol_to_index
+            .insert(alias_token, usize::from(u16::MAX) + 1);
+
+        let err = LanguageBuilder::new(grammar, parse_table)
+            .generate_language()
+            .err()
+            .expect("a column outside the u16 ABI symbol domain must be refused");
+        match err {
+            crate::TableGenError::InvalidTable(message) => {
+                assert!(
+                    message.contains("exceeds the generated ABI symbol domain"),
+                    "{message}"
+                );
+                assert!(message.contains("65536"), "{message}");
+            }
+            other => panic!("expected structured InvalidTable error, got {other:?}"),
+        }
     }
 
     #[test]

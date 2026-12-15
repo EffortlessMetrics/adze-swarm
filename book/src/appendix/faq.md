@@ -194,7 +194,7 @@ surfaces may still be Stabilizing, Experimental, or Advisory.
 
 ### How can I contribute?
 
-We welcome contributions! See our [Contributing Guide](../../CONTRIBUTING.md) for:
+We welcome contributions! See our [Contributing Guide](https://github.com/EffortlessMetrics/adze/blob/main/CONTRIBUTING.md) for:
 - Code style guidelines
 - Testing requirements
 - PR process

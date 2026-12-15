@@ -104,6 +104,12 @@ impl<'a> AbiLanguageBuilder<'a> {
 
     /// Generate the complete language module, rejecting unsupported lexer
     /// patterns and productions whose RHS length exceeds [`MAX_ABI_RHS_LENGTH`] before any code is emitted.
+    /// A declared alias must map to a unique nonzero `u16` column in the
+    /// parse table and agree with its reverse mapping.
+    ///
+    /// Returns [`crate::TableGenError::InvalidTable`] if the alias row width
+    /// or a row start exceeds 65,535 cells, or if a production ID needs
+    /// more than 65,535 metadata slots (including gaps).
     ///
     /// The generated library exports `tree_sitter_<name>` with C calling
     /// convention. It returns Adze's native `TSLanguage`. Each export must
@@ -160,6 +166,22 @@ impl<'a> AbiLanguageBuilder<'a> {
         self.log_generation_start(language_name);
         self.log_state0_actions();
 
+        // Check the alias layout before the independent u8 syntax RHS limit.
+        let aliases = self.generate_alias_tables()?;
+        let counts = self.calculate_counts();
+        // Sparse IDs can require more slots than there are syntax rules.
+        // The native ABI advertises the same dense allocation in both
+        // production_id_count (u32) and production_count (u16).
+        let production_count = u16::try_from(counts.production_id_count).map_err(|_| {
+            crate::TableGenError::InvalidTable(format!(
+                "grammar '{}' production {} requires {} metadata slots, which exceeds the generated ABI production count domain (maximum {})",
+                self.grammar.name,
+                counts.production_id_count - 1,
+                counts.production_id_count,
+                u16::MAX,
+            ))
+        })?;
+
         // Generate all static data with deterministic ordering.
         let (symbol_names, symbol_name_ptrs) = self.generate_symbol_names();
         let (field_names, field_name_ptrs) = self.generate_field_names();
@@ -174,12 +196,10 @@ impl<'a> AbiLanguageBuilder<'a> {
         let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
         let variant_symbol_map = self.generate_variant_symbol_map();
-        let (alias_map, alias_sequences) = self.generate_alias_tables();
 
         // Build conditional fragments via the SRP-decomposed helpers.
         let (external_scanner_code, external_scanner_struct) = self.build_external_scanner_pieces();
-        let counts = self.calculate_counts();
-        let alias_pieces = self.build_alias_table_pieces(&counts, &alias_map, &alias_sequences);
+        let alias_pieces = self.build_alias_table_pieces(&aliases);
         let field_names_array = self.build_field_names_array(&counts, &field_name_ptrs);
 
         self.log_lexer_token_mapping(&counts);
@@ -187,14 +207,14 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Bind LanguageCounts fields and alias fragments into named locals so
         // the `quote!` template below can interpolate them directly.
         let symbol_count = counts.symbol_count;
-        let alias_count = counts.alias_count;
+        let alias_count = aliases.alias_count;
         let token_count = counts.token_count;
         let external_token_count = counts.external_token_count;
         let state_count = counts.state_count;
         let large_state_count = counts.large_state_count;
         let production_id_count = counts.production_id_count;
         let field_count = counts.field_count;
-        let max_alias_sequence_length = counts.max_alias_sequence_length;
+        let max_alias_sequence_length = aliases.stride;
         let alias_tables = &alias_pieces.tables;
         let alias_map_ptr = &alias_pieces.map_ptr;
         let alias_sequences_ptr = &alias_pieces.sequences_ptr;
@@ -304,7 +324,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                 external_scanner: #external_scanner_struct,
                 primary_state_ids: PRIMARY_STATE_IDS.as_ptr(),
                 production_lhs_index: PRODUCTION_LHS_INDEX.as_ptr(),
-                production_count: #production_id_count as u16,
+                production_count: #production_count,
                 eof_symbol: 0, // EOF is always column 0 in Tree-sitter convention
                 rules: TS_RULES.as_ptr(),
                 rule_count: TS_RULES.len() as u16,
@@ -331,14 +351,12 @@ impl<'a> AbiLanguageBuilder<'a> {
 
 pub(super) struct LanguageCounts {
     pub(super) symbol_count: u32,
-    pub(super) alias_count: u32,
     pub(super) token_count: u32,
     pub(super) external_token_count: u32,
     pub(super) state_count: u32,
     pub(super) large_state_count: u32,
     pub(super) production_id_count: u32,
     pub(super) field_count: u32,
-    pub(super) max_alias_sequence_length: u16,
 }
 
 #[cfg(test)]
@@ -349,6 +367,31 @@ mod tests {
 
     fn token_stream_u16(token: &TokenStream) -> u16 {
         token.to_string().trim_end_matches("u16").parse().unwrap()
+    }
+
+    /// One grammar, both authorities: an out-of-range alias-map offset must
+    /// produce the same refusal text no matter which builder encodes it.
+    #[test]
+    fn test_alias_map_offset_refusal_matches_between_authorities() {
+        let abi_error = {
+            let grammar = crate::test_helpers::test::wide_alias_grammar();
+            let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            AbiLanguageBuilder::new(&grammar, &table)
+                .generate_alias_tables()
+                .expect_err("oversized alias row must be refused")
+                .to_string()
+        };
+        let legacy_error = {
+            let grammar = crate::test_helpers::test::wide_alias_grammar();
+            let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            match crate::LanguageBuilder::new(grammar, table).generate_language() {
+                Ok(_) => panic!("oversized alias row must be refused"),
+                Err(err) => err.to_string(),
+            }
+        };
+
+        assert_eq!(abi_error, legacy_error);
+        assert_eq!(abi_error, crate::test_helpers::test::WIDE_ALIAS_MAP_REFUSAL);
     }
 
     #[test]
@@ -526,7 +569,14 @@ mod tests {
             production_id: ProductionId(0),
         });
 
-        let table = crate::empty_table!(states: 1, terms: 2, nonterms: 2);
+        let mut table = crate::empty_table!(states: 1, terms: 2, nonterms: 2);
+        // Codegen pairs a grammar with the table built from it, so every rule
+        // LHS owns a symbol column (`glr-core::build_symbol_index`). Model
+        // that pair instead of relying on the removed raw-SymbolId fallback.
+        table.symbol_to_index.insert(s, 4);
+        table.symbol_to_index.insert(a, 5);
+        table.nonterminal_to_index.insert(s, 4);
+        table.nonterminal_to_index.insert(a, 5);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
         let map = builder.generate_production_id_map();
         let values: Vec<u16> = map.iter().map(token_stream_u16).collect();
@@ -1239,8 +1289,7 @@ mod tests {
     fn build_alias_table_pieces_falls_back_to_null_when_empty() {
         let (grammar, table) = minimal_builder_fixture();
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let counts = builder.calculate_counts();
-        let pieces = builder.build_alias_table_pieces(&counts, &[], &[]);
+        let pieces = builder.build_alias_table_pieces(&crate::alias_abi::AliasTables::default());
 
         assert!(pieces.tables.is_empty(), "empty alias case → no tables");
         assert!(
@@ -1259,21 +1308,13 @@ mod tests {
     fn build_alias_table_pieces_emits_statics_when_aliases_present() {
         let (grammar, table) = minimal_builder_fixture();
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        // Synthesize counts that drive the "has aliases" branch.
-        let counts = LanguageCounts {
-            symbol_count: 1,
+        let aliases = crate::alias_abi::AliasTables {
             alias_count: 1,
-            token_count: 1,
-            external_token_count: 0,
-            state_count: 1,
-            large_state_count: 0,
-            production_id_count: 1,
-            field_count: 0,
-            max_alias_sequence_length: 1,
+            stride: 1,
+            map: vec![0],
+            cells: vec![9],
         };
-        let map_token: TokenStream = quote! { 7u16 };
-        let seq_token: TokenStream = quote! { 9u16 };
-        let pieces = builder.build_alias_table_pieces(&counts, &[map_token], &[seq_token]);
+        let pieces = builder.build_alias_table_pieces(&aliases);
 
         let tables_str = pieces.tables.to_string();
         assert!(

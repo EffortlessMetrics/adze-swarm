@@ -10,9 +10,9 @@ use serde::Serialize;
 
 use crate::local_registry::{CapturedCommand, PublishedCrate};
 
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 pub const RECEIPT_KIND: &str = "local-registry-package-first";
-pub const CLAIM_BOUNDARY: &str = "Local registry build and starter observations. See archive-provenance.json for verified build and resolution artifacts. Immutable execution custody and cross-platform qualification remain open. No crates.io installation claim.";
+pub const CLAIM_BOUNDARY: &str = "Local registry build and starter observations. package_first_qualified is derived from per-predicate evidence in qualification (source/tree, original and served archives, verified locked resolution, journaled install, compiler-to-installed image, installed starter journey), not declared. Immutable execution custody and cross-platform qualification remain open. No crates.io installation claim.";
 
 pub struct SourceBinding<'a> {
     pub commit: &'a str,
@@ -27,7 +27,9 @@ pub struct LocalReleaseReceipt {
     pub source_commit: String,
     pub artifact_directory: String,
     pub archive_provenance: String,
+    /// Computed from `qualification`; never assigned a literal.
     pub package_first_qualified: bool,
+    pub qualification: crate::local_release_predicates::Qualification,
     pub rust_version: String,
     pub target: String,
     pub version: String,
@@ -67,6 +69,35 @@ pub fn build_receipt(
     starter_project: &Path,
     commands: &[CapturedCommand],
 ) -> Result<LocalReleaseReceipt> {
+    let graph = crate::policy::workspace_root()
+        .and_then(|root| crate::release_graph::ordered_crate_names(&root))
+        .ok();
+    build_receipt_with_graph(
+        source,
+        version,
+        authority,
+        registry,
+        published,
+        starter_project,
+        commands,
+        graph.as_deref(),
+    )
+}
+
+/// Same authority, with the release graph supplied by the caller. Tests use it
+/// to demonstrate a derived qualification over a bounded evidence fixture.
+/// The receipt fields are the published schema, so the list stays flat.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_receipt_with_graph(
+    source: SourceBinding<'_>,
+    version: &str,
+    authority: &str,
+    registry: &str,
+    published: &[PublishedCrate],
+    starter_project: &Path,
+    commands: &[CapturedCommand],
+    graph: Option<&[String]>,
+) -> Result<LocalReleaseReceipt> {
     let crates = published
         .iter()
         .enumerate()
@@ -78,6 +109,12 @@ pub fn build_receipt(
         })
         .collect();
 
+    // The aggregate is derived from the evidence root, including the record
+    // the harness wrote there. A missing or changed artifact refuses instead of
+    // inheriting a default.
+    let qualification =
+        crate::local_release_predicates::derive(source.artifacts_dir, graph, version);
+
     Ok(LocalReleaseReceipt {
         schema_version: SCHEMA_VERSION.to_string(),
         kind: RECEIPT_KIND.to_string(),
@@ -85,7 +122,8 @@ pub fn build_receipt(
         source_commit: source.commit.to_string(),
         artifact_directory: source.artifacts_dir.display().to_string(),
         archive_provenance: "archive-provenance.json".to_string(),
-        package_first_qualified: false,
+        package_first_qualified: qualification.package_first_qualified,
+        qualification,
         rust_version: rust_version()?,
         target: host_target()?,
         version: version.to_string(),
@@ -144,7 +182,7 @@ fn write_new(path: &Path, json: &str) -> Result<()> {
 
 // Cargo also runs the empty library and doctest suites. Require all three
 // generated cases together and allow libtest to schedule them in any order.
-fn validate_starter_tests(stdout: &str) -> Result<()> {
+pub(crate) fn validate_starter_tests(stdout: &str) -> Result<()> {
     const EXPECTED: [&str; 3] = [
         "test test_bad_input_reports_diagnostics ... ok",
         "test test_generated_parser_respects_precedence ... ok",
@@ -184,7 +222,7 @@ fn validate_starter_tests(stdout: &str) -> Result<()> {
     Ok(())
 }
 
-fn parse_precedence_output_matches(stdout: &str) -> bool {
+pub(crate) fn parse_precedence_output_matches(stdout: &str) -> bool {
     stdout
         .lines()
         .eq(["Add(Number(1), (), Mul(Number(2), (), Number(3)))"])
@@ -192,7 +230,7 @@ fn parse_precedence_output_matches(stdout: &str) -> bool {
 
 /// Borrow the exact three parser lines. Cargo progress and process messages
 /// can appear on either side, and the prefix can exceed the excerpt limit.
-fn invalid_input_diagnostic(stderr: &str) -> Option<[&str; 3]> {
+pub(crate) fn invalid_input_diagnostic(stderr: &str) -> Option<[&str; 3]> {
     let mut lines = stderr.lines();
     let header = lines.find(|line| {
         *line == r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#
@@ -502,6 +540,11 @@ mod tests {
             artifact_directory: "/tmp/owned-release-evidence".to_string(),
             archive_provenance: "archive-provenance.json".to_string(),
             package_first_qualified: false,
+            qualification: crate::local_release_predicates::derive(
+                Path::new("missing-evidence-root"),
+                None,
+                "0.10.0",
+            ),
             rust_version: "rustc 1.95.0".to_string(),
             target: "x86_64-unknown-linux-gnu".to_string(),
             version: "0.10.0".to_string(),
@@ -525,11 +568,14 @@ mod tests {
         };
 
         let json = serde_json::to_string(&receipt).expect("serialize receipt");
-        assert!(json.contains("\"schema_version\":\"2\""));
+        assert!(json.contains("\"schema_version\":\"3\""));
         assert!(json.contains("\"source_commit\":\"abc123\""));
         assert!(json.contains("\"package_first_qualified\":false"));
         assert!(json.contains("archive-provenance.json"));
         assert!(json.contains("\"checksum\":\"deadbeef\""));
         assert!(json.contains("\"starter-cargo-test\""));
+        // The receipt carries the computed predicate vector, not a bare flag.
+        assert!(json.contains("\"qualification\""));
+        assert!(json.contains("clean_source_and_release_graph"));
     }
 }

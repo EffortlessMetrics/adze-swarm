@@ -170,6 +170,19 @@ fn test_parse_tree_complete_subtraction_has_no_error_or_missing() {
 }
 
 #[test]
+fn test_parse_tree_with_error_count_exposes_skipped_lexical_errors() {
+    let mut parser = make_subtraction_parser();
+    for (source, expected_errors) in [("1-@2", 1), ("1-2@", 1), ("1-2", 0)] {
+        let (root, errors) = parser.parse_tree_with_error_count(source).unwrap();
+        assert_eq!(errors, expected_errors, "{source}");
+        let compatibility_root = parser.parse_tree(source).unwrap();
+        assert_eq!(compatibility_root.symbol, root.symbol);
+        assert_eq!(compatibility_root.start_byte, root.start_byte);
+        assert_eq!(compatibility_root.end_byte, root.end_byte);
+    }
+}
+
+#[test]
 fn test_parse_tree_truncated_subtraction_still_has_error_and_missing() {
     for input in ["1-", "1-2-"] {
         let mut p = make_subtraction_parser();

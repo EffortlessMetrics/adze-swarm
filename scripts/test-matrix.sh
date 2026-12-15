@@ -43,9 +43,12 @@ ensure_tests() {
     echo "$out"
     exit 1
   fi
-  # Count looks like lines with a path-like test name (`foo::bar` or `test foo`)
+  # Count looks like lines with a path-like test name (`foo::bar`), a legacy
+  # `test foo` line, or a libtest list entry (`snapshot_foo: test`). The last
+  # form has no `::`, so integration targets with only top-level tests would
+  # otherwise be reported as empty (and wrongly fail this guard).
   local count
-  count=$(printf "%s\n" "$out" | grep -E '(^[A-Za-z0-9_].*::|^test\s)' | wc -l | tr -d ' ')
+  count=$(printf "%s\n" "$out" | grep -E '(^[A-Za-z0-9_].*::|^test\s|^[A-Za-z0-9_].*: test[[:space:]]*$)' | wc -l | tr -d ' ')
   if [ "$count" -eq 0 ]; then
     echo "$out" | sed -e 's/^/  | /'
     echo "${RED}✗ No tests discovered for:${RST} cargo test ${args[*]}"
@@ -85,7 +88,7 @@ ensure_any_tests() {
       exit 1
     fi
     local count
-    count=$(printf "%s\n" "$out" | grep -E '(^[A-Za-z0-9_].*::|^test\s)' | wc -l | tr -d ' ')
+    count=$(printf "%s\n" "$out" | grep -E '(^[A-Za-z0-9_].*::|^test\s|^[A-Za-z0-9_].*: test[[:space:]]*$)' | wc -l | tr -d ' ')
     if [ "$count" -gt 0 ]; then
       had_any=1
       ok_sets+=("${label}::$(printf "%q " "${set_args[@]}")")
@@ -140,6 +143,14 @@ ensure_tests "glr-core (strict)" -p adze-glr-core --features strict-invariants
 ensure_any_tests \
   "runtime (lib)" -p adze --lib -- \
   "runtime (integration)" -p adze --tests
+
+# Runtime (extended grammar/GLR profile): `with-grammars` is not a default
+# feature, so the default-feature entries above select 0 of these tests and the
+# snapshot family stays invisible when it rots (#1479). `ensure_tests` also
+# fails if the profile ever stops selecting tests.
+ensure_tests "runtime (extended grammar snapshots)" \
+  -p adze --features "pure-rust,query,with-grammars,serialization,ts-compat" \
+  --test parse_tree_snapshots
 
 # Tablegen tests
 ensure_tests "tablegen" -p adze-tablegen

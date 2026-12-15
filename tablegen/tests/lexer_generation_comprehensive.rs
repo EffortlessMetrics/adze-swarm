@@ -274,17 +274,16 @@ fn named_tokens_processed_before_auto_generated() {
 // ── 16. Keyword word-boundary checking ────────────────────────────
 
 #[test]
-fn keyword_has_word_boundary_check() {
+fn test_keyword_literal_does_not_peek_past_its_last_byte() {
     let code = generate(vec![(
         1,
         "return_kw",
         TokenPattern::String("return".into()),
     )]);
-    // Keywords check that the next char is not alphanumeric or underscore
-    assert!(
-        code.contains("is_ascii_alphanumeric"),
-        "keyword should check word boundary"
-    );
+    let code = normalized_codegen(&code);
+    assert!(code.contains("lexer_byte_at_rel(lexer,5usize)"));
+    assert!(!code.contains("lexer_byte_at_rel(lexer,6usize)"));
+    assert!(!code.contains("is_word_char"));
 }
 
 // ── 17. Null pointer check ────────────────────────────────────────
@@ -456,34 +455,28 @@ fn identifier_regex_standalone() {
 // ── 26. Keywords with underscores are still keywords ──────────────
 
 #[test]
-fn keyword_with_underscore_classified_as_keyword() {
-    // "my_func" is all alphabetic + underscore, length > 1 → keyword
+fn test_keyword_with_underscore_is_an_exact_literal() {
     let code = generate(vec![(1, "kw", TokenPattern::String("my_func".into()))]);
-    // Keywords have word-boundary checking
-    assert!(
-        code.contains("is_ascii_alphanumeric"),
-        "keyword with underscore should get word-boundary check"
-    );
+    let code = normalized_codegen(&code);
+    assert!(code.contains("lexer_byte_at_rel(lexer,2usize)!=95u32"));
+    assert!(code.contains("Some(7usize)"));
+    assert!(!code.contains("lexer_byte_at_rel(lexer,7usize)"));
 }
 
-// ── 27. Single alphabetic char is NOT keyword ─────────────────────
+// ── 27. Single alphabetic literal ─────────────────────
 
 #[test]
-fn single_alpha_char_is_not_keyword() {
-    // Length 1 — should be treated as a single-char string, not a keyword
+fn single_alpha_char_is_literal() {
     let code = generate(vec![(1, "a_tok", TokenPattern::String("a".into()))]);
     // 'a' = 97
     assert!(code.contains("97u32"), "should match 'a' as single char");
 }
 
-// ── 28. String with digit is not keyword ──────────────────────────
+// ── 28. String with digit ──────────────────────────
 
 #[test]
-fn string_with_digit_is_not_keyword() {
-    // "a1" has a digit, so not classified as keyword
+fn string_with_digit_is_literal() {
     let code = generate(vec![(1, "a1_tok", TokenPattern::String("a1".into()))]);
-    // Should be treated as a multi-char non-keyword string
-    // No word-boundary check (that's keyword-specific)
     // 'a' = 97, '1' = 49
     assert!(code.contains("97u32"), "should check 'a'");
     assert!(code.contains("49u32"), "should check '1'");

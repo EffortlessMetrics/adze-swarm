@@ -1596,20 +1596,28 @@ impl Parser {
                 }
             };
 
-            if is_hidden && attachments.len() == 1 {
+            // Attachments recorded after the last semantic child start at or
+            // beyond that child's end, so they lie outside this production's
+            // own span. They belong to the enclosing node in encounter order,
+            // exactly as an extra between the last value and a closing
+            // delimiter is a sibling of that value in tree-sitter. Keeping
+            // them here would stretch `end_byte`/`end_point` over bytes this
+            // node does not own, corrupting capture text and range math
+            // (#1463). Attachments inside the production stay as children.
+            if attachments.last().is_some_and(|after| !after.is_empty()) {
                 pending = attachments.pop().unwrap_or_default();
-                // Existing unary elision may promote another retained
-                // container. It can own attachments, but terminals and empty
-                // occurrence nodes must remain exact and childless.
-                if parent.symbol >= language.token_count as u16 && !parent.children.is_empty() {
-                    parent.children.append(&mut pending);
-                    Self::include_child_bounds(&mut parent);
-                }
-            } else if !parent.children.is_empty() {
+            }
+            // A hidden unary rule promoted a retained container: the outer
+            // attachment list trails that container, so it keeps propagating
+            // instead of extending the promoted node. Only a node built by
+            // this production owns its own ordered child slots.
+            if !elide_unary && !parent.children.is_empty() {
                 let semantic = std::mem::take(&mut parent.children);
-                for (child, mut after) in semantic.into_iter().zip(attachments) {
+                for (slot, child) in semantic.into_iter().enumerate() {
                     parent.children.push(child);
-                    parent.children.append(&mut after);
+                    if let Some(after) = attachments.get_mut(slot) {
+                        parent.children.append(after);
+                    }
                 }
                 Self::include_child_bounds(&mut parent);
             }
@@ -2277,6 +2285,151 @@ mod tests {
             assert!(
                 parser.parse_string("").errors.is_empty(),
                 "physical EOF remains EOF"
+            );
+        }
+    }
+
+    #[test]
+    fn test_invalid_token_after_valid_prefix_is_scalar_bounded_for_either_eof_column() {
+        // #1174 acceptance: a *valid* generated prefix followed by an unknown
+        // scalar must be classified as an invalid token of exact scalar width,
+        // independent of the language's EOF column, and physical EOF must stay
+        // a clean zero-width EOF token. `eof_symbol` is a table column, so a
+        // non-zero column must not turn a real source scalar into EOF.
+        //
+        // The lexer below accepts `1` as token 1 and fails on any other byte,
+        // which is the same generated-lexer shape that produced the original
+        // fabricated EOF.
+        unsafe extern "C" fn digit_lex(state: *mut c_void, _: TSLexState) -> bool {
+            let lexer = state.cast::<crate::lex::TsLexer>();
+            #[repr(C)]
+            struct View {
+                input: *const u8,
+                input_len: usize,
+                pos: usize,
+            }
+            // SAFETY: the parser supplies its repr(C) input/position backing.
+            let view = unsafe { &*((*lexer).data as *const View) };
+            if view.pos >= view.input_len || unsafe { *view.input.add(view.pos) } != b'1' {
+                return false;
+            }
+            unsafe {
+                (*lexer).result_symbol = 1;
+                ((*lexer).advance)(lexer, false);
+                ((*lexer).mark_end)(lexer);
+            }
+            true
+        }
+        static TABLE: [u16; 4] = [u16::MAX, 0, 0, 0];
+        static METADATA: [u8; 4] = [0, 0, 0, 0];
+        static ACTIONS: [TSParseAction; 1] = [TSParseAction {
+            action_type: 0,
+            extra: 0,
+            child_count: 0,
+            dynamic_precedence: 0,
+            symbol: 0,
+        }];
+
+        // `11` is a valid prefix, then a two-byte and a four-byte scalar.
+        let source = "11\u{03BB}\u{1F600}";
+        // Token column 1 is a real token; the EOF column is either 0 or 2 so a
+        // non-zero EOF column cannot be confused with that token.
+        for eof_symbol in [0u16, 2] {
+            let names = Box::leak(Box::new([
+                c"token".as_ptr().cast::<u8>(),
+                c"one".as_ptr().cast::<u8>(),
+                c"end".as_ptr().cast::<u8>(),
+                c"root".as_ptr().cast::<u8>(),
+            ]));
+            let language = Box::leak(Box::new(TSLanguage {
+                version: TREE_SITTER_LANGUAGE_VERSION,
+                symbol_count: 4,
+                alias_count: 0,
+                token_count: 3,
+                external_token_count: 0,
+                state_count: 1,
+                large_state_count: 1,
+                production_id_count: 0,
+                field_count: 0,
+                max_alias_sequence_length: 0,
+                production_id_map: std::ptr::null(),
+                parse_table: TABLE.as_ptr(),
+                small_parse_table: std::ptr::null(),
+                small_parse_table_map: std::ptr::null(),
+                parse_actions: ACTIONS.as_ptr(),
+                symbol_names: names.as_ptr(),
+                field_names: std::ptr::null(),
+                field_map_slices: std::ptr::null(),
+                field_map_entries: std::ptr::null(),
+                symbol_metadata: METADATA.as_ptr(),
+                public_symbol_map: std::ptr::null(),
+                alias_map: std::ptr::null(),
+                alias_sequences: std::ptr::null(),
+                lex_modes: std::ptr::null(),
+                lex_fn: Some(digit_lex),
+                keyword_lex_fn: None,
+                keyword_capture_token: 0,
+                external_scanner: ExternalScanner::default(),
+                primary_state_ids: std::ptr::null(),
+                production_lhs_index: std::ptr::null(),
+                production_count: 0,
+                eof_symbol,
+                rules: std::ptr::null(),
+                rule_count: 0,
+            }));
+
+            let mut parser = Parser::new();
+            parser.set_language(language).unwrap();
+            // Same sentinel-appended buffer the parse loop installs.
+            parser.lexer = Some(Lexer {
+                input: append_sentinel(source.as_bytes()),
+                position: 0,
+                external_scanner: None,
+            });
+
+            let mut point = Point { row: 0, column: 0 };
+            for position in [0, 1] {
+                let prefix = parser.lex_token(language, 0, position, &mut point);
+                assert!(
+                    !prefix.is_invalid,
+                    "eof column {eof_symbol}: `1` at {position} is a valid token"
+                );
+                assert_eq!(
+                    (prefix.symbol, prefix.length),
+                    (1, 1),
+                    "eof column {eof_symbol}: `1` at {position}"
+                );
+            }
+
+            let two_byte = parser.lex_token(language, 0, 2, &mut point);
+            assert!(
+                two_byte.is_invalid,
+                "eof column {eof_symbol}: two-byte scalar is not a token"
+            );
+            assert_eq!(
+                two_byte.length, 2,
+                "eof column {eof_symbol}: whole two-byte scalar"
+            );
+
+            let four_byte = parser.lex_token(language, 0, 4, &mut point);
+            assert!(
+                four_byte.is_invalid,
+                "eof column {eof_symbol}: four-byte scalar is not a token"
+            );
+            assert_eq!(
+                four_byte.length, 4,
+                "eof column {eof_symbol}: whole four-byte scalar"
+            );
+
+            let physical_eof = parser.lex_token(language, 0, source.len(), &mut point);
+            assert!(
+                !physical_eof.is_invalid,
+                "eof column {eof_symbol}: physical EOF is not an invalid token"
+            );
+            assert_eq!(
+                (physical_eof.symbol, physical_eof.length),
+                (eof_symbol, 0),
+                "eof column {eof_symbol}: zero-width EOF at the source boundary"
             );
         }
     }

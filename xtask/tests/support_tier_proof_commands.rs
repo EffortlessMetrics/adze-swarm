@@ -1265,6 +1265,121 @@ fn test_validator_preserves_supported_harness_arguments() {
     assert!(error.contains("without a test name filter"), "{error}");
 }
 
+/// Release-readable proof inventory consumed alongside the support ledger
+/// (#998 acceptance: README, support tiers, proof map, and CI share one
+/// executable definition). The proof map summarizes the ledger for release
+/// readers; a command it advertises must be valid Cargo, cite declared
+/// packages/targets/features, and select at least one real test — or be
+/// quarantined with an explicit reason like the ledger screen does.
+const PROOF_MAP_PATH: &str = "docs/status/PRODUCT_PROOF_MAP.md";
+
+/// Proof-map quarantine counts. Pinned deliberately: a docs edit that adds a
+/// new package-wide, flag, harness, or cfg-dependent command must be reviewed
+/// here rather than silently passing.
+const EXPECTED_PROOF_MAP_UNSUPPORTED: &[(&str, usize)] = &[
+    ("package-wide", 22),
+    ("flag", 2),
+    ("harness", 1),
+    ("cfg", 0),
+];
+
+#[test]
+fn test_product_proof_map_commands_are_valid_and_select_tests() {
+    let root = workspace_root();
+    let markdown = std::fs::read_to_string(root.join(PROOF_MAP_PATH))
+        .expect("read docs/status/PRODUCT_PROOF_MAP.md");
+    let commands = extract_cargo_test_commands(&markdown);
+    assert!(
+        commands.len() > 20,
+        "expected a substantial release proof inventory, found {}",
+        commands.len()
+    );
+
+    let mut failures = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for command in &commands {
+        if let Err(error) = validate_command(&root, command) {
+            match unsupported_kind(&error) {
+                Some(kind) => {
+                    println!("QUARANTINED (proof map): {command}\n  -> {error}");
+                    *counts.entry(kind.to_string()).or_insert(0) += 1;
+                }
+                None => failures.push(format!("{command}\n  -> {error}")),
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "invalid PRODUCT_PROOF_MAP.md proof commands:\n{}",
+        failures.join("\n")
+    );
+    let count = |kind: &str| counts.get(kind).copied().unwrap_or(0);
+    println!(
+        "proof map inventory: {} commands, {} supported, {} unsupported (package-wide={}, flag={}, harness={}, cfg={})",
+        commands.len(),
+        commands.len() - counts.values().sum::<usize>(),
+        counts.values().sum::<usize>(),
+        count("package-wide"),
+        count("flag"),
+        count("harness"),
+        count("cfg"),
+    );
+    for (kind, expected) in EXPECTED_PROOF_MAP_UNSUPPORTED {
+        assert_eq!(
+            count(kind),
+            *expected,
+            "proof map {kind} quarantine changed; update the count deliberately"
+        );
+    }
+}
+
+#[test]
+fn test_product_proof_map_projection_rows_use_canonical_features_and_one_filter() {
+    // The project map's GLR row previously advertised a projection command
+    // with two positional test filters and a feature set missing `ts-compat`,
+    // which Cargo rejects outright or turns into a zero-test success (#998).
+    let root = workspace_root();
+    let markdown = std::fs::read_to_string(root.join(PROOF_MAP_PATH)).expect("read proof map");
+    let projection: Vec<String> = extract_cargo_test_commands(&markdown)
+        .into_iter()
+        .filter(|command| command.contains("--test projection_equivalence"))
+        .collect();
+    assert!(
+        !projection.is_empty(),
+        "the proof map must keep advertising the projection suite"
+    );
+    for command in &projection {
+        let parsed = parse_command(command)
+            .unwrap_or_else(|error| panic!("projection row must parse: {command}: {error}"));
+        assert_eq!(
+            parsed.filters.len(),
+            1,
+            "one invocation per exact test, found {:?} in {command}",
+            parsed.filters
+        );
+        assert!(parsed.exact, "projection rows must use --exact: {command}");
+        for feature in ["pure-rust", "glr", "serialization", "ts-compat"] {
+            assert!(
+                parsed.features.iter().any(|declared| declared == feature),
+                "projection row must enable {feature} (file-level cfg): {command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_product_proof_map_rejects_the_historical_multi_filter_projection_row() {
+    // The exact historical command from the proof map, kept as a regression
+    // fixture: two positional filters must be rejected by the shared parser.
+    let root = workspace_root();
+    let error = validate_command(
+        &root,
+        "cargo test -p adze --features \"pure-rust,glr,serialization\" --test projection_equivalence glr_ambiguous_expr_parse_document_ast_and_json_agree glr_dangling_else_parse_document_ast_and_json_agree -- --nocapture",
+    )
+    .expect_err("two positional filters must be rejected");
+    assert!(error.contains("one positional test filter"), "{error}");
+}
+
 #[test]
 fn test_shared_flag_table_agrees_with_executed_runner() {
     // Pin the shared `xtask::cargo_flags` table against the executed

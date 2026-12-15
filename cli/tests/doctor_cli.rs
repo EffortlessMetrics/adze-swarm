@@ -7,6 +7,21 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Test-only slice of the Windows runner: only Cancellation::exit_code is
+// referenced, so the uncaptured API is expectedly dead in this binary.
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/runner_windows.rs"]
+mod runner_windows;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/runner_windows_handles.rs"]
+mod runner_windows_handles;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/runner_windows_request.rs"]
+mod runner_windows_request;
+
 fn lock(dir: &Path) {
     let output = std::process::Command::new(env!("CARGO"))
         .current_dir(dir)
@@ -592,6 +607,140 @@ mod native {
         assert_eq!(unsafe { libc::kill(child.id() as _, libc::SIGTERM) }, 0);
         let output = bounded(child);
         assert_eq!(output.status.signal(), Some(libc::SIGTERM));
+        assert!(output.stdout.is_empty());
+        verify_released(root.path());
+    }
+
+    #[cfg(windows)]
+    const NEW_PROCESS_GROUP: u32 = 0x200; // CREATE_NEW_PROCESS_GROUP.
+
+    /// Deliver Ctrl-Break to exactly one group. A nonzero group id keeps the
+    /// event away from the harness console group and every sibling test, so a
+    /// cancelled doctor can never take the harness down with it.
+    #[cfg(windows)]
+    fn group_break(group: u32) -> Result<(), std::io::Error> {
+        use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+        // SAFETY: the caller passes only a child group it created with
+        // CREATE_NEW_PROCESS_GROUP. All processes in that group share the
+        // harness console, which is what makes delivery possible at all.
+        if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Fixture-level soundness proof for the doctor cancellation test below.
+    /// The same probe binary, in its own process group, must observe the
+    /// group event (marker file) yet keep holding the lease: only then is
+    /// "the doctor stopped the probe" non-vacuous, and only then is a missing
+    /// delivery (wrong group, no console) loud instead of a vacuous pass.
+    #[cfg(windows)]
+    fn probe_holding(lease: &Path) -> bool {
+        // Windows file locks are mandatory: the content is unreadable while
+        // the probe holds it, so a lock conflict is the liveness signal.
+        fs::File::open(lease).is_ok_and(|file| file.try_lock().is_err())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_group_break_reaches_a_live_probe_that_swallows_it() {
+        use std::os::windows::process::CommandExt;
+        let lease_dir = tempfile::tempdir().unwrap();
+        let lease = lease_dir.path().join("lease");
+        let marker = lease.with_extension("swallowed");
+        let probe = probe_dir().join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(&probe);
+        cmd.arg("--hold")
+            .env("ADZE_FIXTURE_LEASE", &lease)
+            .creation_flags(NEW_PROCESS_GROUP)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !probe_holding(&lease) {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("probe did not start");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Err(error) = group_break(child.id()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!(
+                "SKIP: console control events are unavailable ({error}); headless CI has no console"
+            );
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if fs::read(&marker).is_ok_and(|v| v == b"swallowed") {
+                break;
+            }
+            if child.try_wait().unwrap().is_some() {
+                panic!("probe died from the group event instead of swallowing it");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "group event never reached a live probe (no console? wrong group?)"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Survival is indefinite (the hold lasts 45 s), so a still-locked
+        // lease well after the event proves the handler swallowed it.
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(100));
+            let file = fs::File::open(&lease).unwrap();
+            assert!(
+                file.try_lock().is_err(),
+                "probe died from the group event instead of swallowing it"
+            );
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        verify_released(lease_dir.path());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_doctor_stops_the_probe_before_relaying_the_signal() {
+        use std::os::windows::process::CommandExt;
+        let (root, target) = fixture();
+        let mut cmd = command(&target, "timeout", "json");
+        // Inherit the harness console (no DETACHED_PROCESS/CREATE_NO_WINDOW)
+        // in a fresh group so the break reaches the doctor and its probe but
+        // never the harness group.
+        cmd.creation_flags(NEW_PROCESS_GROUP);
+        let mut child = cmd.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !probe_holding(&root.path().join("lease")) {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("probe did not start");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Err(error) = group_break(child.id()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!(
+                "SKIP: console control events are unavailable ({error}); headless CI has no console"
+            );
+            return;
+        }
+        let output = bounded(child);
+        // The fixture-level test above proves the probe ignores the group
+        // event, so this exit code means the doctor stopped the probe through
+        // job cleanup (Cancellation::exit_code, STATUS_CONTROL_C_EXIT).
+        assert_eq!(
+            output.status.code(),
+            Some(crate::runner_windows::Cancellation::Break.exit_code()),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(output.stdout.is_empty());
         verify_released(root.path());
     }

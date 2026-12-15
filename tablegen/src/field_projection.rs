@@ -16,6 +16,12 @@
 //! same terms as leaf `Repeat` origins. Their non-recursive alternative is a
 //! single item rather than an empty occurrence, so one target is the minimum;
 //! zero targets remain impossible and are refused by the required fact.
+//!
+//! Left-recursion-transformed carriers share revision 3. `GrammarOptimizer`
+//! rewrites `H -> H item | base` into an entry plus a self-recursive loop and
+//! retargets the retained origin, so the owner slot names the entry helper
+//! while the carried ordinals index the loop helper's rule list. Both
+//! identities are producer-recorded; a slot naming neither is refused.
 use adze_ir::{Grammar, RepeatKind, Symbol, SymbolId};
 
 /// Shared projection interpretation revision. Revision 2 certifies direct FIELD
@@ -97,9 +103,14 @@ fn leaf(symbol: &Symbol) -> Option<SymbolId> {
 /// invents a target. Leaf repeat items are not included: a named
 /// nonterminal item is a user leaf even if its alternatives are
 /// choice-shaped, and owners are checked across every alternative.
+///
+/// The field slot may name a left-recursion entry helper rather than the loop
+/// helper itself. [`repeat_carrier_head`] follows only the explicit
+/// single-symbol entry wrapper or the optimizer's verbatim copy of the loop
+/// alternatives, so a transformed nested-composite owner keeps the same
+/// explicit `Incomplete` classification as its untransformed form.
 #[must_use]
 pub fn unadmitted_nested_repeat_owners(grammar: &Grammar) -> Vec<SymbolId> {
-    use crate::field_schema::{AuxShape, aux_shape};
     let mut denied = Vec::new();
     for (owner, rules) in &grammar.rules {
         // Any alternative can carry the fielded nested repeat; admission
@@ -111,44 +122,42 @@ pub fn unadmitted_nested_repeat_owners(grammar: &Grammar) -> Vec<SymbolId> {
                 if !grammar.fields.contains_key(field) {
                     return false;
                 }
-                let Some(Symbol::NonTerminal(helper)) = rule.rhs.get(*position) else {
+                let Some(Symbol::NonTerminal(slot)) = rule.rhs.get(*position) else {
                     return false;
                 };
-                let Some(carrier) = grammar.rules.get(helper) else {
+                // Left-recursion elimination replaces the observed carrier
+                // with an entry wrapper `slot -> loop`; the repeat itself is
+                // the loop. Denial must follow that producer/optimizer
+                // relation, otherwise the owner downgrades from explicit
+                // `Incomplete` to facts-only `Unavailable`.
+                let carrier_head = repeat_carrier_head(grammar, *slot);
+                let Some(carrier) = grammar.rules.get(&carrier_head) else {
                     return false;
                 };
-                // Carrier must be a repeat: one epsilon alternative plus one
-                // self-recursive alternative. A wider recursive alternative
-                // is a sequence item, itself composite.
+                // Carrier must be a repeat: one zero-occurrence base plus at
+                // least one self-recursive alternative. A wider recursive
+                // alternative is a sequence item, itself composite.
+                // (`OneOrMore`/`RepeatOne` nested items keep the historical
+                // facts-only split; only the zero-occurrence carrier shape is
+                // classified here.)
                 let has_empty = carrier
                     .iter()
                     .any(|alt| alt.rhs.is_empty() || alt.rhs == [Symbol::Epsilon]);
                 if !has_empty {
                     return false;
                 }
-                carrier.iter().any(|alt| {
-                    match alt.rhs.as_slice() {
-                        [Symbol::NonTerminal(head), item] if head == helper => {
-                            match item {
-                                // A leaf item is an ordinary (rev3-candidate) repeat.
-                                Symbol::Terminal(_) | Symbol::External(_) => false,
-                                Symbol::NonTerminal(inner) => {
-                                    // A named nonterminal is a user leaf item
-                                    // (`Repeat(NonTerminal)`), even when its own
-                                    // alternatives are choice-shaped; only an
-                                    // unnamed generated aux helper denotes a
-                                    // nested composite item. Unnamed ambiguous
-                                    // shapes stay fail-closed (denial only).
-                                    *inner != *helper
-                                        && !grammar.rule_names.contains_key(inner)
-                                        && !matches!(aux_shape(grammar, *inner), AuxShape::Opaque)
-                                }
-                                _ => true,
-                            }
-                        }
-                        [Symbol::NonTerminal(head), ..] if head == helper => true,
-                        _ => false,
+                carrier.iter().any(|alt| match alt.rhs.as_slice() {
+                    [Symbol::NonTerminal(head), item] if *head == carrier_head => {
+                        denies_item(grammar, carrier_head, item)
                     }
+                    // The optimized loop alternates item-first:
+                    // `loop -> item loop` (or a wider sequence item).
+                    [item, Symbol::NonTerminal(tail)] if *tail == carrier_head => {
+                        denies_item(grammar, carrier_head, item)
+                    }
+                    [Symbol::NonTerminal(head), ..] if *head == carrier_head => true,
+                    [.., Symbol::NonTerminal(tail)] if *tail == carrier_head => true,
+                    _ => false,
                 })
             })
         });
@@ -157,6 +166,109 @@ pub fn unadmitted_nested_repeat_owners(grammar: &Grammar) -> Vec<SymbolId> {
         }
     }
     denied
+}
+
+/// Whether one alternative names the given symbol anywhere in its RHS.
+fn mentions(rule: &adze_ir::Rule, symbol: SymbolId) -> bool {
+    rule.rhs
+        .iter()
+        .any(|item| matches!(item, Symbol::NonTerminal(id) if *id == symbol))
+}
+
+/// Follow a producer/optimizer-created entry wrapper to the self-recursive
+/// loop helper.
+///
+/// Left-recursion elimination rewrites `H -> H item | base` into an entry plus
+/// a loop `H' -> item H' | base`. Until the unit wrapper is inlined the entry is
+/// the single-symbol rule `H -> H'`; afterwards the optimizer copies the loop
+/// alternatives under the entry. Only those two explicit, unambiguous shapes are
+/// followed; any other shape keeps its own identity.
+fn repeat_carrier_head(grammar: &Grammar, helper: SymbolId) -> SymbolId {
+    let Some(rules) = grammar.rules.get(&helper) else {
+        return helper;
+    };
+    if let [rule] = rules.as_slice()
+        && rule.fields.is_empty()
+        && let [Symbol::NonTerminal(loop_id)] = rule.rhs.as_slice()
+        && *loop_id != helper
+        && grammar
+            .rules
+            .get(loop_id)
+            .is_some_and(|rules| rules.iter().any(|alt| mentions(alt, *loop_id)))
+    {
+        return *loop_id;
+    }
+    // Copied entry: every alternative of the entry also exists verbatim under
+    // one unique trailing helper, and that helper is self-recursive.
+    let mut tails = rules.iter().filter_map(|alt| match alt.rhs.last() {
+        Some(Symbol::NonTerminal(tail)) if *tail != helper => Some(*tail),
+        _ => None,
+    });
+    let Some(tail) = tails.next() else {
+        return helper;
+    };
+    if tails.any(|other| other != tail) {
+        return helper;
+    }
+    let Some(tail_rules) = grammar.rules.get(&tail) else {
+        return helper;
+    };
+    if tail_rules.len() == rules.len()
+        && tail_rules
+            .iter()
+            .zip(rules)
+            .all(|(tail, entry)| tail.rhs == entry.rhs)
+        && tail_rules.iter().any(|alt| mentions(alt, tail))
+    {
+        return tail;
+    }
+    helper
+}
+
+/// Whether the producer/optimizer entry helper actually leads to the loop.
+///
+/// `entry == loop` for an untransformed carrier. After left-recursion
+/// elimination the entry is either the single-symbol wrapper `entry -> loop` or
+/// the optimizer's copy of the loop alternatives, whose recursive alternative
+/// ends in the loop after the same item. Anything else is stale provenance and
+/// must not be admitted just because the origin's ordinals still fit.
+fn entry_reaches_loop(
+    grammar: &Grammar,
+    entry: SymbolId,
+    loop_helper: SymbolId,
+    item: &Symbol,
+) -> bool {
+    if entry == loop_helper {
+        return true;
+    }
+    grammar.rules.get(&entry).is_some_and(|rules| {
+        rules.iter().any(|rule| {
+            let rhs = rule.rhs.as_slice();
+            rhs == [Symbol::NonTerminal(loop_helper)]
+                || rhs.split_last().is_some_and(|(tail, prefix)| {
+                    *tail == Symbol::NonTerminal(loop_helper) && prefix == [item.clone()]
+                })
+        })
+    })
+}
+
+/// Classify one candidate repeat item: a nested composite helper denies.
+fn denies_item(grammar: &Grammar, helper: SymbolId, item: &Symbol) -> bool {
+    use crate::field_schema::{AuxShape, aux_shape};
+    match item {
+        // A leaf item is an ordinary (rev3-candidate) repeat.
+        Symbol::Terminal(_) | Symbol::External(_) => false,
+        Symbol::NonTerminal(inner) => {
+            // A named nonterminal is a user leaf item (`Repeat(NonTerminal)`),
+            // even when its own alternatives are choice-shaped; only an
+            // unnamed generated aux helper denotes a nested composite item.
+            // Unnamed ambiguous shapes stay fail-closed (denial only).
+            *inner != helper
+                && !grammar.rule_names.contains_key(inner)
+                && !matches!(aux_shape(grammar, *inner), AuxShape::Opaque)
+        }
+        _ => true,
+    }
 }
 /// Derive the shared program from retained producer provenance.
 ///
@@ -195,7 +307,11 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
         for origin in &grammar.repeat_field_origins {
             if origin.source_rule().owner == *owner && origin.source_rule().alternative == 0 {
                 let binding = (origin.field(), origin.lowered_rhs_position());
-                if rule.rhs.get(binding.1) == Some(&Symbol::NonTerminal(origin.helper()))
+                // The owner names the producer-declared entry helper. After
+                // left-recursion elimination that entry wraps the loop helper
+                // carrying the recursive alternatives, so the slot identity is
+                // the entry, not `origin.helper()`.
+                if rule.rhs.get(binding.1) == Some(&Symbol::NonTerminal(origin.entry_helper()))
                     && !bindings.contains(&binding)
                 {
                     bindings.push(binding);
@@ -230,36 +346,61 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                     && origin.source_rule().alternative == 0
                     && origin.field() == field
                     && origin.lowered_rhs_position() == position
-                    && origin.helper() == id
+                    && origin.entry_helper() == id
             });
             let (target, optional, repeat) = if let Some(origin) = repeat_origin {
                 let Some(target) = leaf(origin.item()) else {
                     supported = false;
                     break;
                 };
-                let Some(carrier_rules) = grammar.rules.get(&id) else {
+                // Recursive/base alternatives are ordinals in the loop
+                // helper's rule list. Before left-recursion elimination the
+                // entry and the loop are the same helper; afterwards the
+                // owner slot names the entry and the loop is `origin.helper()`.
+                let carrier_id = origin.helper();
+                let transformed = origin.entry_helper() != carrier_id;
+                let Some(carrier_rules) = grammar.rules.get(&carrier_id) else {
                     supported = false;
                     break;
                 };
                 let recursive_ok = carrier_rules
                     .get(origin.recursive_alternative())
                     .is_some_and(|rule| {
-                        rule.rhs == [Symbol::NonTerminal(origin.helper()), origin.item().clone()]
+                        if transformed {
+                            rule.rhs == [origin.item().clone(), Symbol::NonTerminal(carrier_id)]
+                        } else {
+                            rule.rhs == [Symbol::NonTerminal(carrier_id), origin.item().clone()]
+                        }
                     });
                 // `ZeroOrMore` empties to no occurrence; `OneOrMore` bases
-                // to exactly one item, so zero targets stay impossible.
+                // to exactly one item, so zero targets stay impossible. After
+                // left-recursion elimination the entry carries the mandatory
+                // item and the loop's base is the empty alternative.
                 let empty_ok = match origin.kind() {
                     RepeatKind::ZeroOrMore => carrier_rules
                         .get(origin.empty_alternative())
                         .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon]),
+                    RepeatKind::OneOrMore if transformed => carrier_rules
+                        .get(origin.empty_alternative())
+                        .is_some_and(|rule| {
+                            rule.rhs.is_empty()
+                                || rule.rhs == [Symbol::Epsilon]
+                                || rule.rhs == [origin.item().clone()]
+                        }),
                     RepeatKind::OneOrMore => carrier_rules
                         .get(origin.empty_alternative())
                         .is_some_and(|rule| rule.rhs == [origin.item().clone()]),
                 };
                 if !recursive_ok
                     || !empty_ok
+                    || !entry_reaches_loop(
+                        grammar,
+                        origin.entry_helper(),
+                        carrier_id,
+                        origin.item(),
+                    )
                     || origin.recursive_alternative() == origin.empty_alternative()
-                    || target == origin.helper()
+                    || target == carrier_id
                 {
                     supported = false;
                     break;
@@ -268,7 +409,7 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                     target,
                     None,
                     Some(RepeatCarrier {
-                        helper: id,
+                        helper: carrier_id,
                         recursive_alternative: origin.recursive_alternative(),
                         empty_alternative: origin.empty_alternative(),
                     }),
@@ -650,6 +791,182 @@ mod tests {
             );
         }
     }
+    /// One owner with a fielded repetition and a sibling fielded optional.
+    ///
+    /// The grammar is normalized (recording the producer origins) and then
+    /// optimized, which is what splits a left-recursive repeat carrier into an
+    /// entry helper plus a loop helper.
+    fn optimized_mixed_fixture() -> Grammar {
+        let mut grammar = Grammar::new("optimized_mixed_projection".into());
+        grammar
+            .rule_names
+            .insert(SymbolId(10), "source_file".into());
+        grammar.rule_names.insert(SymbolId(12), "note".into());
+        grammar.fields.insert(FieldId(1), "items".into());
+        grammar.fields.insert(FieldId(2), "note".into());
+        for (id, name) in [
+            (1, "letter"),
+            (2, "open"),
+            (3, "close"),
+            (4, "word"),
+            (5, "marker"),
+        ] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                adze_ir::Token {
+                    name: name.into(),
+                    pattern: adze_ir::TokenPattern::String(name.into()),
+                    fragile: false,
+                },
+            );
+        }
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![
+                Symbol::Terminal(SymbolId(2)),
+                // A leaf repeat item: the producer records the exact token,
+                // and the optimizer cannot substitute a unit rule for it.
+                Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(1)))),
+                Symbol::Terminal(SymbolId(3)),
+                Symbol::Optional(Box::new(Symbol::NonTerminal(SymbolId(12)))),
+            ],
+            fields: vec![(FieldId(1), 1), (FieldId(2), 3)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        });
+        grammar.add_rule(Rule {
+            lhs: SymbolId(12),
+            rhs: vec![Symbol::Terminal(SymbolId(4)), Symbol::Terminal(SymbolId(5))],
+            fields: vec![],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(2),
+        });
+        grammar.normalize();
+        adze_ir::GrammarOptimizer::new().optimize(&mut grammar);
+        grammar
+    }
+
+    #[test]
+    fn test_repeat_projection_admits_left_recursion_split_origin() {
+        // `optimize()` rewrites the repeat carrier `H -> H item | eps` into an
+        // entry `H -> ... loop` plus a loop helper. The retained origin keeps
+        // the owner slot (entry) and the loop helper. Both are
+        // producer-certified, so the projection must admit the site instead of
+        // dropping the owner to facts-only `Unavailable`.
+        let grammar = optimized_mixed_fixture();
+        assert_eq!(
+            grammar.repeat_field_origins.len(),
+            1,
+            "the optimizer must retain the moved origin"
+        );
+        let origin = &grammar.repeat_field_origins[0];
+        let entry = origin.entry_helper();
+        let helper = origin.helper();
+        let target = super::leaf(origin.item()).expect("leaf item");
+        assert_ne!(entry, helper, "optimizer must split entry from loop");
+        let plan = for_grammar(&grammar);
+        let owner = plan
+            .iter()
+            .find(|owner| owner.owner == SymbolId(10))
+            .expect("the optimized owner must remain admitted");
+        let items = owner
+            .fields
+            .iter()
+            .find(|field| field.name == "items")
+            .expect("repeat occurrence");
+        assert_eq!(items.target, target);
+        let repeat = items.repeat.as_ref().expect("repeat carrier");
+        // The owner's prepared slot names the entry helper; the carrier
+        // alternatives are ordinals in the loop helper's rule list.
+        assert_eq!(owner.rhs[items.position], entry);
+        assert_eq!(repeat.helper, helper);
+        // The optimizer copies the loop alternatives under the entry while
+        // inlining the unit wrapper, so both agree on the ordinals; the
+        // recursive alternative stays item-first.
+        assert_eq!(
+            grammar.rules[&helper][repeat.recursive_alternative].rhs,
+            [origin.item().clone(), Symbol::NonTerminal(helper)],
+            "the transformed loop alternative is item-first"
+        );
+        let note = owner
+            .fields
+            .iter()
+            .find(|field| field.name == "note")
+            .expect("optional occurrence");
+        assert!(note.repeat.is_none());
+        assert!(
+            note.optional.is_some(),
+            "the sibling optional keeps its carrier"
+        );
+    }
+
+    #[test]
+    fn test_repeat_projection_rejects_stale_split_carrier() {
+        // After the entry/loop split the retained ordinals index the loop
+        // helper. Reordering that loop must not leave the site admitted with
+        // the wrong alternatives.
+        let mut grammar = optimized_mixed_fixture();
+        let helper = grammar.repeat_field_origins[0].helper();
+        grammar.rules.get_mut(&helper).unwrap().swap(0, 1);
+        assert!(
+            !for_grammar(&grammar)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(10)),
+            "stale split-carrier ordinals must refuse the owner"
+        );
+        // A stale entry that no longer reaches the loop must also refuse: the
+        // retained origin cannot certify a transition the prepared grammar
+        // does not contain.
+        let mut grammar = optimized_mixed_fixture();
+        let entry = grammar.repeat_field_origins[0].entry_helper();
+        for rule in grammar.rules.get_mut(&entry).unwrap().iter_mut() {
+            rule.rhs.clear();
+        }
+        assert!(
+            !for_grammar(&grammar)
+                .iter()
+                .any(|owner| owner.owner == SymbolId(10)),
+            "an entry that does not reach the loop must refuse the owner"
+        );
+    }
+
+    #[test]
+    fn test_left_recursion_split_keeps_nested_repeat_owner_fail_closed() {
+        // The same entry/loop rewrite can happen to a repeat whose item is a
+        // nested composite. Denial must follow the entry wrapper; otherwise
+        // the owner silently downgrades from explicit `Incomplete` to
+        // facts-only `Unavailable`.
+        let mut grammar = Grammar::new("optimized_nested_repeat".into());
+        grammar.fields.insert(FieldId(1), "xs".into());
+        grammar.add_rule(Rule {
+            lhs: SymbolId(10),
+            rhs: vec![Symbol::Repeat(Box::new(Symbol::Choice(vec![
+                Symbol::Terminal(SymbolId(1)),
+                Symbol::Terminal(SymbolId(2)),
+            ])))],
+            fields: vec![(FieldId(1), 0)],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        });
+        grammar.normalize();
+        adze_ir::GrammarOptimizer::new().optimize(&mut grammar);
+        let owner = *grammar
+            .rules
+            .iter()
+            .find(|(_, rules)| rules.iter().any(|rule| !rule.fields.is_empty()))
+            .map(|(id, _)| id)
+            .expect("the fielded owner survives optimization");
+        assert!(!for_grammar(&grammar).iter().any(|plan| plan.owner == owner));
+        assert_eq!(
+            unadmitted_nested_repeat_owners(&grammar),
+            vec![owner],
+            "the split owner must stay classified for explicit Incomplete"
+        );
+    }
+
     #[test]
     fn test_projection_rejects_stale_origin_and_ambiguous_owner() {
         let mut grammar = fixture();

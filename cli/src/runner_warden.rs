@@ -19,19 +19,15 @@
 //! pidfd for a dead incarnation yields `ESRCH` instead of signalling the
 //! new occupant. There is no `kill(pid)`/`kill(-pgid)` fallback.
 //!
-//! Fallback (fail-closed): where `pidfd_open`/`pidfd_send_signal` is
-//! unavailable (`ENOSYS`/`EINVAL`, pre-5.3 kernel or seccomp), the warden
-//! marks custody degraded, never claims descendant exhaustion, and the
-//! parent returns an error (`NotExhausted`/`Failed`). It does not fall
-//! back to raw-PID signalling.
+//! Probe `/proc`, `pidfd_open` and `pidfd_send_signal` against the helper
+//! itself before starting the leader. A policy can still prohibit operations
+//! on a specific descendant. Any such failure prevents verified exhaustion.
+//! The helper never falls back to raw-PID signalling.
 //!
-//! This backend is wired into the production static-runner capture path
-//! only behind the explicit `ADZE_RUNNER_CUSTODY=warden` custody path in
-//! `run_static_parse_runner`; the default Linux path keeps
-//! `runner_process` custody and cache admission stays disabled. On
-//! non-Linux platforms the same entry points return
-//! [`WardenError::Unsupported`]; Windows keeps its own
-//! job-object custody in `runner_windows`.
+//! Static runners use this backend by default on Linux. An explicit
+//! `ADZE_RUNNER_CUSTODY=warden` remains valid. Process-group cleanup alone
+//! cannot authorize success. Windows uses job objects and cache admission
+//! remains disabled on every platform.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -62,9 +58,9 @@ pub(crate) const CUSTODY_ENV: &str = "ADZE_RUNNER_CUSTODY";
 /// Value of [`CUSTODY_ENV`] that selects warden custody.
 pub(crate) const CUSTODY_WARDEN: &str = "warden";
 
-/// Resolve the explicit custody path. Unset keeps the default custody;
-/// only `warden` selects this backend; any other value fails closed
-/// instead of silently falling back to weaker custody.
+/// Parse an explicit custody request. False means no override was supplied.
+/// The caller always uses the warden on Linux, including in that case.
+/// Unknown requests fail before the CLI starts Cargo.
 pub(crate) fn custody_path(value: Option<&str>) -> Result<bool, WardenError> {
     match value {
         None => Ok(false),
@@ -202,7 +198,7 @@ impl OwnedCleanupReceipt {
     /// status, the terminal frame was followed by EOF (`frame_eof`), both
     /// the warden and the leader exited cleanly, and descendants are
     /// verified exhausted. Any other combination returns `None`.
-    pub(crate) fn from_custody(
+    fn from_custody(
         terminal: &Terminal,
         frame_eof: bool,
         warden_clean: bool,
@@ -234,7 +230,7 @@ pub(crate) struct WardenOutput {
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) terminal: Terminal,
-    pub(crate) receipt: Option<OwnedCleanupReceipt>,
+    receipt: Option<OwnedCleanupReceipt>,
 }
 
 impl WardenOutput {
@@ -242,6 +238,12 @@ impl WardenOutput {
     /// documented on [`OwnedCleanupReceipt`].
     pub(crate) fn owned_cleanup_receipt(&self) -> Option<&OwnedCleanupReceipt> {
         self.receipt.as_ref()
+    }
+
+    /// Fault injection can discard real evidence but cannot create it.
+    #[cfg(test)]
+    pub(crate) fn discard_receipt_for_test(&mut self) {
+        self.receipt = None;
     }
 }
 
@@ -685,13 +687,13 @@ impl Pidfd {
         Ok(Self(fd as std::ffi::c_int))
     }
 
-    fn kill(&self) -> Result<(), VerifiedKill> {
+    fn signal(&self, signal: std::ffi::c_int) -> Result<(), VerifiedKill> {
         // SAFETY: pidfd refers to the pinned incarnation; null info is valid.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 self.0,
-                libc::SIGKILL,
+                signal,
                 std::ptr::null::<libc::siginfo_t>(),
                 0u32,
             )
@@ -715,6 +717,25 @@ impl Drop for Pidfd {
     }
 }
 
+/// Check the same capabilities needed by the cleanup loop while the helper
+/// has no children. With signal 0 Linux only checks the target and permission.
+/// A successful preflight cannot substitute for the actual exhaustion checks.
+#[cfg(target_os = "linux")]
+fn check_custody_support(pid: i32) -> Result<(), &'static str> {
+    // A procfs mount from an outer PID namespace can describe unrelated
+    // processes under our local PID numbers. Reject that mapping up front.
+    if !std::fs::read_link("/proc/self").is_ok_and(|path| path == Path::new(&pid.to_string())) {
+        return Err("Linux runner cleanup requires /proc mounted for this PID namespace");
+    }
+    if std::fs::read_dir("/proc").is_err() || proc_identity(pid).is_none() {
+        return Err("Linux runner cleanup requires readable /proc process information");
+    }
+    let own = Pidfd::open(pid)
+        .map_err(|_| "Linux runner cleanup requires pidfd_open on the helper process")?;
+    own.signal(0)
+        .map_err(|_| "Linux runner cleanup requires pidfd_send_signal on the helper process")
+}
+
 /// Signal exactly the incarnation named by `(pid, expected_start_time)`.
 /// Never signals by bare PID: the identity is checked, a pidfd is opened
 /// for that incarnation, the identity is re-checked after the open (the
@@ -736,7 +757,7 @@ pub(crate) fn kill_verified_process(pid: i32, expected_start_time: u64) -> Verif
         Some(_) => return VerifiedKill::IdentityMismatch,
         None => return VerifiedKill::AlreadyGone,
     }
-    match pidfd.kill() {
+    match pidfd.signal(libc::SIGKILL) {
         Ok(()) => VerifiedKill::Signalled,
         Err(outcome) => outcome,
     }
@@ -984,8 +1005,20 @@ fn warden_entry(request_fd: i32, terminal_fd: i32, live: bool) -> Result<i32, Wa
     } else {
         -1
     };
-    if set != 0 || get != 0 || subreaper != 1 {
-        write_terminal(&mut terminal_file, &failed(TerminalKind::Failed, false))?;
+    let warden_pid = rustix::process::getpid().as_raw_pid();
+    let support = if set != 0 || get != 0 || subreaper != 1 {
+        Err("Linux runner cleanup requires child subreaper support")
+    } else {
+        check_custody_support(warden_pid)
+    };
+    if let Err(problem) = support {
+        // This helper still owns stderr. Refuse before external code can run.
+        // No leader exists, exactly as in the spawn-failure path below.
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{problem}. The runner was not started."
+        );
+        write_terminal(&mut terminal_file, &failed(TerminalKind::Failed, true))?;
         return Ok(0);
     }
     let request = &codec.request;
@@ -1036,16 +1069,6 @@ fn warden_entry(request_fd: i32, terminal_fd: i32, live: bool) -> Result<i32, Wa
     drop(command);
     let leader_pid = leader.id() as i32;
     let leader_identity = proc_identity(leader_pid);
-    // Fail closed when pidfd custody is unavailable for a live leader:
-    // report Failed (the leader still receives PDEATHSIG when this warden
-    // exits) rather than ever signalling by raw PID.
-    if let Some(identity) = leader_identity
-        && matches!(Pidfd::open(identity.pid), Err(VerifiedKill::Unsupported))
-    {
-        write_terminal(&mut terminal_file, &failed(TerminalKind::Failed, false))?;
-        return Ok(0);
-    }
-    let warden_pid = unsafe { libc::getpid() };
     let started = Instant::now();
     let total_deadline = started.checked_add(codec.total_timeout);
     let mut leader_raw: Option<i32> = None;
@@ -1273,6 +1296,49 @@ pub(crate) struct WardenObservation {
     pub(crate) natural_status: Option<ExitStatus>,
     pub(crate) stdout: CapturedChannel,
     pub(crate) stderr: CapturedChannel,
+}
+
+// A late cancellation or failed signal restoration can turn a completed
+// capture into a refusal. Keep the bounded evidence and drop any receipt.
+impl From<WardenOutput> for WardenObservation {
+    fn from(output: WardenOutput) -> Self {
+        let complete = |bytes| CapturedChannel {
+            bytes,
+            eof: true,
+            ..Default::default()
+        };
+        Self {
+            terminal: Some(output.terminal),
+            helper_reaped: true,
+            natural_status: Some(output.status),
+            stdout: complete(output.stdout),
+            stderr: complete(output.stderr),
+            ..Default::default()
+        }
+    }
+}
+
+impl fmt::Display for WardenObservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(status) = self.natural_status {
+            write!(f, "static runner exited with {status}")?;
+        } else {
+            f.write_str("static runner capture failed")?;
+        }
+        if let Some(problem) = &self.cleanup_problem {
+            write!(f, ", warden cleanup failed ({problem})")?;
+        }
+        if let Some(problem) = &self.helper_cleanup_error {
+            write!(f, ", warden helper cleanup failed ({problem})")?;
+        }
+        // Retain the full bounded channels for callers. Only print the same
+        // stderr prefix as the process-group capture, never partial stdout.
+        if !self.stderr.bytes.is_empty() {
+            let excerpt = &self.stderr.bytes[..self.stderr.bytes.len().min(4096)];
+            write!(f, ", captured stderr: {}", String::from_utf8_lossy(excerpt))?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -1822,8 +1888,8 @@ fn capture_inner(
     })
 }
 
-/// Production entry point: the warden is this same executable, wired into
-/// the static-runner capture path behind `ADZE_RUNNER_CUSTODY=warden`.
+/// Same-executable convenience wrapper. The CLI uses `capture_polling`
+/// to observe cancellation while the warden is running.
 #[cfg(target_os = "linux")]
 pub(crate) fn capture(
     request: &WardenRequest,

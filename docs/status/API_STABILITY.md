@@ -133,6 +133,13 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > These are scoped API notes, not a refresh of the matrix or support tiers.
 > See [the LR work policy and lifecycle boundary](../reference/parser-engine-ownership.md#deterministic-lr-work-refusal-and-lifecycle-1211).
 
+> **0.10.0 lexer addition (#1501)**
+> The Unstable `lexer::GrammarLexer::try_next_token` returns
+> `Result<Option<Token>, LexError>`. EOF is `Ok(None)` and
+> `lexer::LexError::position` gives the first unrecognized byte offset
+> after skipped symbols. The existing `next_token` keeps its zero-width
+> EOF token and returns `None` on failure without the offset.
+
 ### Feature-Gated Re-exports
 
 | API | Stability | Feature | Docs |

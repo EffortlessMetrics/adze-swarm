@@ -1,7 +1,8 @@
 // Query AST representation
+use super::schema_identity::QuerySchemaIdentity;
 use adze_ir::SymbolId;
 use indexmap::IndexMap;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use thiserror::Error;
 
 /// A compiled tree-sitter query
@@ -21,6 +22,22 @@ pub struct Query {
     /// schema (node-types `subtypes`). A pattern naming a supertype matches
     /// any node whose kind is listed here for that supertype.
     pub subtype_targets: HashMap<SymbolId, Vec<SymbolId>>,
+    /// Identity of the language schema this query was compiled against.
+    ///
+    /// [`compile_query`](crate::query::compile_query) records it. A query
+    /// parsed without binding (or hand-built) leaves it `None`, and
+    /// schema-bound document matching then refuses with
+    /// [`QuerySchemaError::UnboundQuery`](crate::query::QuerySchemaError)
+    /// instead of returning an empty capture list.
+    pub schema_identity: Option<QuerySchemaIdentity>,
+    /// Node-kind names recorded at compile time for every symbol a pattern
+    /// references, plus every resolved subtype target.
+    ///
+    /// Symbol ids alone cannot detect an id-space change between two schemas
+    /// that declare the same names, so these names are part of the recorded
+    /// binding: an execution-time entry compares them with the document's own
+    /// id-to-kind mapping.
+    pub kind_names: BTreeMap<SymbolId, String>,
 }
 
 /// A single pattern in a query
@@ -202,6 +219,8 @@ impl Query {
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
             subtype_targets: HashMap::new(),
+            schema_identity: None,
+            kind_names: BTreeMap::new(),
         }
     }
 

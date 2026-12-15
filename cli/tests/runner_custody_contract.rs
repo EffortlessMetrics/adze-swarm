@@ -1,0 +1,206 @@
+//! Positive descendant-custody admission for #1066.
+//!
+//! These contracts separate two facts. The private `adze.static-runner`
+//! framing identifies the requested operation and completed serialization; it
+//! says nothing about processes the runner started, because only the parent can
+//! observe those. The custody receipt is therefore parent-side evidence, and a
+//! zero-exit result is reported only when that evidence exists.
+//!
+//! The required Windows process target covers a live orphan and verifies
+//! active job accounting against actual native child processes.
+
+#[cfg(target_os = "linux")]
+#[path = "../src/runner_warden.rs"]
+#[allow(dead_code)] // The real bootstrap is the Cargo-built CLI.
+mod runner_warden;
+#[cfg(windows)]
+#[path = "../src/runner_windows.rs"]
+#[allow(dead_code)] // Only the job capture is exercised by this binary.
+mod runner_windows;
+#[cfg(windows)]
+#[path = "../src/runner_windows_handles.rs"]
+#[allow(dead_code)]
+mod runner_windows_handles;
+#[cfg(windows)]
+#[path = "../src/runner_windows_request.rs"]
+#[allow(dead_code)]
+mod runner_windows_request;
+
+#[path = "../src/runner_custody.rs"]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Native jobs are tested separately.
+mod runner_custody;
+#[path = "../src/runner_protocol.rs"]
+mod runner_protocol;
+
+use runner_custody::CapturedOutput;
+use std::process::{ExitStatus, Output};
+
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt as _;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt as _;
+
+fn output(code: i32) -> Output {
+    Output {
+        status: exit_status(code),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    }
+}
+
+#[cfg(windows)]
+fn exit_status(code: i32) -> ExitStatus {
+    ExitStatus::from_raw(code as u32)
+}
+
+#[cfg(unix)]
+fn exit_status(code: i32) -> ExitStatus {
+    ExitStatus::from_raw(code << 8)
+}
+
+fn framed(version: u32, extra: &str, payload: &[u8]) -> Vec<u8> {
+    let header = format!(
+        "{{\"protocol\":\"adze.static-runner\",\"version\":{version},\
+         \"operation\":\"document-json\",\"terminal\":\"output\",\
+         \"payload_bytes\":{}{extra}}}\n",
+        payload.len()
+    );
+    let mut bytes = header.into_bytes();
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// Custody is not a wire fact and the framing version does not change for it.
+/// An older or extra-field response is refused instead of silently accepted.
+#[test]
+fn test_custody_is_parent_evidence_and_the_wire_version_is_unchanged() {
+    assert_eq!(runner_protocol::PROTOCOL_VERSION, 2);
+    assert_eq!(
+        runner_protocol::request_token(),
+        "--adze-static-runner-protocol=2"
+    );
+
+    let payload = b"{\"schema\":\"adze.document.v1\"}";
+    let mut claimed = framed(2, ",\"custody\":\"empty\"", payload);
+    let error = runner_protocol::unframe(&mut claimed, "document-json").unwrap_err();
+    assert!(
+        error.to_string().contains("typed JSON object"),
+        "a child may not assert custody: {error}"
+    );
+
+    let mut older = framed(1, "", payload);
+    let error = runner_protocol::unframe(&mut older, "document-json").unwrap_err();
+    assert!(
+        error.to_string().contains("version mismatch"),
+        "an older runner must be refused, not silently accepted: {error}"
+    );
+
+    let mut current = framed(2, "", payload);
+    runner_protocol::unframe(&mut current, "document-json").expect("current framing still admits");
+    assert_eq!(current, payload);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn test_success_requires_the_receipt_and_failure_keeps_precedence() {
+    let refused = CapturedOutput::unverified(output(0))
+        .into_runner_output()
+        .expect_err("zero exit without custody must be refused");
+    assert!(refused.to_string().contains("did not prove"));
+
+    let failed = CapturedOutput::unverified(output(7))
+        .into_runner_output()
+        .expect("nonzero status is not a success claim");
+    assert_eq!(failed.status.code(), Some(7));
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[test]
+fn test_portable_boundary_makes_no_descendant_claim() {
+    let captured = CapturedOutput::unverified(output(0));
+    assert!(captured.custody().is_none());
+    assert!(captured.into_runner_output().unwrap().status.success());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_only_the_verified_warden_receipt_can_admit_a_success() {
+    use runner_warden::{WardenPolicy, WardenRequest, capture_with_warden};
+    use std::time::Duration;
+    let request = WardenRequest {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "sleep 5 </dev/null >/dev/null 2>&1 & printf done".into(),
+        ],
+        env: vec![],
+        cwd: None,
+    };
+    let policy = WardenPolicy {
+        stdout_bytes: 128,
+        stderr_bytes: 128,
+        total_timeout: Duration::from_secs(3),
+        cleanup_timeout: Duration::from_secs(2),
+    };
+    let mut captured = capture_with_warden(
+        &request,
+        policy,
+        std::path::Path::new(env!("CARGO_BIN_EXE_adze")),
+    )
+    .unwrap();
+    assert!(captured.status.success() && captured.terminal.descendants_exhausted);
+    assert!(
+        captured
+            .owned_cleanup_receipt()
+            .unwrap()
+            .reaped_descendants()
+            >= 1
+    );
+    // A real terminal with the receipt removed cannot grant admission.
+    captured.discard_receipt_for_test();
+    let refused = CapturedOutput::from_warden(captured);
+    assert!(refused.custody().is_none());
+    assert!(
+        refused
+            .into_runner_output()
+            .unwrap_err()
+            .to_string()
+            .contains("did not prove")
+    );
+
+    let captured = capture_with_warden(
+        &request,
+        policy,
+        std::path::Path::new(env!("CARGO_BIN_EXE_adze")),
+    )
+    .unwrap();
+    let admitted = CapturedOutput::from_warden(captured);
+    assert!(
+        matches!(admitted.custody(), Some(runner_custody::CustodyEvidence::ReapedExhausted { reaped }) if reaped >= 1)
+    );
+    let bytes = admitted.into_runner_output().unwrap();
+    assert_eq!(bytes.stdout, b"done");
+    let discarded = CapturedOutput::unverified(bytes).into_output_without_custody_claim();
+    assert_eq!(discarded.stdout, b"done");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_capture_failure_keeps_natural_exit_and_only_a_bounded_stderr_excerpt() {
+    let mut observation = runner_warden::WardenObservation {
+        natural_status: Some(exit_status(37)),
+        ..Default::default()
+    };
+    observation.stdout.bytes = b"incomplete projection".to_vec();
+    observation.stderr.bytes = vec![b'x'; 4096];
+    observation
+        .stderr
+        .bytes
+        .extend_from_slice(b"private suffix");
+    let text = observation.to_string();
+    assert!(text.contains("exit status: 37"));
+    assert!(text.contains(&"x".repeat(4096)));
+    assert!(!text.contains("private suffix"));
+    assert!(!text.contains("incomplete projection"));
+    assert!(observation.stderr.bytes.ends_with(b"private suffix"));
+}

@@ -123,6 +123,43 @@ fn require_success(output: &Output, fixture: &Path, label: &str) {
     );
 }
 
+/// A bin-unit test runs libtest's main, which cannot serve the private
+/// bootstrap. Ask Cargo for the actual locked CLI artifact in this workspace.
+#[cfg(target_os = "linux")]
+pub(super) fn cli_bootstrap(fixture: &Path) -> PathBuf {
+    let mut command = Command::new(env!("CARGO"));
+    command.current_dir(env!("CARGO_MANIFEST_DIR")).args([
+        "build",
+        "--offline",
+        "--locked",
+        "-p",
+        "adze-cli",
+        "--bin",
+        "adze",
+        "--message-format=json",
+    ]);
+    let output = capture_owned(
+        &mut command,
+        fixture,
+        "cli-bootstrap",
+        Duration::from_secs(600),
+    );
+    require_success(&output, fixture, "CLI bootstrap build");
+    let artifacts: Vec<_> = std::str::from_utf8(&output.stdout)
+        .expect("Cargo artifact stream is UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("Cargo artifact JSON line"))
+        .filter(|event| {
+            event["reason"] == "compiler-artifact"
+                && event["target"]["name"] == "adze"
+                && event["target"]["kind"] == serde_json::json!(["bin"])
+        })
+        .filter_map(|event| event["executable"].as_str().map(PathBuf::from))
+        .collect();
+    assert_eq!(artifacts.len(), 1, "expected the exact CLI binary");
+    artifacts.into_iter().next().unwrap()
+}
+
 fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
     let grammar = fixture.join("grammar source π.rs");
     fs::write(&grammar, GRAMMAR).expect("write independent numeric grammar");

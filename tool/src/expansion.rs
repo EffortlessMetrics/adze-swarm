@@ -1,6 +1,6 @@
 //! Grammar expansion from annotated Rust types to Tree-sitter JSON.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use adze_common::*;
 use indexmap::IndexMap;
@@ -594,6 +594,24 @@ fn single_field_non_leaf_target_name(attrs: &[Attribute], fields: &Fields) -> Op
     }
 }
 
+/// Declared field labels bound more than once by one constructor.
+///
+/// Each occurrence still binds its own child, so a shared helper symbol would
+/// let the later definition overwrite the earlier one in the generated rule
+/// map and leave every `FIELD` pointing at the survivor (#1467).
+fn repeated_field_labels(fields: &Fields) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for field in fields.iter().filter(|field| !is_skipped_field(field)) {
+        if let Ok(Some(label)) = declared_field_name(&field.attrs) {
+            *counts.entry(label).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter_map(|(label, count)| (count > 1).then_some(label))
+        .collect()
+}
+
 fn gen_struct_or_variant(
     path: String,
     attrs: Vec<Attribute>,
@@ -692,13 +710,14 @@ fn gen_struct_or_variant(
     fn gen_field_optional(
         path: &str,
         field: &Field,
+        symbol_ident: &str,
+        field_name: String,
         word_rule: &mut Option<String>,
         out: &mut Map<String, Value>,
-        ident_str: String,
         wrapper_relations: &mut IndexMap<String, String>,
     ) -> ToolResult<Value> {
         let (field_contents, is_option) = gen_field(
-            format!("{path}_{ident_str}"),
+            format!("{path}_{symbol_ident}"),
             field.ty.clone(),
             field.attrs.clone(),
             word_rule,
@@ -708,7 +727,7 @@ fn gen_struct_or_variant(
 
         let core = json!({
             "type": "FIELD",
-            "name": ident_str,
+            "name": field_name,
             "content": field_contents
         });
 
@@ -727,6 +746,7 @@ fn gen_struct_or_variant(
         })
     }
 
+    let repeated_labels = repeated_field_labels(&fields);
     let children = fields
         .iter()
         .enumerate()
@@ -823,14 +843,25 @@ fn gen_struct_or_variant(
                             })
                     });
 
+                    // A repeated declared label keeps its FIELD name on every
+                    // occurrence but needs its own helper symbol, selected by
+                    // the constructor position so neither definition replaces
+                    // the other in `out`.
+                    let symbol_ident = if repeated_labels.contains(&ident_str) {
+                        format!("{ident_str}_{i}")
+                    } else {
+                        ident_str.clone()
+                    };
+
                     // Only #[adze::skip] removes a field. Dropping an error
                     // here would generate a different, shorter production.
                     Some(gen_field_optional(
                         &path,
                         field,
+                        &symbol_ident,
+                        ident_str,
                         word_rule,
                         out,
-                        ident_str,
                         wrapper_relations,
                     ))
                 }
@@ -854,9 +885,10 @@ fn gen_struct_or_variant(
             gen_field_optional(
                 &path,
                 &dummy_field,
+                "unit",
+                "unit".to_owned(),
                 word_rule,
                 out,
-                "unit".to_owned(),
                 wrapper_relations,
             )?
         }
@@ -1349,6 +1381,75 @@ mod tests {
             grammar["start_symbol"].as_str(),
             Some("Only"),
             "single root must remain the start symbol"
+        );
+    }
+
+    /// The two bindings of one declared label must keep the label as their
+    /// FIELD name while generating distinct helper symbols, so neither
+    /// definition replaces the other (#1467).
+    #[test]
+    fn test_repeated_field_label_binds_distinct_helper_symbols() {
+        let m: syn::ItemMod = parse_quote! {
+            #[adze::grammar("test")]
+            mod grammar {
+                #[adze::language]
+                pub struct Root {
+                    #[adze::leaf(text = "(")]
+                    pub _open: (),
+                    #[adze::field("item")]
+                    #[adze::leaf(pattern = r"\d+")]
+                    pub first: i32,
+                    #[adze::field("item")]
+                    #[adze::leaf(pattern = r"[a-z]+")]
+                    pub second: Option<String>,
+                    #[adze::leaf(text = ")")]
+                    pub _close: (),
+                }
+            }
+        };
+        let grammar = generate_grammar(&m).expect("repeated field labels expand");
+        let rules = &grammar["rules"];
+
+        let first_helper = &rules["Root_item_1"];
+        let second_helper = &rules["Root_item_2"];
+        assert_eq!(first_helper["type"].as_str(), Some("PATTERN"));
+        assert_eq!(second_helper["type"].as_str(), Some("PATTERN"));
+        assert_eq!(first_helper["value"].as_str(), Some(r"\d+"));
+        assert_eq!(second_helper["value"].as_str(), Some(r"[a-z]+"));
+
+        let members = grammar["rules"]["Root"]["members"]
+            .as_array()
+            .expect("Root is a sequence");
+        assert_eq!(members[1]["type"].as_str(), Some("FIELD"));
+        assert_eq!(members[1]["name"].as_str(), Some("item"));
+        assert_eq!(members[1]["content"]["name"].as_str(), Some("Root_item_1"));
+        assert_eq!(members[2]["type"].as_str(), Some("CHOICE"));
+        let optional = &members[2]["members"][1];
+        assert_eq!(optional["type"].as_str(), Some("FIELD"));
+        assert_eq!(optional["name"].as_str(), Some("item"));
+        assert_eq!(optional["content"]["name"].as_str(), Some("Root_item_2"));
+    }
+
+    /// A label bound once keeps the historical helper name, so grammars that
+    /// already carried this shape expand byte-for-byte as before.
+    #[test]
+    fn test_single_field_label_keeps_historical_helper_symbol() {
+        let m: syn::ItemMod = parse_quote! {
+            #[adze::grammar("test")]
+            mod grammar {
+                #[adze::language]
+                pub struct Only {
+                    #[adze::field("value")]
+                    #[adze::leaf(pattern = r"\d+")]
+                    pub value: i32,
+                }
+            }
+        };
+        let grammar = generate_grammar(&m).expect("single field label expands");
+        assert_eq!(
+            grammar["rules"]["Only_value"]["value"].as_str(),
+            Some(r"\d+"),
+            "the unqualified label remains the helper key"
         );
     }
 }

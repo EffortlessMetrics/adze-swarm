@@ -2,6 +2,10 @@
 use super::ast::*;
 use super::predicate_eval::PredicateContext;
 #[cfg(feature = "query")]
+use super::schema_identity;
+#[cfg(feature = "query")]
+use super::schema_identity::QuerySchemaError;
+#[cfg(feature = "query")]
 use crate::document::{AdzeDocument, LanguageMetadata, NodeId, SyntaxTree};
 use crate::parser_v4::ParseNode;
 use adze_glr_core::SymbolMetadata;
@@ -32,7 +36,7 @@ pub struct QueryCapture {
 /// Only available with the `query` feature: this is the document-backed
 /// matcher entry.
 #[cfg(feature = "query")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DocumentQueryMatch {
     /// Pattern index that matched
     pub pattern_index: usize,
@@ -331,13 +335,116 @@ impl<'a> QueryMatcher<'a> {
 
     /// Match all patterns in the query against a native parse document.
     ///
-    /// This is the selected document-backed entry: traversal, ranges, and
-    /// flags resolve from canonical flat records, and captures are
-    /// document-local node ids. The recursive-tree [`matches`] entry remains
-    /// as the compatibility path for hand-built trees.
+    /// This is the unchecked document entry: traversal, ranges, and flags
+    /// resolve from canonical flat records, and captures are document-local
+    /// node ids.
+    /// It does **not** verify that the query was compiled against this
+    /// document's schema, so a schema mismatch can only surface as an empty
+    /// capture list — indistinguishable from "no match". Use
+    /// [`matches_document_checked`](Self::matches_document_checked) when that
+    /// distinction matters.
     #[cfg(feature = "query")]
     pub fn matches_document(&self, document: &AdzeDocument) -> Vec<DocumentQueryMatch> {
         self.matches_document_with_options(document, None, None, false)
+    }
+
+    /// Verify that this matcher's query was compiled against the document's
+    /// schema before any matching happens.
+    ///
+    /// A query records its schema binding at compile time
+    /// ([`Query::schema_identity`]); this compares it with the identity the
+    /// document's language reports and with the document's own id-to-kind
+    /// mapping. Every failure is a structured [`QuerySchemaError`], so a caller
+    /// can tell "this pair was never valid" apart from "the pattern did not
+    /// match".
+    ///
+    /// Checks run from the most specific to the broadest, so the reported
+    /// error names the smallest disagreement: the language name, then each
+    /// pattern's recorded kind binding, then the canonical facts digest.
+    ///
+    /// The kind check is not stricter than matching itself: those symbol ids
+    /// are exactly what the matcher compares, so a mismatch there means
+    /// matching could not have been correct. The digest check is deliberately
+    /// stricter than a bare structural match: it enforces the schema the query
+    /// was validated against, not just the ids that happen to line up.
+    #[cfg(feature = "query")]
+    pub fn verify_document_schema(&self, document: &AdzeDocument) -> Result<(), QuerySchemaError> {
+        let recorded = self
+            .query
+            .schema_identity
+            .as_ref()
+            .ok_or(QuerySchemaError::UnboundQuery)?;
+        let language = document.language();
+        if language.name() != recorded.language() {
+            return Err(QuerySchemaError::LanguageMismatch {
+                query: recorded.language().to_string(),
+                document: language.name().to_string(),
+            });
+        }
+        // The digest is name-keyed, so it cannot see an id-space change on its
+        // own; the recorded kind names can.
+        for (symbol, expected) in &self.query.kind_names {
+            match language.symbol_name(*symbol) {
+                Some(actual) if actual == expected => {}
+                Some(actual) => {
+                    return Err(QuerySchemaError::KindMismatch {
+                        symbol: *symbol,
+                        expected: expected.clone(),
+                        actual: actual.to_string(),
+                    });
+                }
+                None => {
+                    return Err(QuerySchemaError::UnknownKind {
+                        name: expected.clone(),
+                    });
+                }
+            }
+        }
+        let actual =
+            schema_identity::QuerySchemaIdentity::of_language(language).ok_or_else(|| {
+                QuerySchemaError::SchemaUnavailable {
+                    language: language.name().to_string(),
+                }
+            })?;
+        if actual != *recorded {
+            return Err(QuerySchemaError::SchemaMismatch {
+                language: language.name().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Match all patterns against a document after verifying the schema
+    /// binding the query was compiled with.
+    ///
+    /// This is the fail-closed document entry for #1464: a query compiled
+    /// against another schema returns [`QuerySchemaError`] instead of an empty
+    /// capture list. A verified query that genuinely does not match still
+    /// returns `Ok(vec![])`.
+    #[cfg(feature = "query")]
+    pub fn matches_document_checked(
+        &self,
+        document: &AdzeDocument,
+    ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
+        self.matches_document_with_options_checked(document, None, None, false)
+    }
+
+    /// Match all patterns against a document, starting at `root_id` when given,
+    /// after verifying the schema binding.
+    ///
+    /// Applies the same cursor restrictions as
+    /// [`matches_document_with_options`](Self::matches_document_with_options),
+    /// but refuses an unbound or mismatched query/document pair first.
+    #[cfg(feature = "query")]
+    pub fn matches_document_with_options_checked(
+        &self,
+        document: &AdzeDocument,
+        root_id: Option<NodeId>,
+        byte_range: Option<&Range<usize>>,
+        root_only: bool,
+    ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
+        self.verify_document_schema(document)?;
+        Ok(self.matches_document_with_options(document, root_id, byte_range, root_only))
     }
 
     /// Match all patterns against a document, starting at `root_id` when given.
@@ -1309,6 +1416,8 @@ mod tests {
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
             subtype_targets: HashMap::new(),
+            schema_identity: None,
+            kind_names: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1327,6 +1436,8 @@ mod tests {
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
             subtype_targets: HashMap::new(),
+            schema_identity: None,
+            kind_names: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1355,6 +1466,8 @@ mod tests {
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
             subtype_targets: HashMap::new(),
+            schema_identity: None,
+            kind_names: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1542,6 +1655,8 @@ mod tests {
             property_settings: Vec::new(),
             property_predicates: Vec::new(),
             subtype_targets: HashMap::new(),
+            schema_identity: None,
+            kind_names: std::collections::BTreeMap::new(),
         };
         let matcher = QueryMatcher::new(&query, "ab", &metadata);
         assert!(matcher.matches(&make_node(1, 0, 2)).is_empty());

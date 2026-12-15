@@ -1,0 +1,368 @@
+//! Generated acceptance fixture for canonical field targets and cardinality.
+//!
+//! The grammar under test is an actual annotated Rust grammar
+//! (`example/src/fielded_cardinality_contract.rs`), so these assertions cover
+//! the real expansion -> generation -> document path rather than a hand-built
+//! IR fixture. Every expected value comes from the grammar's own surface and
+//! from the observed tree; nothing is copied out of the generated metadata, so
+//! two consumers sharing one wrong generator cannot make a test pass.
+//!
+//! The green rows establish the shapes that travel correctly today, including
+//! two same-named bindings in one alternative. The `#[ignore]` rows are
+//! durable reproductions of the two remaining defects this fixture found
+//! (both originate before `adze-tablegen`'s consumers):
+//!
+//! * a repeated `Vec<T>` field is transported as an optional *singular* helper
+//!   nonterminal (`List_item_vec_contents`) instead of a repeated field whose
+//!   target is the element kind;
+//! * a field declared on inlined enum variants (`Payload::value`) is dropped
+//!   because a bare `FIELD` cannot live inside the enum's `CHOICE` member.
+//!
+//! Run them with `cargo test -p adze --features pure-rust
+//! --test fielded_cardinality_generated -- --ignored`.
+
+#![cfg(feature = "pure-rust")]
+
+use adze::document::{AdzeDocument, AdzeNode, FieldSchemaAvailability, NodeId, SyntaxNode};
+use adze_example::fielded_cardinality_contract::grammar as cardinality;
+use adze_example::fielded_cardinality_contract::repeated_binding;
+use adze_ir::SymbolId;
+
+fn node<'doc>(document: &'doc AdzeDocument, id: NodeId) -> AdzeNode<'doc> {
+    document
+        .tree()
+        .node(id)
+        .unwrap_or_else(|| panic!("node {id:?} exists"))
+}
+
+fn find<'doc>(
+    document: &'doc AdzeDocument,
+    predicate: impl Fn(&AdzeNode<'doc>) -> bool,
+) -> AdzeNode<'doc> {
+    (0..document.tree().node_count())
+        .map(|index| node(document, NodeId::new(index)))
+        .find(|candidate| predicate(candidate))
+        .expect("expected node exists in the selected tree")
+}
+
+fn kind_named<'doc>(document: &'doc AdzeDocument, name: &str) -> AdzeNode<'doc> {
+    find(document, |candidate| candidate.kind_name() == Some(name))
+}
+
+/// Public grammar identity of a non-terminal kind, resolved by its declared
+/// rule name (the annotation surface), never from generated field facts.
+fn owner_id(document: &AdzeDocument, name: &str) -> SymbolId {
+    document
+        .language()
+        .symbols()
+        .iter()
+        .find(|kind| kind.name() == name && !kind.is_terminal())
+        .unwrap_or_else(|| panic!("kind {name} is registered"))
+        .symbol_id()
+}
+
+fn fact(document: &AdzeDocument, owner: SymbolId, field: &str) -> adze::document::FieldSemantics {
+    document
+        .language()
+        .checked_field_semantics(owner, field)
+        .unwrap_or_else(|error| panic!("schema available for {owner:?}.{field}: {error:?}"))
+        .unwrap_or_else(|| panic!("{owner:?}.{field} is transported"))
+        .clone()
+}
+
+fn edge_texts_with_field<'doc>(node: &AdzeNode<'doc>, field: &str) -> Vec<&'doc str> {
+    node.child_edges()
+        .filter(|edge| edge.field_name() == Some(field))
+        .filter_map(|edge| edge.child())
+        .map(|child| child.utf8_text().unwrap_or_else(|_| panic!("utf8 child")))
+        .collect()
+}
+
+/// Descendant `Payload` kinds of one owner, in source (preorder) order.
+fn payload_texts<'doc>(owner: AdzeNode<'doc>) -> Vec<&'doc str> {
+    owner
+        .child_edges()
+        .filter_map(|edge| edge.child())
+        .flat_map(|child| {
+            let mut texts = Vec::new();
+            let mut stack = vec![child];
+            while let Some(current) = stack.pop() {
+                if current.kind_name() == Some("Payload") {
+                    texts.push(
+                        current
+                            .utf8_text()
+                            .unwrap_or_else(|_| panic!("utf8 payload")),
+                    );
+                    continue;
+                }
+                let mut children: Vec<_> = current
+                    .child_edges()
+                    .filter_map(|edge| edge.child())
+                    .collect();
+                children.reverse();
+                stack.extend(children);
+            }
+            texts
+        })
+        .collect()
+}
+
+#[test]
+fn test_generated_document_transports_mandatory_and_optional_singular_fields() {
+    let document = cardinality::parse_document("(1)[7]{}").expect("parse");
+    assert_eq!(document.metadata().error_count, 0);
+    assert_eq!(
+        document.language().field_schema_availability(),
+        FieldSchemaAvailability::Generated {
+            format_version: 1,
+            schema_revision: 1
+        }
+    );
+    assert!(cardinality::LANGUAGE_DESCRIPTOR.validate().is_ok());
+    assert_eq!(document.validate_fields(), Ok(()));
+
+    let document_kind = owner_id(&document, "Document");
+    let document_node = kind_named(&document, "Document");
+    let pair = kind_named(&document, "Pair");
+    let content = kind_named(&document, "Content");
+    let list = kind_named(&document, "List");
+
+    // Every root field is mandatory and singular, and its transported target is
+    // the actual child kind the parser selected.
+    for (field, child) in [("pair", &pair), ("content", &content), ("list", &list)] {
+        let semantics = fact(&document, document_kind, field);
+        assert!(semantics.required, "Document.{field} is mandatory");
+        assert!(!semantics.multiple, "Document.{field} is singular");
+        assert_eq!(
+            semantics.target_kinds,
+            vec![child.grammar_id()],
+            "Document.{field} targets the selected {field} kind"
+        );
+        assert_eq!(
+            edge_texts_with_field(&document_node, field),
+            vec![child.utf8_text().unwrap()]
+        );
+    }
+
+    // Mandatory first item is singular; optional second item stays optional and
+    // targets the word token that actually appears.
+    let pair_kind = owner_id(&document, "Pair");
+    let first = fact(&document, pair_kind, "first");
+    assert!(first.required, "Pair.first is mandatory");
+    assert!(!first.multiple, "Pair.first is singular");
+    assert_eq!(first.target_kinds.len(), 1);
+
+    let second = fact(&document, pair_kind, "second");
+    assert!(!second.required, "Pair.second is optional");
+    assert!(!second.multiple, "Pair.second is singular");
+    assert_eq!(second.target_kinds.len(), 1);
+
+    // Absent optional: no edge carries the field.
+    let without = cardinality::parse_document("(1)[7]{}").expect("parse absent");
+    let absent_pair = kind_named(&without, "Pair");
+    assert_eq!(
+        edge_texts_with_field(&absent_pair, "second"),
+        Vec::<&str>::new()
+    );
+
+    // Present optional: exactly the observed word token.
+    let with = cardinality::parse_document("(1x)[7]{}").expect("parse present");
+    let present_pair = kind_named(&with, "Pair");
+    assert_eq!(edge_texts_with_field(&present_pair, "second"), vec!["x"]);
+    let word_child = present_pair
+        .child_edges()
+        .find(|edge| edge.field_name() == Some("second"))
+        .and_then(|edge| edge.child())
+        .expect("present optional child");
+    assert_eq!(
+        fact(&with, pair_kind, "second").target_kinds,
+        vec![word_child.grammar_id()],
+        "Pair.second targets the selected word token"
+    );
+}
+
+#[test]
+fn test_generated_typed_cst_accessors_project_exact_children() {
+    let document = cardinality::parse_document("(1x)[7]{7,8}").expect("parse");
+    assert_eq!(document.metadata().error_count, 0);
+
+    let root = cardinality::syntax::source_file(&document).expect("source_file wrapper");
+    let document_node = root.child(0).expect("document child");
+    let typed = cardinality::syntax::Document::cast(&document, document_node.node_id())
+        .expect("Document wrapper casts");
+
+    let pair = typed.pair().expect("pair accessor");
+    assert_eq!(pair.text(), Some("(1x)"));
+    assert_eq!(pair.first().and_then(|token| token.text()), Some("1"));
+    assert_eq!(pair.second().and_then(|token| token.text()), Some("x"));
+
+    let content = typed.content().expect("content accessor");
+    assert_eq!(content.value().map(|value| value.text()), Some(Some("7")));
+
+    let list = typed.list().expect("list accessor");
+    assert_eq!(list.text(), Some("{7,8}"));
+
+    let absent = cardinality::parse_document("(1)[7]{}").expect("parse absent");
+    let absent_document = cardinality::syntax::Document::cast(
+        &absent,
+        cardinality::syntax::source_file(&absent)
+            .unwrap()
+            .child(0)
+            .unwrap()
+            .node_id(),
+    )
+    .expect("Document wrapper casts");
+    assert!(
+        absent_document
+            .pair()
+            .expect("pair accessor")
+            .second()
+            .is_none(),
+        "absent optional field has no typed accessor value"
+    );
+}
+
+#[test]
+fn test_generated_repeated_field_keeps_zero_one_and_several_children_in_order() {
+    for (source, expected) in [
+        ("(1)[7]{}", vec!["7"]),
+        ("(1)[7]{8}", vec!["7", "8"]),
+        ("(1)[7]{8,9}", vec!["7", "8", "9"]),
+        ("(1)[7]{8,9,10}", vec!["7", "8", "9", "10"]),
+    ] {
+        let document = cardinality::parse_document(source).expect("parse");
+        assert_eq!(document.metadata().error_count, 0, "{source}");
+        let payloads = payload_texts(kind_named(&document, "Document"));
+        assert_eq!(
+            payloads, expected,
+            "selected Payload kinds in order for {source}"
+        );
+        assert_eq!(
+            document.validate_fields(),
+            Ok(()),
+            "grant validation accepts {source}"
+        );
+    }
+}
+
+#[test]
+fn test_generated_content_field_targets_its_declared_payload_kind() {
+    let document = cardinality::parse_document("(1)[7]{}").expect("parse");
+    let content = kind_named(&document, "Content");
+    let value_child = content
+        .child_edges()
+        .find(|edge| edge.field_name() == Some("value"))
+        .and_then(|edge| edge.child())
+        .expect("content value child");
+    assert_eq!(value_child.kind_name(), Some("Payload"));
+    let semantics = fact(&document, owner_id(&document, "Content"), "value");
+    assert!(semantics.required);
+    assert!(!semantics.multiple);
+    assert_eq!(semantics.target_kinds, vec![value_child.grammar_id()]);
+}
+
+#[test]
+#[ignore = "open #1061: Vec field transports a singular helper nonterminal, not a repeated element field"]
+fn test_repeated_field_is_transported_as_multiple_element_targets() {
+    let document = cardinality::parse_document("(1)[7]{8,9}").expect("parse");
+    assert_eq!(document.metadata().error_count, 0);
+    let list = kind_named(&document, "List");
+    let element = find(&document, |candidate| {
+        candidate.kind_name() == Some("Payload") && candidate.utf8_text().ok() == Some("8")
+    });
+    let semantics = fact(&document, owner_id(&document, "List"), "item");
+    assert!(
+        semantics.multiple,
+        "List.item is declared as a Vec, so it admits multiple children: {semantics:?}"
+    );
+    assert!(!semantics.required, "zero-or-more repeat is optional");
+    assert_eq!(
+        semantics.target_kinds,
+        vec![element.grammar_id()],
+        "List.item targets the element kind, not an internal container"
+    );
+    assert_eq!(
+        edge_texts_with_field(&list, "item"),
+        vec!["8", "9"],
+        "List.item carries every repeated child in source order"
+    );
+}
+
+#[test]
+#[ignore = "open #1467: a field on inlined enum variants is dropped from generated metadata"]
+fn test_same_named_field_across_alternatives_keeps_every_target_kind() {
+    let number = cardinality::parse_document("(1)[7]{}").expect("parse");
+    let number_payload = find(&number, |candidate| {
+        candidate.kind_name() == Some("Payload")
+    });
+    let number_token = find(&number, |candidate| {
+        candidate.utf8_text().ok() == Some("7") && candidate.child_count() == 0
+    });
+    assert_eq!(
+        number_payload
+            .child_edges()
+            .filter_map(|edge| edge.field_name())
+            .collect::<Vec<_>>(),
+        vec!["value"],
+        "Payload alternative binds field `value`"
+    );
+
+    let word = cardinality::parse_document("(1)[x]{}").expect("parse");
+    let word_token = find(&word, |candidate| {
+        candidate.utf8_text().ok() == Some("x") && candidate.child_count() == 0
+    });
+
+    let semantics = fact(&number, owner_id(&number, "Payload"), "value");
+    assert!(
+        semantics.required,
+        "every Payload alternative binds `value`"
+    );
+    assert!(!semantics.multiple, "`value` occurs once per alternative");
+    assert_eq!(
+        semantics.target_kinds,
+        vec![number_token.grammar_id(), word_token.grammar_id()],
+        "both alternative target kinds are transported"
+    );
+}
+
+#[test]
+fn test_mandatory_plus_optional_binding_in_one_alternative_stays_required_over_both_kinds() {
+    let document = repeated_binding::parse_document("(1x)").expect("parse");
+    assert_eq!(
+        document.metadata().error_count,
+        0,
+        "mandatory-plus-optional alternative parses: {:?}",
+        document
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>()
+    );
+    let root = kind_named(&document, "Root");
+    assert_eq!(
+        edge_texts_with_field(&root, "item"),
+        vec!["1", "x"],
+        "both occurrences are bound to field `item` in source order"
+    );
+
+    let number = find(&document, |candidate| {
+        candidate.utf8_text().ok() == Some("1") && candidate.child_count() == 0
+    });
+    let word = find(&document, |candidate| {
+        candidate.utf8_text().ok() == Some("x") && candidate.child_count() == 0
+    });
+    let semantics = fact(&document, owner_id(&document, "Root"), "item");
+    assert!(
+        semantics.required,
+        "a mandatory occurrence guarantees presence even with an optional one: {semantics:?}"
+    );
+    assert!(
+        semantics.multiple,
+        "two bindings in one alternative admit multiple children: {semantics:?}"
+    );
+    assert_eq!(
+        semantics.target_kinds,
+        vec![number.grammar_id(), word.grammar_id()],
+        "both bound target kinds are transported"
+    );
+}
