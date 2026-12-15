@@ -69,6 +69,31 @@ mod tests {
     }
 
     #[test]
+    fn c_backend_reports_the_invalid_leaf_before_typed_extraction() {
+        let _language = json();
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                for depth in [2, 4096] {
+                    let text = format!("{}@{}", "[".repeat(depth), "]".repeat(depth));
+                    for errors in [plain::parse(&text).unwrap_err(), checked::parse(&text).unwrap_err()] {
+                        assert_eq!(errors.len(), 1);
+                        let mut error = &errors[0];
+                        while let ParseErrorReason::FailedNode(inner) = &error.reason {
+                            assert_eq!(inner.len(), 1);
+                            error = &inner[0];
+                        }
+                        assert_eq!((error.start, error.end), (depth, depth + 1));
+                        assert!(matches!(&error.reason, ParseErrorReason::UnexpectedToken(token) if token == "@"));
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn c_backend_enforces_the_same_depth_limit() {
         let _language = json();
         std::thread::Builder::new()
