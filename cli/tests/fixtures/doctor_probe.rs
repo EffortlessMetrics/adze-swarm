@@ -12,10 +12,8 @@ static SWALLOW_MARKER: std::sync::OnceLock<std::path::PathBuf> = std::sync::Once
 #[link(name = "kernel32")]
 unsafe extern "system" {
     #[link_name = "SetConsoleCtrlHandler"]
-    fn set_console_handler(
-        handler: Option<unsafe extern "system" fn(u32) -> i32>,
-        add: i32,
-    ) -> i32;
+    fn set_console_handler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32)
+    -> i32;
 }
 
 #[cfg(windows)]

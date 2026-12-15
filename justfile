@@ -10,9 +10,13 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 # PowerShell-launched tools. Keep just recipes usable from a clean Windows shell.
 set windows-shell := ["C:\\Program Files\\Git\\bin\\bash.exe", "-eu", "-o", "pipefail", "-c"]
 
-# Format declared workspace members
+# Check Rust formatting in workspace members, including standalone test fixtures
 fmt:
-    ./scripts/fmt-workspace.sh --check
+    @./scripts/fmt-workspace.sh --check || { code=$?; echo 'For formatting differences, run `just fmt-fix` and review `git diff`.' >&2; exit "$code"; }
+
+# Apply rustfmt to the same files checked by `just fmt`
+fmt-fix:
+    ./scripts/fmt-workspace.sh --emit=files
 
 # Run clippy on core workspace members
 clippy:
@@ -67,20 +71,21 @@ bench-perf:
 snap:
     cargo insta review
 
-# Local supported/release-facing proof. The hosted adze-swarm merge gate is
-# `Rust Small Result`; see .github/CI_LANES.md. Update KNOWN_RED whenever
-# ci-supported command targets change.
+# Update docs/status/KNOWN_RED.md whenever ci-supported targets change.
+# Run formatting, strict Clippy and tests for the seven supported core crates
 ci-supported:
     ./scripts/ci-supported.sh
     @if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then bash scripts/check-proof-receipt-targets.sh; fi
 
-# Candidate product lane for README Stable claims. This is advisory until
-# branch protection explicitly promotes it.
+# List the stable product checks without building or running them
+ci-product-plan:
+    ./scripts/ci-product-stable.sh --dry-run
+
+# Test README Stable claims and the checkout-built CLI journey
 ci-product-stable:
     ./scripts/ci-product-stable.sh
 
-# Broad non-blocking product canaries for Stable, Stabilizing, Advisory, and
-# intentionally excluded surfaces. See docs/status/KNOWN_RED.md.
+# Run the broader advisory checks across support tiers
 ci-product-advisory:
     ./scripts/ci-product.sh
 
@@ -148,9 +153,11 @@ clean-light:
 clean-package crate:
     cargo clean -p {{crate}}
 
+# List registered Git worktrees
 worktree-list:
     ./scripts/cleanup-worktrees.sh list
 
+# Prune stale registrations for missing Git worktrees
 worktree-prune-stale:
     ./scripts/cleanup-worktrees.sh prune-stale
 
