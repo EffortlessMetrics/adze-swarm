@@ -10,6 +10,9 @@ import tempfile
 
 
 SOURCE = """
+pub mod a { pub struct Entry; }
+pub mod b { pub struct Entry; }
+use a::Entry;
 pub struct Token {
     pub position: usize,
     pub name: String,
@@ -18,6 +21,7 @@ pub struct Token {
 }
 impl Token {
     pub fn parse(&self, input: &[u8]) -> bool { !input.is_empty() }
+    pub fn present(&self, _: Entry) {}
     pub const EMPTY: usize = 0;
     fn local(&self) {}
     pub(crate) fn internal(&self) {}
@@ -29,11 +33,13 @@ pub trait Extract {
     type Output;
     const LIMIT: usize = 256;
     fn required(&self) -> Self::Output;
+    fn entry() -> Entry;
     fn provided() -> u8 { 1 }
     #[doc(hidden)] fn private_glue() -> u8 { 1 }
 }
 impl Extract for Token {
     type Output = u8;
+    fn entry() -> Entry { Entry }
     fn required(&self) -> u8 { self.secret }
 }
 pub union Slot { pub byte: u8, marker: u16 }
@@ -114,8 +120,15 @@ def verify(xtask: Path, root: Path) -> None:
     ):
         compare(SOURCE.replace(before, after), change)
     compare(SOURCE.replace("as Alias", "as Renamed"), "reexport adze::Alias", "reexport adze::Renamed")
+    changed_import = SOURCE.replace("use a::Entry;", "use b::Entry;")
+    for path in ("Token::present", "Extract::entry"):
+        compare(changed_import, f"function adze::{path}")
+    alias = (SOURCE.replace("use a::Entry;", "use a::Entry as Local;")
+             .replace("_: Entry", "_: Local").replace("-> Entry", "-> Local")
+             .replace("{ Entry }", "{ Local }"))
+    compare(alias, None)
     compare(SOURCE, None)
-    print("Members, visibility, features, private edit, re-export, five signatures and restoration passed.")
+    print("Members, visibility, features, private edit, re-export, five signatures, import identity and restoration passed.")
 
 
 if __name__ == "__main__":

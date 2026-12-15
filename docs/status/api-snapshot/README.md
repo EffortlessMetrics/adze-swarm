@@ -49,6 +49,11 @@ Rustdoc's `paths` table alone omits many of those members.
 The diff includes struct, union and variant fields, tuple positions, enum
 variants, trait members, inherent methods and associated constants. Method
 lines include the receiver type and constraints from the surrounding impl.
+For a resolved type or trait with a definition in rustdoc's paths table, the
+snapshot uses its definition path. Renaming a private import of that item
+leaves the signature unchanged. Switching to a different item with the same
+short name changes the signature. References without a path table entry
+retain their source spelling.
 Private and hidden items, blanket and trait implementation lists, docs,
 source locations and raw rustdoc item IDs stay outside these lines. The
 JSON envelope remains schema version 1. A baseline written by the old

@@ -276,3 +276,27 @@ fn test_api_snapshot_recursive_reexport_is_emitted_once() {
         vec!["reexport adze::alias -> crate"]
     );
 }
+
+#[test]
+fn test_api_snapshot_type_resolution_tracks_targets_without_id_churn() {
+    use serde_json::json;
+    let signature = |id: u32, spelling: &str, module: &str| {
+        let mut doc = owner_fixture(0);
+        doc["paths"][id.to_string()] = json!({
+            "crate_id": 1, "kind": "struct", "path": ["dep", module, "Item"]
+        });
+        doc["index"]["101"]["inner"]["struct_field"] = json!({
+            "resolved_path": { "id": id, "path": spelling, "args": null }
+        });
+        items_from_rustdoc_json(&doc.to_string()).unwrap().1
+    };
+    let original = signature(301, "Item", "first");
+    assert_eq!(original, signature(409, "LocalAlias", "first"));
+    let changed = signature(301, "Item", "second");
+    assert_ne!(original, changed);
+    assert!(
+        changed
+            .iter()
+            .any(|s| s.starts_with("struct_field adze::S::0 ") && s.contains("dep::second::Item"))
+    );
+}

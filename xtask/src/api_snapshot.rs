@@ -327,7 +327,7 @@ fn item_id(id: &Value) -> Result<String> {
 // ID arrays inside a declaration carry only the child names. We emit
 // their actual signatures separately. Tuple holes preserve the positions
 // of stripped fields. A tuple *type* contains type objects, not item IDs.
-fn canonicalize(value: &Value, index: &Index) -> Result<Value> {
+fn canonicalize(value: &Value, index: &Index, paths: Option<&Index>) -> Result<Value> {
     match value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
@@ -335,7 +335,22 @@ fn canonicalize(value: &Value, index: &Index) -> Result<Value> {
                 if matches!(key.as_str(), "id" | "impls" | "implementations") {
                     continue;
                 }
-                let normalized = if let Some(ids) = v.as_array()
+                // Rustdoc can spell a type through a private import. The
+                // same spelling may resolve to another type, and the same
+                // type may have several local spellings. Resolve the ID to
+                // its definition path before discarding compiler-local IDs.
+                let normalized = if key == "path"
+                    && let Some(id) = map.get("id").filter(|v| !v.is_null())
+                    && let Some(paths) = paths
+                    && let Some(info) = paths.get(&item_id(id)?)
+                {
+                    let segments: Vec<&str> = Deserialize::deserialize(&info["path"])
+                        .context("invalid resolved rustdoc definition path")?;
+                    if segments.is_empty() {
+                        bail!("empty resolved rustdoc definition path");
+                    }
+                    Value::String(segments.join("::"))
+                } else if let Some(ids) = v.as_array()
                     && (matches!(
                         key.as_str(),
                         "items" | "variants" | "fields" | "associated_items"
@@ -360,7 +375,7 @@ fn canonicalize(value: &Value, index: &Index) -> Result<Value> {
                     }
                     Value::Array(names)
                 } else {
-                    canonicalize(v, index)?
+                    canonicalize(v, index, paths)?
                 };
                 out.insert(key.clone(), normalized);
             }
@@ -368,7 +383,7 @@ fn canonicalize(value: &Value, index: &Index) -> Result<Value> {
         }
         Value::Array(a) => a
             .iter()
-            .map(|v| canonicalize(v, index))
+            .map(|v| canonicalize(v, index, paths))
             .collect::<Result<_>>()
             .map(Value::Array),
         other => Ok(other.clone()),
@@ -377,6 +392,7 @@ fn canonicalize(value: &Value, index: &Index) -> Result<Value> {
 
 struct Surface<'a> {
     index: &'a Index,
+    paths: Option<&'a Index>,
     recorded: HashSet<(String, String)>,
     lines: BTreeSet<String>,
 }
@@ -391,7 +407,7 @@ impl Surface<'_> {
         let inner = &self.index[id]["inner"];
         let kind = kind_of(inner)?;
         let data = &inner[kind];
-        let mut signature = canonicalize(inner, self.index)?;
+        let mut signature = canonicalize(inner, self.index, self.paths)?;
         if let Some(scope) = scope {
             // Distinguish methods on specialized receivers and changes to
             // the bounds required by their enclosing impl.
@@ -400,6 +416,7 @@ impl Surface<'_> {
                     "for":scope["for"], "generics":scope["generics"]
                 }),
                 self.index,
+                self.paths,
             )?;
         }
         self.lines.insert(format!("{kind} {path} {signature}"));
@@ -588,6 +605,7 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
     // signature wins if rustdoc also supplies a paths entry for it.
     let mut surface = Surface {
         index,
+        paths: doc["paths"].as_object(),
         recorded: HashSet::new(),
         lines: items,
     };
