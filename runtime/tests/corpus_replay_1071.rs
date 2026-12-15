@@ -1,4 +1,6 @@
-//! #1071 bounded corpus replay: lexer / GLR parser / document routes.
+//! #1071 bounded corpus replay. Lexer, fixed-token GLR and ParserV4 keep
+//! independent controls. With GLR and runtime-e2e, the same files also
+//! exercise generated LR and streaming GLR through both public entry points.
 //!
 //! Seeds are persisted under `tests/corpus_1071/` (seed persistence). Each
 //! executed case keeps its identity (file name + FNV-1a digest of the exact
@@ -16,7 +18,11 @@ use adze::{
     glr_parser::GLRParser,
     parser_v4::Parser as CoreParser,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{io::Read, path::PathBuf, sync::Arc};
+
+#[cfg(all(feature = "glr", feature = "runtime-e2e"))]
+#[path = "support/generated_corpus.rs"]
+mod generated;
 
 const MAX_INPUT: usize = 4096;
 
@@ -50,6 +56,7 @@ impl Seed {
 #[derive(Debug, PartialEq, Eq)]
 enum LoadError {
     EmptyCorpus,
+    Oversize(String),
     Io(String),
 }
 
@@ -58,12 +65,22 @@ fn load_corpus(dir: &std::path::Path) -> Result<Vec<Seed>, LoadError> {
     let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io(e.to_string()))?;
     for e in entries {
         let e = e.map_err(|x| LoadError::Io(x.to_string()))?;
-        let p = e.path();
-        if p.is_file() {
-            seeds.push(Seed {
-                name: p.file_name().unwrap().to_string_lossy().into_owned(),
-                bytes: std::fs::read(&p).map_err(|x| LoadError::Io(x.to_string()))?,
-            });
+        if e.file_type()
+            .map_err(|x| LoadError::Io(x.to_string()))?
+            .is_file()
+        {
+            let name = e
+                .file_name()
+                .into_string()
+                .map_err(|name| LoadError::Io(format!("invalid seed name {name:?}")))?;
+            let mut bytes = Vec::new();
+            std::fs::File::open(e.path())
+                .and_then(|f| f.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|x| LoadError::Io(x.to_string()))?;
+            if bytes.len() > MAX_INPUT {
+                return Err(LoadError::Oversize(name));
+            }
+            seeds.push(Seed { name, bytes });
         }
     }
     seeds.sort_by(|a, b| a.name.cmp(&b.name));
@@ -71,6 +88,33 @@ fn load_corpus(dir: &std::path::Path) -> Result<Vec<Seed>, LoadError> {
         return Err(LoadError::EmptyCorpus);
     }
     Ok(seeds)
+}
+
+/// Pin every original, including the exact whitespace, NUL count and invalid
+/// bytes. Neither dropping a file nor replacing it with another valid seed is
+/// a qualifying replay. Keep expectations separate from the files under test.
+fn original_corpus() -> Vec<Seed> {
+    let expected: &[(&str, &[u8])] = &[
+        ("01_valid_expr.txt", b"1-2*3"),
+        ("02_empty.txt", b""),
+        ("03_whitespace.txt", b"  \t\n "),
+        ("04_nul.txt", b"1+2\0"),
+        ("05_multibyte.txt", "é+1".as_bytes()),
+        ("06_malformed.txt", b"1++"),
+        ("07_repeated_mul.txt", b"1*2*3"),
+        ("08_trailing_nul.txt", b"1+2\0\0"),
+        ("09_eof_partial.txt", b"1+"),
+        ("10_ident.txt", b"foo+bar"),
+        ("11_invalid_bytes.bin", b"1+\xff\xfe"),
+        ("12_nested_parens.txt", b"((1+2)*3)"),
+    ];
+    let seeds = load_corpus(&corpus_dir()).expect("persisted corpus must load");
+    assert_eq!(seeds.len(), expected.len(), "original seed inventory");
+    for (seed, &(name, bytes)) in seeds.iter().zip(expected) {
+        assert_eq!(seed.name, name);
+        assert_eq!(seed.bytes, bytes, "{name}: original bytes");
+    }
+    seeds
 }
 
 // --- GLR fixture grammar (mirrors runtime/fuzz fuzz_glr_parser) ---
@@ -330,8 +374,7 @@ fn receipt_line(seed: &Seed, route: &str, outcome: &Outcome) -> String {
 
 #[test]
 fn corpus_replay_all_routes_clean_with_counts() {
-    let seeds = load_corpus(&corpus_dir()).expect("persisted corpus must load");
-    assert!(seeds.len() >= 10, "corpus too small: {}", seeds.len());
+    let seeds = original_corpus();
     let grammar = glr_grammar();
     let table = parse_table(&grammar);
     let (mut lex, mut parse, mut doc, mut unsupported, mut bounded) = (0, 0, 0, 0, 0);
@@ -434,10 +477,7 @@ fn corpus_replay_all_routes_clean_with_counts() {
             }
         }
     }
-    assert!(
-        lex > 0 && parse > 0 && doc > 0,
-        "nonzero execution: lex={lex} parse={parse} doc={doc}"
-    );
+    assert_eq!((lex, parse, doc), (11, 11, 11));
     assert_eq!(
         unsupported, 1,
         "exactly the .bin seed is unsupported-bytes, got {unsupported}"
@@ -451,7 +491,7 @@ fn corpus_replay_all_routes_clean_with_counts() {
 
 #[test]
 fn seed_persistence_and_failure_replay_from_receipt() {
-    let seeds = load_corpus(&corpus_dir()).unwrap();
+    let seeds = original_corpus();
     let grammar = glr_grammar();
     let table = parse_table(&grammar);
     // Persist receipt (seed persistence) then replay from it alone.
@@ -510,6 +550,14 @@ fn seed_persistence_and_failure_replay_from_receipt() {
         name: "big".into(),
         bytes: vec![b'1'; MAX_INPUT + 1],
     };
+    let path = empty.path().join(&big.name);
+    std::fs::write(&path, &big.bytes[..MAX_INPUT]).unwrap();
+    assert_eq!(load_corpus(empty.path()).unwrap()[0].bytes.len(), MAX_INPUT);
+    std::fs::write(&path, &big.bytes).unwrap();
+    assert_eq!(
+        load_corpus(empty.path()),
+        Err(LoadError::Oversize(big.name.clone()))
+    );
     assert_eq!(
         run_seed(&big, &grammar, &table),
         vec![("bounded".to_string(), Outcome::BoundedSkipped)]
@@ -568,7 +616,13 @@ fn independent_checker_rejects_corrupted_ranges() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+    #![proptest_config(proptest::test_runner::Config {
+        cases: 32,
+        failure_persistence: Some(Box::new(
+            proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+        )),
+        ..proptest::test_runner::Config::default()
+    })]
     #[test]
     fn mutated_valid_seeds_never_panic_and_replay_deterministically(
         seed_idx in 0usize..3,

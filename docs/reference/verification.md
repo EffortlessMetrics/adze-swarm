@@ -67,6 +67,70 @@ on the [merge group](queue-admission.md).
 | API inventory | Change a signature to a same-named type from a different module. Then rename only its private import. Only the first edit should change the public signature. |
 | Runner cleanup | After the command returns, can a descendant still hold a file or pipe? Check promptly on the affected OS. Preserve timing and load when a repeat passes. |
 
+## Replay the generated parsers
+
+To check [#1071](https://github.com/EffortlessMetrics/adze-swarm/issues/1071)
+on Linux, use a clean checkout, Python 3.11 or newer, GNU `timeout` and
+util-linux `prlimit`. From the repository root, run the
+[bounded replay](../../fuzz/replay_generated.py) in a new directory.
+
+```sh
+work=$(mktemp -d) || exit 1
+export CARGO_TARGET_DIR="$work/target" CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+python3 fuzz/replay_generated.py "$work/receipt"
+```
+
+Add `--offline` with a warm Cargo cache. Keep `replay.log` and
+`build.jsonl` together. They identify the revision, working changes,
+compiler, locked dependencies, build profile, features, executables,
+corpus digest, commands and outcomes. The runner checks Cargo's selected
+artifacts and requires five distinct executable paths and SHA-256 digests.
+Three suites each have six tests, so a repeated executable could pass the
+count check twice. It uses the [required-test guard](../../scripts/run-required-test.py)
+for each complete suite. Check for a zero exit and the final
+`complete suites=5 passed=34` line. A timeout, cancellation, missing target,
+failed initialization, crash or truncated run cannot establish a pass.
+
+| Target | Tests | Evidence |
+| --- | ---: | --- |
+| `corpus_replay_1071` | 6 | Twelve [original files](../../runtime/tests/corpus_1071), 32 property cases with seed 1071, generated and fixed-token controls |
+| `streaming_replay_invariants` | 9 | Batch boundaries, actual streaming driver, malformed input, EOF and multiparse selection |
+| `reliability_campaign` | 6 | 39 rows, ten observations per row, typed values, document structure, points, fields, optional and repeated elements |
+| `reliability_streaming_glr` | 7 | Dispatch, ambiguous growth, parser reuse after failure and constructed aliases with matching and distinct visible IDs |
+| `reliability_bounded_nesting` | 6 | Typed depth 256, refusal above it, flat documents through depth 4096 and drop |
+
+For the [generated controls](../../runtime/tests/support/generated_corpus.rs),
+look for 11 rows each on arithmetic LR and conflicted streaming GLR.
+The first generated GLR document changes the process route marker from
+unset to `StreamingDriver`. For `1*2*3`, LR groups the first two numbers and
+the streaming grammar selects the right-nested alternative. Both typed
+entry points must return the expected value for their grammar.
+`11_invalid_bytes.bin` counts once as unsupported by both string APIs.
+Only the byte parser receives those bytes. The legacy fixed-token route
+and the [root fuzz replay](../../fuzz/replay.py) have separate coverage.
+
+Each original file is limited to 4096 bytes. The separate nesting test
+constructs up to 8193 bytes. The build has 20 minutes. Each single-threaded
+test executable shares a 20-second deadline across its cases and a 1 GiB
+address-space limit. The full test phase has 120 seconds. GNU `timeout`
+normally reports exit 124 when it stops a suite. The streaming
+driver's explicit 1024-stack refusal on 12 and 16 operands is a checked
+parser result. A bare driver returning a partial root on truncated input
+still requires the generated parser to reject it.
+
+To isolate the original inputs for debugging, run the following Rust test.
+This focused command omits the Linux watchdog and the other four suites.
+
+```sh
+cargo test --locked -p adze --features pure-rust,glr,runtime-e2e,ts-compat \
+  --test corpus_replay_1071 -- generated::original_bytes_reach_generated_engines_and_documents --exact --nocapture
+```
+
+Check the recipe itself with `python3 -m unittest fuzz.test_replay_generated`.
+The fixed replay gives local evidence for these cases. It makes no claim
+about coverage-guided fuzzing or reusable streaming driver instances.
+
 ## Check an install receipt
 
 Begin with a clean candidate. Inspect the version and order in the
