@@ -12,7 +12,8 @@ cd "$(git rev-parse --show-toplevel)"
 out="$PWD/target/cargo-allow"
 if [[ "$#" == 0 ]]; then
   # A failed bootstrap must not leave a previous successful graph for upload.
-  rm -f "$out/spec-graph.json" "$out/spec-graph-worklist.json"
+  rm -f "$out/spec-graph.json" "$out/spec-graph-worklist.json" \
+    "$out/doctor.txt" "$out/spec-system.json" "$out/spec-system.md" "$out/spec-system-worklist.json"
 fi
 # Check before every dispatch and keep explain JSON clean on stdout.
 python3 scripts/spec_system_ledger.py >&2
@@ -71,5 +72,9 @@ for format in json markdown; do
   "$tool" check --profile spec-system --mode audit --format "$format" --output "$out/spec-system.$suffix"
 done
 "$tool" worklist --profile spec-system --format json --output "$out/spec-system-worklist.json"
-python3 scripts/spec_system_ledger.py --reports "$out"
-"${graph[@]}"
+# Keep both reports when one inventory fails. Neither result can turn the
+# other into a successful run.
+status=0
+python3 scripts/spec_system_ledger.py --reports "$out" || status=$?
+"${graph[@]}" || status=$?
+exit "$status"

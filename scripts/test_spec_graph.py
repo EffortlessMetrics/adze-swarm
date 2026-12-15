@@ -116,6 +116,38 @@ class PinnedGraph(unittest.TestCase):
         requirements = self.actual["spec_graph"]["requirements"]
         self.assertIn("ADZE-SPEC-0003#canonical-parse-product", [r["id"] for r in requirements])
 
+    def test_real_pilots_share_a_requirement_without_promoting_it(self):
+        name = "ADZE-SPEC-0003#canonical-parse-product"
+        report, work = graph.inspect(ROOT, ROOT / graph.ADAPTER, self.revision)
+        self.assertFalse(report["findings"])
+        pilots = {"adze.slice.870.query-captures.v1", "adze.slice.875.typed-diagnostics.v1"}
+        view = graph.explain(report, name)
+        self.assertEqual([name], [r["id"] for r in view["requirements"]])
+        self.assertTrue(pilots <= {s["id"] for s in view["slices"]})
+        for identity in pilots:
+            [item] = graph.explain(report, identity)["slices"]
+            self.assertEqual(identity, item["id"])
+            self.assertTrue((ROOT / item["path"]).is_file())
+            self.assertEqual("unchanged", item["support_claim"]["state"])
+        [row] = [w for w in work["work_items"] if w["requirement_id"] == name]
+        self.assertEqual("implementation_outstanding", row["kind"])
+        self.assertTrue(pilots <= set(row["slice_ids"]))
+
+    def test_template_parses_and_requires_distinct_ownership(self):
+        # Validate the published example with the real ledger, away from
+        # its matching pilot. Copying it unchanged into the live tree would
+        # duplicate a real owner.
+        shutil.copytree(ROOT / "docs/specs", self.root / "docs/specs", dirs_exist_ok=True)
+        shutil.copyfile(ROOT / graph.OUTPUT, self.root / graph.OUTPUT)
+        self.doc.unlink()
+        self.second.unlink()
+        shutil.copyfile(ROOT / "docs/templates/implementation-slice.toml", self.first)
+        report, _ = self.scan()
+        self.assertFalse(report["findings"])
+        self.assertEqual(1, report["summary"]["slices"])
+        shutil.copyfile(self.first, self.second)
+        self.reject("seam_overlap")
+
     def test_disjoint_owners_with_shared_path_and_unreferenced_requirement(self):
         # One pilot can forbid the other's owned surface.
         self.first.write_text(self.left.replace("policy/release-graph.toml", "runtime/src/diagnostic.rs"))

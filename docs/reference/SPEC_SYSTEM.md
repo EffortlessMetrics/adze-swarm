@@ -56,11 +56,58 @@ spec and ADR distinctions. A needed decision packet can be prepared without
 claiming its recommendation has been accepted. Runtime changes cite their actual
 accepted behavior owner; issue prose does not overrule a conflicting accepted ADR.
 
-Until #918's structural slice format lands, carry equivalent scope, requirements
-and seam information in PR prose. The pinned contract already parses schema-v2
-slices under `.allow/spec-system/slices/`; Adze has no slice files yet. Do not
-wait for the entire governance migration
-to begin an otherwise specified, independently testable product repair.
+### Scope a change with an implementation slice
+
+For a behavior change, find the issue and a [qualified requirement](#selected-010-requirements).
+Reuse a matching slice or copy the [template](../templates/implementation-slice.toml)
+to `.allow/spec-system/slices/adze-<issue>-<slug>-v1.toml`. The template uses
+real example values. Replace its identity, paths and obligations before
+running the checker. Reference the slice in the PR. A spelling, formatting
+or link fix that changes no contract can describe its scope in the PR alone.
+Use `spec_or_policy_change` for a slice that changes only a contract or
+policy and `behavior_change` for implementation work.
+
+1. Match `source_issue` to the number in `id`. Give the slice a generation,
+   a bounded claim, explicit exclusions and conditions for revisiting it.
+   Link each `requirement_delta` to an accepted ID and its exact generation.
+   Use one of those IDs as `design_reference`. A change in a requirement's
+   meaning calls for reviewing every dependent slice.
+2. Use repository-relative file or directory names with forward slashes.
+   An owned path includes its descendants. Declare a shared interface as
+   shared in both slices and coordinate the edits and combined tests.
+   A forbidden path marks what this slice must leave alone. It can belong
+   to another slice. Avoid globs, symlinks, dot components and overlapping
+   declarations inside a slice.
+3. Compare the actual diff with the paths. The checker detects conflicting
+   declarations, including case variants and parent directories. It does
+   not decide whether every changed line belongs to the work. Record that
+   judgment in review. Keep branch, worker, queue and CI state in GitHub.
+4. Run the checks below. Inspect repair findings before counting obligations.
+   An unreferenced requirement can remain outstanding. Two slices can link
+   the same requirement without owning the same files.
+
+For example, [query captures](../../.allow/spec-system/slices/adze-870-query-captures-v1.toml)
+and [typed diagnostics](../../.allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml)
+both depend on `ADZE-SPEC-0003#canonical-parse-product`. Their tests live in
+different files. Both use the document and runtime interfaces. The following
+commands should return both slice IDs for the requirement, then only the
+query slice and its requirements.
+
+```bash
+scripts/spec-system.sh explain 'ADZE-SPEC-0003#canonical-parse-product'
+scripts/spec-system.sh explain adze.slice.870.query-captures.v1
+```
+
+**Closeout.** The pilot accepts only `outstanding` implementation and evidence
+with `unchanged` support. The pinned library checks the presence of a receipt
+reference but cannot confirm its contents. Record landed behavior in the
+owning issue or closeout, attach verified execution evidence for the actual
+source and configuration, then review any support change separately against
+the [support ledger](../status/SUPPORT_TIERS.md). A support promotion needs
+all three decisions. Do not encode completion or promotion in a slice until
+a checker can validate those claims. When the scope closes, link the
+reviewed closeout and remove the pilot in a follow-up. Keep the requirement
+in its owning spec. New work can then reuse the paths.
 
 ## Current-v2 bootstrap (#916)
 
@@ -80,6 +127,7 @@ profile yet: no workflow or `just` recipe invokes `scripts/spec-system.sh`, and
 python3 scripts/test_spec_system_ledger.py
 scripts/spec-system.sh
 scripts/spec-system.sh explain ADZE-SPEC-0011
+python3 scripts/test_spec_graph.py
 cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
 cargo run -q --locked -p xtask -- check-active-goal --mode blocking
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking
@@ -126,6 +174,31 @@ revision in an empty temporary directory on 2026-12-12. It exited 0 and
 wrote no files. The repository has adopted the layout with Adze-specific
 [templates](../templates/) and a current-v2 profile. Preserve the existing
 profile when updating the tool.
+
+### Read the two graph reports
+
+The standalone pinned command checks Adze's artifact ledger and support
+table. It does not discover Adze requirements or implementation slices.
+The wrapper also links a small [adapter](../../scripts/spec_graph.rs) to
+the `allow_policy` library and the matching `serde_json` from that same
+locked build. The library parses each declaration, compiles the graph and
+checks promotion conditions. Adze supplies registered spec identities and
+checks path ownership, requirement links and the pilot claim limits.
+
+The adapter reads the working tree, including uncommitted edits. Under
+`target/cargo-allow/`, `spec-graph.json` records the inputs, content digests,
+declarations, edges and findings. `spec-graph-worklist.json` contains
+repairs if validation failed. Otherwise it distinguishes requirements with
+outstanding implementation from those without a slice. A clean graph can
+have open work. The digest identifies these inputs only. For a receipt,
+also record the clean source commit and tree.
+
+Use `scripts/spec-system.sh explain ADZE-SPEC-0003` to inspect the original
+artifact fields and the attached `spec_graph`. For qualified requirements
+and slice IDs the wrapper returns the relevant declarations directly.
+A failure in either inventory makes the full check fail even if the other
+report is complete. If bootstrap fails, check the command status and logs
+before reading output. The graph does not execute runtime proof commands.
 
 ### Registering an artifact
 
