@@ -107,6 +107,8 @@ env:
     xtask/src/local_registry_installed_image.rs
     xtask/src/local_release_archive.py
     xtask/src/local_release_install.rs
+    xtask/src/local_release_predicates.rs
+    xtask/src/local_release_predicates_tests.rs
     xtask/src/local_release_receipt.rs
     xtask/src/local_release_capture.rs
     xtask/src/local_release_command.rs
@@ -118,6 +120,7 @@ env:
     samples/downstream-demo/**
     scripts/ci-product.sh
     scripts/ci-product-stable.sh
+    scripts/check_local_release_predicates.py
     scripts/lib/required-test-output.sh
     scripts/test_required_test_output.py
     scripts/run-required-test.py
@@ -410,6 +413,7 @@ jobs:
               'test local_registry::starter::tests::bounds::test_capture_keeps_both_the_limit_and_recording_failure ... ok'
               'test local_registry::starter::tests::bounds::test_capture_records_cancellation_before_relay ... ok'
               'test local_registry::starter::tests::test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok'
+              'test local_registry::tests::test_starter_rejects_an_unrelated_registry_before_journaling ... ok'
               'test local_registry::provenance::tests::staged_install_handoff_uses_fresh_home_and_verified_index ... ok'
               'test local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image ... ok'
               'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
@@ -435,6 +439,8 @@ jobs:
           require_linux_capture "$release_output"
           run_release_contract 'local release planning' cargo test --locked -p xtask --bin xtask local_release_install:: -- --nocapture
           run_release_contract 'local release receipt boundaries' cargo test --locked -p xtask --bin xtask local_release_receipt:: -- --nocapture
+          run_release_contract 'package-first qualification predicates' cargo test --locked -p xtask --bin xtask local_release_predicates::tests:: -- --format pretty --test-threads=1
+          python3 scripts/check_local_release_predicates.py <<< "$release_output"
           run_release_contract 'Linux release command journal data' cargo test --locked -p xtask --test local_release_command_contract -- --nocapture
 
       - name: Qualify executed-proof negative controls
@@ -714,6 +720,14 @@ jobs:
 
       - name: Qualify Windows doctor report
         run: python scripts/run-required-test.py --label "Windows doctor_report" --expected-tests 12 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_report -- --format pretty --test-threads=1
+
+      - name: Qualify Windows package-first predicates
+        shell: pwsh
+        run: |
+          python scripts/run-required-test.py --label "Windows package-first qualification predicates" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask local_release_predicates::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable predicateOutput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $predicateOutput | python scripts/check_local_release_predicates.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   product-proof-result:
     timeout-minutes: 5
