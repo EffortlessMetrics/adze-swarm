@@ -25,7 +25,9 @@ impl<'ast> Visit<'ast> for Comments {
             // Only remove the conventional space after ///. Additional
             // spaces and empty lines carry meaning in Markdown.
             let line = text.value();
-            let is_comment = attr.pound_token.spans[0]
+            let is_comment = attr
+                .pound_token
+                .span
                 .source_text()
                 .is_some_and(|source| source.starts_with("//"));
             self.0.push_str(if is_comment {
