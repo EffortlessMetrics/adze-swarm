@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+mod verify;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Profile {
     ProductSmoke,
@@ -53,7 +55,7 @@ pub const MANIFEST: &[ManifestCase] = &[
     ManifestCase {
         surface: "parse",
         fixture: "arithmetic/{small,medium,large}.expr",
-        command: "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+        command: "cargo run -q --locked --release -p adze-benchmarks --bin perf_runner",
         oracle: "parse ok + parse_document ok + zero diagnostics (runner, before timing)",
         claim_boundary: "advisory median only; no throughput guarantee",
         status: "measured",
@@ -61,7 +63,7 @@ pub const MANIFEST: &[ManifestCase] = &[
     ManifestCase {
         surface: "parse_document",
         fixture: "arithmetic/{small,medium,large}.expr",
-        command: "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+        command: "cargo run -q --locked --release -p adze-benchmarks --bin perf_runner",
         oracle: "same as parse, plus JSON schema+tree present",
         claim_boundary: "advisory median only",
         status: "measured",
@@ -69,7 +71,7 @@ pub const MANIFEST: &[ManifestCase] = &[
     ManifestCase {
         surface: "typed_ast_projection",
         fixture: "arithmetic/{small,medium,large}.expr (prebuilt document)",
-        command: "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+        command: "cargo run -q --locked --release -p adze-benchmarks --bin perf_runner",
         oracle: "document.ast::<Expression>() ok before timing",
         claim_boundary: "advisory median only",
         status: "measured",
@@ -77,7 +79,7 @@ pub const MANIFEST: &[ManifestCase] = &[
     ManifestCase {
         surface: "json_projection",
         fixture: "arithmetic/{small,medium,large}.expr (prebuilt document)",
-        command: "cargo run -q --release -p adze-benchmarks --bin perf_runner",
+        command: "cargo run -q --locked --release -p adze-benchmarks --bin perf_runner",
         oracle: "to_json_value() carries schema+tree before timing",
         claim_boundary: "advisory median only; schema correctness proven elsewhere",
         status: "measured",
@@ -85,8 +87,8 @@ pub const MANIFEST: &[ManifestCase] = &[
     ManifestCase {
         surface: "cli_starter",
         fixture: "adze --version process spawn (release binary)",
-        command: "xtask perf-receipt --run (spawns target/release/adze)",
-        oracle: "exit 0 and non-empty version output on every spawn",
+        command: "xtask perf-receipt --run (spawns the CLI emitted by Cargo)",
+        oracle: "exit 0 and exact manifest version on every spawn",
         claim_boundary: "process-start wall time only; cold=first spawn after build, warm=later spawns; no install/cold-cache claim",
         status: "measured",
     },
@@ -232,19 +234,28 @@ fn print_product_smoke() {
     println!("- no release-blocking regression threshold");
 }
 
-fn run_command(program: &str, args: &[&str]) -> Result<std::process::Output> {
+fn run_command(
+    program: impl AsRef<std::ffi::OsStr>,
+    args: &[&str],
+) -> Result<std::process::Output> {
+    let program = program.as_ref();
     Command::new(program)
         .args(args)
         .output()
-        .with_context(|| format!("failed to spawn {program} {args:?}"))
+        .with_context(|| format!("failed to spawn {program:?} {args:?}"))
 }
 
-fn command_stdout(program: &str, args: &[&str]) -> String {
-    run_command(program, args)
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|| "unknown".to_owned())
+fn command_stdout(program: &str, args: &[&str]) -> Result<String> {
+    let output = run_command(program, args)?;
+    if !output.status.success() {
+        bail!(
+            "{program} {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?
+        .trim_end_matches(['\n', '\r'])
+        .to_owned())
 }
 
 /// Fixture facts the oracle asserts, captured from its stderr so a receipt
@@ -258,7 +269,7 @@ fn oracle_fact_lines(stderr: &str) -> Vec<String> {
 }
 
 /// Tracked-path modifications from `git status --porcelain
-/// --untracked-files=no`; the `unknown` sentinel means git itself failed.
+/// --untracked-files=no`. Command failures are rejected before parsing.
 fn tracked_dirty_status(porcelain: &str) -> Vec<String> {
     porcelain
         .lines()
@@ -280,22 +291,23 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn run_measurement(opts: &RunOptions) -> Result<()> {
     // 1. Correctness oracle before timing (SPEC-0014 B1): faster wrong
     //    output must not produce a receipt.
-    let oracle = run_command(
-        "cargo",
-        &[
-            "test",
-            "-q",
-            "--locked",
-            "-p",
-            "adze-benchmarks",
-            "--test",
-            "verify_fixture_parsing",
-            "verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar",
-            "--",
-            "--exact",
-            "--nocapture",
-        ],
-    )?;
+    let source = verify::source()?;
+    let oracle_args = [
+        "test",
+        "--locked",
+        "--release",
+        "-p",
+        "adze-benchmarks",
+        "--test",
+        "verify_fixture_parsing",
+        verify::ORACLE,
+        "--",
+        "--exact",
+        "--nocapture",
+        "--format=pretty",
+        "--color=never",
+    ];
+    let oracle = run_command("cargo", &oracle_args)?;
     if !oracle.status.success() {
         bail!(
             "correctness oracle failed (exit {:?}); refusing to time\n{}",
@@ -304,7 +316,8 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         );
     }
     let oracle_facts = oracle_fact_lines(&String::from_utf8_lossy(&oracle.stderr));
-    println!("oracle: verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar ok");
+    let fixtures = verify::oracle(&oracle.stdout, &oracle_facts)?;
+    println!("oracle: {} ok", verify::ORACLE);
 
     // 2. Product-path timing via the correctness-first runner (release).
     let runner = run_command(
@@ -334,21 +347,16 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     }
     let runner_json: serde_json::Value = serde_json::from_slice(&runner.stdout)
         .context("perf_runner did not emit one JSON object on stdout")?;
-    let mut cases = runner_json
-        .get("cases")
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-    if cases.as_array().is_none_or(|a| a.is_empty()) {
-        bail!("perf_runner emitted zero cases; refusing empty receipt");
-    }
+    let mut cases = verify::cases(&runner_json, &fixtures, opts)?.to_vec();
 
-    // 3. CLI starter: cold = first spawn of the release binary after build,
-    //    warm = median of the next 3 spawns. Build itself is not timed.
+    // 3. Keep the first spawn separate from the next three. Cargo freshness
+    //    distinguishes a reused artifact without assuming a cold OS cache.
     let build = run_command(
         "cargo",
         &[
             "build",
             "-q",
+            "--message-format=json-render-diagnostics",
             "--locked",
             "--release",
             "-p",
@@ -363,58 +371,44 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             String::from_utf8_lossy(&build.stderr)
         );
     }
-    let exe_name = if cfg!(windows) { "adze.exe" } else { "adze" };
-    let exe = Path::new("target/release").join(exe_name);
-    if !exe.exists() {
-        bail!("CLI binary not found at {}", exe.display());
-    }
-    let spawn_once = || -> Result<(u64, String)> {
+    let (exe, cargo_fresh, version_line) = verify::cli_image(&build.stdout)?;
+    let spawn_once = || -> Result<u64> {
         let start = Instant::now();
-        let out = run_command(exe.to_str().context("non-UTF8 exe path")?, &["--version"])?;
+        let out = run_command(&exe, &["--version"])?;
         let ns = start.elapsed().as_nanos() as u64;
-        if !out.status.success() || out.stdout.is_empty() {
-            bail!("CLI starter spawn failed or empty --version output");
+        if !out.status.success() || std::str::from_utf8(&out.stdout)?.trim() != version_line {
+            bail!("CLI starter must report {version_line}");
         }
-        Ok((ns, String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+        Ok(ns)
     };
-    let (cold_ns, version_line) = spawn_once()?;
+    let cold_ns = spawn_once()?;
     let mut warm = Vec::new();
     for _ in 0..3 {
-        warm.push(spawn_once()?.0);
+        warm.push(spawn_once()?);
     }
     warm.sort_unstable();
     let warm_median_ns = warm[warm.len() / 2];
-    if let Some(arr) = cases.as_array_mut() {
-        arr.push(serde_json::json!({
-            "surface": "cli_starter",
-            "fixture": "adze --version (release binary spawn)",
-            "fixture_bytes": null, "fixture_sha256": null,
-            "oracle": "every spawn exits 0 with non-empty --version output",
-            "cli_version_output": version_line,
-            "timing": {"cold_first_spawn_ns": cold_ns, "warm_median_ns": warm_median_ns, "warm_samples": 3}
-        }));
-    }
+    // Do not warm the file cache by hashing the image before its first spawn.
+    cases.push(serde_json::json!({
+        "surface": "cli_starter",
+        "fixture": "adze --version (release binary spawn)",
+        "fixture_bytes": null, "fixture_sha256": null,
+        "oracle": "every spawn exits 0 with the expected CLI version",
+        "cli_sha256": sha256_hex(&std::fs::read(&exe)?),
+        "cargo_fresh": cargo_fresh,
+        "cli_version_output": version_line,
+        "timing": {"cold_first_spawn_ns": cold_ns, "warm_median_ns": warm_median_ns, "warm_samples": 3}
+    }));
 
-    // 4. Assemble receipt with environment + manifest + limitations.
-    //    Source identity is recorded exactly: commit, tree, tracked
-    //    modifications and lockfile. A receipt that names a commit while the
-    //    measured tree differed from it would be misattributed evidence. The
-    //    top-level `commit` is kept for schema-1 readers.
-    let commit = command_stdout("git", &["rev-parse", "HEAD"]);
-    let tree = command_stdout("git", &["rev-parse", "HEAD^{tree}"]);
-    let tracked_dirty_status = tracked_dirty_status(&command_stdout(
-        "git",
-        &["status", "--porcelain", "--untracked-files=no"],
-    ));
-    if !tracked_dirty_status.is_empty() {
+    // 4. Preserve the schema-1 commit field and refuse source drift.
+    if source != verify::source()? {
+        bail!("source identity changed during performance measurement");
+    }
+    if source["tracked_dirty"] == true {
         println!(
             "warning: tracked modifications present; receipt records them as source.tracked_dirty"
         );
     }
-
-    let cargo_lock_sha256 = std::fs::read("Cargo.lock")
-        .map(|bytes| sha256_hex(&bytes))
-        .unwrap_or_else(|_| "unknown".to_owned());
     let cpu = std::env::var("PROCESSOR_IDENTIFIER")
         .or_else(|_| {
             std::fs::read_to_string("/proc/cpuinfo").map(|c| {
@@ -431,26 +425,20 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
         "issue": 869,
         "status": "advisory",
         "blocking": false,
-        "commit": commit,
-        "source": {
-            "commit": commit,
-            "tree": tree,
-            "tracked_dirty": !tracked_dirty_status.is_empty(),
-            "tracked_dirty_status": tracked_dirty_status,
-            "cargo_lock_sha256": cargo_lock_sha256,
-        },
+        "commit": source["commit"],
+        "source": source,
         "runner_class": opts.runner_class,
         "environment": {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "cpu": cpu,
-            "rustc": command_stdout("rustc", &["--version"]),
-            "cargo": command_stdout("cargo", &["--version"]),
+            "rustc": command_stdout("rustc", &["--version"])?,
+            "cargo": command_stdout("cargo", &["--version"])?,
             "profile": "release",
             "features": "adze-benchmarks defaults (adze pure-rust, serialization); adze-cli defaults",
         },
         "settings": {"warmup": opts.warmup, "iterations": opts.iterations},
-        "oracle_command": "cargo test -q --locked -p adze-benchmarks --test verify_fixture_parsing verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar -- --exact --nocapture",
+        "oracle_command": format!("cargo {}", oracle_args.join(" ")),
         "oracle_result": "pass (before timing)",
         "oracle_facts": oracle_facts,
         "cases": cases,
