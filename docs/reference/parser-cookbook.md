@@ -13,15 +13,17 @@ to get a typed value from it.
 
 | Task | Recipe | Proof test |
 | --- | --- | --- |
-| Parse to a typed value with precedence | Arithmetic With Precedence | `cookbook_typed_parser_recipes_cover_common_grammar_shapes` |
+| Parse to a typed value with precedence | [Arithmetic With Precedence](#arithmetic-with-precedence) | `cookbook_typed_parser_recipes_cover_common_grammar_shapes` |
 | Read an optional flag, comment lines and an empty list | [Settings](#settings-with-optional-fields-and-lists) | `config_tests::cookbook_config_*` and the `config` example |
 | Read multiple identifiers in order | [Lists](#list-shape) | `cookbook_csv_multi_item_row_is_exact` and `test_delimited_nonempty_repetition_exact_values` |
+| Match keywords and identifiers | [Word boundaries](#fixed-tokens-and-identifiers) | `cookbook_config_keywords_survive_as_identifiers` and `test_keyword_boundary_word_token_exact_values` |
 | Reject numeric overflow | [Fallible conversion](#fallible-numeric-conversion) | `cookbook_fallible_overflow_is_structured_not_panic` |
-| Tell clean input from recovered input | Clean Versus Recovered Documents | `cookbook_document_status_range_and_slice_recipe_distinguishes_clean_and_recovered_input` |
-| Read fields without leaving the document | Typed CST Fields On The Document | `cookbook_typed_cst_fields_stay_on_document_recipe` |
-| Serialize a document for tools | Document JSON Projection | `cookbook_document_json_projection_uses_pinned_schema_recipe` (serialization feature) |
-| Inspect bad input | Diagnostics | `cookbook_document_and_diagnostic_recipes_cover_tooling_path` |
-| Work with ambiguous grammars | GLR Ambiguity | `cookbook_glr_and_ts_compat_recipes_cover_selected_tree_and_ambiguity` |
+| Tell clean input from recovered input | [Clean Versus Recovered Documents](#clean-versus-recovered-documents) | `cookbook_document_status_range_and_slice_recipe_distinguishes_clean_and_recovered_input` |
+| Read fields without leaving the document | [Typed CST Fields On The Document](#typed-cst-fields-on-the-document) | `cookbook_typed_cst_fields_stay_on_document_recipe` |
+| Serialize a document for tools | [Document JSON Projection](#document-json-projection) | `cookbook_document_json_projection_uses_pinned_schema_recipe` (serialization feature) |
+| Inspect bad input | [Diagnostics](#diagnostics) | `cookbook_document_and_diagnostic_recipes_cover_tooling_path` |
+| Work with ambiguous grammars | [GLR Ambiguity](#glr-ambiguity) | `cookbook_glr_and_ts_compat_recipes_cover_selected_tree_and_ambiguity` |
+| Print the selected tree | [Compatibility adapter](#tree-sitter-compatible-selected-tree) | `cookbook_glr_and_ts_compat_recipes_cover_selected_tree_and_ambiguity` |
 | Find exact cell values and their byte ranges | [Query captures](#query-captures) | `cookbook_document_query_selects_whole_cells_and_their_ranges` in the `query` example |
 
 The Rust blocks use test assertions so you can see the expected values.
@@ -271,7 +273,10 @@ cargo run --locked -p adze --features "pure-rust,glr,serialization" --example di
 
 ## GLR Ambiguity
 
-Here both groupings of `1 + 2 + 3` are possible. Check how many alternatives the document retains.
+Enable `glr` alongside `pure-rust` on `adze` to inspect ambiguity summaries.
+The [ambiguous grammar](../../example/src/ambiguous_expr.rs) accepts both
+groupings of `1 + 2 + 3`. The default features alone give you the selected
+value without the alternatives.
 
 ```rust
 use adze_example::ambiguous_expr::grammar;
@@ -293,13 +298,19 @@ cargo run --locked -p adze --features "pure-rust,glr" --example glr_ambiguity
 
 ## Tree-Sitter-Compatible Selected Tree
 
-For an editor that expects Tree-sitter traversal, use the compatibility adapter.
+Enable `ts-compat` for Tree-sitter traversal. If you already parsed a
+document, use [`Tree::from_document`](tree-sitter-compatibility.md#how-to-use-the-adapter)
+with the matching language. To start from text, use the adapter's parser.
 
 ```rust
 let mut parser = adze::ts_compat::Parser::new();
 parser.set_language(adze_example::ts_langs::arithmetic()).expect("language");
 let tree = parser.parse("1-2", None).expect("selected tree");
 assert_eq!(tree.root_node().kind(), "source_file");
+assert_eq!(
+    tree.root_node().to_sexp(),
+    "(source_file (expression (expression (number)) (expression (number))))"
+);
 ```
 
 The adapter exposes the selected tree. See [support tiers](../status/SUPPORT_TIERS.md) for the compatibility subset.
@@ -356,8 +367,9 @@ proof command.
 
 - The CSV grammar accepts identifier cells. Quoting, escapes and embedded
   commas require additional rules.
-- `words::grammar` returns a plain `String`. Use a `Spanned<T>` field
-  when you also need source positions, as in the [CSV example](../../example/src/csv_list.rs).
+- `words::grammar::Words` stores its word in a `String`. The `word()` method
+  borrows it as `&str`. For source positions, use a `Spanned<T>` field as
+  in the [CSV example](../../example/src/csv_list.rs).
 - The pure Rust lexer supports a subset of regex syntax, including
   [ASCII classes](../../tablegen/README.md#generated-ascii-character-classes).
   Patterns such as `[0-9a-f]+(-[0-9a-f]+)*`
