@@ -47,8 +47,8 @@ impl CapturedOutput {
 
     #[cfg(windows)]
     pub(crate) fn from_job(captured: crate::runner_windows::Captured) -> Self {
-        // This native type can only leave the capture boundary after the
-        // job reports zero active processes and console restoration succeeds.
+        // This native type requires signaled member handles, a stable empty
+        // job and successful console restoration.
         Self {
             output: captured.into_output(),
             custody: Some(CustodyEvidence::JobEmpty),

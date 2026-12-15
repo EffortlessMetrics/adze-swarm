@@ -214,7 +214,7 @@ fn raw_bootstrap(bytes: &[u8]) -> Output {
     child.terminate().unwrap();
     assert!(child.leader_closed());
     let cleanup_deadline = Instant::now() + Duration::from_secs(2);
-    while child.active_processes().unwrap() != 0 {
+    while child.accounting().unwrap().ActiveProcesses != 0 {
         assert!(
             Instant::now() < cleanup_deadline,
             "raw bootstrap job not empty"
@@ -916,8 +916,45 @@ fn test_surviving_descendant_refuses_the_success_report() {
     );
 }
 
-/// #1066: a successful capture returns the parent's positive descendant
-/// receipt, minted only after job accounting reported zero active processes.
+/// Exercise the variable-length job list with two live descendants. A
+/// zero-budget observation must fail after the bootstrap and pipes close.
+#[test]
+fn test_job_member_wait_requires_signaled_descendants() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ["first.pid", "second.pid"].map(|name| directory.path().join(name));
+    let mut request = request(&["descendant-pair"]);
+    request
+        .args
+        .extend(paths.iter().map(|p| p.as_os_str().to_owned()));
+    let mut child = OwnedChild::spawn(&adze(), &request.encode().unwrap(), || Ok(())).unwrap();
+    let observers = paths.map(|path| opened_process(wait_pid(&path)).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.status().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "bootstrap did not exit");
+        std::thread::yield_now();
+    }
+    assert_eq!(child.accounting().unwrap().ActiveProcesses, 2);
+    let live = child.retain_members(deadline).unwrap();
+    assert_eq!(
+        live.wait_for_exit(Instant::now()).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    let members = child.retain_members(deadline).unwrap();
+    child.terminate().unwrap();
+    let total = members.wait_for_exit(deadline).unwrap();
+    for process in observers {
+        // SAFETY: observe each independently retained fixture handle at once.
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+            WAIT_OBJECT_0
+        );
+    }
+    assert_eq!(child.accounting().unwrap().TotalProcesses, total);
+}
+
+/// #1066: a successful capture requires both signaled descendant handles
+/// and stable job accounting with zero active processes.
 #[test]
 fn test_success_returns_the_job_accounting_descendant_receipt() {
     let _serial = serial();
