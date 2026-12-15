@@ -19,11 +19,10 @@
 //! pidfd for a dead incarnation yields `ESRCH` instead of signalling the
 //! new occupant. There is no `kill(pid)`/`kill(-pgid)` fallback.
 //!
-//! Fallback (fail-closed): where `pidfd_open`/`pidfd_send_signal` is
-//! unavailable (`ENOSYS`/`EINVAL`, pre-5.3 kernel or seccomp), the warden
-//! marks custody degraded, never claims descendant exhaustion, and the
-//! parent returns an error (`NotExhausted`/`Failed`). It does not fall
-//! back to raw-PID signalling.
+//! Probe `/proc`, `pidfd_open` and `pidfd_send_signal` against the helper
+//! itself before starting the leader. A policy can still prohibit operations
+//! on a specific descendant. Any such failure prevents verified exhaustion.
+//! The helper never falls back to raw-PID signalling.
 //!
 //! Static runners use this backend by default on Linux. An explicit
 //! `ADZE_RUNNER_CUSTODY=warden` remains valid. Process-group cleanup alone
@@ -688,13 +687,13 @@ impl Pidfd {
         Ok(Self(fd as std::ffi::c_int))
     }
 
-    fn kill(&self) -> Result<(), VerifiedKill> {
+    fn signal(&self, signal: std::ffi::c_int) -> Result<(), VerifiedKill> {
         // SAFETY: pidfd refers to the pinned incarnation; null info is valid.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 self.0,
-                libc::SIGKILL,
+                signal,
                 std::ptr::null::<libc::siginfo_t>(),
                 0u32,
             )
@@ -718,6 +717,20 @@ impl Drop for Pidfd {
     }
 }
 
+/// Check the same capabilities needed by the cleanup loop while the helper
+/// has no children. With signal 0 Linux only checks the target and permission.
+/// A successful preflight cannot substitute for the actual exhaustion checks.
+#[cfg(target_os = "linux")]
+fn check_custody_support(pid: i32) -> Result<(), &'static str> {
+    if std::fs::read_dir("/proc").is_err() || proc_identity(pid).is_none() {
+        return Err("Linux runner cleanup requires readable /proc process information");
+    }
+    let own = Pidfd::open(pid)
+        .map_err(|_| "Linux runner cleanup requires pidfd_open on the helper process")?;
+    own.signal(0)
+        .map_err(|_| "Linux runner cleanup requires pidfd_send_signal on the helper process")
+}
+
 /// Signal exactly the incarnation named by `(pid, expected_start_time)`.
 /// Never signals by bare PID: the identity is checked, a pidfd is opened
 /// for that incarnation, the identity is re-checked after the open (the
@@ -739,7 +752,7 @@ pub(crate) fn kill_verified_process(pid: i32, expected_start_time: u64) -> Verif
         Some(_) => return VerifiedKill::IdentityMismatch,
         None => return VerifiedKill::AlreadyGone,
     }
-    match pidfd.kill() {
+    match pidfd.signal(libc::SIGKILL) {
         Ok(()) => VerifiedKill::Signalled,
         Err(outcome) => outcome,
     }
@@ -987,8 +1000,20 @@ fn warden_entry(request_fd: i32, terminal_fd: i32, live: bool) -> Result<i32, Wa
     } else {
         -1
     };
-    if set != 0 || get != 0 || subreaper != 1 {
-        write_terminal(&mut terminal_file, &failed(TerminalKind::Failed, false))?;
+    let warden_pid = rustix::process::getpid().as_raw_pid();
+    let support = if set != 0 || get != 0 || subreaper != 1 {
+        Err("Linux runner cleanup requires child subreaper support")
+    } else {
+        check_custody_support(warden_pid)
+    };
+    if let Err(problem) = support {
+        // This helper still owns stderr. Refuse before external code can run.
+        // No leader exists, exactly as in the spawn-failure path below.
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{problem}. The runner was not started."
+        );
+        write_terminal(&mut terminal_file, &failed(TerminalKind::Failed, true))?;
         return Ok(0);
     }
     let request = &codec.request;
@@ -1039,16 +1064,6 @@ fn warden_entry(request_fd: i32, terminal_fd: i32, live: bool) -> Result<i32, Wa
     drop(command);
     let leader_pid = leader.id() as i32;
     let leader_identity = proc_identity(leader_pid);
-    // Fail closed when pidfd custody is unavailable for a live leader:
-    // report Failed (the leader still receives PDEATHSIG when this warden
-    // exits) rather than ever signalling by raw PID.
-    if let Some(identity) = leader_identity
-        && matches!(Pidfd::open(identity.pid), Err(VerifiedKill::Unsupported))
-    {
-        write_terminal(&mut terminal_file, &failed(TerminalKind::Failed, false))?;
-        return Ok(0);
-    }
-    let warden_pid = unsafe { libc::getpid() };
     let started = Instant::now();
     let total_deadline = started.checked_add(codec.total_timeout);
     let mut leader_raw: Option<i32> = None;

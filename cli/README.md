@@ -123,10 +123,13 @@ helper exit and confirmation that no children remain. Unverified cleanup
 fails the command. A natural nonzero exit keeps its status and diagnostics.
 
 This path needs Linux subreaper support, access to `/proc` and process file
-descriptors (`pidfd_open` and `pidfd_send_signal`) for safe cleanup. The private
-launch request is limited to **1 MiB**. Leave `ADZE_RUNNER_CUSTODY` unset or
-use `ADZE_RUNNER_CUSTODY=warden`. Other values are rejected before Cargo runs.
-The CLI never retries with process-group cleanup alone.
+descriptors (`pidfd_open` and `pidfd_send_signal`) for safe cleanup. The helper
+checks these facilities on itself before launching Cargo. A host policy can
+still prevent cleanup of a particular descendant, which fails the command.
+The private launch request is limited to **1 MiB**. Leave
+`ADZE_RUNNER_CUSTODY` unset or use `ADZE_RUNNER_CUSTODY=warden`. Other values
+are rejected before Cargo runs. The CLI never retries with process-group
+cleanup alone.
 
 On SIGINT or SIGTERM the CLI requests cleanup, restores its signal handlers
 and unwinds the temporary runner directory before relaying the signal.

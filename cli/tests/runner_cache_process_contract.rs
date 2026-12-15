@@ -522,6 +522,85 @@ printf '%s\n%s' '{{"protocol":"adze.static-runner","version":2,"operation":"ambi
     );
 }
 
+/// A missing kernel facility or host policy must not allow the runner to
+/// mutate the project before returning an infrastructure error. Run this
+/// opt-in fault test on Linux with strace and permission to trace children.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Linux strace with fault injection and child tracing enabled"]
+fn test_runner_refuses_denied_pidfd_before_starting_cargo() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(
+        root.join("grammar.rs"),
+        "#[adze::grammar(\"fixture\")] mod grammar {}",
+    )
+    .unwrap();
+    fs::write(root.join("input"), "x").unwrap();
+    let cargo = root.join("cargo");
+    fs::write(&cargo, "#!/bin/sh\necho launched > called\nexit 17\n").unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |fault: Option<&str>| {
+        let mut command = Command::new("strace");
+        command
+            .current_dir(root)
+            .env("PATH", &path)
+            .env_remove("ADZE_RUNNER_CUSTODY")
+            .args([
+                "-f",
+                "-qq",
+                "-o",
+                "trace",
+                "-e",
+                "trace=pidfd_open,pidfd_send_signal",
+            ]);
+        if let Some(fault) = fault {
+            command.arg("-e").arg(format!("inject={fault}"));
+        }
+        command
+            .arg(env!("CARGO_BIN_EXE_adze"))
+            .args(["parse", "grammar.rs", "input", "--output", "document-json"])
+            .output()
+            .unwrap()
+    };
+
+    // Check that this exact fixture can launch Cargo under the tracer.
+    let control = run(None);
+    assert!(!control.status.success());
+    assert_eq!(fs::read(root.join("called")).unwrap(), b"launched\n");
+    fs::remove_file(root.join("called")).unwrap();
+
+    for syscall in ["pidfd_open", "pidfd_send_signal"] {
+        for errno in ["EPERM", "ENOSYS"] {
+            let fault = format!("{syscall}:error={errno}");
+            let output = run(Some(&fault));
+            let trace = fs::read_to_string(root.join("trace")).unwrap();
+            assert!(
+                trace.lines().any(|line| {
+                    line.contains(syscall) && line.contains(errno) && line.contains("INJECTED")
+                }),
+                "{fault}: {trace}"
+            );
+            assert!(!output.status.success(), "{fault}: {output:?}");
+            assert!(output.stdout.is_empty(), "{fault}: {output:?}");
+            assert!(!root.join("called").try_exists().unwrap(), "{fault}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(syscall),
+                "{fault}: {output:?}"
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_default_runner_reaps_group_and_detached_children_before_success() {

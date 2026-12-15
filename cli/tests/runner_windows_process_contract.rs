@@ -934,7 +934,20 @@ fn test_success_returns_the_job_accounting_descendant_receipt() {
     assert_eq!(admitted.custody(), Some(CustodyEvidence::JobEmpty));
     // The descendant is stopped before the receipt can exist, and the receipt
     // is what makes the zero exit admissible.
-    assert_stopped(wait_pid(&pid_file));
+    let pid = wait_pid(&pid_file);
+    match opened_process(pid) {
+        Ok(process) => {
+            // SAFETY: this is an owned synchronization handle. No grace
+            // period is allowed after a successful custody receipt.
+            assert_eq!(
+                unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+                WAIT_OBJECT_0,
+                "descendant survived job accounting"
+            );
+        }
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {}
+        Err(error) => panic!("could not verify descendant exit: {error}"),
+    }
     assert!(admitted.into_runner_output().unwrap().status.success());
 }
 
