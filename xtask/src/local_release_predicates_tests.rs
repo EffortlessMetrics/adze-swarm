@@ -824,9 +824,14 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
         artifact(root, "install/commands/00000001/stderr.bin"),
         artifact(root, "install/commands/00000001/completion.json"),
     ]);
+    let resolution = read_value(&root.join("starter-resolution/verified.json"));
+    let digest = resolution["lock_sha256"]
+        .as_str()
+        .expect("starter lock digest");
     provenance["starter_resolution_artifacts"] = json!([
         artifact(root, "starter-resolution/verified.json"),
         artifact(root, "starter-inputs/effective-Cargo.toml"),
+        artifact(root, &format!("starter-inputs/lock-{digest}.lock")),
         artifact(root, "starter-resolution/commands/00000001/intent.json"),
         artifact(root, "starter-resolution/commands/00000001/stdout.bin"),
         artifact(root, "starter-resolution/commands/00000001/stderr.bin"),
@@ -1733,6 +1738,43 @@ fn test_retained_aggregate_must_match_current_evidence() {
 
 #[test]
 fn test_changed_recorded_artifact_refuses_aggregate() {
+    let mut accepted = Vec::new();
+    for pointer in [
+        "/install_lock_artifacts",
+        "/install_build_artifacts",
+        "/starter_resolution_artifacts",
+        "/starter_journal_artifacts",
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.qualify();
+        let inventory = parr(&fixture.provenance, pointer).unwrap().to_vec();
+        let mut duplicate = inventory.clone();
+        duplicate[1] = duplicate[0].clone();
+        let mut foreign = inventory.clone();
+        foreign[1] = fixture.artifact("source.tar");
+        let mut extra = inventory.clone();
+        extra.push(fixture.artifact("source.tar"));
+        for (kind, records) in [
+            ("empty", Vec::new()),
+            ("missing", inventory[1..].to_vec()),
+            ("duplicate", duplicate),
+            ("wrong path", foreign),
+            ("extra", extra),
+        ] {
+            fixture.set(pointer, Value::Array(records));
+            let qualification = fixture.derive();
+            if qualification.derived(AGGREGATE) {
+                accepted.push((pointer, kind));
+            } else {
+                assert!(!qualification.package_first_qualified);
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted bad inventories: {accepted:?}"
+    );
+
     let mut fixture = Fixture::new();
     fixture.qualify();
     fixture.set("/install_lock_artifacts/0/sha256", json!("6".repeat(64)));

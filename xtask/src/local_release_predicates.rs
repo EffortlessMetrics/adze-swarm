@@ -1882,27 +1882,73 @@ fn aggregate_receipt_derived(ctx: &Scope<'_>, raw: &[Predicate]) -> Result<Vec<S
     if raw.iter().any(|predicate| predicate.id == AGGREGATE) {
         bail!("aggregate predicate was evaluated before its inputs");
     }
-    for pointer in [
-        "/install_lock_artifacts",
-        "/install_build_artifacts",
-        "/starter_resolution_artifacts",
-        "/starter_journal_artifacts",
+    // The report must account for the complete input set, even when every
+    // file on disk still exists. A recorded path can satisfy only one role.
+    let resolution = read_json(&ctx.root.join("starter-resolution/verified.json"))?;
+    let digest = pstr(&resolution, "/lock_sha256")?;
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("invalid starter lock digest in the resolution report");
+    }
+    let lock_path = format!("starter-inputs/lock-{digest}.lock");
+    let starter = starter_journal_paths();
+    let mut seen = BTreeSet::new();
+    for (pointer, expected) in [
+        (
+            "/install_lock_artifacts",
+            vec![
+                "install-lock/original.Cargo.lock",
+                "install-lock/served.Cargo.lock",
+                "install-lock/commands/00000001/intent.json",
+                "install-lock/commands/00000001/stdout.bin",
+                "install-lock/commands/00000001/stderr.bin",
+                "install-lock/commands/00000001/completion.json",
+                "install-lock/metadata.json",
+                "install-lock/verified.json",
+            ],
+        ),
+        (
+            "/install_build_artifacts",
+            vec![
+                "install/compiler-image.bin",
+                "install/verified-build.json",
+                "install/cargo-tracking.json",
+                "install/commands/00000001/intent.json",
+                "install/commands/00000001/stdout.bin",
+                "install/commands/00000001/stderr.bin",
+                "install/commands/00000001/completion.json",
+            ],
+        ),
+        (
+            "/starter_resolution_artifacts",
+            vec![
+                "starter-resolution/verified.json",
+                "starter-inputs/effective-Cargo.toml",
+                lock_path.as_str(),
+                "starter-resolution/commands/00000001/intent.json",
+                "starter-resolution/commands/00000001/stdout.bin",
+                "starter-resolution/commands/00000001/stderr.bin",
+                "starter-resolution/commands/00000001/completion.json",
+            ],
+        ),
+        (
+            "/starter_journal_artifacts",
+            starter.iter().map(String::as_str).collect(),
+        ),
     ] {
-        let recorded = provenance
-            .pointer(pointer)
-            .and_then(Value::as_array)
-            .with_context(|| format!("retained field {pointer} must be an array"))?;
-        for artifact in recorded {
+        let mut missing = expected.into_iter().collect::<BTreeSet<_>>();
+        for artifact in parr(provenance, pointer)? {
             let path = pstr(artifact, "/path")?;
+            if !seen.insert(path) || !missing.remove(path) {
+                bail!("{pointer} contains an unexpected or duplicate path: {path}");
+            }
             verify_artifact(ctx.root, artifact, path)?;
             evidence.push(path.to_owned());
         }
+        if let Some(path) = missing.first() {
+            bail!("{pointer} omits required evidence: {path}");
+        }
     }
-    // The starter journey must be anchored to the same receipt, not only to
-    // its own journal.
-    let expected = starter_journal_paths();
-    let recorded = pstrs_at(provenance, "/starter_journal_artifacts")?;
-    if recorded != expected {
+    if pstrs_at(provenance, "/starter_journal_artifacts")? != starter {
         bail!("retained starter journal inventory does not match the journey plan");
     }
     let raw_all = raw.iter().all(|predicate| predicate.derived);
