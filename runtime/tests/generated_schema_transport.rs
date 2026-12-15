@@ -508,9 +508,9 @@ fn test_projection_revisions_preserve_legacy_positional_and_reject_unknown() {
             .field_projection
             .unwrap()
             .projection_revision,
-        3
+        4
     );
-    for revision in [1, 2, 3] {
+    for revision in [1, 2, 3, 4] {
         let mut descriptor = pair::LANGUAGE_DESCRIPTOR_V2;
         descriptor
             .field_projection
@@ -540,7 +540,7 @@ fn test_projection_revisions_preserve_legacy_positional_and_reject_unknown() {
         );
         assert_eq!(document.validate_fields_strict_at(owner), Ok(()));
     }
-    for revision in [0, 4, u32::MAX] {
+    for revision in [0, 5, u32::MAX] {
         let mut descriptor = pair::LANGUAGE_DESCRIPTOR_V2;
         descriptor
             .field_projection

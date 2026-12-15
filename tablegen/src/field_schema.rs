@@ -691,6 +691,40 @@ fn hoisted_field_targets(
     }
 }
 
+/// Preserve the legacy JSON delimited-list facts (#1061). This producer
+/// binds the first item directly and reuses its field on the delimiter
+/// sequence, without allocating a repeat-field origin. This check never
+/// projects a target through the recursive auxiliary.
+fn legacy_delimited_tail(grammar: &Grammar, rule: &adze_ir::Rule, name: &str) -> bool {
+    let [first, tail @ Symbol::NonTerminal(id)] = rule.rhs.as_slice() else {
+        return false;
+    };
+    let [(field, 0)] = rule.fields.as_slice() else {
+        return false;
+    };
+    if grammar.fields.get(field).map(String::as_str) != Some(name)
+        || grammar
+            .repeat_field_origins
+            .iter()
+            .any(|origin| origin.entry_helper() == *id)
+    {
+        return false;
+    }
+    let Some([empty, recursive]) = grammar.rules.get(id).map(Vec::as_slice) else {
+        return false;
+    };
+    let [head, Symbol::NonTerminal(sequence)] = recursive.rhs.as_slice() else {
+        return false;
+    };
+    let Some([item]) = grammar.rules.get(sequence).map(Vec::as_slice) else {
+        return false;
+    };
+    empty.rhs.is_empty()
+        && head == tail
+        && item.fields == [(*field, 1)]
+        && matches!(item.rhs.as_slice(), [_, target] if target == first)
+}
+
 /// Compute canonical field semantics for every rule left-hand side that
 /// carries fields.
 ///
@@ -702,6 +736,16 @@ fn hoisted_field_targets(
 /// presence (per-alternative AND, not OR).
 pub fn field_semantics_for_grammar(
     grammar: &Grammar,
+) -> BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> {
+    field_semantics_with_hoists(grammar, |_, _| {})
+}
+
+/// Record alternatives with a binding contributed by a hidden rule.
+/// The merged facts alone cannot distinguish omission from an unencoded
+/// path to the same field through another alternative.
+pub(crate) fn field_semantics_with_hoists(
+    grammar: &Grammar,
+    mut record_hoist: impl FnMut(SymbolId, usize),
 ) -> BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> {
     let mut per_owner: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> = BTreeMap::new();
 
@@ -730,16 +774,6 @@ pub fn field_semantics_for_grammar(
                     }
                 }
             }
-            // Count bindings per field within this one alternative so a
-            // field bound twice here is multiple even without a repeat.
-            let mut bound_in_rule: HashMap<&str, usize> = HashMap::new();
-            for (field_id, position) in &source_fields {
-                if rule.rhs.get(*position).is_some()
-                    && let Some(field_name) = grammar.fields.get(field_id)
-                {
-                    *bound_in_rule.entry(field_name.as_str()).or_default() += 1;
-                }
-            }
             // Combine occurrences within one alternative before combining
             // alternatives: a mandatory plus an optional occurrence in the
             // same rule still guarantees presence.
@@ -757,32 +791,29 @@ pub fn field_semantics_for_grammar(
                     .or_default()
                     .push(resolved);
             }
-            // Fields of transparent hidden rules reachable from any
-            // position hoist to this owner under their own names.
-            let mut hoisted: BTreeMap<String, TargetSet> = BTreeMap::new();
-            for symbol in &rule.rhs {
-                let mut visiting = Vec::new();
-                let nested = hoisted_field_targets(grammar, symbol, &mut visiting);
-                merge_within_alternative(&mut hoisted, nested);
-            }
-            let hoisted_names: Vec<String> = hoisted.keys().cloned().collect();
-            for (field_name, set) in hoisted {
-                // A hoisted field already bound directly in this
-                // alternative is the same occurrence seen through the
-                // hidden rule, not a second binding: counting it again
-                // would falsely mark the field multiple (and disagree
-                // with the generated projection, which records one
-                // occurrence). The direct resolution already resolves
-                // through the helper to the same targets.
-                if per_rule.contains_key(&field_name) {
-                    continue;
+            // A retained carrier can expose its own field through a
+            // hidden rule as well as through the direct binding. Match
+            // both the slot and name before suppressing that duplicate.
+            for (position, symbol) in rule.rhs.iter().enumerate() {
+                let nested = hoisted_field_targets(grammar, symbol, &mut Vec::new());
+                for (field_name, set) in nested {
+                    if source_fields.iter().any(|(field, slot)| {
+                        *slot == position && grammar.fields.get(field) == Some(&field_name)
+                    }) || (rules.len() == 1
+                        && position == 1
+                        && legacy_delimited_tail(grammar, rule, &field_name))
+                    {
+                        continue;
+                    }
+                    record_hoist(*lhs, alternative);
+                    per_rule.entry(field_name).or_default().push(set);
                 }
-                per_rule.entry(field_name).or_default().push(set);
             }
             for (field_name, cards) in per_rule {
                 let rule_optional = cards.iter().all(|card| card.optional);
                 let rule_multiple = cards.len() > 1 || cards.iter().any(|card| card.multiple);
-                let facts = field_facts.entry(field_name.clone()).or_default();
+                let facts = field_facts.entry(field_name).or_default();
+                facts.present_in_alternatives += 1;
                 facts.multiple |= rule_multiple;
                 facts.optional |= rule_optional;
                 for card in &cards {
@@ -791,22 +822,6 @@ pub fn field_semantics_for_grammar(
                             facts.targets.push(target.clone());
                         }
                     }
-                }
-            }
-            let direct_names: Vec<String> =
-                bound_in_rule.keys().map(|name| name.to_string()).collect();
-            for field_name in bound_in_rule.into_keys() {
-                field_facts
-                    .entry(field_name.to_string())
-                    .or_default()
-                    .present_in_alternatives += 1;
-            }
-            for field_name in hoisted_names {
-                if !direct_names.contains(&field_name) {
-                    field_facts
-                        .entry(field_name)
-                        .or_default()
-                        .present_in_alternatives += 1;
                 }
             }
         }

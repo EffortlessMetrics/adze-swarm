@@ -445,27 +445,38 @@ mod tests {
                 .owners
                 .iter()
                 .map(|owner| {
-                    let fields: Vec<_> = owner
-                        .fields
+                    let alternatives: Vec<_> = owner
+                        .alternatives
                         .iter()
-                        .map(|field| {
-                            json!({
-                                "name": field.name, "position": field.position,
-                                "target": field.target,
-                                "optional": field.optional.map(|optional| json!({
-                                    "helper": optional.helper,
-                                    "present": optional.present_alternative,
-                                    "empty": optional.empty_alternative,
-                                })),
-                                "repeat": field.repeat.map(|repeat| json!({
-                                    "helper": repeat.helper,
-                                    "recursive": repeat.recursive_alternative,
-                                    "empty": repeat.empty_alternative,
-                                })),
-                            })
+                        .map(|alternative| {
+                            let fields: Vec<_> = alternative
+                                .fields
+                                .iter()
+                                .map(|field| {
+                                    json!({
+                                        "name": field.name, "position": field.position,
+                                        "target": field.target,
+                                        "optional": field.optional.map(|optional| json!({
+                                            "helper": optional.helper,
+                                            "present": optional.present_alternative,
+                                            "empty": optional.empty_alternative,
+                                        })),
+                                        "repeat": field.repeat.map(|repeat| json!({
+                                            "helper": repeat.helper,
+                                            "recursive": repeat.recursive_alternative,
+                                            "empty": repeat.empty_alternative,
+                                        })),
+                                        "transparent": field.transparent.map(|transparent| json!({
+                                            "helper": transparent.helper,
+                                            "position": transparent.position,
+                                        })),
+                                    })
+                                })
+                                .collect();
+                            json!({"rhs": alternative.rhs, "fields": fields})
                         })
                         .collect();
-                    json!({"owner": owner.owner, "rhs": owner.rhs, "fields": fields})
+                    json!({"owner": owner.owner, "alternatives": alternatives})
                 })
                 .collect();
             json!({

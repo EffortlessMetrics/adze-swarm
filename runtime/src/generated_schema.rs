@@ -244,14 +244,16 @@ impl GeneratedLanguageDescriptor {
 pub struct GeneratedFieldOccurrence {
     /// Canonical field name.
     pub name: &'static str,
-    /// Prepared RHS slot, excluding non-RHS extras.
+    /// Prepared RHS slot of the owning alternative, excluding non-RHS extras.
     pub position: usize,
     /// Actual target grammar identity.
     pub target: u16,
     /// Explicit optional carrier transition, if present.
     pub optional: Option<GeneratedOptionalCarrier>,
-    /// Explicit repeat carrier transition, if present (revision 3 only).
+    /// Explicit repeat carrier transition, if present (revision 3 and later).
     pub repeat: Option<GeneratedRepeatCarrier>,
+    /// Explicit hidden-helper transition, if present (revision 4 only).
+    pub transparent: Option<GeneratedTransparentCarrier>,
 }
 /// A producer-declared optional carrier with retained or unary-elided form.
 #[derive(Clone, Copy, Debug)]
@@ -263,7 +265,7 @@ pub struct GeneratedOptionalCarrier {
     /// Empty syntax alternative ordinal (never ProductionId).
     pub empty_alternative: usize,
 }
-/// A producer-declared recursive repeat carrier (revision 3).
+/// A producer-declared recursive repeat carrier (revision 3 and later).
 #[derive(Clone, Copy, Debug)]
 pub struct GeneratedRepeatCarrier {
     /// Producer-certified entry grammar identity named by the owner slot.
@@ -275,22 +277,36 @@ pub struct GeneratedRepeatCarrier {
     /// Allocated loop-helper grammar identity; the ordinals below index its
     /// rule list.
     pub helper: u16,
-    /// Recursive syntax alternative ordinal (`helper item`).
+    /// Recursive alternative ordinal (`helper item` before left-recursion
+    /// elimination, `item helper` afterwards).
     pub recursive_alternative: usize,
-    /// Zero-occurrence syntax alternative ordinal for `ZeroOrMore` repeats,
-    /// or the single-occurrence base alternative ordinal for `OneOrMore`
-    /// (`RepeatOne`) repeats.
+    /// Base alternative ordinal. The mandatory item of a `OneOrMore`
+    /// repeat moves from this base to the entry rule during optimization.
     pub empty_alternative: usize,
 }
-/// First-slice program for an owner with exactly one source alternative.
+/// A producer-declared hidden-helper transition (revision 4 only).
 #[derive(Clone, Copy, Debug)]
-pub struct GeneratedOwnerProjection {
-    /// Source grammar owner.
-    pub owner: u16,
+pub struct GeneratedTransparentCarrier {
+    /// Hidden helper occupying the field's prepared slot.
+    pub helper: u16,
+    /// Slot inside that helper's single alternative holding the target.
+    pub position: usize,
+}
+/// One prepared alternative of one generated owner program.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedOwnerAlternative {
     /// Ordered prepared RHS grammar identities.
     pub rhs: &'static [u16],
     /// Ordered source field occurrences.
     pub fields: &'static [GeneratedFieldOccurrence],
+}
+/// Generated program for an owner with one or more source alternatives.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedOwnerProjection {
+    /// Source grammar owner.
+    pub owner: u16,
+    /// Every prepared alternative, in producer order.
+    pub alternatives: &'static [GeneratedOwnerAlternative],
 }
 /// Versioned optional-origin projection sidecar, separate from fact transport.
 #[derive(Clone, Copy)]
@@ -300,7 +316,8 @@ pub struct GeneratedFieldProjectionV1 {
     /// Projection semantics revision. Revision 1 retains positional optional
     /// interpretation; revision 2 additionally certifies direct FIELD observations
     /// on admitted owners without optional transitions; revision 3 adds repeat
-    /// carriers expanding to zero/one/several targets. Transport layout is unchanged.
+    /// carriers expanding to zero/one/several targets; revision 4 adds
+    /// per-alternative owner programs and explicit hidden-helper transitions.
     pub projection_revision: u32,
     /// Co-generated native language identity.
     pub language: &'static TSLanguage,
@@ -331,7 +348,7 @@ impl GeneratedLanguageDescriptorV2 {
             return Ok(());
         };
         if projection.format_version != 1
-            || !matches!(projection.projection_revision, 1..=3)
+            || !matches!(projection.projection_revision, 1..=4)
             || projection.schema_revision != self.field_schema.schema_revision
             || !matches_language(projection.language, self.language)
         {
@@ -339,9 +356,16 @@ impl GeneratedLanguageDescriptorV2 {
         }
         let public: std::collections::BTreeSet<_> =
             self.field_schema.public_symbols.iter().copied().collect();
-        let mut owners = std::collections::BTreeSet::new();
         if projection.owners.is_empty() {
             return Ok(());
+        }
+        let owners: std::collections::BTreeMap<_, _> = projection
+            .owners
+            .iter()
+            .map(|owner| (owner.owner, owner))
+            .collect();
+        if owners.len() != projection.owners.len() {
+            return Err(GeneratedSchemaError::InvalidProjection);
         }
         if self.language.rules.is_null() || self.language.rule_count == 0 {
             return Err(GeneratedSchemaError::InvalidProjection);
@@ -365,13 +389,42 @@ impl GeneratedLanguageDescriptorV2 {
                 .map(|rule| rule.rhs_len as usize)
                 .collect::<Vec<_>>()
         };
+        // A split `RepeatOne` puts its mandatory first item in the entry
+        // and leaves an empty loop base. Only revision 4 supplies the entry
+        // program needed to verify both symbols of that transition.
+        let mandatory_entry = |repeat: GeneratedRepeatCarrier, target: u16| {
+            projection.projection_revision == 4
+                && repeat.entry != repeat.helper
+                && matches!(owners.get(&repeat.entry).map(|owner| owner.alternatives),
+                    Some([entry]) if entry.fields.is_empty() && entry.rhs == [target, repeat.helper])
+        };
         for owner in projection.owners {
-            if widths_for(owner.owner) != [owner.rhs.len()] {
+            if !public.contains(&owner.owner) || owner.alternatives.is_empty() {
                 return Err(GeneratedSchemaError::InvalidProjection);
             }
-            if !public.contains(&owner.owner)
-                || !owners.insert(owner.owner)
-                || owner.rhs.iter().any(|id| !public.contains(id))
+            // The prepared rule list and the declared alternatives must agree
+            // as a multiset of RHS widths. A missing, duplicated or stale
+            // alternative would otherwise leave the owner partially admitted,
+            // and the runtime selects alternatives by identity rather than by
+            // ordinal.
+            let mut native = widths_for(owner.owner);
+            let mut declared: Vec<usize> = owner
+                .alternatives
+                .iter()
+                .map(|alternative| alternative.rhs.len())
+                .collect();
+            native.sort_unstable();
+            declared.sort_unstable();
+            if native != declared {
+                return Err(GeneratedSchemaError::InvalidProjection);
+            }
+            if owner.alternatives.len() > 1 && projection.projection_revision < 4 {
+                return Err(GeneratedSchemaError::InvalidProjection);
+            }
+            if owner
+                .alternatives
+                .iter()
+                .any(|alternative| alternative.rhs.iter().any(|id| !public.contains(id)))
             {
                 return Err(GeneratedSchemaError::InvalidProjection);
             }
@@ -381,90 +434,142 @@ impl GeneratedLanguageDescriptorV2 {
                 .iter()
                 .filter(|fact| fact.owner == owner.owner)
                 .collect();
-            if facts.iter().any(|fact| {
-                let fields: Vec<_> = owner
-                    .fields
+            // Merge the alternatives exactly as the canonical facts do: a
+            // field is required only when every alternative provides a
+            // mandatory occurrence, multiple when any alternative repeats it,
+            // and its targets are the union.
+            for fact in &facts {
+                let per_alternative: Vec<Vec<&GeneratedFieldOccurrence>> = owner
+                    .alternatives
                     .iter()
-                    .filter(|field| field.name == fact.name)
+                    .map(|alternative| {
+                        alternative
+                            .fields
+                            .iter()
+                            .filter(|field| field.name == fact.name)
+                            .collect()
+                    })
                     .collect();
-                let targets: std::collections::BTreeSet<_> =
-                    fields.iter().map(|field| field.target).collect();
+                // A repeat is mandatory if its base or its split entry
+                // contributes the first item.
+                let required = per_alternative.iter().all(|fields| {
+                    fields.iter().any(|field| {
+                        field.optional.is_none()
+                            && field.repeat.is_none_or(|repeat| {
+                                widths_for(repeat.helper).get(repeat.empty_alternative) == Some(&1)
+                                    || mandatory_entry(repeat, field.target)
+                            })
+                    })
+                });
+                let multiple = per_alternative.iter().any(|fields| {
+                    fields.len() > 1 || fields.iter().any(|field| field.repeat.is_some())
+                });
+                let targets: std::collections::BTreeSet<_> = per_alternative
+                    .iter()
+                    .flatten()
+                    .map(|field| field.target)
+                    .collect();
                 let declared: std::collections::BTreeSet<_> =
                     fact.targets.iter().copied().collect();
-                fields.is_empty()
-                    // A direct field always occupies its slot; a repeat
-                    // field does too exactly when its base alternative holds
-                    // one item (`OneOrMore`), never for `ZeroOrMore`.
-                    || fact.required
-                        != fields.iter().any(|field| {
-                            field.optional.is_none()
-                                && field.repeat.is_none_or(|repeat| {
-                                    widths_for(repeat.helper)
-                                        .get(repeat.empty_alternative)
-                                        == Some(&1)
-                                })
-                        })
-                    || fact.multiple
-                        != (fields.len() > 1 || fields.iter().any(|field| field.repeat.is_some()))
-                    || targets != declared
-            }) {
-                return Err(GeneratedSchemaError::InvalidProjection);
+                if fact.required != required || fact.multiple != multiple || targets != declared {
+                    return Err(GeneratedSchemaError::InvalidProjection);
+                }
             }
-            let mut occurrences = std::collections::BTreeSet::new();
-            for field in owner.fields {
-                let carrier = match (field.optional, field.repeat) {
-                    (Some(optional), None) => optional.helper,
-                    // The owner's prepared slot names the producer-declared
-                    // entry helper. Left-recursion elimination splits that
-                    // entry from the self-recursive loop helper whose rule
-                    // list carries the ordinals, so the slot is the entry, not
-                    // necessarily the loop helper.
-                    (None, Some(repeat)) => repeat.entry,
-                    (None, None) => field.target,
-                    (Some(_), Some(_)) => return Err(GeneratedSchemaError::InvalidProjection),
-                };
-                if owner.rhs.get(field.position) != Some(&carrier)
-                    || !occurrences.insert((field.position, field.name))
-                    || !facts
-                        .iter()
-                        .any(|fact| fact.name == field.name && fact.targets.contains(&field.target))
-                    || field.optional.is_some_and(|optional| {
-                        let widths = widths_for(optional.helper);
-                        optional.present_alternative == optional.empty_alternative
-                            || optional.helper == field.target
-                            || widths.len() != 2
-                            || widths.get(optional.present_alternative) != Some(&1)
-                            || widths.get(optional.empty_alternative) != Some(&0)
-                    })
-                    || field.repeat.is_some_and(|repeat| {
-                        let widths = widths_for(repeat.helper);
-                        // The declared entry must lead to that loop. RHS
-                        // identities are not transported, so this is a shape
-                        // check: the loop itself (untransformed carrier), the
-                        // optimizer's single-symbol entry wrapper, or its
-                        // verbatim copy of the loop's alternatives.
-                        let mut entry_widths = widths_for(repeat.entry);
-                        let mut loop_widths = widths.clone();
-                        entry_widths.sort_unstable();
-                        loop_widths.sort_unstable();
-                        projection.projection_revision != 3
-                            || repeat.recursive_alternative == repeat.empty_alternative
-                            || repeat.helper == field.target
-                            || repeat.entry == field.target
-                            || widths.len() != 2
-                            || widths.get(repeat.recursive_alternative) != Some(&2)
-                            // Zero occurrences admit width 0; the admitted
-                            // `OneOrMore` base alternative holds one item.
-                            || !matches!(
-                                widths.get(repeat.empty_alternative),
-                                Some(0) | Some(1)
-                            )
-                            || !(repeat.entry == repeat.helper
-                                || entry_widths == [1]
-                                || entry_widths == loop_widths)
+            for alternative in owner.alternatives {
+                // In revision 4 multiple fields may share a hidden owner slot,
+                // but each must name a distinct inner edge in source order.
+                if projection.projection_revision == 4
+                    && !alternative.fields.is_sorted_by(|left, right| {
+                        left.position < right.position
+                            || (left.position == right.position
+                                && matches!((left.transparent, right.transparent),
+                                (Some(a), Some(b)) if a.position < b.position))
                     })
                 {
                     return Err(GeneratedSchemaError::InvalidProjection);
+                }
+                let mut occurrences = std::collections::BTreeSet::new();
+                for field in alternative.fields {
+                    let carrier = match (field.optional, field.repeat, field.transparent) {
+                        (Some(optional), None, None) => optional.helper,
+                        // The owner's prepared slot names the producer-declared
+                        // entry helper; left-recursion elimination can split it
+                        // from the loop whose rule list carries the ordinals.
+                        (None, Some(repeat), None) => repeat.entry,
+                        (None, None, Some(transparent)) => transparent.helper,
+                        (None, None, None) => field.target,
+                        _ => return Err(GeneratedSchemaError::InvalidProjection),
+                    };
+                    if alternative.rhs.get(field.position) != Some(&carrier)
+                        || (projection.projection_revision < 4
+                            && !occurrences.insert((field.position, field.name)))
+                        || !facts.iter().any(|fact| {
+                            fact.name == field.name && fact.targets.contains(&field.target)
+                        })
+                        || field.optional.is_some_and(|optional| {
+                            let widths = widths_for(optional.helper);
+                            optional.present_alternative == optional.empty_alternative
+                                || optional.helper == field.target
+                                || widths.len() != 2
+                                || widths.get(optional.present_alternative) != Some(&1)
+                                || widths.get(optional.empty_alternative) != Some(&0)
+                        })
+                        || field.repeat.is_some_and(|repeat| {
+                            let widths = widths_for(repeat.helper);
+                            // Preserve the loop, unit wrapper and copied-loop
+                            // shapes. A two-symbol entry needs an explicit
+                            // item-to-loop transition with an empty loop base.
+                            let mut entry_widths = widths_for(repeat.entry);
+                            let mut loop_widths = widths.clone();
+                            entry_widths.sort_unstable();
+                            loop_widths.sort_unstable();
+                            projection.projection_revision < 3
+                                || repeat.recursive_alternative == repeat.empty_alternative
+                                || repeat.helper == field.target
+                                || repeat.entry == field.target
+                                || widths.len() != 2
+                                || widths.get(repeat.recursive_alternative) != Some(&2)
+                                // Zero occurrences admit width 0; the admitted
+                                // `OneOrMore` base alternative holds one item.
+                                || !matches!(
+                                    widths.get(repeat.empty_alternative),
+                                    Some(0) | Some(1)
+                                )
+                                || !(repeat.entry == repeat.helper
+                                    || entry_widths == [1]
+                                    || entry_widths == loop_widths
+                                    || (entry_widths == [2]
+                                        && widths.get(repeat.empty_alternative) == Some(&0)
+                                        && mandatory_entry(repeat, field.target)))
+                        })
+                        || field.transparent.is_some_and(|transparent| {
+                            // A width alone cannot distinguish two children
+                            // with the same token kind. Check the helper's
+                            // own program, including its declared FIELD site.
+                            let Some([helper]) =
+                                owners.get(&transparent.helper).map(|o| o.alternatives)
+                            else {
+                                return true;
+                            };
+                            projection.projection_revision < 4
+                                || transparent.helper == field.target
+                                || transparent.helper == owner.owner
+                                || helper.rhs.get(transparent.position) != Some(&field.target)
+                                || (!helper.fields.is_empty()
+                                    && (alternative.rhs.len() != 1
+                                        || alternative.fields.len() != helper.fields.len()
+                                        || !helper.fields.iter().any(|inner| {
+                                            inner.position == transparent.position
+                                                && inner.name == field.name
+                                                && inner.target == field.target
+                                                && inner.optional.is_none()
+                                                && inner.repeat.is_none()
+                                                && inner.transparent.is_none()
+                                        })))
+                        })
+                    {
+                        return Err(GeneratedSchemaError::InvalidProjection);
+                    }
                 }
             }
         }
