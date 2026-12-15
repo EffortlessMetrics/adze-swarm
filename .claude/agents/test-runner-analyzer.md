@@ -8,6 +8,9 @@ color: yellow
 Follow [AGENTS.md](../../AGENTS.md). Continue [directed review](../../.agents/skills/adze-directed-review/SKILL.md)
 in this thread. Return evidence to the caller. Post externally only when authorized.
 
+Use [Rust verification](../../.agents/skills/adze-rust-verification/SKILL.md)
+to select build directories, lint targets and downstream probes.
+
 - Which package, test target and feature combination actually reaches the
   changed code? Use the manifests. For example, the runtime reliability
   campaign needs all three features in the command below.

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Offline smoke checks for Adze's active review instructions (#1029)."""
 import re
+import shlex
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTED = ROOT / ".agents/skills/adze-directed-review/SKILL.md"
+VERIFY = ROOT / "docs/reference/verification.md"
 PROFILES = [
-    DIRECTED,
+    *ROOT.glob(".agents/skills/*/SKILL.md"),
     ROOT / ".claude/skills/adze-repo-boundaries/SKILL.md",
     ROOT / ".factory/skills/review-guidelines/SKILL.md",
     *ROOT.glob(".github/agents/*.agent.md"),
@@ -16,6 +18,8 @@ PROFILES = [
 ]
 ENTRYPOINTS = [
     ROOT / "AGENTS.md",
+    VERIFY,
+    ROOT / "docs/reference/PUBLISH_CHECKLIST.md",
     ROOT / "CLAUDE.md",
     ROOT / "CONTRIBUTING.md",
     ROOT / "docs/reference/adze-swarm-operating-model.md",
@@ -70,6 +74,30 @@ class ReviewGuidance(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertIn(DIRECTED.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8"))
+
+    def test_specialists_keep_review_and_reproduction_connected(self):
+        for name in ("adze-rust-verification", "adze-release-evidence"):
+            skill = DIRECTED.parent.parent / name / "SKILL.md"
+            with self.subTest(name=name):
+                for entry in (DIRECTED, ROOT / "AGENTS.md"):
+                    self.assertIn(f"{name}/SKILL.md", entry.read_text(encoding="utf-8"))
+                text = skill.read_text(encoding="utf-8")
+                self.assertIn("adze-directed-review/SKILL.md", text)
+                self.assertIn("docs/reference/verification.md", text)
+
+    def test_documented_lint_matches_supported_selection(self):
+        script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
+        packages = re.search(r"(?ms)^supported_crates=\((.*?)^\)", script)
+        self.assertIsNotNone(packages)
+        prefix = 'cargo clippy "${supported_crates[@]}"'
+        command = next(line for line in script.splitlines() if line.startswith(prefix))
+        expected = ["cargo", "clippy", *shlex.split(packages[1]),
+                    *shlex.split(command[len(prefix):])]
+        text = VERIFY.read_text(encoding="utf-8").replace("\\\n", " ")
+        documented = [shlex.split(line) for line in text.splitlines()
+                      if line.startswith("cargo clippy ")]
+        self.assertEqual(documented, [expected])
+        self.assertIn("--all-targets", expected)
 
     def test_local_links(self):
         for path in ENTRYPOINTS:

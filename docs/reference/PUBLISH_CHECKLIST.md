@@ -64,6 +64,10 @@ The graph above is the complete 12-crate release surface for 0.10.0 work.
 
 ## Pre-publish verification
 
+For a local candidate, [check the install receipt](verification.md#check-an-install-receipt)
+before using it as evidence. A successful harness exit can accompany an
+unqualified receipt. Follow the current repository and publication authority.
+
 Publishing happens from public `EffortlessMetrics/adze`, not from
 `EffortlessMetrics/adze-swarm`. Before any tag or publish command, first
 confirm that public `adze/main` has received the selected `adze-swarm` release
