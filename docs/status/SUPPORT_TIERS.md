@@ -113,7 +113,9 @@ multiple targets or packages. Repeated `--features` values accumulate. After
 accepts separate flag and value tokens. For a named package, it recognizes
 the workspace root manifest and that package’s own manifest. The runner also
 accepts long options with `=` and resolves package and manifest together
-through Cargo.
+through Cargo. Without `-p`, the runner checks features on the single
+package Cargo selects for that manifest. If Cargo selects zero or multiple
+default members, name one package with `-p`.
 
 For package-wide proof, the runner checks every executable that Cargo marks
 as a test, including binary unit tests. A named integration target selects

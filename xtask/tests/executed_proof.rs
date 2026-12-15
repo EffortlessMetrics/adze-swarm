@@ -945,7 +945,7 @@ fn binary_fixture() -> tempfile::TempDir {
     dir
 }
 
-fn binary_proof(root: &std::path::Path, tail: &str, label: &str) -> std::process::Output {
+fn manifest_proof(root: &std::path::Path, tail: &str, label: &str) -> std::process::Output {
     let command = format!(
         r#"cargo test --manifest-path "{}" {tail}"#,
         root.join("Cargo.toml").display()
@@ -957,10 +957,116 @@ fn binary_proof(root: &std::path::Path, tail: &str, label: &str) -> std::process
         .unwrap()
 }
 
+fn workspace_fixture(nonvirtual: bool, defaults: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let package = |path: &std::path::Path, name: &str| {
+        std::fs::create_dir_all(path.join("src")).unwrap();
+        std::fs::write(
+            path.join("src/lib.rs"),
+            format!("#[test] fn {name}_test() {{}}"),
+        )
+        .unwrap();
+        format!(
+            "[package]\nname='{name}'\nversion='0.1.0'\nedition='2021'\n[features]\n{name}=[]\n"
+        )
+    };
+    for name in ["first", "second"] {
+        let member = root.join(name);
+        let text = package(&member, name);
+        std::fs::write(member.join("Cargo.toml"), text).unwrap();
+    }
+    let prefix = if nonvirtual {
+        package(root, "parent")
+    } else {
+        String::new()
+    };
+    std::fs::write(
+        root.join("Cargo.toml"),
+        format!("{prefix}[workspace]\nresolver='2'\nmembers=['first','second']\n{defaults}\n"),
+    )
+    .unwrap();
+    dir
+}
+
+fn assert_member_proof(root: &std::path::Path, selector: &str, name: &str) {
+    let result = manifest_proof(
+        root,
+        &format!("{selector} --lib --features {name}"),
+        "verified",
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let path = root.join("verified/proof-receipt.json");
+    xtask::proof::validate_receipt_file(&path).unwrap();
+    let saved = xtask::proof::read_receipt(&path).unwrap();
+    assert_eq!(saved.selected_test_ids, [format!("{name}_test")]);
+    assert_eq!(saved.features, [name]);
+    assert_eq!(saved.counts.passed, 1);
+}
+
+#[test]
+fn proof_cli_uses_the_manifest_selected_workspace_member() {
+    let dir = workspace_fixture(false, "default-members=['first']");
+    let second = dir.path().join("second");
+    assert_member_proof(&second, "", "second");
+    let wrong_feature = manifest_proof(&second, "--lib --features first", "wrong-feature");
+    assert!(!wrong_feature.status.success());
+    let err = String::from_utf8_lossy(&wrong_feature.stderr);
+    assert!(err.contains("undeclared feature: first"), "{err}");
+    assert!(!second.join("wrong-feature/proof-receipt.json").exists());
+}
+
+#[test]
+fn proof_cli_honors_workspace_defaults_including_the_root_package() {
+    for (nonvirtual, defaults, name) in [
+        (true, "", "parent"),
+        (true, "default-members=['second']", "second"),
+        (false, "default-members=['second']", "second"),
+    ] {
+        let dir = workspace_fixture(nonvirtual, defaults);
+        assert_member_proof(dir.path(), "", name);
+        let implicit = run_executed_proof(&ProofSpec {
+            root: dir.path().to_path_buf(),
+            command: format!("cargo test --lib --features {name}"),
+            raw_output_path: dir.path().join("implicit.log"),
+            include_ignored: false,
+        })
+        .unwrap();
+        assert_eq!(implicit.selected_test_ids, [format!("{name}_test")]);
+    }
+}
+
+#[test]
+fn proof_cli_requires_an_explicit_package_for_multiple_defaults() {
+    let dir = workspace_fixture(false, "");
+    let root = dir.path();
+    let ambiguous = manifest_proof(root, "--lib", "ambiguous");
+    assert!(
+        !ambiguous.status.success(),
+        "two packages were silently accepted"
+    );
+    let err = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(
+        err.contains("default members") && err.contains("-p"),
+        "{err}"
+    );
+    assert!(!root.join("ambiguous/proof-receipt.json").exists());
+    assert!(!root.join("ambiguous/raw-output.log").exists());
+    assert_member_proof(root, "-p second", "second");
+    assert_member_proof(&root.join("first"), "--package=second", "second");
+    let missing = manifest_proof(root, "--lib -p missing", "missing");
+    assert!(!missing.status.success());
+    assert!(!root.join("missing/proof-receipt.json").exists());
+}
+
 #[test]
 fn proof_cli_selects_the_integration_test_over_the_same_named_program() {
     let dir = binary_fixture();
-    let result = binary_proof(dir.path(), "--test same-name", "targeted");
+    let result = manifest_proof(dir.path(), "--test same-name", "targeted");
     assert!(
         result.status.success(),
         "{}",
@@ -977,7 +1083,7 @@ fn proof_cli_selects_the_integration_test_over_the_same_named_program() {
 #[test]
 fn proof_cli_accounts_for_binary_tests_in_package_wide_selection() {
     let dir = binary_fixture();
-    let result = binary_proof(dir.path(), "", "all");
+    let result = manifest_proof(dir.path(), "", "all");
     assert!(
         !result.status.success(),
         "a failing binary test was silently omitted"
@@ -988,7 +1094,7 @@ fn proof_cli_accounts_for_binary_tests_in_package_wide_selection() {
     let raw = std::fs::read_to_string(dir.path().join("all/raw-output.log")).unwrap();
     assert!(raw.contains("binary_failure"), "{raw}");
 
-    let result = binary_proof(dir.path(), "canary", "filtered");
+    let result = manifest_proof(dir.path(), "canary", "filtered");
     assert!(
         result.status.success(),
         "{}",

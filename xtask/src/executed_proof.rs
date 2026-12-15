@@ -459,7 +459,28 @@ fn cargo_metadata(root: &Path, parsed: &Parsed) -> Result<(PathBuf, Vec<String>)
         Some(name) => packages
             .iter()
             .find(|p| p["name"].as_str() == Some(name.as_str())),
-        None => packages.first(),
+        None => {
+            // Even a member's --manifest-path returns the whole workspace in
+            // packages. Cargo resolves that path and any default-members for us.
+            let defaults = value
+                .get("workspace_default_members")
+                .and_then(|members| members.as_array())
+                .ok_or_else(|| {
+                    ProofError::InconsistentReceipt("metadata workspace_default_members".into())
+                })?;
+            let [member] = defaults.as_slice() else {
+                return Err(ProofError::Malformed(format!(
+                    "specify one package with -p or --package (Cargo selected {} default members)",
+                    defaults.len()
+                )));
+            };
+            let id = member.as_str().ok_or_else(|| {
+                ProofError::InconsistentReceipt("metadata default package ID".into())
+            })?;
+            packages
+                .iter()
+                .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id))
+        }
     }
     .ok_or_else(|| ProofError::Malformed("package not found by cargo metadata".into()))?;
     let manifest = PathBuf::from(
