@@ -468,3 +468,118 @@ fn valid_precedence_combinations() {
     assert_eq!(exp_rule["type"], "PREC_RIGHT");
     assert_eq!(exp_rule["value"], 3);
 }
+
+fn check_conflict(source: &str, second_line: usize, found: &str) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("grammar.rs");
+    fs::write(&path, source).unwrap();
+
+    let error = adze_tool::generate_grammars(&path).expect_err("extra precedence must be rejected");
+    let adze_tool::ToolError::SynError { syn_error } = error else {
+        panic!("expected a source error, got {error}");
+    };
+    let message = syn_error.to_string();
+    assert!(
+        message.contains("only one of prec, prec_left, and prec_right"),
+        "{message}"
+    );
+    assert!(message.contains(&format!("found: {found}")), "{message}");
+    let span = syn_error.span();
+    assert_eq!(span.start().line, second_line);
+    assert_eq!(
+        span.source_text().as_deref(),
+        Some(source.lines().nth(second_line - 1).unwrap().trim())
+    );
+}
+
+#[test]
+fn repeated_precedence_points_to_the_second_attribute() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("grammar.rs");
+    for (name, expected) in [
+        ("prec", "PREC"),
+        ("prec_left", "PREC_LEFT"),
+        ("prec_right", "PREC_RIGHT"),
+    ] {
+        let grammar = |extra: &str| {
+            format!(
+                r#"#[adze::grammar("operators")]
+mod grammar {{
+    #[adze::language]
+    pub enum Expr {{
+        Name(#[adze::leaf(pattern = r"[a-z]+")] String),
+        #[adze::{name}(1)]
+        {extra}
+        Less(Box<Expr>, #[adze::leaf(text = "<")] (), Box<Expr>),
+    }}
+}}"#
+            )
+        };
+        for argument in ["1", "2", "oops"] {
+            let extra = format!("#[adze::{name}({argument})]");
+            check_conflict(&grammar(&extra), 7, &format!("{name}, {name}"));
+        }
+
+        fs::write(&path, grammar("")).unwrap();
+        let generated = adze_tool::generate_grammars(&path).unwrap();
+        let rule = &generated[0]["rules"]["Expr_Less"];
+        assert_eq!(rule["type"], expected);
+        assert_eq!(rule["value"], 1);
+    }
+}
+
+#[test]
+fn precedence_conflicts_are_checked_before_returning_a_single_token() {
+    let grammar = r#"#[adze::grammar("tokens")]
+mod grammar {
+    #[adze::language]
+    pub enum Token {
+        #[adze::prec_right(1)]
+        #[doc = "A name"]
+        #[adze::prec_left(2)]
+        Name(#[adze::leaf(pattern = r"[a-z]+")] String),
+    }
+}"#;
+    check_conflict(grammar, 7, "prec_right, prec_left");
+}
+
+#[test]
+fn repeated_struct_precedence_is_rejected() {
+    let grammar = r#"#[adze::grammar("statement")]
+mod grammar {
+    #[adze::language]
+    #[adze::prec_left(1)]
+    #[adze::prec_left(1)]
+    pub struct Name {
+        #[adze::leaf(pattern = r"[a-z]+")]
+        name: String,
+    }
+}"#;
+    check_conflict(grammar, 5, "prec_left, prec_left");
+}
+
+#[test]
+fn single_token_precedence_still_requires_an_integer() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("grammar.rs");
+    let grammar = r#"#[adze::grammar("tokens")]
+mod grammar {
+    #[adze::language]
+    pub enum Token {
+        #[adze::prec(level)]
+        Name(#[adze::leaf(pattern = r"[a-z]+")] String),
+    }
+}"#;
+    fs::write(&path, grammar).unwrap();
+    let error = adze_tool::generate_grammars(&path).unwrap_err();
+    let adze_tool::ToolError::SynError { syn_error } = error else {
+        panic!("expected a source error, got {error}");
+    };
+    assert!(syn_error.to_string().contains("Expected integer literal"));
+    assert_eq!(syn_error.span().source_text().as_deref(), Some("level"));
+
+    // A valid annotation must preserve the generated token rule.
+    fs::write(&path, grammar.replace("level", "0")).unwrap();
+    let generated = adze_tool::generate_grammars(&path).unwrap();
+    assert_eq!(generated[0]["rules"]["Token_Name"]["type"], "PATTERN");
+}
