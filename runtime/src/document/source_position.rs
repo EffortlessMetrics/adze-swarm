@@ -4,7 +4,8 @@ use std::ops::Range;
 
 /// A zero-based source point in a native parse document.
 ///
-/// Columns are byte offsets within a row, matching Tree-sitter's point model.
+/// Only LF starts a new row. Columns are byte offsets within a row,
+/// matching Tree-sitter's point model.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DocumentPoint {
     /// Zero-based row number.
@@ -20,19 +21,11 @@ impl DocumentPoint {
     #[must_use]
     pub fn from_byte_offset(source: &str, byte: usize) -> Self {
         let end = byte.min(source.len());
-        let mut row = 0u32;
-        let mut column = 0u32;
-
-        for &source_byte in &source.as_bytes()[..end] {
-            if source_byte == b'\n' {
-                row = row.saturating_add(1);
-                column = 0;
-            } else {
-                column = column.saturating_add(1);
-            }
+        let (row, column) = crate::linecol::document_point_after(&source.as_bytes()[..end]);
+        Self {
+            row: saturating_position(row),
+            column: saturating_position(column),
         }
-
-        Self { row, column }
     }
 }
 
@@ -181,9 +174,21 @@ mod tests {
         fn check(source: &str) {
             let index = SourceLineIndex::new(source);
             for byte in (0..=source.len() + 1).chain(std::iter::once(usize::MAX)) {
+                let expected = index.point(byte);
                 assert_eq!(
-                    index.point(byte),
+                    expected,
                     DocumentPoint::from_byte_offset(source, byte),
+                    "source={source:?}, byte={byte}"
+                );
+                let typed =
+                    crate::errors::SourcePosition::from_byte_offset(source.as_bytes(), byte);
+                assert_eq!(
+                    (typed.byte, typed.line, typed.column),
+                    (
+                        byte.min(source.len()),
+                        expected.row as usize + 1,
+                        expected.column as usize + 1,
+                    ),
                     "source={source:?}, byte={byte}"
                 );
             }

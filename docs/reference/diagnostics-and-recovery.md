@@ -138,6 +138,11 @@ cargo test -p adze --features "pure-rust,glr,serialization,ts-compat" --test rec
 ## UTF-8 And Multiline Spans
 
 Diagnostic headings report one-based line numbers and byte columns.
+Document points use the same byte offsets with zero-based rows and columns.
+Only LF starts a new row. In `1+\r\nλ`, the `λ` starts at `2:1`. In
+`1+\rλ`, it starts at `1:4`. The excerpt shows the lone carriage return
+as the two visible characters `\r`, so it cannot move the terminal cursor.
+
 Both `display_with_source` methods align carets to terminal cells on the
 first affected line. They expand tabs to eight-cell stops and escape
 control characters. For `1 + λ`, the error starts at `1:5` and covers

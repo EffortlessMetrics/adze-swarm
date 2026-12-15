@@ -217,6 +217,25 @@ fn test_generated_lr_genuine_eof_and_multiline_utf8_facts_remain_distinct() {
             }],
         ),
         (
+            "1+\rλ",
+            vec![
+                ExpectedDiagnostic {
+                    span: 3..5,
+                    start_point: (0, 3),
+                    end_point: (0, 5),
+                    found: "λ",
+                    expected: &["number"],
+                },
+                ExpectedDiagnostic {
+                    span: 5..5,
+                    start_point: (0, 5),
+                    end_point: (0, 5),
+                    found: "end of input",
+                    expected: &["number"],
+                },
+            ],
+        ),
+        (
             "1 +\nλ",
             vec![
                 ExpectedDiagnostic {
