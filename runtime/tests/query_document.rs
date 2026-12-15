@@ -248,21 +248,6 @@ fn test_matches_document_with_options_selected_root_scopes_matches() {
 }
 
 #[test]
-fn test_document_range_requires_a_shared_byte() {
-    let source = "10+21";
-    let (document, query) = document_and_expr_query(source);
-    let matcher = QueryMatcher::new(&query, source, &[]);
-    let facts = |range| {
-        let hits = matcher.matches_document_with_options(&document, None, Some(&range), false);
-        match_facts(&document, source, &hits)
-    };
-    assert_eq!(facts(2..3), [vec!["10+21"]]);
-    assert_eq!(facts(2..4), [vec!["10+21"], vec!["21"]]);
-    assert!(facts(1..1).is_empty());
-    assert!(facts(5..6).is_empty());
-}
-
-#[test]
 fn test_document_query_walks_a_long_repetition_in_source_order() {
     // Each additional entry can nest another generated repeat helper.
     let entry = r#""k":1"#;

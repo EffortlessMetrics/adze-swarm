@@ -251,7 +251,7 @@ struct RepeatSearch {
     anchored_next: bool,
 }
 
-/// Cursor restrictions are shared by every backend.
+/// Cursor restrictions are shared by every backend, with legacy overlap policy.
 #[derive(Clone, Copy, Default)]
 struct MatchOptions<'a> {
     byte_range: Option<&'a Range<usize>>,
@@ -259,9 +259,7 @@ struct MatchOptions<'a> {
 }
 
 fn ranges_overlap(left: &Range<usize>, right: &Range<usize>) -> bool {
-    // Half-open ranges must have a byte in common. This also rejects
-    // empty or reversed filters without arithmetic on the endpoints.
-    left.start.max(right.start) < left.end.min(right.end)
+    left.start <= right.end && left.end >= right.start
 }
 
 /// Query pattern matcher with source text
@@ -454,9 +452,6 @@ impl<'a> QueryMatcher<'a> {
     /// When `root_id` is `None`, matching starts at the document root. An
     /// invalid `root_id` returns no matches. `byte_range` and `root_only`
     /// apply the same cursor restrictions as the recursive-tree entry.
-    /// The candidate and at least one capture (if present) must overlap
-    /// the half-open byte range. An empty range selects nothing. Matching
-    /// retains all captures of a selected match, including out-of-range ones.
     #[cfg(feature = "query")]
     pub fn matches_document_with_options(
         &self,

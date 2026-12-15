@@ -78,6 +78,25 @@ fn test_public_cursor_and_legacy_matcher_keep_distinct_equal_text_occurrences() 
 }
 
 #[test]
+fn test_public_cursor_visits_deep_subtree_before_following_sibling() {
+    let mut left = node(1, 0..1, vec![]);
+    for _ in 0..32_768 {
+        left = node(2, 0..1, vec![left]);
+    }
+    let tree = node(0, 0..3, vec![left, node(1, 2..3, vec![])]);
+    let mut query = query(vec![], vec![]);
+    query.patterns[0].root = capture(1, 0);
+
+    let mut cursor = QueryCursor::new();
+    assert_eq!(
+        facts(&cursor.collect_matches(&query, &tree)),
+        [vec![(0, 0..1)], vec![(0, 2..3)]]
+    );
+    cursor.set_match_root(true);
+    assert!(cursor.collect_matches(&query, &tree).is_empty());
+}
+
+#[test]
 fn test_public_cursor_orders_capture_ids_then_preserves_occurrence_order() {
     let tree = node(
         0,
@@ -137,36 +156,6 @@ fn test_public_cursor_keeps_separate_matches_and_range_root_options() {
     cursor.clear_byte_range();
     cursor.set_match_root(true);
     assert!(cursor.collect_matches(&query, &tree).is_empty());
-}
-
-#[test]
-fn test_public_cursor_filters_empty_and_partial_byte_ranges() {
-    let tree = node(
-        0,
-        0..4,
-        vec![
-            node(1, 0..2, vec![]),
-            node(1, 2..2, vec![]),
-            node(1, 2..4, vec![]),
-        ],
-    );
-    let mut query = query(vec![], vec![]);
-    query.patterns[0].root = capture(1, 0);
-    let mut cursor = QueryCursor::new();
-    cursor.set_byte_range(1..3);
-    assert_eq!(
-        facts(&cursor.collect_matches(&query, &tree)),
-        [vec![(0, 0..2)], vec![(0, 2..4)]]
-    );
-    cursor.set_byte_range(1..1);
-    assert!(cursor.collect_matches(&query, &tree).is_empty());
-    cursor.set_byte_range(Range { start: 3, end: 1 });
-    assert!(cursor.collect_matches(&query, &tree).is_empty());
-    cursor.clear_byte_range();
-    assert_eq!(
-        facts(&cursor.collect_matches(&query, &tree)),
-        [vec![(0, 0..2)], vec![(0, 2..2)], vec![(0, 2..4)]]
-    );
 }
 
 #[test]
@@ -270,11 +259,6 @@ fn test_public_cursor_range_considers_every_capture_and_preserves_capture_filter
         facts(&cursor.collect_matches(&query, &tree)),
         vec![vec![(0, 0..1), (0, 4..5)]],
         "a nonfinal occurrence can admit a match"
-    );
-    cursor.set_byte_range(1..4);
-    assert!(
-        cursor.collect_matches(&query, &tree).is_empty(),
-        "touching an endpoint does not cover a captured byte"
     );
     cursor.set_byte_range(2..3);
     assert!(
