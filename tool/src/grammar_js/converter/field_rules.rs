@@ -375,6 +375,37 @@ mod tests {
     }
 
     #[test]
+    fn recursive_optional_variant_field_resolves_to_the_declared_owner() {
+        // Lowering the FIELD inside this optional must reference Expr
+        // without recursively lowering Expr again in the build script.
+        let module = syn::parse_quote! {
+            #[adze::grammar("recursive_field")]
+            mod grammar {
+                #[adze::language]
+                pub enum Expr {
+                    Number(#[adze::leaf(pattern = r"\d+", try_transform = |s| s.parse::<u8>())] u8),
+                    Tag(#[adze::leaf(text = "@")] (), Option<Box<Expr>>),
+                }
+            }
+        };
+        let source = crate::expansion::generate_grammar(&module).unwrap();
+        let js = crate::grammar_js::from_json(&source).unwrap();
+        let grammar = GrammarJsConverter::new(js).convert().unwrap();
+        let owner = grammar.find_symbol_by_name("Expr").unwrap();
+        let [_, tag] = grammar.rules[&owner].as_slice() else {
+            panic!("each enum alternative lowers once");
+        };
+        let [Symbol::Terminal(_), Symbol::NonTerminal(optional)] = tag.rhs.as_slice() else {
+            panic!("tag followed by the optional recursive expression");
+        };
+        assert_eq!(
+            grammar.optional_origins[optional].present,
+            Symbol::NonTerminal(owner)
+        );
+        assert_eq!(grammar.rules[optional].len(), 2);
+    }
+
+    #[test]
     fn field_missing_reference_remains_an_error() {
         let mut source = GrammarJs::new("missing_list".into());
         source
