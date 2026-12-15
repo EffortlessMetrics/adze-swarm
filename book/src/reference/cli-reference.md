@@ -357,15 +357,24 @@ Output example:
 
 ### `INSTA_UPDATE`
 
-Control snapshot testing behavior:
+A normal `adze test` removes the inherited `INSTA_UPDATE` value before
+running Cargo in the selected project. Use `adze test --update` only when
+you intend to accept all snapshot changes from the run. It sets
+`INSTA_UPDATE=always` for that child process and can overwrite existing
+snapshots without a review prompt.
+
+For individual review, run Cargo directly in the project directory.
+These POSIX shell commands assume the project uses `insta` and the
+`cargo-insta` tool is installed. Changed tests fail and leave proposed
+snapshots for review.
 
 ```bash
-# Always update snapshots
-INSTA_UPDATE=always adze test
-
-# Never update snapshots (CI mode)
-INSTA_UPDATE=no adze test
+INSTA_UPDATE=new cargo test
+cargo insta review
 ```
+
+See [Test a generated grammar](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/test-grammars.md)
+for an example with the arithmetic starter.
 
 ## Exit Status
 
@@ -470,9 +479,9 @@ fi
 
 ### CI/CD Pipeline
 
-These steps assume a source-built CLI is already on PATH and the selected
-project's dependencies are available. `--update` is a boolean opt-in flag;
-do not pass a boolean value to it. Keep snapshot updates disabled in CI:
+For a project with a committed `Cargo.lock`, run these steps from the
+project root with the CLI on `PATH`. Pass the snapshot policy directly
+to Cargo.
 
 ```yaml
 # GitHub Actions example
@@ -480,11 +489,10 @@ do not pass a boolean value to it. Keep snapshot updates disabled in CI:
   run: adze check src/grammar.rs
 
 - name: Test Grammar
-  run: INSTA_UPDATE=no adze test .
+  env:
+    INSTA_UPDATE: "no"
+  run: cargo test --locked
 ```
-
-`adze test` already invokes Cargo tests for the selected project, so this
-example does not immediately repeat the same `cargo test` obligation.
 
 ### Editor Integration
 
