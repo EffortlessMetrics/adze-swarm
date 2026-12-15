@@ -10,7 +10,7 @@ echo
 # Format check
 echo "→ Checking code formatting..."
 ./scripts/fmt-workspace.sh --check || {
-    echo "❌ Format check failed. Run 'cargo fmt' to fix."
+    echo "❌ Format check failed. Run 'just fmt-fix' and review 'git diff'."
     exit 1
 }
 echo "✅ Format check passed"

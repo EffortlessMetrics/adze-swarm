@@ -51,7 +51,22 @@ changing them. This guide does not disable an enforced hook or authorize bypass.
 If a hook conflicts with the selected CI-efficiency contract, record that concrete
 migration dependency rather than silently skipping it.
 
-Automation lives in `xtask`; list current commands with `cargo xtask --help`.
+### Local checks
+
+Run `just --list` to find the available shortcuts. These commands work from
+the repository root.
+
+| Task | Command |
+| --- | --- |
+| Check formatting, including standalone test fixtures | `just fmt` |
+| Apply the same formatting rules in place | `just fmt-fix`, then review `git diff` |
+| Check the runtime, IR and GLR crates during development | `just check-fast` |
+| Preview the stable product checks without building | `just ci-product-plan` |
+| Run those checks | `just ci-product-stable` |
+
+`cargo fmt --all` can miss files that tests compile directly with `rustc`.
+To fix one such file, run `rustfmt --edition 2024 path/to/fixture.rs` and
+recheck with `just fmt`. For other repository tools, run `cargo xtask --help`.
 
 ## Implementation and proof
 
