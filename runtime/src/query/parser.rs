@@ -6,11 +6,17 @@ use super::predicate_eval::compile_full_string_regex;
 use adze_ir::{Grammar, SymbolId};
 use std::collections::HashMap;
 
+enum Symbols<'a> {
+    Grammar(&'a Grammar),
+    #[cfg(feature = "query")]
+    Language(&'a crate::document::LanguageMetadata),
+}
+
 /// Parser for tree-sitter query language
 pub struct QueryParser<'a> {
     input: &'a str,
     position: usize,
-    grammar: &'a Grammar,
+    symbols: Symbols<'a>,
     capture_names: HashMap<String, u32>,
     next_capture_id: u32,
 }
@@ -18,10 +24,22 @@ pub struct QueryParser<'a> {
 impl<'a> QueryParser<'a> {
     /// Create a new query parser
     pub fn new(input: &'a str, grammar: &'a Grammar) -> Self {
-        QueryParser {
+        Self::with_symbols(input, Symbols::Grammar(grammar))
+    }
+
+    #[cfg(feature = "query")]
+    pub(super) fn for_language(
+        input: &'a str,
+        language: &'a crate::document::LanguageMetadata,
+    ) -> Self {
+        Self::with_symbols(input, Symbols::Language(language))
+    }
+
+    fn with_symbols(input: &'a str, symbols: Symbols<'a>) -> Self {
+        Self {
             input,
             position: 0,
-            grammar,
+            symbols,
             capture_names: HashMap::new(),
             next_capture_id: 0,
         }
@@ -127,7 +145,19 @@ impl<'a> QueryParser<'a> {
             capture_names: self.capture_names,
             property_settings,
             property_predicates,
-            subtype_targets: subtype_targets_for(self.grammar),
+            subtype_targets: match self.symbols {
+                Symbols::Grammar(grammar) => subtype_targets_for(grammar),
+                #[cfg(feature = "query")]
+                Symbols::Language(language) => language
+                    .symbols()
+                    .iter()
+                    .filter_map(|kind| {
+                        let id = kind.symbol_id();
+                        let targets = language.subtypes(id);
+                        (!targets.is_empty()).then(|| (id, targets.to_vec()))
+                    })
+                    .collect(),
+            },
             // Parsing alone does not bind a schema; `compile_query` records
             // the identity and kind names after this returns.
             schema_identity: None,
@@ -526,23 +556,35 @@ impl<'a> QueryParser<'a> {
     }
 
     fn find_symbol(&self, name: &str) -> Result<SymbolId, QueryError> {
-        // Try to find in tokens
-        for (&id, token) in &self.grammar.tokens {
-            if token.name == name {
-                return Ok(id);
+        let symbol = match self.symbols {
+            Symbols::Grammar(grammar) => grammar
+                .tokens
+                .iter()
+                .find(|(_, token)| token.name == name)
+                .map(|(&id, _)| id)
+                .or_else(|| {
+                    grammar
+                        .rules
+                        .keys()
+                        .copied()
+                        .find(|id| grammar.rule_names.get(id).is_some_and(|n| n == name))
+                }),
+            #[cfg(feature = "query")]
+            Symbols::Language(language) => {
+                // A quoted literal can have the same spelling as a named kind.
+                // Parenthesized names select named nodes, never the literal.
+                let mut candidates = language
+                    .symbols()
+                    .iter()
+                    .filter(|kind| kind.name() == name && (kind.is_named() || kind.is_supertype()));
+                let first = candidates.next();
+                if candidates.next().is_some() {
+                    return Err(self.syntax_error(&format!("Ambiguous node type: {name}")));
+                }
+                first.map(|kind| kind.symbol_id())
             }
-        }
-
-        // Try to find in rules
-        for (&id, _) in &self.grammar.rules {
-            if let Some(rule_name) = self.grammar.rule_names.get(&id)
-                && rule_name == name
-            {
-                return Ok(id);
-            }
-        }
-
-        Err(QueryError::UndefinedNodeType(name.to_string()))
+        };
+        symbol.ok_or_else(|| QueryError::UndefinedNodeType(name.to_string()))
     }
 
     fn is_named_symbol(&self, _symbol: SymbolId) -> bool {

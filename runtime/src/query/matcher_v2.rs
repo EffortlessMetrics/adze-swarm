@@ -57,6 +57,23 @@ pub struct DocumentQueryCapture {
     pub node_id: NodeId,
 }
 
+#[cfg(feature = "query")]
+impl Query {
+    /// Match the selected tree using this document's source, after checking
+    /// the schema the query was compiled against. Resolve captured node IDs
+    /// on this same document. A valid pattern with no matches returns an
+    /// empty vector, while an incompatible schema returns an error.
+    ///
+    /// For a subtree or byte range, use
+    /// [`QueryMatcher::matches_document_with_options_checked`].
+    pub fn matches_document(
+        &self,
+        document: &AdzeDocument,
+    ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
+        QueryMatcher::new(self, document.source_text(), &[]).matches_document_checked(document)
+    }
+}
+
 /// A node view for the single shared matching engine.
 ///
 /// The engine traverses, captures, and backtracks through this interface;
@@ -339,8 +356,8 @@ impl<'a> QueryMatcher<'a> {
     /// resolve from canonical flat records, and captures are document-local
     /// node ids.
     /// It does **not** verify that the query was compiled against this
-    /// document's schema, so a schema mismatch can only surface as an empty
-    /// capture list — indistinguishable from "no match". Use
+    /// document's schema. Mismatched symbol IDs can silently miss matches
+    /// or select unrelated nodes. Use
     /// [`matches_document_checked`](Self::matches_document_checked) when that
     /// distinction matters.
     #[cfg(feature = "query")]
