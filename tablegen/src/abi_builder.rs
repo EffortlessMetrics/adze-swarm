@@ -104,6 +104,8 @@ impl<'a> AbiLanguageBuilder<'a> {
 
     /// Generate the complete language module, rejecting unsupported lexer
     /// patterns and productions whose RHS length exceeds [`MAX_ABI_RHS_LENGTH`] before any code is emitted.
+    /// A declared alias must map to a unique nonzero `u16` column in the
+    /// parse table and agree with its reverse mapping.
     ///
     /// Returns [`crate::TableGenError::InvalidTable`] if the alias row width
     /// or a row start exceeds 65,535 cells, or if a production ID needs

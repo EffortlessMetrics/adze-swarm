@@ -40,9 +40,8 @@ impl LanguageBuilder {
     /// # Errors
     ///
     /// - [`crate::TableGenError::InvalidTable`] when a declared alias target
-    ///   has no parse-table column, or its column exceeds the `u16` ABI symbol
-    ///   domain. Alias sequences store parse-table *columns*, so emitting the
-    ///   raw `SymbolId` would silently alias an unrelated symbol.
+    ///   lacks a unique nonzero `u16` column in the parse table, or the
+    ///   reverse mapping would identify a different symbol.
     /// - [`crate::TableGenError::InvalidTable`] when the alias row width or
     ///   a row start exceeds 65,535 cells.
     /// - [`crate::TableGenError::TableGeneration`] when a token, external or
@@ -526,8 +525,7 @@ mod tests {
 
     /// Build a grammar whose production 0 aliases its single terminal as
     /// `operator`, with that terminal at `alias_token`.
-    fn create_alias_grammar(name: &str, alias_token: SymbolId) -> Grammar {
-        let start = SymbolId(1);
+    fn create_alias_grammar(name: &str, start: SymbolId, alias_token: SymbolId) -> Grammar {
         let mut grammar = Grammar::new(name.to_string());
         grammar.rule_names.insert(start, "start".to_string());
         grammar.tokens.insert(
@@ -561,11 +559,13 @@ mod tests {
     #[test]
     fn test_alias_symbol_uses_table_column_not_symbol_id() {
         let alias_token = SymbolId(2);
-        let grammar = create_alias_grammar("alias_column", alias_token);
+        let mut parse_table = crate::empty_table!(states: 1, terms: 3, nonterms: 1);
+        let grammar = create_alias_grammar("alias_column", parse_table.start_symbol, alias_token);
 
-        let mut parse_table = create_test_parse_table();
-        // A non-identity column makes raw-SymbolId emission observable.
+        // Swap two terminals in both indexes to keep a valid non-identity map.
         parse_table.symbol_to_index.insert(alias_token, 3);
+        parse_table.symbol_to_index.insert(SymbolId(3), 2);
+        parse_table.index_to_symbol.swap(2, 3);
 
         let language = LanguageBuilder::new(grammar, parse_table)
             .generate_language()
@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn test_alias_symbol_missing_table_column_returns_structured_error() {
         let alias_token = SymbolId(9);
-        let grammar = create_alias_grammar("skewed_alias", alias_token);
+        let grammar = create_alias_grammar("skewed_alias", SymbolId(1), alias_token);
 
         let parse_table = create_test_parse_table(); // columns 0 and 1 only
         let err = LanguageBuilder::new(grammar, parse_table)
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn test_alias_symbol_column_outside_symbol_domain_is_refused() {
         let alias_token = SymbolId(2);
-        let grammar = create_alias_grammar("wide_alias", alias_token);
+        let grammar = create_alias_grammar("wide_alias", SymbolId(1), alias_token);
 
         let mut parse_table = create_test_parse_table();
         parse_table

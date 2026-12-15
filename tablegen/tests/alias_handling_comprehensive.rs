@@ -437,6 +437,95 @@ fn test_external_alias_refuses_oversized_column_in_both_builders() {
     );
 }
 
+fn assert_alias_column_refused(grammar: &Grammar, table: &ParseTable, reason: &str) {
+    let generated = AbiLanguageBuilder::new(grammar, table).try_generate_for_module();
+    let direct = LanguageBuilder::new(grammar.clone(), table.clone()).generate_language();
+    assert!(
+        generated.is_err() && direct.is_err(),
+        "{reason}: generated ok={}, direct ok={}",
+        generated.is_ok(),
+        direct.is_ok()
+    );
+    let generated = invalid_table(generated);
+    assert_eq!(generated, invalid_table(direct));
+    let name = grammar.alias_sequences[&ProductionId(0)].aliases[0]
+        .as_deref()
+        .expect("named alias");
+    assert!(
+        generated.contains(&format!("alias '{name}'")),
+        "{generated}"
+    );
+    assert!(generated.contains(reason), "{generated}");
+}
+
+#[test]
+fn alias_column_rejects_zero_even_with_matching_reverse_entry() {
+    let (grammar, mut table) = external_alias_inputs();
+    let eof = table.index_to_symbol[0];
+    table.symbol_to_index.insert(SymbolId(200), 0);
+    table.symbol_to_index.insert(eof, 2);
+    table.index_to_symbol.swap(0, 2);
+    assert_alias_column_refused(&grammar, &table, "column 0 is reserved");
+}
+
+#[test]
+fn alias_column_must_fit_the_table_and_the_abi() {
+    let (grammar, mut table) = external_alias_inputs();
+    for column in [table.symbol_count, 65_535] {
+        table.symbol_to_index.insert(SymbolId(200), column);
+        assert_alias_column_refused(&grammar, &table, &format!("column {column} is outside"));
+    }
+}
+
+#[test]
+fn alias_column_must_belong_to_the_declared_symbol() {
+    let (mut grammar, mut table) = external_alias_inputs();
+    for (name, column) in [("t", 1), ("INDENT", 2), ("root", 3)] {
+        grammar.alias_sequences[&ProductionId(0)].aliases[0] = Some(name.into());
+        let expected = table.index_to_symbol[column];
+        table.index_to_symbol[column] = SymbolId(42);
+        assert_alias_column_refused(
+            &grammar,
+            &table,
+            &format!("column {column} belongs to symbol 42"),
+        );
+        table.index_to_symbol[column] = expected;
+    }
+}
+
+#[test]
+fn alias_column_rejects_a_missing_reverse_entry_for_a_sparse_symbol() {
+    let (grammar, mut table) = external_alias_inputs();
+    for len in [2, 0] {
+        table.index_to_symbol.truncate(len);
+        assert_alias_column_refused(&grammar, &table, "column 2 has no reverse");
+    }
+}
+
+#[test]
+fn alias_column_rejects_shared_ownership_even_if_one_direction_matches() {
+    let (grammar, mut table) = external_alias_inputs();
+    table.symbol_to_index.insert(SymbolId(200), 1);
+    assert_alias_column_refused(&grammar, &table, "column 1");
+    table.symbol_to_index.insert(SymbolId(200), 2);
+    table.symbol_to_index.insert(SymbolId(201), 2);
+    assert_alias_column_refused(&grammar, &table, "column 2 is shared");
+}
+
+#[test]
+fn alias_column_allows_identity_tables_without_a_reverse_map() {
+    let (mut grammar, mut table) = external_alias_inputs();
+    grammar.alias_sequences[&ProductionId(0)].aliases[0] = Some("t".into());
+    assert_eq!(table.index_to_symbol[1], SymbolId(1));
+    table.index_to_symbol.clear();
+    assert_eq!(direct_alias_column(&grammar, &table), 1);
+    let code = AbiLanguageBuilder::new(&grammar, &table)
+        .try_generate_for_module()
+        .expect("identity column")
+        .to_string();
+    assert!(code.contains("ALIAS_SEQUENCES : & [u16] = & [1u16]"));
+}
+
 #[test]
 fn test_external_alias_unknown_name_still_uses_zero_cell() {
     let (mut grammar, table) = external_alias_inputs();
