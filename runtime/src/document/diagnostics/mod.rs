@@ -57,23 +57,3 @@ pub(super) fn attach_related_nodes(tree: &SyntaxTree, diagnostics: &mut [ParseDi
         diagnostic.related_nodes = related_nodes_for_diagnostic(tree, diagnostic);
     }
 }
-
-pub(in crate::document) fn source_line(source: &str, byte_offset: usize) -> Option<&str> {
-    if source.is_empty() {
-        return None;
-    }
-
-    let bytes = source.as_bytes();
-    let offset = byte_offset.min(bytes.len());
-    let mut start = offset;
-    while start > 0 && bytes[start - 1] != b'\n' && bytes[start - 1] != b'\r' {
-        start -= 1;
-    }
-
-    let mut end = offset;
-    while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\r' {
-        end += 1;
-    }
-
-    source.get(start..end)
-}

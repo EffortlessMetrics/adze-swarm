@@ -52,6 +52,7 @@ dependencies = [
  "tree-sitter-c2rust",
  "tree-sitter-json",
  "ts-bridge",
+ "unicode-width",
  "wasm-bindgen",
 ]
 

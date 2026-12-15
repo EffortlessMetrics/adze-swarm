@@ -4,4 +4,4 @@ expression: rendered_error
 ---
 unexpected token "λ", expected one of: number at 1:5 (bytes 4..6)
 1 + λ
-    ^^
+    ^

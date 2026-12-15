@@ -137,8 +137,11 @@ cargo test -p adze --features "pure-rust,glr,serialization,ts-compat" --test rec
 
 ## UTF-8 And Multiline Spans
 
-Diagnostic spans are byte ranges, but they must stay aligned to source text
-facts. Current canaries cover representative UTF-8 and multiline cases:
+Diagnostic headings report one-based line numbers and byte columns.
+Both `display_with_source` methods align carets to terminal cells on the
+first affected line. They expand tabs to eight-cell stops and escape
+control characters. For `1 + λ`, the error starts at `1:5` and covers
+bytes `4..6`. A single caret marks `λ`.
 
 ```rust
 let source = "1 + \u{03bb}";
