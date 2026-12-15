@@ -1209,7 +1209,11 @@ fn run_static_parse_runner_uncached(
             output_format.into(),
             runner_protocol::request_token().into(),
         ],
-        environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+        environment: vec![
+            ("ADZE_USE_PURE_RUST".into(), "1".into()),
+            // These Cargo diagnostics are parsed, never streamed to a terminal.
+            ("CARGO_TERM_COLOR".into(), "never".into()),
+        ],
     };
     let output = process
         .capture(&invocation)
@@ -1291,14 +1295,11 @@ fn static_parse_runner_error(
 /// line, and panics. Warning and note lines are skipped, so unrelated
 /// runtime warnings never masquerade as (or bury) the root cause.
 fn runner_root_cause(output: &str) -> Option<String> {
-    let lines: Vec<&str> = output.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
+    let mut lines = output.lines();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim();
-        if trimmed.contains("panicked at") {
-            let detail = lines[index + 1..]
-                .iter()
-                .map(|next| next.trim())
-                .find(|next| !next.is_empty());
+        if trimmed.starts_with("thread '") && trimmed.contains("panicked at") {
+            let detail = lines.map(str::trim).find(|next| !next.is_empty());
             return Some(match detail {
                 Some(detail) => format!("{trimmed} {detail}"),
                 None => trimmed.to_string(),
@@ -1307,20 +1308,58 @@ fn runner_root_cause(output: &str) -> Option<String> {
         let is_error = trimmed.starts_with("Error:")
             || trimmed.starts_with("error:")
             || (trimmed.starts_with("error[") && trimmed.contains("]:"));
-        if is_error {
-            // Only the immediately following line can be this diagnostic's
-            // location; scanning further would borrow a later error's span.
-            let location = lines
-                .get(index + 1)
-                .map(|next| next.trim())
-                .filter(|next| next.starts_with("-->"));
-            return Some(match location {
-                Some(location) => format!("{trimmed} ({location})"),
-                None => trimmed.to_string(),
-            });
+        if !is_error {
+            continue;
         }
+        if trimmed
+            .starts_with("error: failed to run custom build command for `adze-cli-parse-runner-")
+            && let Some(cause) = grammar_build_cause(lines.clone())
+        {
+            return Some(format!(
+                "grammar generation failed: {cause}. Run `adze check` on the same grammar for details"
+            ));
+        }
+        if (trimmed.starts_with("error: no matching package named ")
+            || trimmed.starts_with("error: failed to select a version for the requirement "))
+            && lines
+                .clone()
+                .take_while(|line| !line.is_empty() && !line.starts_with("error"))
+                .any(|line| {
+                    line.starts_with("As a reminder, you're using offline mode (--offline)")
+                })
+        {
+            return Some(format!(
+                "{trimmed}. Cargo is offline. Check the cache or vendor directory for the temporary parser's dependencies"
+            ));
+        }
+        // Only the immediately following line can be this diagnostic's
+        // location. Looking further can borrow a later diagnostic's span.
+        let location = lines
+            .next()
+            .map(str::trim)
+            .filter(|next| next.starts_with("-->"));
+        return Some(match location {
+            Some(location) => format!("{trimmed} ({location})"),
+            None => trimmed.to_string(),
+        });
     }
     None
+}
+
+/// Cargo indents the failing build script's output. Read only our generator's
+/// stderr in this diagnostic, ending before any subsequent top-level error.
+fn grammar_build_cause<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut block =
+        lines.take_while(|line| line.is_empty() || line.starts_with(' ') || *line == "Caused by:");
+    block.by_ref().find(|line| line.trim() == "--- stderr")?;
+    let summary = block.by_ref().find_map(|line| {
+        line.trim()
+            .strip_prefix("Failed to build pure-Rust parser: ")
+    })?;
+    let cause = block
+        .map_while(|line| line.trim().strip_prefix("Caused by: "))
+        .last();
+    Some(cause.unwrap_or(summary))
 }
 
 fn render_selected_tree(
@@ -2122,6 +2161,70 @@ mod tests {
             !text.contains("static parse failed"),
             "custody refusal became a parse outcome: {text}"
         );
+    }
+
+    #[test]
+    fn runner_root_cause_preserves_the_rule_from_the_generated_build_script() {
+        let output = r#"warning: an earlier build panicked at this call
+error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0 (/tmp/parser)`
+
+Caused by:
+  process didn't exit successfully: `build-script-build` (exit status: 101)
+  --- stdout
+  cargo:rerun-if-changed=grammar.rs
+
+  --- stderr
+  Failed to build pure-Rust parser: checking grammars in grammar.rs
+    Caused by: compiling the grammar
+    Caused by: grammar.rs:3:7: Expr::Number: invalid #[adze::leaf]: expected `,`
+
+  thread 'main' panicked at tool/src/build_parsers/pure_rust.rs:48:13
+  duplicate panic message
+"#;
+        for data in [output.to_owned(), output.replace('\n', "\r\n")] {
+            let cause = super::runner_root_cause(&data).unwrap();
+            assert!(
+                cause.contains("grammar.rs:3:7: Expr::Number: invalid #[adze::leaf]: expected `,`")
+            );
+            assert!(cause.contains("adze check"));
+            assert!(!cause.contains("build-script-build") && !cause.contains("panicked"));
+        }
+    }
+
+    #[test]
+    fn runner_root_cause_keeps_unrelated_build_errors_separate() {
+        let first =
+            "error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0`";
+        let other = "error: failed to run custom build command for `unrelated v1.0.0`";
+        let message = "  --- stderr\n  Failed to build pure-Rust parser: wrong build";
+        for output in [
+            format!("{first}\n  --- stdout\n  Failed to build pure-Rust parser: wrong stream"),
+            format!("{first}\n{other}\n{message}"),
+        ] {
+            assert_eq!(super::runner_root_cause(&output).as_deref(), Some(first));
+        }
+        assert_eq!(
+            super::runner_root_cause(&format!("{other}\n{message}")).as_deref(),
+            Some(other)
+        );
+    }
+
+    #[test]
+    fn runner_root_cause_explains_only_confirmed_offline_resolution_failures() {
+        let missing = "error: no matching package named `postcard` found";
+        let offline = "As a reminder, you're using offline mode (--offline) which can sometimes cause surprising resolution failures.";
+        let output = format!(
+            "{missing}\nlocation searched: registry\nrequired by package `parser`\n{offline}"
+        );
+        let reason = super::runner_root_cause(&output).unwrap();
+        assert!(reason.contains("postcard") && reason.contains("offline"));
+        assert!(reason.contains("temporary parser") && reason.contains("vendor"));
+        for output in [
+            missing.to_string(),
+            format!("{missing}\nerror: unrelated\n{offline}"),
+        ] {
+            assert_eq!(super::runner_root_cause(&output).as_deref(), Some(missing));
+        }
     }
 
     #[test]
