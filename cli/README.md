@@ -23,6 +23,18 @@ cargo test
 cargo run --example parse -- "1 + 2 * 3"
 ```
 
+The `init` command creates a directory named after the Cargo package.
+Use `--output "My projects"` to choose its parent. Follow the printed
+directory command in a POSIX shell on Unix or PowerShell on Windows.
+Existing nonempty directories are left alone.
+
+In Rust imports, `Json-Lang` becomes `json_lang`. Names that collide with
+the runtime, the `std`, `core` or `test` crates, the generated `grammar`
+module or a Rust keyword after lowercasing get a `_parser` suffix.
+For example, the package `adze` exposes `adze_parser`.
+The generated README shows the exact imports and how to extend the
+grammar with a subtraction rule and a test.
+
 Other useful commands:
 
 ```bash

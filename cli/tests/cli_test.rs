@@ -1,7 +1,4 @@
-//! CLI argument parsing tests for adze.
-//!
-//! These tests validate that clap argument parsing works correctly
-//! without running the actual commands (no end-to-end execution).
+//! CLI argument parsing and end-to-end tests for adze.
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
@@ -66,6 +63,128 @@ fn test_cli_unknown_command() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("unrecognized subcommand"));
+}
+
+#[test]
+fn test_init_next_step_enters_the_output_project() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let parent = "Alex's [Δ] $projects";
+    let mut init = cargo_bin_cmd!("adze");
+    let result = init
+        .current_dir(temp.path())
+        .args(["init", "my-lang", "--output", parent])
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+    let step = stdout
+        .lines()
+        .find(|line| {
+            line.trim_start().starts_with("cd ") || line.trim_start().starts_with("Set-Location ")
+        })
+        .expect("copyable directory command")
+        .trim();
+    let expected = temp
+        .path()
+        .join(parent)
+        .join("my-lang")
+        .canonicalize()
+        .unwrap();
+
+    #[cfg(unix)]
+    {
+        let got = Command::new("sh")
+            .current_dir(temp.path())
+            .args(["-c", &format!("{step} && pwd -P")])
+            .output()
+            .expect("run printed command");
+        assert!(
+            got.status.success(),
+            "{step}: {}",
+            String::from_utf8_lossy(&got.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(got.stdout).unwrap().trim_end(),
+            expected.to_str().unwrap()
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert!(step.starts_with("Set-Location -LiteralPath '"));
+        let target = step
+            .strip_prefix("Set-Location -LiteralPath '")
+            .unwrap()
+            .strip_suffix('\'')
+            .unwrap()
+            .replace("''", "'");
+        assert!(step.contains("Alex''s [Δ] $projects"));
+        assert_eq!(std::fs::canonicalize(target).unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_init_avoids_suggesting_lossy_or_multiline_commands() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempfile::tempdir().expect("tempdir");
+    for parent in [b"bad\xff".as_slice(), b"two\nlines"] {
+        let parent = std::ffi::OsStr::from_bytes(parent);
+        cargo_bin_cmd!("adze")
+            .current_dir(temp.path())
+            .args(["init", "calc", "--output"])
+            .arg(parent)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Open the calc directory"))
+            .stdout(predicate::str::contains("  cd ").not())
+            .stdout(predicate::str::contains("two\nlines").not());
+        assert!(temp.path().join(parent).join("calc/Cargo.toml").is_file());
+    }
+}
+
+#[test]
+fn test_init_names_produce_consistent_library_and_grammar_paths() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    for (name, library, grammar) in [
+        ("adze", "adze_parser", "adze"),
+        ("std", "std_parser", "std"),
+        ("core", "core_parser", "core"),
+        ("test", "test_parser", "test"),
+        ("grammar", "grammar_parser", "grammar"),
+        ("insta", "insta", "insta"),
+        ("Json-Lang", "json_lang", "json_lang"),
+        ("Type", "type_parser", "type"),
+        ("adze-cli", "adze_cli", "adze_cli"),
+        ("my-lang", "my_lang", "my_lang"),
+    ] {
+        cargo_bin_cmd!("adze")
+            .current_dir(temp.path())
+            .args(["init", name])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!("  cd {name}\n")));
+        let project = temp.path().join(name);
+        let read = |path| std::fs::read_to_string(project.join(path)).unwrap();
+        let manifest = read("Cargo.toml").parse::<toml::Table>().unwrap();
+        assert_eq!(manifest["package"]["name"].as_str(), Some(name));
+        let lib = manifest
+            .get("lib")
+            .and_then(|lib| lib.get("name"))
+            .and_then(toml::Value::as_str);
+        let default_lib = name.replace('-', "_");
+        assert_eq!(lib.unwrap_or(&default_lib), library, "{name}");
+        assert!(
+            manifest
+                .get("dev-dependencies")
+                .and_then(|dev| dev.get("insta"))
+                .is_none()
+        );
+        assert!(read("src/grammar.rs").contains(&format!("adze::grammar(\"{grammar}\")")));
+        assert!(read("tests/parse.rs").contains(&format!("use {library}::grammar::")));
+        assert!(read("examples/parse.rs").contains(&format!("use {library}::grammar;")));
+        let readme = read("README.md");
+        assert!(readme.contains(&format!("{library}::grammar::parse(")));
+        assert!(readme.contains(&format!("{library}::grammar::parse_document(")));
+    }
 }
 
 #[test]

@@ -52,7 +52,7 @@ pub(crate) enum Commands {
     Init {
         /// Name of the grammar (single directory name; existing non-empty directories are refused)
         name: String,
-        /// Output directory (defaults to current directory)
+        /// Parent directory for <NAME> (defaults to the current directory)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -410,6 +410,31 @@ fn commit_staged_project(
     Ok(())
 }
 
+/// Keep the project path and the command to enter it in sync.
+fn init_location(dir: &Path, name: &str, project: &Path) -> (String, String) {
+    let path = scaffold_display_path(project);
+    // Never offer a command that changes the spelling or spans terminal
+    // lines. PowerShell also treats curly single quotes as delimiters.
+    if project.to_str().is_none()
+        || path.chars().any(char::is_control)
+        || (cfg!(windows) && path.contains(['‘', '’', '‚', '‛']))
+    {
+        return (
+            format!("{project:?}"),
+            format!("Open the {name} directory under the selected output directory."),
+        );
+    }
+    let command = if dir == Path::new(".") {
+        // validate_init_name already restricts the project name to plain characters.
+        format!("cd {name}")
+    } else if cfg!(windows) {
+        format!("Set-Location -LiteralPath '{}'", path.replace('\'', "''"))
+    } else {
+        format!("cd '{}'", path.replace('\'', r"'\''"))
+    };
+    (path, command)
+}
+
 fn init_grammar(name: &str, output: Option<PathBuf>) -> Result<()> {
     // Validate everything before any filesystem effect so a refusal can
     // never truncate or partially rewrite an existing project.
@@ -461,13 +486,14 @@ fn init_grammar(name: &str, output: Option<PathBuf>) -> Result<()> {
     }
     commit_staged_project(&staging_dir, &project_dir, preflight)?;
 
+    let (location, command) = init_location(&dir, name, &project_dir);
     println!(
         "{} Project created at {}",
         "✅".green(),
-        project_dir.display().to_string().bright_blue()
+        location.bright_blue()
     );
     println!("\n{}", "Next steps:".bright_yellow());
-    println!("  cd {}", name);
+    println!("  {command}");
     println!("  cargo test");
     println!("  cargo run --example parse -- \"1 + 2 * 3\"");
 
@@ -481,26 +507,43 @@ fn generate_project_files(name: &str, project_dir: &Path) -> Result<()> {
     fs::create_dir_all(project_dir.join("tests"))?;
     fs::create_dir_all(project_dir.join("examples"))?;
 
+    // The generator lowercases parser filenames. Use the same spelling
+    // in the grammar attribute even on case-insensitive filesystems.
+    let default_lib = name.replace('-', "_");
+    let grammar_name = default_lib.to_ascii_lowercase();
+    // Avoid shadowing Rust's implicit crates, the runtime dependency or
+    // the grammar module imported by the example and integration tests.
+    let crate_name = if matches!(
+        grammar_name.as_str(),
+        "std" | "core" | "test" | "adze" | "grammar"
+    ) || RESERVED_INIT_NAMES.contains(&grammar_name.as_str())
+    {
+        format!("{grammar_name}_parser")
+    } else {
+        grammar_name.clone()
+    };
+    let lib_section = if crate_name == default_lib {
+        String::new()
+    } else {
+        format!("[lib]\nname = \"{crate_name}\"\n\n")
+    };
+
     // Create Cargo.toml
     let dependency_block = scaffold_dependency_block()?;
     let cargo_toml = format!(
         r#"[package]
-name = "{}"
+name = "{name}"
 version = "0.1.0"
 edition = "2024"
 
-{}
+{lib_section}{dependency_block}
 
 [features]
 default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 
-[dev-dependencies]
-insta = "1.40"
-
 [workspace]
-"#,
-        name, dependency_block
+"#
     );
 
     fs::write(project_dir.join("Cargo.toml"), cargo_toml)?;
@@ -519,7 +562,6 @@ fn main() {
     fs::write(project_dir.join("build.rs"), build_rs)?;
 
     // Create example grammar
-    let grammar_name = name.replace('-', "_");
     let grammar_rs = format!(
         r#"//! {} grammar definition
 
@@ -529,10 +571,7 @@ pub mod grammar {{
     #[adze::language]
     #[derive(Debug, PartialEq)]
     pub enum Expr {{
-        Number(
-            #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
-            i32,
-        ),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
 
         #[adze::prec_left(1)]
         Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
@@ -565,7 +604,6 @@ pub use grammar_file::grammar;
     fs::write(project_dir.join("src/lib.rs"), lib_rs)?;
 
     // Create example test
-    let crate_name = name.replace('-', "_");
     let test_rs = format!(
         r#"use {}::grammar::{{self, Expr}};
 
@@ -610,7 +648,7 @@ fn test_bad_input_reports_diagnostics() {{
 #[test]
 fn test_parse_document_exposes_recovered_document() {{
     let document = grammar::parse_document("1 +")
-        .expect("parse_document should return partial document facts for recoverable input");
+        .expect("parse_document should include diagnostics for incomplete input");
 
     assert!(document.tree().has_errors());
     assert!(!document.diagnostics().is_empty());
@@ -649,8 +687,8 @@ fn main() {{
     let readme = format!(
         r#"# {}
 
-An Adze arithmetic grammar for {}. This starter project keeps the default
-user path small:
+An Adze arithmetic grammar for the `{}` package. Use `{crate_name}` as the
+Rust library name in your imports.
 
 ```text
 Rust grammar types -> generated parser -> grammar::parse(...) -> typed Expr
@@ -663,36 +701,79 @@ cargo test
 cargo run --example parse -- "1 + 2 * 3"
 ```
 
-## Which API Should I Use?
+The multiplication groups first. You should see the following value.
 
-Use the typed parser when your application wants Rust values:
-
-```rust
-let expr = {}::grammar::parse("1 + 2 * 3")?;
+```text
+Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
-Use the document parser when tooling needs diagnostics, ranges, syntax facts,
-or recoverable parse data:
+## Which API Should I Use?
+
+Use the typed parser when your application wants Rust values. Try the
+following snippets inside `fn main()` in an example.
 
 ```rust
-let document = {}::grammar::parse_document("1 +")?;
+let expr = {}::grammar::parse("1 + 2 * 3").expect("valid expression");
+println!("{{expr:?}}");
+```
+
+Use the document parser for diagnostics and syntax ranges. A document can
+contain errors even when `parse_document` returns `Ok`.
+
+```rust
+let document = {}::grammar::parse_document("1 +").expect("document with diagnostics");
 for diagnostic in document.diagnostics() {{
     eprintln!("{{diagnostic}}");
 }}
 ```
 
-The generated tests cover both paths:
-
-```bash
-cargo test
-```
-
 The generated example prints the typed parse result and renders parse errors
-with source excerpts:
+with source excerpts. The second command exits with code 1 and points at
+`@` (bytes 4..5).
 
 ```bash
 cargo run --example parse -- "1 + 2 * 3"
 cargo run --example parse -- "1 + @"
+```
+
+## Add subtraction
+
+Try `cargo run --example parse -- "9 - 3 - 1"`. The parser points at the first
+`-` because the grammar only accepts addition and multiplication.
+
+In `src/grammar.rs`, insert this variant between `Add` and `Mul` in `Expr`.
+
+```rust
+        #[adze::prec_left(1)]
+        Sub(Box<Expr>, #[adze::leaf(text = "-")] (), Box<Expr>),
+```
+
+Like addition, subtraction has precedence 1 and groups from the left.
+The unit value `()` matches the operator without storing its text.
+Append this test to `tests/parse.rs` to check that `9 - 3` groups first.
+
+```rust
+#[test]
+fn subtraction_groups_from_the_left() {{
+    use Expr::{{Number, Sub}};
+    let left = Sub(Box::new(Number(9)), (), Box::new(Number(3)));
+    let expr = grammar::parse("9 - 3 - 1").expect("subtraction");
+    assert_eq!(expr, Sub(Box::new(left), (), Box::new(Number(1))));
+}}
+```
+
+Cargo rebuilds the parser when you edit the grammar. Run both commands
+from the project directory.
+
+```bash
+cargo test
+cargo run --example parse -- "9 - 3 - 1"
+```
+
+All four tests should pass. The example should print the nested expression.
+
+```text
+Sub(Sub(Number(9), (), Number(3)), (), Number(1))
 ```
 
 ## Project Layout
@@ -1548,13 +1629,13 @@ fn rust_string_literal(value: &str) -> String {
     format!("{value:?}")
 }
 
-/// Render a canonicalized path for a generated `Cargo.toml`.
+/// Render a canonicalized path for the terminal and the generated manifest.
 ///
 /// Windows `canonicalize()` returns verbatim paths (`\\?\C:\...` or
 /// `\\?\UNC\server\share\...`). Those prefixes must not leak into a
 /// beginner's first project file, so strip them to the plain form Cargo
 /// and humans expect.
-fn scaffold_path_literal(path: &std::path::Path) -> String {
+fn scaffold_display_path(path: &Path) -> String {
     let rendered = path.display().to_string();
     let plain_candidate = if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
@@ -1571,12 +1652,15 @@ fn scaffold_path_literal(path: &std::path::Path) -> String {
         .ok()
         .as_deref()
         == Some(path);
-    let plain = if plain_candidate == rendered || resolves_same {
+    if plain_candidate == rendered || resolves_same {
         plain_candidate
     } else {
         rendered
-    };
-    toml_basic_string_literal(&plain)
+    }
+}
+
+fn scaffold_path_literal(path: &Path) -> String {
+    toml_basic_string_literal(&scaffold_display_path(path))
 }
 
 fn scaffold_dependency_block() -> Result<String> {
