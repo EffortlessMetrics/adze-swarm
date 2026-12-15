@@ -12,6 +12,7 @@ resolver = "2"
 
 [dependencies]
 adze = { path = "../../runtime", default-features = false }
+unicode-width = "0.2.2"
 
 [build-dependencies]
 adze-tool = { path = "../../tool" }

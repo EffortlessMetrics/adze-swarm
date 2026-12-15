@@ -2,6 +2,7 @@
 //! error list intact so callers can still inspect each original byte range.
 
 use adze::errors::{ParseError, ParseErrorReason};
+use unicode_width::UnicodeWidthStr;
 
 // Recovery can reject an entire setting one character at a time. Share an
 // excerpt only for contiguous characters with the same expected tokens.
@@ -25,13 +26,52 @@ fn continues_setting(source: &str, left: &ParseError, right: &ParseError) -> boo
     (part(a) && (part(b) || matches!(b, '=' | ';'))) || (a == '=' && part(b))
 }
 
-// Work in Unicode scalar values for display and keep the parser's original
-// byte offsets in every heading.
-fn clip(text: &str, limit: usize) -> (&str, &'static str) {
-    match text.char_indices().nth(limit) {
-        Some((cut, _)) => (&text[..cut], "…"),
-        None => (text, ""),
+// Leave normal Unicode text visible. Terminal commands and bidirectional
+// controls must not change the excerpt's layout.
+fn needs_escape(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+#[derive(Clone, Copy)]
+enum Fragment {
+    Before,
+    After,
+    Quoted,
+}
+
+// Keep the original byte count separately. Both the number of source
+// characters and the displayed width are bounded, including escape sequences.
+fn fragment(input: &str, limit: usize, kind: Fragment) -> (String, usize) {
+    let mut text = String::with_capacity(limit);
+    let mut piece = String::new();
+    let mut bytes = 0;
+    let mut chars = input.chars();
+    let backwards = matches!(kind, Fragment::Before);
+    for _ in 0..limit {
+        let Some(ch) = (if backwards {
+            chars.next_back()
+        } else {
+            chars.next()
+        }) else {
+            break;
+        };
+        piece.clear();
+        if needs_escape(ch) || (matches!(kind, Fragment::Quoted) && matches!(ch, '"' | '\\')) {
+            piece.extend(ch.escape_debug());
+        } else {
+            piece.push(ch);
+        }
+        // Measure the combined string so accents and emoji sequences share cells.
+        let pos = if backwards { 0 } else { text.len() };
+        text.insert_str(pos, &piece);
+        if text.width() > limit {
+            text.replace_range(pos..pos + piece.len(), "");
+            break;
+        }
+        bytes += ch.len_utf8();
     }
+    (text, bytes)
 }
 
 fn report_group(source: &str, group: &[ParseError]) -> bool {
@@ -47,10 +87,22 @@ fn report_group(source: &str, group: &[ParseError]) -> bool {
         .get(start..)
         .and_then(|s| s.split(['\r', '\n']).next())
         .unwrap_or_default();
-    let long = before.chars().chain(after.chars()).nth(WIDTH).is_some();
-    if group.len() == 1 && !long {
+    if group.len() == 1
+        && before.len() + after.len() <= WIDTH
+        && before
+            .bytes()
+            .chain(after.bytes())
+            .all(|b| b.is_ascii_graphic() || b == b' ')
+    {
         eprintln!("{}", first.display_with_source(source));
         return false;
+    }
+    let (mut prefix, mut prefix_len) = fragment(before, WIDTH, Fragment::Before);
+    let (mut rest, mut rest_len) = fragment(after, WIDTH - prefix.width(), Fragment::After);
+    let long = prefix_len < before.len() || rest_len < after.len();
+    if long {
+        (prefix, prefix_len) = fragment(before, 24, Fragment::Before);
+        (rest, rest_len) = fragment(after, WIDTH - prefix.width(), Fragment::After);
     }
     let position = first.source_span(source.as_bytes()).start;
     let text = source.get(start..end).unwrap_or_default();
@@ -75,30 +127,21 @@ fn report_group(source: &str, group: &[ParseError]) -> bool {
             })
             .collect::<Vec<_>>()
             .join(" or ");
-        let (preview, more) = clip(text, 32);
-        let preview = format!("{preview}{more}");
+        let (preview, bytes) = fragment(text, 32, Fragment::Quoted);
+        let more = if bytes < text.len() { "…" } else { "" };
         let count = group.len();
-        format!("unexpected input {preview:?} ({count} characters), expected {expected}")
+        format!("unexpected input \"{preview}{more}\" ({count} characters), expected {expected}")
     };
-    let (heading, more) = clip(&heading, 120);
-    eprintln!("{heading}{more} at {position} (bytes {start}..{end})");
+    eprintln!("{heading} at {position} (bytes {start}..{end})");
 
-    let (left, prefix) = match before.char_indices().rev().nth(24) {
-        Some((i, c)) if long => ("…", &before[i + c.len_utf8()..]),
-        _ => ("", before),
-    };
-    let (rest, right) = clip(after, WIDTH - prefix.chars().count());
-    let indent: String = prefix
-        .chars()
-        .map(|ch| if ch == '\t' { '\t' } else { ' ' })
-        .collect();
-    let pad = if left.is_empty() { "" } else { " " };
-    let count = text.chars().take(rest.chars().count()).count().max(1);
-    eprintln!(
-        "{left}{prefix}{rest}{right}\n{pad}{indent}{}",
-        "^".repeat(count)
-    );
-    long || !more.is_empty()
+    let left = if prefix_len < before.len() { "…" } else { "" };
+    let right = if rest_len < after.len() { "…" } else { "" };
+    let indent = " ".repeat(left.width() + prefix.width());
+    let visible = text.get(..rest_len.min(text.len())).unwrap_or_default();
+    let (marked, _) = fragment(visible, WIDTH, Fragment::After);
+    let marker = "^".repeat(marked.width().max(1));
+    eprintln!("{left}{prefix}{rest}{right}\n{indent}{marker}");
+    long
 }
 
 pub(super) fn report(source: &str, errors: &[ParseError]) {

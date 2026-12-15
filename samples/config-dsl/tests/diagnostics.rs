@@ -2,6 +2,7 @@
 
 use adze_config_dsl::grammar;
 use std::process::Command;
+use unicode_width::UnicodeWidthStr;
 
 fn reject(source: &str) -> String {
     let directory = tempfile::tempdir().expect("temporary directory");
@@ -180,4 +181,73 @@ fn a_long_single_conversion_or_eof_error_keeps_its_cause_and_range() {
             "{stderr}"
         );
     }
+}
+
+#[test]
+fn wide_and_combining_characters_align_with_the_following_setting() {
+    for part in ["日", "🤔", "a\u{301}"] {
+        for count in [8, 256] {
+            let bad = format!("{};", part.repeat(count));
+            let source = format!("retries=3;targets=[api];{bad}delay=9;");
+            let stderr = reject(&source);
+            let lines: Vec<_> = stderr.lines().collect();
+            let next = lines
+                .iter()
+                .position(|line| line.starts_with("unexpected input \"delay=9;\""))
+                .expect("following setting");
+            let prefix = lines[next + 1]
+                .split_once("delay=9;")
+                .expect("setting visible")
+                .0;
+            assert_eq!(lines[next + 2].find('^'), Some(prefix.width()), "{stderr}");
+            let count = bad.chars().count();
+            assert!(
+                lines[0].contains(&format!(
+                    "({count} characters), expected end of input or timeout"
+                )),
+                "{stderr}"
+            );
+            assert!(lines[1].contains(part), "{stderr}");
+            if !lines[1].contains('…') {
+                assert_eq!(lines[2].trim().len(), bad.width(), "{stderr}");
+            }
+        }
+    }
+}
+
+#[test]
+fn control_characters_are_visible_without_changing_the_terminal() {
+    for bad in ["\u{202e}", "\u{1b}", "x\u{2066}y"] {
+        let source = format!("retries=3;targets=[api];{bad}");
+        let stderr = reject(&source);
+        assert!(
+            !stderr
+                .chars()
+                .any(|ch| matches!(ch, '\u{202e}' | '\u{1b}' | '\u{2066}')),
+            "{stderr:?}"
+        );
+        assert!(stderr.contains("\\u{"), "{stderr:?}");
+    }
+}
+
+#[test]
+fn clipped_preview_keeps_whole_escapes_and_the_singleton_marker() {
+    let source = format!("retries=3;targets=[api];{};\t;", "\u{202e}".repeat(12));
+    let stderr = reject(&source);
+    let mut lines = stderr.lines();
+    let header = lines.next().expect("escaped preview");
+    assert!(
+        header.starts_with(&format!(
+            "unexpected input \"{}…\" (13 characters), expected end of input or timeout",
+            "\\u{202e}".repeat(4)
+        )),
+        "{stderr:?}"
+    );
+    let excerpt = lines.nth(3).expect("later singleton excerpt");
+    assert!(excerpt.ends_with(";\\t;"), "{stderr:?}");
+    assert_eq!(
+        lines.next().expect("marker").find('^'),
+        Some(excerpt.width() - 1),
+        "{stderr:?}"
+    );
 }
