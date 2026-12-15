@@ -403,6 +403,7 @@ jobs:
               'test local_registry::starter::tests::bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe ... ok'
               'test local_registry::starter::tests::bounds::test_capture_keeps_both_the_limit_and_recording_failure ... ok'
               'test local_registry::starter::tests::bounds::test_capture_records_cancellation_before_relay ... ok'
+              'test local_registry::starter::tests::test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok'
               'test local_registry::provenance::tests::staged_install_handoff_uses_fresh_home_and_verified_index ... ok'
               'test local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image ... ok'
               'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'

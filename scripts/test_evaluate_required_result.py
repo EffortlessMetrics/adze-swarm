@@ -406,6 +406,8 @@ class WorkflowWiring(unittest.TestCase):
             "test_capture_records_cancellation_before_relay",
         )
         passes = [f"test local_registry::starter::tests::bounds::{name} ... ok" for name in names]
+        passes.append("test local_registry::starter::tests::"
+                      "test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok")
         passes.extend(f"test {name} ... ok" for name in STAGED_INSTALL_CASES)
 
         def accepted(lines: list[str]) -> bool:
@@ -829,12 +831,14 @@ if mode == "extra_summary": print(summary)
             commands[9],
         )
         self.assertIn(commands[9] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
-        self.assertIn("$passed.Count -ne 19 -or $passed -cnotcontains "
+        self.assertIn("if ($passed.Count -ne 20 -or $passed -cnotcontains "
                       "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' "
                       "-or $passed -cnotcontains "
                       "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
                       "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
+                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok' "
+                      "-or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok') {", block)
         self.assertIn("$evidence = @($starterOutput | Where-Object { $_ -cmatch "
                       "'^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \\.\\.\\. ok$' })", block)
         expected_receipts = [
