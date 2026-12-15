@@ -35,6 +35,7 @@ use crate::local_release_command::{
 };
 use installed_image::InstalledImage;
 
+pub(crate) use install_lock::prepare as prepare_install_lock;
 /// Re-extract one retained package archive with the production archive helper.
 pub(crate) use provenance::extract_package_to;
 pub(crate) use starter::PLAN as STARTER_PLAN;

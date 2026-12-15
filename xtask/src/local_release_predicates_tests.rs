@@ -18,7 +18,7 @@ const VERSION: &str = "0.10.0";
 const INDEX: &str = "sparse+http://127.0.0.1:5000/verified/index/";
 const COMMIT: &str = "1b3af6191a4ef65b79e2ea33e74dace586ddc10c";
 const TREE: &str = "5f9e65e78e45a49f42f7806cf12cb0d34041f454";
-const GRAPH: [&str; 2] = ["demo-dep", "demo-cli"];
+const GRAPH: [&str; 3] = ["demo-dep", "demo-runtime", "demo-cli"];
 const BIN: &str = "demo";
 
 fn graph() -> Vec<String> {
@@ -243,7 +243,7 @@ impl Fixture {
 
     fn new() -> Self {
         use std::sync::OnceLock;
-        // Packing four archives through Python dominates a fixture build, so
+        // Packing archives through Python dominates a fixture build, so
         // build once and copy the tree for each control.
         static TEMPLATE: OnceLock<TempDir> = OnceLock::new();
         let template = TEMPLATE.get_or_init(|| {
@@ -269,7 +269,8 @@ impl Fixture {
     }
 }
 
-/// A complete retained chain for a two-crate release graph.
+/// The CLI uses only demo-dep. The generated project also needs demo-runtime,
+/// so no single lock or compiler report covers the entire release graph.
 fn build(dir: &Path, journey: Journey) {
     let root = dir.join("evidence");
     fs::create_dir_all(&root).expect("evidence root");
@@ -301,6 +302,24 @@ fn build(dir: &Path, journey: Journey) {
     fs::create_dir_all(dep_download.parent().expect("download dir")).expect("download dir");
     pack(&served_stage, &dep_download, &["demo-dep-0.10.0"]);
     let dep_checksum = file_sha256(&dep_download);
+
+    let runtime = stage.join("demo-runtime-0.10.0");
+    let runtime_manifest =
+        "[package]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\nedition = \"2024\"\n";
+    write(&runtime.join("Cargo.toml"), runtime_manifest);
+    write(&runtime.join("src/lib.rs"), "pub fn runtime() {}\n");
+    let runtime_members = file_inventory(&runtime).expect("runtime inventory");
+    let runtime_crate = root.join("original/demo-runtime-0.10.0.crate");
+    pack(&stage, &runtime_crate, &["demo-runtime-0.10.0"]);
+    let runtime_download = root.join("registry/crates/demo-runtime/0.10.0/download");
+    write(&runtime_download, fs::read(&runtime_crate).unwrap());
+    let runtime_checksum = file_sha256(&runtime_download);
+    for suffix in ["original", "served"] {
+        write(
+            &root.join(format!("metadata/demo-runtime-0.10.0/Cargo.toml.{suffix}")),
+            runtime_manifest,
+        );
+    }
 
     let cli = stage.join("demo-cli-0.10.0");
     let original_lock = "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\n";
@@ -335,6 +354,7 @@ fn build(dir: &Path, journey: Journey) {
 
     for (name, members) in [
         ("demo-dep-0.10.0", &dep_original_members),
+        ("demo-runtime-0.10.0", &runtime_members),
         ("demo-cli-0.10.0", &cli_original_members),
     ] {
         write_json(
@@ -344,6 +364,7 @@ fn build(dir: &Path, journey: Journey) {
     }
     for (name, members) in [
         ("demo-dep-0.10.0", &dep_served_members),
+        ("demo-runtime-0.10.0", &runtime_members),
         ("demo-cli-0.10.0", &cli_served_members),
     ] {
         write_json(
@@ -367,7 +388,11 @@ fn build(dir: &Path, journey: Journey) {
         );
     }
 
-    for (name, checksum) in [("demo-dep", &dep_checksum), ("demo-cli", &cli_checksum)] {
+    for (name, checksum) in [
+        ("demo-dep", &dep_checksum),
+        ("demo-runtime", &runtime_checksum),
+        ("demo-cli", &cli_checksum),
+    ] {
         write_json(
             &root.join(index_row_path(name)),
             &json!({"name": name, "vers": VERSION, "cksum": checksum}),
@@ -543,10 +568,10 @@ fn build(dir: &Path, journey: Journey) {
         [b"", b"\xffinit"],
     );
 
-    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }\n";
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }\ndemo-runtime = { version = \"=0.10.0\", registry = \"adze-local\" }\n";
     write(&root.join("starter-inputs/effective-Cargo.toml"), manifest);
     let starter_lock = format!(
-        "version = 4\n\n[[package]]\nname = \"calc\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n"
+        "version = 4\n\n[[package]]\nname = \"calc\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n\n[[package]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{runtime_checksum}\"\n"
     );
     let lock_digest = sha256(starter_lock.as_bytes());
     write(
@@ -614,8 +639,8 @@ fn build(dir: &Path, journey: Journey) {
             "lock_sha256": lock_digest,
             "registry": INDEX,
             "root": "path+fixture#calc@0.1.0",
-            "resolved_packages": 2,
-            "verified_package_archives": {"demo-dep": dep_checksum},
+            "resolved_packages": 3,
+            "verified_package_archives": {"demo-dep": dep_checksum, "demo-runtime": runtime_checksum},
             "installed_cli": "demo-cli",
             "package_first_qualified": false,
             "scope": "fixture",
@@ -678,7 +703,7 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
             "ignored_files": "excluded by git archive; no working-tree files copied",
             "gitlinks": [],
             "gitlinks_outside_selected_packages": true,
-            "selected_package_roots": {"demo-dep": "dep", "demo-cli": "cli"},
+            "selected_package_roots": {"demo-dep": "dep", "demo-runtime": "runtime", "demo-cli": "cli"},
             "archive": artifact(root, "source.tar"),
             "inventory": artifact(root, "source-files.json"),
             "checked_after_packaging": true,
@@ -689,6 +714,7 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
                 "metadata/demo-dep-0.10.0/Cargo.toml.original",
                 "metadata/demo-dep-0.10.0/Cargo.toml.served",
             )]),
+            archive("demo-runtime", vec![]),
             archive("demo-cli", vec![
                 manifest_change(
                     "Cargo.toml",
@@ -895,6 +921,11 @@ fn build_fixture_receipt(fixture: &Fixture) -> crate::local_release_receipt::Loc
             name: "demo-dep".into(),
             version: VERSION.into(),
             checksum: file_sha256(&fixture.path("registry/crates/demo-dep/0.10.0/download")),
+        },
+        crate::local_registry::PublishedCrate {
+            name: "demo-runtime".into(),
+            version: VERSION.into(),
+            checksum: file_sha256(&fixture.path("registry/crates/demo-runtime/0.10.0/download")),
         },
         crate::local_registry::PublishedCrate {
             name: "demo-cli".into(),
@@ -1326,6 +1357,33 @@ fn test_declared_transformation_must_match_the_archives() {
 
 #[test]
 fn test_locked_resolution_defects_refuse_qualification() {
+    let fixture = Fixture::new();
+    let mut graph = read_value(&fixture.path("install-lock/metadata.json"));
+    let deps = pstr_and_map(
+        &read_value(&fixture.path("install-lock/verified.json")),
+        "/dependency_checksums",
+    )
+    .unwrap();
+    graph["packages"].as_array_mut().unwrap().push(json!({
+        "name": "demo-runtime",
+        "version": VERSION,
+        "id": "registry#demo-runtime@0.10.0",
+        "source": INDEX
+    }));
+    let error = verify_locked_metadata(
+        &serde_json::to_vec(&graph).unwrap(),
+        "demo-cli",
+        VERSION,
+        INDEX,
+        &GRAPH.map(str::to_owned),
+        &deps,
+    )
+    .expect_err("starter-only release archive in CLI metadata");
+    assert!(
+        error.to_string().contains("outside the CLI lock"),
+        "{error:#}"
+    );
+
     let mut fixture = Fixture::new();
     fixture.change_metadata_stdout("install-lock", "/install_lock_artifacts");
     assert_reason(
@@ -1355,6 +1413,29 @@ fn test_locked_resolution_defects_refuse_qualification() {
 
 #[test]
 fn test_served_lock_must_name_the_verified_registry() {
+    // A self-consistent checksum and a valid extra release package cannot
+    // justify widening the CLI lock beyond its original packaged inputs.
+    let fixture = Fixture::new();
+    let served = fixture.path("install-lock/served.Cargo.lock");
+    let text = fs::read_to_string(&served).expect("served lock");
+    let extra = file_sha256(&fixture.path("registry/crates/demo-runtime/0.10.0/download"));
+    write(
+        &served,
+        format!(
+            "{text}\n[[package]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{extra}\"\n"
+        ),
+    );
+    let path = fixture.path("install-lock/verified.json");
+    let mut report = read_value(&path);
+    report["served_lock_sha256"] = json!(file_sha256(&served));
+    report["dependency_checksums"]["demo-runtime"] = json!(extra);
+    write_json(&path, &report);
+    assert_reason(
+        &assert_refused(&fixture, LOCKED_RESOLUTION),
+        LOCKED_RESOLUTION,
+        "differs from the prepared original lock",
+    );
+
     let fixture = Fixture::new();
     let served = fixture.path("install-lock/served.Cargo.lock");
     let text = fs::read_to_string(&served).expect("served lock");
@@ -1382,6 +1463,27 @@ fn test_served_lock_must_name_the_verified_registry() {
 
 #[test]
 fn test_install_journal_defects_refuse_qualification() {
+    for name in ["demo-dep", "demo-cli", "demo-runtime"] {
+        let mut fixture = Fixture::new();
+        let path = fixture.path("install/verified-build.json");
+        let mut report = read_value(&path);
+        let packages = report["verified_package_archives"].as_object_mut().unwrap();
+        if name == "demo-runtime" {
+            let checksum =
+                file_sha256(&fixture.path("registry/crates/demo-runtime/0.10.0/download"));
+            packages.insert(name.into(), json!(checksum));
+        } else {
+            packages.remove(name).expect("required CLI archive");
+        }
+        write_json(&path, &report);
+        fixture.refresh_artifacts("/install_build_artifacts");
+        assert_reason(
+            &assert_refused(&fixture, INSTALL_JOURNAL),
+            INSTALL_JOURNAL,
+            "compiled different package bytes",
+        );
+    }
+
     let fixture = Fixture::new();
     let completion = fixture.path("install/commands/00000001/completion.json");
     let mut record = read_value(&completion);
@@ -1443,6 +1545,22 @@ fn test_compiler_image_defects_refuse_qualification() {
 
 #[test]
 fn test_installed_starter_defects_refuse_qualification() {
+    let mut fixture = Fixture::new();
+    let path = fixture.path("starter-resolution/verified.json");
+    let mut report = read_value(&path);
+    report["verified_package_archives"]
+        .as_object_mut()
+        .unwrap()
+        .remove("demo-runtime")
+        .expect("starter-only archive");
+    write_json(&path, &report);
+    fixture.refresh_artifacts("/starter_resolution_artifacts");
+    assert_reason(
+        &assert_refused(&fixture, INSTALLED_STARTER),
+        INSTALLED_STARTER,
+        "did not verify every selected dependency archive",
+    );
+
     let mut fixture = Fixture::new();
     fixture.change_metadata_stdout("starter-resolution", "/starter_resolution_artifacts");
     assert_reason(

@@ -449,6 +449,18 @@ fn archive_changes(
     if before.keys().ne(after.keys()) {
         bail!("served archive for {name} added or removed members");
     }
+    // Bind the original CLI lock even if it needed no rewrite. It determines
+    // which release archives the CLI itself must resolve and compile.
+    if install_root == Some(name) {
+        let (original, served) = retained_lock
+            .as_ref()
+            .context("missing retained install-root locks")?;
+        if before.get("Cargo.lock").map(|file| &file.sha256) != Some(original)
+            || after.get("Cargo.lock").map(|file| &file.sha256) != Some(served)
+        {
+            bail!("install-root locks do not match the original and served archives for {name}");
+        }
+    }
     let mut expected = Vec::new();
     for (member, previous) in before {
         let current = &after[member];
@@ -460,17 +472,7 @@ fn archive_changes(
         }
         let prepared_lock = match member.as_str() {
             "Cargo.toml" => false,
-            "Cargo.lock" if install_root == Some(name) => {
-                let pair = retained_lock.as_ref().with_context(|| {
-                    format!("Cargo.lock change in {name} has no retained install-root lock")
-                })?;
-                if (previous.sha256.as_str(), current.sha256.as_str())
-                    != (pair.0.as_str(), pair.1.as_str())
-                {
-                    bail!("served Cargo.lock in {name} is not the verified install-root lock");
-                }
-                true
-            }
+            "Cargo.lock" if install_root == Some(name) => true,
             "Cargo.lock" => bail!("{name} changed Cargo.lock but is not the install root"),
             other => bail!("served archive for {name} changed unapproved member `{other}`"),
         };
@@ -522,8 +524,8 @@ fn predicate_change(
     Ok(member.to_string())
 }
 
-/// Digest of the retained original/served install-root lock pair, when both
-/// exist. Their absence only refuses archives that actually changed a lock.
+/// Digest of the two retained locks, when present. The install root must
+/// bind both digests to the corresponding archive members.
 fn retained_lock_pair(root: &Path) -> Result<Option<(String, String)>> {
     let original = root.join("install-lock/original.Cargo.lock");
     let served = root.join("install-lock/served.Cargo.lock");
@@ -580,10 +582,11 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if step.intent_sha256()? != pstr(&verified, "/intent_sha256")? {
         bail!("verified install-lock resolution does not bind the retained journal intent");
     }
-    let served_lock = fs::read(ctx.root.join("install-lock/served.Cargo.lock"))
-        .context("missing served install-root lock")?;
-    let original_lock = fs::read(ctx.root.join("install-lock/original.Cargo.lock"))
-        .context("missing original install-root lock")?;
+    let InstallArchives {
+        served_lock,
+        original_lock,
+        checksums: mut expected,
+    } = install_archives(ctx, install_root)?;
     let metadata_bytes = fs::read(ctx.root.join("install-lock/metadata.json"))
         .context("missing locked metadata projection")?;
     if metadata_bytes != step.stdout {
@@ -614,8 +617,6 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
 
     // The served lock must resolve every selected dependency from the verified
     // local registry at its retained archive checksum — not from the workspace.
-    let served_archives = served_archive_checksums(ctx)?;
-    let mut expected = served_archives.clone();
     let root_checksum = expected
         .remove(install_root)
         .with_context(|| format!("install root {install_root} has no served archive"))?;
@@ -633,8 +634,53 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         index,
         &expected,
     )?;
-    verify_locked_metadata(&metadata_bytes, install_root, version, index, &expected)?;
+    verify_locked_metadata(
+        &metadata_bytes,
+        install_root,
+        version,
+        index,
+        &ordered,
+        &expected,
+    )?;
     Ok(evidence)
+}
+
+struct InstallArchives {
+    original_lock: Vec<u8>,
+    served_lock: Vec<u8>,
+    checksums: BTreeMap<String, String>,
+}
+
+/// Replay the permitted rewrite of the original packaged CLI lock. Neither
+/// metadata nor the build report gets to select its own expected packages.
+/// Starter-only packages are checked separately against the release graph.
+fn install_archives(ctx: &Scope<'_>, root: &str) -> Result<InstallArchives> {
+    let original_lock = fs::read(ctx.root.join("install-lock/original.Cargo.lock"))
+        .context("missing original install-root lock")?;
+    let served_lock = fs::read(ctx.root.join("install-lock/served.Cargo.lock"))
+        .context("missing served install-root lock")?;
+    let mut archives = served_archive_checksums(ctx)?;
+    let prepared = crate::local_registry::prepare_install_lock(
+        std::str::from_utf8(&original_lock).context("invalid original install-root lock")?,
+        root,
+        ctx.version,
+        ctx.install_index()?,
+        &ctx.ordered()?,
+        &archives,
+    )?;
+    if prepared.contents.as_bytes() != served_lock {
+        bail!("served install-root lock differs from the prepared original lock");
+    }
+    let mut checksums = prepared.dependencies;
+    let checksum = archives
+        .remove(root)
+        .with_context(|| format!("install root {root} has no served archive"))?;
+    checksums.insert(root.to_owned(), checksum);
+    Ok(InstallArchives {
+        original_lock,
+        served_lock,
+        checksums,
+    })
 }
 
 /// Check the resolved dependency graph Cargo produced under `--locked`: one
@@ -645,6 +691,7 @@ fn verify_locked_metadata(
     install_root: &str,
     version: &str,
     registry: &str,
+    ordered: &[String],
     expected: &BTreeMap<String, String>,
 ) -> Result<()> {
     let graph: Value = serde_json::from_slice(raw).context("parsing locked metadata projection")?;
@@ -672,16 +719,19 @@ fn verify_locked_metadata(
             continue;
         }
         match expected.get(name) {
-            Some(checksum) => {
+            Some(_) => {
                 if pstr(package, "/version")? != version
                     || pstr(package, "/source")? != registry
                     || !selected.insert(name)
                 {
                     bail!("locked resolution selected an unverified package: {id}");
                 }
-                let _ = checksum;
             }
             None => {
+                if ordered.iter().any(|selected| selected == name) || package["source"] == registry
+                {
+                    bail!("locked resolution selected a package outside the CLI lock: {id}");
+                }
                 if pointer_value(package, "/source")?.is_null() {
                     bail!("locked resolution contains a path package: {id}");
                 }
@@ -1286,7 +1336,9 @@ fn journaled_cargo_install(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if pstr(&verified, "/locked_metadata_sha256")? != locked_metadata {
         bail!("install build report does not bind the verified locked resolution");
     }
-    if pstr_and_map(&verified, "/verified_package_archives")? != served_archive_checksums(ctx)? {
+    if pstr_and_map(&verified, "/verified_package_archives")?
+        != install_archives(ctx, install_root)?.checksums
+    {
         bail!("install build report compiled different package bytes than the registry serves");
     }
     evidence.push("install/commands/00000001/intent.json".to_string());
