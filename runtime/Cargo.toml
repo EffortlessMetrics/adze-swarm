@@ -75,7 +75,7 @@ rayon = { workspace = true }
 ahash = { version = "0.8.12", default-features = false, features = ["std"] }
 log = "0.4.27"
 smallvec.workspace = true
-unicode-width = { version = "0.2.2", default-features = false }
+unicode-width.workspace = true
 wasm-bindgen = { version = "0.2.100", optional = true }
 adze-linecol-core = { version = "0.10.0", path = "../crates/linecol-core" }
 tree_sitter_json = { package = "tree-sitter-json", version = "0.24", optional = true }
