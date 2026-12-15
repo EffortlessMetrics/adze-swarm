@@ -57,34 +57,38 @@ class Projection(unittest.TestCase):
         self.assertEqual((ledger.ROOT / ledger.OUTPUT).read_text(encoding="utf-8"), rendered)
         self.assertEqual(self.rows, tomllib.loads(rendered)["artifact"])
 
-    def test_support_table_fits_the_pinned_reader(self):
-        # Check the actual authoring surface offline. The pinned reader stops
-        # at prose and splits on literal pipes, including inside code spans.
-        path = ledger.ROOT / "docs/status/SUPPORT_TIERS.md"
-        section = path.read_text(encoding="utf-8").split("## Feature-to-proof map\n", 1)[1]
-        lines = section.split("\n## ", 1)[0].splitlines()
-        header = next(i for i, line in enumerate(lines) if line.startswith("| Surface |"))
-        columns = [cell.strip() for cell in lines[header].strip("|").split("|")]
-        self.assertEqual(columns, [
-            "Surface", "Tier", "Claim", "Proof command", "CI lane", "Limitations",
-        ])
-        rows = [i for i in range(header + 2, len(lines)) if lines[i].startswith("|")]
-        self.assertTrue(rows)
-        self.assertEqual(rows, list(range(header + 2, rows[-1] + 1)),
-                         "keep the support table contiguous")
-        levels = {"stable", "stabilizing", "experimental", "compatibility", "advisory", "not included"}
-        for i in rows:
-            cells = [cell.strip() for cell in lines[i].strip("|").split("|")]
-            with self.subTest(surface=cells[0], field="column count"):
-                self.assertEqual(len(cells), len(columns))
-            if len(cells) > 1:
-                with self.subTest(surface=cells[0], field="Tier"):
-                    self.assertIn(cells[1].strip("`").strip().lower(), levels)
+    def test_primitive_cfg_receipt_has_one_advisory_row(self):
+        tiers = ledger.support_tiers((ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8"))
+        self.assertEqual(
+            [level for surface, level in tiers.items() if "cfg.nullable_first_follow.v1" in surface],
+            ["advisory"],
+        )
+
+    def test_support_table_rejects_split_and_malformed_rows(self):
+        header = "## Feature-to-proof map\n|Surface|Tier|Claim|Proof command|CI lane|Limitations|\n"
+        separator = "|---|---|---|---|---|---|\n"
+        first = "|Reader|Stable|Reads|test|CI|UTF-8|\n"
+        last = "  |Writer|Advisory|Writes|check|Local|LF|\n"
+        table = header + separator + first + last
+        self.assertEqual(ledger.support_tiers(table), {"Reader": "stable", "Writer": "advisory"})
+        for changed, message in [
+            (table.replace("Advisory", "**Advisory**"), "unknown support-tier"),
+            (table.replace("|Writes", ""), "six cells"),
+            (table.replace("Writes", "Writes|extra"), "six cells"),
+            (table.replace("Writer", "Reader"), "repeats support surface"),
+            (table.replace("Writer", ""), "empty Surface"),
+            (table.replace("Writes", ""), "empty Claim"),
+            (table.replace("test", ""), "empty Proof command"),
+            (table.replace("Local", ""), "empty CI lane"),
+            (table.replace("---", "broken"), "separator"),
+            (table.replace(last, "Addendum\n" + last), "contiguous"),
+        ]:
+            with self.subTest(message=message, table=changed), self.assertRaisesRegex(ValueError, message):
+                ledger.support_tiers(changed)
 
     def test_advisory_success_cannot_mask_an_empty_or_partial_scan(self):
-        tiers = (ledger.ROOT / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
-        section = tiers.split("## Feature-to-proof map", 1)[1].split("## How to", 1)[0]
-        count = sum(line.startswith("| ") for line in section.splitlines()) - 1
+        tiers = (ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8")
+        count = len(ledger.support_tiers(tiers))
         self.assertGreaterEqual(count, 21)
         kinds = {r["id"]: r["kind"] for r in self.rows}
         links = [
@@ -106,6 +110,13 @@ class Projection(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, r"0 of \d+ support rows.*unknown support-tier level"):
             ledger.verify_report(ledger.ROOT, unreadable, self.rows, "check")
+        with self.assertRaisesRegex(ValueError, "unknown support-tier level"):
+            ledger.verify_report(ledger.ROOT, dict(
+                report, findings=unreadable["findings"]
+            ), self.rows, "check")
+        ledger.verify_report(ledger.ROOT, dict(
+            report, findings=[{"kind": "other", "message": "separate advisory"}]
+        ), self.rows, "check")
         for bad_links in [[], links[1:], links[1:] + [links[1]],
                           [dict(links[0], target_kind="wrong"), *links[1:]]]:
             with self.subTest(length=len(bad_links)), self.assertRaises(ValueError):
