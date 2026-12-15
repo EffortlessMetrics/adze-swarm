@@ -38,7 +38,7 @@ pub(crate) fn plain_canonical_path(path: PathBuf) -> PathBuf {
 }
 
 #[cfg(any(windows, test))]
-fn plain_windows_candidate(verbatim: &str) -> Option<PathBuf> {
+pub(crate) fn plain_windows_candidate(verbatim: &str) -> Option<PathBuf> {
     let plain = if let Some(unc) = verbatim.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
     } else {
@@ -207,14 +207,14 @@ impl ReleaseCommand {
 
 /// Lossless native units are authority; display is optional and never lossy.
 #[derive(Debug, Serialize)]
-struct NativeString {
+pub(crate) struct NativeString {
     encoding: &'static str,
     units_hex: String,
     display: Option<String>,
 }
 
 impl NativeString {
-    fn from_os(value: &OsStr) -> Self {
+    pub(crate) fn from_os(value: &OsStr) -> Self {
         #[cfg(unix)]
         let (encoding, units_hex) = {
             use std::os::unix::ffi::OsStrExt;
@@ -643,7 +643,7 @@ pub(crate) fn reconcile_observations<T>(
 #[derive(Debug, Serialize)]
 pub(crate) struct ChannelDigest {
     bytes: usize,
-    pub(crate) sha256: String,
+    sha256: String,
     utf8: bool,
 }
 

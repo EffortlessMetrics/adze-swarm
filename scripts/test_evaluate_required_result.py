@@ -400,9 +400,9 @@ class WorkflowWiring(unittest.TestCase):
     def test_release_predicates_require_every_named_pass_and_exact_count(self) -> None:
         source = ROOT / "xtask/src/local_release_predicates_tests.rs"
         names = re.findall(r"^fn (test_[a-z0-9_]+)\(", source.read_text(encoding="utf-8"), re.M)
-        self.assertEqual(25, len(names))
+        self.assertEqual(26, len(names))
         lines = [f"test local_release_predicates::tests::{name} ... ok" for name in names]
-        summary = ("test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; "
+        summary = ("test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; "
                    "287 filtered out; finished in 3.25s")
         checker = ROOT / "scripts/check_local_release_predicates.py"
 
@@ -421,7 +421,7 @@ class WorkflowWiring(unittest.TestCase):
         self.assertFalse(accepted([*lines, "test unrelated ... ok", summary]))
         self.assertFalse(accepted([*lines, summary, summary]))
         self.assertFalse(accepted(lines))
-        self.assertFalse(accepted([*lines, summary.replace("25 passed", "24 passed")]))
+        self.assertFalse(accepted([*lines, summary.replace("26 passed", "25 passed")]))
         self.assertFalse(accepted([*lines, summary.replace("0 ignored", "1 ignored")]))
 
     def test_linux_requires_every_release_predicate(self) -> None:

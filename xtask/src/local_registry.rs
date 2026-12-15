@@ -37,6 +37,7 @@ use installed_image::InstalledImage;
 
 /// Re-extract one retained package archive with the production archive helper.
 pub(crate) use provenance::extract_package_to;
+pub(crate) use starter::PLAN as STARTER_PLAN;
 
 pub const REGISTRY_NAME: &str = "adze-local";
 

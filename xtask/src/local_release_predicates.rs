@@ -12,6 +12,7 @@
 //! public-registry claim.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path};
@@ -21,8 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::local_registry::{CapturedCommand, STARTER_PLAN};
 use crate::local_release_command::{
-    ChannelDigest, WholeRunOperation, channel_digest, sha256, verify_whole_run_operations,
+    NativeString, WholeRunOperation, channel_digest, sha256, verify_whole_run_operations,
 };
 use crate::release_graph::ARTIFACT_PATH as GRAPH_AUTHORITY;
 
@@ -50,13 +52,6 @@ pub const REQUIRED: [&str; 7] = [
     COMPILER_IMAGE,
     INSTALLED_STARTER,
     AGGREGATE,
-];
-
-/// The three command names the starter proof always runs, in order.
-const STARTER_PLAN: [&str; 3] = [
-    "starter-cargo-test",
-    "starter-parse-valid",
-    "starter-parse-invalid",
 ];
 
 /// Files the starter journey retains at the evidence root. The harness records
@@ -1031,8 +1026,17 @@ struct CommandEvidence {
     intent: Value,
     completion: Value,
     completion_sha256: String,
-    stdout: ChannelDigest,
-    stderr: ChannelDigest,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Text is usable only when it round-trips to the journal's native units.
+fn native_text(value: &Value) -> Result<&str> {
+    let text = pstr(value, "/display")?;
+    if *value != serde_json::to_value(NativeString::from_os(OsStr::new(text)))? {
+        bail!("journaled display text disagrees with the recorded native units");
+    }
+    Ok(text)
 }
 
 impl CommandEvidence {
@@ -1076,7 +1080,7 @@ impl CommandEvidence {
         if pstr(&completion, "/intent_sha256")? != intent_sha {
             bail!("{journal} command {slot} completion does not bind its retained intent");
         }
-        let read_channel = |channel: &str| -> Result<ChannelDigest> {
+        let read_channel = |channel: &str| -> Result<Vec<u8>> {
             let file = format!("{channel}.bin");
             let path = directory.join(&file);
             let bytes = fs::read(&path).with_context(|| format!("missing {journal} {file}"))?;
@@ -1093,11 +1097,10 @@ impl CommandEvidence {
                     bail!("{journal} command {slot} records a different {channel} {length}");
                 }
             }
-            let digest = channel_digest(&bytes);
-            if pstr(record, "/sha256")? != digest.sha256 {
+            if pstr(record, "/sha256")? != sha256(&bytes) {
                 bail!("{journal} command {slot} {channel} changed after it was retained");
             }
-            Ok(digest)
+            Ok(bytes)
         };
         Ok(Self {
             stdout: read_channel("stdout")?,
@@ -1117,8 +1120,8 @@ impl CommandEvidence {
             completion_sha256: self.completion_sha256,
             exit_code: Some(code),
             success: code == 0,
-            stdout: self.stdout,
-            stderr: self.stderr,
+            stdout: channel_digest(&self.stdout),
+            stderr: channel_digest(&self.stderr),
         })
     }
 
@@ -1136,7 +1139,7 @@ impl CommandEvidence {
         parr(&self.intent, "/request/arguments")?
             .iter()
             .map(|argument| {
-                pstr(argument, "/display")
+                native_text(argument)
                     .map(str::to_owned)
                     .context("journaled argument is not representable as text")
             })
@@ -1144,7 +1147,11 @@ impl CommandEvidence {
     }
 
     fn program(&self) -> Result<&str> {
-        pstr(&self.intent, "/request/program/display")
+        native_text(pointer_value(&self.intent, "/request/program")?)
+    }
+
+    fn cwd(&self) -> Result<&Path> {
+        native_text(pointer_value(&self.intent, "/request/cwd")?).map(Path::new)
     }
 }
 
@@ -1432,6 +1439,28 @@ fn compiler_image_matches_installed(ctx: &Scope<'_>) -> Result<Vec<String>> {
 // Predicate 6: installed CLI execution and outside-checkout starter execution
 // ---------------------------------------------------------------------------
 
+// The init argument is the canonical parent. On Windows the live starter
+// can use its verified plain spelling. The temporary project is gone when
+// a retained receipt is re-read, so compare the two recorded spellings.
+fn same_starter_project(project: &Path, cwd: &Path) -> bool {
+    if project == cwd {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(candidate) = project
+        .to_str()
+        .and_then(crate::local_release_command::plain_windows_candidate)
+    {
+        return candidate == cwd
+            && candidate.components().all(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .is_some_and(|text| !text.ends_with(['.', ' ']))
+            });
+    }
+    false
+}
+
 fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     let provenance = ctx.provenance()?;
     let version = ctx.version;
@@ -1447,27 +1476,39 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     .context("installed CLI path is not under bin")?;
     let mut evidence = vec![PROVENANCE_RECEIPT.to_string()];
 
+    let install = CommandEvidence::load(ctx, "install", 1, "cargo-install-cli")?;
+    if install.exit_code()? != 0 {
+        bail!("whole-run receipt requires a successful CLI installation");
+    }
+    let cargo = install.program()?.to_owned();
+    let install_arguments = install.arguments()?;
+    let roots = argument_pairs(&install_arguments, "--root")?;
+    let [root] = roots.as_slice() else {
+        bail!("cargo install must supply exactly one --root");
+    };
+    let root = Path::new(root);
     let init = CommandEvidence::load(ctx, "init", 1, "installed-cli-init")?;
     if init.exit_code()? != 0 {
         bail!("installed CLI did not exit zero while generating the starter");
     }
-    let program = init.program()?;
-    let program_path = Path::new(program);
-    if program_path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        != Some("bin")
-        || program_path.file_name().and_then(|name| name.to_str()) != Some(bin)
+    if !root.is_absolute()
+        || Path::new(bin).file_name() != Some(OsStr::new(bin))
+        || Path::new(init.program()?) != root.join("bin").join(bin)
     {
         bail!("init was not executed from the installed binary path");
     }
     let init_arguments = init.arguments()?;
-    if init_arguments.first().map(String::as_str) != Some("init")
-        || !init_arguments.iter().any(|argument| argument == "--output")
+    let [action, project_name, flag, parent] = init_arguments.as_slice() else {
+        bail!("init argv does not match the installed CLI plan");
+    };
+    if action != "init"
+        || flag != "--output"
+        || !Path::new(parent).is_absolute()
+        || Path::new(project_name).file_name() != Some(OsStr::new(project_name))
     {
         bail!("init argv is not the recorded installed-CLI invocation");
     }
+    let project = Path::new(parent).join(project_name);
     evidence.push("init/commands/00000001/intent.json".to_string());
     evidence.push("init/commands/00000001/completion.json".to_string());
 
@@ -1479,20 +1520,17 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
 
     // Install and init each own a one-command journal. The three starter
     // commands use slots 1..=3 at the evidence root.
-    let install = CommandEvidence::load(ctx, "install", 1, "cargo-install-cli")?;
-    if install.exit_code()? != 0 {
-        bail!("whole-run receipt requires a successful CLI installation");
-    }
     let mut operations = vec![
         install.into_operation("install")?,
         init.into_operation("init")?,
     ];
     evidence.push("install/commands/00000001/completion.json".to_owned());
-    for (slot, name) in STARTER_PLAN.iter().enumerate() {
+    let mut commands = Vec::with_capacity(STARTER_PLAN.len());
+    for (slot, (name, expected_args)) in STARTER_PLAN.into_iter().enumerate() {
         let step = CommandEvidence::load(ctx, "", slot + 1, name)?;
         let code = step.exit_code()?;
         if code
-            != if *name == "starter-parse-invalid" {
+            != if name == "starter-parse-invalid" {
                 1
             } else {
                 0
@@ -1500,35 +1538,33 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         {
             bail!("starter command `{name}` exited {code}");
         }
-        if !step
-            .arguments()?
-            .first()
-            .is_some_and(|argument| argument == "test" || argument == "run")
-        {
-            bail!("starter command `{name}` is not a Cargo test/run invocation");
+        if step.program()? != cargo {
+            bail!("starter command `{name}` used a different Cargo program");
         }
+        if !same_starter_project(&project, step.cwd()?) {
+            bail!("starter command `{name}` used a different working directory");
+        }
+        let arguments = step.arguments()?;
+        if arguments != expected_args {
+            bail!("starter command `{name}` arguments do not match the plan");
+        }
+        commands.push(CapturedCommand {
+            name: name.to_owned(),
+            argv: std::iter::once(cargo.clone()).chain(arguments).collect(),
+            exit_code: i32::try_from(code)?,
+            stdout: std::str::from_utf8(&step.stdout)
+                .context("starter stdout is not UTF-8")?
+                .to_owned(),
+            stderr: std::str::from_utf8(&step.stderr)
+                .context("starter stderr is not UTF-8")?
+                .to_owned(),
+        });
         operations.push(step.into_operation("starter")?);
         evidence.push(format!("commands/{:08}/completion.json", slot + 1));
     }
     verify_whole_run_operations(ctx.root, operations)?;
     evidence.push("whole-run-receipt.json".to_owned());
-
-    // The successful and rejected journeys must carry the documented output.
-    let tests = fs::read_to_string(ctx.root.join("commands/00000001/stdout.bin"))
-        .context("missing retained starter test output")?;
-    crate::local_release_receipt::validate_starter_tests(&tests)
-        .context("installed starter did not run the three generated tests")?;
-    let valid = fs::read_to_string(ctx.root.join("commands/00000002/stdout.bin"))
-        .context("missing retained starter parse output")?;
-    if !crate::local_release_receipt::parse_precedence_output_matches(&valid) {
-        bail!("installed starter did not print the expected precedence shape");
-    }
-    let invalid = fs::read(ctx.root.join("commands/00000003/stderr.bin"))
-        .context("missing retained starter diagnostic output")?;
-    let invalid = String::from_utf8_lossy(&invalid);
-    if crate::local_release_receipt::invalid_input_diagnostic(&invalid).is_none() {
-        bail!("installed starter did not report the expected invalid-input diagnostic");
-    }
+    crate::local_release_receipt::validate_starter_proof(&commands)?;
 
     let resolution = read_json(&ctx.root.join("starter-resolution/verified.json"))
         .context("missing verified starter resolution")?;
@@ -1537,14 +1573,14 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if resolution_step.exit_code()? != 0 {
         bail!("starter resolution did not exit zero");
     }
-    let resolution_arguments = resolution_step.arguments()?;
-    for required in ["metadata", "--locked"] {
-        if !resolution_arguments
-            .iter()
-            .any(|argument| argument == required)
-        {
-            bail!("starter resolution argv never requested `{required}`");
-        }
+    if resolution_step.program()? != cargo {
+        bail!("starter resolution used a different Cargo program");
+    }
+    if !same_starter_project(&project, resolution_step.cwd()?) {
+        bail!("starter resolution used a different working directory");
+    }
+    if resolution_step.arguments()? != ["metadata", "--locked", "--format-version", "1"] {
+        bail!("starter resolution arguments do not match the locked metadata plan");
     }
     if resolution_step.intent_sha256()? != pstr(&resolution, "/intent_sha256")? {
         bail!("starter resolution does not bind the retained journal intent");
@@ -1578,11 +1614,14 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if resolved != expected_dependencies {
         bail!("starter resolution did not verify every selected dependency archive");
     }
-    let (project_name, project_version) = starter_project_identity(manifest)?;
+    let (package_name, project_version) = starter_project_identity(manifest)?;
+    if *project_name != package_name {
+        bail!("starter manifest name disagrees with the installed init request");
+    }
     let lock_text = fs::read_to_string(&retained_lock)?;
     verify_lock_rows(
         &lock_text,
-        &project_name,
+        &package_name,
         &project_version,
         version,
         ctx.install_index()?,
@@ -1616,13 +1655,34 @@ fn starter_manifest_is_isolated(manifest: &str, ordered: &[String], version: &st
     let table = value
         .as_table()
         .context("starter manifest root is not a table")?;
-    for forbidden in ["patch", "replace", "workspace"] {
+    // The generated starter has an empty [workspace] to opt out of any
+    // ancestor checkout. Members and inherited workspace settings stay out.
+    if table.get("workspace").is_some_and(|entry| {
+        !entry
+            .as_table()
+            .is_some_and(|workspace| workspace.is_empty())
+    }) || table
+        .get("package")
+        .and_then(|package| package.get("workspace"))
+        .is_some()
+    {
+        bail!("effective starter manifest inherits or configures a workspace");
+    }
+    for forbidden in ["patch", "replace"] {
         if table.contains_key(forbidden) {
             bail!("effective starter manifest keeps a `[{forbidden}]` override");
         }
     }
     let check = |dependencies: &toml::map::Map<String, toml::Value>| -> Result<()> {
         for (name, spec) in dependencies {
+            if let Some(requirement) = spec.as_str() {
+                if ordered.contains(name) {
+                    bail!("starter dependency `{name}` lacks an isolated registry pin");
+                }
+                semver::VersionReq::parse(requirement)
+                    .with_context(|| format!("invalid version requirement for `{name}`"))?;
+                continue;
+            }
             let spec = spec
                 .as_table()
                 .with_context(|| format!("starter dependency `{name}` is not a table"))?;

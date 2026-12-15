@@ -34,6 +34,7 @@ CASES = (
     "test_unparseable_provenance_receipt_refuses_without_panicking",
     "test_verify_lock_rows_refuses_unpinned_dependencies",
     "test_whole_run_refuses_incomplete_or_unplanned_journal_evidence",
+    "test_whole_run_rejects_a_different_executable_project_or_starter_result",
     "test_whole_run_requires_five_ordered_operations_and_their_digests",
 )
 

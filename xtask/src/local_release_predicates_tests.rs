@@ -101,6 +101,18 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Journey {
+    Complete,
+    OtherInstallRoot,
+    OtherCargo,
+    OtherProject,
+    OtherPostflight,
+    OtherInput,
+    InvalidValue,
+    NonUtf8Diagnostic,
+}
+
 struct Fixture {
     _dir: TempDir,
     root: PathBuf,
@@ -222,7 +234,7 @@ impl Fixture {
                 .prefix("adze-predicate-template-")
                 .tempdir()
                 .expect("template directory");
-            build(dir.path());
+            build(dir.path(), Journey::Complete);
             dir
         });
         let dir = tempfile::Builder::new()
@@ -241,7 +253,7 @@ impl Fixture {
 }
 
 /// A complete retained chain for a two-crate release graph.
-fn build(dir: &Path) {
+fn build(dir: &Path, journey: Journey) {
     let root = dir.join("evidence");
     fs::create_dir_all(&root).expect("evidence root");
     let stage = dir.join("stage");
@@ -438,6 +450,12 @@ fn build(dir: &Path) {
         json!({"reason": "compiler-artifact", "package_id": format!("{INDEX}#demo-cli@{VERSION}"), "executable": "/tmp/target/release/demo"}),
         json!({"reason": "build-finished", "success": true}),
     );
+    let install_root = dir.join("install-root");
+    let requested_root = if journey == Journey::OtherInstallRoot {
+        dir.join("unrelated")
+    } else {
+        install_root.clone()
+    };
     let install = command_record(
         &mut journal(&root.join("install")),
         "cargo-install-cli",
@@ -456,7 +474,7 @@ fn build(dir: &Path) {
             VERSION,
             "--message-format=json",
             "--root",
-            "/tmp/install-root",
+            requested_root.to_str().unwrap(),
         ],
         &dir.join("cargo-home").display().to_string(),
         0,
@@ -491,7 +509,6 @@ fn build(dir: &Path) {
         }),
     );
 
-    let install_root = dir.join("install-root");
     let binary = install_root.join(format!("bin/{BIN}{}", std::env::consts::EXE_SUFFIX));
     let starter_parent = dir.join("starter-parent");
     let init = command_record(
@@ -522,7 +539,16 @@ fn build(dir: &Path) {
     let project = starter_parent.join("calc").display().to_string();
     // Hand the production journal and its actual receipt format to the
     // qualification reader. The command outcomes themselves are synthetic.
-    let starter = starter_records(&root, &project);
+    let other = dir.join("other-project").display().to_string();
+    let starter = starter_records(
+        &root,
+        if journey == Journey::OtherProject {
+            &other
+        } else {
+            &project
+        },
+        journey,
+    );
     write_multi_journal_whole_run_receipt(
         &root,
         &[
@@ -541,7 +567,7 @@ fn build(dir: &Path) {
             JournalSlice {
                 name: "starter",
                 root: &root,
-                ordered_names: &STARTER_PLAN,
+                ordered_names: &STARTER_PLAN.map(|(name, _)| name),
                 observations: &starter,
             },
         ],
@@ -553,7 +579,11 @@ fn build(dir: &Path) {
         "starter-locked-metadata",
         "cargo",
         &["metadata", "--locked", "--format-version", "1"],
-        &project,
+        if journey == Journey::OtherPostflight {
+            &other
+        } else {
+            &project
+        },
         0,
         [b"{}", b""],
     );
@@ -770,16 +800,29 @@ fn command_record(
         .expect("completion")
 }
 
-fn starter_records(root: &Path, project: &str) -> [RecordedObservation; 3] {
+fn starter_records(root: &Path, project: &str, journey: Journey) -> [RecordedObservation; 3] {
     let mut commands = journal(root);
     let tests = "running 3 tests\ntest test_generated_parser_respects_precedence ... ok\ntest test_parse_document_exposes_recovered_document ... ok\ntest test_bad_input_reports_diagnostics ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n";
     let invalid =
         "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n";
+    let mut diagnostic = invalid.as_bytes().to_vec();
+    if journey == Journey::NonUtf8Diagnostic {
+        diagnostic.splice(..0, [0xff, b'\n']);
+    }
+    let expression = if journey == Journey::OtherInput {
+        "9"
+    } else {
+        "1 + 2 * 3"
+    };
     [
         command_record(
             &mut commands,
             "starter-cargo-test",
-            "cargo",
+            if journey == Journey::OtherCargo {
+                "other-cargo"
+            } else {
+                "cargo"
+            },
             &["test"],
             project,
             0,
@@ -789,7 +832,7 @@ fn starter_records(root: &Path, project: &str) -> [RecordedObservation; 3] {
             &mut commands,
             "starter-parse-valid",
             "cargo",
-            &["run", "--example", "parse", "--", "1 + 2 * 3"],
+            &["run", "--example", "parse", "--", expression],
             project,
             0,
             [b"Add(Number(1), (), Mul(Number(2), (), Number(3)))\n", b""],
@@ -801,7 +844,14 @@ fn starter_records(root: &Path, project: &str) -> [RecordedObservation; 3] {
             &["run", "--example", "parse", "--", "1 + @"],
             project,
             1,
-            [b"", invalid.as_bytes()],
+            [
+                if journey == Journey::InvalidValue {
+                    b"Number(9)"
+                } else {
+                    b""
+                },
+                &diagnostic,
+            ],
         ),
     ]
 }
@@ -885,6 +935,42 @@ fn test_complete_fixture_derives_every_predicate() {
     }
 }
 
+/// Write a fresh, internally consistent journal and receipt for every
+/// variant. A stale checksum must not mask a wrong command or parser result.
+#[test]
+fn test_whole_run_rejects_a_different_executable_project_or_starter_result() {
+    let mut accepted = Vec::new();
+    for (journey, reason) in [
+        (Journey::OtherInstallRoot, "installed binary path"),
+        (Journey::OtherCargo, "Cargo program"),
+        (Journey::OtherProject, "working directory"),
+        (Journey::OtherPostflight, "working directory"),
+        (Journey::OtherInput, "arguments"),
+        (Journey::InvalidValue, "exit 1 and no value"),
+        (Journey::NonUtf8Diagnostic, "UTF-8"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        build(dir.path(), journey);
+        let root = dir.path().join("evidence");
+        let fixture = Fixture {
+            _dir: dir,
+            provenance: read_value(&root.join(PROVENANCE_RECEIPT)),
+            root,
+        };
+        match fixture.starter_predicate() {
+            Ok(_) => accepted.push(journey),
+            Err(error) => assert!(
+                format!("{error:#}").contains(reason),
+                "{journey:?}: {error:#}"
+            ),
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "qualified invalid journeys: {accepted:?}"
+    );
+}
+
 #[test]
 fn test_whole_run_requires_five_ordered_operations_and_their_digests() {
     let fixture = Fixture::new();
@@ -927,6 +1013,15 @@ fn test_whole_run_requires_five_ordered_operations_and_their_digests() {
 #[test]
 fn test_whole_run_refuses_incomplete_or_unplanned_journal_evidence() {
     let fixture = Fixture::new();
+    let mut mismatched = Fixture::new();
+    mismatched.rewrite_intent("install", |intent| {
+        intent["request"]["program"]["units_hex"] = json!("00");
+    });
+    let error = mismatched
+        .starter_predicate()
+        .expect_err("forged Cargo display");
+    assert!(format!("{error:#}").contains("native units"), "{error:#}");
+
     let path = fixture.path("init/commands/00000001/completion.json");
     let completion = read_value(&path);
     fixture.starter_predicate().expect("complete journey");
@@ -1434,6 +1529,8 @@ fn test_starter_manifest_isolation_rejects_checkout_edges() {
     let ordered = graph();
     let good = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\n\n[dependencies]\ndemo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }\n";
     starter_manifest_is_isolated(good, &ordered, VERSION).expect("isolated manifest");
+    let generated = format!("{good}\n[dev-dependencies]\ninsta = \"1.40\"\n\n[workspace]\n");
+    starter_manifest_is_isolated(&generated, &ordered, VERSION).expect("generated starter");
     for broken in [
         good.replace(
             "demo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }",
@@ -1449,6 +1546,13 @@ fn test_starter_manifest_isolation_rejects_checkout_edges() {
         ),
         format!("{good}\n[patch.crates-io]\ndemo-dep = {{ path = \"../demo-dep\" }}\n"),
         good.replace("=0.10.0", "=0.11.0"),
+        format!("{generated}members = [\"other\"]\n"),
+        format!("{good}\n[dev-dependencies]\ndemo-dep = \"0.10.0\"\n"),
+        format!(
+            "{good}\n[dev-dependencies]\ninsta = {{ git = \"https://example.invalid/repo\" }}\n"
+        ),
+        format!("{good}\n[dev-dependencies]\ninsta = \"../checkout\"\n"),
+        good.replace("[package]", "[package]\nworkspace = \"..\""),
     ] {
         assert!(
             starter_manifest_is_isolated(&broken, &ordered, VERSION).is_err(),

@@ -19,7 +19,7 @@ use crate::local_release_command::{
     RecordedObservation, ReleaseCommand,
 };
 
-const PLAN: [(&str, &[&str]); 3] = [
+pub(crate) const PLAN: [(&str, &[&str]); 3] = [
     ("starter-cargo-test", &["test"]),
     (
         "starter-parse-valid",
