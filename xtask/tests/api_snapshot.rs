@@ -171,3 +171,132 @@ fn test_api_snapshot_profiles_have_distinct_cargo_args() {
         assert_eq!(Profile::parse(p.name()).unwrap(), *p);
     }
 }
+
+// Actual rustdoc JSON omits many local members from paths. Their owning
+// type, inherent impl and trait still hold the relevant index references.
+fn owner_fixture(offset: usize) -> serde_json::Value {
+    use serde_json::json;
+    let mut doc: serde_json::Value = serde_json::from_str(&rustdoc_with_method("u32")).unwrap();
+    doc["paths"] = json!({});
+    let owner = offset + 100;
+    let field = owner + 1;
+    let implementation = owner + 2;
+    let trait_id = owner + 3;
+    let assoc = owner + 4;
+    let module = doc["index"]["0"]["inner"]["module"]["items"]
+        .as_array_mut()
+        .unwrap();
+    module.extend([json!(owner), json!(trait_id)]);
+    let index = &mut doc["index"];
+    index[owner.to_string()] = json!({
+        "name":"S","visibility":"public","inner":{"struct":{
+            "kind":{"tuple":[field,null]}, "impls":[implementation]
+        }}
+    });
+    index[field.to_string()] = json!({
+        "name": "0", "visibility":"public", "inner":{"struct_field":{"primitive":"u8"}}
+    });
+    index[implementation.to_string()] = json!({
+        "inner":{"impl":{"trait":null, "items":[99]}}
+    });
+    index[trait_id.to_string()] = json!({
+        "name":"Trait", "visibility":"public",
+        "inner":{"trait":{"items":[assoc],"implementations":[implementation]}}
+    });
+    index[assoc.to_string()] = json!({
+        "name":"Output", "visibility":"default", "inner":{"assoc_type":{"bounds":[],"type":null}}
+    });
+    doc
+}
+
+#[test]
+fn test_api_snapshot_owner_members_survive_missing_paths_and_renumbering() {
+    let (_, original) = items_from_rustdoc_json(&owner_fixture(0).to_string()).unwrap();
+    let (_, renumbered) = items_from_rustdoc_json(&owner_fixture(400).to_string()).unwrap();
+    for prefix in [
+        "struct_field adze::S::0 ",
+        "function adze::S::method ",
+        "assoc_type adze::Trait::Output ",
+    ] {
+        assert_eq!(
+            original
+                .iter()
+                .filter(|line| line.starts_with(prefix))
+                .count(),
+            1,
+            "{prefix}"
+        );
+    }
+    assert_eq!(original, renumbered);
+}
+
+#[test]
+fn test_api_snapshot_missing_owner_references_refuse_partial_extraction() {
+    for key in ["99", "101", "102", "104"] {
+        let mut broken = owner_fixture(0);
+        broken["index"].as_object_mut().unwrap().remove(key);
+        assert!(
+            items_from_rustdoc_json(&broken.to_string()).is_err(),
+            "missing {key}"
+        );
+    }
+}
+
+#[test]
+fn test_api_snapshot_excludes_nonpublic_extractions_and_rejects_member_cycles() {
+    let mut doc = owner_fixture(0);
+    doc["includes_private"] = true.into();
+    assert!(items_from_rustdoc_json(&doc.to_string()).is_err());
+    doc["includes_private"] = false.into();
+    doc["index"]["99"]["crate_id"] = 0.into();
+    doc["index"]["99"]["attrs"] = serde_json::json!([{"other":"#[doc(hidden)]"}]);
+    assert!(items_from_rustdoc_json(&doc.to_string()).is_err());
+    let mut doc = owner_fixture(0);
+    doc["index"]["103"]["inner"]["trait"]["items"] = serde_json::json!([103]);
+    assert!(items_from_rustdoc_json(&doc.to_string()).is_err());
+}
+
+#[test]
+fn test_api_snapshot_recursive_reexport_is_emitted_once() {
+    let mut doc = owner_fixture(0);
+    doc["index"]["0"]["crate_id"] = 0.into();
+    doc["index"]["0"]["inner"]["module"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(105.into());
+    doc["index"]["105"] = serde_json::json!({
+        "visibility":"public", "inner":{"use":{"name":"alias", "source":"crate", "id":0, "is_glob":false}}
+    });
+    let (_, lines) = items_from_rustdoc_json(&doc.to_string()).unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|s| s.starts_with("reexport "))
+            .collect::<Vec<_>>(),
+        vec!["reexport adze::alias -> crate"]
+    );
+}
+
+#[test]
+fn test_api_snapshot_type_resolution_tracks_targets_without_id_churn() {
+    use serde_json::json;
+    let signature = |id: u32, spelling: &str, module: &str| {
+        let mut doc = owner_fixture(0);
+        doc["paths"][id.to_string()] = json!({
+            "crate_id": 1, "kind": "struct", "path": ["dep", module, "Item"]
+        });
+        doc["index"]["101"]["inner"]["struct_field"] = json!({
+            "resolved_path": { "id": id, "path": spelling, "args": null }
+        });
+        items_from_rustdoc_json(&doc.to_string()).unwrap().1
+    };
+    let original = signature(301, "Item", "first");
+    assert_eq!(original, signature(409, "LocalAlias", "first"));
+    let changed = signature(301, "Item", "second");
+    assert_ne!(original, changed);
+    assert!(
+        changed
+            .iter()
+            .any(|s| s.starts_with("struct_field adze::S::0 ") && s.contains("dep::second::Item"))
+    );
+}

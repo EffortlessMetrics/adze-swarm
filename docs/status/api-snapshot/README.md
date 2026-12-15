@@ -38,6 +38,41 @@ defaults and implicit dependencies. Review intentional changes in
 the manifest. Changing the pinned compiler requires a review of all six
 profiles.
 
+## What the diff covers
+
+The `rustdoc-json v2` extractor walks public modules, records re-exports and
+includes canonical definition paths for local items. For a type re-exported
+from a private module, read the re-export line to find the path users can
+import. Each public type links to its own fields and inherent implementations.
+Rustdoc's `paths` table alone omits many of those members.
+
+The diff includes struct, union and variant fields, tuple positions, enum
+variants, trait members, inherent methods and associated constants. Method
+lines include the receiver type and constraints from the surrounding impl.
+For a resolved type or trait with a definition in rustdoc's paths table, the
+snapshot uses its definition path. Renaming a private import of that item
+leaves the signature unchanged. Switching to a different item with the same
+short name changes the signature. References without a path table entry
+retain their source spelling.
+Private and hidden items, blanket and trait implementation lists, docs,
+source locations and raw rustdoc item IDs stay outside these lines. The
+JSON envelope remains schema version 1. A baseline written by the old
+extractor needs review even if the runtime source stayed unchanged.
+
+Run the focused tests and the small dependency-free consumer fixture
+with the pinned toolchain installed. Use the actual build output path for
+`xtask` if Cargo places it elsewhere.
+
+```bash
+cargo test --locked -p xtask --lib --test api_snapshot api_snapshot
+cargo build --locked -p xtask
+python3 scripts/check-api-snapshot.py target/debug/xtask
+```
+
+The fixture runs the real generator in an isolated Cargo workspace. It
+checks public and private members, a feature-only export, a renamed
+re-export, changed signatures and the restored baseline.
+
 ## Profiles
 
 | Profile | Cargo selection | Baseline |
@@ -51,7 +86,7 @@ profiles.
 
 An all-features run is not a substitute for these per-profile snapshots.
 
-## Resolved blocker: `tree-sitter-standard`
+## Historical `tree-sitter-standard` baseline
 
 The profile previously failed closed (no snapshot written) at `29dd540f` with
 `error[E0432]: unresolved import tree_sitter` at `runtime/src/lib.rs:261`,
@@ -59,7 +94,9 @@ because the crate root re-export named `tree_sitter` while the manifest renames
 the dependency. `runtime/src/lib.rs` now aliases
 `tree_sitter_runtime_standard as tree_sitter`, so the sixth profile extracts.
 
-Receipt (generated at `955319ce`, re-verified at the rebased `09569d90`):
+The original extractor produced the following historical receipt at
+`955319ce` and again at the rebased `09569d90`. The item count predates
+member traversal.
 
 ```text
 cargo xtask api-snapshot --profile tree-sitter-standard
@@ -71,10 +108,8 @@ cargo check -p adze --no-default-features --features tree-sitter-standard
     Finished `dev` profile ...                                     exit 0
 ```
 
-Extractor: `cargo xtask api-snapshot (rustdoc-json); rustc
-1.102.0-nightly (3ef0c22cd 2026-11-11)`, rustdoc `format_version` 61.
-Snapshot profile coverage is now complete: `default`, `native-glr`,
-`serialization`, `ts-compat`, `tree-sitter-standard`, `tree-sitter-c2rust`.
+The original extractor used `rustc 1.102.0-nightly (3ef0c22cd 2026-11-11)`
+and rustdoc `format_version` 61.
 
 ## Scope limit: `#[doc(hidden)]` is not in these snapshots
 
@@ -82,9 +117,8 @@ Snapshot profile coverage is now complete: `default`, `native-glr`,
 `--document-hidden-items` is also passed, and the extractor does not pass it.
 Reachable-but-hidden macro glue is therefore **not** in any baseline; the
 extracted denominator is the documented reachable surface. See
-`docs/status/API_SURFACE_0.10.0.md` for the measured gap (24 `doc(hidden)`
-attributes across the release crates, 21 of them in `adze-glr-core`) and the
-open decision about widening extraction.
+[the earlier release inventory](../API_SURFACE_0.10.0.md) for the measured
+gap and the open decision about widening extraction.
 
 ## Intentional changes
 
