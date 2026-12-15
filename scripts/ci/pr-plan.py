@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Advisory PR Plan for adze.
 
-Computes a static, label/path-driven CI plan for the current PR and emits
-``target/ci/ci-plan.json`` plus a Markdown step summary. Intentionally simple
-and dependency-free (stdlib only); the testable, cargo-graph-aware planner
-lives in ``xtask ci plan`` (see ``docs/ci/adze-rollout-plan.md`` PR 09).
+Stdlib fallback for ``cargo xtask ci-plan``. Both planners use committed
+paths and labels and emit ``target/ci/ci-plan.json`` plus an optional
+Markdown step summary. See ``docs/ci/pr-plan.md``.
 
 Inputs (env / argv):
   - BASE_SHA           base of the diff (defaults to merge-base with origin/main)
@@ -13,8 +12,7 @@ Inputs (env / argv):
   - GITHUB_STEP_SUMMARY path to the step summary file (optional)
   - --json-out PATH    write machine plan to PATH (default target/ci/ci-plan.json)
 
-The plan is advisory: it only reports which lanes would run if routing PRs
-were live. It never blocks merge.
+Lane estimates are advisory. Unavailable Git history is a planning error.
 """
 
 from __future__ import annotations
@@ -106,9 +104,7 @@ AREAS: dict[str, list[str]] = {
 }
 
 # ---------------------------------------------------------------------------
-# Risk pack mapping. Mirrors policy/ci-risk-packs.toml at a high level so the
-# Python advisory plan agrees with the canonical xtask planner. Keep in sync
-# until xtask ci plan is wired in (PR 09).
+# Approximate policy/ci-risk-packs.toml without requiring a TOML dependency.
 # ---------------------------------------------------------------------------
 
 RISK_PACKS: dict[str, dict[str, object]] = {
@@ -223,25 +219,38 @@ BUDGET_BANDS = [
 ]
 
 
-def run(cmd: list[str]) -> str:
-    return subprocess.check_output(cmd, text=True).strip()
-
-
-def changed_files(base: str, head: str) -> list[str]:
-    if not base or not head:
-        return []
+def git(command: str, *args: str) -> str:
     try:
-        out = run(["git", "diff", "--name-only", f"{base}...{head}"])
-    except subprocess.CalledProcessError:
-        return []
-    return [line for line in out.splitlines() if line]
-
-
-def merge_base() -> str:
+        result = subprocess.run(["git", command, *args], capture_output=True, check=True)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"git {command} failed (exit {error.returncode}): {detail}") from error
+    except OSError as error:
+        raise RuntimeError(f"running git {command}: {error}") from error
     try:
-        return run(["git", "merge-base", "origin/main", "HEAD"])
-    except subprocess.CalledProcessError:
-        return ""
+        return result.stdout.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise RuntimeError(f"git {command} returned non-UTF-8 data") from error
+
+
+def commit(role: str, reference: str) -> str:
+    try:
+        return git("rev-parse", "--verify", "--end-of-options", reference + "^{commit}").strip()
+    except RuntimeError as error:
+        raise RuntimeError(f"resolving {role} {reference!r} to a commit: {error}") from error
+
+
+def changed_files(base: str | None, head: str) -> tuple[str, str, list[str]]:
+    head = commit("head", head)
+    target = commit("base", base if base is not None else "origin/main")
+    try:
+        ancestor = git("merge-base", target, head).strip()
+    except RuntimeError as error:
+        raise RuntimeError(f"finding a common ancestor of {target} and {head}: {error}") from error
+    # Keep both sides of a rename and every byte of each UTF-8 path.
+    paths = git("diff", "--name-only", "--no-renames", "-z", ancestor, head, "--")
+    files = paths.removesuffix("\0").split("\0") if paths else []
+    return (target if base is not None else ancestor), head, files
 
 
 def classify_areas(files: Iterable[str]) -> set[str]:
@@ -320,8 +329,8 @@ def band_for(lem: int) -> str:
     return "over-ceiling"
 
 
-def make_plan(base: str, head: str, labels: list[str]) -> dict[str, object]:
-    files = changed_files(base, head)
+def make_plan(base: str | None, head: str, labels: list[str]) -> dict[str, object]:
+    base, head, files = changed_files(base, head)
     areas = classify_areas(files)
     packs = select_risk_packs(areas, files, labels)
     lanes = select_lanes(areas, packs, labels)
@@ -337,7 +346,7 @@ def make_plan(base: str, head: str, labels: list[str]) -> dict[str, object]:
         "selection": {"risk_packs": packs, "lanes": lanes},
         "budget": {"estimated_lem": total, "band": band_for(total)},
         "notes": [
-            "Advisory fallback plan. The canonical planner is `cargo run -q -p xtask -- ci-plan`.",
+            "Advisory fallback plan. The canonical planner is `cargo xtask ci-plan`.",
             "Static lane LEM values are mirrored from policy/ci-lane-whitelist.toml.",
         ],
     }
@@ -380,20 +389,23 @@ def write_summary(plan: dict[str, object], summary_path: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default=os.environ.get("BASE_SHA", ""))
+    ap.add_argument("--base", default=os.environ.get("BASE_SHA"))
     ap.add_argument("--head", default=os.environ.get("HEAD_SHA", "HEAD"))
     ap.add_argument("--labels-json", default=os.environ.get("PR_LABELS_JSON", "[]"))
     ap.add_argument("--json-out", default="target/ci/ci-plan.json")
     ap.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
     args = ap.parse_args()
 
-    base = args.base or merge_base()
     try:
-        labels = list(json.loads(args.labels_json or "[]"))
+        labels = list(json.loads(args.labels_json or "[]") or [])
     except json.JSONDecodeError:
         labels = []
 
-    plan = make_plan(base, args.head, [str(l) for l in labels])
+    try:
+        plan = make_plan(args.base, args.head, [str(label) for label in labels])
+    except RuntimeError as error:
+        print(f"PR Plan failed: {error}", file=sys.stderr)
+        return 1
 
     out_path = Path(args.json_out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

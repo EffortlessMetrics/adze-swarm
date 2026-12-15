@@ -1,8 +1,7 @@
 name: PR Plan
 
-# Reusable workflow only. pr-gate.yml and ripr.yml call this via workflow_call
-# to compute LEM/band/docs_only. A standalone pull_request trigger would just
-# duplicate work and be cancelled by the shared concurrency group.
+# Reusable planner with a manual entry point. pr-gate.yml consumes
+# LEM/band/docs_only for optional planning and docs formatting.
 on:
   workflow_dispatch:
   workflow_call:
@@ -59,8 +58,8 @@ jobs:
             BASE_SHA="${{ github.event.pull_request.base.sha }}"
             HEAD_SHA="${{ github.event.pull_request.head.sha }}"
           else
-            BASE_SHA="$(git rev-parse origin/main 2>/dev/null || git rev-parse HEAD~1)"
-            HEAD_SHA="$(git rev-parse HEAD)"
+            BASE_SHA="$(git rev-parse --verify --quiet 'origin/main^{commit}' || git rev-parse --verify 'HEAD~1^{commit}')"
+            HEAD_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
           fi
           echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
@@ -70,12 +69,11 @@ jobs:
           BASE_SHA: ${{ steps.shas.outputs.base }}
           HEAD_SHA: ${{ steps.shas.outputs.head }}
           PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
-          GITHUB_STEP_SUMMARY: ${{ env.GITHUB_STEP_SUMMARY }}
         run: |
           set -euo pipefail
           mkdir -p target/ci
-          # Convert JSON label array into comma-separated list for xtask.
-          LABELS_CSV=$(python3 -c "import json,os,sys; print(','.join(json.loads(os.environ.get('PR_LABELS_JSON','[]') or '[]')))")
+          # Non-PR events can supply JSON null instead of a label array.
+          LABELS_CSV=$(python3 -c "import json,os; print(','.join(json.loads(os.environ.get('PR_LABELS_JSON') or '[]') or []))")
           if cargo run -q -p xtask -- ci-plan \
               --base "$BASE_SHA" \
               --head "$HEAD_SHA" \
@@ -97,8 +95,9 @@ jobs:
           echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
           echo "estimated_lem=$LEM" >> "$GITHUB_OUTPUT"
           echo "band=$BAND" >> "$GITHUB_OUTPUT"
+      # Only publish a plan after successful classification. A file left
+      # from an earlier run cannot establish the current comparison.
       - name: Upload ci-plan.json
-        if: always()
         uses: actions/upload-artifact@v7.0.0
         with:
           name: ci-plan

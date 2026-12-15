@@ -1,72 +1,86 @@
 # PR Plan
 
-`PR Plan` is the advisory job that posts a per-PR forecast: which CI lanes
-are likely to run, what they will cost in LEM, and which budget band the PR
-falls into.
+PR Plan forecasts CI lanes and their cost in Linux-equivalent minutes (LEM).
+The estimate is advisory. A successful plan says which work the planner
+expects and provides no evidence that a test ran.
 
-## What it does
+## Run it locally
 
-For each PR, the workflow:
+From the repository root, run the canonical planner and inspect its JSON.
 
-1. computes the changed file list against `origin/main`,
-2. classifies files into adze areas (docs, core_runtime, parser, microcrate,
-   tablegen, grammar, governance, concurrency, wasm, performance, manifest,
-   workflow),
-3. matches risk packs from `policy/ci-risk-packs.toml`,
-4. picks lanes from the whitelist plus any label opt-ins,
-5. sums `base_lem` to estimate total cost,
-6. writes `target/ci/ci-plan.json`,
-7. appends a Markdown summary to the GitHub step summary.
+```bash
+cargo xtask ci-plan
+cat target/ci/ci-plan.json
+```
 
-It does not change which jobs run today. The routing PRs (10–14) wire the
-plan into job conditions.
+The default comparison starts at the common ancestor of `origin/main` and
+`HEAD`. To inspect a specific change or preview labels, pass commit IDs or
+local Git refs. For example, this previews the last commit with `full-ci`.
 
-## Outputs
+```bash
+cargo xtask ci-plan --base HEAD~1 --head HEAD --labels full-ci
+```
 
-| Output | Use |
+`--labels` takes a comma-separated list. Use `--json-out PATH` to keep a
+separate report and `--github-summary PATH` to append Markdown. The latter
+defaults to `GITHUB_STEP_SUMMARY` when set.
+
+## Check the comparison
+
+- The planner compares committed trees using `base...head` semantics. It
+  ignores staged and uncommitted work. If you supply only `--head`, that
+  commit determines the merge base with `origin/main`.
+- `base` and `head` in the JSON are resolved commit IDs. With no explicit
+  base, `base` is the merge base. `changed.files` preserves UTF-8 filenames
+  including whitespace and newlines. A rename contributes both old and new
+  paths so moving code to `docs/` still records the deletion.
+- A successful comparison can have zero changed files. An unknown revision,
+  missing history, failed Git diff or non-UTF-8 path makes planning fail
+  before writing a report. Check the exit status before reading a previous
+  report. Fetch the missing refs or deepen a shallow clone, then retry.
+  To inspect the same paths directly, run
+  `git diff --name-only --no-renames BASE...HEAD --` with your revisions.
+
+## Read the forecast
+
+The Rust planner matches paths and labels against
+[`ci-risk-packs.toml`](../../policy/ci-risk-packs.toml) and selects lanes from
+[`ci-lane-whitelist.toml`](../../policy/ci-lane-whitelist.toml). It sums each
+lane's rounded, runner-adjusted estimate. See `selection.risk_packs`,
+`selection.lanes`, `budget` and `warnings` in the JSON. The local
+`--enforce-hard-ceiling` option can fail an over-ceiling plan without an
+override. The workflow leaves this option off.
+
+If xtask fails, the workflow tries a Python fallback. To reproduce it locally,
+run the following command with the same inputs.
+
+```bash
+python3 scripts/ci/pr-plan.py --base HEAD~1 --head HEAD --labels-json '["full-ci"]'
+```
+
+The fallback also accepts `BASE_SHA`, `HEAD_SHA`, `PR_LABELS_JSON` and
+`GITHUB_STEP_SUMMARY`. It uses built-in approximations of areas, risk packs
+and lane costs, so estimates can differ. Both planners use Git paths and
+labels, without computing transitive Cargo dependencies.
+
+## Workflow outputs
+
+[`pr-plan.yml`](../../.github/workflows/pr-plan.yml) supports manual dispatch
+and reusable workflow calls. A pull request event supplies its base and head
+SHAs. Other events use `origin/main` (falling back to `HEAD~1`) and `HEAD`.
+[`pr-gate.yml`](../../.github/workflows/pr-gate.yml) calls the planner on
+merge groups and manual runs. Its optional planning result checks the plan
+and selects a formatting check when `docs_only` is true.
+
+| Output | Meaning |
 | --- | --- |
-| `docs_only` | true when the PR only touches docs, README/changelog, or `.adze/goals/**` source-of-truth manifests |
-| `estimated_lem` | sum of `base_lem` across selected lanes |
-| `band` | `ordinary` / `elevated` / `high` / `over-ceiling` |
-| artifact `ci-plan` | the full `ci-plan.json` |
+| `docs_only` | True when the set of recognized changed areas is exactly `docs`. Empty changes give false. |
+| `estimated_lem` | Total predicted Linux-equivalent minutes |
+| `band` | `ordinary`, `elevated`, `high` or `over-ceiling` |
+| Artifact `ci-plan` | The generated `target/ci/ci-plan.json` |
 
-## Static vs learned
+## Verify changes to the planner
 
-The Python script in `scripts/ci/pr-plan.py` uses static `base_lem` values
-duplicated from `policy/ci-lane-whitelist.toml`. The canonical, testable
-planner is `xtask ci plan` (PR 09). When that lands, the workflow switches
-to `cargo run -p xtask -- ci plan` and the static script becomes a fallback.
-
-## Reading the summary
-
-The summary table for a typical PR looks like:
-
-```
-✅ Estimated LEM: 25 (ordinary)
-
-Changed areas: core_runtime
-Risk packs: core_runtime
-
-| lane | LEM | blocking | reason |
-|------|-----|---------|--------|
-| ci-supported | 20 | yes | default frontdoor |
-| ripr-advisory | 4 | no | risk pack: core_runtime |
-| pr-plan | 1 | no | default frontdoor |
-```
-
-A docs-only PR drops the heavy lanes:
-
-```
-✅ Estimated LEM: 13 (ordinary)
-
-Changed areas: docs
-Risk packs: (none)
-```
-
-## Limitations
-
-- Static estimates only, until learned actuals land (PR 18).
-- Does not yet enforce the budget; that comes in PR 16 with soft warnings
-  and PR 17 with the branch protection promotion.
-- The Python script does not consult `cargo metadata`, so transitive crate
-  impacts are approximate. The xtask planner adds dependency-graph closure.
+Run `cargo test -p xtask --test ci_plan_git` for real Git comparisons.
+On Linux it also exercises the Python fallback. Run
+`python3 scripts/test_pr_plan.py` to test the workflow's Bash steps locally.
