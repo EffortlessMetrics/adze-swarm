@@ -1877,11 +1877,11 @@ impl ParsedNode {
         self.is_missing
     }
 
-    /// Returns `true` if this node or any descendant is an error node.
+    /// Returns `true` if this node or any descendant is an error or missing node.
     pub fn has_error(&self) -> bool {
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {
-            if node.is_error {
+            if node.is_error || node.is_missing {
                 return true;
             }
             pending.extend(node.children.iter().rev());
