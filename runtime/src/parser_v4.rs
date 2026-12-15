@@ -403,17 +403,21 @@ impl Parser {
         bail!(PARSE_WITH_CUSTOM_LEXER_UNSUPPORTED)
     }
 
-    /// Parse the input string and return the full parse tree
+    /// Return the parse tree without its error count for compatibility.
     ///
-    /// This method returns the complete ParseNode tree, which can be used
-    /// for extraction and AST construction.
+    /// Recovery can skip unrecognized bytes and still return `Ok(root)`.
+    /// To reject recovered input, use [`Self::parse_tree_with_error_count`]
+    /// and require a zero count. For diagnostics, use [`Self::parse_document`].
     pub fn parse_tree(&mut self, input: &str) -> Result<ParseNode> {
         // Extract just the parse tree, ignoring error count
         let (root, _error_count) = self.parse_internal(input, true)?;
         Ok(root)
     }
 
-    /// Parse the input string and return the parse tree plus error count.
+    /// Return the parse tree and the number of errors encountered.
+    ///
+    /// A nonzero count records lexical or syntax errors even when recovery
+    /// produces a root.
     pub fn parse_tree_with_error_count(&mut self, input: &str) -> Result<(ParseNode, usize)> {
         self.parse_internal(input, true)
     }

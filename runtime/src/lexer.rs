@@ -12,6 +12,14 @@ pub struct GrammarLexer {
     skip: Vec<usize>,
 }
 
+/// No token pattern matched at the next byte after skipped symbols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("no token matched at byte {position}")]
+pub struct LexError {
+    /// Zero-based byte offset in the original input.
+    pub position: usize,
+}
+
 /// Borrow-free lookahead for the parser. Only public tokens need owned text.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TokenSpan {
@@ -71,7 +79,47 @@ impl GrammarLexer {
         self.skip.extend(groups.into_values().flatten());
     }
 
-    /// Get the next token. Returns a zero-width EOF token at or past EOF.
+    /// Read the next token starting at a byte offset, skipping configured symbols.
+    ///
+    /// Advance to [`Token::end`] after each `Ok(Some(token))`. At or past the
+    /// end of the input, including after trailing skips, this returns `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LexError`] at the first unrecognized byte after any skips.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use adze::lexer::{GrammarLexer, LexError};
+    /// use adze_ir::{SymbolId, TokenPattern};
+    ///
+    /// let mut lexer = GrammarLexer::new(&[
+    ///     (SymbolId(1), TokenPattern::Regex("[0-9]+".into()), 0),
+    ///     (SymbolId(2), TokenPattern::String(" ".into()), 0),
+    /// ]);
+    /// lexer.set_skip_symbols(vec![SymbolId(2)]);
+    /// let mut position = 0;
+    /// while let Some(token) = lexer.try_next_token(b"12  34", position)? {
+    ///     position = token.end;
+    /// }
+    /// assert_eq!(position, 6);
+    /// assert_eq!(lexer.try_next_token(b"12  ?", 2), Err(LexError { position: 4 }));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn try_next_token(&self, input: &[u8], position: usize) -> Result<Option<Token>, LexError> {
+        let span = self
+            .next_span(input, position)
+            .map_err(|position| LexError { position })?;
+        // Only EOF is zero-width. A consuming token can also have symbol 0.
+        Ok((span.start != span.end).then(|| span.into_token(input)))
+    }
+
+    /// Read a token using the original EOF convention.
+    ///
+    /// At or past EOF, this returns `Some` containing a zero-width token with
+    /// symbol 0. A failed match returns `None` and loses the failure offset.
+    /// Use [`Self::try_next_token`] to preserve that offset and stop at EOF.
     pub fn next_token(&mut self, input: &[u8], position: usize) -> Option<Token> {
         self.next_span(input, position)
             .ok()
