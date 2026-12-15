@@ -58,30 +58,32 @@ def expected_tests(stdout, tests):
 
 
 def expected_break(stderr):
-    """Accept the missing type only, never a general Cargo failure."""
+    """Require the missing operand in the generator's own cause chain."""
     lines = stderr.decode("utf-8").splitlines()
     errors = [line for line in lines if line.startswith(("error:", "error["))]
-    if len(errors) == 1 and re.fullmatch(
+    require(len(errors) == 1 and re.fullmatch(
         r"error: failed to run custom build command for `calc v0\.1\.0 \(.+\)`", errors[0]
-    ):
-        rest = lines[lines.index(errors[0]) + 1:]
-        require(any(line.strip() == "Caused by: Symbol 'MissingOperand880' referenced in 'Expr' not found"
-                    for line in rest), "generator did not identify the missing operand")
-        return
-    require(errors == [
-        "error[E0412]: cannot find type `MissingOperand880` in this scope",
-        "error: could not compile `calc` (lib) due to 1 previous error",
-    ] and any(re.fullmatch(r"\s*--> src[/\\]grammar.rs:\d+:\d+", line) for line in lines),
-        "expected a single missing operand diagnostic in src/grammar.rs")
+    ), "expected a single calc build-script failure")
+    require(lines.count("  --- stderr") == 1, "missing generator stderr")
+    start = lines.index("  --- stderr")
+    require(start > lines.index(errors[0]) and lines[start + 1:start + 5] == [
+        "  Failed to build pure-Rust parser: checking grammars in src/lib.rs",
+        "    Caused by: Failed to convert grammar JSON to IR",
+        "    Caused by: grammar.js source validation failed",
+        "    Caused by: Symbol 'MissingOperand880' referenced in 'Expr_Sub' not found",
+    ], "generator did not identify the missing subtraction operand")
 
 
 def expected_parse(source, stdout, stderr, expected):
     if expected is not None:
-        require(stdout.replace(b"\r\n", b"\n") == expected, f"unexpected value for {source!r}")
+        require(not stderr and stdout.replace(b"\r\n", b"\n") == expected,
+                f"unexpected parser output for {source!r}")
         return
     messages = stderr.decode("utf-8").splitlines()
     offset = 4 if source == "1 + @" else 2
-    require(not stdout and len(messages) >= 3 and f"(bytes {offset}..{offset + 1})" in messages[0]
+    require(not stdout and len(messages) >= 3
+            and messages[0].startswith(f'unexpected token "{source[offset]}", expected one of: ')
+            and messages[0].endswith(f" at 1:{offset + 1} (bytes {offset}..{offset + 1})")
             and messages[1] == source and messages[2] == " " * offset + "^",
             f"missing diagnostic at the rejected input in {source!r}")
 

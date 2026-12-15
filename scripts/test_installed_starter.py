@@ -28,11 +28,12 @@ class StarterTests(unittest.TestCase):
 
     def test_invalid_parse_cannot_emit_a_value_or_point_at_the_wrong_token(self):
         parse = proof["expected_parse"]
-        error = b"unexpected token @ (bytes 4..5)\r\n1 + @\r\n    ^\r\n"
+        error = b'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n'
         parse("1 + @", b"", error, None)
         for stdout, stderr in [
             (b"Number(1)", error),
             (b"", error.replace(b"4..5", b"0..1")),
+            (b"", error.replace(b"@", b"~", 1)),
             (b"", error.replace(b"    ^", b"^")),
             (b"", b"cargo failed"),
         ]:
@@ -43,13 +44,21 @@ class StarterTests(unittest.TestCase):
 
     def test_unrelated_build_errors_do_not_count_as_the_expected_break(self):
         header = "error: failed to run custom build command for `calc v0.1.0 (/tmp/calc)`"
-        cause = "    Caused by: Symbol 'MissingOperand880' referenced in 'Expr' not found"
+        cause = (
+            "  --- stderr\n"
+            "  Failed to build pure-Rust parser: checking grammars in src/lib.rs\n"
+            "    Caused by: Failed to convert grammar JSON to IR\n"
+            "    Caused by: grammar.js source validation failed\n"
+            "    Caused by: Symbol 'MissingOperand880' referenced in 'Expr_Sub' not found"
+        )
         check = proof["expected_break"]
         check(f"{header}\n{cause}\n".encode())
         for wrong in [
             f"error: failed to download adze\n{cause}",
             f"{header}\n{cause}\nerror: unrelated failure",
-            f"{header}\n{cause.replace('Expr', 'Policy')}",
+            f"{header}\n{cause.replace('Expr_Sub', 'Expr')}",
+            f"{header}\n{cause.replace('  --- stderr', '  --- stdout')}",
+            f"{header}\n{cause.replace('grammar.js source validation failed', 'unrelated')}",
             f"{header}\n{cause.replace('MissingOperand880', 'OtherType')}",
         ]:
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
