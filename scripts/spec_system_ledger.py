@@ -139,8 +139,17 @@ def verify_report(root: Path, report: dict, rows: list[dict], command: str) -> N
     support = (root / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
     lines = support.split("## Feature-to-proof map\n", 1)[1].split("\n## ", 1)[0].splitlines()
     surfaces = [line for line in lines if line.startswith("| ") and not line.startswith("| Surface |")]
-    if not surfaces or summary["support_tier_rows"] != len(surfaces):
-        raise ValueError(f"{command} did not read all {len(surfaces)} support rows")
+    observed_count = summary["support_tier_rows"]
+    if not surfaces or observed_count != len(surfaces):
+        reason = next(
+            (finding["message"] for finding in report.get("findings", [])
+             if finding.get("kind") == "support_tier" and finding.get("message")),
+            "Check that the support table is contiguous.",
+        )
+        raise ValueError(
+            f"{command} read {observed_count} of {len(surfaces)} support rows "
+            f"in docs/status/SUPPORT_TIERS.md. {reason}"
+        )
     print(f"{command} scanned {len(rows)} current artifacts, {len(expected)} links and {len(surfaces)} support rows")
 
 

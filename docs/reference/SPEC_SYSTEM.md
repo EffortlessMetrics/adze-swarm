@@ -103,15 +103,18 @@ The script runs the following operations with the pinned binary. Read
 alone cannot establish that any records were parsed. The wrapper checks
 the returned artifact identities and the support table count.
 
-At the 2026-12-14 readback the wrapper's final coverage guard fails on
-`origin/main`: cargo-allow reads 21 support-tier rows while the guard counts 22.
-`docs/status/SUPPORT_TIERS.md` places the `Primitive CFG conformance` row after
-intervening addenda prose (introduced by `b8b047ff8`, 2026-12-13), and the
-pinned scanner reads one contiguous table. The structural graph itself is clean
-(88 artifacts, 226 links, 0 findings). Until the table is contiguous again,
-`scripts/spec-system.sh` exits non-zero and cannot supply the #919 parity
-receipt. The support-tier file belongs to the claim-owning lane, not to this
-migration; see [GOVERNANCE_PARITY_0.10.0.md](GOVERNANCE_PARITY_0.10.0.md).
+Keep the [feature-to-proof map](../status/SUPPORT_TIERS.md#feature-to-proof-map)
+in one contiguous table. Use a plain tier name such as `Advisory` and fill
+all six cells, including the claim and limitations. Put prose after the last
+row. The pinned reader stops at a paragraph and rejects a malformed row even
+when the table looks readable in Markdown.
+
+Run `python3 scripts/test_spec_system_ledger.py` for an offline format check.
+Then run `scripts/spec-system.sh` and check that both `check` and `worklist`
+read every row. For a mismatch, inspect the reported finding in
+`target/cargo-allow/spec-system.json` or `spec-system-worklist.json`.
+The [governance audit](GOVERNANCE_PARITY_0.10.0.md) records the earlier
+partial scan and the remaining #919 and #920 requirements.
 
 ```bash
 cargo-allow doctor --profile spec-system
