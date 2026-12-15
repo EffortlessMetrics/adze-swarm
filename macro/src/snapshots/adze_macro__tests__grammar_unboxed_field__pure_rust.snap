@@ -112,35 +112,28 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                let (node, child_count) =
+                let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expression));
-                if node.kind() == "Expression_Number" {
+                if __adze_kind == "Expression_Number" {
                     return {
-                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::__adze_extract(
-                            &__adze_stack,
+                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
                             source,
                             0,
                             ::core::option::Option::Some(&|v: &str| v.parse::<i32>().unwrap()),
-                        )
-                        .await?;
+                        )?;
                         ::core::result::Result::Ok(Expression::Number(value))
                     };
                 }
                 if child_count == 0 {
-                    if node.kind() == "/\\d+/" {
+                    if __adze_kind == "/\\d+/" {
                         return {
-                            let value =
-                                <adze::WithLeaf<i32> as ::adze::Extract<_>>::__adze_extract(
-                                    &__adze_stack,
-                                    ::core::option::Option::Some(node),
-                                    source,
-                                    0,
-                                    ::core::option::Option::Some(&|v: &str| {
-                                        v.parse::<i32>().unwrap()
-                                    }),
-                                )
-                                .await?;
+                            let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
+                                ::core::option::Option::Some(node),
+                                source,
+                                0,
+                                ::core::option::Option::Some(&|v: &str| v.parse::<i32>().unwrap()),
+                            )?;
                             ::core::result::Result::Ok(Expression::Number(value))
                         };
                     }
@@ -148,7 +141,7 @@ mod grammar {
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
                         "Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
-                        node.kind(),
+                        __adze_kind,
                         node.symbol,
                         node.children.len()
                     )),

@@ -113,8 +113,11 @@ pub fn run<'tree, T: Extract<T>>(
 
 /// Strip syntax-only wrappers without recursion or per-level allocation.
 #[inline]
-pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, usize) {
+pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, &'tree str, usize) {
     loop {
+        // The native ABI stores a C string. Resolve and validate it once for
+        // both wrapper removal and all variant comparisons.
+        let kind = node.kind();
         #[cfg(feature = "pure-rust")]
         let mut semantic = node.children.iter().filter(|n| !n.is_extra);
         #[cfg(not(feature = "pure-rust"))]
@@ -123,16 +126,13 @@ pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, u
         let mut semantic = node.children(&mut cursor).filter(|n| !n.is_extra());
 
         let Some(first) = semantic.next() else {
-            return (node, 0);
+            return (node, kind, 0);
         };
         let count = 1 + semantic.count();
-        if node.kind() == "source_file"
-            || node.kind().starts_with('_')
-            || (node.kind() == name && count == 1)
-        {
+        if kind == "source_file" || kind.starts_with('_') || (kind == name && count == 1) {
             node = first;
         } else {
-            return (node, count);
+            return (node, kind, count);
         }
     }
 }

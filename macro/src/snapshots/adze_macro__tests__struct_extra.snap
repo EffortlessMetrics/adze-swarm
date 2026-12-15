@@ -45,38 +45,34 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                let (node, child_count) =
+                let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expression));
-                if node.kind() == "Expression_Number" {
+                if __adze_kind == "Expression_Number" {
                     return {
-                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::__adze_extract(
-                            &__adze_stack,
+                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
                             source,
                             0,
                             ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                        )
-                        .await?;
+                        )?;
                         ::core::result::Result::Ok(Expression::Number(value))
                     };
                 }
                 if child_count == 0 {
                     return {
-                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::__adze_extract(
-                            &__adze_stack,
+                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
                             source,
                             0,
                             ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                        )
-                        .await?;
+                        )?;
                         ::core::result::Result::Ok(Expression::Number(value))
                     };
                 }
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
                         "Could not determine enum variant from tree structure: node kind='{}', child_count={}",
-                        node.kind(),
+                        __adze_kind,
                         node.child_count()
                     )),
                     start: node.start_byte(),
@@ -136,15 +132,13 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Whitespace {
                         _whitespace: {
-                            ::adze::__private::extraction::field::<(), _>(
-                                &__adze_stack,
+                            ::adze::__private::extract_field_try::<(), _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "_whitespace",
                                 ::core::option::Option::None,
-                            )
-                            .await?
+                            )?
                         },
                     })
                 }

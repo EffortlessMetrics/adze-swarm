@@ -117,15 +117,13 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Whitespace {
                         _ws: {
-                            ::adze::__private::extraction::field::<(), _>(
-                                &__adze_stack,
+                            ::adze::__private::extract_field_try::<(), _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "_ws",
                                 ::core::option::Option::None,
-                            )
-                            .await?
+                            )?
                         },
                     })
                 }
@@ -182,15 +180,13 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Comment {
                         _comment: {
-                            ::adze::__private::extraction::field::<(), _>(
-                                &__adze_stack,
+                            ::adze::__private::extract_field_try::<(), _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "_comment",
                                 ::core::option::Option::None,
-                            )
-                            .await?
+                            )?
                         },
                     })
                 }

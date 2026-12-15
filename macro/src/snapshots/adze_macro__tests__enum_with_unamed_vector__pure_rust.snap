@@ -53,15 +53,13 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Number {
                         value: {
-                            ::adze::__private::extraction::field::<adze::WithLeaf<u32>, _>(
-                                &__adze_stack,
+                            ::adze::__private::extract_field_try::<adze::WithLeaf<u32>, _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "value",
                                 ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                            )
-                            .await?
+                            )?
                         },
                     })
                 }
@@ -112,9 +110,9 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                let (node, child_count) =
+                let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expr));
-                if node.kind() == "Expr_Numbers" {
+                if __adze_kind == "Expr_Numbers" {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -133,7 +131,7 @@ mod grammar {
                         }))
                     };
                 }
-                if node.kind() == stringify!(Expr) && child_count == 1usize {
+                if __adze_kind == stringify!(Expr) && child_count == 1usize {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -155,7 +153,7 @@ mod grammar {
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
                         "Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
-                        node.kind(),
+                        __adze_kind,
                         node.symbol,
                         node.children.len()
                     )),

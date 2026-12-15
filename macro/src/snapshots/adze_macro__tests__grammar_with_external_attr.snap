@@ -117,15 +117,13 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(IndentToken {
                         _indent: {
-                            ::adze::__private::extraction::field::<(), _>(
-                                &__adze_stack,
+                            ::adze::__private::extract_field_try::<(), _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "_indent",
                                 ::core::option::Option::None,
-                            )
-                            .await?
+                            )?
                         },
                     })
                 }

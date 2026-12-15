@@ -47,9 +47,9 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                let (node, child_count) =
+                let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Token));
-                if node.kind() == "Token_Plus" {
+                if __adze_kind == "Token_Plus" {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -57,21 +57,19 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extraction::field::<(), _>(
-                                    &__adze_stack,
+                                ::adze::__private::extract_field_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
                                     "unit",
                                     ::core::option::Option::None,
-                                )
-                                .await?
+                                )?
                             };
                             Token::Plus
                         })
                     };
                 }
-                if node.kind() == "Token_Minus" {
+                if __adze_kind == "Token_Minus" {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -79,15 +77,13 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extraction::field::<(), _>(
-                                    &__adze_stack,
+                                ::adze::__private::extract_field_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
                                     "unit",
                                     ::core::option::Option::None,
-                                )
-                                .await?
+                                )?
                             };
                             Token::Minus
                         })
@@ -96,7 +92,7 @@ mod grammar {
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
                         "Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
-                        node.kind(),
+                        __adze_kind,
                         node.symbol,
                         node.children.len()
                     )),

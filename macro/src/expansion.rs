@@ -314,6 +314,12 @@ fn gen_field(ident_str: String, leaf: Field) -> Result<Expr> {
     let leaf_type = leaf.ty;
     let transforms = leaf_transforms(&leaf.attrs)?;
 
+    // A leaf conversion or a unit token cannot descend into another
+    // generated constructor. Keep them out of the suspended state.
+    let immediate = transforms.transform.is_some()
+        || transforms.try_transform.is_some()
+        || matches!(&leaf_type, Type::Tuple(tuple) if tuple.elems.is_empty());
+
     let mut non_leaf = HashSet::new();
     non_leaf.insert("Spanned");
     non_leaf.insert("Box");
@@ -340,6 +346,14 @@ fn gen_field(ident_str: String, leaf: Field) -> Result<Expr> {
             try_transform: None,
         } => (leaf_type, syn::parse_quote!(::core::option::Option::None)),
     };
+
+    if immediate {
+        return Ok(syn::parse_quote!({
+            ::adze::__private::extract_field_try::<#leaf_type,_>(
+                cursor, source, last_idx, #ident_str, #closure_expr
+            )?
+        }));
+    }
 
     Ok(syn::parse_quote!({
         ::adze::__private::extraction::field::<#leaf_type,_>(
@@ -385,6 +399,7 @@ fn gen_struct_or_variant(
             non_leaf.insert("Option");
             non_leaf.insert("Vec");
 
+            let immediate = transforms.transform.is_some() || transforms.try_transform.is_some();
             let (leaf_type, closure_expr): (Type, Expr) = match transforms {
                 LeafTransforms {
                     try_transform: Some(closure),
@@ -413,6 +428,14 @@ fn gen_struct_or_variant(
                 #containing_type::#variant_name
             };
 
+            if immediate {
+                return Ok(syn::parse_quote!({
+                    let value = <#leaf_type as ::adze::Extract<_>>::try_extract(
+                        ::core::option::Option::Some(node), source, 0, #closure_expr
+                    )?;
+                    ::core::result::Result::Ok(#construct_name(value))
+                }));
+            }
             return Ok(syn::parse_quote!({
                 let value = <#leaf_type as ::adze::Extract<_>>::__adze_extract(
                     &__adze_stack, ::core::option::Option::Some(node), source, 0, #closure_expr
@@ -430,7 +453,7 @@ fn gen_struct_or_variant(
                 mutability: FieldMutability::None,
                 ident: None,
                 colon_token: None,
-                ty: Type::Verbatim(quote!(())), // unit type.
+                ty: syn::parse_quote!(()),
             };
 
             gen_field("unit".to_string(), dummy_field)?
@@ -665,6 +688,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
         .map(|c| match c {
             Item::Enum(mut e) => {
                     let enum_name = &e.ident;
+                    let kind = Ident::new("__adze_kind", Span::mixed_site());
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
                     for arity in e.variants.iter().filter_map(shape_arity) {
                         *variant_arity_counts.entry(arity).or_insert(0) += 1;
@@ -683,7 +707,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
 
                         let detection_expr = quote! {
-                            if node.kind() == #expected_symbol {
+                            if #kind == #expected_symbol {
                                 return #extract_expr;
                             }
                         };
@@ -723,7 +747,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         ).ok()?;
 
                         Some(quote! {
-                            if node.kind() == stringify!(#enum_name) && child_count == #arity {
+                            if #kind == stringify!(#enum_name) && child_count == #arity {
                                 return #extract_expr;
                             }
                         })
@@ -771,7 +795,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         match leaf_token_kind(leaf_attr_source) {
                             Some(expected_kind) => {
                                 Some(quote! {
-                                    if node.kind() == #expected_kind {
+                                    if #kind == #expected_kind {
                                         return #extract_expr;
                                     }
                                 })
@@ -795,7 +819,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             quote! { #(#unique_shape_variant_detection)* },
                             quote!(format!(
                                 "Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
-                                node.kind(), node.symbol, node.children.len()
+                                #kind, node.symbol, node.children.len()
                             )),
                             quote!(node.start_byte),
                             quote!(node.end_byte),
@@ -805,7 +829,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             quote! {},
                             quote!(format!(
                                 "Could not determine enum variant from tree structure: node kind='{}', child_count={}",
-                                node.kind(), node.child_count()
+                                #kind, node.child_count()
                             )),
                             quote!(node.start_byte()),
                             quote!(node.end_byte()),
@@ -817,7 +841,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         }
                     });
                     let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
-                        let (node, child_count) = ::adze::__private::extraction::variant_node(
+                        let (node, #kind, child_count) = ::adze::__private::extraction::variant_node(
                             node, stringify!(#enum_name)
                         );
                         #(#variant_detection_logic)*

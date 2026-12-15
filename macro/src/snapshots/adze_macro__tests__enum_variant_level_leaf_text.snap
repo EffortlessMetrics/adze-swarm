@@ -46,60 +46,50 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                let (node, child_count) =
+                let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(BoolExpr));
-                if node.kind() == "BoolExpr_Literal" {
+                if __adze_kind == "BoolExpr_Literal" {
                     return {
-                        let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::__adze_extract(
-                            &__adze_stack,
+                        let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
                             source,
                             0,
                             ::core::option::Option::Some(&|_| true),
-                        )
-                        .await?;
+                        )?;
                         ::core::result::Result::Ok(BoolExpr::Literal(value))
                     };
                 }
-                if node.kind() == "BoolExpr_LiteralFalse" {
+                if __adze_kind == "BoolExpr_LiteralFalse" {
                     return {
-                        let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::__adze_extract(
-                            &__adze_stack,
+                        let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
                             source,
                             0,
                             ::core::option::Option::Some(&|_| false),
-                        )
-                        .await?;
+                        )?;
                         ::core::result::Result::Ok(BoolExpr::LiteralFalse(value))
                     };
                 }
                 if child_count == 0 {
-                    if node.kind() == "\"true\"" {
+                    if __adze_kind == "\"true\"" {
                         return {
-                            let value =
-                                <adze::WithLeaf<bool> as ::adze::Extract<_>>::__adze_extract(
-                                    &__adze_stack,
-                                    ::core::option::Option::Some(node),
-                                    source,
-                                    0,
-                                    ::core::option::Option::Some(&|_| true),
-                                )
-                                .await?;
+                            let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::try_extract(
+                                ::core::option::Option::Some(node),
+                                source,
+                                0,
+                                ::core::option::Option::Some(&|_| true),
+                            )?;
                             ::core::result::Result::Ok(BoolExpr::Literal(value))
                         };
                     }
-                    if node.kind() == "\"false\"" {
+                    if __adze_kind == "\"false\"" {
                         return {
-                            let value =
-                                <adze::WithLeaf<bool> as ::adze::Extract<_>>::__adze_extract(
-                                    &__adze_stack,
-                                    ::core::option::Option::Some(node),
-                                    source,
-                                    0,
-                                    ::core::option::Option::Some(&|_| false),
-                                )
-                                .await?;
+                            let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::try_extract(
+                                ::core::option::Option::Some(node),
+                                source,
+                                0,
+                                ::core::option::Option::Some(&|_| false),
+                            )?;
                             ::core::result::Result::Ok(BoolExpr::LiteralFalse(value))
                         };
                     }
@@ -107,7 +97,7 @@ mod grammar {
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
                         "Could not determine enum variant from tree structure: node kind='{}', child_count={}",
-                        node.kind(),
+                        __adze_kind,
                         node.child_count()
                     )),
                     start: node.start_byte(),
