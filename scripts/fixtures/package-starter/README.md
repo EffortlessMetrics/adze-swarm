@@ -54,7 +54,10 @@ serialization dependencies for that parser (for example, `postcard`).
    Subtraction first fails, then parses after an edit. A missing operand type
    must break the build with exit 101 and the expected diagnostic. The repair
    accepts both `-` and a new `~` alias, catching a stale generated parser.
-   The installed CLI also parses `9 ~ 2` as subtraction after the repair.
+   The installed CLI reports a recovered document and two diagnostics
+   for `9 ~ 2` before the repair. The same input must produce a clean
+   subtraction tree with the new operator after the repair. The checks cover
+   token kinds, source spans, error flags, messages and diagnostic locations.
    All six tests pass again. The lockfile, read-only README and other original
    files stay intact.
 

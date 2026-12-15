@@ -10,40 +10,69 @@ proof = runpy.run_path(str(Path(__file__).with_name("check-installed-starter.py"
 
 
 class StarterTests(unittest.TestCase):
-    def test_installed_cli_requires_a_complete_document_or_both_diagnostics(self):
-        def node(kind, *children, text=None, extra=False):
-            return {"kind": kind, "text": text, "children": [{"node": child} for child in children],
-                    "flags": {"extra": extra, "terminal": text is not None, "has_error": False}}
+    def test_installed_cli_checks_the_repaired_token_and_both_diagnostics(self):
+        def point(column):
+            return {"row": 0, "column": column}
 
-        def token(text):
-            return node("token", text=text)
+        def node(kind, start, end, *children, text=None, error=False):
+            return {
+                "kind": kind, "grammar_kind": kind, "text": text,
+                "children": [{"node": child} for child in children],
+                "range": {"start_byte": start, "end_byte": end,
+                          "start_point": point(start), "end_point": point(end)},
+                "flags": {"extra": text == " ", "terminal": text is not None, "missing": False,
+                          "error": error, "has_error": error or any(c["flags"]["has_error"] for c in children)},
+            }
+
+        def number(start, digit):
+            return node("Expr", start, start + 1, node(r"/\d+/", start, start + 1, text=digit))
 
         def check(source):
             proof["expected_cli_document"](source, json.dumps(document).encode())
 
-        sub = node("Expr_Sub", token("9"), node("space", text=" ", extra=True), token("~"), token("2"))
-        root = node("source_file", node("Expr", sub))
-        root["range"] = {"start_byte": 0, "end_byte": 5}
+        op = node("_/[-~]/", 2, 3, text="~")
+        sub = node("Expr_Sub", 0, 5, number(0, "9"), node(r"_/\s+/", 1, 2, text=" "),
+                   op, node(r"_/\s+/", 3, 4, text=" "), number(4, "2"))
+        root = node("source_file", 0, 5, node("Expr", 0, 5, sub))
         document = {"schema": "adze.document.v1", "language": {"name": "calc"},
                     "source": {"byte_len": 5}, "metadata": {"outcome": "complete", "error_count": 0},
                     "diagnostics": [], "tree": {"root": root}}
         check("9 ~ 2")
-        for key, wrong in [("schema", "adze.tree.v1"), ("language", {"name": "other"}),
-                           ("source", {"byte_len": 0}), ("diagnostics", [{}]), ("diagnostics", {}),
-                           ("tree", {})]:
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                proof["expected_cli_document"]("9 ~ 2", json.dumps({**document, key: wrong}).encode())
-        sub["kind"] = "Expr_Add"
         with self.assertRaises(ValueError):
-            check("9 ~ 2")
-        root["flags"]["has_error"] = True
+            proof["expected_cli_document"]("9 ~ 2", json.dumps(document).encode(), before_alias=True)
+        for obj, key, wrong in [
+            (document, "schema", "adze.tree.v1"), (document, "tree", {}),
+            (document, "language", {"name": "other"}), (document["source"], "byte_len", 0),
+            (document, "diagnostics", {}), (op, "grammar_kind", '"-"'), (op, "kind", '"-"'),
+            (op["range"], "start_byte", 0), (op["flags"], "error", True),
+            (op["flags"], "missing", True), (op, "text", "-"), (sub, "kind", "Expr_Add"),
+        ]:
+            original, obj[key] = obj[key], wrong
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check("9 ~ 2")
+            obj[key] = original
+
+        def diagnostic(found, start):
+            return {"found": found, "expected": ["number"], "start_byte": start, "end_byte": 5,
+                    "point_range": {"start": point(start), "end": point(5)},
+                    "message": f"{found}; expected one of: number", "related_nodes": [1]}
+
+        first, last = diagnostic("@", 4), diagnostic("end of input", 5)
         document["metadata"] = {"outcome": "failed", "error_count": 2}
-        first = {"found": "@", "expected": ["number"], "start_byte": 4, "end_byte": 5}
-        last = {**first, "found": "end of input", "start_byte": 5}
         document["diagnostics"] = [first, last]
+        root["flags"]["has_error"] = True
+        with self.assertRaises(ValueError):
+            check("1 + @")  # Same length and error flag, but still the old subtraction tree.
+        bad = node("end", 4, 5, text="@", error=True)
+        bad["id"] = 1
+        document["tree"]["root"] = node("source_file", 0, 5, bad)
         check("1 + @")
-        for errors in [[first], [last, first], [first, first], [first, last, last],
-                       [{**first, "start_byte": 3}, last], [first, {**last, "expected": []}]]:
+        for errors in [
+            [first], [last, first], [first, first], [first, last, last],
+            [{**first, "start_byte": 3}, last], [first, {**last, "expected": []}],
+            [first, {**last, "message": ""}], [first, {**last, "related_nodes": []}],
+            [{**first, "point_range": last["point_range"]}, last],
+        ]:
             with self.subTest(errors=errors), self.assertRaises(ValueError):
                 document["diagnostics"] = errors
                 check("1 + @")
