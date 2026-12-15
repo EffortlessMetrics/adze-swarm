@@ -176,8 +176,9 @@ Open `doc/adze/index.html` under Cargo's target directory for the runtime
 API. For command usage, run `cargo run --locked -p adze-cli -- --help`.
 The CLI binary and runtime library are both named `adze`, so Cargo would
 write both sets of pages to the same directory. Workspace builds reserve it
-for the library. To inspect the CLI implementation, select its binary
-explicitly and use a separate target directory.
+for the library. Even `cargo doc -p adze-cli --no-deps` on its own skips
+the binary. To inspect the CLI implementation, select the binary explicitly
+and use a separate target directory.
 
 ```sh
 RUSTDOCFLAGS="-D warnings" cargo doc --locked -p adze-cli --bin adze --no-deps --target-dir target/cli-docs

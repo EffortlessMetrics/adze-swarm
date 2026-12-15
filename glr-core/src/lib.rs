@@ -125,6 +125,9 @@ macro_rules! debug_trace {
 
 /// Backward-compatible alias for [`debug_trace!`].
 ///
+/// Call this macro directly. If older code imported `debug_trace` only to
+/// make `glr_trace!` expand, remove that now-unused import.
+///
 /// ```
 /// adze_glr_core::glr_trace!("parser state {}", 3);
 /// ```

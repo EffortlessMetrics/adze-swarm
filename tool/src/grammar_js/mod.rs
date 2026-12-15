@@ -77,7 +77,14 @@ pub struct GrammarJs {
     pub inferred_wrapper_rules: IndexSet<String>,
 }
 
-/// Represents a grammar rule
+/// A rule expression as declared in the source grammar.
+///
+/// The variants describe the author's intent. Conversion to Adze IR can
+/// lose details. For example, a nested `token.immediate` can lose its
+/// adjacency requirement, `token(seq(...))` can expand to several symbols,
+/// and dynamic precedence can become static or disappear. Check the
+/// converted grammar and test representative inputs before relying on these
+/// constructs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Rule {
@@ -141,24 +148,24 @@ pub enum Rule {
         content: Box<Rule>,
     },
 
-    /// Token that must start without intervening extras
+    /// A request to match a token without intervening extras
     #[serde(rename = "IMMEDIATE_TOKEN")]
     ImmediateToken {
-        /// Expression to match as a single adjacent token.
+        /// Expression passed to `token.immediate(...)`.
         content: Box<Rule>,
     },
 
-    /// A single lexical token
+    /// A request to treat an expression as one lexical token
     #[serde(rename = "TOKEN")]
     Token {
-        /// Expression grouped into one token by `token(...)`.
+        /// Expression passed to `token(...)`.
         content: Box<Rule>,
     },
 
     /// Rule with precedence
     #[serde(rename = "PREC")]
     Prec {
-        /// Static precedence used to resolve conflicts during generation.
+        /// Requested static precedence for resolving conflicts during generation.
         value: i32,
         /// Expression to which the precedence applies.
         content: Box<Rule>,
@@ -167,7 +174,7 @@ pub enum Rule {
     /// Rule with dynamic precedence
     #[serde(rename = "PREC_DYNAMIC")]
     PrecDynamic {
-        /// Precedence contribution for comparing parses at runtime.
+        /// Requested precedence contribution for comparing parses at runtime.
         value: i32,
         /// Expression carrying the dynamic precedence.
         content: Box<Rule>,

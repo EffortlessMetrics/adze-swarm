@@ -41,7 +41,8 @@ pub enum LexicalSelectionReason {
     SoleCandidate,
     /// The winner consumed more input bytes than the previous leader.
     LongerMatch,
-    /// Only the winner had an action on an active stack at the same match length.
+    /// The winner had an action on an active stack and displaced an
+    /// equal-length candidate with no action on any active stack.
     ActionableOverNonActionable,
     /// An internal token won a tie in length and action availability.
     PreferredInternalOrigin,
