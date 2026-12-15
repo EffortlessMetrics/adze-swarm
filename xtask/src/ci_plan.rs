@@ -131,10 +131,6 @@ const FRONTDOOR_DEFAULTS: &[&str] = &[
 /// canonical Rust planner emits `changed.areas` with the same vocabulary.
 const AREAS: &[(&str, &[&str])] = &[
     (
-        "docs",
-        &["docs/", "book/", ".adze/goals/", "README", "CHANGELOG"],
-    ),
-    (
         "workflow",
         &[
             ".github/workflows/",
@@ -191,20 +187,47 @@ const AREAS: &[(&str, &[&str])] = &[
     ),
 ];
 
+fn is_documentation(path: &str) -> bool {
+    path.ends_with(".md")
+        || matches!(
+            path,
+            "README"
+                | "README.txt"
+                | "README.rst"
+                | "CHANGELOG"
+                | "CHANGELOG.txt"
+                | "CHANGELOG.rst"
+        )
+        || ((path.starts_with("docs/") || path.starts_with("book/"))
+            && [".txt", ".rst", ".html"]
+                .iter()
+                .any(|ext| path.ends_with(ext)))
+        || (path.starts_with(".adze/goals/") && path.ends_with(".toml"))
+}
+
 fn classify_areas(files: &[String]) -> Vec<String> {
     let mut hits: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for f in files {
-        // Suffix-based docs match (any *.md or README/CHANGELOG anywhere).
-        if f.ends_with(".md") || f.contains("README") || f.contains("CHANGELOG") {
+        let mut matched = is_documentation(f);
+        if matched {
             hits.insert("docs".to_string());
         }
+        // Match the fallback's PERFORMANCE marker for docs_only. Risk
+        // packs are selected independently from the policy file.
+        if f.contains("PERFORMANCE") {
+            hits.insert("performance".to_string());
+            matched = true;
+        }
         for (area, patterns) in AREAS {
-            for p in *patterns {
-                if f.starts_with(p) || f == *p {
-                    hits.insert((*area).to_string());
-                    break;
-                }
+            if patterns.iter().any(|p| f.starts_with(p)) {
+                hits.insert((*area).to_string());
+                matched = true;
             }
+        }
+        // The workflow selects docs_only from the union. Every path must
+        // contribute, even when no risk area describes it.
+        if !matched {
+            hits.insert("other".to_string());
         }
     }
     hits.into_iter().collect()

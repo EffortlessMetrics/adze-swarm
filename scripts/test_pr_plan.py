@@ -125,6 +125,19 @@ class PlannerWorkflow(unittest.TestCase):
         for path in [self.plan, self.outputs, self.summary]:
             self.assertFalse(path.exists(), path)
 
+    def test_docs_only_rejects_an_unclassified_source_moved_into_docs(self) -> None:
+        (self.root / "example/src").mkdir(parents=True)
+        (self.root / "example/src/arithmetic.rs").write_text("example")
+        self.git("add", "example/src/arithmetic.rs")
+        self.git("commit", "-m", "example")
+        (self.root / "docs").mkdir()
+        self.git("mv", "example/src/arithmetic.rs", "docs/arithmetic.md")
+        self.git("commit", "-m", "move into docs")
+        result = self.shell(script("classify"), BASE_SHA="HEAD^", HEAD_SHA="HEAD",
+                            PR_LABELS_JSON="[]")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("docs_only=false", self.outputs.read_text().splitlines())
+
     def test_stale_plan_is_not_published_on_failure(self) -> None:
         self.plan.parent.mkdir(parents=True)
         self.plan.write_text('{"changed": {"areas": ["docs"]}}')

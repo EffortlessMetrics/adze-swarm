@@ -80,10 +80,24 @@ and selects a formatting check when `docs_only` is true.
 
 | Output | Meaning |
 | --- | --- |
-| `docs_only` | True when the set of recognized changed areas is exactly `docs`. Empty changes give false. |
+| `docs_only` | True for a nonempty change when every path belongs exclusively to the `docs` area. |
 | `estimated_lem` | Total predicted Linux-equivalent minutes |
 | `band` | `ordinary`, `elevated`, `high` or `over-ceiling` |
 | Artifact `ci-plan` | The generated `target/ci/ci-plan.json` |
+
+The `docs` area includes Markdown (`.md`), root `README` and `CHANGELOG`
+files (also `.txt` or `.rst`), `.txt`, `.rst` and `.html` files under
+`docs/` or `book/`, and TOML goal manifests under `.adze/goals/`.
+Other area matches still count. Unrecognized paths contribute `other`.
+For example, editing `README.md` alongside `samples/config-dsl/src/lib.rs`
+or moving Rust code into a Markdown file gives `docs_only=false`.
+
+Paths containing `PERFORMANCE` also contribute the `performance` area.
+Both planners therefore report `docs_only=false` for
+`docs/status/PERFORMANCE.md`. The Python fallback uses the area to select
+the performance risk pack and includes `criterion-smoke` in its estimate.
+The Rust planner matches [pack rules](./risk-packs.md) independently, so
+the same path alone currently leaves that lane out of its estimate.
 
 ## Verify changes to the planner
 

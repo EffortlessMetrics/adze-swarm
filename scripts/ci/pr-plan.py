@@ -32,14 +32,6 @@ from typing import Iterable
 # ---------------------------------------------------------------------------
 
 AREAS: dict[str, list[str]] = {
-    "docs": [
-        r"^docs/",
-        r"^book/",
-        r"^\.adze/goals/",
-        r"\.md$",
-        r"^README",
-        r"^CHANGELOG",
-    ],
     "workflow": [
         r"^\.github/workflows/",
         r"^policy/",
@@ -254,14 +246,23 @@ def changed_files(base: str | None, head: str) -> tuple[str, str, list[str]]:
     return (target if base is not None else ancestor), head, files
 
 
+def is_documentation(path: str) -> bool:
+    return (
+        path.endswith(".md")
+        or path in {"README", "README.txt", "README.rst", "CHANGELOG", "CHANGELOG.txt", "CHANGELOG.rst"}
+        or (path.startswith(("docs/", "book/")) and path.endswith((".txt", ".rst", ".html")))
+        or (path.startswith(".adze/goals/") and path.endswith(".toml"))
+    )
+
+
 def classify_areas(files: Iterable[str]) -> set[str]:
     hits: set[str] = set()
     for f in files:
-        for area, patterns in AREAS.items():
-            for pat in patterns:
-                if re.search(pat, f):
-                    hits.add(area)
-                    break
+        matched = {area for area, patterns in AREAS.items() if any(re.search(p, f) for p in patterns)}
+        if is_documentation(f):
+            matched.add("docs")
+        # Preserve unknown paths when computing the union for docs_only.
+        hits.update(matched or {"other"})
     return hits
 
 

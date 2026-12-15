@@ -205,6 +205,85 @@ fn filenames_are_not_quoted_trimmed_or_split_on_newlines() {
 }
 
 #[test]
+fn documentation_paths_require_exact_names_and_extensions() {
+    let dir = fixture();
+    let root = dir.path();
+    for (path, area) in [
+        ("README", "docs"),
+        ("CHANGELOG.md", "docs"),
+        ("docs/guide.txt", "docs"),
+        ("book/guide.html", "docs"),
+        ("README.rst", "docs"),
+        (".adze/goals/active.toml", "docs"),
+        ("README_old.rs", "other"),
+        ("CHANGELOG-lint.sh", "other"),
+        ("docs/helper.py", "other"),
+        ("book/build.rs", "other"),
+        (".adze/goals/check.rb", "other"),
+        #[cfg(unix)]
+        ("README.md\n", "other"),
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "content").unwrap();
+        git(root, &["add", "--", path]);
+        git(root, &["commit", "-m", path]);
+        each_planner(&dir, |command| {
+            let plan = success(&dir, command.args(["--base", "HEAD^"]));
+            assert_eq!(
+                plan["changed"]["areas"],
+                serde_json::json!([area]),
+                "{path}"
+            );
+        });
+    }
+}
+
+#[test]
+fn performance_guides_also_contribute_the_performance_area() {
+    let dir = fixture();
+    let root = dir.path();
+    fs::create_dir_all(root.join("docs/status")).unwrap();
+    fs::write(root.join("docs/status/PERFORMANCE.md"), "benchmarks").unwrap();
+    git(root, &["add", "docs"]);
+    git(root, &["commit", "-m", "performance guide"]);
+    each_planner(&dir, |command| {
+        let plan = success(&dir, command.args(["--base", "HEAD^"]));
+        assert_eq!(
+            plan["changed"]["areas"],
+            serde_json::json!(["docs", "performance"])
+        );
+    });
+}
+
+#[test]
+fn unclassified_changes_cannot_disappear_in_a_docs_diff() {
+    let dir = fixture();
+    let root = dir.path();
+    let source = "samples/config-dsl/src/lib.rs";
+    fs::create_dir_all(root.join("samples/config-dsl/src")).unwrap();
+    fs::write(root.join(source), "sample").unwrap();
+    fs::write(root.join("README.md"), "docs").unwrap();
+    for args in [
+        &["add", "README.md", source][..],
+        &["mv", source, "guide.md"],
+        &["mv", "guide.md", source],
+        &["rm", "README.md", source],
+    ] {
+        git(root, args);
+        git(root, &["commit", "-m", args[0]]);
+        each_planner(&dir, |command| {
+            let plan = success(&dir, command.args(["--base", "HEAD^"]));
+            assert_eq!(
+                plan["changed"]["areas"],
+                serde_json::json!(["docs", "other"]),
+                "{args:?}"
+            );
+        });
+    }
+}
+
+#[test]
 fn changed_submodule_pins_survive_local_diff_preferences() {
     let dir = fixture();
     let root = dir.path();
