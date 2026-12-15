@@ -51,9 +51,12 @@ bytes. On Unix, a literal backslash belongs to the file name.
 | `cargo xtask check-file-policy --mode blocking-allowlist` | A tracked non-Rust file has no matching entry. |
 | `cargo xtask check-file-policy --mode blocking-strict` | A file is unregistered or an active entry matches no file. |
 
-Each run writes `target/policy/file-policy.md` and
-`target/policy/file-policy.json`. For a missing match, check the path
-against the ledger. For an unused entry, check whether its files moved.
+A complete scan writes `target/policy/file-policy.md` and
+`target/policy/file-policy.json`, including when a blocking mode reports
+findings. If the checker cannot read the ledger or enumerate files, it
+exits before updating these reports. Resolve the terminal error and rerun
+the check before using any earlier report. For a missing match, check the
+path against the ledger. For an unused entry, check whether its files moved.
 
 The same report includes a **Rust migration candidates** section. These are
 non-Rust files that are executable repository logic, production grammar
