@@ -12,6 +12,7 @@ mod grammar_analysis;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
+mod runner_custody;
 mod runner_invocation;
 mod runner_output;
 #[cfg(target_os = "linux")]
@@ -998,19 +999,22 @@ fn run_static_parse_runner(
     }
 
     let selected = static_grammar::StaticGrammar::read(&grammar)?;
+    #[cfg(target_os = "linux")]
+    {
+        let mode = std::env::var_os(runner_warden::CUSTODY_ENV);
+        let mode = mode
+            .as_deref()
+            .map(|value| value.to_str().context("invalid ADZE_RUNNER_CUSTODY"))
+            .transpose()?;
+        if runner_warden::custody_path(mode)
+            .with_context(|| format!("static runner custody for {}", grammar.display()))?
+        {
+            log::debug!("static runner warden explicitly requested");
+        }
+    }
     let process = runner_invocation::ProcessRunner {
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         bootstrap: std::env::current_exe().context(runner_invocation::ProcessFailure)?,
-        #[cfg(target_os = "linux")]
-        warden: {
-            let mode = std::env::var_os(runner_warden::CUSTODY_ENV);
-            let mode = mode
-                .as_deref()
-                .map(|value| value.to_str().context("invalid ADZE_RUNNER_CUSTODY"))
-                .transpose()?;
-            runner_warden::custody_path(mode)
-                .with_context(|| format!("static runner custody for {}", grammar.display()))?
-        },
     };
     let spec = runner_cache::RunnerSpec {
         grammar: &grammar,
@@ -1132,13 +1136,20 @@ fn run_static_parse_runner_uncached(
     admit_runner_output(spec.grammar, output_format, output)
 }
 
-/// A failed child retains status/root-cause precedence. Only completed zero-exit
-/// output reaches private framing, then the unchanged public interpreter.
+/// A failed child retains status/root-cause precedence. A zero-exit result must
+/// first carry the parent's positive descendant-custody receipt, then pass
+/// private framing, and only then reach the unchanged public interpreter.
 fn admit_runner_output(
     grammar: &Path,
     output_format: &str,
-    mut output: std::process::Output,
+    captured: runner_custody::CapturedOutput,
 ) -> Result<runner_output::RunnerOutput> {
+    if let Some(custody) = captured.custody() {
+        log::debug!("static runner descendant custody: {custody:?}");
+    }
+    let mut output = captured
+        .into_runner_output()
+        .with_context(|| format!("static runner custody rejected for {}", grammar.display()))?;
     if output.status.success() {
         runner_protocol::unframe(&mut output.stdout, output_format).with_context(|| {
             format!("static runner protocol rejected for {}", grammar.display())
@@ -1964,7 +1975,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let process = super::runner_invocation::ProcessRunner {
             #[cfg(target_os = "linux")]
-            warden: false,
+            bootstrap: super::generated_runner_argv_tests::cli_bootstrap(temp.path()),
         };
         let executable = temp.path().join("runner");
         let input = temp.path().join("input λ.txt");
@@ -2007,6 +2018,48 @@ mod tests {
                 .unwrap();
         assert!(error.to_string().contains("owned failure"));
         assert!(error.to_string().contains("exit status: 7"));
+    }
+
+    /// Even a syntactically valid frame must be refused without native proof.
+    /// The direct-executable and native-job tests exercise real positive receipts.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn admit_runner_output_requires_descendant_custody_for_success() {
+        #[cfg(target_os = "linux")]
+        use std::os::unix::process::ExitStatusExt as _;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt as _;
+        let payload = r#"{"schema":"adze.ambiguity.v1","document_schema":"adze.document.v1","language":{"name":"fixture"},"ambiguities":[]}"#;
+        let header = format!(
+            "{{\"protocol\":\"adze.static-runner\",\"version\":2,\"operation\":\"ambiguity-json\",\"terminal\":\"output\",\"payload_bytes\":{}}}\n",
+            payload.len()
+        );
+        let mut framed = header.into_bytes();
+        framed.extend_from_slice(payload.as_bytes());
+        let grammar = std::path::Path::new("grammar λ.rs");
+        let mut valid = framed.clone();
+        super::runner_protocol::unframe(&mut valid, "ambiguity-json").unwrap();
+        assert_eq!(valid, payload.as_bytes());
+
+        let output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: framed,
+            stderr: Vec::new(),
+        };
+        let refused = match super::admit_runner_output(
+            grammar,
+            "ambiguity-json",
+            super::runner_custody::CapturedOutput::unverified(output),
+        ) {
+            Ok(_) => panic!("a success without descendant custody must be refused"),
+            Err(error) => error,
+        };
+        let text = format!("{refused:#}");
+        assert!(text.contains("did not prove"), "{text}");
+        assert!(
+            !text.contains("static parse failed"),
+            "custody refusal became a parse outcome: {text}"
+        );
     }
 
     #[test]

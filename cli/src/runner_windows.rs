@@ -429,15 +429,31 @@ fn idle_until(deadline: Instant) -> Result<(), CaptureCause> {
     }
 }
 
-fn cleanup(child: &mut OwnedChild, timeout: Duration) -> Cleanup {
+fn cleanup(child: &mut OwnedChild, timeout: Duration, require_receipt: bool) -> Cleanup {
     let mut report = Cleanup::default();
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .unwrap_or_else(Instant::now);
+    // Retain process objects while they can still be identified by the job.
+    // On an already failed capture, proceed directly to forced cleanup.
+    let members = require_receipt.then(|| child.retain_members(deadline));
     match child.terminate() {
         Ok(()) => report.job_terminated = true,
         Err(error) => report.problem = Some(format!("TerminateJobObject failed: {error}")),
     }
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .unwrap_or_else(Instant::now);
+    // Always request termination, even if the snapshot failed. Release the
+    // observed process handles before checking the job's active count.
+    let expected_total = members.and_then(|snapshot| {
+        match snapshot.and_then(|processes| processes.wait_for_exit(deadline)) {
+            Ok(total) => Some(total),
+            Err(error) => {
+                report.problem.get_or_insert_with(|| {
+                    format!("job member exit could not be confirmed: {error}")
+                });
+                None
+            }
+        }
+    });
     loop {
         if !child.leader_closed()
             && let Err(error) = child.status()
@@ -448,13 +464,17 @@ fn cleanup(child: &mut OwnedChild, timeout: Duration) -> Cleanup {
             break;
         }
         report.leader_closed = child.leader_closed();
-        // Close the signaled leader handle before final job accounting. There
-        // is no numeric-PID identity/reap requirement on Windows.
+        // Close the signaled leader handle before final job accounting.
         if report.leader_closed {
-            match child.active_processes() {
-                Ok(count) => {
-                    report.active_processes = Some(count);
-                    if count == 0 {
+            match child.accounting() {
+                Ok(counts) => {
+                    report.active_processes = Some(counts.ActiveProcesses);
+                    if counts.ActiveProcesses == 0 {
+                        if expected_total.is_some_and(|total| total != counts.TotalProcesses) {
+                            report.problem.get_or_insert_with(|| {
+                                "job gained a process during cleanup".to_owned()
+                            });
+                        }
                         break;
                     }
                 }
@@ -481,9 +501,18 @@ fn cleanup(child: &mut OwnedChild, timeout: Duration) -> Cleanup {
     report
 }
 
-struct Captured {
+/// A completed capture whose leader and remaining job members exited, with
+/// zero active processes and no new assignments during cleanup.
+#[derive(Debug)]
+pub(crate) struct Captured {
     output: Output,
     cleanup: Box<Cleanup>,
+}
+
+impl Captured {
+    pub(crate) fn into_output(self) -> Output {
+        self.output
+    }
 }
 
 fn observe_terminal(
@@ -632,7 +661,7 @@ fn capture_owned(
         Some(failure @ CaptureCause::ExternalSpawn(_)) => Some(failure),
         incomplete => cause.or(incomplete),
     };
-    let cleanup = Box::new(cleanup(&mut child, policy.cleanup_timeout));
+    let cleanup = Box::new(cleanup(&mut child, policy.cleanup_timeout, cause.is_none()));
     if cause.is_none()
         && (!cleanup.job_terminated
             || !cleanup.leader_closed
@@ -672,13 +701,23 @@ pub(crate) fn capture(
     bootstrap: &Path,
     policy: CapturePolicy,
 ) -> Result<Output, CaptureError> {
+    // Release-command observations and doctor probes consume ordinary bytes.
+    capture_with_custody(request, bootstrap, policy).map(Captured::into_output)
+}
+
+/// The static runner carries the native job receipt through admission.
+pub(crate) fn capture_with_custody(
+    request: &RunnerRequest,
+    bootstrap: &Path,
+    policy: CapturePolicy,
+) -> Result<Captured, CaptureError> {
     let mut console = ConsoleGuard::acquire().map_err(|error| {
         CaptureError::before_spawn(CaptureCause::Setup("console cancellation", error))
     })?;
     let result = capture_owned(request, bootstrap, policy);
     let (cancellation, restore_error) = console.finish();
     match result {
-        Ok(captured) if cancellation.is_none() && restore_error.is_none() => Ok(captured.output),
+        Ok(captured) if cancellation.is_none() && restore_error.is_none() => Ok(captured),
         Ok(captured) => Err(CaptureError {
             cause: if cancellation.is_some() {
                 CaptureCause::Cancelled
