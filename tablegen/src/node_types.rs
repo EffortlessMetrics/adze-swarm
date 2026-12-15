@@ -41,6 +41,18 @@ struct NodeType {
     subtypes: Option<Vec<SubtypeRef>>,
 }
 
+impl NodeType {
+    fn token(name: &str, named: bool) -> Self {
+        Self {
+            type_name: name.to_owned(),
+            named,
+            fields: None,
+            children: None,
+            subtypes: None,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct FieldInfo {
     multiple: bool,
@@ -77,6 +89,35 @@ impl<'a> NodeTypesGenerator<'a> {
     /// Generate NODE_TYPES.json content
     #[must_use = "generation result must be checked"]
     pub fn generate(&self) -> Result<String, String> {
+        let mut node_types = self.rule_nodes();
+        for token in self.grammar.tokens.values() {
+            if let TokenPattern::String(text) = &token.pattern {
+                node_types.push(NodeType::token(text, false));
+            }
+        }
+        node_types.sort_by(|a, b| a.type_name.cmp(&b.type_name));
+        serde_json::to_string_pretty(&node_types)
+            .map_err(|e| format!("Failed to serialize NODE_TYPES: {e}"))
+    }
+
+    /// The static API lists visible named tokens instead of literals.
+    /// Rule metadata is identical across the two inventories.
+    pub(crate) fn generate_static(&self) -> Result<String, serde_json::Error> {
+        let mut node_types = self.rule_nodes();
+        for token in self.grammar.tokens.values() {
+            if !token.name.starts_with('_') && matches!(token.pattern, TokenPattern::Regex(_)) {
+                node_types.push(NodeType::token(&token.name, true));
+            }
+        }
+        for external in &self.grammar.externals {
+            if !external.name.starts_with('_') {
+                node_types.push(NodeType::token(&external.name, true));
+            }
+        }
+        serde_json::to_string_pretty(&node_types)
+    }
+
+    fn rule_nodes(&self) -> Vec<NodeType> {
         let mut node_types = Vec::new();
         let mut symbol_names: HashMap<_, _> = HashMap::new();
 
@@ -134,7 +175,11 @@ impl<'a> NodeTypesGenerator<'a> {
                 let is_internal = name.starts_with('_');
                 // Skip anonymous helpers whose fields were resolved through
                 // the canonical schema: they own no node type.
-                let is_resolved_helper = !self.grammar.rule_names.contains_key(symbol_id)
+                // A declared supertype can have the shape of a choice helper.
+                // Its references retain its identity, even without a rule name.
+                let is_declared_supertype = self.grammar.supertypes.contains(symbol_id);
+                let is_resolved_helper = !is_declared_supertype
+                    && !self.grammar.rule_names.contains_key(symbol_id)
                     && !matches!(
                         crate::field_schema::aux_shape(self.grammar, *symbol_id),
                         crate::field_schema::AuxShape::Opaque
@@ -179,7 +224,6 @@ impl<'a> NodeTypesGenerator<'a> {
 
                 // Declared supertypes are emitted even when hidden (`_`-prefixed);
                 // ordinary internal rules are omitted.
-                let is_declared_supertype = self.grammar.supertypes.contains(symbol_id);
                 if !is_internal || is_declared_supertype {
                     let subtypes = subtype_schema.get(symbol_id).map(|targets| {
                         let mut refs: Vec<SubtypeRef> = targets
@@ -203,12 +247,13 @@ impl<'a> NodeTypesGenerator<'a> {
                         if subtypes.is_some() || self.grammar.supertypes.contains(symbol_id) {
                             None
                         } else {
+                            // Hidden helpers were expanded in the schema. A surviving
+                            // underscore name is a declared supertype with its own row.
                             child_schema.get(symbol_id).map(|semantics| {
                                 let mut types: Vec<TypeRef> = semantics
                                     .targets
                                     .iter()
                                     .map(|target| self.symbol_to_type_ref(target, &symbol_names))
-                                    .filter(|kind| !kind.type_name.starts_with('_'))
                                     .collect();
                                 types.sort();
                                 types.dedup();
@@ -237,30 +282,7 @@ impl<'a> NodeTypesGenerator<'a> {
             processed.insert(*symbol_id);
         }
 
-        // Add tokens as unnamed nodes
-        for (_, token) in &self.grammar.tokens {
-            let (type_name, named) = match &token.pattern {
-                TokenPattern::String(s) => (s.clone(), false),
-                TokenPattern::Regex(_) => (token.name.clone(), true),
-            };
-
-            if !named {
-                node_types.push(NodeType {
-                    type_name,
-                    named,
-                    fields: None,
-                    children: None,
-                    subtypes: None,
-                });
-            }
-        }
-
-        // Sort for consistent output
-        node_types.sort_by(|a, b| a.type_name.cmp(&b.type_name));
-
-        // Serialize to JSON
-        serde_json::to_string_pretty(&node_types)
-            .map_err(|e| format!("Failed to serialize NODE_TYPES: {}", e))
+        node_types
     }
 
     fn get_rule_name(&self, symbol_id: adze_ir::SymbolId) -> Option<String> {
@@ -300,7 +322,7 @@ impl<'a> NodeTypesGenerator<'a> {
                         },
                         TokenPattern::Regex(_) => TypeRef {
                             type_name: token.name.clone(),
-                            named: true,
+                            named: !crate::field_schema::is_anonymous_target(self.grammar, symbol),
                         },
                     }
                 } else {
@@ -325,7 +347,7 @@ impl<'a> NodeTypesGenerator<'a> {
                     .find(|external| external.symbol_id == *id)
                     .map(|external| external.name.clone())
                     .unwrap_or_else(|| "external".to_string()),
-                named: true,
+                named: !crate::field_schema::is_anonymous_target(self.grammar, symbol),
             },
             Symbol::Optional(_)
             | Symbol::Repeat(_)

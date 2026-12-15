@@ -217,10 +217,11 @@ impl Language {
 
     /// Generate advisory Tree-sitter-style `node-types.json` metadata.
     ///
-    /// This projection is generated from the language grammar metadata attached
-    /// to this compatibility language. It is intentionally narrower than full
-    /// Tree-sitter node-types parity: alias-visible node-types and
-    /// query-compatible alias metadata remain future work.
+    /// Fields, children and subtypes use the same grammar analysis as generated
+    /// parsers. A field is required only when every alternative guarantees it.
+    /// Its types include every target, including anonymous literals. This API
+    /// lists visible named tokens as top-level entries. Alias-visible node
+    /// types and query-compatible alias metadata remain outside its scope.
     pub fn node_types_json(&self) -> String {
         adze_tablegen::StaticLanguageGenerator::new(self.grammar.clone(), self.table.clone())
             .generate_node_types()
