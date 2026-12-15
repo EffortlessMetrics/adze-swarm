@@ -11,26 +11,26 @@
 # with an owner, explanation, and expiry.
 
 # Scope: packages marked published + production_use in policy/package-boundary.toml.
-# Test-only files, dev-only packages, and allowlisted call shapes are excluded.
+# Test-only files and items, dev-only packages, and allowlisted call shapes are excluded.
 
 schema_version = "1.0"
 policy = "no-panic-production-ceiling"
 owner = "policy/no-panic (#867)"
-audited_at = "2026-12-14"
-expires = "2027-06-14"
-audited_head = "e117729dbd73"
+audited_at = "2026-12-15"
+expires = "2027-06-15"
+audited_head = "c3454ab3dffe"
 
 [baseline]
-total = 2363
-files = 173
+total = 1004
+files = 138
 allowlist_receipts = 3
-production_files = 307
-selected_files = 2497
-scanned_files = 2497
-excluded_files = 2190
-test_only_findings = 29034
-out_of_scope_findings = 3738
-by_family = { expect = 451, indexing = 916, panic_macro = 178, string_slice = 256, unreachable = 2, unwrap = 544, unwrap_in_result = 16 }
+production_files = 310
+selected_files = 2522
+scanned_files = 2522
+excluded_files = 2212
+test_only_findings = 30758
+out_of_scope_findings = 3959
+by_family = { expect = 70, indexing = 642, panic_macro = 19, string_slice = 220, unreachable = 2, unwrap = 35, unwrap_in_result = 16 }
 
 [[file]]
 path = "cli/src/doctor/project.rs"
@@ -41,20 +41,16 @@ path = "cli/src/doctor_report.rs"
 counts = { indexing = 5 }
 
 [[file]]
-path = "cli/src/grammar_analysis.rs"
-counts = { expect = 5 }
-
-[[file]]
 path = "cli/src/main.rs"
-counts = { expect = 25, indexing = 40, string_slice = 1, unwrap = 8 }
+counts = { expect = 2, indexing = 40, string_slice = 1 }
 
 [[file]]
 path = "cli/src/runner_cache.rs"
-counts = { expect = 69, indexing = 11, panic_macro = 6, string_slice = 1, unwrap = 40 }
+counts = { indexing = 7, string_slice = 1 }
 
 [[file]]
 path = "cli/src/runner_cache_io.rs"
-counts = { string_slice = 4, unwrap = 13 }
+counts = { string_slice = 3 }
 
 [[file]]
 path = "cli/src/runner_cache_store.rs"
@@ -86,11 +82,7 @@ counts = { expect = 3, indexing = 2, string_slice = 4 }
 
 [[file]]
 path = "cli/src/runner_windows_status.rs"
-counts = { expect = 2, indexing = 1, panic_macro = 2, string_slice = 17, unwrap = 2 }
-
-[[file]]
-path = "cli/src/static_grammar.rs"
-counts = { unwrap = 5 }
+counts = { expect = 2, string_slice = 6 }
 
 [[file]]
 path = "crates/bdd-governance-core/src/feature_policy.rs"
@@ -109,24 +101,12 @@ path = "crates/linecol-core/src/scanner.rs"
 counts = { indexing = 3 }
 
 [[file]]
-path = "crates/parsetable-metadata/src/governance.rs"
-counts = { unwrap = 4 }
-
-[[file]]
-path = "crates/parsetable-metadata/src/lib.rs"
-counts = { expect = 1, unwrap = 8 }
-
-[[file]]
 path = "glr-core/src/automaton/actions.rs"
-counts = { expect = 3, indexing = 3, panic_macro = 1 }
-
-[[file]]
-path = "glr-core/src/automaton/augmentation.rs"
-counts = { expect = 6, indexing = 2, panic_macro = 6 }
+counts = { indexing = 3, panic_macro = 1 }
 
 [[file]]
 path = "glr-core/src/automaton/metadata.rs"
-counts = { indexing = 7 }
+counts = { indexing = 4 }
 
 [[file]]
 path = "glr-core/src/automaton/mod.rs"
@@ -134,19 +114,15 @@ counts = { indexing = 15, string_slice = 1 }
 
 [[file]]
 path = "glr-core/src/automaton/precedence.rs"
-counts = { expect = 4, indexing = 11 }
+counts = { indexing = 7 }
 
 [[file]]
 path = "glr-core/src/automaton/symbols.rs"
-counts = { expect = 12, indexing = 1, panic_macro = 4 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "glr-core/src/conflict_inspection.rs"
-counts = { indexing = 3 }
-
-[[file]]
-path = "glr-core/src/conflict_resolution.rs"
-counts = { unwrap = 17 }
+counts = { indexing = 2 }
 
 [[file]]
 path = "glr-core/src/conflict_visualizer.rs"
@@ -158,7 +134,7 @@ counts = { panic_macro = 1 }
 
 [[file]]
 path = "glr-core/src/disambiguation.rs"
-counts = { expect = 4, indexing = 3, panic_macro = 1 }
+counts = { indexing = 3 }
 
 [[file]]
 path = "glr-core/src/driver.rs"
@@ -166,15 +142,15 @@ counts = { expect = 4, indexing = 8, panic_macro = 1, string_slice = 1 }
 
 [[file]]
 path = "glr-core/src/first_follow.rs"
-counts = { expect = 11, indexing = 2, panic_macro = 1, string_slice = 1, unwrap = 17 }
+counts = { indexing = 2, panic_macro = 1, string_slice = 1 }
 
 [[file]]
 path = "glr-core/src/forest_view.rs"
-counts = { expect = 2 }
+counts = { expect = 1 }
 
 [[file]]
 path = "glr-core/src/gss.rs"
-counts = { indexing = 9, unwrap = 1 }
+counts = { indexing = 9 }
 
 [[file]]
 path = "glr-core/src/gss_arena/arena_gss.rs"
@@ -182,19 +158,11 @@ counts = { indexing = 8 }
 
 [[file]]
 path = "glr-core/src/lib.rs"
-counts = { indexing = 4, panic_macro = 13, unwrap = 5 }
+counts = { indexing = 2 }
 
 [[file]]
 path = "glr-core/src/parse_table.rs"
 counts = { indexing = 11 }
-
-[[file]]
-path = "glr-core/src/perf_optimizations.rs"
-counts = { panic_macro = 1 }
-
-[[file]]
-path = "glr-core/src/precedence_compare.rs"
-counts = { unwrap = 2 }
 
 [[file]]
 path = "glr-core/src/stack.rs"
@@ -205,52 +173,36 @@ path = "glr-core/src/test_helpers.rs"
 counts = { indexing = 3, panic_macro = 1 }
 
 [[file]]
-path = "glr-core/src/test_symbol_alloc.rs"
-counts = { expect = 1 }
-
-[[file]]
 path = "glr-core/src/ts_lexer.rs"
-counts = { expect = 12, indexing = 2, string_slice = 1, unwrap = 8 }
+counts = { indexing = 2, string_slice = 1 }
 
 [[file]]
 path = "ir/src/builder.rs"
-counts = { indexing = 4, panic_macro = 2, unwrap = 5 }
-
-[[file]]
-path = "ir/src/field_origin.rs"
-counts = { indexing = 11, panic_macro = 1, unwrap = 10 }
+counts = { indexing = 1, panic_macro = 1 }
 
 [[file]]
 path = "ir/src/lib.rs"
-counts = { expect = 2, indexing = 9, panic_macro = 15 }
+counts = { indexing = 9, panic_macro = 1 }
 
 [[file]]
 path = "ir/src/optimizer.rs"
-counts = { expect = 1, indexing = 5, string_slice = 1, unwrap = 5 }
+counts = { indexing = 5, string_slice = 1 }
 
 [[file]]
 path = "ir/src/symbol_registry.rs"
-counts = { expect = 5, indexing = 1, unwrap = 6 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "ir/src/validation.rs"
 counts = { indexing = 1 }
 
 [[file]]
-path = "macro/src/errors.rs"
-counts = { unwrap = 1 }
-
-[[file]]
 path = "macro/src/expansion.rs"
-counts = { expect = 3, indexing = 8, unreachable = 1 }
-
-[[file]]
-path = "macro/src/lib.rs"
-counts = { unwrap = 9 }
+counts = { indexing = 8, unreachable = 1 }
 
 [[file]]
 path = "runtime/src/__private.rs"
-counts = { expect = 9, indexing = 27, string_slice = 6, unwrap = 1 }
+counts = { expect = 6, indexing = 24, string_slice = 6 }
 
 [[file]]
 path = "runtime/src/arena_allocator.rs"
@@ -262,7 +214,7 @@ counts = { panic_macro = 1 }
 
 [[file]]
 path = "runtime/src/decoder.rs"
-counts = { expect = 4, indexing = 9, panic_macro = 3 }
+counts = { expect = 2, indexing = 6 }
 
 [[file]]
 path = "runtime/src/decoder/fields.rs"
@@ -270,7 +222,7 @@ counts = { indexing = 6 }
 
 [[file]]
 path = "runtime/src/decoder/parse_table.rs"
-counts = { indexing = 10, panic_macro = 1 }
+counts = { indexing = 7 }
 
 [[file]]
 path = "runtime/src/decoder/productions.rs"
@@ -278,11 +230,11 @@ counts = { indexing = 1 }
 
 [[file]]
 path = "runtime/src/decoder/symbols.rs"
-counts = { indexing = 3, string_slice = 2 }
+counts = { indexing = 1, string_slice = 2 }
 
 [[file]]
 path = "runtime/src/document.rs"
-counts = { expect = 25, indexing = 23, panic_macro = 6, string_slice = 1, unwrap = 17 }
+counts = { expect = 1 }
 
 [[file]]
 path = "runtime/src/document/changed_ranges.rs"
@@ -310,15 +262,11 @@ counts = { indexing = 4 }
 
 [[file]]
 path = "runtime/src/document/tree_builder.rs"
-counts = { indexing = 9, string_slice = 1, unwrap = 1 }
+counts = { indexing = 6, string_slice = 1 }
 
 [[file]]
 path = "runtime/src/document/typed_conversion.rs"
-counts = { expect = 1, indexing = 9 }
-
-[[file]]
-path = "runtime/src/error_recovery.rs"
-counts = { panic_macro = 1, unwrap = 1 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "runtime/src/error_reporting.rs"
@@ -354,43 +302,35 @@ counts = { indexing = 17, string_slice = 2 }
 
 [[file]]
 path = "runtime/src/glr_lexer.rs"
-counts = { indexing = 1, string_slice = 3, unwrap = 8 }
+counts = { indexing = 1, string_slice = 3 }
 
 [[file]]
 path = "runtime/src/glr_parser.rs"
-counts = { expect = 6, indexing = 44, string_slice = 1, unwrap = 1 }
-
-[[file]]
-path = "runtime/src/glr_parser/config.rs"
-counts = { unwrap = 1 }
+counts = { indexing = 43, string_slice = 1 }
 
 [[file]]
 path = "runtime/src/glr_query.rs"
-counts = { indexing = 9, string_slice = 3, unwrap = 3 }
+counts = { indexing = 8, string_slice = 3 }
 
 [[file]]
 path = "runtime/src/glr_streaming_external_scanner.rs"
-counts = { expect = 13, indexing = 2, string_slice = 2, unwrap = 7 }
+counts = { indexing = 2, string_slice = 2 }
 
 [[file]]
 path = "runtime/src/glr_streaming_internal_lexer.rs"
-counts = { expect = 4, indexing = 1 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "runtime/src/glr_streaming_runtime.rs"
-counts = { expect = 11, indexing = 1, string_slice = 2, unreachable = 1 }
+counts = { expect = 1, indexing = 1, string_slice = 1, unreachable = 1 }
 
 [[file]]
 path = "runtime/src/glr_tree_bridge.rs"
-counts = { indexing = 1, unwrap = 4 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "runtime/src/glr_validation.rs"
-counts = { expect = 1, indexing = 29 }
-
-[[file]]
-path = "runtime/src/grammar_json.rs"
-counts = { expect = 16 }
+counts = { indexing = 29 }
 
 [[file]]
 path = "runtime/src/lex/ts_lexfn_adapter.rs"
@@ -398,11 +338,11 @@ counts = { indexing = 2 }
 
 [[file]]
 path = "runtime/src/lexer.rs"
-counts = { indexing = 1, string_slice = 2, unwrap = 8 }
+counts = { indexing = 1, string_slice = 2 }
 
 [[file]]
 path = "runtime/src/lib.rs"
-counts = { expect = 1, indexing = 11, panic_macro = 6, string_slice = 2 }
+counts = { indexing = 4, panic_macro = 6, string_slice = 2 }
 
 [[file]]
 path = "runtime/src/node.rs"
@@ -410,7 +350,7 @@ counts = { indexing = 1 }
 
 [[file]]
 path = "runtime/src/optimizations.rs"
-counts = { indexing = 3, string_slice = 4, unwrap = 3 }
+counts = { indexing = 3, string_slice = 4 }
 
 [[file]]
 path = "runtime/src/parser.rs"
@@ -418,27 +358,19 @@ counts = { indexing = 17, string_slice = 5 }
 
 [[file]]
 path = "runtime/src/parser_v4.rs"
-counts = { expect = 7, indexing = 38, panic_macro = 3, string_slice = 1 }
+counts = { expect = 4, indexing = 30, string_slice = 1 }
 
 [[file]]
 path = "runtime/src/pure_parser/helpers.rs"
-counts = { expect = 2, indexing = 2 }
+counts = { expect = 2 }
 
 [[file]]
 path = "runtime/src/pure_parser/mod.rs"
-counts = { expect = 3, indexing = 21, string_slice = 10, unwrap = 1 }
+counts = { indexing = 15, string_slice = 10 }
 
 [[file]]
 path = "runtime/src/pure_parser/types.rs"
 counts = { expect = 2 }
-
-[[file]]
-path = "runtime/src/query/compiler.rs"
-counts = { expect = 1, indexing = 2, panic_macro = 7, unwrap = 8 }
-
-[[file]]
-path = "runtime/src/query/cursor.rs"
-counts = { indexing = 1 }
 
 [[file]]
 path = "runtime/src/query/highlights.rs"
@@ -450,7 +382,7 @@ counts = { indexing = 1 }
 
 [[file]]
 path = "runtime/src/query/matcher_v2.rs"
-counts = { expect = 3, indexing = 15, string_slice = 1, unwrap = 7 }
+counts = { expect = 1, indexing = 2, string_slice = 1 }
 
 [[file]]
 path = "runtime/src/query/parser.rs"
@@ -458,15 +390,11 @@ counts = { string_slice = 3 }
 
 [[file]]
 path = "runtime/src/query/predicate_eval.rs"
-counts = { expect = 1, indexing = 2 }
+counts = { indexing = 2 }
 
 [[file]]
 path = "runtime/src/scanners/heredoc.rs"
-counts = { indexing = 3, string_slice = 2, unwrap = 3 }
-
-[[file]]
-path = "runtime/src/scanners/indentation.rs"
-counts = { expect = 1, string_slice = 1 }
+counts = { indexing = 3, string_slice = 1 }
 
 [[file]]
 path = "runtime/src/scanners/indentation/snapshot.rs"
@@ -474,15 +402,11 @@ counts = { string_slice = 2 }
 
 [[file]]
 path = "runtime/src/serialization.rs"
-counts = { expect = 5, indexing = 3, string_slice = 3, unwrap = 3 }
-
-[[file]]
-path = "runtime/src/simd_lexer.rs"
-counts = { indexing = 4, string_slice = 15, unwrap = 4 }
+counts = { expect = 5, indexing = 2, string_slice = 3 }
 
 [[file]]
 path = "runtime/src/simd_lexer_v2.rs"
-counts = { string_slice = 1, unwrap = 5 }
+counts = { string_slice = 1 }
 
 [[file]]
 path = "runtime/src/stack_pool.rs"
@@ -490,15 +414,11 @@ counts = { expect = 2 }
 
 [[file]]
 path = "runtime/src/tree_bridge.rs"
-counts = { indexing = 1, unwrap = 1 }
+counts = { unwrap = 1 }
 
 [[file]]
 path = "runtime/src/tree_sitter_compat.rs"
 counts = { unwrap = 1 }
-
-[[file]]
-path = "runtime/src/ts_compat/mod.rs"
-counts = { expect = 10, unwrap = 9 }
 
 [[file]]
 path = "runtime/src/ts_format.rs"
@@ -518,7 +438,7 @@ counts = { indexing = 1 }
 
 [[file]]
 path = "tablegen/src/abi_builder.rs"
-counts = { expect = 2, indexing = 7, unwrap = 11 }
+counts = { expect = 1 }
 
 [[file]]
 path = "tablegen/src/abi_builder/diagnostics.rs"
@@ -538,7 +458,7 @@ counts = { indexing = 10, string_slice = 1 }
 
 [[file]]
 path = "tablegen/src/abi_builder/productions.rs"
-counts = { indexing = 3, panic_macro = 1, unwrap = 1 }
+counts = { indexing = 2 }
 
 [[file]]
 path = "tablegen/src/abi_builder/symbols.rs"
@@ -546,43 +466,31 @@ counts = { indexing = 4 }
 
 [[file]]
 path = "tablegen/src/compress.rs"
-counts = { indexing = 7, panic_macro = 1, string_slice = 1, unwrap = 3 }
+counts = { indexing = 7, string_slice = 1 }
 
 [[file]]
 path = "tablegen/src/compression.rs"
-counts = { indexing = 11, panic_macro = 1 }
-
-[[file]]
-path = "tablegen/src/error.rs"
-counts = { panic_macro = 3 }
+counts = { indexing = 11 }
 
 [[file]]
 path = "tablegen/src/external_scanner.rs"
-counts = { indexing = 3 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "tablegen/src/external_scanner_v2.rs"
-counts = { indexing = 5, unwrap = 2 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "tablegen/src/field_projection.rs"
-counts = { expect = 1, indexing = 8, unwrap = 11 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "tablegen/src/field_schema.rs"
-counts = { expect = 11, indexing = 34, panic_macro = 2, unwrap = 18 }
-
-[[file]]
-path = "tablegen/src/generate.rs"
-counts = { expect = 4, indexing = 1, panic_macro = 3, unwrap = 4 }
-
-[[file]]
-path = "tablegen/src/goto_run_codec.rs"
-counts = { unwrap = 5 }
+counts = { expect = 2, indexing = 3 }
 
 [[file]]
 path = "tablegen/src/helpers.rs"
-counts = { indexing = 10 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "tablegen/src/language_gen.rs"
@@ -590,43 +498,23 @@ counts = { indexing = 5 }
 
 [[file]]
 path = "tablegen/src/lexer_gen.rs"
-counts = { expect = 2, indexing = 9, panic_macro = 1, string_slice = 2 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "tablegen/src/lexer_gen/byte_pattern.rs"
-counts = { indexing = 2, unwrap = 1 }
+counts = { indexing = 2 }
 
 [[file]]
 path = "tablegen/src/lexer_gen/simple.rs"
 counts = { indexing = 4 }
 
 [[file]]
-path = "tablegen/src/lib.rs"
-counts = { expect = 1, indexing = 31, panic_macro = 9, string_slice = 2, unwrap = 16 }
-
-[[file]]
-path = "tablegen/src/node_types.rs"
-counts = { expect = 15, indexing = 2, panic_macro = 6, unwrap = 36 }
-
-[[file]]
 path = "tablegen/src/parser.rs"
-counts = { expect = 1, indexing = 6 }
-
-[[file]]
-path = "tablegen/src/schema.rs"
-counts = { panic_macro = 1 }
+counts = { indexing = 6 }
 
 [[file]]
 path = "tablegen/src/serializer.rs"
-counts = { indexing = 2, string_slice = 2, unwrap = 7 }
-
-[[file]]
-path = "tablegen/src/test_helpers.rs"
-counts = { indexing = 2 }
-
-[[file]]
-path = "tablegen/src/typed_cst.rs"
-counts = { expect = 2, indexing = 2, unwrap = 2 }
+counts = { indexing = 2, string_slice = 1 }
 
 [[file]]
 path = "tablegen/src/validation.rs"
@@ -634,7 +522,7 @@ counts = { indexing = 10 }
 
 [[file]]
 path = "tool/src/build_parsers/artifacts.rs"
-counts = { expect = 1, unwrap = 14 }
+counts = { expect = 1, unwrap = 9 }
 
 [[file]]
 path = "tool/src/build_parsers/c_backend.rs"
@@ -653,68 +541,40 @@ path = "tool/src/cli/test.rs"
 counts = { unwrap_in_result = 1 }
 
 [[file]]
-path = "tool/src/error.rs"
-counts = { panic_macro = 9 }
-
-[[file]]
 path = "tool/src/expansion.rs"
-counts = { expect = 1, indexing = 5, panic_macro = 4, unwrap_in_result = 5 }
-
-[[file]]
-path = "tool/src/grammar_converter.rs"
-counts = { expect = 7, indexing = 1, panic_macro = 3 }
+counts = { indexing = 5, unwrap_in_result = 5 }
 
 [[file]]
 path = "tool/src/grammar_js/converter.rs"
-counts = { expect = 17, indexing = 4, unwrap = 5 }
-
-[[file]]
-path = "tool/src/grammar_js/converter/choice_rules.rs"
-counts = { expect = 2, indexing = 12, unwrap = 7 }
-
-[[file]]
-path = "tool/src/grammar_js/converter/field_rules.rs"
-counts = { expect = 11, indexing = 2, unwrap = 7 }
-
-[[file]]
-path = "tool/src/grammar_js/converter/rule_body.rs"
-counts = { expect = 1, indexing = 9, panic_macro = 5, unwrap = 2 }
+counts = { indexing = 4 }
 
 [[file]]
 path = "tool/src/grammar_js/helpers.rs"
-counts = { indexing = 7, panic_macro = 21, unwrap = 12, unwrap_in_result = 9 }
-
-[[file]]
-path = "tool/src/grammar_js/json_converter.rs"
-counts = { unwrap = 1 }
+counts = { unwrap_in_result = 9 }
 
 [[file]]
 path = "tool/src/grammar_js/parser.rs"
-counts = { indexing = 7, string_slice = 11, unwrap = 1 }
+counts = { indexing = 7, string_slice = 11 }
 
 [[file]]
 path = "tool/src/grammar_js/parser_v2.rs"
-counts = { indexing = 52, string_slice = 32, unwrap = 2 }
+counts = { indexing = 52, string_slice = 32 }
 
 [[file]]
 path = "tool/src/grammar_js/parser_v3.rs"
-counts = { expect = 3, indexing = 20, string_slice = 44, unwrap = 2, unwrap_in_result = 1 }
+counts = { indexing = 20, string_slice = 44, unwrap_in_result = 1 }
 
 [[file]]
 path = "tool/src/grammar_js/parser_v3/function_block.rs"
-counts = { panic_macro = 2, string_slice = 9, unwrap = 3 }
+counts = { string_slice = 9 }
 
 [[file]]
 path = "tool/src/grammar_js/parser_v3/lexing.rs"
-counts = { indexing = 8, unwrap = 2 }
-
-[[file]]
-path = "tool/src/lib.rs"
-counts = { expect = 37, indexing = 9, panic_macro = 15, unwrap = 36 }
+counts = { indexing = 8 }
 
 [[file]]
 path = "tool/src/pure_rust_builder.rs"
-counts = { expect = 1, indexing = 5, panic_macro = 2, unwrap = 9 }
+counts = { indexing = 1 }
 
 [[file]]
 path = "tool/src/pure_rust_builder/build_pipeline.rs"
@@ -722,4 +582,4 @@ counts = { expect = 1, indexing = 6 }
 
 [[file]]
 path = "tool/src/scanner_build.rs"
-counts = { indexing = 2, unwrap = 37 }
+counts = { indexing = 2 }
