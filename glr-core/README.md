@@ -14,8 +14,9 @@ cargo test -p adze-glr-core --features serialization --test e2e_table_build_v1
 cargo test -p adze-glr-core --features test-api --test driver_property_tests
 ```
 
-The detailed table fixtures exercise internal APIs as well as the byte
-format, so enable both features together.
+Enable both features for the detailed table fixtures. These tests check
+what survives a round trip and how the decoder handles truncated input
+and incompatible format versions.
 
 ```sh
 cargo test -p adze-glr-core --features test-api,serialization --test serialization_roundtrip --test serialization_v2_comprehensive

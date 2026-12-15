@@ -1,9 +1,11 @@
-// End-to-end integration tests for the full parse table generation pipeline.
-//
-// Pipeline: GrammarBuilder → normalize → FirstFollowSets → build_lr1_automaton
-//           → ParseTable → serialize → deserialize → verify
-//
-// cargo test -p adze-glr-core --features serialization --test e2e_table_build_v1 -- --test-threads=2
+//! End-to-end integration tests for the full parse table generation pipeline.
+//!
+//! GrammarBuilder → normalize → FirstFollowSets → build_lr1_automaton
+//! → ParseTable → serialize → deserialize → verify
+//!
+//! ```sh
+//! cargo test -p adze-glr-core --features serialization --test e2e_table_build_v1 -- --test-threads=2
+//! ```
 
 #![cfg(feature = "serialization")]
 
