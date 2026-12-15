@@ -104,13 +104,17 @@ const OVERRIDE_ENV: [&str; 6] = [
     "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
 ];
 
-fn doctor_json(dir: &Path) -> (Value, std::process::Output) {
+fn doctor_command() -> assert_cmd::Command {
     let mut command = cargo_bin_cmd!("adze");
     command.env("CARGO_HOME", isolated_cargo_home());
     for key in OVERRIDE_ENV {
         command.env_remove(key);
     }
-    let output = command
+    command
+}
+
+fn doctor_json(dir: &Path) -> (Value, std::process::Output) {
+    let output = doctor_command()
         .args(["doctor", "--path"])
         .arg(dir)
         .args(["--format", "json"])
@@ -179,9 +183,31 @@ fn test_doctor_without_lockfile_is_incomplete_and_creates_nothing() {
     let (json, output) = doctor_json(temp.path());
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(json["summary"], "incomplete");
-    assert_eq!(check(&json, "dependencies")["status"], "unknown");
+    let deps = check(&json, "dependencies");
+    assert_eq!(deps["status"], "unknown");
+    let message = deps["message"].as_str().unwrap();
+    let action = deps["next_action"].as_str().unwrap();
+    assert!(message.contains("Cargo.lock is missing"), "{message}");
+    assert!(action.contains("cargo generate-lockfile"), "{action}");
+    let text = doctor_command()
+        .args(["doctor", "--path"])
+        .arg(temp.path())
+        .assert()
+        .code(2);
+    let stdout = String::from_utf8_lossy(&text.get_output().stdout);
+    assert!(
+        stdout.contains(message) && stdout.contains(action),
+        "{stdout}"
+    );
     assert!(!temp.path().join("Cargo.lock").exists());
     assert!(!temp.path().join("target").exists());
+
+    // Only the explicit user step creates the lockfile.
+    lock(temp.path());
+    let before = snapshot(temp.path());
+    let (json, output) = doctor_json(temp.path());
+    assert!(output.status.success(), "{json}");
+    assert_eq!(snapshot(temp.path()), before);
 }
 
 #[test]
@@ -211,13 +237,16 @@ fn test_doctor_selected_target_wins_over_caller_cwd_and_text_agrees() {
     let caller = tempfile::tempdir().expect("caller");
     let target = tempfile::tempdir().expect("target");
     write_project(target.path(), true);
-    // Caller has no manifest; a caller-CWD resolver would report blocked.
-    let mut caller_command = cargo_bin_cmd!("adze");
-    caller_command.env("CARGO_HOME", isolated_cargo_home());
-    for key in OVERRIDE_ENV {
-        caller_command.env_remove(key);
-    }
-    let output = caller_command
+    // The caller is also a Cargo project. Only the target should appear.
+    fs::write(
+        caller.path().join("Cargo.toml"),
+        r#"[package]
+name = "unrelated-caller"
+version = "0.1.0"
+"#,
+    )
+    .unwrap();
+    let output = doctor_command()
         .current_dir(caller.path())
         .args(["doctor", "--path"])
         .arg(target.path())
@@ -229,7 +258,25 @@ fn test_doctor_selected_target_wins_over_caller_cwd_and_text_agrees() {
     // Direct Cargo.toml form selects the same project.
     let (json, direct) = doctor_json(&target.path().join("Cargo.toml"));
     assert!(direct.status.success());
-    assert_eq!(check(&json, "project")["status"], "passed");
+    let project = check(&json, "project");
+    assert_eq!(project["status"], "passed");
+    let message = project["message"].as_str().unwrap();
+    assert!(message.contains("package 'fixture'"), "{message}");
+    assert!(text.contains(message), "{text}");
+    assert!(!text.contains("unrelated-caller"));
+    assert!(!text.contains(target.path().to_str().unwrap()));
+
+    // Cargo.toml is untrusted. Do not reflect arbitrary strings, paths or
+    // oversized names into reports, including their machine-readable form.
+    let file = target.path().join("Cargo.toml");
+    let original = fs::read_to_string(&file).unwrap();
+    for name in [r"private\nnext", "private/secret", &"private".repeat(10)] {
+        fs::write(&file, original.replace("fixture", name)).unwrap();
+        let (json, output) = doctor_json(&file);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(check(&json, "project")["status"], "passed");
+        assert!(!json.to_string().contains("private"), "{json}");
+    }
 }
 
 #[test]
@@ -275,6 +322,19 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     write_project(dir.path(), true);
     let lock = dir.path().join("Cargo.lock");
     let valid = fs::read_to_string(&lock).unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink("absent", &lock).unwrap();
+        let (json, output) = doctor_json(dir.path());
+        assert_eq!(output.status.code(), Some(2));
+        let action = check(&json, "dependencies")["next_action"]
+            .as_str()
+            .unwrap();
+        assert!(!action.contains("generate-lockfile"), "{action}");
+        assert!(lock.is_symlink());
+        fs::remove_file(&lock).unwrap();
+    }
     // Cargo accepts one ASCII space between name and version. Extra
     // whitespace can make the lock unparsable or force an unlocked update.
     let versioned = valid.replace(r#" "adze","#, r#" "adze 0.10.0","#);
@@ -310,6 +370,12 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
         let (json, output) = doctor_json(dir.path());
         assert!(!output.status.success(), "accepted {invalid:?} {json}");
         assert_ne!(check(&json, "dependencies")["status"], "passed");
+        assert!(
+            !check(&json, "dependencies")["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("generate-lockfile")
+        );
         assert_eq!(snapshot(dir.path()), before);
     }
     fs::write(&lock, &valid).unwrap();
@@ -420,6 +486,22 @@ fn doctor_does_not_borrow_an_unrelated_workspace_lock_or_a_shadow_member_lock() 
     let (json, output) = doctor_json(&dir);
     assert!(!output.status.success(), "{json}");
     assert_ne!(check(&json, "dependencies")["status"], "passed");
+    assert!(
+        check(&json, "dependencies")["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing at the workspace root"),
+        "{json}"
+    );
+    let (workspace, output) = doctor_json(root.path());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        check(&workspace, "dependencies")["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("member"),
+        "{workspace}"
+    );
     fs::write(root.path().join("Cargo.lock"), valid).unwrap();
     fs::write(
         root.path().join("Cargo.toml"),
@@ -430,6 +512,12 @@ fn doctor_does_not_borrow_an_unrelated_workspace_lock_or_a_shadow_member_lock() 
     let (json, output) = doctor_json(&dir);
     assert!(!output.status.success(), "{json}");
     assert_ne!(check(&json, "dependencies")["status"], "passed");
+    assert!(
+        !check(&json, "dependencies")["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("generate-lockfile")
+    );
 }
 
 #[cfg(any(target_os = "linux", windows))]

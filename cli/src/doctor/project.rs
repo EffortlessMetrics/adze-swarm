@@ -172,9 +172,8 @@ fn check_direct(dir: &Path, dependency: &Value, package: &Package) -> Option<()>
     Some(())
 }
 
-fn locked(dir: &Path, manifest: &Table) -> Option<usize> {
-    let root = lock_dir(dir, manifest)?;
-    let text = read_text(&root.join("Cargo.lock"), 8 * 1024 * 1024)?;
+fn locked(dir: &Path, manifest: &Table, lockfile: &Path) -> Option<usize> {
+    let text = read_text(lockfile, 8 * 1024 * 1024)?;
     let lock: Lock = toml::from_str(&text).ok()?;
     lock.validate()?;
     let package = manifest.get("package")?.as_table()?;
@@ -216,7 +215,38 @@ fn locked(dir: &Path, manifest: &Table) -> Option<usize> {
 }
 
 pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
-    if let Some(count) = locked(dir, manifest) {
+    if !manifest.contains_key("package") && manifest.get("workspace").is_some_and(Value::is_table) {
+        return problem(
+            Status::Unknown,
+            "Selected a workspace manifest with no package",
+            "Pass a member directory or its Cargo.toml to 'adze doctor --path'.",
+        );
+    }
+    let Some(root) = lock_dir(dir, manifest) else {
+        return problem(
+            Status::Unknown,
+            "Could not determine which Cargo.lock belongs to the selected package",
+            "Check the package and workspace membership. Doctor recognizes standalone packages and explicit workspace members.",
+        );
+    };
+    let lockfile = root.join("Cargo.lock");
+    // A dangling link, unreadable file or unsupported layout is not evidence
+    // that the user should create a new lockfile.
+    if lockfile
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return problem(
+            Status::Unknown,
+            if root == dir {
+                "Cargo.lock is missing from the selected project"
+            } else {
+                "Cargo.lock is missing at the workspace root"
+            },
+            "Restore Cargo.lock if tracked. For a new project, run 'cargo generate-lockfile' in the selected package. Then repeat the same doctor command.",
+        );
+    }
+    if let Some(count) = locked(dir, manifest, &lockfile) {
         passed(format!(
             "Selected package and {count} direct dependency versions match Cargo.lock, including adze and adze-tool {}. Resolution and availability were not tested.",
             env!("CARGO_PKG_VERSION")
@@ -225,7 +255,7 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
         problem(
             Status::Unknown,
             "Could not confirm the selected package, direct dependency versions and matching Adze runtime and build tool in Cargo.lock",
-            "Check the workspace, adze and adze-tool requirements. Review the lockfile with Cargo before rerunning 'adze doctor'.",
+            "Check the workspace, adze and adze-tool requirements. Review the lockfile with Cargo before repeating the same doctor command.",
         )
     }
 }

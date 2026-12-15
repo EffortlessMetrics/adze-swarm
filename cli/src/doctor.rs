@@ -70,6 +70,27 @@ fn selected(requested: &Path) -> Result<(PathBuf, toml::Table), Finding> {
     Ok((dir, table))
 }
 
+fn project_check(manifest: &toml::Table) -> Finding {
+    // The selected package helps distinguish a --path target from the caller.
+    // A parsed TOML string need not be a safe or even a valid Cargo name.
+    let name = manifest
+        .get("package")
+        .and_then(|package| package.get("name"))
+        .and_then(toml::Value::as_str)
+        .filter(|name| {
+            (1..=64).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        });
+    match name {
+        Some(name) => passed(format!(
+            "Selected Cargo.toml parses as TOML and declares package '{name}'"
+        )),
+        None => passed("Selected Cargo.toml is readable and parses as TOML"),
+    }
+}
+
 pub(crate) fn build_report(requested: &Path) -> anyhow::Result<DoctorReport> {
     use CheckId::{Dependencies, Features, Project, Toolchain};
     let mut report = DoctorReport::default();
@@ -91,10 +112,7 @@ pub(crate) fn build_report(requested: &Path) -> anyhow::Result<DoctorReport> {
             return Ok(report);
         }
     };
-    add(
-        Project,
-        passed("Selected Cargo.toml is readable and parses as TOML"),
-    )?;
+    add(Project, project_check(&manifest))?;
     add(Toolchain, toolchain::check(&dir, &manifest)?)?;
     add(Dependencies, project::dependencies(&dir, &manifest))?;
     add(Features, project::features(&dir, &manifest))?;

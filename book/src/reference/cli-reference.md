@@ -3,7 +3,7 @@
 Reference for the current adze command-line interface.
 
 > **Current support note:** `adze init`, `adze check`, `adze stats`, `adze build`,
-> `adze test`, and `adze doc` are implemented. Static `adze parse` emits
+> `adze test`, `adze doctor` and `adze doc` are implemented. Static `adze parse` emits
 > document-backed tree, S-expression, DOT, and JSON representations from a Rust
 > grammar file. The CLI remains **Stabilizing**, and public JSON projections
 > remain **Experimental**; see [Support Tiers](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/status/SUPPORT_TIERS.md).
@@ -92,6 +92,30 @@ json-parser/
 │   └── parse.rs
 └── README.md
 ```
+
+### `doctor`
+
+Check setup without building the selected project, resolving dependencies
+or creating a lockfile. The default target is the current directory.
+To check a different project, pass its directory or manifest.
+
+```bash
+adze doctor --path ./calc
+adze doctor --path ./calc/Cargo.toml --format json
+```
+
+Both formats report the same four checks. On Linux and Windows, doctor
+probes Rust and Cargo versions in the selected directory. It reads the
+manifest, looks for matching direct dependencies in the project or workspace
+lockfile and checks the starter's feature declarations. It cannot verify
+parser behavior, registry availability or effective Cargo resolution.
+
+The `adze.doctor.v1` JSON report contains a `summary`, `exit_code` and
+`checks`. Each check has an `id`, `status`, `message` and `next_action`.
+A completed report returns 0 when all four checks pass, 1 for a known
+blocker and 2 for incomplete checks or an internal error.
+See [Troubleshooting](../guide/troubleshooting.md) for missing lockfiles,
+workspace selection and what to share in a bug report.
 
 ### `build`
 
@@ -374,6 +398,8 @@ build/runner failures and other operational errors produce nonzero exits.
 The CLI does not implement a stable numeric taxonomy that assigns distinct
 codes to missing features, invalid arguments and filesystem failures. Do not
 interpret particular nonzero values as those categories.
+
+The [`doctor` report](#doctor) has its own setup-specific exit codes.
 
 For `parse`, successful command completion can still carry a recovered document
 or diagnostics. Inspect the canonical document metadata and diagnostics for

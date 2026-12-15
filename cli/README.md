@@ -38,6 +38,15 @@ adze build . --output path/to/artifacts
 ### Inspecting a project
 
 Run `adze doctor --path <directory-or-Cargo.toml>` to check local setup.
+The project row shows the selected package name when it contains up to 64
+ASCII letters, digits, hyphens or underscores. Other names and full paths
+are omitted. Select a member package when the workspace root has no package.
+
+A fresh starter has no `Cargo.lock` until Cargo resolves its dependencies.
+In a new starter, run `cargo generate-lockfile` or the first `cargo test`,
+then repeat the same doctor command. These separate Cargo commands can
+access the network. Restore a tracked lockfile if one is missing.
+
 On Linux and Windows, the CLI runs the Rust and Cargo version probes in
 the selected project with toolchain auto-install disabled. Each probe
 has a five-second limit and bounded output. Doctor checks compiler
