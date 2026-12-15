@@ -9,6 +9,7 @@ use walkdir::WalkDir;
 mod doctor;
 mod doctor_report;
 mod grammar_analysis;
+mod grammar_docs;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -99,11 +100,11 @@ pub(crate) enum Commands {
         update: bool,
     },
 
-    /// Generate grammar documentation
+    /// Render Markdown for validated Adze grammar modules
     Doc {
-        /// Path to grammar file
+        /// Rust grammar file or crate entry point (for example, src/lib.rs)
         grammar: PathBuf,
-        /// Output file (defaults to stdout)
+        /// Markdown file (creates parent directories, defaults to stdout)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -259,7 +260,7 @@ fn run_cli() -> Result<()> {
             symbol,
         } => parse_file(&grammar, &input, format, dynamic, &symbol)?,
         Commands::Test { path, update } => test_grammar(&path, update)?,
-        Commands::Doc { grammar, output } => generate_docs(&grammar, output)?,
+        Commands::Doc { grammar, output } => grammar_docs::generate(&grammar, output)?,
         Commands::Check { grammar } => check_grammar(&grammar)?,
         Commands::Stats { grammar } => show_stats(&grammar)?,
         Commands::Version => print_version(),
@@ -1860,46 +1861,6 @@ fn test_grammar(path: &Path, update: bool) -> Result<()> {
         println!("{} All tests passed!", "✅".green());
     } else {
         anyhow::bail!("Tests failed");
-    }
-
-    Ok(())
-}
-
-fn generate_docs(grammar: &Path, output: Option<PathBuf>) -> Result<()> {
-    println!("{} Generating documentation...", "📚".blue());
-
-    // Validate before any write so invalid or non-grammar input exits
-    // nonzero and an existing output file is preserved untouched.
-    analyze_grammar_file(grammar, false)?;
-
-    if let Some(output_path) = &output
-        && output_path.exists()
-        && fs::canonicalize(output_path).ok() == fs::canonicalize(grammar).ok()
-    {
-        anyhow::bail!(
-            "refusing to write documentation to {}: it is the grammar file itself, which was preserved",
-            output_path.display()
-        );
-    }
-
-    let content = fs::read_to_string(grammar)?;
-
-    // Simple doc generation - extract doc comments
-    let mut docs = String::from("# Grammar Documentation\n\n");
-
-    for line in content.lines() {
-        let line = line.trim_start();
-        if line.starts_with("///") {
-            docs.push_str(line.trim_start_matches("///").trim());
-            docs.push('\n');
-        }
-    }
-
-    if let Some(output) = output {
-        fs::write(output, docs)?;
-        println!("{} Documentation written to file", "✅".green());
-    } else {
-        println!("{}", docs);
     }
 
     Ok(())

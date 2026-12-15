@@ -113,6 +113,23 @@ directory and subdirectories. Saving a sibling module or replacing a
 source file triggers a rebuild. Reading source and writing generated
 parser modules leave the watcher idle.
 
+### Documenting a grammar
+
+Put `///` comments on the grammar module, types and fields. In a starter
+project, use either command to read them as Markdown.
+
+```bash
+adze doc src/grammar.rs
+adze doc src/lib.rs --output docs/grammar.md
+```
+
+The first command prints Markdown to stdout. The second follows the
+modules in `src/lib.rs` and creates the `docs` directory if needed. Use a
+separate file for the output. Invalid or missing modules stop generation
+before the command replaces existing documentation.
+
+### Parsing input
+
 Static `adze parse` output is still advisory. The default `tree`, `json`,
 `sexp`, `dot`, and document projection modes compile a temporary
 single-grammar runner, call the generated `parse_document()` helper, and

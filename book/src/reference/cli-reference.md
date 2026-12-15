@@ -239,33 +239,35 @@ adze test
 adze test --update
 ```
 
-Uses `cargo test` internally with `insta` snapshot testing.
+This runs `cargo test` in the selected project. If the project uses `insta`,
+`--update` sets `INSTA_UPDATE=always` for that test run.
 
 ### `doc`
 
-Generate documentation from grammar files.
+Use `adze doc <GRAMMAR> [-o <FILE>]` to render Markdown from Rust doc
+comments on an Adze grammar and its items. From a generated project you can pass either the grammar file or the crate
+entry point. These two commands document the same starter grammar.
 
-**Usage:**
 ```bash
-adze doc <GRAMMAR> [OPTIONS]
-```
-
-**Arguments:**
-- `<GRAMMAR>` - Path to grammar file
-
-**Options:**
-- `--output, -o <FILE>` - Output file (default: stdout)
-
-**Example:**
-```bash
-# Output to console
 adze doc src/grammar.rs
-
-# Save to file
-adze doc src/grammar.rs --output docs/grammar.md
+adze doc src/lib.rs --output docs/grammar.md
 ```
 
-Extracts documentation from `///` comments in grammar files.
+Without `--output` the command writes Markdown alone to standard output.
+For a project with several grammars, each gets a heading. Use `///` above
+the grammar module, types, variants and fields. Blank lines and Markdown
+indentation are preserved. Literal `#[doc = "..."]` attributes also work.
+Module lookup follows the parser generator. It handles the starter's
+`#[path = "grammar.rs"]` in `src/lib.rs`. Some nested `#[path]` declarations
+resolve differently from rustc. If the reported location is wrong, pass the
+grammar file directly. Macros such as `include_str!` in doc attributes
+are not evaluated.
+
+`--output` (or `-o`) creates missing parent directories. Choose a separate
+Markdown file. The command refuses to replace any source file it read,
+a hard link to a source, a symbolic link or a read-only file. If a module
+is missing or invalid, fix the reported file and run the command again.
+The previous documentation stays in place.
 
 ### `check`
 

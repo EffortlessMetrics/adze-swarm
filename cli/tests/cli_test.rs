@@ -1201,6 +1201,254 @@ pub mod grammar {
 }
 
 #[test]
+fn test_doc_from_starter_entry_matches_the_grammar_and_creates_parent_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    cargo_bin_cmd!("adze")
+        .current_dir(temp.path())
+        .args(["init", "calc"])
+        .assert()
+        .success();
+    let project = temp.path().join("calc");
+    let stdout = |path| {
+        cargo_bin_cmd!("adze")
+            .current_dir(&project)
+            .args(["doc", path])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let direct = stdout("src/grammar.rs");
+    assert_eq!(stdout("src/lib.rs"), direct);
+    assert!(direct.starts_with(b"# Grammar Documentation\n\n"));
+    assert!(String::from_utf8_lossy(&direct).contains("Arithmetic expression grammar."));
+    let output = project.join("new docs/grammar.md");
+    for _ in 0..2 {
+        cargo_bin_cmd!("adze")
+            .current_dir(&project)
+            .args(["doc", "src/lib.rs", "--output", "new docs/grammar.md"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Documentation written"));
+        assert_eq!(std::fs::read(&output).unwrap(), direct);
+    }
+}
+
+const DOC_GRAMMAR: &str = r##"
+/// Product IDs.
+#[adze::grammar("product")]
+pub mod codes {
+    #[doc = "The order number."]
+    #[adze::language]
+    pub struct Id {
+        /// Keep zeros.
+        ///
+        ///     00017
+        #[doc = "    12345"]
+        #[adze::leaf(pattern = r"\d+", text = true)]
+        pub number: String,
+    }
+}
+"##;
+
+#[test]
+fn test_doc_walks_only_grammar_docs_and_preserves_indentation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    std::fs::write(&root, format!(
+        "/// Unrelated\npub fn helper() {{}}\nconst RAW: &str = \"\n/// Plain text\n\";\nmod api {{\n{DOC_GRAMMAR}\n}}\n"
+    )).unwrap();
+    cargo_bin_cmd!("adze").arg("doc").arg(root).assert().success().stdout(
+        "# Grammar Documentation\n\nProduct IDs.\nThe order number.\nKeep zeros.\n\n    00017\n    12345\n"
+    );
+}
+
+#[test]
+fn test_doc_groups_multiple_grammars_and_explains_undocumented_ones() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    let plain = r#"#[adze::grammar("score")]
+        pub mod points {
+            #[adze::language]
+            pub struct Score {
+                #[adze::leaf(pattern = r"\d+", text = true)]
+                pub value: String,
+            }
+        }
+    "#;
+    std::fs::write(&root, format!("{DOC_GRAMMAR}\n{plain}")).unwrap();
+    let doc = cargo_bin_cmd!("adze")
+        .arg("doc")
+        .arg(&root)
+        .assert()
+        .success();
+    let text = std::str::from_utf8(&doc.get_output().stdout).unwrap();
+    assert!(text.contains("## `product`\n\nProduct IDs."));
+    assert!(text.contains("## `score`\n\n"));
+    assert_eq!(text.matches("Keep zeros.").count(), 1);
+    std::fs::write(&root, plain).unwrap();
+    cargo_bin_cmd!("adze")
+        .arg("doc")
+        .arg(&root)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("## `score`"))
+        .stdout(predicate::str::contains("///"));
+}
+
+#[test]
+fn test_doc_refuses_a_loaded_source_file_and_its_hard_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    let source = temp.path().join("with space.rs");
+    let link = temp.path().join("alias.md");
+    std::fs::write(&root, "#[path = \"with space.rs\"]\nmod inner;\n").unwrap();
+    std::fs::write(&source, DOC_GRAMMAR).unwrap();
+    std::fs::hard_link(&source, &link).unwrap();
+    for target in [&source, &link] {
+        cargo_bin_cmd!("adze")
+            .arg("doc")
+            .arg(&root)
+            .arg("-o")
+            .arg(target)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("preserved"));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), DOC_GRAMMAR);
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), DOC_GRAMMAR);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_doc_preserves_symlinked_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("grammar.rs");
+    let link = temp.path().join("alias.md");
+    std::fs::write(&source, DOC_GRAMMAR).unwrap();
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    cargo_bin_cmd!("adze")
+        .arg("doc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&link)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("preserved"));
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), DOC_GRAMMAR);
+}
+
+#[test]
+fn test_doc_preserves_output_on_incomplete_module_expansion() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    let output = temp.path().join("grammar.md");
+    std::fs::write(&root, format!("{DOC_GRAMMAR}\nmod missing;")).unwrap();
+    std::fs::write(&output, "existing docs\n").unwrap();
+    cargo_bin_cmd!("adze")
+        .arg("doc")
+        .arg(&root)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("missing"));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "existing docs\n");
+}
+
+#[test]
+fn test_doc_names_a_broken_import_without_creating_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    let dest = temp.path().join("docs");
+    std::fs::write(&root, "mod checkout;").unwrap();
+    std::fs::write(temp.path().join("checkout.rs"), "mod incomplete {").unwrap();
+    cargo_bin_cmd!("adze")
+        .arg("doc")
+        .arg(root)
+        .arg("-o")
+        .arg(dest.join("grammar.md"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("checkout.rs"));
+    assert!(!dest.exists());
+}
+
+#[test]
+fn test_doc_replaces_only_regular_writable_outputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    std::fs::write(&root, DOC_GRAMMAR).unwrap();
+    let dest = temp.path().join("guide.md");
+    std::fs::write(&dest, "original").unwrap();
+    let original = dest.metadata().unwrap().permissions();
+    let mut locked = original.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&dest, locked).unwrap();
+    for path in [dest.as_path(), temp.path()] {
+        cargo_bin_cmd!("adze")
+            .arg("doc")
+            .arg(&root)
+            .arg("-o")
+            .arg(path)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("preserved"));
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "original");
+    }
+    std::fs::set_permissions(&dest, original.clone()).unwrap();
+    cargo_bin_cmd!("adze")
+        .current_dir(temp.path())
+        .args(["doc", "lib.rs", "-o", "guide.md"])
+        .assert()
+        .success();
+    assert_eq!(dest.metadata().unwrap().permissions(), original);
+    assert!(
+        std::fs::read_to_string(&dest)
+            .unwrap()
+            .contains("Product IDs.")
+    );
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_doc_replacement_respects_the_callers_actual_write_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("lib.rs");
+    std::fs::write(&root, DOC_GRAMMAR).unwrap();
+    let dest = temp.path().join("guide.md");
+    for mode in [0o464, 0o200] {
+        std::fs::write(&dest, "existing documentation").unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode)).unwrap();
+        // Privileged test users can still write 0464. Compare with an
+        // actual non-truncating open, not the presence of any write bit.
+        let writable = std::fs::OpenOptions::new().write(true).open(&dest).is_ok();
+        let result = cargo_bin_cmd!("adze")
+            .arg("doc")
+            .arg(&root)
+            .arg("-o")
+            .arg(&dest)
+            .assert();
+        assert_eq!(dest.metadata().unwrap().permissions().mode() & 0o777, mode);
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let contents = std::fs::read_to_string(&dest).unwrap();
+        if writable {
+            result.success();
+            assert!(contents.contains("Product IDs."));
+        } else {
+            result
+                .failure()
+                .stderr(predicate::str::contains("preserved"));
+            assert_eq!(contents, "existing documentation");
+        }
+    }
+}
+
+#[test]
 fn test_parse_static_tree_mode_emits_document_backed_tree() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project_name = "parsetree";
