@@ -1,0 +1,96 @@
+"""Fast refusal controls for the local starter rehearsal. No build or install."""
+
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+
+proof = runpy.run_path(str(Path(__file__).with_name("check-installed-starter.py")))
+
+
+class StarterTests(unittest.TestCase):
+    def test_only_three_exact_generated_passes_count(self):
+        tests = proof["GENERATED"]
+        lines = ["running 3 tests", *(f"test {name} ... ok" for name in reversed(tests)),
+                 "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"]
+        data = "\r\n".join(lines)
+        proof["expected_tests"](data.encode(), tests)
+        for wrong in [
+            data.replace(lines[2], lines[1]),
+            data.replace("0 ignored", "1 ignored"),
+            data.replace("0 filtered", "1 filtered"),
+            data.replace(lines[2], ""),
+            data + "\n" + data,
+            data.replace(lines[-1], ""),
+        ]:
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                proof["expected_tests"](wrong.encode(), tests)
+
+    def test_invalid_parse_cannot_emit_a_value_or_point_at_the_wrong_token(self):
+        parse = proof["expected_parse"]
+        error = b"unexpected token @ (bytes 4..5)\r\n1 + @\r\n    ^\r\n"
+        parse("1 + @", b"", error, None)
+        for stdout, stderr in [
+            (b"Number(1)", error),
+            (b"", error.replace(b"4..5", b"0..1")),
+            (b"", error.replace(b"    ^", b"^")),
+            (b"", b"cargo failed"),
+        ]:
+            with self.subTest(stderr=stderr), self.assertRaises(ValueError):
+                parse("1 + @", stdout, stderr, None)
+        with self.assertRaises(ValueError):
+            parse("9 ~ 2", proof["PRECEDENCE"], b"", proof["SUBTRACTION"])
+
+    def test_unrelated_build_errors_do_not_count_as_the_expected_break(self):
+        header = "error: failed to run custom build command for `calc v0.1.0 (/tmp/calc)`"
+        cause = "    Caused by: Symbol 'MissingOperand880' referenced in 'Expr' not found"
+        check = proof["expected_break"]
+        check(f"{header}\n{cause}\n".encode())
+        for wrong in [
+            f"error: failed to download adze\n{cause}",
+            f"{header}\n{cause}\nerror: unrelated failure",
+            f"{header}\n{cause.replace('Expr', 'Policy')}",
+            f"{header}\n{cause.replace('MissingOperand880', 'OtherType')}",
+        ]:
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                check(wrong.encode())
+
+    def test_lock_requires_the_selected_package_directory_and_checksum(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            vendor = root / "vendor"
+            runtime = vendor / "adze-0.10.0"
+            runtime.mkdir(parents=True)
+            for folder in [root, runtime]:
+                (folder / "Cargo.toml").touch()
+            lock = root / "Cargo.lock"
+            lock.write_text(f'[[package]]\nname="adze"\nsource="{proof["CRATES_IO"]}"\nchecksum="original"\n', encoding="utf-8")
+            selected = {"adze": (runtime, "original"), "adze-cli": (None, None)}
+            dep = {"name": "adze", "id": "runtime", "source": proof["CRATES_IO"],
+                   "manifest_path": str(runtime / "Cargo.toml")}
+            metadata = {"resolve": {"root": "project"}, "workspace_members": ["project"],
+                        "packages": [{"id": "project", "source": None,
+                                      "manifest_path": str(root / "Cargo.toml")}, dep]}
+            check = proof["check_lock"]
+            check(root, metadata, vendor, selected)
+            for changed in [
+                {**dep, "source": None},
+                {**dep, "source": "registry+unexpected"},
+                {**dep, "manifest_path": str(root / "Cargo.toml")},
+                {**dep, "name": "unrelated"},
+            ]:
+                metadata["packages"][1] = changed
+                with self.subTest(changed=changed), self.assertRaises(ValueError):
+                    check(root, metadata, vendor, selected)
+            metadata["packages"][1] = dep
+            with self.assertRaises(ValueError):
+                check(root, {**metadata, "packages": [dep]}, vendor, selected)
+            with self.assertRaises(ValueError):
+                check(root, {**metadata, "packages": [*metadata["packages"], dep]}, vendor, selected)
+            selected["adze"] = (runtime, "changed")
+            with self.assertRaises(ValueError):
+                check(root, metadata, vendor, selected)
+
+
+if __name__ == "__main__":
+    unittest.main()

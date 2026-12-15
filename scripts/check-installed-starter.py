@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Rehearse #880 against a local Cargo directory source, outside the checkout.
+
+This uses the packaged CLI and libraries, an isolated offline Cargo home and a
+fresh consumer target. It never publishes or changes a release qualification.
+The production registry harness owns archive, install and command provenance.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tomllib
+
+REPO = Path(__file__).resolve().parent.parent
+FIXTURE = REPO / "scripts/fixtures/package-starter/consumer.rs"
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+GENERATED = (
+    "test_bad_input_reports_diagnostics",
+    "test_generated_parser_respects_precedence",
+    "test_parse_document_exposes_recovered_document",
+)
+CONSUMER = (
+    "clean_typed_value_and_document_agree",
+    "invalid_and_recovered_syntax_do_not_return_a_prefix",
+    "overflow_is_a_conversion_error_on_a_clean_tree",
+)
+PRECEDENCE = b"Add(Number(1), (), Mul(Number(2), (), Number(3)))\n"
+SUBTRACTION = b"Sub(Number(9), (), Number(2))\n"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def fingerprint(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def expected_tests(stdout, tests):
+    rows = [line for line in stdout.decode("utf-8").splitlines() if line]
+    count = len(tests)
+    require(len(rows) == count + 2 and rows[0] == f"running {count} tests",
+            f"expected one run of {count} tests")
+    require(sorted(rows[1:-1]) == sorted(f"test {name} ... ok" for name in tests),
+            "missing, duplicate or unexpected test result")
+    require(re.fullmatch(
+        rf"test result: ok\. {count} passed; 0 failed; 0 ignored; 0 measured; "
+        r"0 filtered out; finished in [0-9]+(?:\.[0-9]+)?s", rows[-1]),
+        "incomplete test summary")
+
+
+def expected_break(stderr):
+    """Accept the missing type only, never a general Cargo failure."""
+    lines = stderr.decode("utf-8").splitlines()
+    errors = [line for line in lines if line.startswith(("error:", "error["))]
+    if len(errors) == 1 and re.fullmatch(
+        r"error: failed to run custom build command for `calc v0\.1\.0 \(.+\)`", errors[0]
+    ):
+        rest = lines[lines.index(errors[0]) + 1:]
+        require(any(line.strip() == "Caused by: Symbol 'MissingOperand880' referenced in 'Expr' not found"
+                    for line in rest), "generator did not identify the missing operand")
+        return
+    require(errors == [
+        "error[E0412]: cannot find type `MissingOperand880` in this scope",
+        "error: could not compile `calc` (lib) due to 1 previous error",
+    ] and any(re.fullmatch(r"\s*--> src[/\\]grammar.rs:\d+:\d+", line) for line in lines),
+        "expected a single missing operand diagnostic in src/grammar.rs")
+
+
+def expected_parse(source, stdout, stderr, expected):
+    if expected is not None:
+        require(stdout.replace(b"\r\n", b"\n") == expected, f"unexpected value for {source!r}")
+        return
+    messages = stderr.decode("utf-8").splitlines()
+    offset = 4 if source == "1 + @" else 2
+    require(not stdout and len(messages) >= 3 and f"(bytes {offset}..{offset + 1})" in messages[0]
+            and messages[1] == source and messages[2] == " " * offset + "^",
+            f"missing diagnostic at the rejected input in {source!r}")
+
+
+def grammar_edits(original):
+    anchor = b'        #[adze::prec_left(2)]'
+    require(original.count(anchor) == 1, "starter multiplication anchor changed")
+    addition = (b'        #[adze::prec_left(1)]\n'
+                b'        Sub(Box<Expr>, #[adze::leaf(text = "-")] (), Box<Expr>),\n\n')
+
+    def insert(variant):
+        return original.replace(anchor, variant + anchor, 1)
+
+    return (
+        insert(addition),
+        insert(addition.replace(b"Box<Expr>", b"Box<MissingOperand880>", 1)),
+        insert(addition.replace(b'text = "-"', b'pattern = "[-~]"')),
+    )
+
+
+def check_lock(project, metadata, vendor, packages):
+    lock = tomllib.loads((project / "Cargo.lock").read_text("utf-8"))
+    root = metadata["resolve"]["root"]
+    require(root and metadata["workspace_members"] == [root]
+            and sum(p["id"] == root for p in metadata["packages"]) == 1,
+            "expected exactly one starter root")
+    observed = {}
+    for package in metadata["packages"]:
+        manifest = Path(package["manifest_path"]).resolve(strict=True)
+        if package["id"] == root:
+            require(package["source"] is None and manifest == project / "Cargo.toml",
+                    "wrong project root")
+            continue
+        require(package["source"] == CRATES_IO and manifest.is_relative_to(vendor),
+                f"package outside the offline source: {manifest}")
+        name = package["name"]
+        if name in packages:
+            require(name not in observed and manifest == packages[name][0] / "Cargo.toml",
+                    f"wrong or duplicate selected dependency: {name}")
+            observed[name] = packages[name][1]
+    require(observed.keys() == packages.keys() - {"adze-cli"}, "incomplete selected dependency set")
+    rows = [p for p in lock["package"] if p["name"] in packages]
+    require(len(rows) == len(observed) and all(p.get("source") == CRATES_IO for p in rows)
+            and {p["name"]: p.get("checksum") for p in rows} == observed,
+            "Cargo.lock checksums disagree with the selected packages")
+
+
+def check_packages(vendor, candidate, version):
+    graph = tomllib.loads((REPO / "policy/release-graph.toml").read_text("utf-8"))
+    packages = {}
+    names = graph["ordered_crates"]
+    require(names and len(set(names)) == len(names), "unexpected release graph")
+    for name in names:
+        folder = vendor / f"{name}-{version}"
+        require(folder.is_dir() and not folder.is_symlink(), f"missing {folder}")
+        vcs = json.loads((folder / ".cargo_vcs_info.json").read_bytes())["git"]
+        require(vcs["sha1"] == candidate and not vcs.get("dirty"), f"wrong revision in {name}")
+        manifest = tomllib.loads((folder / "Cargo.toml").read_text("utf-8"))
+        require((manifest["package"]["name"], manifest["package"]["version"]) == (name, version),
+                f"wrong package identity in {folder}")
+        require(not {"patch", "replace"}.intersection(manifest), f"overrides in {name}")
+        for block in [manifest, *manifest.get("target", {}).values()]:
+            for table in ("dependencies", "build-dependencies", "dev-dependencies"):
+                for dep, spec in block.get(table, {}).items():
+                    if isinstance(spec, dict):
+                        require(not {"workspace", "path", "git", "registry"}.intersection(spec),
+                                f"non-registry edge from {name} to {dep}")
+                        if spec.get("package", dep) in names:
+                            require(spec.get("version") == version, f"wrong {name} to {dep} version")
+        checksums = json.loads((folder / ".cargo-checksum.json").read_bytes())
+        require(re.fullmatch("[a-f0-9]{64}", checksums["package"]), f"missing checksum for {name}")
+        members = {file.relative_to(folder).as_posix() for file in folder.rglob("*") if file.is_file()}
+        require({"Cargo.toml", "Cargo.toml.orig", ".cargo_vcs_info.json"} <= members
+                and members == set(checksums["files"]) | {".cargo-checksum.json"},
+                f"incomplete file inventory for {name}")
+        for relative, expected in checksums["files"].items():
+            file = (folder / relative).resolve(strict=True)
+            require(file.is_relative_to(folder) and fingerprint(file) == expected,
+                    f"changed package member {name}/{relative}")
+        packages[name] = (folder, checksums["package"])
+    for folder in vendor.iterdir():
+        if folder.is_dir() and folder.name.startswith("adze") and folder.name not in {
+                path.name for path, _ in packages.values()}:
+            other = tomllib.loads((folder / "Cargo.toml").read_text("utf-8"))
+            require(other["package"]["name"] not in packages, f"competing candidate in {folder}")
+    return packages
+
+
+def run(args):
+    vendor = args.vendor.resolve(strict=True)
+    out = args.output.resolve()
+    require(not out.is_relative_to(REPO) and not vendor.is_relative_to(REPO),
+            "vendor and output must be outside the checkout")
+    require(not out.is_relative_to(vendor), "output must be separate from vendor")
+    require(re.fullmatch("[0-9a-f]{40}", args.candidate), "supply the complete packaged commit")
+    version = tomllib.loads((REPO / "cli/Cargo.toml").read_text("utf-8"))["package"]["version"]
+    packages = check_packages(vendor, args.candidate, version)
+    out.mkdir()
+    home = out / "cargo-home"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        '[net]\noffline = true\n[source.crates-io]\nreplace-with = "local-packages"\n'
+        '[source.local-packages]\ndirectory = ' + json.dumps(str(vendor), ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO_", "RUSTC", "RUSTFLAGS"))}
+    toolchain = tomllib.loads((REPO / "rust-toolchain.toml").read_text("utf-8"))["toolchain"]["channel"]
+    env.update(CARGO_HOME=str(home), CARGO_NET_OFFLINE="true", CARGO_BUILD_JOBS="1",
+               CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0",
+               CARGO_INCREMENTAL="0", RUSTUP_TOOLCHAIN=toolchain, CARGO_TERM_COLOR="never")
+    target = out / "target"
+    parent = out / "starter λ"
+    parent.mkdir()
+    project = parent / "calc"
+    receipt = {"candidate": args.candidate, "version": version, "package_first_qualified": False,
+               "packages": {name: checksum for name, (_, checksum) in packages.items()},
+               "commands": [], "consumer_fixture": fingerprint(FIXTURE),
+               "driver": fingerprint(Path(__file__)), "platform": sys.platform}
+    files = {}
+
+    def command(label, argv, status=0, cwd=project):
+        print(f"[{label}] {subprocess.list2cmdline(argv)}", flush=True)
+        folder = out / label
+        folder.mkdir()
+        stdout = folder / "stdout.bin"
+        stderr = folder / "stderr.bin"
+        with stdout.open("xb") as output, stderr.open("xb") as errors:
+            result = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=errors, timeout=900, check=False)
+        receipt["commands"].append(dict(label=label, argv=argv, cwd=str(cwd), status=result.returncode,
+                                        stdout=fingerprint(stdout), stderr=fingerprint(stderr)))
+        (folder / "command.json").write_text(json.dumps(receipt["commands"][-1], indent=2), "utf-8")
+        require(result.returncode == status, f"{label}: exit {result.returncode}, expected {status}. See {folder}")
+        require(max(stdout.stat().st_size, stderr.stat().st_size) <= 16 * 1024 * 1024,
+                f"unexpectedly large output in {folder}")
+        for file, original in files.items():
+            require(file.read_bytes() == original, f"{label} changed {file}")
+        return stdout.read_bytes(), stderr.read_bytes()
+
+    def cargo(label, verb, *rest, status=0):
+        return command(label, ["cargo", verb, "--locked", "--offline", "--quiet", *rest], status)
+
+    def tests(label, suite, cases):
+        stdout, _ = cargo(label, "test", "--test", suite, "--", "--test-threads=1", "--format", "pretty")
+        expected_tests(stdout, cases)
+
+    def parse(label, source, expected):
+        stdout, stderr = cargo(label, "run", "--example", "parse", "--", source,
+                               status=1 if expected is None else 0)
+        expected_parse(source, stdout, stderr, expected)
+
+    for program in ("rustc", "cargo"):
+        identity, _ = command(program, [program, "-vV"], cwd=out)
+        require(identity.startswith(f"{program} {toolchain} ".encode()), f"unexpected {program}")
+        receipt[program] = identity.decode()
+    env["CARGO_TARGET_DIR"] = str(out / "install-target")
+    install = out / "install"
+    command("install-cli", ["cargo", "install", "--offline", "--debug", "--root", str(install),
+                           "--version", "=" + version, "--bin", "adze", "adze-cli"], cwd=out)
+    binary = install / "bin" / ("adze.exe" if os.name == "nt" else "adze")
+    receipt["installed_cli"] = fingerprint(binary)
+    env["CARGO_TARGET_DIR"] = str(target)
+    command("init", [str(binary), "init", "calc", "--output", str(parent)], cwd=parent)
+    files.update({file: file.read_bytes() for file in project.rglob("*") if file.is_file()})
+    manifest = tomllib.loads(files[project / "Cargo.toml"].decode())
+    require(manifest["dependencies"]["adze"] == {"version": version}
+            and manifest["build-dependencies"]["adze-tool"] == {"version": version}
+            and manifest["workspace"] == {}, "expected the version-only generated starter")
+    readme = project / "README.md"
+    readme.chmod(stat.S_IREAD)
+    target.mkdir()
+    sentinel = target / "same-target.txt"
+    sentinel.write_bytes(b"keep the same target across builds\n")
+    files[sentinel] = sentinel.read_bytes()
+    command("lock", ["cargo", "generate-lockfile", "--offline"])
+    lock = project / "Cargo.lock"
+    files[lock] = lock.read_bytes()
+    receipt["starter_lock"] = fingerprint(lock)
+    metadata, _ = cargo("dependencies", "metadata", "--format-version", "1")
+    check_lock(project, json.loads(metadata), vendor, packages)
+    tests("generated", "parse", GENERATED)
+    parse("precedence", "1 + 2 * 3", PRECEDENCE)
+    parse("invalid", "1 + @", None)
+    test = project / "tests/consumer.rs"
+    with test.open("xb") as stream:
+        stream.write(FIXTURE.read_bytes())
+    files[test] = test.read_bytes()
+    tests("public-api", "consumer", CONSUMER)
+    parse("baseline", "9 - 2", None)
+    grammar = project / "src/grammar.rs"
+    (out / "original.rs").write_bytes(files[grammar])
+    extension, broken, repair = grammar_edits(files[grammar])
+    for label, source in [("extend", extension), ("break", broken), ("repair", repair)]:
+        grammar.write_bytes(source)
+        files[grammar] = source
+        (out / f"{label}.rs").write_bytes(source)
+        stdout, stderr = cargo(label, "build", "--example", "parse", status=101 if label == "break" else 0)
+        if label == "break":
+            require(not stdout, "unexpected build output on failure")
+            expected_break(stderr)
+        elif label == "extend":
+            parse("subtraction", "9 - 2", SUBTRACTION)
+            parse("alias-before", "9 ~ 2", None)
+        else:
+            parse("alias-after", "9 ~ 2", SUBTRACTION)
+            parse("subtraction-after", "9 - 2", SUBTRACTION)
+    tests("regression", "parse", GENERATED)
+    tests("public-api-after", "consumer", CONSUMER)
+    require(not readme.stat().st_mode & stat.S_IWRITE, "read-only README changed")
+    require(fingerprint(binary) == receipt["installed_cli"], "installed image changed")
+    receipt["grammar"] = {phase: fingerprint(out / f"{phase}.rs")
+                          for phase in ("original", "extend", "break", "repair")}
+    (out / "rehearsal.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(f"Offline starter rehearsal passed. See {out / 'rehearsal.json'}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vendor", required=True, type=Path, help="versioned Cargo directory source")
+    parser.add_argument("--candidate", required=True, help="full source commit of the packaged crates")
+    parser.add_argument("--output", required=True, type=Path, help="new directory outside the repository")
+    try:
+        run(parser.parse_args())
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"Starter rehearsal failed: {error}")
