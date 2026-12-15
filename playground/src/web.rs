@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -176,12 +176,13 @@ async fn export_handler(
 
 async fn import_handler(
     State(session): State<SharedSession>,
-    Json(data): Json<Value>,
+    // Keep duplicate fields intact so the same suite is rejected in both interfaces.
+    Json(data): Json<Box<RawValue>>,
 ) -> Result<Json<Value>, ApiError> {
     session
         .lock()
         .await
-        .import(&data.to_string())
+        .import(data.get())
         .map_err(bad_request)?;
     Ok(Json(json!({ "success": true })))
 }

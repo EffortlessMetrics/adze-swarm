@@ -107,6 +107,10 @@ fn diagnostics_distinguish_utf8_eof_and_value_errors() {
     let parser = PlaygroundSession::arithmetic();
     for (input, outcome, offset, length, line, column) in [
         ("1 +\n🍋", "failed", 4, 4, 2, 1),
+        ("1+\r🍋", "failed", 3, 4, 1, 4),
+        ("1+\r2147483648", "complete", 3, 10, 1, 4),
+        ("1+\r\n🍋", "failed", 4, 4, 2, 1),
+        ("1+\r\n2147483648", "complete", 4, 10, 2, 1),
         ("1 +", "failed", 3, 0, 1, 4),
         ("", "failed", 0, 0, 1, 1),
         ("2 + 2147483648", "complete", 4, 10, 1, 5),

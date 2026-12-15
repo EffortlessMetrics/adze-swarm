@@ -49,6 +49,8 @@ cargo run --locked -p adze-playground -- web --tests cases.json --port 0
 - The local inspector accepts up to 100 cases, 4,096 UTF-8 bytes per
   expression and 64 operators per expression. Import replaces the current
   suite only after validation. Exported sessions must use the same grammar.
+  Loading a test preserves its original line endings and byte offsets.
+  Editing the expression in the browser converts line endings to LF.
 
 ## Development
 

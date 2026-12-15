@@ -11,7 +11,7 @@ downstream-demo = { path = "../samples/downstream-demo" }
 adze-ir = { path = "../ir" }
 anyhow.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { version = "1.53.3", features = ["full"] }
 axum = "0.6"
 colored = "3.0"

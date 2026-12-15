@@ -10,6 +10,9 @@ const examples = [
 ];
 let result = null;
 let source = "";
+// Textareas convert CR and CRLF to LF. Keep the file input through replay,
+// inspection and resaving, until the user actually edits the text.
+let original = null;
 let offsets = new Map();
 let selected = null;
 let view = "diagram";
@@ -45,7 +48,7 @@ async function request(path, body, method = "POST") {
   const response = await fetch("/api/" + path, body === undefined ? {} : {
     method,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: body instanceof File ? body : JSON.stringify(body),
   });
   const json = response.headers.get("Content-Type")?.includes("application/json");
   const data = json ? await response.json() : await response.text();
@@ -58,22 +61,30 @@ const encoder = new TextEncoder();
 function byteOffsets(text) {
   const map = new Map([[0, 0]]);
   let bytes = 0, units = 0;
+  let previous = "";
   for (const character of text) {
     bytes += encoder.encode(character).length;
-    units += character.length;
+    if (previous !== "\r" || character !== "\n") units += character.length;
     map.set(bytes, units);
+    previous = character;
   }
   return map;
 }
 
 function slice(node) {
-  return source.slice(offsets.get(node.start), offsets.get(node.end));
+  return input.value.slice(offsets.get(node.start), offsets.get(node.end));
 }
 
 function syncEditor() {
   $("highlight").scrollTop = $("lines").scrollTop = input.scrollTop;
   $("highlight").scrollLeft = input.scrollLeft;
-  const before = input.value.slice(0, input.selectionStart);
+  let end = input.selectionStart;
+  if (original !== null) {
+    for (let i = 0; i < end; i++) {
+      if (original[i] === "\r" && original[i + 1] === "\n") { end++; i++; }
+    }
+  }
+  const before = (original ?? input.value).slice(0, end);
   const lines = before.split("\n");
   $("position").textContent = "Ln " + lines.length + ", Byte " + (encoder.encode(lines.at(-1)).length + 1);
 }
@@ -89,7 +100,7 @@ function paint(start, end, problem = false) {
       target.append(part === "+" || part === "*" ? element("b", part) : part);
     }
   }
-  if (start === undefined || end === undefined || source !== text) {
+  if (start === undefined || end === undefined || source !== (original ?? text)) {
     append(mirror, text);
   } else {
     append(mirror, text.slice(0, start));
@@ -269,6 +280,9 @@ function showProblems(errors) {
     const button = element("button");
     button.append(element("strong", `Line ${error.line}, byte ${error.column} · bytes ${error.offset}..${end}`), error.message);
     button.onclick = () => {
+      selected = null;
+      document.querySelectorAll("[data-node]").forEach(node => node.setAttribute("aria-pressed", "false"));
+      $("selection").textContent = "Diagnostic · Bytes " + error.offset + ".." + end;
       input.focus();
       input.setSelectionRange(offsets.get(error.offset), offsets.get(end));
       paint(offsets.get(error.offset), offsets.get(end), true);
@@ -304,7 +318,7 @@ function invalidate(message = "Edited") {
 async function parse() {
   invalidate("Parsing…");
   const token = generation;
-  const submitted = input.value;
+  const submitted = original ?? input.value;
   try {
     if (encoder.encode(submitted).length > 4096) throw new Error("Use at most 4096 UTF-8 bytes per playground expression.");
     const response = await request("parse", { input: submitted });
@@ -332,6 +346,8 @@ async function parse() {
 
 function loadSource(text) {
   input.value = text;
+  original = input.value === text ? null : text;
+  $("line-endings").hidden = original === null;
   input.setSelectionRange(0, 0);
   input.scrollTo(0, 0);
   parse();
@@ -393,6 +409,9 @@ function renderTests(reports) {
 let suiteRequest = 0;
 async function refreshTests(run = false) {
   const token = ++suiteRequest;
+  // Old verdicts do not describe a new run, especially if the server stops.
+  renderTests();
+  testStatus(run ? "Running tests…" : "Loading tests…");
   try {
     const data = await request(run ? "tests" : "export");
     if (token !== suiteRequest) return;
@@ -403,7 +422,11 @@ async function refreshTests(run = false) {
       const message = failed.length ? " · " + failed.map(report => report.test.name + " — " + report.mismatch).join(" · ") : "";
       testStatus(`${data.length - failed.length} passed, ${failed.length} failed${message}`, failed.length > 0);
     } else testStatus("");
-  } catch (error) { testStatus(error.message, true); }
+    return true;
+  } catch (error) {
+    if (token === suiteRequest) testStatus(error.message, true);
+    return false;
+  }
 }
 
 $("save-test").onclick = () => {
@@ -439,10 +462,9 @@ $("file").onchange = async () => {
   $("file").value = "";
   try {
     if (!confirm("Replace the current saved tests with the tests in " + file.name + "?")) return;
-    const data = JSON.parse(await file.text());
-    await request("import", data);
-    await refreshTests();
-    toast("Imported " + saved.length + " tests");
+    // Let the Rust suite reader validate original bytes, including duplicate keys.
+    await request("import", file);
+    if (await refreshTests()) toast("Imported " + saved.length + " tests");
   } catch (error) { testStatus(error.message, true); }
 };
 
@@ -480,6 +502,8 @@ $("live").onchange = () => {
 $("reset-source").onclick = () => loadSource(examples[0][1]);
 $("parse").onclick = parse;
 input.addEventListener("input", () => {
+  original = null;
+  $("line-endings").hidden = true;
   invalidate();
   if ($("live").checked) scheduled = setTimeout(parse, 220);
 });

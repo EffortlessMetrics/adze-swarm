@@ -1,7 +1,7 @@
 //! Views of a single generated arithmetic document. The playground never
 //! evaluates submitted code or compiles grammar source from a request.
 use crate::{ParseError, ParseResult, ParseTiming};
-use adze::document::{AdzeDocument, ParseOutcome};
+use adze::document::{AdzeDocument, DocumentPoint, ParseOutcome};
 use adze::errors::ParseErrorReason;
 use adze::ts_compat::{Language, Tree};
 use anyhow::{Result, bail, ensure};
@@ -111,11 +111,13 @@ pub(crate) fn parse(input: &str) -> Result<ParseResult> {
                             error.display_with_source(input)
                         )
                     }
-                    let start = error.source_span(input.as_bytes()).start;
+                    // Syntax and extraction diagnostics use the same LF-based
+                    // byte columns, including for a lone carriage return.
+                    let start = DocumentPoint::from_byte_offset(input, error.start);
                     errors.push(ParseError {
                         message: error.reason.to_string(),
-                        line: start.line,
-                        column: start.column,
+                        line: start.row as usize + 1,
+                        column: start.column as usize + 1,
                         offset: error.start,
                         length: error.end.saturating_sub(error.start),
                     });

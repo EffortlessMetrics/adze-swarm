@@ -204,3 +204,45 @@ async fn browser_and_command_line_share_the_same_test_verdicts() {
         exported
     );
 }
+
+#[tokio::test]
+async fn duplicate_json_keys_cannot_change_a_saved_expectation() {
+    let app = routes(PlaygroundSession::arithmetic());
+    request(
+        &app,
+        Method::POST,
+        "/api/test",
+        json!({"name":"original","input":"3"}),
+        StatusCode::OK,
+    )
+    .await;
+    for field in [
+        r#""should_pass":false,"should_pass":true"#,
+        r#""should_pass":true,"expected_tree":"(wrong)","expected_tree":null"#,
+    ] {
+        // A Value map would have discarded the first occurrence already.
+        let body = format!(r#"[{{"name":"replacement","input":"3",{field}}}]"#);
+        assert!(PlaygroundSession::arithmetic().import(&body).is_err());
+        let import = Request::post("/api/import")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(import).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let data = to_bytes(response.into_body()).await.unwrap();
+        assert!(
+            std::str::from_utf8(&data)
+                .unwrap()
+                .contains("duplicate field")
+        );
+        let current = request(
+            &app,
+            Method::GET,
+            "/api/export",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(current["test_cases"][0]["name"], "original");
+    }
+}

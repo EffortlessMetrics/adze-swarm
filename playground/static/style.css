@@ -74,6 +74,7 @@ h2 { font-size: 16px; letter-spacing: -.3px; }
 .switch input:focus-visible + span { outline: 3px solid #aaa3ff; outline-offset: 2px; }
 #editor { height: clamp(155px, 20vh, 192px); background: #1c2135; border-radius: 10px; margin: 0 20px; position: relative; overflow: hidden; }
 #editor:focus-within { box-shadow: 0 0 0 3px #d9d3ff; }
+#line-endings { font-size: 13px; padding: 12px 20px 0; color: var(--muted); }
 #input, #highlight, #lines {
   position: absolute; padding: 18px 14px 18px 0; inset: 0 0 35px 47px;
   font: 17px/28px var(--mono); white-space: pre; border: none; overflow: hidden;
@@ -218,3 +219,4 @@ dialog p { padding: 0 22px 15px; color: var(--muted); font-size: 14px; }
 .passed { color: var(--mint); }
 .failed { color: var(--red); }
 #test-status, #save-error, #toast { overflow-wrap: anywhere; }
+#test-status { max-height: 180px; overflow: auto; }
