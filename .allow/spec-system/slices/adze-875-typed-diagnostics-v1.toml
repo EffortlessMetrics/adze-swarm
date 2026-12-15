@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.875.typed-diagnostics.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "Preserve a generated parse failure's token, expectations and source location through typed projection of the selected document."
+non_goals = ["No frozen diagnostic wording, alternate parser selection or recovery policy changes."]
+return_conditions = ["Recheck direct and projected failures on multibyte input and at end of input when error conversion or formatting changes."]
+owned_seams = [
+    "runtime/tests/generated_lr_diagnostic_parity.rs",
+    "runtime/tests/document_parse_agreement.rs",
+    "runtime/tests/native_failure_facts_1030.rs",
+    "runtime/src/diagnostic_format.rs",
+]
+shared_seams = ["runtime/src/document.rs", "runtime/src/lib.rs"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

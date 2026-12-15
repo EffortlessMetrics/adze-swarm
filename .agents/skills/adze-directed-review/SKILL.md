@@ -18,6 +18,12 @@ only for a genuinely missing decision. Report the findings and evidence.
    issue, accepted spec or ADR, diff, current review threads and prior findings.
    Pin the repository, base, exact source head H and any uncommitted delta.
    Identify the affected caller and which files or interfaces other work owns.
+   For a [behavior slice](../../../docs/reference/SPEC_SYSTEM.md#scope-a-change-with-an-implementation-slice),
+   which requirement and generation does it implement? Run
+   `scripts/spec-system.sh explain '<qualified-id>'`. Compare the returned
+   paths to the diff. Does a second change own or share an affected path?
+   Which combined test would reveal a conflict? What still lacks execution
+   evidence even if the graph is clean?
 2. **What would that caller observe before and after?** Give a small input,
    expected output and a nearby case that must stay unchanged. Derive these
    facts independently of the implementation, snapshots and PR description.

@@ -71,6 +71,32 @@ AST-to-CST links are not always one-to-one. Provenance should support exact node
 composite nodes, span-only, synthetic, and ambiguity-selection cases without
 forcing user AST structs to store node IDs.
 
+## Normative Requirements
+
+The typed entry points project failures through their existing result
+types. See the [extraction extension contract](../adr/ADZE-ADR-0008-extract-is-an-open-trait.md)
+and [parser dispatch](../reference/parser-engine-ownership.md).
+This requirement concerns generated paths. A caller's extractor or conversion
+function remains responsible for its own behavior.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "typed-field-projection"
+generation = 1
+status = "accepted"
+statement = "Generated typed CST accessors read field IDs on document edges, preserve occurrence order and handle absent children in recovered syntax without reparsing or inferring a field from the child kind."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "fallible-typed-extraction"
+generation = 1
+status = "accepted"
+statement = "The generated typed parse and document AST entry points return extraction failures to their callers. They must preserve a failed conversion and its source span without invoking the conversion again to obtain diagnostics."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No visitor, rewriter, or typed query API in the first stable slice.
