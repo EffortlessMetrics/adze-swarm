@@ -102,6 +102,12 @@ Format map: `tree` renders the document tree; `json` prints the full
 selected tree; `document-json`/`tree-json`/`diagnostics-json`/`ambiguity-json`
 emit the named projection verbatim. `--format` and `--output` are aliases.
 
+Deeply nested trees can produce large amounts of indentation in pretty JSON.
+On Linux and Windows the generated runner checks the response size before
+allocating the formatted output. If a full tree exceeds the limit, use
+`--output diagnostics-json` or `--output ambiguity-json` to request only
+those details, or try a smaller input.
+
 ## Static runner process limits on Linux
 
 One temporary Cargo-build-and-run invocation may capture up to **64 MiB of
