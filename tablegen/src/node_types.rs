@@ -117,7 +117,7 @@ impl<'a> NodeTypesGenerator<'a> {
         );
 
         // Analyze rule relationships to find choice patterns
-        for (symbol_id, rules) in &self.grammar.rules {
+        for (symbol_id, _rules) in &self.grammar.rules {
             if processed.contains(symbol_id) {
                 continue;
             }
@@ -125,7 +125,7 @@ impl<'a> NodeTypesGenerator<'a> {
             debug_trace!(
                 "Debug: Processing symbol {} with {} rules",
                 symbol_id.0,
-                rules.len()
+                _rules.len()
             );
 
             // Get the rule name

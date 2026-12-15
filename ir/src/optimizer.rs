@@ -91,6 +91,7 @@ impl GrammarOptimizer {
         let mut stats = OptimizationStats::default();
 
         // Check source_file status after each optimization
+        #[cfg(debug_assertions)]
         let check_source_file = |grammar: &Grammar, phase: &str| {
             if let Some(sf_id) = grammar.find_symbol_by_name("source_file") {
                 let has_rules = grammar.rules.contains_key(&sf_id);
@@ -111,27 +112,34 @@ impl GrammarOptimizer {
         // carry inline candidates or protected roots from an earlier call.
         *self = Self::new();
         self.analyze_grammar(grammar);
+        #[cfg(debug_assertions)]
         check_source_file(grammar, "analysis");
 
         // Phase 2: Optimizations
         stats.removed_unused_symbols = self.remove_unused_symbols(grammar);
+        #[cfg(debug_assertions)]
         check_source_file(grammar, "remove_unused_symbols");
 
         stats.inlined_rules = self.inline_simple_rules(grammar, repeat_origins.as_deref_mut());
+        #[cfg(debug_assertions)]
         check_source_file(grammar, "inline_simple_rules");
 
         stats.merged_tokens = self.merge_equivalent_tokens(grammar, repeat_origins.as_deref_mut());
+        #[cfg(debug_assertions)]
         check_source_file(grammar, "merge_equivalent_tokens");
 
         stats.optimized_left_recursion =
             self.optimize_left_recursion(grammar, repeat_origins.as_deref_mut());
+        #[cfg(debug_assertions)]
         check_source_file(grammar, "optimize_left_recursion");
 
         stats.eliminated_unit_rules = self.eliminate_unit_rules(grammar);
+        #[cfg(debug_assertions)]
         check_source_file(grammar, "eliminate_unit_rules");
 
         // Phase 3: Cleanup
         let old_to_new = self.renumber_symbols(grammar);
+        #[cfg(debug_assertions)]
         check_source_file(grammar, "renumber_symbols");
         let mut stored = std::mem::take(&mut grammar.repeat_field_origins);
         retain_consistent_repeat_origins(grammar, &mut stored);

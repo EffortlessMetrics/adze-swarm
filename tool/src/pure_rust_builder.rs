@@ -11,11 +11,6 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
-#[cfg(not(debug_assertions))]
-macro_rules! debug_trace {
-    ($($arg:tt)*) => {};
-}
-
 #[cfg(debug_assertions)]
 macro_rules! debug_trace {
     ($($arg:tt)*) => {
@@ -29,19 +24,9 @@ macro_rules! debug_trace {
     };
 }
 
-#[cfg(not(debug_assertions))]
-fn open_builder_debug_file(_: &str) -> Option<fs::File> {
-    None
-}
-
 #[cfg(debug_assertions)]
 fn open_builder_debug_file(grammar_name: &str) -> Option<fs::File> {
     fs::File::create(std::env::temp_dir().join(format!("adze_debug_{}.log", grammar_name))).ok()
-}
-
-#[cfg(not(debug_assertions))]
-macro_rules! debug_file_writeln {
-    ($dst:expr, $($arg:tt)*) => {};
 }
 
 #[cfg(debug_assertions)]
@@ -163,6 +148,7 @@ fn desugar_pattern_wrappers(grammar: &mut Grammar) -> Result<()> {
 
     // Second pass: Look for existing unit rules that might need desugaring
     // (This handles cases where the wrapper has a rule but it's to an inline pattern)
+    #[cfg(debug_assertions)]
     let mut rules_to_add = Vec::new();
     for (_, rules) in &grammar.rules {
         for rule in rules {
@@ -209,6 +195,7 @@ fn desugar_pattern_wrappers(grammar: &mut Grammar) -> Result<()> {
                 production_id,
             };
             grammar.add_rule(unit_rule);
+            #[cfg(debug_assertions)]
             rules_to_add.push((nt_id, token_id));
         }
     }
@@ -216,6 +203,7 @@ fn desugar_pattern_wrappers(grammar: &mut Grammar) -> Result<()> {
     // Rebuild symbol registry after changes
     let _ = grammar.try_get_or_build_registry()?;
 
+    #[cfg(debug_assertions)]
     if !rules_to_add.is_empty() {
         debug_trace!(
             "Desugaring: Added {} unit rules for pattern wrappers",
@@ -319,14 +307,13 @@ pub fn build_parser_from_json(grammar_json: String, options: BuildOptions) -> Re
 }
 
 fn grammar_from_value(grammar_value: &Value) -> Result<Grammar> {
-    // Extract grammar name from JSON
-    let grammar_name = grammar_value
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-
     // Debug: Print the grammar JSON to understand the extras
-    if grammar_name.contains("arithmetic") {
+    #[cfg(debug_assertions)]
+    if grammar_value
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.contains("arithmetic"))
+    {
         debug_trace!("DEBUG: Arithmetic grammar JSON:");
         debug_trace!("{}", serde_json::to_string_pretty(grammar_value)?);
     }

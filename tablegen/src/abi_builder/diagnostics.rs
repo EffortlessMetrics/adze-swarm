@@ -3,8 +3,7 @@
 //!
 //! These helpers exist solely to keep verbose `debug_trace!` calls out of the
 //! generation orchestrator. They have no effect on the produced TokenStream
-//! and compile to nothing in release builds via the parent's `debug_trace!`
-//! macro.
+//! and are compiled only when debug assertions are enabled.
 
 use super::{AbiLanguageBuilder, LanguageCounts};
 
