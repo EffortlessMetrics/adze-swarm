@@ -95,6 +95,15 @@ fn stable_version(program: &str, stdout: &[u8]) -> Option<Version> {
 }
 
 #[cfg(target_os = "linux")]
+fn supervision_problem(program: &str) -> Finding {
+    problem(
+        Status::Error,
+        format!("{program} --version could not be observed and cleaned up reliably"),
+        "Run 'adze doctor' outside PID 1 with default SIGCHLD handling. Check that Linux allows /proc access, child subreaping, pidfd_open and pidfd_send_signal.",
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn refusal(program: &str, error: anyhow::Error) -> anyhow::Result<Finding> {
     use crate::runner_warden::{WardenError, WardenObservation};
 
@@ -113,10 +122,7 @@ fn refusal(program: &str, error: anyhow::Error) -> anyhow::Result<Finding> {
             (Status::Unknown, "exceeded its post-exit pipe deadline")
         }
         Some(WardenError::Limit(_)) => (Status::Unknown, "exceeded its output limit"),
-        _ => (
-            Status::Error,
-            "could not be observed and cleaned up reliably",
-        ),
+        _ => return Ok(supervision_problem(program)),
     };
     Ok(probe_problem(program, status, message))
 }
@@ -278,11 +284,7 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
             // A version probe should finish its own work. Even a clean
             // leader can leave a process holding files after pipe EOF.
             let Some(receipt) = output.owned_cleanup_receipt() else {
-                return Ok(probe_problem(
-                    program,
-                    Status::Error,
-                    "could not confirm cleanup",
-                ));
+                return Ok(supervision_problem(program));
             };
             if receipt.reaped_descendants() != 0 {
                 return Ok(probe_problem(

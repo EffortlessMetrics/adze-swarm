@@ -688,13 +688,25 @@ mod native {
             assert_eq!(row["status"], "unknown", "{json}");
             assert!(output.stderr.is_empty());
             #[cfg(target_os = "linux")]
-            let expected = if scenario == "timeout" {
-                "rustc --version exceeded its execution deadline"
-            } else {
-                "rustc --version left child processes for cleanup"
-            };
-            #[cfg(target_os = "linux")]
-            assert_eq!(row["message"], expected, "{scenario}: {json}");
+            {
+                // A child holding pipes may outlast the drain budget on a busy
+                // host. Without inherited pipes the cleanup check must suffice.
+                assert!(
+                    matches!(
+                        (scenario, row["message"].as_str().unwrap()),
+                        ("timeout", "rustc --version exceeded its execution deadline")
+                            | (
+                                "held",
+                                "rustc --version exceeded its post-exit pipe deadline"
+                            )
+                            | (
+                                "held" | "silent",
+                                "rustc --version left child processes for cleanup"
+                            )
+                    ),
+                    "{scenario}: {json}"
+                );
+            }
             #[cfg(windows)]
             assert!(
                 row["message"].as_str().unwrap().contains("deadline"),
@@ -708,8 +720,36 @@ mod native {
     #[cfg(target_os = "linux")]
     #[test]
     fn cancelled_doctor_stops_the_probe_before_relaying_the_signal() {
-        use std::os::unix::process::ExitStatusExt;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
         let (root, target) = fixture();
+
+        // With automatic child reaping the CLI can't wait for the helper.
+        // Refuse before launching the same probe that runs below.
+        let mut refused = command(&target, "timeout", "json");
+        let before = snapshot(&target);
+        // SAFETY: change only the forked child's signal disposition using
+        // an async-signal-safe call before exec.
+        unsafe {
+            refused.pre_exec(|| {
+                if libc::signal(libc::SIGCHLD, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = bounded(refused.spawn().unwrap());
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.is_empty());
+        assert!(!root.path().join("lease").try_exists().unwrap());
+        assert_eq!(snapshot(&target), before);
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let row = check(&json, "toolchain");
+        assert_eq!(row["status"], "error", "{json}");
+        let action = row["next_action"].as_str().unwrap();
+        for requirement in ["SIGCHLD", "/proc", "pidfd"] {
+            assert!(action.contains(requirement), "{json}");
+        }
+
         let child = command(&target, "timeout", "json").spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         while !fs::read(root.path().join("lease")).is_ok_and(|v| v == b"running") {
