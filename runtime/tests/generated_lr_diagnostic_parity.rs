@@ -39,6 +39,12 @@ fn assert_diagnostic_views<T: adze::Extract<T>>(
         let error = &errors[index];
         let diagnostic = &document.diagnostics()[index];
         let projected_error = &projected[index];
+        assert_eq!(
+            projected_error.reason.to_string(),
+            error.reason.to_string(),
+            "typed reason should survive document projection at {index} in {source:?}"
+        );
+        assert_eq!(projected_error.to_string(), error.to_string(), "{source:?}");
         for actual in [error, projected_error] {
             assert_eq!(actual.byte_span(), facts.span, "{source:?}, error {index}");
             assert_eq!(actual.expected, facts.expected, "{source:?}, error {index}");

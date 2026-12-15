@@ -1968,25 +1968,26 @@ pub mod errors {
         }
     }
 
-    impl std::fmt::Display for ParseError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl ParseError {
+        pub(crate) fn write_summary(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             let reason = self.reason.to_string();
+            f.write_str(&reason)?;
             if matches!(
                 self.reason,
                 ParseErrorReason::UnexpectedToken(_) | ParseErrorReason::UnexpectedEof
             ) && !self.expected.is_empty()
                 && !reason.contains("expected one of:")
             {
-                write!(
-                    f,
-                    "{reason}, expected one of: {} at bytes {}..{}",
-                    self.expected.join(", "),
-                    self.start,
-                    self.end
-                )
-            } else {
-                write!(f, "{reason} at bytes {}..{}", self.start, self.end)
+                write!(f, ", expected one of: {}", self.expected.join(", "))?;
             }
+            Ok(())
+        }
+    }
+
+    impl std::fmt::Display for ParseError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.write_summary(f)?;
+            write!(f, " at bytes {}..{}", self.start, self.end)
         }
     }
 
