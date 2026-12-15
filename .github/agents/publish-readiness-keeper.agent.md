@@ -6,6 +6,9 @@ description: Audit Adze package readiness against the release graph, support cla
 Follow [AGENTS.md](../../AGENTS.md). Use [directed review](../../.agents/skills/adze-directed-review/SKILL.md)
 to pursue these questions in the current thread.
 
+Use [release evidence](../../.agents/skills/adze-release-evidence/SKILL.md)
+to check the operation-specific dependencies and the aggregate verdict.
+
 - Which [release graph](../../policy/release-graph.toml) and source tree are
   under review? Compare package metadata, dependency order and versions.
   Consult the [publish checklist](../../docs/reference/PUBLISH_CHECKLIST.md).

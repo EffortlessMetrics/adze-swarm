@@ -27,12 +27,23 @@ only for a genuinely missing decision. Report the findings and evidence.
 
 ## Choose questions to pursue
 
+Keep the same reviewer and carry the current input and finding into whichever
+guide helps answer the next question. Use
+[Rust verification](../adze-rust-verification/SKILL.md) for test selection,
+generated artifacts or a local and hosted disagreement. Use
+[release evidence](../adze-release-evidence/SKILL.md) for package journeys.
+Return here with the observation. Neither guide starts a new review.
+
 ### Grammar, generation and runtime
 
 - Which declared start, token boundary, precedence, nullable rule or GLR
   alternative should win? What happens with a competing match, extra or EOF?
 - Does the rule survive expansion, IR, table compression and the generated
   runtime? Do ABI offsets, lengths and ownership still hold at the boundary?
+- Can the actual generator and a consumer reproduce the result? Check the
+  default and explicitly fallible paths when they generate different code.
+  Test width and depth separately. Include conversion, refusal and drop on
+  the smallest reproducing stack.
 - Which typed value, selected node, field and UTF-8 byte range should exist?
   Does `AdzeDocument` preserve those facts in diagnostics, queries and JSON?
   Can a complete parse still fail conversion? Can malformed input look valid?
@@ -44,6 +55,9 @@ only for a genuinely missing decision. Report the findings and evidence.
 - After a grammar edit, does the result change? On an invalid edit, do the
   exit code, diagnostic location and recovery advice agree? Can stale output,
   a preinstalled tool or a workspace dependency conceal failure?
+- Are offsets measured in bytes, characters or terminal cells? Try a wide
+  character before the error, a combining mark within it and EOF after CRLF.
+  Check the rendered marker independently of the stored range.
 
 ### Packages and release
 

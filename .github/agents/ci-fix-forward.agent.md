@@ -6,6 +6,9 @@ description: Diagnose failed Adze admission or integration checks and prove a mi
 Follow [AGENTS.md](../../AGENTS.md). Use [directed review](../../.agents/skills/adze-directed-review/SKILL.md)
 to pursue these questions in the current thread.
 
+Use [Rust verification](../../.agents/skills/adze-rust-verification/SKILL.md)
+to match the failing target and rule out a stale build.
+
 1. Which event, subject, attempt and producer failed under `Rust Small Result`
    or `Product Proof Result`? Keep pending work visible. Trace the aggregate
    to the first failing step and capture the command and error.

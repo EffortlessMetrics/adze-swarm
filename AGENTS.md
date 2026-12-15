@@ -61,6 +61,13 @@ same reviewer in the active thread. Ask one question about the change, check
 the answer against the source or a test and use it to choose the next question.
 Carry the findings through repairs and recheck the final diff.
 
+Use [Rust verification](.agents/skills/adze-rust-verification/SKILL.md) for
+build and test questions and [release evidence](.agents/skills/adze-release-evidence/SKILL.md)
+for package journeys. Continue in the same review thread. When a failure
+reveals a reusable lesson, put the reproduction in a test or the
+[verification guide](docs/reference/verification.md) and link it from the
+relevant skill. Keep live run IDs and temporary worktree paths in receipts.
+
 After each merge or checkpoint, reconcile the landed child acceptance and pick
 the next eligible issue under #853. A session percentage, finished PR batch,
 empty queue or green subset is not product completion. Stop for the selected
@@ -341,6 +348,13 @@ For each slice:
 4. Review intentional snapshot changes against independently expected semantics.
 5. Admit only the exact reviewed head through the current protected path. Retain
    integration and landing identities; reconcile the actual landed acceptance.
+
+Keep build outputs separate across worktrees. Check Cargo target and build
+directory overrides when an artifact disagrees with source. For changed test
+helpers, include test targets in Clippy. The supported script uses
+`--all-targets` across seven crates. For install evidence, check the CLI
+and starter dependency sets separately and read the qualification verdict
+even when the command exits successfully.
 
 `--all-features` is not a substitute for separately advertised feature profiles.
 Do not invalidate unaffected evidence merely because main moved; do refresh
