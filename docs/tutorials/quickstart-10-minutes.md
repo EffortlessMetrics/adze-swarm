@@ -8,7 +8,7 @@ pins Rust 1.95.0. If `calc` already exists, choose an unused project name.
 
 ```bash
 cargo run -p adze-cli -- init calc
-cd calc
+cd ./calc
 cargo test
 cargo run --quiet --example parse -- "1 + 2 * 3"
 ```
