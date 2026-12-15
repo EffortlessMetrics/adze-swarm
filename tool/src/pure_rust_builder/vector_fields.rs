@@ -40,7 +40,10 @@ pub(super) struct PreparedFields<'a> {
 impl VectorOrigins {
     pub(super) fn from_json(grammar: &Grammar, json: &Value) -> Result<Self> {
         let mut declarations = BTreeMap::new();
-        for (name, rule) in json["rules"].as_object().into_iter().flatten() {
+        let Some(rules) = json.get("rules").and_then(Value::as_object) else {
+            return Ok(Self::default());
+        };
+        for (name, rule) in rules {
             let Some(origin) = rule.get("adze_vector") else {
                 continue;
             };

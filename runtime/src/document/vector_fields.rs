@@ -289,9 +289,9 @@ fn steps(
             (Role::Pair, Some((_, separator)), 2) => &[(separator, None, Role::Preserve), first],
             _ => return None,
         };
-        let mut slots = expected.iter().copied();
-        let base = pending.len();
-        for child in &node.children {
+        // Push children in reverse, pairing only non-extras with RHS slots.
+        let mut slots = expected.iter().rev().copied();
+        for child in node.children.iter().rev() {
             let step = if extra(language, child) {
                 (child.symbol_id.0, None, Role::Preserve)
             } else {
@@ -299,7 +299,6 @@ fn steps(
             };
             pending.push((child, step));
         }
-        pending[base..].reverse();
         steps.push(Step::Expand);
     }
     Some(steps)

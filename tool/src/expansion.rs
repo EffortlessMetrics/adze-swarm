@@ -250,15 +250,15 @@ fn gen_field(
         // Fielded nullable elements retain their distinct occurrence shape.
         let vector = (!field_optional
             && token_separator
-            && field_json["type"] == "SYMBOL"
-            && delimiter_json
-                .as_ref()
-                .is_none_or(|(rule, optional)| !optional && rule["type"] == "SYMBOL"))
+            && field_json.get("type").and_then(Value::as_str) == Some("SYMBOL")
+            && delimiter_json.as_ref().is_none_or(|(rule, optional)| {
+                !optional && rule.get("type").and_then(Value::as_str) == Some("SYMBOL")
+            }))
         .then(|| {
             json!({
                 "element_field": format!("{path}_vec_element"),
-                "item": field_json["name"],
-                "delimiter": delimiter_json.as_ref().map(|(rule, _)| &rule["name"]),
+                "item": field_json.get("name"),
+                "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
             })
         });
 
@@ -332,7 +332,13 @@ fn gen_field(
         // Always create a named rule with REPEAT1 (never empty)
         let contents_ident = format!("{path}_vec_contents");
         if let Some(origin) = vector {
-            vec_contents["adze_vector"] = origin;
+            let contents =
+                vec_contents
+                    .as_object_mut()
+                    .ok_or_else(|| ToolError::GrammarValidation {
+                        reason: format!("Expected an object for vector rule '{contents_ident}'"),
+                    })?;
+            contents.insert("adze_vector".to_owned(), origin);
         }
         out.insert(contents_ident.clone(), vec_contents);
 
