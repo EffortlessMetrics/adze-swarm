@@ -175,7 +175,11 @@ impl<'a> NodeTypesGenerator<'a> {
                 let is_internal = name.starts_with('_');
                 // Skip anonymous helpers whose fields were resolved through
                 // the canonical schema: they own no node type.
-                let is_resolved_helper = !self.grammar.rule_names.contains_key(symbol_id)
+                // A declared supertype can have the shape of a choice helper.
+                // Its references retain its identity, even without a rule name.
+                let is_declared_supertype = self.grammar.supertypes.contains(symbol_id);
+                let is_resolved_helper = !is_declared_supertype
+                    && !self.grammar.rule_names.contains_key(symbol_id)
                     && !matches!(
                         crate::field_schema::aux_shape(self.grammar, *symbol_id),
                         crate::field_schema::AuxShape::Opaque
@@ -220,7 +224,6 @@ impl<'a> NodeTypesGenerator<'a> {
 
                 // Declared supertypes are emitted even when hidden (`_`-prefixed);
                 // ordinary internal rules are omitted.
-                let is_declared_supertype = self.grammar.supertypes.contains(symbol_id);
                 if !is_internal || is_declared_supertype {
                     let subtypes = subtype_schema.get(symbol_id).map(|targets| {
                         let mut refs: Vec<SubtypeRef> = targets

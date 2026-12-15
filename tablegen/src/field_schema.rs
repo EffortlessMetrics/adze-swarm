@@ -1789,6 +1789,64 @@ mod tests {
     }
 
     #[test]
+    fn test_choice_supertype_always_has_a_row_for_field_and_child_references() {
+        let mut grammar = Grammar::new("choice_supertype".into());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".into())),
+        );
+        grammar.tokens.insert(
+            SymbolId(2),
+            token("word", TokenPattern::Regex("[a-z]+".into())),
+        );
+        grammar.fields.insert(FieldId(1), "value".into());
+        for (id, name) in [(10, "holder"), (11, "reader"), (42, "_expr")] {
+            grammar.rule_names.insert(SymbolId(id), name.into());
+        }
+        let mut pid = 0;
+        let expr = SymbolId(42);
+        let reference = || vec![Symbol::NonTerminal(expr)];
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            10,
+            reference(),
+            vec![(FieldId(1), 0)],
+        );
+        add_rule(&mut grammar, &mut pid, 11, reference(), vec![]);
+        add_rule(&mut grammar, &mut pid, 42, vec![term(1)], vec![]);
+        add_rule(&mut grammar, &mut pid, 42, vec![term(2)], vec![]);
+        grammar.supertypes.push(expr);
+        for name in ["_expr", "rule_42"] {
+            if name == "rule_42" {
+                grammar.rule_names.shift_remove(&expr);
+            }
+            grammar.validate().unwrap();
+            let projected = crate::StaticLanguageGenerator::new(
+                grammar.clone(),
+                crate::empty_table!(states: 1, terms: 0, nonterms: 0),
+            );
+            for json in [
+                crate::NodeTypesGenerator::new(&grammar).generate().unwrap(),
+                projected.generate_node_types(),
+            ] {
+                let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+                let get = |key: &str| rows.iter().find(|row| row["type"] == key).unwrap();
+                let target = serde_json::json!([{"type": name, "named": true}]);
+                assert_eq!(get("holder")["fields"]["value"]["types"], target);
+                assert_eq!(get("reader")["children"]["types"], target);
+                assert_eq!(
+                    get(name)["subtypes"],
+                    serde_json::json!([
+                        {"type": "num", "named": true},
+                        {"type": "word", "named": true}
+                    ])
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_hidden_rule_fielded_position_hoists_to_parent_not_children() {
         use crate::node_types::NodeTypesGenerator;
 
