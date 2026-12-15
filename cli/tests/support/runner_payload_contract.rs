@@ -1,5 +1,5 @@
 //! Compile the exact producer embedded into the generated parser.
-#[path = "../src/runner_payload.rs"]
+#[path = "../../src/runner_payload.rs"]
 mod runner_payload;
 
 use serde_json::{Value, json};
