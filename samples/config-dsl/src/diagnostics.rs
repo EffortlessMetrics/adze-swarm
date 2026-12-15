@@ -79,14 +79,16 @@ fn report_group(source: &str, group: &[ParseError]) -> bool {
     let first = &group[0];
     let start = first.start;
     let end = group[group.len() - 1].end;
-    let before = source
-        .get(..start)
-        .and_then(|s| s.rsplit(['\r', '\n']).next())
-        .unwrap_or_default();
-    let after = source
-        .get(start..)
-        .and_then(|s| s.split(['\r', '\n']).next())
-        .unwrap_or_default();
+    // Count the same line as the runtime before choosing the bounded path.
+    // A lone CR is visible text, including when it precedes a long suffix.
+    let (before, after) = source.split_at_checked(start).unwrap_or_default();
+    let before = before.rsplit('\n').next().unwrap_or_default();
+    let before = if after.starts_with('\n') {
+        before.strip_suffix('\r').unwrap_or(before)
+    } else {
+        before
+    };
+    let after = after.lines().next().unwrap_or_default();
     if group.len() == 1
         && before.len() + after.len() <= WIDTH
         && before
