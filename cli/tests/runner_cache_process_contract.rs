@@ -531,14 +531,15 @@ fn test_late_restore_failure_preserves_captured_runner_diagnostics() {
     // Keep the injected failure in a separate copy of this one test.
     const CHILD: &str = "ADZE_TEST_RESTORE_FAILURE_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let output = assert_cmd::Command::new(std::env::current_exe().unwrap())
+        // Use the warden's own deadline. An assert_cmd timeout installs a
+        // process-wide SIGCHLD handler, breaking concurrent child ownership.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "test_late_restore_failure_preserves_captured_runner_diagnostics",
                 "--nocapture",
             ])
             .env(CHILD, "1")
-            .timeout(std::time::Duration::from_secs(15))
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
