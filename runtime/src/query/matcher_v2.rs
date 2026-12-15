@@ -251,7 +251,7 @@ struct RepeatSearch {
     anchored_next: bool,
 }
 
-/// Cursor restrictions are shared by every backend, with legacy overlap policy.
+/// Cursor restrictions are shared by every backend.
 #[derive(Clone, Copy, Default)]
 struct MatchOptions<'a> {
     byte_range: Option<&'a Range<usize>>,
@@ -259,7 +259,9 @@ struct MatchOptions<'a> {
 }
 
 fn ranges_overlap(left: &Range<usize>, right: &Range<usize>) -> bool {
-    left.start <= right.end && left.end >= right.start
+    // Half-open ranges must have a byte in common. This also rejects
+    // empty or reversed filters without arithmetic on the endpoints.
+    left.start.max(right.start) < left.end.min(right.end)
 }
 
 /// Query pattern matcher with source text
@@ -452,6 +454,9 @@ impl<'a> QueryMatcher<'a> {
     /// When `root_id` is `None`, matching starts at the document root. An
     /// invalid `root_id` returns no matches. `byte_range` and `root_only`
     /// apply the same cursor restrictions as the recursive-tree entry.
+    /// The candidate and at least one capture (if present) must overlap
+    /// the half-open byte range. An empty range selects nothing. Matching
+    /// retains all captures of a selected match, including out-of-range ones.
     #[cfg(feature = "query")]
     pub fn matches_document_with_options(
         &self,
@@ -528,43 +533,47 @@ impl<'a> QueryMatcher<'a> {
     ) where
         V: ViewNode<'s>,
     {
-        // Walk the tree and try to match at each node
-        self.match_pattern_at_node(pattern_index, pattern, root, options, matches);
+        // A generated repetition can nest one helper per list element.
+        // Visit in preorder without putting each level on the call stack.
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if options
+                .byte_range
+                .is_some_and(|range| !ranges_overlap(&node.byte_range(), range))
+            {
+                continue;
+            }
+            self.match_pattern_at_node(pattern_index, pattern, node, options.byte_range, matches);
+            if !options.root_only {
+                pending.extend((0..node.child_count()).rev().filter_map(|i| node.child(i)));
+            }
+        }
     }
 
-    /// Try to match pattern starting at a specific node
+    /// Try to match a pattern starting at a specific node.
     fn match_pattern_at_node<'s, V>(
         &self,
         pattern_index: usize,
         pattern: &Pattern,
         node: V,
-        options: MatchOptions<'_>,
+        byte_range: Option<&Range<usize>>,
         matches: &mut Vec<GenericMatch<V>>,
     ) where
         V: ViewNode<'s>,
     {
-        if options
-            .byte_range
-            .is_some_and(|range| !ranges_overlap(&node.byte_range(), range))
-        {
-            return;
-        }
         // Try to match the pattern at this node
         let mut state = MatchState {
             captures: HashMap::new(),
         };
 
         if self.match_node(&pattern.root, node, &mut state)
-            && options.byte_range.is_none_or(|range| {
-                if state.captures.is_empty() {
-                    ranges_overlap(&node.byte_range(), range)
-                } else {
-                    state
+            && byte_range.is_none_or(|range| {
+                state.captures.is_empty()
+                    || state
                         .captures
                         .values()
                         .flatten()
                         .any(|capture| ranges_overlap(&capture.byte_range(), range))
-                }
             })
         {
             // Check predicates against every occurrence's text. A constraint
@@ -601,16 +610,6 @@ impl<'a> QueryMatcher<'a> {
                     pattern_index,
                     captures,
                 });
-            }
-        }
-
-        if options.root_only {
-            return;
-        }
-        // Recursively try child nodes
-        for index in 0..node.child_count() {
-            if let Some(child) = node.child(index) {
-                self.match_pattern_at_node(pattern_index, pattern, child, options, matches);
             }
         }
     }

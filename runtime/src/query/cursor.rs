@@ -25,7 +25,9 @@ impl QueryCursor {
         }
     }
 
-    /// Set the byte range for matching
+    /// Keep matches overlapping this half-open byte range. An empty
+    /// range selects nothing. When a match has captures, at least one
+    /// capture must overlap the range and all captures are returned.
     pub fn set_byte_range(&mut self, range: Range<usize>) {
         self.byte_range = Some(range);
     }
@@ -55,14 +57,6 @@ impl QueryCursor {
     /// Execute a query and collect all matches into a vector
     pub fn collect_matches(&mut self, query: &Query, root: &ParseNode) -> Vec<QueryMatch> {
         self.matches(query, root).collect()
-    }
-
-    /// Check if a node is within the configured byte range
-    #[allow(dead_code)]
-    fn is_in_range(&self, node: &ParseNode) -> bool {
-        self.byte_range
-            .as_ref()
-            .is_none_or(|range| node.start_byte >= range.start && node.end_byte <= range.end)
     }
 }
 
