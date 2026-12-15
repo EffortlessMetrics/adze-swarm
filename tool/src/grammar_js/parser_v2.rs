@@ -34,17 +34,31 @@ macro_rules! eprintln {
 /// and comments. Unsupported rule declarations return an error. Arbitrary
 /// JavaScript expressions and evaluation of user functions are out of scope.
 pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
-    let parser = ImprovedGrammarJsParser::new(content);
+    let parser = ImprovedGrammarJsParser::new(content)?;
     parser.parse()
 }
 
 struct ImprovedGrammarJsParser<'a> {
     content: &'a str,
+    symbol: Regex,
 }
 
 impl<'a> ImprovedGrammarJsParser<'a> {
-    fn new(content: &'a str) -> Self {
-        Self { content }
+    fn new(content: &'a str) -> Result<Self> {
+        Ok(Self {
+            content,
+            // Keep the same Unicode word characters as rule declarations,
+            // including combining marks in decomposed spellings.
+            symbol: Regex::new(r"^\$\.(\w+)$")?,
+        })
+    }
+
+    fn symbol_name(&self, reference: &str) -> Result<String> {
+        self.symbol
+            .captures(reference)
+            .and_then(|captures| captures.get(1))
+            .map(|name| name.as_str().to_owned())
+            .with_context(|| format!("Invalid symbol reference: {reference}"))
     }
 
     fn parse(&self) -> Result<GrammarJs> {
@@ -330,12 +344,9 @@ impl<'a> ImprovedGrammarJsParser<'a> {
             Ok(Rule::String {
                 value: Self::quoted_value(trimmed)?,
             })
-        } else if let Some(name) = trimmed.strip_prefix("$.") {
-            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                bail!("Invalid symbol reference: {trimmed}")
-            }
+        } else if trimmed.starts_with("$.") {
             Ok(Rule::Symbol {
-                name: name.to_owned(),
+                name: self.symbol_name(trimmed)?,
             })
         } else if trimmed.starts_with("commaSep(") {
             // Handle commaSep helper function
@@ -402,25 +413,31 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         Ok(Rule::Choice { members })
     }
 
+    fn unary_argument(&self, rule_def: &str, name: &str) -> Result<Rule> {
+        let content = self.extract_function_args(rule_def, name)?;
+        let (item, rest) = self.extract_rule_definition(&content)?;
+        if item.is_empty() || !rest.trim().is_empty() {
+            bail!("{name}() requires exactly one argument")
+        }
+        self.parse_rule(&item)
+    }
+
     fn parse_optional_rule(&self, rule_def: &str) -> Result<Rule> {
-        let content = self.extract_function_args(rule_def, "optional")?;
-        let value = self.parse_rule(content.trim())?;
+        let value = self.unary_argument(rule_def, "optional")?;
         Ok(Rule::Optional {
             value: Box::new(value),
         })
     }
 
     fn parse_repeat_rule(&self, rule_def: &str) -> Result<Rule> {
-        let content = self.extract_function_args(rule_def, "repeat")?;
-        let content_rule = self.parse_rule(content.trim())?;
+        let content_rule = self.unary_argument(rule_def, "repeat")?;
         Ok(Rule::Repeat {
             content: Box::new(content_rule),
         })
     }
 
     fn parse_repeat1_rule(&self, rule_def: &str) -> Result<Rule> {
-        let content = self.extract_function_args(rule_def, "repeat1")?;
-        let content_rule = self.parse_rule(content.trim())?;
+        let content_rule = self.unary_argument(rule_def, "repeat1")?;
         Ok(Rule::Repeat1 {
             content: Box::new(content_rule),
         })
@@ -490,8 +507,8 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         let content = self.extract_function_args(rule_def, "alias")?;
         let (first, second) = Self::argument_pair(&content, "alias")?;
         let content_rule = self.parse_rule(first)?;
-        let (value, named) = if let Some(symbol) = second.strip_prefix("$.") {
-            (symbol.to_owned(), true)
+        let (value, named) = if second.starts_with("$.") {
+            (self.symbol_name(second)?, true)
         } else {
             (Self::quoted_value(second)?, false)
         };
@@ -504,16 +521,14 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     }
 
     fn parse_token_rule(&self, rule_def: &str) -> Result<Rule> {
-        let content = self.extract_function_args(rule_def, "token")?;
-        let content_rule = self.parse_rule(content.trim())?;
+        let content_rule = self.unary_argument(rule_def, "token")?;
         Ok(Rule::Token {
             content: Box::new(content_rule),
         })
     }
 
     fn parse_immediate_token_rule(&self, rule_def: &str) -> Result<Rule> {
-        let content = self.extract_function_args(rule_def, "token.immediate")?;
-        let content_rule = self.parse_rule(content.trim())?;
+        let content_rule = self.unary_argument(rule_def, "token.immediate")?;
         Ok(Rule::ImmediateToken {
             content: Box::new(content_rule),
         })
@@ -557,11 +572,12 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn parse_rule_list(&self, mut content: &str) -> Result<Vec<Rule>> {
         let mut rules = Vec::new();
-        while !content.is_empty() {
+        while !content.trim_start().is_empty() {
             let (rule, tail) = self.extract_rule_definition(content)?;
-            if !rule.is_empty() {
-                rules.push(self.parse_rule(&rule)?);
+            if rule.is_empty() {
+                bail!("Expected a rule before ','")
             }
+            rules.push(self.parse_rule(&rule)?);
             content = tail;
         }
         Ok(rules)
@@ -880,7 +896,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
             match ch {
                 '/' if matches!(chars.peek(), Some((_, '/'))) => {
                     let end = chars
-                        .find(|(_, c)| matches!(c, '\r' | '\n'))
+                        .find(|(_, c)| matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}'))
                         .map_or(content.len(), |(offset, _)| offset);
                     comment(byte..end);
                 }
@@ -942,13 +958,11 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     /// Parse commaSep/commaSep1 helper functions
     fn parse_comma_sep(&self, rule_def: &str, require_one: bool) -> Result<Rule> {
         let func_name = if require_one { "commaSep1" } else { "commaSep" };
-        let content = self.extract_function_args(rule_def, func_name)?;
-
         Ok(Self::separated(
             Rule::String {
                 value: ",".to_owned(),
             },
-            self.parse_rule(&content)?,
+            self.unary_argument(rule_def, func_name)?,
             require_one,
         ))
     }
@@ -1156,7 +1170,7 @@ module.exports = grammar({
 
     #[test]
     fn unicode_delimiter_offsets_are_source_bytes() {
-        let parser = ImprovedGrammarJsParser::new("");
+        let parser = ImprovedGrammarJsParser::new("").unwrap();
         for prefix in ["a", "é", "界", "🦀", "e\u{301}λ"] {
             let quoted = format!("'{prefix}'");
             let rule = format!("  {quoted}, next: $ => 'ok'");
@@ -1312,6 +1326,97 @@ module.exports = grammar({
             let source =
                 format!("module.exports = grammar({{name:'g',rules:{{ok: $ => '🦀', {tail}}}}});");
             assert!(parse_grammar_js_v2(&source).is_err(), "{tail}");
+        }
+    }
+
+    fn import_rule(definition: &str) -> Result<GrammarJs> {
+        parse_grammar_js_v2(&format!(
+            "module.exports = grammar({{name:'g', rules:{{root: $ => {definition}}}}});"
+        ))
+    }
+
+    #[test]
+    fn unicode_symbol_reference_matches_the_declared_spelling() {
+        let name = "cafe\u{301}";
+        let grammar = parse_grammar_js_v2(&format!(
+            "module.exports = grammar({{name:'g',rules:{{root: $ => $.{name}, {name}: $ => 'é'}}}});"
+        )).unwrap();
+        assert!(
+            matches!(grammar.rules.get("root"), Some(Rule::Symbol { name: actual }) if actual == name)
+        );
+        assert!(grammar.rules.contains_key(name));
+    }
+
+    #[test]
+    fn unicode_named_alias_requires_a_whole_symbol() {
+        for invalid in ["$.", "$.name + 'suffix'", "$.item.next", "$.bad-name"] {
+            assert!(
+                import_rule(&format!("alias('x', {invalid})")).is_err(),
+                "{invalid}"
+            );
+            assert!(import_rule(invalid).is_err(), "{invalid}");
+        }
+        let grammar = import_rule("alias('x', $.cafe\u{301},)").unwrap();
+        assert!(
+            matches!(grammar.rules.get("root"), Some(Rule::Alias {value, named: true, ..}) if value == "cafe\u{301}")
+        );
+    }
+
+    #[test]
+    fn unicode_unary_helpers_accept_one_trailing_comma() {
+        for helper in [
+            "optional",
+            "repeat",
+            "repeat1",
+            "token",
+            "token.immediate",
+            "commaSep",
+            "commaSep1",
+        ] {
+            let expected = import_rule(&format!("{helper}(seq('界,', /é,/))")).unwrap();
+            let grammar = import_rule(&format!("{helper}(seq('界,', /é,/), /* end */ )")).unwrap();
+            assert_eq!(
+                serde_json::to_value(grammar.rules).unwrap(),
+                serde_json::to_value(expected.rules).unwrap(),
+                "{helper}"
+            );
+            for bad in ["", ",", "'x',, ", "'x', $.y", "/z/, $.y"] {
+                assert!(
+                    import_rule(&format!("{helper}({bad})")).is_err(),
+                    "{helper}({bad})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unicode_lists_refuse_missing_members_but_keep_trailing_commas() {
+        for invalid in [
+            "choice('x',, 'y')",
+            "seq( , 'y')",
+            "choice('é',,)",
+            "seq(,)",
+        ] {
+            assert!(import_rule(invalid).is_err(), "{invalid}");
+        }
+        let grammar = parse_grammar_js_v2("module.exports = grammar({name:'g', extras: $ => [  ], rules:{root: $ => choice('界,', 'é',  ),}});").unwrap();
+        assert!(grammar.extras.is_empty());
+        assert!(
+            matches!(grammar.rules.get("root"), Some(Rule::Choice { members }) if members.len() == 2)
+        );
+    }
+
+    #[test]
+    fn unicode_line_terminators_end_comments_before_the_next_rule() {
+        for end in ["\u{2028}", "\u{2029}", "\n", "\r", "\r\n"] {
+            let grammar = parse_grammar_js_v2(&format!(
+                "module.exports = grammar({{name:'g', rules:{{a: $ => 'x', // 界{end} b: $ => 'é'\n}}}});"
+            )).unwrap();
+            assert_eq!(
+                grammar.rules.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["a", "b"],
+                "{end:?}"
+            );
         }
     }
 }
