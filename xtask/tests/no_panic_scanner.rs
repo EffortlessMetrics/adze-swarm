@@ -470,7 +470,7 @@ fn ceiling_ledger(
          policy = \"no-panic-production-ceiling\"\n\
          owner = \"test\"\n\
          audited_at = \"2026-01-01\"\n\
-         audited_head = \"fixture\"\n\
+         audited_head = \"0123456789ab\"\n\
          expires = \"{expires}\"\n\
          \n[baseline]\n\
          total = {total}\n\
@@ -1008,6 +1008,88 @@ fn test_receipt_review_windows_follow_the_freshness_mode() {
     }
 }
 
+fn fixture_commit(dir: &Path) -> String {
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run Git in the test fixture");
+        assert!(output.status.success(), "{args:?} {}", combined(&output));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "Cargo.toml", "policy", "runtime"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--quiet",
+        "-m",
+        "Record the fixture source",
+    ]);
+    git(&["rev-parse", "--short=12", "HEAD"])
+}
+
+fn generate_ceiling(dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("generate-no-panic-ceiling")
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn test_generate_ceiling_refuses_unidentified_or_dirty_sources() {
+    let dir = fixture_root("ceiling-source");
+    write_file(&dir, "runtime/src/lib.rs", "pub fn f() {}\n");
+    let path = dir.join("policy/no-panic-production-ceiling.toml");
+    let output = generate_ceiling(&dir);
+    assert!(!output.status.success(), "{}", combined(&output));
+    assert!(combined(&output).contains("Git"), "{}", combined(&output));
+    assert!(!path.exists());
+
+    fixture_commit(&dir);
+    for file in ["runtime/src/new.rs", "runtime/src/lib.rs"] {
+        write_file(&dir, file, "pub fn changed() { panic!() }\n");
+        let output = generate_ceiling(&dir);
+        assert!(!output.status.success(), "{file}: {}", combined(&output));
+        assert!(combined(&output).contains("clean"), "{}", combined(&output));
+        assert!(!path.exists());
+        if file.ends_with("new.rs") {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn test_generate_ceiling_reaudits_expired_counts_and_keeps_fresh_ledger_stable() {
+    let dir = fixture_root("ceiling-renewal");
+    write_file(&dir, "runtime/src/lib.rs", "pub fn f() {}\n");
+    write_ceiling(&dir, &ceiling_ledger("2026-01-02", 0, 0, "", ""));
+    let head = fixture_commit(&dir);
+    let path = dir.join("policy/no-panic-production-ceiling.toml");
+    let output = generate_ceiling(&dir);
+    assert!(output.status.success(), "{}", combined(&output));
+    let ledger = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        ledger.contains(&format!("audited_head = \"{head}\"")),
+        "{ledger}"
+    );
+    let output = generate_ceiling(&dir);
+    assert!(output.status.success(), "{}", combined(&output));
+    assert!(
+        combined(&output).contains("unchanged"),
+        "{}",
+        combined(&output)
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), ledger);
+    let checked = run(&dir, "blocking-ceiling");
+    assert!(checked.status.success(), "{}", combined(&checked));
+}
+
 #[test]
 fn test_generate_ceiling_writes_a_verified_ledger_and_refuses_broken_scans() {
     let dir = fixture_root("ceiling-generate");
@@ -1017,6 +1099,7 @@ fn test_generate_ceiling_writes_a_verified_ledger_and_refuses_broken_scans() {
         "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
     );
 
+    fixture_commit(&dir);
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("generate-no-panic-ceiling")
         .current_dir(&dir)
@@ -1151,7 +1234,8 @@ fn test_ceiling_requires_an_audited_head_and_rejects_future_audits() {
     write_file(&dir, "runtime/src/lib.rs", "pub fn production() {}");
     let ledger = ceiling_ledger("2099-01-01", 0, 0, "", "");
     for (bad, field) in [
-        (ledger.replace("fixture", "  "), "audited_head"),
+        (ledger.replace("0123456789ab", "  "), "audited_head"),
+        (ledger.replace("0123456789ab", "unknown"), "audited_head"),
         (ledger.replace("2026-01-01", "2098-01-01"), "audited_at"),
     ] {
         write_ceiling(&dir, &bad);

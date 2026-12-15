@@ -544,8 +544,8 @@ impl CeilingLedger {
         if file.owner.trim().is_empty() {
             anyhow::bail!("{rel}: ceiling ledger must name an owner");
         }
-        if file.audited_head.trim().is_empty() {
-            anyhow::bail!("{rel}: audited_head must name the reviewed source");
+        if !is_commit_id(&file.audited_head) {
+            anyhow::bail!("{rel}: audited_head must be the reviewed Git commit ID");
         }
         let audited =
             parse_iso_date(&file.audited_at).with_context(|| format!("{rel}: audited_at"))?;
@@ -720,10 +720,18 @@ fn evaluate_ceiling(root: &Path, unallowlisted: &[Finding]) -> Result<CeilingRep
 /// and prints the full delta so the change is reviewable.
 pub fn run_generate_ceiling() -> Result<()> {
     let root = workspace_root()?;
+    // Preserve scan diagnostics even in an incomplete checkout. Only ledger
+    // generation needs Git. Checking a committed ledger works from an archive.
+    let initial_head = audited_head(&root);
     let allowlist = load_allowlist(&root)?;
     let prefixes = production_prefixes(&root)?;
     let (findings, stats) = scan_workspace(&root, &prefixes)?;
     ensure_scan_integrity(&stats.failed, stats.production_files)?;
+
+    let head = initial_head?;
+    if head != audited_head(&root)? {
+        anyhow::bail!("Git HEAD changed during the scan. Repeat on a clean checkout.");
+    }
 
     let test_only_findings = findings
         .iter()
@@ -765,6 +773,7 @@ pub fn run_generate_ceiling() -> Result<()> {
 
     if let Some(previous) = &previous
         && previous.rows == counts
+        && parse_iso_date(&previous.expires)? >= utc_today()
     {
         println!(
             "no-panic production ceiling unchanged: {total} unreceipted production finding(s) in {} file(s) at {}",
@@ -773,12 +782,11 @@ pub fn run_generate_ceiling() -> Result<()> {
                 .map(|key| &key.0)
                 .collect::<BTreeSet<_>>()
                 .len(),
-            audited_head(&root)
+            head
         );
         return Ok(());
     }
 
-    let head = audited_head(&root);
     let text = render_ceiling(
         &counts,
         &by_family,
@@ -841,16 +849,52 @@ pub fn run_generate_ceiling() -> Result<()> {
     Ok(())
 }
 
-fn audited_head(root: &Path) -> String {
-    std::process::Command::new("git")
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|head| !head.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
+fn is_commit_id(head: &str) -> bool {
+    (12..=64).contains(&head.len()) && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn audited_head(root: &Path) -> Result<String> {
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .context("checking the Git source for the production ceiling")?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "cannot verify the Git source for the production ceiling: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(output.stdout)
+    };
+    // A fixture or extracted archive nested under another checkout must not
+    // claim the outer repository's HEAD. The ledger itself is the only output.
+    if !git(&["rev-parse", "--show-prefix"])?
+        .trim_ascii()
+        .is_empty()
+    {
+        anyhow::bail!("generate the production ceiling at the Git repository root");
+    }
+    let status = git(&[
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        ".",
+        ":(exclude)policy/no-panic-production-ceiling.toml",
+    ])?;
+    if !status.is_empty() {
+        anyhow::bail!(
+            "generate the production ceiling from a clean Git checkout. Commit the source changes first."
+        );
+    }
+    let head = String::from_utf8(git(&["rev-parse", "--short=12", "--verify", "HEAD"])?)?;
+    let head = head.trim();
+    if !is_commit_id(head) {
+        anyhow::bail!("cannot determine a Git commit ID for the production ceiling");
+    }
+    Ok(head.to_owned())
 }
 
 /// Audit context recorded alongside the ceiling: denominator and scope counts.

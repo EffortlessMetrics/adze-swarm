@@ -1,56 +1,49 @@
 # No-Panic Policy
 
-The Adze workspace targets **no unreceipted panic-family behavior in
-production or tests**. Panic-family means any call shape that can abort the
-process: `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, `unreachable!`,
-unchecked indexing, byte-boundary string slicing, `Result::unwrap` on
-`Result`-returning functions, and similar.
+Adze tracks potential panic sites in production and test code. The supported
+build blocks increases in unreviewed production findings. The checker looks
+for calls such as `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
+`unreachable!`, indexing and slicing. It distinguishes `unwrap` inside
+functions with an explicit `Result` return type.
 
-Test assertion macros (`assert!`, `assert_eq!`, `assert_ne!`) are **not**
-panic-family for v1. They are oracles. We may revisit this once a fallible
-assertion helper exists.
-
-This is a **scoped static debt policy**, not proof that production code cannot
-panic. See [Coverage limits](#coverage-limits).
+Test assertions such as `assert!`, `assert_eq!` and `assert_ne!` serve as test
+oracles and stay outside the first version of this scan. A green scan has
+[coverage limits](#coverage-limits). It cannot establish that execution is
+panic-free.
 
 ## What is enforced, and where
 
 | Surface | Command | Mode |
 | --- | --- | --- |
-| Local, all checks | `just policy-no-panic` | `blocking-ceiling` |
+| Local policy check | `just policy-no-panic` | `blocking-ceiling` |
 | Supported proof → required `Rust Small Result` (merge queue) | `just ci-supported` | runs the same blocking command before the fmt/clippy/test proof |
 | Policy job on `main` and manual dispatch | `.github/workflows/ci-policy.yml` → `No-Panic Policy` | same command, with uploaded receipts |
 
-`blocking-ceiling` fails when:
+The `blocking-ceiling` mode fails in any of these cases.
 
-- any `(path, family)` pair of **unreceipted production** findings exceeds the
-  audited ceiling in [`policy/no-panic-production-ceiling.toml`](../policy/no-panic-production-ceiling.toml);
-- an allowlist receipt matches no current finding (stale), has expired, or
-  exceeds its review window.
-- the ceiling ledger is missing, malformed, internally inconsistent, or past its
-  review date;
-- the scan is incomplete: an unreadable/unparseable selected file, a directory
-  traversal error, or an empty production denominator.
+- A production file has more findings in a family than the
+  [audited ceiling](../policy/no-panic-production-ceiling.toml) permits,
+  after accounting for reviewed exceptions.
+- An exception no longer matches, has expired or exceeds its review window.
+- The ceiling is missing, malformed, internally inconsistent or expired.
+- The scan misses a published production package, cannot traverse a
+  directory or cannot read or parse a selected file.
 
-Test-only and dev-only debt stays visible under its own scope and never fails
-this mode. Intentional production debt is admitted only through a reviewed
-allowlist receipt with an owner, explanation, and expiry — never by widening the
-ceiling silently.
+The report separates test-only and development-only findings. These do
+not count toward the production ceiling. Review intentional exceptions
+individually and record the owner, reason and expiry.
 
-PR-time rendering is limited: the required Rust context executes the supported
-proof in the merge queue, not on `pull_request`. The policy therefore fails at
-queue admission, after the PR's cheap formatting admission. Add the same command
-to the `pr-admission` job (`.github/workflows/em-ci-routed-rust.yml`) if PR-time
-blocking admission is wanted; promoting a new required check is a branch
-protection decision and is not made by this policy.
+The pull request checks cover admission. The required `Rust Small Result`
+includes the supported build on the merge group's integrated source.
+Run `just policy-no-panic` locally before joining the queue. A violation
+can still prevent the group from merging after the PR checks pass.
 
 ## The ledgers
 
 ### Receipts — `policy/no-panic-allowlist.toml`
 
 Exceptions are recorded per call shape. Identity is
-`(path, family, kind, container, callee, receiver_fingerprint)`. Line and column
-drift do not invalidate an entry; every identity field must match, including the
+`(path, family, kind, container, callee, receiver_fingerprint)`. Line numbers can change. Every identity field must match, including the
 presence or absence of a receiver fingerprint.
 
 The fingerprint uses the receiver's Rust tokens. Formatting between tokens
@@ -64,7 +57,7 @@ and missing review details. Replace the generated owner and explanation
 placeholders before copying an entry into the allowlist. The checker cannot
 verify who approved an exception.
 
-Each entry must specify:
+Here is an example receipt with an illustrative expiry date.
 
 ```toml
 [[allow]]
@@ -73,7 +66,7 @@ path = "crates/example/src/parser.rs"
 family = "unwrap"
 classification = "test_helper"
 owner = "parser"
-explanation = "Fixture setup; migrate to fallible fixture builder."
+explanation = "Migrate fixture setup to a fallible builder."
 expires = "2026-07-01"
 
 [allow.selector]
@@ -87,32 +80,38 @@ line = 42
 column = 17
 ```
 
-`last_seen` is advisory only. The checker updates it via
-`cargo xtask no-panic-propose --update-last-seen` (planned).
+`last_seen` helps locate a call. Update the line and column when reviewing a
+receipt. They do not affect matching.
 
 ### Debt ceiling — `policy/no-panic-production-ceiling.toml`
 
 The ceiling records the unreceipted production findings that existed at an exact
-audited source head, per `(path, family)`. The checker requires a nonblank
+audited source head, per `(path, family)`. The checker requires a hexadecimal Git commit ID in
 `audited_head` and rejects a future `audited_at`. Reviewers must verify the
 source identity and review the ledger before `expires`. The ledger grants
 no exceptions.
 
-Generate it only from a clean scan and review the printed delta:
+Commit the source changes first. Generate the ledger in a clean Git checkout
+and review the printed changes.
 
 ```bash
 just policy-no-panic-generate-ceiling
 ```
 
-The generator refuses an incomplete scan, prints every increased pair with
-candidate call sites, and never edits the allowlist. Increasing the ceiling is a
-policy decision (new accepted debt); decreasing it is ordinary burn-down and
-needs no receipt. A decrease leaves the ceiling above the observed count, which
-is allowed and reported until the next regeneration.
+The generator refuses incomplete scans and uncommitted changes outside the
+generated ledger. An active ledger with identical counts stays unchanged.
+If it has expired, regeneration records a fresh audit even when the counts
+are identical. Review the source ID, counts and dates before committing the
+ledger separately. The checker can validate a commit ID's format without
+access to Git history. It cannot establish that a reviewer inspected it.
+
+Each increase prints candidate call sites and requires a policy decision.
+Reductions are allowed and remain visible until the next regeneration.
+The generator leaves the allowlist untouched.
 
 ## Workflow
 
-1. **Inspect debt.** Run:
+1. **Inspect debt**
    ```bash
    just policy-no-panic
    ```
@@ -120,7 +119,7 @@ is allowed and reported until the next regeneration.
    `blocking-ceiling` — the ceiling comparison. The same data is written to
    `target/policy/no-panic.md` and `target/policy/no-panic.json`.
 
-2. **Propose receipts.** For new intentional debt, run:
+2. **Propose receipts for intentional exceptions**
    ```bash
    just policy-no-panic-propose
    ```
