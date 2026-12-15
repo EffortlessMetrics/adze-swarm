@@ -98,6 +98,11 @@ workflow producers and authorization before acting. The audit leaves inherited
 protection and revocation checks open. Never relax protection, manufacture
 success or retire a required producer before its replacement works.
 
+When another change lands during review, compare the actual merged tree with
+both parents. For a shared workflow, verify that each parent's intended tests
+still run. Recheck the merged commands and their failure paths, including
+platform-specific steps. See [combined changes](docs/reference/verification.md#review-combined-changes).
+
 Record source/build identity, features, full command, exit status and actual
 selected/executed/ignored counts. Zero selected tests, an ignored-only run, absent
 failure text, or a count of `test result:` lines is not executed proof. Record

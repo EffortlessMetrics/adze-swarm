@@ -39,6 +39,55 @@ source. Keep other workers' caches intact. Use the same target intentionally
 when testing whether a grammar edit invalidates generated output. Include a
 new input that the original parser rejects and the rebuilt one accepts.
 
+## Review combined changes
+
+When two changes edit a workflow, inspect the combined file against both
+parents. For a two-parent merge checked out at `HEAD`, run these commands.
+
+```sh
+git show -s --format='%H %T %P' HEAD
+git diff HEAD^1 HEAD -- .github/workflows scripts
+git diff HEAD^2 HEAD -- .github/workflows scripts
+python3 scripts/test_evaluate_required_result.py
+```
+
+For a squash, use the actual integration parents recorded by the queue.
+Keep the reviewed source head, tested group and landed commit distinct.
+Compare their trees and identify the changes contributed by other members.
+
+Consider an upgrade test and a receipt check added to the same Windows job.
+Both commands must survive in the right order, with their original filters
+and exit handling. In a disposable checkout, omit each command in turn
+and rerun the workflow tests. A test that only counts commands could miss
+a duplicated step. Check the hosted run for the intended test names and
+outcomes. Local workflow tests alone cannot establish native execution.
+
+## Check the selected tests
+
+A test binary can compile and exit successfully with zero tests. For example,
+the native failure fixture requires `runtime-e2e` in addition to the parser
+features. From the repository root, run the complete target.
+
+```sh
+cargo test --locked -p adze --features pure-rust,glr,runtime-e2e \
+  --test native_failure_facts_1030
+```
+
+Check for the streaming route, single extraction and syntax failure cases.
+When comparing several suites, retain each binary's identity and the tests
+that ran. Two runs of one six-test binary can look like two six-test suites.
+
+Inspect each `#[ignore]` reason before running a case directly. The
+[lock fixture](../../xtask/src/local_registry_lock_fixture.rs) starts its
+own ignored child with prepared inputs. Run the parent test. In contrast,
+the following independent Linux case needs `strace` with child tracing and
+fault injection. Expect one executed test on a capable host.
+
+```sh
+cargo test --locked -p adze-cli --test runner_cache_process_contract -- \
+  --ignored --exact test_runner_refuses_denied_pidfd_before_starting_cargo
+```
+
 ## Lint and test the code that changed
 
 For a unit-test helper in `runtime/src`, use
@@ -75,6 +124,21 @@ Begin with a clean candidate. Inspect the version and order in the
 ```sh
 cargo run --locked -q -p xtask -- verify-local-release-install --version 0.10.0 --dry-run
 ```
+
+For registry fixtures that start their own Cargo process, check the
+environment inherited by the child. With a warm cache, use `--offline` on
+the outer test command and leave `CARGO_NET_OFFLINE` unset. A global
+offline setting also blocks the nested install from its loopback registry.
+
+```sh
+cargo test --locked --offline -p xtask --bin xtask -- \
+  --exact local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image
+```
+
+An interrupted run can leave complete-looking files. If the final status
+or a required journal is missing, retain those files for diagnosis and
+start the candidate again in a fresh directory. Record the two attempts
+separately.
 
 For a real local install, use the [native commands and fresh evidence
 paths](../release/candidate-receipt-plan-0.10.0.md). Read the command
