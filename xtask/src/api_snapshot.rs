@@ -1,6 +1,6 @@
 //! Machine-readable public-API snapshot/diff for `adze` (#1072).
 //!
-//! Extraction is compiler-based: `cargo +nightly rustdoc --output-format json`
+//! Extraction uses a pinned nightly and `cargo rustdoc --output-format json`
 //! (rustdoc JSON), never a regex scan for `pub`. Reachable items are walked
 //! from the crate root, following named and glob re-exports, so cfg-gated
 //! modules appear in the profile that enables them.
@@ -21,10 +21,13 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+// Match the compiler recorded in all six baselines. Update together.
+const SNAPSHOT_TOOLCHAIN: &str = "nightly-2026-11-12";
 
 /// Minimum items for a non-empty, apparently-valid snapshot.
 pub const MIN_ITEMS: usize = 20;
@@ -105,6 +108,26 @@ impl Profile {
             }
         };
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    // Pin the effective runtime features too. Added defaults or implicit
+    // dependencies change the meaning of a profile even if its CLI and
+    // visible item lines remain identical.
+    fn resolved_features(self) -> &'static [&'static str] {
+        match self {
+            Self::Default => &["default", "pure-rust"],
+            Self::NativeGlr => &["default", "glr", "pure-rust"],
+            Self::Serialization => &[
+                "default",
+                "pure-rust",
+                "serde",
+                "serde_json",
+                "serialization",
+            ],
+            Self::TsCompat => &["default", "pure-rust", "ts-compat"],
+            Self::TreeSitterStandard => &["tree-sitter-standard"],
+            Self::TreeSitterC2rust => &["tree-sitter-c2rust", "tree-sitter-runtime-c2rust"],
+        }
     }
 
     /// Feature list recorded in the snapshot (empty means manifest default).
@@ -225,6 +248,12 @@ pub fn diff_snapshots(baseline: &Snapshot, new: &Snapshot) -> SnapshotDiff {
             baseline.features, new.features
         ));
     }
+    if baseline.extractor != new.extractor {
+        diff.notes.push(format!(
+            "extractor mismatch: baseline={} new={}",
+            baseline.extractor, new.extractor
+        ));
+    }
     if baseline.format_version != new.format_version {
         diff.notes.push(format!(
             "rustdoc format_version mismatch: baseline={} new={}",
@@ -342,36 +371,31 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
     let format_version = doc
         .get("format_version")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .filter(|v| *v != 0)
+        .context("rustdoc JSON missing a valid format_version")?;
     let index_val = doc.get("index").context("rustdoc JSON missing index")?;
     let index: HashMap<String, Value> = serde_json::from_value(index_val.clone())?;
-    let root_id = doc
+    let root_key = doc
         .get("root")
         .context("rustdoc JSON missing root")?
         .to_string()
         .trim_matches('"')
-        .to_string();
-    let root_key = if index.contains_key(&root_id) {
-        root_id.clone()
-    } else {
-        // `root` is numeric in JSON; HashMap keys are its string form.
-        doc["root"]
-            .as_u64()
-            .map(|n| n.to_string())
-            .unwrap_or(root_id)
-    };
+        .to_owned();
     let root = index.get(&root_key).context("rustdoc root not in index")?;
-    let crate_name = root
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("adze")
-        .to_string();
+    if root["name"] != "adze"
+        || root
+            .pointer("/inner/module/items")
+            .and_then(Value::as_array)
+            .is_none()
+    {
+        bail!("expected rustdoc JSON for the adze root module");
+    }
 
     let mut items = BTreeSet::new();
     let mut visited: HashSet<(String, String)> = HashSet::new();
     // Stack of (module item key, path prefix).
-    let mut stack: Vec<(String, String)> = vec![(root_key, crate_name.clone())];
-    items.insert(format!("module {crate_name}"));
+    let mut stack: Vec<(String, String)> = vec![(root_key, "adze".into())];
+    items.insert("module adze".to_owned());
 
     while let Some((mod_key, prefix)) = stack.pop() {
         if !visited.insert((mod_key.clone(), prefix.clone())) {
@@ -499,53 +523,145 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
             items.len()
         );
     }
-    // Group by module for readability of the BTreeMap import (kept for future use).
-    let _grouped: BTreeMap<String, usize> = BTreeMap::new();
     Ok((format_version, items.into_iter().collect()))
 }
 
-/// Run `cargo +nightly rustdoc` for `profile` and build its snapshot.
-pub fn generate_snapshot(root: &Path, profile: Profile) -> Result<Snapshot> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("+nightly")
-        .arg("rustdoc")
-        .arg("-p")
-        .arg("adze")
-        .arg("--lib")
-        .args(profile.cargo_args())
-        .arg("--")
-        .arg("-Z")
-        .arg("unstable-options")
-        .arg("--output-format")
-        .arg("json")
-        .current_dir(root);
-    let out = cmd
+fn pinned(root: &Path, tool: &str) -> Command {
+    let mut command = Command::new("rustup");
+    command
+        .current_dir(root)
+        .args(["run", SNAPSHOT_TOOLCHAIN, tool])
+        // Resolve the tools through rustup's selected bin directory even
+        // when a parent Cargo process supplied different tool overrides.
+        .env("RUSTC", "rustc")
+        .env("RUSTDOC", "rustdoc");
+    command
+}
+
+fn checked_stdout(command: &mut Command, step: &str) -> Result<String> {
+    let output = command
         .output()
-        .context("running cargo +nightly rustdoc for api snapshot")?;
-    if !out.status.success() {
+        .with_context(|| format!("running {step}"))?;
+    if !output.status.success() {
         bail!(
-            "rustdoc JSON extraction failed for profile {} (exit {}): {}",
-            profile.name(),
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-                .chars()
-                .rev()
-                .take(2000)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<String>()
+            "{step} failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
         );
     }
-    let json_path = root.join("target/doc/adze.json");
+    String::from_utf8(output.stdout).with_context(|| format!("reading {step} output"))
+}
+
+// Cargo may report many dependencies. Only the selected runtime's artifact
+// in this invocation's private output directory is a candidate.
+fn rustdoc_artifact(
+    messages: &str,
+    manifest: &Path,
+    doc_dir: &Path,
+    profile: Profile,
+) -> Result<PathBuf> {
+    let mut found = None;
+    for line in messages.lines() {
+        let message: Value = serde_json::from_str(line).context("reading Cargo JSON message")?;
+        if message["reason"] != "compiler-artifact"
+            || message["target"]["name"] != "adze"
+            || message["manifest_path"].as_str().map(Path::new) != Some(manifest)
+        {
+            continue;
+        }
+        let mut features: Vec<&str> = serde::Deserialize::deserialize(&message["features"])
+            .context("reading adze artifact features")?;
+        features.sort_unstable();
+        if features != profile.resolved_features() {
+            bail!(
+                "adze artifact features {features:?} do not match profile {} ({:?})",
+                profile.name(),
+                profile.resolved_features()
+            );
+        }
+        let files: Vec<PathBuf> = serde::Deserialize::deserialize(&message["filenames"])
+            .context("reading adze artifact filenames")?;
+        for path in files {
+            if path.ends_with("adze.json") {
+                if path.parent() != Some(doc_dir) || found.is_some() {
+                    bail!("expected one adze.json in the private Cargo target");
+                }
+                found = Some(path);
+            }
+        }
+    }
+    found.context("Cargo did not report adze.json for the selected runtime")
+}
+
+/// Run the same rustdoc used by the committed snapshots for one profile.
+pub fn generate_snapshot(root: &Path, profile: Profile) -> Result<Snapshot> {
+    let version = checked_stdout(pinned(root, "rustc").arg("-vV"), "rustc -vV")
+        .with_context(|| format!(
+            "API snapshots require `rustup toolchain install {SNAPSHOT_TOOLCHAIN} --profile minimal`"
+        ))?;
+    let rustc = version
+        .lines()
+        .next()
+        .filter(|v| v.starts_with("rustc "))
+        .context("missing rustc version")?;
+    let host = version
+        .lines()
+        .find_map(|v| v.strip_prefix("host: "))
+        .context("missing rustc host")?;
+
+    // Reuse Cargo's build cache, including customized build directories,
+    // but isolate the final doc/adze.json link. Two profiles can otherwise
+    // race between Cargo releasing its build lock and us reading the file.
+    #[derive(Deserialize)]
+    struct Directories {
+        workspace_root: PathBuf,
+        target_directory: PathBuf,
+        build_directory: PathBuf,
+    }
+    let dirs: Directories = serde_json::from_str(&checked_stdout(
+        pinned(root, "cargo").args(["metadata", "--locked", "--no-deps", "--format-version=1"]),
+        "cargo metadata",
+    )?)?;
+    std::fs::create_dir_all(&dirs.target_directory)?;
+    let target = tempfile::Builder::new()
+        .prefix("api-snapshot-")
+        .tempdir_in(dirs.target_directory)?;
+    // A fresh Cargo artifact is linked without first creating this directory.
+    let doc_dir = target.path().join(host).join("doc");
+    std::fs::create_dir_all(&doc_dir)?;
+    let messages = checked_stdout(
+        pinned(root, "cargo")
+            .env("CARGO_BUILD_BUILD_DIR", dirs.build_directory)
+            .args([
+                "rustdoc",
+                "--locked",
+                "--manifest-path",
+                "runtime/Cargo.toml",
+                "-p",
+                "adze",
+                "--lib",
+            ])
+            .args(profile.cargo_args())
+            .args(["--target", host, "--target-dir"])
+            .arg(target.path())
+            .args([
+                "--message-format=json-render-diagnostics",
+                "-Z",
+                "unstable-options",
+                "--output-format",
+                "json",
+            ]),
+        &format!("cargo rustdoc for profile {}", profile.name()),
+    )?;
+    let json_path = rustdoc_artifact(
+        &messages,
+        &dirs.workspace_root.join("runtime/Cargo.toml"),
+        &doc_dir,
+        profile,
+    )?;
     let text = std::fs::read_to_string(&json_path)
         .with_context(|| format!("reading {}", json_path.display()))?;
     let (format_version, items) = items_from_rustdoc_json(&text)?;
-    let rustc = Command::new("rustc")
-        .args(["+nightly", "--version"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|_| "unknown".into());
     Snapshot::new(
         profile,
         &format!("cargo xtask api-snapshot (rustdoc-json); {rustc}"),
@@ -565,11 +681,10 @@ pub fn run(root: &Path, profile: Profile, output: Option<PathBuf>, check: bool) 
         let diff = diff_snapshots(&baseline, &snapshot);
         if !diff.is_empty() {
             bail!(
-                "public API changed for profile {} vs {}:\n{diff}\n\
-                 If intentional, regenerate: cargo xtask api-snapshot --profile {}",
+                "API snapshot differs for profile {} vs {}:\n{diff}\n\
+                 Review the changes and toolchain. To regenerate this file, repeat the command without --check.",
                 profile.name(),
                 out_path.display(),
-                profile.name()
             );
         }
         println!(
@@ -592,4 +707,54 @@ pub fn run(root: &Path, profile: Profile, output: Option<PathBuf>, check: bool) 
         snapshot.items.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artifact(features: &[&str], filename: &str) -> String {
+        serde_json::json!({
+            "reason": "compiler-artifact",
+            "manifest_path": "runtime/Cargo.toml",
+            "target": {"name": "adze"},
+            "features": features,
+            "filenames": [filename],
+            "fresh": true,
+        })
+        .to_string()
+    }
+
+    fn select(messages: &str) -> Result<PathBuf> {
+        rustdoc_artifact(
+            messages,
+            Path::new("runtime/Cargo.toml"),
+            Path::new("private/doc"),
+            Profile::Default,
+        )
+    }
+
+    #[test]
+    fn cargo_reports_exactly_one_selected_runtime_artifact() {
+        let runtime = artifact(&["pure-rust", "default"], "private/doc/adze.json");
+        let other = runtime.replace("runtime/Cargo.toml", "other/Cargo.toml");
+        let messages = format!("{other}\n{runtime}");
+        assert_eq!(
+            select(&messages).unwrap(),
+            Path::new("private/doc/adze.json")
+        );
+        assert!(select(&other).is_err());
+        assert!(select(&format!("{messages}\n{runtime}")).is_err());
+        assert!(select(&runtime.replace("private/doc", "target/doc")).is_err());
+        assert!(select(&runtime.replace("adze.json", "libadze.rlib")).is_err());
+    }
+
+    #[test]
+    fn cargo_feature_drift_cannot_masquerade_as_the_default_profile() {
+        for p in Profile::ALL {
+            let message = artifact(p.resolved_features(), "private/doc/adze.json");
+            assert_eq!(select(&message).is_ok(), *p == Profile::Default);
+        }
+        assert!(select(&artifact(&["default"], "private/doc/adze.json")).is_err());
+    }
 }
