@@ -868,6 +868,89 @@ fn test_ceiling_mode_enforces_receipt_freshness() {
 }
 
 #[test]
+fn test_receipt_ids_and_review_fields_must_be_valid_before_matching() {
+    let dir = fixture_root("receipt-review");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "fn f(x: Option<u8>) { x.unwrap(); }",
+    );
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    let today = jiff::tz::Offset::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let receipt = allow_entry("panic-0001", "f", "x", &today);
+    let stale = allow_entry("panic-0001", "gone", "y", &today);
+    for (body, reason) in [
+        (format!("{receipt}{stale}"), "duplicate receipt id"),
+        (receipt.replace("panic-0001", "  "), "id"),
+        (receipt.replace("\"test\"", "\"  \""), "owner"),
+        (receipt.replace("\"test\"", "\"TODO\""), "owner"),
+        (receipt.replace("\"fixture\"", "\"\""), "explanation"),
+        (
+            receipt.replace(
+                "\"fixture\"",
+                "\"TODO: replace with fallible alternative.\"",
+            ),
+            "explanation",
+        ),
+        (
+            receipt.replace("\"legacy\"", "\"unknown\""),
+            "classification",
+        ),
+    ] {
+        write_allowlist(&dir, &format!("{EMPTY_ALLOWLIST}{body}"));
+        let output = run(&dir, "blocking-ceiling");
+        let text = combined(&output);
+        assert!(
+            !output.status.success(),
+            "accepted invalid {reason}: {text}"
+        );
+        assert!(text.contains(reason), "missing {reason} in {text}");
+        assert!(text.contains("no-panic-allowlist.toml"), "{text}");
+    }
+
+    write_allowlist(&dir, &format!("{EMPTY_ALLOWLIST}{receipt}"));
+    let output = run(&dir, "blocking-ceiling");
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(report_json(&dir)["matched"], 1);
+}
+
+#[test]
+fn test_receipt_review_windows_follow_the_freshness_mode() {
+    let dir = fixture_root("receipt-expiry-limit");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "fn f(x: Option<u8>) { x.unwrap(); }",
+    );
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    for class in ["legacy", "placeholder"] {
+        let body = allow_entry("panic-0001", "f", "x", "2099-01-01").replace("legacy", class);
+        write_allowlist(&dir, &format!("{EMPTY_ALLOWLIST}{body}"));
+        for mode in [
+            "blocking-ceiling",
+            "blocking-strict",
+            "blocking-allowlist",
+            "advisory",
+        ] {
+            let output = run(&dir, mode);
+            assert_eq!(
+                output.status.success(),
+                matches!(mode, "blocking-allowlist" | "advisory"),
+                "{mode} {class}: {}",
+                combined(&output)
+            );
+            let report = report_json(&dir);
+            assert_eq!(report["overlong_entries"][0]["id"], "panic-0001");
+            assert_eq!(report["overlong_entries"][0]["expires"], "2099-01-01");
+            assert_eq!(report["expired_entries"].as_array().unwrap().len(), 0);
+        }
+    }
+}
+
+#[test]
 fn test_generate_ceiling_writes_a_verified_ledger_and_refuses_broken_scans() {
     let dir = fixture_root("ceiling-generate");
     write_file(

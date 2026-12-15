@@ -25,7 +25,8 @@ panic. See [Coverage limits](#coverage-limits).
 
 - any `(path, family)` pair of **unreceipted production** findings exceeds the
   audited ceiling in [`policy/no-panic-production-ceiling.toml`](../policy/no-panic-production-ceiling.toml);
-- an allowlist receipt is stale (matches no current finding) or expired;
+- an allowlist receipt matches no current finding (stale), has expired, or
+  exceeds its review window.
 - the ceiling ledger is missing, malformed, internally inconsistent, or past its
   review date;
 - the scan is incomplete: an unreadable/unparseable selected file, a directory
@@ -51,6 +52,11 @@ Exceptions are recorded per call shape. Identity is
 `(path, family, kind, container, callee, receiver_fingerprint)`. Line and column
 drift do not invalidate an entry; every identity field must match, including the
 presence or absence of a receiver fingerprint.
+
+The checker rejects duplicate or blank receipt IDs, unknown classifications,
+and missing review details. Replace the generated owner and explanation
+placeholders before copying an entry into the allowlist. The checker cannot
+verify who approved an exception.
 
 Each entry must specify:
 
@@ -134,9 +140,12 @@ is allowed and reported until the next regeneration.
 | `placeholder`       | `todo!` / `unimplemented!` for in-flight work.                  |
 | `governance`        | Required by a policy framework or proc macro contract.          |
 
-`legacy` entries must expire within 6 months. `placeholder` entries must
-expire within 3 months. An expired receipt is never "currently authorized": it
-fails `blocking-strict` and `blocking-ceiling`.
+`legacy` entries must expire within 6 calendar months of review and
+`placeholder` entries within 3. The ledger has no structured review date.
+The checker can flag a date farther than a full window from today (UTC).
+Reviewers still need to verify the interval from the actual review date.
+The last day is inclusive. Expired receipts and dates beyond the window fail
+`blocking-strict` and `blocking-ceiling`. Other modes report both conditions.
 
 ## What the checker does
 

@@ -45,7 +45,7 @@
 //!
 //! ## Exit-mode contract (blocking-allowlist does NOT enforce freshness)
 //!
-//! | mode | unallowlisted | stale entries | expired entries | unreadable/unparseable | empty production denominator |
+//! | mode | unallowlisted | stale entries | expired or overlong entries | unreadable/unparseable | empty production denominator |
 //! |---|---|---|---|---|
 //! | `advisory` | report | report | report | FAIL (hard) | FAIL (hard) |
 //! | `blocking-allowlist` | FAIL | report only | report only | FAIL (hard) | FAIL (hard) |
@@ -218,6 +218,8 @@ pub struct CheckReport {
     pub unallowlisted: Vec<Finding>,
     pub stale_entries: Vec<String>,
     pub expired_entries: Vec<ExpiredEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overlong_entries: Vec<OverlongEntry>,
     /// Candidate `.rs` files discovered (outside hard-ignored dirs).
     pub selected_files: usize,
     /// Candidates successfully read and parsed.
@@ -282,6 +284,13 @@ pub struct ExpiredEntry {
     pub expires: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct OverlongEntry {
+    pub id: String,
+    pub expires: String,
+    pub latest: String,
+}
+
 pub fn run_check(mode: CheckMode) -> Result<()> {
     let root = workspace_root()?;
     let report_dir = ensure_report_dir(&root)?;
@@ -319,14 +328,21 @@ pub fn run_check(mode: CheckMode) -> Result<()> {
         }
     }
 
+    let today = utc_today();
     for entry in &allowlist.entries {
         if !matched_ids.contains(&entry.id) {
             report.stale_entries.push(entry.id.clone());
         }
-        if is_expired(&entry.expires) {
+        if is_expired_on(&entry.expires, today) {
             report.expired_entries.push(ExpiredEntry {
                 id: entry.id.clone(),
                 expires: entry.expires.clone(),
+            });
+        } else if let Some(latest) = exceeded_window(&entry.classification, &entry.expires, today) {
+            report.overlong_entries.push(OverlongEntry {
+                id: entry.id.clone(),
+                expires: entry.expires.clone(),
+                latest: latest.to_string(),
             });
         }
     }
@@ -369,13 +385,15 @@ pub fn run_check(mode: CheckMode) -> Result<()> {
         CheckMode::BlockingStrict => {
             let bad = report.unallowlisted.len()
                 + report.stale_entries.len()
-                + report.expired_entries.len();
+                + report.expired_entries.len()
+                + report.overlong_entries.len();
             if bad > 0 {
                 anyhow::bail!(
-                    "no-panic check failed: {} unallowlisted, {} stale, {} expired",
+                    "no-panic check failed: {} unallowlisted, {} stale, {} expired, {} beyond review window",
                     report.unallowlisted.len(),
                     report.stale_entries.len(),
-                    report.expired_entries.len()
+                    report.expired_entries.len(),
+                    report.overlong_entries.len()
                 );
             }
             Ok(())
@@ -413,12 +431,14 @@ pub fn run_check(mode: CheckMode) -> Result<()> {
             if !ceiling.over_ceiling.is_empty()
                 || !report.stale_entries.is_empty()
                 || !report.expired_entries.is_empty()
+                || !report.overlong_entries.is_empty()
             {
                 anyhow::bail!(
-                    "no-panic check failed: {} production file/family pair(s) above the audited ceiling, {} stale receipt(s), {} expired receipt(s). Repair the finding or add a reviewed allowlist receipt; if the increase is this change's reviewed outcome, regenerate {}",
+                    "no-panic check failed: {} production file/family pair(s) above the audited ceiling, {} stale receipt(s), {} expired receipt(s), {} beyond review window. Repair the finding or add a reviewed allowlist receipt. Regenerate {} only for a reviewed change in debt.",
                     ceiling.over_ceiling.len(),
                     report.stale_entries.len(),
                     report.expired_entries.len(),
+                    report.overlong_entries.len(),
                     ceiling.ledger_path
                 );
             }
@@ -973,6 +993,9 @@ fn propose_key(f: &Finding) -> ProposeKey {
     )
 }
 
+const PROPOSED_OWNER: &str = "TODO";
+const PROPOSED_EXPLANATION: &str = "TODO: replace with fallible alternative.";
+
 fn propose_entry(id: String, f: &Finding) -> String {
     let receiver = f.selector.receiver_fingerprint.clone().unwrap_or_default();
     let receiver_field = if receiver.is_empty() {
@@ -990,8 +1013,8 @@ id = "{id}"
 path = {path}
 family = "{family}"
 classification = "legacy"
-owner = "TODO"
-explanation = "TODO: replace with fallible alternative."
+owner = "{PROPOSED_OWNER}"
+explanation = "{PROPOSED_EXPLANATION}"
 expires = "{expires}"
 
 [allow.selector]
@@ -1065,8 +1088,20 @@ fn is_expired_on(expires: &str, today: jiff::civil::Date) -> bool {
     }
 }
 
-fn is_expired(expires: &str) -> bool {
-    is_expired_on(expires, utc_today())
+/// The ledger has no review timestamp. An expiry farther away than the
+/// entire review window cannot have been granted by any past review.
+fn exceeded_window(
+    class: &str,
+    expires: &str,
+    today: jiff::civil::Date,
+) -> Option<jiff::civil::Date> {
+    let months = match class {
+        "legacy" => 6,
+        "placeholder" => 3,
+        _ => return None,
+    };
+    let latest = today.checked_add(jiff::Span::new().months(months)).ok()?;
+    (parse_iso_date(expires).ok()? > latest).then_some(latest)
 }
 
 #[derive(Debug, Default)]
@@ -1099,6 +1134,40 @@ fn load_allowlist(root: &Path) -> Result<Allowlist> {
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let parsed: AllowlistFile =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    // Freshness is keyed by id. Reusing one could make an unrelated stale
+    // receipt look live. A proposal's default review fields are not approvals.
+    let mut ids = BTreeSet::new();
+    for entry in &parsed.entries {
+        let id = entry.id.trim();
+        if id.is_empty() {
+            anyhow::bail!("{}: receipt id is empty", path.display());
+        }
+        if !ids.insert(id) {
+            anyhow::bail!("{}: duplicate receipt id {id:?}", path.display());
+        }
+        if matches!(entry.owner.trim(), "" | PROPOSED_OWNER) {
+            anyhow::bail!("{}: {id} needs a reviewed owner", path.display());
+        }
+        if matches!(entry.explanation.trim(), "" | PROPOSED_EXPLANATION) {
+            anyhow::bail!("{}: {id} needs a reviewed explanation", path.display());
+        }
+        if !matches!(
+            entry.classification.as_str(),
+            "test_helper"
+                | "fixture_setup"
+                | "invariant"
+                | "external_contract"
+                | "legacy"
+                | "placeholder"
+                | "governance"
+        ) {
+            anyhow::bail!(
+                "{}: {id} has unknown classification {:?}",
+                path.display(),
+                entry.classification
+            );
+        }
+    }
     Ok(Allowlist {
         entries: parsed.entries,
     })
@@ -1141,7 +1210,15 @@ fn write_reports(report_dir: &Path, report: &CheckReport, findings: &[Finding]) 
         "- findings by scope: production={}, test_only={}, out_of_scope={}\n",
         report.production_findings, report.test_only_findings, report.out_of_scope_findings
     ));
-    md.push_str("\n> blocking-allowlist fails on unallowlisted findings only; stale and\n> expired entries are reported but not enforced (use blocking-strict).\n");
+    md.push_str(
+        "\n> blocking-allowlist reports receipt freshness. Use blocking-strict to enforce it.\n",
+    );
+    for entry in &report.overlong_entries {
+        md.push_str(&format!(
+            "\n- `{}` expires on {}, beyond the review window ending {}.\n",
+            entry.id, entry.expires, entry.latest
+        ));
+    }
 
     if let Some(ceiling) = &report.ceiling {
         md.push_str(&format!(
@@ -1246,6 +1323,12 @@ fn print_summary(report: &CheckReport) {
     println!("  unallowlisted:  {}", report.unallowlisted.len());
     println!("  stale entries:  {}", report.stale_entries.len());
     println!("  expired:        {}", report.expired_entries.len());
+    for entry in &report.overlong_entries {
+        println!(
+            "  {} expires on {}, beyond the review window ending {}",
+            entry.id, entry.expires, entry.latest
+        );
+    }
     println!("  selected files: {}", report.selected_files);
     println!("  scanned files: {}", report.scanned_files);
     println!("  excluded files: {}", report.excluded_files);
@@ -1918,6 +2001,24 @@ mod tests {
         assert_eq!(default_expiry_on(date(2023, 8, 31)), "2024-02-29");
         assert_eq!(default_expiry_on(date(2024, 8, 31)), "2025-02-28");
         assert_eq!(default_expiry_on(date(2026, 4, 3)), "2026-10-03");
+    }
+
+    #[test]
+    fn test_receipt_windows_use_calendar_months_and_include_the_last_day() {
+        use jiff::civil::date;
+
+        let today = date(2023, 8, 31);
+        assert_eq!(exceeded_window("legacy", "2024-02-29", today), None);
+        assert_eq!(
+            exceeded_window("legacy", "2024-03-01", today),
+            Some(date(2024, 2, 29))
+        );
+        assert_eq!(exceeded_window("placeholder", "2023-11-30", today), None);
+        assert_eq!(
+            exceeded_window("placeholder", "2023-12-01", today),
+            Some(date(2023, 11, 30))
+        );
+        assert_eq!(exceeded_window("invariant", "2029-01-01", today), None);
     }
 
     #[test]
