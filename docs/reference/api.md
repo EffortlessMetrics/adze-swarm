@@ -1,16 +1,15 @@
 # Adze API Reference
 
-> **Doc status:** Aligned with the 2026-06 support-tier ledger.
-
-This page describes the user-facing API ladder. For the authoritative support
-status of each surface, use [`SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md).
-If you are choosing between generated `parse()`, `parse_document()`, document
-projections, Tree-sitter compatibility, queries, JSON, and CLI surfaces, start
-with [Which API Should I Use?](./which-api-should-i-use.md).
+Start with [Which API should I use?](./which-api-should-i-use.md) for a
+runnable comparison. See [Support tiers](../status/SUPPORT_TIERS.md) for
+the supported grammar shapes and the maturity of each API.
 
 ## The Stable Front Door: Generated `parse()`
 
-Most users should start with a generated grammar module:
+With the [starter's build setup](../tutorials/quickstart-10-minutes.md),
+put this module in `src/grammar.rs`. The language root is `Expr`.
+Multiplication binds more tightly than addition. The root operation in
+`1 + 2 * 3` is addition.
 
 ```rust
 #[adze::grammar("arithmetic")]
@@ -37,48 +36,61 @@ pub mod grammar {
         _ws: (),
     }
 }
-
-let ast = grammar::parse("1 + 2 * 3")?;
 ```
 
-`grammar::parse(input)` is the ergonomic stable path. It returns typed Rust
-values generated from your grammar types.
+To check the typed result, add this test alongside the module. Handle
+the returned list of errors when parsing user input.
 
-Proof is tracked as the Stable typed-extraction and Pure-Rust parser rows in
-[`SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md), including clean downstream
-quickstart canaries.
+```rust
+#[test]
+fn reads_a_typed_expression() {
+    use grammar::Expr;
+
+    let result = grammar::parse("1 + 2 * 3").expect("valid expression");
+    let Expr::Add(left, (), right) = result else {
+        panic!("expected an addition");
+    };
+    assert_eq!(*left, Expr::Number(1));
+    assert_eq!(
+        *right,
+        Expr::Mul(Box::new(Expr::Number(2)), (), Box::new(Expr::Number(3)))
+    );
+}
+```
 
 ## Tooling Path: Generated `parse_document()`
 
-Use `parse_document()` when you need parse facts for tooling instead of only a
-typed semantic value:
+Use `grammar::parse_document` to inspect syntax even when parsing fails.
+A successful return can carry diagnostics. For example, the missing
+operand in `1 +` is at the end of the input.
 
 ```rust
-let document = grammar::parse_document("1 +")?;
-let diagnostics = document.diagnostics();
-let tree = document.tree();
+#[test]
+fn inspects_an_incomplete_expression() {
+    let document = grammar::parse_document("1 +").expect("document");
+    let error = document.diagnostics().first().expect("missing operand");
+    assert_eq!(error.byte_span(), 3..3);
+    assert_eq!(document.source_text(), "1 +");
+}
 ```
 
-`AdzeDocument` is the native parse-product boundary. It stores source text,
-selected tree facts, diagnostics, metadata, and ambiguity summaries. Typed AST,
-typed CST, Tree-sitter-compatible output, query matching, JSON, CLI, and WASM
-views are projections from the same document model.
-
-`AdzeDocument` is **Stabilizing** for the documented generated
-`parse_document()` tooling path. Its behavior is proof-backed, but it is not yet
-a stable public API contract.
+The generated document API is **Stabilizing**. Check `document.outcome()`
+before extracting `document.ast::<grammar::Expr>()`. Even with complete
+syntax, conversion to `i32` can fail. The [API guide](which-api-should-i-use.md#understand-a-rejected-expression)
+shows how to tell the difference.
 
 ## Grammar Attributes
 
-The common grammar attributes are:
+See [Grammar examples](grammar-examples.md) for more tested shapes.
 
 | Attribute | Purpose | Support |
 |---|---|---|
 | `#[adze::grammar("name")]` | Declares a generated grammar module. | Stable front door |
-| `#[adze::language]` | Marks a struct or enum as part of the grammar. | Stable front door |
-| `#[adze::leaf(pattern = "...")]` | Defines a token by regex pattern. | Stable front door |
+| `#[adze::language]` | Selects the single root struct or enum of the grammar. | Stable front door |
+| `#[adze::leaf(pattern = "...")]` | Defines a token using a [supported pattern](diagnostics-and-recovery.md#lexer-errors-during-generation). | Stable front door |
 | `#[adze::leaf(text = "...")]` | Defines a literal token. | Stable front door |
-| `#[adze::leaf(transform = ...)]` | Converts matched token text into a Rust value. | Stable front door |
+| `transform` on a leaf | Converts text when the conversion always succeeds. | Typed extraction |
+| `try_transform` on a leaf | Accepts a conversion that returns `Result`. An error preserves the token range. | [Fallible conversion](parser-cookbook.md#fallible-numeric-conversion) |
 | `#[adze::extra]` | Defines whitespace/comments or other skipped tokens. | Covered by parser proof; scanner-heavy uses may be experimental |
 | `#[adze::prec_left(...)]`, `#[adze::prec_right(...)]` | Defines precedence/associativity for expression grammars. | Stable for documented arithmetic shapes |
 
@@ -118,6 +130,7 @@ documented generated grammar matrix. The structured parse-error surface is
 | `glr` | Enables GLR parsing for ambiguous grammars. | Stabilizing |
 | `serialization` | Enables core table serialization, runtime S-expression helpers, and experimental document JSON. | Stable for core tables; runtime S-expression helpers and document JSON are non-Stable |
 | `ts-compat` | Tree-sitter-compatible selected-tree adapter. | Stabilizing selected-tree subset |
+| `query` | Selects document-backed query matching. | Stabilizing documented subset |
 | `incremental_glr` | Incremental parsing and fallback metadata. | Experimental |
 | `wasm` | WASM build support. | Advisory compile signal |
 
@@ -147,11 +160,12 @@ subset and known gaps.
 
 ### Query compatibility
 
-Adze has a documented Tree-sitter query subset. Source-aware predicates,
-captures, byte ranges, root-only matching, fields, anchors, and differential
-fixtures have advisory proof. Full query parity is not claimed.
-
-Use [Query Compatibility](./query-compatibility.md) for the current subset.
+With `pure-rust` and `query` enabled, call
+`adze::query::compile_query_for_document(pattern, &document)`. Run the
+compiled query with `query.matches_document(&document)` and resolve captured
+node IDs on the same document. See [Query Compatibility](./query-compatibility.md)
+for supported patterns and [Query Captures](parser-cookbook.md#query-captures)
+for a runnable example.
 
 ### CLI, WASM, runtime2, and grammar crates
 
