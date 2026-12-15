@@ -1520,18 +1520,25 @@ fn compiler_image_matches_installed(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if relative != format!("bin/{bin}{}", std::env::consts::EXE_SUFFIX) {
         bail!("observed install path is not the recorded binary basename");
     }
-    if pointer_value(&verified, "/binary_artifact/executable")?.is_null() {
-        bail!("compiler artifact reports no executable for the installed binary");
-    }
-    let image = pstr(&verified, "/matching_deps_image")?;
-    let image_path = Path::new(image);
-    if image_path
+    let reported = Path::new(pstr(&verified, "/binary_artifact/executable")?);
+    let image_path = Path::new(pstr(&verified, "/matching_deps_image")?);
+    let deps = image_path
         .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        != Some("deps")
+        .context("missing compiler image parent")?;
+    if !image_path.is_absolute()
+        || deps.file_name() != Some(OsStr::new("deps"))
+        || image_path.extension() != reported.extension()
     {
         bail!("matching compiler image is not a retained dependency image");
+    }
+    if !same_recorded_directory(
+        deps.parent()
+            .context("missing compiler release directory")?,
+        reported
+            .parent()
+            .context("missing reported release directory")?,
+    ) {
+        bail!("reported executable and matching image have different release directories");
     }
     let stem = image_path
         .file_stem()
@@ -1551,10 +1558,9 @@ fn compiler_image_matches_installed(ctx: &Scope<'_>) -> Result<Vec<String>> {
 // Predicate 6: installed CLI execution and outside-checkout starter execution
 // ---------------------------------------------------------------------------
 
-// The init argument is the canonical parent. On Windows the live starter
-// can use its verified plain spelling. The temporary project is gone when
-// a retained receipt is re-read, so compare the two recorded spellings.
-fn same_starter_directory(expected: &Path, cwd: &Path) -> bool {
+// A live Windows command can use the verified plain spelling of a canonical
+// directory. The temporary trees are gone when the receipt is re-read.
+fn same_recorded_directory(expected: &Path, cwd: &Path) -> bool {
     if expected == cwd {
         return true;
     }
@@ -1620,7 +1626,7 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     {
         bail!("init argv is not the recorded installed-CLI invocation");
     }
-    if !same_starter_directory(Path::new(parent), init.cwd()?) {
+    if !same_recorded_directory(Path::new(parent), init.cwd()?) {
         bail!("init working directory is not the recorded starter parent");
     }
     let project = Path::new(parent).join(project_name);
@@ -1656,7 +1662,7 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         if step.program()? != cargo {
             bail!("starter command `{name}` used a different Cargo program");
         }
-        if !same_starter_directory(&project, step.cwd()?) {
+        if !same_recorded_directory(&project, step.cwd()?) {
             bail!("starter command `{name}` used a different working directory");
         }
         let arguments = step.arguments()?;
@@ -1691,7 +1697,7 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if resolution_step.program()? != cargo {
         bail!("starter resolution used a different Cargo program");
     }
-    if !same_starter_directory(&project, resolution_step.cwd()?) {
+    if !same_recorded_directory(&project, resolution_step.cwd()?) {
         bail!("starter resolution used a different working directory");
     }
     if resolution_step.arguments()? != ["metadata", "--locked", "--format-version", "1"] {

@@ -606,7 +606,7 @@ fn build(dir: &Path, journey: Journey) {
             "binary_artifact": cli_artifact,
             "installed_package": package_key,
             "tracking": tracking_record,
-            "matching_deps_image": format!("/tmp/target/release/deps/{BIN}-0123456789abcdef"),
+            "matching_deps_image": dir.join("target/release/deps").join(format!("{BIN}-0123456789abcdef{}", std::env::consts::EXE_SUFFIX)),
             "retained": artifact("install/compiler-image.bin"),
             "installed": {"size_bytes": image.len(), "sha256": sha256(image)},
             "scope": "fixture",
@@ -1625,6 +1625,21 @@ fn test_install_journal_defects_refuse_qualification() {
 
 #[test]
 fn test_compiler_image_defects_refuse_qualification() {
+    let fixture = Fixture::new();
+    let verified = fixture.path("install/verified-build.json");
+    let mut report = read_value(&verified);
+    let unrelated = fixture
+        .path("other/release")
+        .join(format!("{BIN}{}", std::env::consts::EXE_SUFFIX));
+    report["binary_artifact"]["executable"] = json!(unrelated);
+    report["binary_artifact"]["filenames"] = json!([unrelated]);
+    write_json(&verified, &report);
+    assert_reason(
+        &assert_refused(&fixture, COMPILER_IMAGE),
+        COMPILER_IMAGE,
+        "different release directories",
+    );
+
     let fixture = Fixture::new();
     write(
         &fixture.path("install/compiler-image.bin"),
