@@ -1261,6 +1261,84 @@ fn repeat_element_input(
     }
 }
 
+/// Iterate in source order without recursing down the REPEAT1 spine or
+/// delimited tails. Both shapes can be arbitrarily deep for a flat list.
+/// Only pending siblings need storage, and a failed transform stops the walk.
+#[cfg(feature = "pure-rust")]
+fn repeat_inputs(
+    node: Option<&crate::pure_parser::ParsedNode>,
+    last_idx: usize,
+) -> impl Iterator<Item = (Option<&crate::pure_parser::ParsedNode>, usize)> {
+    use crate::pure_parser::ParsedNode;
+
+    enum Work<'a> {
+        Contents(&'a ParsedNode, usize),
+        Siblings(&'a [ParsedNode], usize, Selection),
+    }
+    #[derive(Clone, Copy)]
+    enum Selection {
+        Top,
+        Tail,
+    }
+
+    let mut pending = Vec::new();
+    if let Some(node) = node {
+        pending.push(Work::Contents(node, last_idx));
+    }
+
+    std::iter::from_fn(move || {
+        while let Some(work) = pending.pop() {
+            match work {
+                Work::Contents(node, at) => {
+                    // REPEAT1 -> REPEAT1 element. Extras can occur between
+                    // either semantic child and its container boundary.
+                    let mut semantic = node.children.iter().filter(|n| !n.is_extra);
+                    match (semantic.next(), semantic.next(), semantic.next()) {
+                        (Some(first), Some(second), None) if first.symbol == node.symbol => {
+                            pending.push(Work::Siblings(
+                                std::slice::from_ref(second),
+                                first.end_byte,
+                                Selection::Top,
+                            ));
+                            pending.push(Work::Contents(first, at));
+                        }
+                        _ => pending.push(Work::Siblings(&node.children, at, Selection::Top)),
+                    }
+                }
+                Work::Siblings(children, at, selection) => {
+                    let Some((child, rest)) = children.split_first() else {
+                        continue;
+                    };
+                    let action = match selection {
+                        Selection::Top => repeat_child_select(child),
+                        Selection::Tail => repeat_tail_child_select(child),
+                    };
+                    if !rest.is_empty() {
+                        // A skipped delimiter or extra never changes the
+                        // location supplied to an absent tail element.
+                        let next = if child.is_extra
+                            || (matches!(selection, Selection::Tail) && action == RepeatChild::Skip)
+                        {
+                            at
+                        } else {
+                            child.end_byte
+                        };
+                        pending.push(Work::Siblings(rest, next, selection));
+                    }
+                    match action {
+                        RepeatChild::Element => return Some(repeat_element_input(child, at)),
+                        RepeatChild::Descend => {
+                            pending.push(Work::Siblings(&child.children, at, Selection::Tail));
+                        }
+                        RepeatChild::Skip => {}
+                    }
+                }
+            }
+        }
+        None
+    })
+}
+
 impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
     type LeafFn = T::LeafFn;
 
@@ -1301,113 +1379,9 @@ impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
         last_idx: usize,
         leaf_fn: Option<&Self::LeafFn>,
     ) -> Vec<U> {
-        node.map(|node| {
-            let mut out = vec![];
-
-            // Debug output commented out
-            // eprintln!("DEBUG Vec extract: node.symbol={}, children.len()={}", node.symbol, node.children.len());
-            // for (i, child) in node.children.iter().enumerate() {
-            //     eprintln!("  child[{}]: symbol={}, field_name={:?}", i, child.symbol, child.field_name);
-            // }
-
-            // For pure-rust parser, REPEAT1 creates a right-recursive structure:
-            // For "12 23", the structure is:
-            // - Vec_contents has [Vec_contents("12"), TestStatement("23")]
-            // We need to flatten this recursively.
-            //
-            // Child selection (#1062): the tree-sitter route keeps
-            // `field_name().is_some() || n.is_named()`. The pure tables tag the
-            // first element slot but leave later repeat slots and delimited
-            // tail containers untagged, so selection is positional on top of
-            // the field filter:
-            // - fielded or named children are elements;
-            // - extras and empty anonymous sentinels (`_repeat_aux_*` tails
-            //   that matched nothing, missing placeholders) are skipped;
-            // - anonymous tokens in element position are elements (the repeat
-            //   field maps do not tag every element slot);
-            // - anonymous containers (delimited `_repeat_aux_*` tails holding
-            //   delimiters plus later elements) are descended into with strict
-            //   selection, so delimiters never reach the element transform.
-            fn flatten_repeat_tail<T: Extract<U>, U>(
-                node: &crate::pure_parser::ParsedNode,
-                source: &[u8],
-                mut last_idx: usize,
-                leaf_fn: Option<&T::LeafFn>,
-                out: &mut Vec<U>,
-            ) {
-                // Strict selection inside a delimited tail: only fielded or
-                // named non-extra children are elements. Delimiters, extras
-                // and empty sentinels are skipped; nested tails descend
-                // further.
-                for child in &node.children {
-                    match crate::repeat_tail_child_select(child) {
-                        crate::RepeatChild::Element => {
-                            let (input, at) = crate::repeat_element_input(child, last_idx);
-                            out.push(T::extract(input, source, at, leaf_fn));
-                            last_idx = child.end_byte;
-                        }
-                        crate::RepeatChild::Descend => {
-                            flatten_repeat_tail::<T, U>(child, source, last_idx, leaf_fn, out);
-                            last_idx = child.end_byte;
-                        }
-                        crate::RepeatChild::Skip => {}
-                    }
-                }
-            }
-            fn flatten_repeat1<T: Extract<U>, U>(
-                node: &crate::pure_parser::ParsedNode,
-                source: &[u8],
-                mut last_idx: usize,
-                leaf_fn: Option<&T::LeafFn>,
-                out: &mut Vec<U>,
-            ) {
-                // eprintln!("  flatten_repeat1: node.symbol={}, children={}", node.symbol, node.children.len());
-
-                fn push_top_level<T: Extract<U>, U>(
-                    child: &crate::pure_parser::ParsedNode,
-                    source: &[u8],
-                    last_idx: usize,
-                    leaf_fn: Option<&T::LeafFn>,
-                    out: &mut Vec<U>,
-                ) -> usize {
-                    match crate::repeat_child_select(child) {
-                        crate::RepeatChild::Element => {
-                            let (input, at) = crate::repeat_element_input(child, last_idx);
-                            out.push(T::extract(input, source, at, leaf_fn));
-                        }
-                        crate::RepeatChild::Descend => {
-                            flatten_repeat_tail::<T, U>(child, source, last_idx, leaf_fn, out);
-                        }
-                        crate::RepeatChild::Skip => {}
-                    }
-                    child.end_byte
-                }
-
-                // Repeat recursion describes semantic RHS children. Native
-                // producers may interleave extras at this retained container.
-                let mut semantic = node.children.iter().filter(|child| !child.is_extra);
-                match (semantic.next(), semantic.next(), semantic.next()) {
-                    (Some(first), Some(second), None) if first.symbol == node.symbol => {
-                        flatten_repeat1::<T, U>(first, source, last_idx, leaf_fn, out);
-                        push_top_level::<T, U>(second, source, first.end_byte, leaf_fn, out);
-                    }
-                    (Some(first), None, None) => {
-                        push_top_level::<T, U>(first, source, last_idx, leaf_fn, out);
-                    }
-                    _ => {
-                        for child in node.children.iter().filter(|child| !child.is_extra) {
-                            last_idx =
-                                push_top_level::<T, U>(child, source, last_idx, leaf_fn, out);
-                        }
-                    }
-                }
-            }
-
-            flatten_repeat1::<T, U>(node, source, last_idx, leaf_fn, &mut out);
-            // eprintln!("  Vec extract returning {} items", out.len());
-            out
-        })
-        .unwrap_or_default()
+        repeat_inputs(node, last_idx)
+            .map(|(input, at)| T::extract(input, source, at, leaf_fn))
+            .collect()
     }
 
     #[cfg(not(feature = "pure-rust"))]
@@ -1444,85 +1418,9 @@ impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
         last_idx: usize,
         leaf_fn: Option<&Self::LeafFn>,
     ) -> Result<Vec<U>, crate::errors::ParseError> {
-        fn flatten_repeat1_try<T: Extract<U>, U>(
-            node: &crate::pure_parser::ParsedNode,
-            source: &[u8],
-            last_idx: usize,
-            leaf_fn: Option<&T::LeafFn>,
-            out: &mut Vec<U>,
-        ) -> Result<(), crate::errors::ParseError> {
-            // Same child selection as `flatten_repeat1` above: fielded or
-            // named children are elements; extras and empty anonymous
-            // sentinels are skipped; anonymous tokens in element position are
-            // elements; anonymous containers (delimited tails) descend with
-            // strict selection (#1062).
-            fn flatten_repeat_tail_try<T: Extract<U>, U>(
-                node: &crate::pure_parser::ParsedNode,
-                source: &[u8],
-                mut last_idx: usize,
-                leaf_fn: Option<&T::LeafFn>,
-                out: &mut Vec<U>,
-            ) -> Result<(), crate::errors::ParseError> {
-                for child in &node.children {
-                    match crate::repeat_tail_child_select(child) {
-                        crate::RepeatChild::Element => {
-                            let (input, at) = crate::repeat_element_input(child, last_idx);
-                            out.push(T::try_extract(input, source, at, leaf_fn)?);
-                            last_idx = child.end_byte;
-                        }
-                        crate::RepeatChild::Descend => {
-                            flatten_repeat_tail_try::<T, U>(child, source, last_idx, leaf_fn, out)?;
-                            last_idx = child.end_byte;
-                        }
-                        crate::RepeatChild::Skip => {}
-                    }
-                }
-                Ok(())
-            }
-            fn push_top_level_try<T: Extract<U>, U>(
-                child: &crate::pure_parser::ParsedNode,
-                source: &[u8],
-                last_idx: usize,
-                leaf_fn: Option<&T::LeafFn>,
-                out: &mut Vec<U>,
-            ) -> Result<usize, crate::errors::ParseError> {
-                match crate::repeat_child_select(child) {
-                    crate::RepeatChild::Element => {
-                        let (input, at) = crate::repeat_element_input(child, last_idx);
-                        out.push(T::try_extract(input, source, at, leaf_fn)?);
-                    }
-                    crate::RepeatChild::Descend => {
-                        flatten_repeat_tail_try::<T, U>(child, source, last_idx, leaf_fn, out)?;
-                    }
-                    crate::RepeatChild::Skip => {}
-                }
-                Ok(child.end_byte)
-            }
-            let mut semantic = node.children.iter().filter(|child| !child.is_extra);
-            match (semantic.next(), semantic.next(), semantic.next()) {
-                (Some(first), Some(second), None) if first.symbol == node.symbol => {
-                    flatten_repeat1_try::<T, U>(first, source, last_idx, leaf_fn, out)?;
-                    push_top_level_try::<T, U>(second, source, first.end_byte, leaf_fn, out)?;
-                }
-                (Some(first), None, None) => {
-                    push_top_level_try::<T, U>(first, source, last_idx, leaf_fn, out)?;
-                }
-                _ => {
-                    let mut last_idx = last_idx;
-                    for child in node.children.iter().filter(|child| !child.is_extra) {
-                        last_idx =
-                            push_top_level_try::<T, U>(child, source, last_idx, leaf_fn, out)?;
-                    }
-                }
-            }
-            Ok(())
-        }
-
-        let mut out = Vec::new();
-        if let Some(node) = node {
-            flatten_repeat1_try::<T, U>(node, source, last_idx, leaf_fn, &mut out)?;
-        }
-        Ok(out)
+        repeat_inputs(node, last_idx)
+            .map(|(input, at)| T::try_extract(input, source, at, leaf_fn))
+            .collect()
     }
 }
 
