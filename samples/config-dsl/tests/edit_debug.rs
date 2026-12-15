@@ -18,6 +18,15 @@ fn toml_path(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
+fn assert_preserved(path: &Path, expected: &[u8]) {
+    let bytes = fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert!(
+        bytes == expected,
+        "{} changed during the build",
+        path.display()
+    );
+}
+
 fn run_phase(project: &Path, phase: Phase) {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
@@ -34,6 +43,11 @@ fn run_phase(project: &Path, phase: Phase) {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    let outcome = match phase {
+        Phase::Break => "Cargo rejected MissingBackoffType1138 as expected",
+        _ => phase.test_name(),
+    };
+    eprintln!("[{}] {outcome}", phase.label());
 }
 
 #[test]
@@ -53,8 +67,8 @@ fn grammar_edit_break_repair() {
         .parent()
         .and_then(Path::parent)
         .expect("repository root");
-    let original_source = fs::read(sample.join("src/lib.rs")).expect("read original source");
-    let original_build = fs::read(sample.join("build.rs")).expect("read original build script");
+    assert_preserved(&sample.join("src/lib.rs"), BASE_GRAMMAR.as_bytes());
+    assert_preserved(&sample.join("build.rs"), BUILD_SCRIPT.as_bytes());
     let temp = tempfile::tempdir().expect("owned downstream workspace");
     let project = temp.path();
     fs::create_dir_all(project.join("src")).expect("source directory");
@@ -92,42 +106,29 @@ pure-rust = ["adze/pure-rust"]
     let target_sentinel = owned_target.join("keep-target.txt");
     fs::write(&target_sentinel, b"same target across phases\n").expect("target sentinel");
     let manifest = fs::read(project.join("Cargo.toml")).expect("prepared manifest");
-    let mut lock = None;
+    let mut lock: Option<Vec<u8>> = None;
     for phase in Phase::ORDERED {
         let (grammar, oracle) = phase.inputs(BASE_GRAMMAR);
-        fs::write(project.join("src/lib.rs"), grammar).expect("phase grammar");
-        fs::write(project.join("tests/journey_contract.rs"), oracle).expect("phase oracle");
+        fs::write(project.join("src/lib.rs"), &grammar).expect("phase grammar");
+        fs::write(project.join("tests/journey_contract.rs"), &oracle).expect("phase oracle");
         run_phase(project, phase);
-        let current_lock = fs::read(project.join("Cargo.lock")).expect("resolved project lock");
-        assert_eq!(
-            lock.get_or_insert_with(|| current_lock.clone()),
-            &current_lock
+        // Check before the next edit can hide a write to the user's files.
+        let lock_path = project.join("Cargo.lock");
+        if let Some(original) = &lock {
+            assert_preserved(&lock_path, original);
+        } else {
+            lock = Some(fs::read(lock_path).expect("resolved project lock"));
+        }
+        assert_preserved(&project.join("Cargo.toml"), &manifest);
+        assert_preserved(&project.join("build.rs"), BUILD_SCRIPT.as_bytes());
+        assert_preserved(&project.join("src/lib.rs"), grammar.as_bytes());
+        assert_preserved(
+            &project.join("tests/journey_contract.rs"),
+            oracle.as_bytes(),
         );
-        assert_eq!(
-            fs::read(project.join("Cargo.toml")).expect("manifest preserved"),
-            manifest
-        );
-        assert_eq!(
-            fs::read(project.join("build.rs")).expect("build script preserved"),
-            BUILD_SCRIPT.as_bytes()
-        );
-        assert_eq!(
-            fs::read(&target_sentinel).expect("target was not cleared"),
-            b"same target across phases\n"
-        );
+        assert_preserved(&target_sentinel, b"same target across phases\n");
+        assert_preserved(&project.join("preserve-me.txt"), b"unrelated user file\n");
+        assert_preserved(&sample.join("src/lib.rs"), BASE_GRAMMAR.as_bytes());
+        assert_preserved(&sample.join("build.rs"), BUILD_SCRIPT.as_bytes());
     }
-    assert_eq!(
-        fs::read(project.join("preserve-me.txt"))
-            .expect("sentinel preserved")
-            .as_slice(),
-        b"unrelated user file\n"
-    );
-    assert_eq!(
-        fs::read(sample.join("src/lib.rs")).expect("original source intact"),
-        original_source
-    );
-    assert_eq!(
-        fs::read(sample.join("build.rs")).expect("original build intact"),
-        original_build
-    );
 }

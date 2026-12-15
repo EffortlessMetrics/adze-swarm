@@ -1,6 +1,7 @@
 # A typed configuration DSL
 
-This example turns a small service retry policy into ordinary Rust values:
+Parse a retry policy into ordinary Rust values, then teach the parser a new
+setting and see how it recovers from a broken build.
 
 ```text
 retries = 3;
@@ -8,32 +9,22 @@ targets = [api, worker];
 timeout = 30;
 ```
 
-`Policy` owns a `u16`, a `Vec<String>` and an `Option<Timeout>`. Its annotated
-fields are the grammar: there is no hand-written tree-to-configuration mapper.
-The language deliberately has fixed field order and is not TOML or a general
-configuration format. Targets are nonempty ASCII identifiers. The optional
-timeout follows the target list. A `#` comment ends at the next line ending.
+The grammar in [`src/lib.rs`](src/lib.rs) returns a `Policy` with three fields.
+They hold a `u16`, a `Vec<String>` and an `Option<Timeout>` in that order.
+Targets form a nonempty list of ASCII identifiers. The optional timeout
+follows the list. A `#` comment ends at the next line ending.
 
-## Qualification boundary
+## Run the sample
 
-This is a source-path, non-published downstream fixture under issues #1129,
-#1138 and #882. Its feature composition, nine application tests, one edit-anchor
-check and one explicitly selected edit/debug journey are **authored, not yet
-Rust-qualified**. It does not establish a registry install, a release, or a
-support-tier promotion. Its isolated workspace is outside the release graph
-and default root-workspace test selection.
-
-## Run from the repository root
-
-Use the repository's declared Rust toolchain. These are qualification commands,
-not receipts that they have already passed:
+From the repository root, use the pinned Rust 1.95.0 toolchain. This example
+has its own Cargo workspace and uses Adze from the checkout.
 
 ```sh
-cargo test --manifest-path samples/config-dsl/Cargo.toml
-cargo run --quiet --manifest-path samples/config-dsl/Cargo.toml -- samples/config-dsl/fixtures/valid.policy
+cargo test --locked --manifest-path samples/config-dsl/Cargo.toml
+cargo run --quiet --locked --manifest-path samples/config-dsl/Cargo.toml -- samples/config-dsl/fixtures/valid.policy
 ```
 
-The expected standard output is exactly:
+Expect exactly these lines on standard output.
 
 ```text
 retries=3
@@ -41,68 +32,96 @@ targets=api,worker
 timeout_seconds=30
 ```
 
-With `fixtures/overflow.policy`, the program must emit a diagnostic on standard
-error, emit no success output, and exit 1. Missing/extra arguments or an unreadable
-file exit 2. Input paths are accepted as operating-system strings.
+Try a file with `retries=5;targets=[api,worker,scheduler];`. The CLI prints
+`timeout_seconds=unset`. Add `timeout=0;` and the result changes to
+`timeout_seconds=0`. A trailing comma in the target list causes a parse error.
 
-## Read the implementation
-
-`src/lib.rs` contains the complete annotated grammar. `build.rs` generates the
-parser during a normal Cargo build. `src/main.rs` reads one file, calls
-`grammar::parse`, consumes the typed result, and renders source-aware errors.
-`tests/contract.rs` checks exact values and ordering, optional-field meaning,
-numeric boundaries, overflow spans, malformed inputs, comments/line endings and
-the actual binary's output/exit behavior.
-
-Both numeric leaves use `try_transform`. A matching digit token can still exceed
-`u16`; that must return a structured conversion error, not panic or become zero.
-Missing timeout and `timeout=0;` have different meanings and are tested separately.
-
-## Change the data
-
-Try five retries, three targets and no timeout. The expected values are `5`,
-`[api, worker, scheduler]`, and `None`. Add a trailing comma to the target list;
-the parser must reject it. Removing the comma must restore the same values.
-These are data changes, not changes to the grammar.
+To see a conversion error, run the same command with
+[`samples/config-dsl/fixtures/overflow.policy`](fixtures/overflow.policy).
+The digits match the grammar, but `65536` exceeds `u16`. The numeric leaves use
+`try_transform`, so the parser reports the offending byte range. The CLI
+writes the diagnostic to standard error, leaves standard output empty and
+exits with code 1. Usage and file errors exit with code 2.
 
 ## Extend, break, and repair the grammar
 
-The separate journey in `tests/edit_debug.rs` copies this sample's actual grammar
-and build script into a temporary downstream project. It never edits your sample.
-Run it explicitly because it invokes Cargo four times:
+Run this test explicitly from the repository root. The ordinary test command
+skips it because it makes four Cargo calls in a temporary project.
 
 ```sh
-cargo test --manifest-path samples/config-dsl/Cargo.toml --test edit_debug -- --ignored --exact grammar_edit_break_repair --nocapture
+cargo test --locked --manifest-path samples/config-dsl/Cargo.toml --test edit_debug -- --ignored --exact grammar_edit_break_repair --nocapture
 ```
 
-An ordinary `cargo test` **does not execute this journey**. An ignored test is
-not evidence that the walkthrough works.
+Look for these four lines followed by one passing test.
 
-| Phase | Change | Required result |
-| --- | --- | --- |
-| Baseline | Use the original grammar. | The old policy retains exact values; a `backoff=7;` clause is rejected. |
-| Extend | Add `pub backoff: Option<Backoff>` after `timeout` and the annotated `Backoff` type. | Backoff values `0`, `7` and `65535` are exact; absence remains `None`; old inputs still work; `65536` produces a ranged conversion error. |
-| Break | Change the new field's type to `Option<MissingBackoffType1138>`. | Cargo fails with a diagnostic naming that missing type; an old successful test binary cannot qualify. |
-| Repair | Restore `Option<Backoff>`. | The extension assertions pass again without deleting the target directory. |
+```text
+[config-edit-baseline] rejects_backoff
+[config-edit-extension] parses_backoff
+[config-edit-break] Cargo rejected MissingBackoffType1138 as expected
+[config-edit-repair] parses_backoff_and_delay
+```
 
-`FIELD_ANCHOR`, `BACKOFF_TYPE` and `EXTENSION_TEST` in that test are the exact
-editable source and expected-value contract; this guide does not maintain a second
-copy of the grammar. Each successful phase must execute the named
-`journey_contract` test, not merely report a successful Cargo exit. The same
-owned target directory is reused across all phases. The test also checks that the
-original source/build script and an unrelated file remain unchanged.
+The [test](tests/edit_debug.rs) copies the actual grammar and [build
+script](build.rs) into a fresh crate. It reuses one target directory and the
+lockfile resolved on the first build. After each step, it checks the original
+files, the inputs for that step and the unrelated files in the project and
+target directories. Each successful build must run its own named test. Repair
+adds an alias that the previous parser rejected, so a stale parser fails the
+new test.
 
-For a manual exercise, make those edits in your own copy and add the new typed
-assertions before accepting the change. The sample CLI is intentionally unchanged
-by the automated journey: it demonstrates the new AST field through tests, not a
-new printed field.
+For offline use, first run
+`cargo fetch --locked --target host-tuple --manifest-path samples/config-dsl/Cargo.toml`
+while connected. Set `CARGO_NET_OFFLINE=true` in your shell for the test so
+the nested Cargo calls inherit the setting.
 
-## Remaining proof
+## Make the edits yourself
 
-The journey still needs actual Rust execution, formatting/lint checks and selected
-Windows/Linux runs. Installed-package execution belongs to the existing package
-harness; these checkout-path dependencies are not package-install evidence.
+Create a new sibling directory, such as `samples/retry-lab`, so the relative
+Adze dependency paths still resolve. Copy `Cargo.toml`, `Cargo.lock`,
+`build.rs`, `src/`, `fixtures/` and `tests/contract.rs` there, preserving the
+directory layout. Work in the copy and keep its `target/` directory throughout.
 
-Do not replace valid-input assertions with accepted error snapshots, discard a
-failing grammar construct, or turn overflow into a default value to make the
-sample look green. Retain the witness and repair the owning implementation.
+1. **Check the baseline.** Append the following test to `tests/contract.rs`
+   and run `cargo test --locked --test contract`. All ten tests should pass.
+   The new test checks that the parser rejects the first byte of `backoff`.
+
+   ```rust
+   #[test]
+   fn retry_delay() {
+       let source = "retries=3;targets=[api];backoff=7;";
+       let errors = grammar::parse(source).expect_err("unknown backoff");
+       assert_eq!(errors.first().expect("diagnostic").byte_span(), 24..25);
+   }
+   ```
+
+2. **Extend.** In `src/lib.rs`, add `pub backoff: Option<Backoff>,` immediately
+   after `timeout` in `Policy`. Copy the `Timeout` definition with its derive
+   attribute. Name the copy `Backoff`, rename its private `_timeout` field
+   `_keyword` and change the first leaf to `#[adze::leaf(text = "backoff")]`.
+   Keep the `source` line in `retry_delay` and replace the next two lines
+   with these assertions. Rerun the same command. All ten tests should pass.
+
+   ```rust
+   let policy = grammar::parse(source).expect("backoff");
+   assert_eq!(policy.backoff.expect("present").seconds, 7);
+   ```
+
+3. **Break.** Change only the new field type to
+   `Option<MissingBackoffType1138>`. Rerun the tests. Look for the missing
+   type by name in the build error. A dependency download error means Cargo
+   never reached this check.
+4. **Repair.** Restore `Option<Backoff>`. Change the keyword attribute on
+   `Backoff` to `#[adze::leaf(pattern = "backoff|delay")]`. Add these lines
+   inside `retry_delay` and run the tests again.
+
+   ```rust
+   let source = "retries=3;targets=[api];timeout=30;delay=7;";
+   let policy = grammar::parse(source).expect("delay alias");
+   assert_eq!(policy.timeout.expect("timeout").seconds, 30);
+   assert_eq!(policy.backoff.expect("delay").seconds, 7);
+   ```
+
+The [automated checks](tests/support/edit_debug_contract.rs) also distinguish
+an absent backoff from zero, exercise `65535` and verify the exact conversion
+error range for `65536`. The [sample CLI](src/main.rs) still prints only the
+original three settings. Inspect the new field in your test.
