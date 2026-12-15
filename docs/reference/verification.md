@@ -24,6 +24,12 @@ working directory of nested builds. For example, if the compiler says
 copy of `adze-tablegen` the consumer loaded. Sharing a target directory
 between source revisions can reuse an incompatible artifact.
 
+Even in one checkout, a standalone example and the main workspace can
+write different feature sets to `deps/libadze.rlib`. If `ts_compat` vanishes
+after running the standalone cookbook, check whether both builds used
+the same target or build directory. Use Cargo's per-workspace defaults
+or run [`just cookbook`](parser-cookbook.md#proof) to keep them separate.
+
 To isolate that question on Unix, run a focused check with both directories
 fresh. Keep the paths until you have saved the outputs you need. On Windows
 use a new temporary directory and the same two Cargo overrides.

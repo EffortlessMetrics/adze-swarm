@@ -26,6 +26,10 @@ clippy:
 test:
     cargo test -p adze -p adze-glr-core -p adze-ir -p adze-tablegen --lib
 
+# Test the standalone and runtime cookbook recipes (advisory)
+cookbook:
+    @bash scripts/check-cookbook.sh
+
 # Fast check for iteration (uses dev-fast profile)
 check-fast:
     cargo check -p adze -p adze-ir -p adze-glr-core --profile dev-fast

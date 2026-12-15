@@ -356,7 +356,7 @@ proof command.
 
 - The CSV grammar accepts identifier cells. Quoting, escapes and embedded
   commas require additional rules.
-- The `words` example returns a plain `String`. Use a `Spanned<T>` field
+- `words::grammar` returns a plain `String`. Use a `Spanned<T>` field
   when you also need source positions, as in the [CSV example](../../example/src/csv_list.rs).
 - The pure Rust lexer supports a subset of regex syntax, including
   [ASCII classes](../../tablegen/README.md#generated-ascii-character-classes).
@@ -368,7 +368,17 @@ proof command.
 
 ## Proof
 
-Run the [cookbook library](../../examples/cookbook/src/lib.rs) and both
+Run `just cookbook` from the repository root for an advisory check of
+the four standalone suites and both runtime suites. This
+[script](../../scripts/check-cookbook.sh) uses Bash and Python 3. It checks
+the number of tests that ran in each suite and keeps the two workspaces'
+build artifacts separate even if you set `CARGO_TARGET_DIR` or
+`CARGO_BUILD_BUILD_DIR`.
+
+To run individual suites, use the Cargo commands below with separate build
+directories for each workspace. Cargo's defaults already do this.
+
+Start with the [cookbook library](../../examples/cookbook/src/lib.rs) and both
 runnable examples. The library has 19 tests by default and 20 with
 `serialization`. Each example has two tests.
 

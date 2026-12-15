@@ -138,7 +138,7 @@ records publication and crates.io install verification separately from checkout 
 ## Documentation
 
 - [Getting started](./docs/tutorials/getting-started.md): wire up a crate and learn the grammar attributes.
-- [Run the parser cookbook](./docs/reference/parser-cookbook.md) to parse settings, inspect errors and find matches in a document.
+- [Run the parser cookbook](./docs/reference/parser-cookbook.md) to parse settings, inspect errors and find matches in a document. Check the recipes with `just cookbook`.
 - [Edit a configuration grammar](./samples/config-dsl/README.md) to add a setting, diagnose a build error and test the repair.
 - [Grammar examples](./docs/reference/grammar-examples.md): patterns for common constructs.
 - [Architecture](./docs/explanations/architecture.md): how the macro, build tool, and runtime fit together.

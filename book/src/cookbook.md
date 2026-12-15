@@ -70,8 +70,10 @@ Remove the trailing comma to get `tags=[x]`.
 
 ## Run the tests
 
-The first two commands exercise the grammar library without and with
-JSON projection. Run the examples explicitly to include their tests.
+Run `just cookbook` with Bash and Python 3 to test the standalone recipes
+and the runtime cookbook. To try the standalone tests individually, use
+the commands below. The first two exercise the grammar library without
+and with JSON projection. The other two run the example tests.
 
 ```bash
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib
