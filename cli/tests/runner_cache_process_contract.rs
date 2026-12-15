@@ -26,6 +26,7 @@ mod runner_protocol;
 mod runner_warden;
 #[cfg(windows)]
 #[path = "../src/runner_windows.rs"]
+#[allow(dead_code)] // The non-runner probe adapter is tested by doctor_cli.
 mod runner_windows;
 #[cfg(windows)]
 #[path = "../src/runner_windows_handles.rs"]
@@ -73,8 +74,13 @@ fn save_error(directory: &Path, error: &anyhow::Error) {
     #[cfg(target_os = "linux")]
     let channels = channels.or_else(|| {
         error
-            .downcast_ref::<runner_process::CaptureError>()
-            .map(|failed| (&failed.stdout, &failed.stderr))
+            .downcast_ref::<runner_warden::WardenObservation>()
+            .map(|failed| (&failed.stdout.bytes, &failed.stderr.bytes))
+            .or_else(|| {
+                error
+                    .downcast_ref::<runner_process::CaptureError>()
+                    .map(|failed| (&failed.stdout, &failed.stderr))
+            })
     });
     #[cfg(windows)]
     let channels = channels.or_else(|| {
@@ -97,6 +103,11 @@ fn require<T>(result: anyhow::Result<T>, directory: &Path) -> T {
             if let Some(signal) = error
                 .downcast_ref::<runner_process::CaptureError>()
                 .and_then(runner_process::CaptureError::cancellation)
+                .or_else(|| {
+                    error
+                        .downcast_ref::<runner_process::Cancellation>()
+                        .copied()
+                })
             {
                 eprintln!(
                     "native cache control cancelled; fixture {}: {error:#}",
@@ -137,13 +148,15 @@ fn capture_fixture(
         }),
         directory,
     );
-    // The owned platform boundary must return positive descendant evidence
-    // with every successful invocation, including this published fixture.
-    assert!(
-        captured.custody().is_some(),
-        "native capture returned no descendant custody receipt"
-    );
-    captured.into_output_without_custody_claim()
+    let custody = captured.custody();
+    let output = require(captured.into_runner_output(), directory);
+    // A failed leader is still a real process result. The Linux warden
+    // deliberately issues a success receipt only for a clean leader.
+    #[cfg(target_os = "linux")]
+    assert_eq!(custody.is_some(), output.status.success());
+    #[cfg(windows)]
+    assert_eq!(custody, Some(runner_custody::CustodyEvidence::JobEmpty));
+    output
 }
 
 fn native_contract(directory: &Path) {
@@ -154,12 +167,7 @@ fn native_contract(directory: &Path) {
         cli.display()
     );
     eprintln!("native cache bootstrap: {}", cli.display());
-    let process = ProcessRunner {
-        #[cfg(windows)]
-        bootstrap: cli,
-        #[cfg(target_os = "linux")]
-        warden: false,
-    };
+    let process = ProcessRunner { bootstrap: cli };
     #[cfg(windows)]
     assert!(runner_windows::bootstrap_if_requested().is_none());
 
@@ -303,8 +311,28 @@ fn native_contract(directory: &Path) {
         Err(runner_cache_store::StoreError::OwnershipUnknown)
     ));
 
+    // A generic zero exit must never authorize admission.
+    let unverified = runner_custody::CapturedOutput::unverified(framed);
+    assert!(
+        unverified
+            .into_runner_output()
+            .unwrap_err()
+            .to_string()
+            .contains("did not prove")
+    );
+
     // NUL is a concrete OS/request setup refusal on both platforms. It must
     // remain typed through caller context and cache fallback classification.
+    #[cfg(target_os = "linux")]
+    {
+        let mut refused = std::process::Command::new("refused\0program");
+        let error =
+            runner_process::capture(&mut refused, runner_process::CARGO_RUN_POLICY).unwrap_err();
+        assert!(matches!(
+            error.cause,
+            runner_process::CaptureCause::Spawn(_)
+        ));
+    }
     let error = process
         .capture(&RunnerInvocation {
             program: "refused\0program".into(),
@@ -314,10 +342,15 @@ fn native_contract(directory: &Path) {
         .expect_err("invalid program must refuse");
     assert!(error.downcast_ref::<ProcessFailure>().is_some());
     #[cfg(target_os = "linux")]
+    assert!(matches!(
+        error.downcast_ref::<runner_warden::WardenError>(),
+        Some(runner_warden::WardenError::InvalidInput(io)) if io.kind() == std::io::ErrorKind::InvalidInput
+    ));
+    #[cfg(target_os = "linux")]
     assert!(
         error
-            .downcast_ref::<runner_process::CaptureError>()
-            .is_some()
+            .downcast_ref::<runner_warden::WardenObservation>()
+            .is_some_and(|observation| observation.natural_status.is_none())
     );
     #[cfg(windows)]
     assert!(
@@ -331,11 +364,10 @@ fn native_contract(directory: &Path) {
     };
     assert!(error.downcast_ref::<ProcessFailure>().is_some());
     #[cfg(target_os = "linux")]
-    assert!(
-        error
-            .downcast_ref::<runner_process::CaptureError>()
-            .is_some()
-    );
+    assert!(matches!(
+        error.downcast_ref::<runner_warden::WardenError>(),
+        Some(runner_warden::WardenError::InvalidInput(io)) if io.kind() == std::io::ErrorKind::InvalidInput
+    ));
     #[cfg(windows)]
     assert!(
         error
@@ -472,6 +504,89 @@ printf '%s\n%s' '{{"protocol":"adze.static-runner","version":2,"operation":"ambi
         std::fs::read(root.path().join("called")).unwrap(),
         b"invoked\n"
     );
+
+    // The default has the same positive evidence requirement. Clear the
+    // first observation so an earlier explicit invocation cannot satisfy it.
+    std::fs::remove_file(root.path().join("parent")).unwrap();
+    let output = parse.env_remove("ADZE_RUNNER_CUSTODY").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, PAYLOAD.as_bytes());
+    let parent = std::fs::read(root.path().join("parent")).unwrap();
+    assert_eq!(
+        parent.split(|byte| *byte == 0).nth(1),
+        Some(&b"__adze_warden_v2"[..])
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("called")).unwrap(),
+        b"invoked\ninvoked\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_default_runner_reaps_group_and_detached_children_before_success() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(
+        root.join("grammar.rs"),
+        "#[adze::grammar(\"fixture\")] mod grammar {}",
+    )
+    .unwrap();
+    fs::write(root.join("input λ"), "x").unwrap();
+    let cargo = root.join("cargo");
+    // Neither descendant keeps a capture pipe open. Pipe EOF and leader
+    // success are both observed even if a process-group-only cleanup leaks.
+    fs::write(&cargo, format!(
+        r#"#!/bin/sh
+set -eu
+sleep 10 </dev/null >/dev/null 2>&1 &
+echo $! > same-group
+setsid sh -c 'echo $$ > detached; exec sleep 10' </dev/null >/dev/null 2>&1 &
+i=0
+while ! test -s detached; do
+    test "$i" -lt 200
+    i=$((i + 1))
+    sleep 0.01
+done
+kill -0 "$(cat same-group)" "$(cat detached)"
+printf '%s\n%s' '{{"protocol":"adze.static-runner","version":2,"operation":"ambiguity-json","terminal":"output","payload_bytes":{}}}' '{PAYLOAD}'
+"#,
+        PAYLOAD.len()
+    )).unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = std::iter::once(root.to_owned())
+        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))
+        .collect::<Vec<_>>();
+    let output = Command::new(env!("CARGO_BIN_EXE_adze"))
+        .current_dir(root)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env_remove("ADZE_RUNNER_CUSTODY")
+        .args([
+            "parse",
+            "grammar.rs",
+            "input λ",
+            "--output",
+            "ambiguity-json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, PAYLOAD.as_bytes());
+    for target in ["same-group", "detached"] {
+        let pid: i32 = fs::read_to_string(root.join(target))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).try_exists().unwrap(),
+            "{target} still present when the CLI returned success"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

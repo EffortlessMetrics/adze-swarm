@@ -6,6 +6,7 @@
 #![cfg(windows)]
 
 #[path = "../src/runner_custody.rs"]
+#[allow(dead_code)] // Probe/build consumers are tested separately.
 mod runner_custody;
 #[path = "../src/runner_windows.rs"]
 mod runner_windows;
@@ -82,9 +83,7 @@ fn capture(
     request: &RunnerRequest,
     policy: CapturePolicy,
 ) -> Result<Output, runner_windows::CaptureError> {
-    // The existing oracles keep their completed-output shape; the custody
-    // receipt is asserted by the dedicated tests below.
-    runner_windows::capture(request, &adze(), policy).map(|captured| captured.output)
+    runner_windows::capture(request, &adze(), policy)
 }
 
 fn assert_cleanup(error: &runner_windows::CaptureError) {
@@ -881,6 +880,42 @@ fn test_success_also_stops_descendants_which_closed_both_pipes() {
     assert_stopped(wait_pid(&pid_file));
 }
 
+/// A complete zero-exit result can coexist with a live orphan outside
+/// a job. Only observe its handle. Removing the registration file releases
+/// our finite fixture without authorizing termination by PID.
+#[test]
+fn test_surviving_descendant_refuses_the_success_report() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let pid_file = directory.path().join("orphan.pid");
+    let output = Command::new(windows_fixture::fixture_exe())
+        .arg("descendant")
+        .arg(&pid_file)
+        .args(["release-on-remove", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("fixture leader must run");
+    assert!(output.status.success(), "{output:?}");
+    let orphan = opened_process(wait_pid(&pid_file)).expect("open fixture orphan for observation");
+    // SAFETY: the process handle remains owned through both waits.
+    assert_eq!(
+        unsafe { WaitForSingleObject(orphan.as_raw_handle(), 0) },
+        WAIT_TIMEOUT
+    );
+    let refusal = CapturedOutput::unverified(output)
+        .into_runner_output()
+        .expect_err("a live descendant must refuse the success report");
+    assert!(refusal.to_string().contains("did not prove"), "{refusal}");
+    std::fs::remove_file(&pid_file).unwrap();
+    // SAFETY: wait only on this fixture's retained process handle.
+    assert_eq!(
+        unsafe { WaitForSingleObject(orphan.as_raw_handle(), 5000) },
+        WAIT_OBJECT_0
+    );
+}
+
 /// #1066: a successful capture returns the parent's positive descendant
 /// receipt, minted only after job accounting reported zero active processes.
 #[test]
@@ -894,16 +929,13 @@ fn test_success_returns_the_job_accounting_descendant_receipt() {
         "closed".into(),
         "0".into(),
     ]);
-    let captured = runner_windows::capture(&request, &adze(), policy()).unwrap();
-    assert!(captured.output.status.success(), "{:?}", captured.output);
-    let receipt = captured.custody;
-    assert_eq!(receipt.evidence(), CustodyEvidence::JobEmpty);
-    assert_eq!(receipt.reaped_descendants(), 0);
+    let captured = runner_windows::capture_with_custody(&request, &adze(), policy()).unwrap();
+    let admitted = CapturedOutput::from_job(captured);
+    assert_eq!(admitted.custody(), Some(CustodyEvidence::JobEmpty));
     // The descendant is stopped before the receipt can exist, and the receipt
     // is what makes the zero exit admissible.
     assert_stopped(wait_pid(&pid_file));
-    let admitted = CapturedOutput::owned(captured.output, Some(receipt));
-    assert!(runner_custody::require_success_custody(&admitted).is_ok());
+    assert!(admitted.into_runner_output().unwrap().status.success());
 }
 
 /// The control: an ordinary success with no descendant still reports, because
@@ -911,12 +943,11 @@ fn test_success_returns_the_job_accounting_descendant_receipt() {
 #[test]
 fn test_plain_success_reports_with_its_receipt() {
     let _serial = serial();
-    let captured = runner_windows::capture(&request(&["exit", "0"]), &adze(), policy()).unwrap();
-    assert!(captured.output.status.success());
-    let receipt = captured.custody;
-    assert_eq!(receipt.evidence(), CustodyEvidence::JobEmpty);
-    let admitted = CapturedOutput::owned(captured.output, Some(receipt));
-    assert!(runner_custody::require_success_custody(&admitted).is_ok());
+    let captured =
+        runner_windows::capture_with_custody(&request(&["exit", "0"]), &adze(), policy()).unwrap();
+    let admitted = CapturedOutput::from_job(captured);
+    assert_eq!(admitted.custody(), Some(CustodyEvidence::JobEmpty));
+    assert!(admitted.into_runner_output().unwrap().status.success());
 }
 
 /// A successful exit whose receipt is absent must never be reported as a
@@ -924,10 +955,10 @@ fn test_plain_success_reports_with_its_receipt() {
 #[test]
 fn test_success_without_the_receipt_is_refused() {
     let _serial = serial();
-    let captured = runner_windows::capture(&request(&["exit", "0"]), &adze(), policy()).unwrap();
-    assert!(captured.output.status.success());
-    let generic = CapturedOutput::owned(captured.output, None);
-    let refusal = runner_custody::require_success_custody(&generic).unwrap_err();
+    let output = runner_windows::capture(&request(&["exit", "0"]), &adze(), policy()).unwrap();
+    assert!(output.status.success());
+    let generic = CapturedOutput::unverified(output);
+    let refusal = generic.into_runner_output().unwrap_err();
     assert!(refusal.to_string().contains("did not prove"), "{refusal}");
 }
 

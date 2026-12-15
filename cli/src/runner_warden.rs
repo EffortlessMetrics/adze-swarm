@@ -25,13 +25,10 @@
 //! parent returns an error (`NotExhausted`/`Failed`). It does not fall
 //! back to raw-PID signalling.
 //!
-//! This backend is wired into the production static-runner capture path
-//! only behind the explicit `ADZE_RUNNER_CUSTODY=warden` custody path in
-//! `run_static_parse_runner`; the default Linux path keeps
-//! `runner_process` custody and cache admission stays disabled. On
-//! non-Linux platforms the same entry points return
-//! [`WardenError::Unsupported`]; Windows keeps its own
-//! job-object custody in `runner_windows`.
+//! Static runners use this backend by default on Linux. An explicit
+//! `ADZE_RUNNER_CUSTODY=warden` remains valid. Process-group cleanup alone
+//! cannot authorize success. Windows uses job objects and cache admission
+//! remains disabled on every platform.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -62,9 +59,9 @@ pub(crate) const CUSTODY_ENV: &str = "ADZE_RUNNER_CUSTODY";
 /// Value of [`CUSTODY_ENV`] that selects warden custody.
 pub(crate) const CUSTODY_WARDEN: &str = "warden";
 
-/// Resolve the explicit custody path. Unset keeps the default custody;
-/// only `warden` selects this backend; any other value fails closed
-/// instead of silently falling back to weaker custody.
+/// Parse an explicit custody request. False means no override was supplied.
+/// The caller always uses the warden on Linux, including in that case.
+/// Unknown requests fail before the CLI starts Cargo.
 pub(crate) fn custody_path(value: Option<&str>) -> Result<bool, WardenError> {
     match value {
         None => Ok(false),
@@ -202,7 +199,7 @@ impl OwnedCleanupReceipt {
     /// status, the terminal frame was followed by EOF (`frame_eof`), both
     /// the warden and the leader exited cleanly, and descendants are
     /// verified exhausted. Any other combination returns `None`.
-    pub(crate) fn from_custody(
+    fn from_custody(
         terminal: &Terminal,
         frame_eof: bool,
         warden_clean: bool,
@@ -234,7 +231,7 @@ pub(crate) struct WardenOutput {
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) terminal: Terminal,
-    pub(crate) receipt: Option<OwnedCleanupReceipt>,
+    receipt: Option<OwnedCleanupReceipt>,
 }
 
 impl WardenOutput {
@@ -242,6 +239,12 @@ impl WardenOutput {
     /// documented on [`OwnedCleanupReceipt`].
     pub(crate) fn owned_cleanup_receipt(&self) -> Option<&OwnedCleanupReceipt> {
         self.receipt.as_ref()
+    }
+
+    /// Fault injection can discard real evidence but cannot create it.
+    #[cfg(test)]
+    pub(crate) fn discard_receipt_for_test(&mut self) {
+        self.receipt = None;
     }
 }
 
@@ -1275,6 +1278,29 @@ pub(crate) struct WardenObservation {
     pub(crate) stderr: CapturedChannel,
 }
 
+impl fmt::Display for WardenObservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(status) = self.natural_status.filter(|status| !status.success()) {
+            write!(f, "static runner exited with {status}")?;
+        } else {
+            f.write_str("static runner capture failed")?;
+        }
+        if let Some(problem) = &self.cleanup_problem {
+            write!(f, ", warden cleanup failed ({problem})")?;
+        }
+        if let Some(problem) = &self.helper_cleanup_error {
+            write!(f, ", warden helper cleanup failed ({problem})")?;
+        }
+        // Retain the full bounded channels for callers. Only print the same
+        // stderr prefix as the process-group capture, never partial stdout.
+        if !self.stderr.bytes.is_empty() {
+            let excerpt = &self.stderr.bytes[..self.stderr.bytes.len().min(4096)];
+            write!(f, ", captured stderr: {}", String::from_utf8_lossy(excerpt))?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ObservedFailure {
     pub(crate) cause: WardenError,
@@ -1822,8 +1848,8 @@ fn capture_inner(
     })
 }
 
-/// Production entry point: the warden is this same executable, wired into
-/// the static-runner capture path behind `ADZE_RUNNER_CUSTODY=warden`.
+/// Same-executable convenience wrapper. The CLI uses `capture_polling`
+/// to observe cancellation while the warden is running.
 #[cfg(target_os = "linux")]
 pub(crate) fn capture(
     request: &WardenRequest,

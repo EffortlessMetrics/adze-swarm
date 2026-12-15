@@ -9,8 +9,8 @@
 //!
 //! Descendant custody is deliberately *not* a wire field. Only the parent can
 //! observe the runner's descendants, so a child's claim would be untrusted; the
-//! fact is proved by `runner_custody` from the platform primitive and required
-//! before any zero-exit response is admitted. This private version therefore
+//! Linux and Windows parents require proof from the native capture before
+//! admitting any zero-exit response. This private version therefore
 //! does not change when custody evidence becomes available, and every older or
 //! differently shaped runner remains refused by the checks below.
 

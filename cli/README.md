@@ -109,21 +109,29 @@ stdout** and **1 MiB of stderr** (one MiB is 1,048,576 bytes). Capture stops wit
 an error if either stream exceeds its limit; incomplete output is never printed
 as a successful projection. The stdout budget includes the private response
 header (at most 4096 bytes including its LF) and the unchanged public payload.
-The invocation has one **600-second deadline**
-covering execution and pipe reads. Output progress does not restart it. After
-the direct child exits, any remaining pipe drain has at most **2 seconds** and
-still cannot exceed the original deadline. These are initial bounded CLI
-limits, not a promise that every grammar or cold build fits them.
+The invocation has one **600-second deadline** covering execution and pipe
+reads. Progress does not restart it. When the leader exits, the helper allows
+up to **2 seconds** to drain its output and **2 seconds** to confirm descendant
+cleanup. These phases may overlap. Handling an error and collecting the final
+helper report can take additional time.
 
-On completion, a capture failure, or SIGINT/SIGTERM cancellation, the Linux
-parent terminates the runner's owned process group and allows at most **2
-additional seconds** to confirm reaping its direct child. Cleanup which cannot
-be confirmed is an error. A child exit observed before intervention is retained
-separately from a timeout, capture limit, or cleanup error. Cancellation restores
-the prior signal dispositions, unwinds the temporary runner directory and then
-terminates the CLI conventionally. Inherited ignored signals stay ignored;
-custom cancellation handlers or a child auto-reap policy are refused before
-starting the runner.
+On Linux the CLI starts a private helper called the warden for each static
+runner. It acts as a child subreaper, so it can also collect descendants that
+leave the runner's process group. Before returning a successful result the CLI
+requires a clean leader exit, a complete helper report followed by EOF, a clean
+helper exit and confirmation that no children remain. Unverified cleanup
+fails the command. A natural nonzero exit keeps its status and diagnostics.
+
+This path needs Linux subreaper support, access to `/proc` and process file
+descriptors (`pidfd_open` and `pidfd_send_signal`) for safe cleanup. The private
+launch request is limited to **1 MiB**. Leave `ADZE_RUNNER_CUSTODY` unset or
+use `ADZE_RUNNER_CUSTODY=warden`. Other values are rejected before Cargo runs.
+The CLI never retries with process-group cleanup alone.
+
+On SIGINT or SIGTERM the CLI requests cleanup, restores its signal handlers
+and unwinds the temporary runner directory before relaying the signal.
+Inherited ignored signals stay ignored. Custom cancellation handlers and a
+child auto-reap policy are refused before starting the runner.
 
 Linux capture also refuses execution when the CLI is PID 1, including namespace
 init processes; their special default-signal behavior is outside this boundary.
@@ -132,8 +140,8 @@ process. Cancellation already dispatched on another thread is either returned
 to the capture owner or relayed after restoration, including during a later
 capture; it cannot silently disappear when one capture finishes.
 
-This covers ordinary descendants which stay in the inherited process group.
-It does not provide a sandbox or custody of deliberately escaped descendants.
+Run only trusted local grammars. The helper provides no sandbox, and forcibly
+killing the CLI or its helper can prevent cleanup.
 The existing argv, input path, environment and inherited Cargo working directory
 are preserved. Platforms other than Linux and Windows retain the existing runner
 path and are not qualified for these capture, deadline or cleanup bounds.
@@ -221,8 +229,8 @@ requirements. Scratch is retained when process ownership is unproved.
 
 A stored executable is exposed through a durable execution lease. Destruction,
 PID, age, timeout, output status and successful decoding never release its
-reservation. Linux supports explicit `ADZE_RUNNER_CUSTODY=warden` for
-descendant cleanup. Its receipt does not identify a cache owner, so cached
+reservation. The Linux warden and Windows job confirm descendant cleanup.
+Their evidence does not identify a cache owner, so cached
 execution would still retain that capacity and return an error. A
 semantic result followed by store-finalization failure cannot trigger another
 parse. Orphan reservations require explicit administrative recovery after old
@@ -231,8 +239,8 @@ reuse or qualifies Windows ACLs, network filesystems or power-loss durability.
 
 The dormant direct-runner and Cargo-build paths, fresh Cargo execution and
 rustc fingerprint acquisition share the same process boundary. On Linux and
-Windows its existing 64 MiB stdout / 1 MiB stderr capture limits, 600-second
-absolute deadline and 2-second drain/cleanup phases also apply to these sites.
+Windows the 64 MiB stdout / 1 MiB stderr capture limits, 600-second absolute
+deadline and 2-second drain and cleanup budgets also apply to these sites.
 Process setup, cancellation, capture and coordination refusals propagate as
 errors; they never trigger a fresh fallback. A concurrent first fingerprint
 probe refuses immediately, and only a successful fingerprint is memoized.

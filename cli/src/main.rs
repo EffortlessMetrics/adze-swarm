@@ -999,19 +999,22 @@ fn run_static_parse_runner(
     }
 
     let selected = static_grammar::StaticGrammar::read(&grammar)?;
+    #[cfg(target_os = "linux")]
+    {
+        let mode = std::env::var_os(runner_warden::CUSTODY_ENV);
+        let mode = mode
+            .as_deref()
+            .map(|value| value.to_str().context("invalid ADZE_RUNNER_CUSTODY"))
+            .transpose()?;
+        if runner_warden::custody_path(mode)
+            .with_context(|| format!("static runner custody for {}", grammar.display()))?
+        {
+            log::debug!("static runner warden explicitly requested");
+        }
+    }
     let process = runner_invocation::ProcessRunner {
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         bootstrap: std::env::current_exe().context(runner_invocation::ProcessFailure)?,
-        #[cfg(target_os = "linux")]
-        warden: {
-            let mode = std::env::var_os(runner_warden::CUSTODY_ENV);
-            let mode = mode
-                .as_deref()
-                .map(|value| value.to_str().context("invalid ADZE_RUNNER_CUSTODY"))
-                .transpose()?;
-            runner_warden::custody_path(mode)
-                .with_context(|| format!("static runner custody for {}", grammar.display()))?
-        },
     };
     let spec = runner_cache::RunnerSpec {
         grammar: &grammar,
@@ -1142,15 +1145,11 @@ fn admit_runner_output(
     captured: runner_custody::CapturedOutput,
 ) -> Result<runner_output::RunnerOutput> {
     if let Some(custody) = captured.custody() {
-        log::debug!(
-            "static runner descendant custody: {:?} ({} reaped)",
-            custody.evidence(),
-            custody.reaped_descendants()
-        );
+        log::debug!("static runner descendant custody: {custody:?}");
     }
-    runner_custody::require_success_custody(&captured)
+    let mut output = captured
+        .into_runner_output()
         .with_context(|| format!("static runner custody rejected for {}", grammar.display()))?;
-    let mut output = captured.into_output_without_custody_claim();
     if output.status.success() {
         runner_protocol::unframe(&mut output.stdout, output_format).with_context(|| {
             format!("static runner protocol rejected for {}", grammar.display())
@@ -1976,7 +1975,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let process = super::runner_invocation::ProcessRunner {
             #[cfg(target_os = "linux")]
-            warden: false,
+            bootstrap: super::generated_runner_argv_tests::cli_bootstrap(temp.path()),
         };
         let executable = temp.path().join("runner");
         let input = temp.path().join("input λ.txt");
@@ -2021,33 +2020,15 @@ mod tests {
         assert!(error.to_string().contains("exit status: 7"));
     }
 
-    fn success_status() -> std::process::ExitStatus {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::ExitStatusExt as _;
-            std::process::ExitStatus::from_raw(0)
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt as _;
-            std::process::ExitStatus::from_raw(0)
-        }
-    }
-
-    #[cfg(windows)]
-    fn owned_receipt() -> super::runner_custody::DescendantCustody {
-        super::runner_custody::DescendantCustody::job_empty()
-    }
-
-    #[cfg(unix)]
-    fn owned_receipt() -> super::runner_custody::DescendantCustody {
-        super::runner_custody::DescendantCustody::group_terminated()
-    }
-
-    /// #1066: admission refuses a zero-exit result which did not carry the
-    /// parent's descendant receipt, and admits the same bytes when it did.
+    /// Even a syntactically valid frame must be refused without native proof.
+    /// The direct-executable and native-job tests exercise real positive receipts.
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn admit_runner_output_requires_descendant_custody_for_success() {
+        #[cfg(target_os = "linux")]
+        use std::os::unix::process::ExitStatusExt as _;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt as _;
         let payload = r#"{"schema":"adze.ambiguity.v1","document_schema":"adze.document.v1","language":{"name":"fixture"},"ambiguities":[]}"#;
         let header = format!(
             "{{\"protocol\":\"adze.static-runner\",\"version\":2,\"operation\":\"ambiguity-json\",\"terminal\":\"output\",\"payload_bytes\":{}}}\n",
@@ -2055,17 +2036,20 @@ mod tests {
         );
         let mut framed = header.into_bytes();
         framed.extend_from_slice(payload.as_bytes());
-        let completed = || std::process::Output {
-            status: success_status(),
-            stdout: framed.clone(),
+        let grammar = std::path::Path::new("grammar λ.rs");
+        let mut valid = framed.clone();
+        super::runner_protocol::unframe(&mut valid, "ambiguity-json").unwrap();
+        assert_eq!(valid, payload.as_bytes());
+
+        let output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: framed,
             stderr: Vec::new(),
         };
-        let grammar = std::path::Path::new("grammar λ.rs");
-
         let refused = match super::admit_runner_output(
             grammar,
             "ambiguity-json",
-            super::runner_custody::CapturedOutput::owned(completed(), None),
+            super::runner_custody::CapturedOutput::unverified(output),
         ) {
             Ok(_) => panic!("a success without descendant custody must be refused"),
             Err(error) => error,
@@ -2076,14 +2060,6 @@ mod tests {
             !text.contains("static parse failed"),
             "custody refusal became a parse outcome: {text}"
         );
-
-        let admitted = super::admit_runner_output(
-            grammar,
-            "ambiguity-json",
-            super::runner_custody::CapturedOutput::owned(completed(), Some(owned_receipt())),
-        )
-        .expect("the same completed bytes are admitted with a receipt");
-        assert_eq!(admitted.text(), payload);
     }
 
     #[test]

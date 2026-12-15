@@ -6,8 +6,6 @@
 //! separate and unchanged. No PID-1 or complete descendant-owner claim follows.
 #![cfg(target_os = "linux")]
 
-#[path = "../src/runner_custody.rs"]
-mod runner_custody;
 #[path = "../src/runner_process.rs"]
 mod runner_process;
 
@@ -218,7 +216,7 @@ fn fixture_signal_controller() {
             runner_process::exit_after_cancellation(error.cancellation().unwrap());
         }
         "next_owner" | "relay_next_owner" => {
-            assert_eq!(first_result.unwrap().output.stdout, b"done");
+            assert_eq!(first_result.unwrap().stdout, b"done");
             if case == "relay_next_owner" {
                 wait_for_flag(&signal_probe::RELAY_ENTERED);
             }
@@ -251,7 +249,7 @@ fn fixture_signal_controller() {
             std::fs::write(&first.checked, b"checked").unwrap();
         }
         "setup_error" | "setup_drop" => {
-            assert_eq!(first_result.unwrap().output.stdout, b"done");
+            assert_eq!(first_result.unwrap().stdout, b"done");
             signal_probe::PAUSE_INSTALL.store(true, Ordering::Release);
             if case == "setup_error" {
                 signal_probe::FAIL_INSTALL.store(true, Ordering::Release);
@@ -278,7 +276,7 @@ fn fixture_signal_controller() {
             runner_process::exit_after_cancellation(error.cancellation().unwrap());
         }
         "late_int" | "late_term" => {
-            assert_eq!(first_result.unwrap().output.stdout, b"done");
+            assert_eq!(first_result.unwrap().stdout, b"done");
         }
         other => panic!("unknown signal fixture {other}"),
     }

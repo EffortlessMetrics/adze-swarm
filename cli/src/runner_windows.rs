@@ -4,10 +4,7 @@
 //! same-executable bootstrap runs. The bootstrap uses stable Command for the
 //! external invocation; this module owns capture, deadlines and job cleanup.
 //! It does not interpret document JSON, parser outcomes or cache admission.
-//! A successful capture also returns the job-accounting descendant receipt
-//! required before any success is reported (`runner_custody`).
 
-use crate::runner_custody::DescendantCustody;
 use crate::runner_windows_handles::{
     BOOTSTRAP_MODE, FORCED_EXIT, OwnedChild, Pipe, ReadResult, Terminal, TerminalWriter,
     decode_inherited_request, prepare_bootstrap_stdio,
@@ -484,13 +481,18 @@ fn cleanup(child: &mut OwnedChild, timeout: Duration) -> Cleanup {
     report
 }
 
+/// A completed capture whose job was terminated, leader closed, and active
+/// process count observed at zero. Only this module can construct it.
 #[derive(Debug)]
 pub(crate) struct Captured {
-    pub(crate) output: Output,
-    /// Positive job-accounting receipt; present exactly when the owned job was
-    /// confirmed empty, which is also this runner's complete descendant set.
-    pub(crate) custody: DescendantCustody,
+    output: Output,
     cleanup: Box<Cleanup>,
+}
+
+impl Captured {
+    pub(crate) fn into_output(self) -> Output {
+        self.output
+    }
 }
 
 fn observe_terminal(
@@ -640,29 +642,25 @@ fn capture_owned(
         incomplete => cause.or(incomplete),
     };
     let cleanup = Box::new(cleanup(&mut child, policy.cleanup_timeout));
-    // A kill-on-close job which does not permit breakaway owns the runner's
-    // complete descendant set, so zero active processes is positive proof that
-    // no orphan is left holding a pipe or writable state.
-    let custody = (cleanup.job_terminated
-        && cleanup.leader_closed
-        && cleanup.active_processes == Some(0)
-        && cleanup.problem.is_none())
-    .then(DescendantCustody::job_empty);
-    if cause.is_none() && custody.is_none() {
+    if cause.is_none()
+        && (!cleanup.job_terminated
+            || !cleanup.leader_closed
+            || cleanup.active_processes != Some(0)
+            || cleanup.problem.is_some())
+    {
         cause = Some(CaptureCause::Cleanup);
     }
     drop(child);
-    match (cause, natural_status, custody) {
-        (None, Some(status), Some(custody)) => Ok(Captured {
+    match (cause, natural_status) {
+        (None, Some(status)) => Ok(Captured {
             output: Output {
                 status,
                 stdout,
                 stderr,
             },
-            custody,
             cleanup,
         }),
-        (cause, natural_status, _) => Err(CaptureError {
+        (cause, natural_status) => Err(CaptureError {
             cause: cause.unwrap_or_else(|| {
                 CaptureCause::Observe(io::Error::other("missing external child status"))
             }),
@@ -679,6 +677,16 @@ fn capture_owned(
 }
 
 pub(crate) fn capture(
+    request: &RunnerRequest,
+    bootstrap: &Path,
+    policy: CapturePolicy,
+) -> Result<Output, CaptureError> {
+    // Release-command observations and doctor probes consume ordinary bytes.
+    capture_with_custody(request, bootstrap, policy).map(Captured::into_output)
+}
+
+/// The static runner carries the native job receipt through admission.
+pub(crate) fn capture_with_custody(
     request: &RunnerRequest,
     bootstrap: &Path,
     policy: CapturePolicy,

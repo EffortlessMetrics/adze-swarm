@@ -227,7 +227,11 @@ fn descendant(path: &Path, pipes: &str) -> Result<()> {
     prepare_child_stdio()?;
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .arg("hold")
+        .arg(if pipes == "release-on-remove" {
+            "hold-until-removed"
+        } else {
+            "hold"
+        })
         .arg(path)
         .env_remove(MODE)
         .stdin(Stdio::null());
@@ -546,6 +550,15 @@ fn run(args: &[OsString], in_job: bool) -> Result<u32> {
                 io::stdout().write_all(b"p")?;
                 io::stdout().flush()?;
                 std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(0)
+        }
+        "hold-until-removed" => {
+            let file = Path::new(&args[1]);
+            fs::write(file, std::process::id().to_string())?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while file.try_exists()? && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
             }
             Ok(0)
         }

@@ -6,16 +6,33 @@
 //! observe those. The custody receipt is therefore parent-side evidence, and a
 //! zero-exit result is reported only when that evidence exists.
 //!
-//! The native Windows section spawns a real fixture descendant which outlives
-//! its leader, so the refused success below is a live orphan and not a
-//! hypothetical status code.
+//! The required Windows process target covers a live orphan and verifies
+//! active job accounting against actual native child processes.
+
+#[cfg(target_os = "linux")]
+#[path = "../src/runner_warden.rs"]
+#[allow(dead_code)] // The real bootstrap is the Cargo-built CLI.
+mod runner_warden;
+#[cfg(windows)]
+#[path = "../src/runner_windows.rs"]
+#[allow(dead_code)] // Only the job capture is exercised by this binary.
+mod runner_windows;
+#[cfg(windows)]
+#[path = "../src/runner_windows_handles.rs"]
+#[allow(dead_code)]
+mod runner_windows_handles;
+#[cfg(windows)]
+#[path = "../src/runner_windows_request.rs"]
+#[allow(dead_code)]
+mod runner_windows_request;
 
 #[path = "../src/runner_custody.rs"]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Native jobs are tested separately.
 mod runner_custody;
 #[path = "../src/runner_protocol.rs"]
 mod runner_protocol;
 
-use runner_custody::{CapturedOutput, require_success_custody};
+use runner_custody::CapturedOutput;
 use std::process::{ExitStatus, Output};
 
 #[cfg(unix)]
@@ -83,102 +100,107 @@ fn test_custody_is_parent_evidence_and_the_wire_version_is_unchanged() {
     assert_eq!(current, payload);
 }
 
-/// A successful result needs the receipt; a failed one keeps its existing
-/// status precedence and is never converted into a custody error.
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn test_success_requires_the_receipt_and_failure_keeps_precedence() {
-    let refused = require_success_custody(&CapturedOutput::owned(output(0), None))
+    let refused = CapturedOutput::unverified(output(0))
+        .into_runner_output()
         .expect_err("zero exit without custody must be refused");
     assert!(refused.to_string().contains("did not prove"));
 
-    let failed = CapturedOutput::owned(output(7), None);
-    require_success_custody(&failed).expect("nonzero status is not a success claim");
+    let failed = CapturedOutput::unverified(output(7))
+        .into_runner_output()
+        .expect("nonzero status is not a success claim");
+    assert_eq!(failed.status.code(), Some(7));
 }
 
-#[cfg(windows)]
-#[allow(dead_code)] // Only one fixture entry point is used by this binary.
-#[path = "support/windows_fixture.rs"]
-mod windows_fixture;
+#[cfg(not(any(windows, target_os = "linux")))]
+#[test]
+fn test_portable_boundary_makes_no_descendant_claim() {
+    let captured = CapturedOutput::unverified(output(0));
+    assert!(captured.custody().is_none());
+    assert!(captured.into_runner_output().unwrap().status.success());
+}
 
-#[cfg(windows)]
-mod native {
-    use super::runner_custody::{CapturedOutput, require_success_custody};
-    use super::windows_fixture;
-    use std::ffi::c_void;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+#[cfg(target_os = "linux")]
+#[test]
+fn test_only_the_verified_warden_receipt_can_admit_a_success() {
+    use runner_warden::{WardenPolicy, WardenRequest, capture_with_warden};
+    use std::time::Duration;
+    let request = WardenRequest {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "sleep 5 </dev/null >/dev/null 2>&1 & printf done".into(),
+        ],
+        env: vec![],
+        cwd: None,
     };
+    let policy = WardenPolicy {
+        stdout_bytes: 128,
+        stderr_bytes: 128,
+        total_timeout: Duration::from_secs(3),
+        cleanup_timeout: Duration::from_secs(2),
+    };
+    let mut captured = capture_with_warden(
+        &request,
+        policy,
+        std::path::Path::new(env!("CARGO_BIN_EXE_adze")),
+    )
+    .unwrap();
+    assert!(captured.status.success() && captured.terminal.descendants_exhausted);
+    assert!(
+        captured
+            .owned_cleanup_receipt()
+            .unwrap()
+            .reaped_descendants()
+            >= 1
+    );
+    // A real terminal with the receipt removed cannot grant admission.
+    captured.discard_receipt_for_test();
+    let refused = CapturedOutput::from_warden(captured);
+    assert!(refused.custody().is_none());
+    assert!(
+        refused
+            .into_runner_output()
+            .unwrap_err()
+            .to_string()
+            .contains("did not prove")
+    );
 
-    type Handle = *mut c_void;
+    let captured = capture_with_warden(
+        &request,
+        policy,
+        std::path::Path::new(env!("CARGO_BIN_EXE_adze")),
+    )
+    .unwrap();
+    let admitted = CapturedOutput::from_warden(captured);
+    assert!(
+        matches!(admitted.custody(), Some(runner_custody::CustodyEvidence::ReapedExhausted { reaped }) if reaped >= 1)
+    );
+    let bytes = admitted.into_runner_output().unwrap();
+    assert_eq!(bytes.stdout, b"done");
+    let discarded = CapturedOutput::unverified(bytes).into_output_without_custody_claim();
+    assert_eq!(discarded.stdout, b"done");
+}
 
-    fn wait_pid(path: &Path) -> u32 {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(pid) = text.parse()
-            {
-                return pid;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "fixture did not publish {}",
-                path.display()
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn opened(pid: u32) -> Handle {
-        // SAFETY: opens the exact fixture PID this test observed; the returned
-        // handle is closed after the owned orphan is terminated.
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
-        assert!(!handle.is_null(), "OpenProcess failed for fixture {pid}");
-        handle
-    }
-
-    /// The negative case: a runner child spawns a descendant, exits zero, and
-    /// the descendant survives. Reporting that as a successful parse would
-    /// leak a process which can still hold pipes or writable state, so the
-    /// success is refused.
-    #[test]
-    fn test_surviving_descendant_refuses_the_success_report() {
-        let directory = tempfile::tempdir().unwrap();
-        let pid_file = directory.path().join("orphan.pid");
-        let output = Command::new(windows_fixture::fixture_exe())
-            .arg("descendant")
-            .arg(&pid_file)
-            .args(["closed", "0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .expect("fixture leader must run");
-        assert!(output.status.success(), "{output:?}");
-
-        let orphan = opened(wait_pid(&pid_file));
-        // SAFETY: the handle owns a live process object for this test.
-        let observed = unsafe { WaitForSingleObject(orphan, 0) };
-        assert_eq!(
-            observed, WAIT_TIMEOUT,
-            "fixture descendant did not outlive its leader"
-        );
-
-        // The plain completed result carries no parent-side proof, so its zero
-        // exit cannot be reported as success.
-        let refusal = require_success_custody(&CapturedOutput::owned(output, None))
-            .expect_err("a live descendant must refuse the success report");
-        assert!(refusal.to_string().contains("did not prove"), "{refusal}");
-
-        // This test owns the orphan it created.
-        // SAFETY: the handle is still valid and names only this fixture process.
-        assert_ne!(unsafe { TerminateProcess(orphan, 1) }, 0);
-        // SAFETY: bounded wait for the process this test just terminated.
-        assert_ne!(unsafe { WaitForSingleObject(orphan, 5000) }, WAIT_TIMEOUT);
-        // SAFETY: the handle was created by OpenProcess above and is not reused.
-        assert_ne!(unsafe { CloseHandle(orphan) }, 0);
-    }
+#[cfg(target_os = "linux")]
+#[test]
+fn test_capture_failure_keeps_natural_exit_and_only_a_bounded_stderr_excerpt() {
+    let mut observation = runner_warden::WardenObservation {
+        natural_status: Some(exit_status(37)),
+        ..Default::default()
+    };
+    observation.stdout.bytes = b"incomplete projection".to_vec();
+    observation.stderr.bytes = vec![b'x'; 4096];
+    observation
+        .stderr
+        .bytes
+        .extend_from_slice(b"private suffix");
+    let text = observation.to_string();
+    assert!(text.contains("exit status: 37"));
+    assert!(text.contains(&"x".repeat(4096)));
+    assert!(!text.contains("private suffix"));
+    assert!(!text.contains("incomplete projection"));
+    assert!(observation.stderr.bytes.ends_with(b"private suffix"));
 }

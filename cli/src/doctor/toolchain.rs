@@ -32,9 +32,7 @@ const ENV: [(&str, &str); 3] = [
 fn capture(program: &Path, dir: &Path) -> Result<std::process::Output, native::CaptureError> {
     let mut cmd = std::process::Command::new(program);
     cmd.current_dir(dir).arg("--version").envs(ENV);
-    // A version probe reports no runner success, so it does not claim the
-    // descendant receipt; the bounded group still owns and stops descendants.
-    native::capture(&mut cmd, POLICY).map(|captured| captured.output)
+    native::capture(&mut cmd, POLICY)
 }
 
 #[cfg(windows)]
@@ -56,9 +54,7 @@ fn capture(
     };
     // The doctor process must use the same bootstrap as the runner, never
     // a project-provided program or an unbounded Command::output fallback.
-    // A version probe reports no runner success, so it does not claim the
-    // descendant receipt; the bounded job still owns and stops descendants.
-    native::capture(&request, bootstrap, POLICY).map(|captured| captured.output)
+    native::capture(&request, bootstrap, POLICY)
 }
 
 #[cfg(any(target_os = "linux", windows))]
