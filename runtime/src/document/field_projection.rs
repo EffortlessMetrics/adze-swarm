@@ -474,6 +474,23 @@ fn project_owner(
     if !alternative_matches(alternative, &children, programs) {
         return Err(incomplete());
     }
+    // Optional and repeat occurrences can be represented by an untagged
+    // carrier. Any tag that *is* present must belong to this exact slot.
+    // A carrier never relaxes the direct FIELD checks on its siblings.
+    for (position, child) in children.iter().enumerate() {
+        if child.is_error() || child.is_missing() {
+            return Err(incomplete());
+        }
+        if direct_certified
+            && let Some(name) = child.field_name()
+            && !alternative
+                .fields
+                .iter()
+                .any(|field| field.position == position && field.name == name)
+        {
+            return Err(incomplete());
+        }
+    }
     for field in &alternative.fields {
         let targets = fields.get_mut(&field.name).ok_or_else(incomplete)?;
         let selected = children.get(field.position).ok_or_else(incomplete)?;
@@ -613,7 +630,9 @@ fn project_owner(
             } else {
                 return Err(incomplete());
             }
-        } else if selected.grammar_id() == field.target {
+        } else if selected.grammar_id() == field.target
+            && (!direct_certified || selected.field_name() == Some(field.name.as_str()))
+        {
             targets.push(selected.node_id());
         } else {
             return Err(incomplete());

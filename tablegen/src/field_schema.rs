@@ -690,6 +690,16 @@ fn hoisted_field_targets(
 pub fn field_semantics_for_grammar(
     grammar: &Grammar,
 ) -> BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> {
+    field_semantics_with_hoists(grammar, |_, _| {})
+}
+
+/// Record alternatives with a binding contributed by a hidden rule.
+/// The merged facts alone cannot distinguish omission from an unencoded
+/// path to the same field through another alternative.
+pub(crate) fn field_semantics_with_hoists(
+    grammar: &Grammar,
+    mut record_hoist: impl FnMut(SymbolId, usize),
+) -> BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> {
     let mut per_owner: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> = BTreeMap::new();
 
     for (lhs, rules) in &grammar.rules {
@@ -764,6 +774,7 @@ pub fn field_semantics_for_grammar(
                 if per_rule.contains_key(&field_name) {
                     continue;
                 }
+                record_hoist(*lhs, alternative);
                 per_rule.entry(field_name).or_default().push(set);
             }
             for (field_name, cards) in per_rule {

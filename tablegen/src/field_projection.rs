@@ -516,6 +516,7 @@ fn alternative_program(
     owner: SymbolId,
     alternative: usize,
     rule: &adze_ir::Rule,
+    hoists: &std::collections::BTreeSet<(SymbolId, usize)>,
 ) -> Option<OwnerAlternative> {
     let rhs = rule.rhs.iter().map(leaf).collect::<Option<Vec<_>>>()?;
     let mut bindings = rule.fields.clone();
@@ -683,8 +684,10 @@ fn alternative_program(
             transparent,
         });
     }
-    // A real hidden binding must either be encoded or deny this owner. An
-    // optional name in the aggregate facts cannot prove this rule omits it.
+    // Revision 4 can traverse exactly one hidden helper. A field
+    // contributed through a deeper chain is still present in this
+    // alternative, even when another alternative makes it optional.
+    let mut pending_hoist = hoists.contains(&(owner, alternative));
     for symbol in &rule.rhs {
         if let Symbol::NonTerminal(helper) = symbol
             && hidden_wrapper(grammar, *helper)
@@ -694,11 +697,15 @@ fn alternative_program(
                 .get(helper)
                 .is_some_and(|rules| rules.iter().any(|rule| !rule.fields.is_empty()))
         {
-            if !fields.is_empty() || rule.rhs.len() != 1 {
+            if !fields.is_empty() || rule.rhs.len() != 1 || hoists.contains(&(*helper, 0)) {
                 return None;
             }
             fields = hoisted_fields(grammar, facts?, *helper)?;
+            pending_hoist = false;
         }
+    }
+    if pending_hoist {
+        return None;
     }
     Some(OwnerAlternative { rhs, fields })
 }
@@ -712,7 +719,10 @@ fn alternative_program(
 /// encodable owner.
 #[must_use]
 pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
-    let schema = crate::field_schema::field_semantics_for_grammar(grammar);
+    let mut hoists = std::collections::BTreeSet::new();
+    let schema = crate::field_schema::field_semantics_with_hoists(grammar, |owner, alternative| {
+        hoists.insert((owner, alternative));
+    });
     // Fail-closed: nested-composite repeat owners are never admitted,
     // even where the fact analyzer would resolve their field to the
     // repeat helper itself (sequence items). See the classifier docs.
@@ -740,7 +750,8 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
         let facts = schema.get(owner);
         let mut alternatives = Vec::with_capacity(rules.len());
         for (alternative, rule) in rules.iter().enumerate() {
-            let Some(program) = alternative_program(grammar, facts, *owner, alternative, rule)
+            let Some(program) =
+                alternative_program(grammar, facts, *owner, alternative, rule, &hoists)
             else {
                 continue 'owners;
             };

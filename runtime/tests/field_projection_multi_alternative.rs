@@ -424,3 +424,128 @@ fn test_multi_child_hidden_rule_does_not_shadow_a_direct_unary_alternative() {
     assert_case(&parser.parse_document("7").unwrap(), "7", "7");
     assert_case(&parser.parse_document("x7").unwrap(), "x7", "7");
 }
+
+/// Payload -> num[value] num word?[tail] | word[value] (or word*[tail]).
+/// A nearby carrier cannot certify a moved, missing or extra direct FIELD.
+/// Both numbers have the same grammar identity, so shape alone cannot
+/// distinguish the correct child.
+fn assert_mixed_bindings(carrier: Symbol) {
+    let mut grammar = base_grammar("mixed_field_bindings");
+    grammar.tokens.get_mut(&SymbolId(1)).unwrap().pattern = TokenPattern::Regex("[0-9]".into());
+    grammar.fields.insert(FieldId(2), "tail".into());
+    grammar.add_rule(rule(
+        11,
+        vec![
+            Symbol::Terminal(SymbolId(1)),
+            Symbol::Terminal(SymbolId(1)),
+            carrier,
+        ],
+        vec![(FieldId(1), 0), (FieldId(2), 2)],
+        1,
+    ));
+    grammar.add_rule(rule(
+        11,
+        vec![Symbol::Terminal(SymbolId(2))],
+        vec![(FieldId(1), 0)],
+        2,
+    ));
+    grammar.normalize();
+    let mut valid = parser(grammar.clone());
+    for (source, value, tail) in [("78x", "7", Some("x")), ("78", "7", None), ("x", "x", None)] {
+        let doc = valid.parse_document(source).unwrap();
+        assert_case(&doc, source, value);
+        let view = doc
+            .field_projection_view(payload(&doc), &["value", "tail"])
+            .unwrap();
+        let actual: Vec<_> = view
+            .nodes("tail")
+            .map(|target| {
+                doc.tree()
+                    .node(target.node_id())
+                    .unwrap()
+                    .utf8_text()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(actual, tail.into_iter().collect::<Vec<_>>());
+    }
+    let rule_id = grammar
+        .all_rules_with_ids()
+        .find(|(_, r)| r.lhs == SymbolId(11) && r.rhs.len() == 3)
+        .unwrap()
+        .0;
+    let mut moved = table_for(&grammar);
+    assert_eq!(moved.field_map.remove(&(rule_id, 0)), Some(1));
+    moved.field_map.insert((rule_id, 1), 1);
+    let mut stale = Parser::new(grammar.clone(), moved.clone(), "moved_binding".into());
+    let doc = stale.parse_document("78x").unwrap();
+    let physical: Vec<_> = (0..doc.tree().node_count())
+        .map(NodeId::new)
+        .filter_map(|id| doc.tree().node(id))
+        .filter(|node| node.field_name() == Some("value"))
+        .map(|node| node.utf8_text().unwrap())
+        .collect();
+    assert_eq!(physical, ["8"]);
+    assert_incomplete(grammar.clone(), moved, "78x");
+
+    let mut extra = table_for(&grammar);
+    extra.field_map.insert((rule_id, 1), 1);
+    assert_incomplete(grammar.clone(), extra, "78");
+    let mut missing = table_for(&grammar);
+    missing.field_map.remove(&(rule_id, 0));
+    assert_incomplete(grammar, missing, "78");
+}
+
+#[test]
+fn test_optional_sibling_does_not_mask_a_stale_direct_binding() {
+    assert_mixed_bindings(Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(2)))));
+}
+
+#[test]
+fn test_repeat_sibling_does_not_mask_a_stale_direct_binding() {
+    assert_mixed_bindings(Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(2)))));
+}
+
+#[test]
+fn test_nested_hidden_binding_cannot_vanish_in_an_optional_alternative() {
+    // Payload -> _A | _B | '-', _A -> _Inner, _Inner -> num[value],
+    // _B -> num[value] word. The aggregate facts allow no value for '-'
+    // but can never justify omitting '7' from the first alternative.
+    let mut grammar = hidden_variant_grammar();
+    grammar.rule_names.insert(SymbolId(14), "_Inner".into());
+    let (id, dash) = token(3, "dash", TokenPattern::String("-".into()));
+    grammar.tokens.insert(id, dash);
+    grammar.add_rule(rule(11, vec![Symbol::Terminal(id)], vec![], 3));
+    grammar.rules.get_mut(&SymbolId(12)).unwrap()[0] =
+        rule(12, vec![Symbol::NonTerminal(SymbolId(14))], vec![], 11);
+    grammar.rules.get_mut(&SymbolId(13)).unwrap()[0] = rule(
+        13,
+        vec![Symbol::Terminal(SymbolId(1)), Symbol::Terminal(SymbolId(2))],
+        vec![(FieldId(1), 0)],
+        12,
+    );
+    grammar.add_rule(rule(
+        14,
+        vec![Symbol::Terminal(SymbolId(1))],
+        vec![(FieldId(1), 0)],
+        13,
+    ));
+    let mut parser = parser(grammar.clone());
+    for source in ["7", "7x", "-"] {
+        let doc = parser.parse_document(source).unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        let id = payload(&doc);
+        let expected = adze::document::FieldProjectionError::Unavailable { node: id };
+        assert_eq!(doc.validate_fields_strict_at(id), Err(expected.clone()));
+        assert_eq!(
+            doc.field_projection_view(id, &["value"]).unwrap_err(),
+            expected
+        );
+    }
+    // Revision 4 only encodes one hop. Omit the entire owner program.
+    assert!(
+        !adze_tablegen::field_projection::for_grammar(&grammar)
+            .iter()
+            .any(|plan| plan.owner == SymbolId(11))
+    );
+}
