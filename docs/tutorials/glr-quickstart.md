@@ -187,11 +187,10 @@ cargo test --locked -p adze-tablegen --all-features --test conflict_abi_roundtri
 cargo test --locked -p adze --features "pure-rust,glr,runtime-e2e" --test test_e2e_ambiguous_grammar_glr
 ```
 
-Run the full table generator suite and the repository-supported gate before
-submitting changes to conflict serialization:
+For broader table generator coverage, run `cargo test --locked -p adze-tablegen --all-features`.
+Use the repository-supported gate before submitting product changes:
 
 ```bash
-cargo test --locked -p adze-tablegen --all-features
 just ci-supported
 ```
 
