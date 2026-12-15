@@ -35,7 +35,7 @@ fn projection<'a>(document: &'a str, operation: &str) -> Result<Cow<'a, str>> {
 /// Insert serde_json's default pretty whitespace at structural byte offsets.
 /// After validation above, only punctuation outside strings needs inspection.
 /// Each insertion specifies an offset, one separator and a count of spaces.
-fn padding(bytes: &[u8], mut insert: impl FnMut(usize, u8, usize)) {
+fn padding(bytes: &[u8], mut insert: impl FnMut(usize, u8, usize) -> Result<()>) -> Result<()> {
     let mut tokens = bytes.iter().copied().enumerate().peekable();
     let mut indent = 0;
     while let Some((i, byte)) = tokens.next() {
@@ -56,18 +56,18 @@ fn padding(bytes: &[u8], mut insert: impl FnMut(usize, u8, usize)) {
             }
             b'[' | b'{' => {
                 indent += 2;
-                insert(i + 1, b'\n', indent);
+                insert(i + 1, b'\n', indent)?;
             }
             b']' | b'}' => {
                 indent -= 2;
-                insert(i, b'\n', indent);
+                insert(i, b'\n', indent)?;
             }
-            b',' => insert(i + 1, b'\n', indent),
-            b':' => insert(i + 1, b' ', 0),
+            b',' => insert(i + 1, b'\n', indent)?,
+            b':' => insert(i + 1, b' ', 0)?,
             _ => {}
         }
     }
-    insert(bytes.len(), b'\n', 0); // Exactly one final LF.
+    insert(bytes.len(), b'\n', 0) // Exactly one final LF.
 }
 
 /// Measure indentation before allocating. Deep trees can have quadratic
@@ -84,7 +84,8 @@ pub(super) fn frame(
     let mut payload_bytes = bytes.len();
     padding(bytes, |_, _, spaces| {
         payload_bytes = payload_bytes.saturating_add(1 + spaces);
-    });
+        Ok(())
+    })?;
     let mut frame = serde_json::to_vec(&serde_json::json!({
         "protocol": protocol,
         "version": version,
@@ -107,10 +108,14 @@ pub(super) fn frame(
     frame.try_reserve_exact(payload_bytes)?;
     let mut start = 0;
     padding(bytes, |end, separator, spaces| {
-        frame.extend_from_slice(&bytes[start..end]);
+        let fragment = bytes
+            .get(start..end)
+            .ok_or("invalid byte range while formatting document JSON")?;
+        frame.extend_from_slice(fragment);
         start = end;
         frame.push(separator);
         frame.resize(frame.len() + spaces, b' ');
-    });
+        Ok(())
+    })?;
     Ok(frame)
 }
