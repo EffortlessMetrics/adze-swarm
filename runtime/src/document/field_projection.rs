@@ -837,12 +837,11 @@ mod tests {
     /// Payload selects the token directly (direct alternatives, or a hidden
     /// wrapper whose single child was spliced into the owner).
     fn flat_document(grammar: &Grammar, source: &str, token: SymbolId) -> AdzeDocument {
-        let document = document_with(
+        document_with(
             grammar,
             source,
             vec![leaf(token, 0, source.len(), Some("value"))],
-        );
-        document
+        )
     }
 
     /// Payload selects one materialized hidden wrapper around the token.
