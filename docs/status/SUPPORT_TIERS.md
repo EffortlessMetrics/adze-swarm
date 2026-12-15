@@ -148,8 +148,10 @@ to require a retained pre-run ignored listing and selected ignored IDs for each
 executable. A historical receipt missing either must be regenerated with
 `cargo xtask proof run --command "<original cargo test command>" --out <fresh-dir>`
 for strict validation. A valid legacy single-target
-receipt can still pass default validation. Revalidation checks consistency
-of retained local evidence.
+receipt can still pass default validation. Both modes check that the recorded
+feature list and explicit profile agree with the saved command. Before reusing
+a result, independently check the source, toolchain and executable identities
+against the candidate.
 
 Executed addendum (#1058 Gate A2, Batch 1): the executed suite (xtask test
 package_wide_executed, test_batch1_package_wide_rows_execute_with_nonzero_counts)

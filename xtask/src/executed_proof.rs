@@ -728,6 +728,19 @@ fn validate_executable_runs(
 ) -> Result<Vec<Counts>, ProofError> {
     let mut totals = Vec::new();
     let parsed = parse(&receipt.command_argv)?;
+    // The writer copies the requested selectors verbatim, including feature
+    // order and whether a profile was explicitly requested. Check these
+    // redundant fields without consulting the current checkout or Cargo.
+    if receipt.features != parsed.features {
+        return Err(ProofError::InconsistentReceipt(
+            "features disagree with command_argv".into(),
+        ));
+    }
+    if receipt.profile != parsed.profile {
+        return Err(ProofError::InconsistentReceipt(
+            "profile disagrees with command_argv".into(),
+        ));
+    }
     if receipt
         .selected_test_ids
         .iter()

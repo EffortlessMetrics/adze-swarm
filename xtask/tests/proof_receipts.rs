@@ -17,7 +17,7 @@ fn fixture() -> &'static PathBuf {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
-            "[package]\nname = \"proof-receipt-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "[package]\nname = \"proof-receipt-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nfirst = []\nsecond = []\n",
         )
         .unwrap();
         std::fs::write(
@@ -81,6 +81,70 @@ fn writer_retains_rereadable_receipt_for_fixture_canary() {
     xtask::proof::validate_receipt_file(&receipt_path).expect("disk receipt must validate");
     let legacy = without_run_inventory(&receipt_path);
     xtask::proof::validate_receipt_file(&legacy).expect("one executable owns the full selection");
+}
+
+#[test]
+fn proof_validate_checks_features_and_profile_against_recorded_argv() {
+    let path = run_fixture(
+        "selectors",
+        "--features first --features=second --profile=test alpha::real_canary -- --exact",
+    )
+    .expect("fixture run");
+    let original = xtask::proof::read_receipt(&path).unwrap();
+    assert_eq!(original.features, ["first", "second"]);
+    assert_eq!(original.profile.as_deref(), Some("test"));
+
+    // Keep the original raw log, selected tests and exit status unchanged.
+    // A single edited field on either side must invalidate the receipt.
+    let mut cleared = original.clone();
+    cleared.features.clear();
+    let mut reordered = original.clone();
+    reordered.features.reverse();
+    let mut omitted = original.clone();
+    omitted.profile = None;
+    let mut features_arg = original.clone();
+    let mut profile_arg = original.clone();
+    for (receipt, before, after) in [
+        (&mut features_arg, "--features=second", "--features=first"),
+        (&mut profile_arg, "--profile=test", "--profile=release"),
+    ] {
+        *receipt
+            .command_argv
+            .iter_mut()
+            .find(|arg| *arg == before)
+            .unwrap() = after.into();
+    }
+    for strict in [false, true] {
+        let validate = |file: &std::path::Path| {
+            let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"));
+            cli.args(["proof", "validate", "--receipt"]).arg(file);
+            if strict {
+                cli.arg("--require-ignore-intent");
+            }
+            cli.output().unwrap()
+        };
+        assert!(validate(&path).status.success(), "strict={strict}");
+        for (label, field, receipt) in [
+            ("cleared", "features", &cleared),
+            ("reordered", "features", &reordered),
+            ("omitted", "profile", &omitted),
+            ("features-argv", "features", &features_arg),
+            ("profile-argv", "profile", &profile_arg),
+        ] {
+            let edited = path.with_file_name(format!("{label}.json"));
+            std::fs::write(&edited, serde_json::to_vec(receipt).unwrap()).unwrap();
+            let result = validate(&edited);
+            assert!(
+                !result.status.success(),
+                "{label} passed with strict={strict}"
+            );
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                error.contains(field) && error.contains("command_argv"),
+                "{label}: {error}"
+            );
+        }
+    }
 }
 
 #[test]
