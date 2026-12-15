@@ -1,82 +1,127 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Adze Grammar Playground</title>
-    <link rel="stylesheet" href="/static/style.css">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css" rel="stylesheet" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Arithmetic · Adze Playground</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/app.js"></script>
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h1>🎮 Adze Grammar Playground</h1>
-            <p>Interactive testing environment for adze grammars</p>
-        </header>
-
-        <div class="main-content">
-            <div class="left-panel">
-                <div class="section">
-                    <h2>Input Code</h2>
-                    <textarea id="input-code" placeholder="Enter code to parse...">// Example JavaScript
-function fibonacci(n) {
-    if (n <= 1) return n;
-    return fibonacci(n - 1) + fibonacci(n - 2);
-}</textarea>
-                    <div class="button-group">
-                        <button id="parse-btn" class="primary" title="Parse code (Ctrl+Enter)">Parse</button>
-                        <button id="visualize-btn">Visualize</button>
-                        <button id="add-test-btn">Add Test</button>
-                    </div>
-                </div>
-
-                <div class="section">
-                    <h2>Test Cases</h2>
-                    <div id="test-list"></div>
-                    <button id="run-tests-btn">Run All Tests</button>
-                </div>
-            </div>
-
-            <div class="right-panel">
-                <div class="tabs">
-                    <button class="tab active" data-tab="tree">Parse Tree</button>
-                    <button class="tab" data-tab="analysis">Analysis</button>
-                    <button class="tab" data-tab="visualization">Visualization</button>
-                    <button class="tab" data-tab="timing">Performance</button>
-                </div>
-
-                <div class="tab-content">
-                    <div id="tree-tab" class="tab-pane active">
-                        <pre id="parse-tree"></pre>
-                    </div>
-                    <div id="analysis-tab" class="tab-pane">
-                        <div id="analysis-content"></div>
-                    </div>
-                    <div id="visualization-tab" class="tab-pane">
-                        <div id="tree-visualization"></div>
-                    </div>
-                    <div id="timing-tab" class="tab-pane">
-                        <div id="timing-content"></div>
-                    </div>
-                </div>
-
-                <div class="section errors" id="errors" style="display: none;">
-                    <h3>Errors</h3>
-                    <div id="error-list"></div>
-                </div>
-            </div>
-        </div>
-
-        <footer>
-            <button id="export-btn">Export Session</button>
-            <button id="import-btn">Import Session</button>
-            <input type="file" id="import-file" style="display: none;" accept=".json">
-            <span class="status" id="status"></span>
-        </footer>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M4 9a9 9 0 1 1 1 9"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4zM12 7v6m-3-3h6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+    <symbol id="tree" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16H3V5a2 2 0 0 1 2-2h11v1"/></symbol>
+    <symbol id="fit" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap nav">
+      <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#5747db"/><path d="m6 26 9-18h6l-9 18zm11 0 5-10 7 10z" fill="white"/></svg>Adze</div>
+      <span class="slash">/</span><span class="location">Playground</span>
+      <div class="spacer"></div>
+      <span class="local"><i></i> Local session</span>
+      <button class="quiet" id="guide"><svg><use href="#book"/></svg>Guide</button>
     </div>
-
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-javascript.min.js"></script>
-    <script src="/static/app.js"></script>
+  </header>
+  <main class="wrap">
+    <noscript>Enable JavaScript for this local inspector or use the terminal command <code>adze-playground cli</code>.</noscript>
+    <div class="title">
+      <div><h1>Arithmetic playground</h1><p>Explore how a generated Adze parser reads an expression.</p></div>
+      <button id="grammar" class="outline"><svg><use href="#code"/></svg>View grammar</button>
+    </div>
+    <div class="workspace">
+      <section class="card source">
+        <div class="bar">
+          <h2><label for="input">Expression</label></h2><div class="spacer"></div>
+          <label class="switch"><input id="live" type="checkbox" checked><span></span>Live</label>
+          <button class="quiet small" id="reset-source"><svg><use href="#reset"/></svg>Reset</button>
+        </div>
+        <div id="editor">
+          <div id="lines" aria-hidden="true"></div>
+          <pre id="highlight" aria-hidden="true"></pre>
+          <textarea id="input" aria-describedby="allowed" wrap="off" autocomplete="off" autocapitalize="off" spellcheck="false">8 * 3 + 12 * 5</textarea>
+          <div class="editor-info"><span id="allowed">Integers <b>+</b> <b>*</b></span><span id="position"></span></div>
+        </div>
+        <div class="actions">
+          <button id="save-test" class="outline" disabled><svg><use href="#save"/></svg>Save test</button>
+          <button class="primary" id="parse"><svg><use href="#play"/></svg>Parse <kbd>Ctrl ↵</kbd></button>
+        </div>
+        <div id="problems" hidden role="alert"></div>
+      </section>
+      <section class="card library">
+        <div class="tabs" role="group" aria-label="Input library">
+          <button aria-pressed="true" data-library="examples">Examples</button>
+          <button aria-pressed="false" data-library="tests">Saved tests <span id="count">0</span></button>
+        </div>
+        <div id="examples"></div>
+        <div id="tests" hidden>
+          <div id="test-list"></div>
+          <div class="actions">
+            <button id="import" class="quiet">Import</button>
+            <input type="file" id="file" accept=".json,application/json" hidden>
+            <a href="/api/export?format=download" class="quiet" download>Export</a>
+            <div class="spacer"></div><button id="run" class="outline">Run all</button>
+          </div>
+        </div>
+        <p id="test-status" role="status"></p>
+      </section>
+      <section class="card results" aria-label="Parser output">
+        <div class="tabs" role="group" aria-label="Output view">
+          <button aria-pressed="true" data-view="diagram"><svg><use href="#tree"/></svg>Tree</button>
+          <button aria-pressed="false" data-view="nodes">All nodes</button>
+          <button aria-pressed="false" data-view="rust">Rust value</button>
+          <button aria-pressed="false" data-view="json">JSON</button>
+          <div class="spacer"></div>
+          <button id="copy-output" class="quiet icon" title="Copy output" aria-label="Copy output"><svg><use href="#copy"/></svg></button>
+        </div>
+        <div class="output-meta">
+          <span id="state" role="status">Parsing…</span>
+          <span id="node-count"></span><div class="spacer"></div>
+          <span id="timing"><svg><use href="#clock"/></svg><span id="ms"></span></span>
+        </div>
+        <div class="stage">
+          <div id="canvas" role="group" tabindex="0" aria-label="Expression diagram"><div id="diagram"></div></div>
+          <div id="zoom">
+            <button class="quiet" id="smaller" aria-label="Zoom out">−</button>
+            <span id="scale"></span>
+            <button class="quiet" id="larger" aria-label="Zoom in">+</button>
+            <button class="quiet" id="fit-tree" title="Fit tree" aria-label="Fit tree"><svg><use href="#fit"/></svg></button>
+          </div>
+          <div id="nodes" role="group" aria-label="All syntax nodes" tabindex="0" hidden></div>
+          <pre id="text-output" tabindex="0" hidden></pre>
+          <div id="waiting" hidden></div>
+        </div>
+        <div id="selection" aria-live="polite"></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="help" aria-labelledby="help-title">
+    <div class="bar"><h2 id="help-title"></h2><button class="quiet icon" data-close aria-label="Close"><svg><use href="#close"/></svg></button></div>
+    <div id="guide-text">
+      <p>The bundled parser accepts nonnegative decimal integers through <code>2147483647</code>, whitespace, addition and multiplication. Multiplication binds first. Parentheses and subtraction are outside this grammar.</p>
+      <p>Choose an example or edit the expression. With Live off, press <kbd>Ctrl</kbd> or <kbd>⌘</kbd> and <kbd>Enter</kbd> to parse. The local demo accepts up to 4,096 UTF-8 bytes and 64 operators.</p>
+      <p><strong>Tree</strong> shows operations and numbers. Select one to highlight its source. <strong>All nodes</strong> also includes wrappers, operators and whitespace. Ranges count UTF-8 bytes from zero and exclude the end. Line numbers and byte positions within a line start at one.</p>
+      <p><strong>Rust value</strong> shows the extracted AST. A number can match the grammar yet fail conversion. <strong>JSON</strong> shows the full playground response, including the selected S-expression and any diagnostics.</p>
+      <p>Save a test to check the current outcome and selected tree again. Tests live in memory in this local server. Export them before stopping it.</p>
+    </div>
+    <pre id="grammar-code" hidden></pre>
+  </dialog>
+  <dialog id="save-dialog" aria-labelledby="save-title">
+    <form id="save-form">
+      <div class="bar"><h2 id="save-title">Save test</h2><button type="button" class="quiet icon" data-close aria-label="Close"><svg><use href="#close"/></svg></button></div>
+      <label for="case-name">Test name</label><input id="case-name" required maxlength="120" autocomplete="off" autofocus>
+      <p id="expectation"></p><p id="save-error" role="alert"></p>
+      <div class="actions"><button type="button" class="outline" data-close>Cancel</button><button class="primary">Save test</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status"></div>
 </body>
 </html>
