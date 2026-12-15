@@ -302,6 +302,7 @@ impl GrammarJsConverter {
             grammar.tokens.len()
         );
         eprintln!("DEBUG converter.convert: Final grammar rule_names:");
+        #[cfg(debug_assertions)]
         for (symbol_id, name) in &grammar.rule_names {
             eprintln!("  SymbolId({}) -> '{}'", symbol_id.0, name);
         }
@@ -311,6 +312,7 @@ impl GrammarJsConverter {
         grammar.refresh_production_ids()?;
 
         // Check what the start symbol will be
+        #[cfg(debug_assertions)]
         if let Some(start_symbol) = grammar.start_symbol() {
             eprintln!(
                 "DEBUG converter.convert: Start symbol is SymbolId({}) -> '{}'",
@@ -531,6 +533,7 @@ impl GrammarJsConverter {
 
         // Check which symbols are referenced but have no rules
         eprintln!("Debug: Checking for symbols without rules...");
+        #[cfg(debug_assertions)]
         for (name, &symbol_id) in &self.symbol_names {
             if !grammar.rules.contains_key(&symbol_id) || grammar.rules[&symbol_id].is_empty() {
                 eprintln!(

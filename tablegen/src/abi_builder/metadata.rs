@@ -15,6 +15,7 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         // Debug: Check all tokens in the grammar
         debug_trace!("  All tokens in grammar:");
+        #[cfg(debug_assertions)]
         for (id, token) in &self.grammar.tokens {
             debug_trace!(
                 "    Token {:?}: name='{}', pattern={:?}",
@@ -30,6 +31,7 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         // Debug: Print which symbol corresponds to whitespace
         debug_trace!("  Looking for whitespace token (should be symbol 4):");
+        #[cfg(debug_assertions)]
         for (id, token) in &self.grammar.tokens {
             if token.name.contains("whitespace")
                 || token.pattern == TokenPattern::Regex(r"\s".to_string())
@@ -55,7 +57,9 @@ impl<'a> AbiLanguageBuilder<'a> {
             "  symbol_to_index mapping: {:?}",
             self.parse_table.symbol_to_index
         );
-        for (idx, symbol_id_opt) in index_to_symbol.iter().enumerate() {
+        for symbol_id_opt in &index_to_symbol {
+            #[cfg(debug_assertions)]
+            let idx = metadata.len();
             if let Some(symbol_id) = symbol_id_opt {
                 if *symbol_id == self.parse_table.eof_symbol {
                     // EOF symbol
@@ -67,13 +71,13 @@ impl<'a> AbiLanguageBuilder<'a> {
                     // Terminal token
                     let visible = !token.name.starts_with('_');
                     let named = visible && matches!(&token.pattern, TokenPattern::Regex(_));
-                    let _original_hidden = extra_tokens.contains(symbol_id);
 
                     // Special handling for whitespace tokens
                     // If this is a whitespace token (by pattern), it should be hidden
                     let is_whitespace_token = matches!(&token.pattern, TokenPattern::Regex(p) if p == r"\s")
                         || token.name.to_lowercase().contains("whitespace");
 
+                    #[cfg(debug_assertions)]
                     if is_whitespace_token {
                         debug_trace!(
                             "    WHITESPACE TOKEN FOUND: {} (id={:?})",
