@@ -38,6 +38,7 @@ PRODUCT_PASS = {
     "EVENT_NAME": "merge_group",
     "DETECT_RESULT": "success",
     "RUN_STABLE": "true",
+    "RUN_UPGRADE": "false",
     "DETECT_REASON": "stable_surface:runtime/lib.rs",
     "STABLE_RESULT": "success",
     "WINDOWS_RESULT": "success",
@@ -160,6 +161,17 @@ class FailRows(unittest.TestCase):
         self.assertEqual(1, rust(EVENT_NAME="pull_request", PR_ADMISSION_RESULT="failure"))
         self.assertEqual(1, product(EVENT_NAME="pull_request", PR_CANARY_RESULT="failure"))
 
+    def test_upgrade_requires_explicit_selection_inside_a_qualified_group(self) -> None:
+        self.assertEqual(0, product(RUN_UPGRADE="true"))
+        for bad in ("", "tru", "True", "false "):
+            with self.subTest(run_upgrade=bad):
+                self.assertEqual(1, product(RUN_UPGRADE=bad))
+        self.assertEqual(1, run("product", {k: v for k, v in PRODUCT_PASS.items() if k != "RUN_UPGRADE"}))
+        self.assertEqual(1, product(RUN_UPGRADE="true", RUN_STABLE="false"))
+        self.assertEqual(1, product(RUN_UPGRADE="true", EVENT_NAME="pull_request", PR_CANARY_RESULT="success"))
+        self.assertEqual(1, product(RUN_UPGRADE="true", WINDOWS_RESULT="skipped"))
+        self.assertEqual(1, product(RUN_UPGRADE="true", STABLE_RESULT="failure"))
+
     def test_selected_windows_proof_missing_skipped_cancelled_failed_or_malformed(self) -> None:
         for event in ("merge_group", "workflow_dispatch", "schedule"):
             for bad in ("", "skipped", "cancelled", "failure", "succ", "Success", "success ", "success\n"):
@@ -275,10 +287,13 @@ class WorkflowWiring(unittest.TestCase):
                 self.assertEqual("true", result["run_stable"])
                 self.assertEqual("true", result["run_upgrade"])
             admission = self._product_path_selection(path, event="pull_request")
-            self.assertNotEqual("true", admission.get("run_upgrade"))
+            self.assertEqual("false", admission["run_upgrade"])
         ordinary = self._product_path_selection("runtime/src/lib.rs")
         self.assertEqual("true", ordinary["run_stable"])
-        self.assertNotEqual("true", ordinary.get("run_upgrade"))
+        self.assertEqual("false", ordinary["run_upgrade"])
+        for event in ("workflow_dispatch", "schedule", "merge_group"):
+            other = self._product_path_selection("docs/unrelated.md", event=event)
+            self.assertEqual("false", other["run_upgrade"])
 
     def test_preserved_upgrade_runs_same_fixture_on_both_hosts(self) -> None:
         import re
@@ -1010,6 +1025,7 @@ if mode == "extra_summary": print(summary)
             "needs: [detect-stable-product-paths, pr-canary-plan, ci-product-stable, ci-product-windows]",
             block,
         )
+        self.assertIn("RUN_UPGRADE: ${{ needs.detect-stable-product-paths.outputs.run_upgrade }}", block)
         self.assertIn("WINDOWS_RESULT: ${{ needs.ci-product-windows.result }}", block)
         self.assertIn("name: Product Proof Result", block)
         self.assertIn("always() &&", block)
