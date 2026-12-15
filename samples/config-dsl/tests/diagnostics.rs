@@ -113,6 +113,28 @@ fn grouped_excerpts_keep_lone_cr_on_the_same_document_line() {
 }
 
 #[test]
+fn combining_marks_use_the_previous_cell_but_eof_uses_the_insertion_point() {
+    for separator in ["", "\r", "\r\n"] {
+        let prefix = format!("retries=3;targets=[api];{separator}");
+        for suffix in ["\u{301}", "\u{301}\u{300}", "timeout="] {
+            let stderr = reject(&format!("{prefix}{suffix}"));
+            let mut lines = stderr.lines();
+            let heading = lines.next().expect("diagnostic");
+            let excerpt = lines.next().expect("source line");
+            let marker = lines.next().expect("marker");
+            let column = if suffix == "timeout=" {
+                assert!(heading.contains("unexpected end of input"), "{stderr:?}");
+                excerpt.width()
+            } else {
+                assert!(excerpt.ends_with(suffix), "{stderr:?}");
+                excerpt.width().saturating_sub(1)
+            };
+            assert_eq!(marker, format!("{}^", " ".repeat(column)), "{stderr:?}");
+        }
+    }
+}
+
+#[test]
 fn lone_cr_cannot_bypass_the_conversion_excerpt_limit() {
     let padding = " ".repeat(4096);
     for (source, range) in [

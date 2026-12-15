@@ -138,10 +138,17 @@ fn report_group(source: &str, group: &[ParseError]) -> bool {
 
     let left = if prefix_len < before.len() { "…" } else { "" };
     let right = if rest_len < after.len() { "…" } else { "" };
-    let indent = " ".repeat(left.width() + prefix.width());
     let visible = text.get(..rest_len.min(text.len())).unwrap_or_default();
     let (marked, _) = fragment(visible, WIDTH, Fragment::After);
-    let marker = "^".repeat(marked.width().max(1));
+    let width = marked.width();
+    let mut column = left.width() + prefix.width();
+    // A combining mark occupies the preceding cell. An EOF insertion
+    // has no source text and stays just after the last visible cell.
+    if !marked.is_empty() && width == 0 {
+        column = column.saturating_sub(1);
+    }
+    let indent = " ".repeat(column);
+    let marker = "^".repeat(width.max(1));
     eprintln!("{left}{prefix}{rest}{right}\n{indent}{marker}");
     long
 }
