@@ -11,12 +11,15 @@ use adze_ir::{Grammar, SymbolId};
 /// reference, so a document-backed checked match can refuse a query/document
 /// schema mismatch instead of returning an empty capture list.
 pub fn compile_query(source: &str, grammar: &Grammar) -> Result<Query, super::QueryError> {
-    let parser = QueryParser::new(source, grammar);
-    let mut query = parser.parse()?;
+    let query = QueryParser::new(source, grammar).parse()?;
+    Ok(bind_grammar(query, grammar))
+}
+
+fn bind_grammar(mut query: Query, grammar: &Grammar) -> Query {
     bind_query(&mut query, QuerySchemaIdentity::of_grammar(grammar), |id| {
         kind_name(grammar, id)
     });
-    Ok(query)
+    query
 }
 
 /// Compile a query and validate it against the canonical schema.
@@ -26,13 +29,16 @@ pub fn compile_query(source: &str, grammar: &Grammar) -> Result<Query, super::Qu
 /// owner's `fields`/`children` (directly or through `subtypes`), and a
 /// `+`/`*`/`?` quantifier is accepted only where the corresponding field
 /// or child is a repeat/optional carrier (`multiple` / not `required`).
+/// Each node may have one capture and each child at most one quantifier.
+/// Quantifiers on the pattern root are unsupported.
 /// The permissive [`compile_query`] remains for legacy grammars whose
 /// patterns predate canonical child facts.
 pub fn compile_query_validated(
     source: &str,
     grammar: &Grammar,
 ) -> Result<Query, super::QueryError> {
-    let query = compile_query(source, grammar)?;
+    let parsed = QueryParser::new(source, grammar).parse_checked_syntax()?;
+    let query = bind_grammar(parsed, grammar);
     let fields = adze_tablegen::field_schema::field_semantics_for_grammar(grammar);
     let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar);
     validate(&query, |owner| {
@@ -90,7 +96,7 @@ pub fn compile_query_for_document(
             language: language.name().to_owned(),
         }
     })?;
-    let mut query = QueryParser::for_language(source, language).parse()?;
+    let mut query = QueryParser::for_language(source, language).parse_checked_syntax()?;
     bind_query(&mut query, identity, |id| {
         language
             .symbol_name(id)
@@ -527,6 +533,26 @@ mod tests {
         );
         grammar.supertypes.push(SymbolId(12));
         grammar
+    }
+
+    #[test]
+    fn validated_syntax_rejects_unsupported_modifiers_without_changing_legacy_queries() {
+        let grammar = consumer_grammar();
+        for (pattern, at) in [
+            ("(list)*", 6),
+            ("(item) (list)?", 13),
+            ("(list) @a @b", 10),
+            ("(list (item @a) @b)", 16),
+            ("(list (item)++)", 13),
+            ("(list (item+)*)", 13),
+        ] {
+            compile_query(pattern, &grammar).expect("legacy syntax stays permissive");
+            let error = compile_query_validated(pattern, &grammar).unwrap_err();
+            assert!(
+                matches!(error, QueryError::SyntaxError { position, .. } if position == at),
+                "{pattern}: {error}"
+            );
+        }
     }
 
     #[test]

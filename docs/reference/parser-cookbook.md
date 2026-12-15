@@ -348,10 +348,12 @@ The `examples/cookbook` crate proof is:
 ```bash
 cargo test --manifest-path examples/cookbook/Cargo.toml -- --test-threads=1 --nocapture
 cargo test --manifest-path examples/cookbook/Cargo.toml --features serialization -- --test-threads=1 --nocapture
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
 ```
 
-Expected counts: 15 tests pass without `serialization`, 16 with it
-(the document JSON projection recipe is feature-gated). The crate is a
+The library runs 15 tests by default and 16 with `serialization` (including
+the document JSON projection). The `query` example runs two tests over
+generated CSV documents, including malformed input. The crate is a
 standalone workspace-detached package (same pattern as `test-example/`),
 so these commands run from the checkout without touching workspace
 manifests.

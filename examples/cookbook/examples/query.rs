@@ -1,4 +1,8 @@
 //! Find whole CSV cells named `blue` and report their UTF-8 byte ranges.
+//! The Stabilizing query subset needs `pure-rust` and `query`. The grammar
+//! accepts identifier cells only. The sample row has hits at 0..4 and 13..17.
+//! Run the two tests with
+//! `cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query`.
 //! Run from the checkout with
 //! `cargo run --manifest-path examples/cookbook/Cargo.toml --features query --example query`.
 

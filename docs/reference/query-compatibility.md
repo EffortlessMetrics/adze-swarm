@@ -33,7 +33,7 @@ shows how to turn captured node IDs into byte ranges.
 | Captures | Supported subset | Captures are returned by capture index. |
 | Child sequences | Supported subset | Ordered child patterns are matched. |
 | Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
-| Anonymous token patterns | Source-aware only | Source-free matching fails closed. |
+| Anonymous token patterns | Source-aware only | Literal text must match a terminal. Missing source or terminal metadata yields no match. |
 | Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. |
 | Anchors | Supported subset | Covered for first-child, last-child, and adjacent sibling constraints. |
 | Alternation | Advisory/future | Requires parser and matcher matrix coverage. |
@@ -51,8 +51,10 @@ shows how to turn captured node IDs into byte ranges.
 (expression) @expr
 ```
 
-Named node patterns are the base supported shape. Query compilation should reject
-unknown node kinds instead of treating them as wildcard matches.
+Both `compile_query_for_document` and `compile_query_validated` reject
+unknown node kinds and multiple captures on the same node. To collect both
+operands under one name, put `@side` on each child, as in
+`(Expr_Add (Expr) @side (Expr) @side)`. Each match retains both occurrences.
 
 ### Child sequences and quantifiers
 
@@ -69,8 +71,10 @@ The covered quantifiers are:
 - `*`: zero or more;
 - `+`: one or more.
 
-Quantified child patterns must leave enough input for later sibling patterns to
-match.
+Checked compilation allows a single quantifier on a child or field when the
+schema admits it. Applying a quantifier to the pattern root or writing two
+suffixes such as `+*` raises a syntax error at the offending byte. Quantified
+children can backtrack to leave input for later siblings.
 
 ### Cursor filtering
 

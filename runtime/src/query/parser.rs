@@ -17,6 +17,7 @@ pub struct QueryParser<'a> {
     input: &'a str,
     position: usize,
     symbols: Symbols<'a>,
+    check_modifiers: bool,
     capture_names: HashMap<String, u32>,
     next_capture_id: u32,
 }
@@ -40,9 +41,17 @@ impl<'a> QueryParser<'a> {
             input,
             position: 0,
             symbols,
+            check_modifiers: false,
             capture_names: HashMap::new(),
             next_capture_id: 0,
         }
+    }
+
+    // A PatternNode has one capture and one quantifier slot. Checked
+    // compilers must reject unrepresentable syntax before parsing loses it.
+    pub(super) fn parse_checked_syntax(mut self) -> Result<Query, QueryError> {
+        self.check_modifiers = true;
+        self.parse()
     }
 
     /// Parse the query
@@ -62,13 +71,13 @@ impl<'a> QueryParser<'a> {
             }
 
             // Parse the pattern - the opening paren was already consumed
-            let mut root = self.parse_pattern_node_no_paren()?;
+            let mut root = self.parse_pattern_node_no_paren(true)?;
 
             // Consume closing paren of pattern
             if !self.consume_char(')') {
                 return Err(self.syntax_error("Expected ')' to close pattern"));
             }
-            self.parse_postfix_modifiers(&mut root)?;
+            self.parse_postfix_modifiers(&mut root, true)?;
 
             let mut predicates = Vec::new();
 
@@ -165,45 +174,21 @@ impl<'a> QueryParser<'a> {
         })
     }
 
-    /// Parse a pattern node when opening paren already consumed
-    fn parse_pattern_node_no_paren(&mut self) -> Result<PatternNode, QueryError> {
-        self.skip_whitespace();
-
-        // Parse node type
+    // Grouped and bare nodes share the same inline modifiers.
+    fn parse_node_head(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
         let node_type = self.parse_identifier()?;
-
-        // Look up symbol in grammar
         let symbol = self.find_symbol(&node_type)?;
-        let is_named = self.is_named_symbol(symbol);
-
-        let mut node = PatternNode::new(symbol, is_named);
-
-        // Parse capture name
+        let mut node = PatternNode::new(symbol, self.is_named_symbol(symbol));
         self.skip_whitespace();
-        if self.peek_char() == Some('@') {
-            self.consume_char('@');
-            let capture_name = self.parse_identifier()?;
-            let capture_id = self.get_or_create_capture(&capture_name);
-            node.capture = Some(capture_id);
-        }
-
-        // Parse quantifier
+        self.parse_capture(&mut node)?;
         self.skip_whitespace();
-        match self.peek_char() {
-            Some('?') => {
-                self.advance();
-                node.quantifier = Quantifier::Optional;
-            }
-            Some('+') => {
-                self.advance();
-                node.quantifier = Quantifier::Plus;
-            }
-            Some('*') => {
-                self.advance();
-                node.quantifier = Quantifier::Star;
-            }
-            _ => {}
-        }
+        self.parse_quantifier(&mut node, is_root)?;
+        Ok(node)
+    }
+
+    /// Parse a pattern node when opening paren already consumed
+    fn parse_pattern_node_no_paren(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
+        let mut node = self.parse_node_head(is_root)?;
 
         // Parse children and fields
         self.skip_whitespace();
@@ -247,101 +232,70 @@ impl<'a> QueryParser<'a> {
     fn parse_pattern_node(&mut self) -> Result<PatternNode, QueryError> {
         self.skip_whitespace();
 
-        // Check for opening paren (for grouped nodes)
-        let has_paren = self.consume_char('(');
+        if !self.consume_char('(') {
+            return self.parse_node_head(false);
+        }
 
-        if has_paren {
-            let mut node = self.parse_pattern_node_no_paren()?;
-            if !self.consume_char(')') {
-                return Err(self.syntax_error("Expected ')' to close node"));
-            }
+        let mut node = self.parse_pattern_node_no_paren(false)?;
+        if !self.consume_char(')') {
+            return Err(self.syntax_error("Expected ')' to close node"));
+        }
+        self.parse_postfix_modifiers(&mut node, false)?;
+        Ok(node)
+    }
 
-            self.parse_postfix_modifiers(&mut node)?;
-
-            Ok(node)
-        } else {
-            // Parse node type without parens
-            let node_type = self.parse_identifier()?;
-
-            // Look up symbol in grammar
-            let symbol = self.find_symbol(&node_type)?;
-            let is_named = self.is_named_symbol(symbol);
-
-            let mut node = PatternNode::new(symbol, is_named);
-
-            // Parse capture name
+    fn parse_postfix_modifiers(
+        &mut self,
+        node: &mut PatternNode,
+        is_root: bool,
+    ) -> Result<(), QueryError> {
+        loop {
             self.skip_whitespace();
-            if self.peek_char() == Some('@') {
-                self.consume_char('@');
-                let capture_name = self.parse_identifier()?;
-                let capture_id = self.get_or_create_capture(&capture_name);
-                node.capture = Some(capture_id);
+            if !self.parse_quantifier(node, is_root)? && !self.parse_capture(node)? {
+                return Ok(());
             }
-
-            // Parse quantifier
-            self.skip_whitespace();
-            match self.peek_char() {
-                Some('?') => {
-                    self.advance();
-                    node.quantifier = Quantifier::Optional;
-                }
-                Some('+') => {
-                    self.advance();
-                    node.quantifier = Quantifier::Plus;
-                }
-                Some('*') => {
-                    self.advance();
-                    node.quantifier = Quantifier::Star;
-                }
-                _ => {}
-            }
-
-            Ok(node)
         }
     }
 
-    fn parse_postfix_modifiers(&mut self, node: &mut PatternNode) -> Result<(), QueryError> {
-        let mut saw_modifier = true;
-
-        while saw_modifier {
-            saw_modifier = false;
-            self.skip_whitespace();
-
-            if let Some(quantifier) = self.parse_quantifier() {
-                node.quantifier = quantifier;
-                saw_modifier = true;
-            }
-
-            self.skip_whitespace();
-
-            if self.peek_char() == Some('@') {
-                self.consume_char('@');
-                let capture_name = self.parse_identifier()?;
-                let capture_id = self.get_or_create_capture(&capture_name);
-                node.capture = Some(capture_id);
-                saw_modifier = true;
-            }
+    fn parse_capture(&mut self, node: &mut PatternNode) -> Result<bool, QueryError> {
+        if self.peek_char() != Some('@') {
+            return Ok(false);
         }
-
-        Ok(())
+        if self.check_modifiers && node.capture.is_some() {
+            return Err(self.syntax_error("Only one capture per pattern node is supported"));
+        }
+        self.advance();
+        let name = self.parse_identifier()?;
+        node.capture = Some(self.get_or_create_capture(&name));
+        Ok(true)
     }
 
-    fn parse_quantifier(&mut self) -> Option<Quantifier> {
-        match self.peek_char() {
-            Some('?') => {
-                self.advance();
-                Some(Quantifier::Optional)
+    fn parse_quantifier(
+        &mut self,
+        node: &mut PatternNode,
+        is_root: bool,
+    ) -> Result<bool, QueryError> {
+        let quantifier = match self.peek_char() {
+            Some('?') => Quantifier::Optional,
+            Some('+') => Quantifier::Plus,
+            Some('*') => Quantifier::Star,
+            _ => return Ok(false),
+        };
+        if self.check_modifiers {
+            if is_root {
+                return Err(
+                    self.syntax_error("Quantify a child or field instead of the pattern root")
+                );
             }
-            Some('+') => {
-                self.advance();
-                Some(Quantifier::Plus)
+            if node.quantifier != Quantifier::One {
+                return Err(
+                    self.syntax_error("Only one quantifier per child or field is supported")
+                );
             }
-            Some('*') => {
-                self.advance();
-                Some(Quantifier::Star)
-            }
-            _ => None,
         }
+        self.advance();
+        node.quantifier = quantifier;
+        Ok(true)
     }
 
     /// Parse a pattern child (node or token)

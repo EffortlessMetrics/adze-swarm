@@ -373,6 +373,46 @@ fn test_document_query_validates_nested_fields_children_quantifiers_and_kinds() 
 }
 
 #[test]
+fn document_query_refuses_modifiers_that_cannot_be_represented() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let doc = grammar::parse_document("1+20").unwrap();
+    for (source, reason) in [
+        ("(Expr)* @expr", "root"),
+        ("(Expr)? @expr", "root"),
+        ("(Expr)+ @expr", "root"),
+        ("(Expr+) @expr", "root"),
+        ("(Expr_Add) @a @b", "capture"),
+        ("(Expr_Add (Expr @a) @b)", "capture"),
+        ("(Expr_Add (Expr)++ @a)", "quantifier"),
+        ("(Expr_Add (Expr)+* @a)", "quantifier"),
+        ("(Expr_Add (Expr+)*)", "quantifier"),
+    ] {
+        let error = compile_query_for_document(source, &doc).unwrap_err();
+        assert!(
+            matches!(error, DocumentQueryError::Query(QueryError::SyntaxError { ref message, .. })
+                if message.contains(reason)),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn document_query_literal_requires_a_terminal_even_when_text_matches() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let source = "1+20";
+    let doc = grammar::parse_document(source).unwrap();
+    let expression = doc.tree().root().child(0).unwrap();
+    assert!(!expression.is_terminal());
+    assert_eq!(expression.byte_range(), 0..4);
+
+    let root = compile_query_for_document(r#"(source_file "1+20") @root"#, &doc).unwrap();
+    assert!(root.matches_document(&doc).unwrap().is_empty());
+    let sum = compile_query_for_document(r#"(Expr_Add "+") @sum"#, &doc).unwrap();
+    let matches = sum.matches_document(&doc).unwrap();
+    assert_eq!(match_facts(&doc, source, &matches), [vec!["1+20"]]);
+}
+
+#[test]
 fn test_document_query_refuses_abi_only_language_without_schema() {
     use adze_example::fielded_precedence_typed_cst_contract::grammar;
     let abi_only = adze::__private::parse_document("1+2", grammar::language, "abi only").unwrap();
