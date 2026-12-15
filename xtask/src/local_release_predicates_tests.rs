@@ -190,6 +190,23 @@ impl Fixture {
         self.set(pointer, Value::Array(artifacts));
     }
 
+    /// Change only whitespace, preserving valid JSON and every journal and
+    /// artifact digest. The metadata report should no longer bind the output.
+    fn change_metadata_stdout(&mut self, journal: &str, artifacts: &str) {
+        let slot = self.path(&format!("{journal}/commands/00000001"));
+        let channel = slot.join("stdout.bin");
+        let mut bytes = fs::read(&channel).expect("metadata stdout");
+        bytes.push(b'\n');
+        write(&channel, &bytes);
+        let path = slot.join("completion.json");
+        let mut completion = read_value(&path);
+        completion["stdout"]["observed_bytes"] = json!(bytes.len());
+        completion["stdout"]["retained_bytes"] = json!(bytes.len());
+        completion["stdout"]["sha256"] = json!(sha256(&bytes));
+        write_json(&path, &completion);
+        self.refresh_artifacts(artifacts);
+    }
+
     /// Rewrite one journaled intent and repair every cross-reference that names
     /// its bytes, so the mutation reaches the check under test.
     fn rewrite_intent(&mut self, journal: &str, mutate: impl FnOnce(&mut Value)) {
@@ -410,7 +427,7 @@ fn build(dir: &Path, journey: Journey) {
         ],
         &dir.join("checkout").display().to_string(),
         0,
-        [b"{}", b""],
+        [&metadata_bytes, b""],
     );
     write_json(
         &root.join("install-lock/verified.json"),
@@ -1309,6 +1326,14 @@ fn test_declared_transformation_must_match_the_archives() {
 
 #[test]
 fn test_locked_resolution_defects_refuse_qualification() {
+    let mut fixture = Fixture::new();
+    fixture.change_metadata_stdout("install-lock", "/install_lock_artifacts");
+    assert_reason(
+        &assert_refused(&fixture, LOCKED_RESOLUTION),
+        LOCKED_RESOLUTION,
+        "install-lock metadata does not match journaled stdout",
+    );
+
     let fixture = Fixture::new();
     let completion = fixture.path("install-lock/commands/00000001/completion.json");
     let mut record = read_value(&completion);
@@ -1418,6 +1443,14 @@ fn test_compiler_image_defects_refuse_qualification() {
 
 #[test]
 fn test_installed_starter_defects_refuse_qualification() {
+    let mut fixture = Fixture::new();
+    fixture.change_metadata_stdout("starter-resolution", "/starter_resolution_artifacts");
+    assert_reason(
+        &assert_refused(&fixture, INSTALLED_STARTER),
+        INSTALLED_STARTER,
+        "starter metadata does not match journaled stdout",
+    );
+
     let fixture = Fixture::new();
     let completion = fixture.path("commands/00000003/completion.json");
     let mut record = read_value(&completion);

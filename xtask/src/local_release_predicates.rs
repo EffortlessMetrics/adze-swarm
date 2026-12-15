@@ -586,6 +586,9 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         .context("missing original install-root lock")?;
     let metadata_bytes = fs::read(ctx.root.join("install-lock/metadata.json"))
         .context("missing locked metadata projection")?;
+    if metadata_bytes != step.stdout {
+        bail!("install-lock metadata does not match journaled stdout");
+    }
     let (served_sha, original_sha, metadata_sha) = (
         sha256(&served_lock),
         sha256(&original_lock),
@@ -1584,6 +1587,9 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     }
     if resolution_step.intent_sha256()? != pstr(&resolution, "/intent_sha256")? {
         bail!("starter resolution does not bind the retained journal intent");
+    }
+    if pstr(&resolution, "/metadata_sha256")? != sha256(&resolution_step.stdout) {
+        bail!("starter metadata does not match journaled stdout");
     }
     ctx.source()?
         .matches_source_record(pointer_value(&resolution, "/source")?, "starter resolution")?;
