@@ -2,6 +2,6 @@
 
 This chapter is under construction.
 
-Current behavior and caveats are tracked in:
-- [`FAQ.md`](../../../FAQ.md)
-- [`ROADMAP.md`](../../../ROADMAP.md)
+For current limitations and planned changes, see the development repository’s
+[FAQ](https://github.com/EffortlessMetrics/adze-swarm/blob/main/FAQ.md) and
+[roadmap](https://github.com/EffortlessMetrics/adze-swarm/blob/main/ROADMAP.md).

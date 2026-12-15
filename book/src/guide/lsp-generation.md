@@ -333,7 +333,6 @@ ADZE_LOG_PERFORMANCE=true my-language-lsp --stdio
 
 ## Next Steps
 
-- Explore the [LSP Generator documentation](../LSP_GENERATOR.md) for complete API reference
-- Check out [API Documentation](../API_DOCUMENTATION.md) for detailed function signatures
+- See the [experimental LSP generator guide](https://github.com/EffortlessMetrics/adze-swarm/blob/main/lsp-generator/README.md) for local setup and builder examples.
+- See the [Adze API reference](../reference/api.md) for the generated parser API.
 - Review [examples](https://github.com/EffortlessMetrics/adze/tree/main/example) for real-world grammar implementations
-- Learn about [advanced LSP features](../advanced/lsp-advanced.md) like semantic tokens and code actions
