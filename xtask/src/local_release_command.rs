@@ -642,9 +642,9 @@ pub(crate) fn reconcile_observations<T>(
 }
 
 #[derive(Debug, Serialize)]
-struct ChannelDigest {
+pub(crate) struct ChannelDigest {
     bytes: usize,
-    sha256: String,
+    pub(crate) sha256: String,
     utf8: bool,
 }
 
@@ -659,15 +659,15 @@ pub(crate) struct JournalSlice<'a> {
 }
 
 #[derive(Debug, Serialize)]
-struct WholeRunOperation {
-    journal: String,
-    name: String,
-    intent_sha256: String,
-    completion_sha256: String,
-    exit_code: Option<i32>,
-    success: bool,
-    stdout: ChannelDigest,
-    stderr: ChannelDigest,
+pub(crate) struct WholeRunOperation {
+    pub(crate) journal: String,
+    pub(crate) name: String,
+    pub(crate) intent_sha256: String,
+    pub(crate) completion_sha256: String,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) success: bool,
+    pub(crate) stdout: ChannelDigest,
+    pub(crate) stderr: ChannelDigest,
 }
 
 #[derive(Debug, Serialize)]
@@ -683,7 +683,7 @@ struct WholeRunReceipt {
     package_first_qualified: bool,
 }
 
-fn channel_digest(raw: &[u8]) -> ChannelDigest {
+pub(crate) fn channel_digest(raw: &[u8]) -> ChannelDigest {
     ChannelDigest {
         bytes: raw.len(),
         sha256: sha256(raw),
@@ -691,11 +691,12 @@ fn channel_digest(raw: &[u8]) -> ChannelDigest {
     }
 }
 
-fn build_multi_journal_whole_run_receipt(journals: &[JournalSlice<'_>]) -> Result<WholeRunReceipt> {
+fn reconcile_journals(journals: &[JournalSlice<'_>]) -> Result<Vec<WholeRunOperation>> {
     if journals.is_empty() {
         bail!("whole-run receipt requires at least one journal");
     }
-    let mut seen = Vec::new();
+    let mut labels = std::collections::BTreeSet::new();
+    let mut roots = std::collections::BTreeSet::new();
     for journal in journals {
         if journal.name.is_empty() || journal.ordered_names.is_empty() {
             bail!(
@@ -703,10 +704,17 @@ fn build_multi_journal_whole_run_receipt(journals: &[JournalSlice<'_>]) -> Resul
                 journal.name
             );
         }
-        if seen.contains(&journal.name) {
+        if !labels.insert(journal.name) {
             bail!("duplicate journal {} in whole-run receipt", journal.name);
         }
-        seen.push(journal.name);
+        let root = fs::canonicalize(journal.root)
+            .with_context(|| format!("resolving {} journal root", journal.name))?;
+        if !roots.insert(root) {
+            bail!(
+                "duplicate journal root for {} in whole-run receipt",
+                journal.name
+            );
+        }
     }
     let mut operations = Vec::new();
     for journal in journals {
@@ -743,6 +751,10 @@ fn build_multi_journal_whole_run_receipt(journals: &[JournalSlice<'_>]) -> Resul
         )?;
         operations.append(&mut ops);
     }
+    Ok(operations)
+}
+
+fn whole_run_receipt(operations: Vec<WholeRunOperation>) -> WholeRunReceipt {
     let mut whole = String::new();
     for op in &operations {
         whole.push_str(&format!(
@@ -756,7 +768,7 @@ fn build_multi_journal_whole_run_receipt(journals: &[JournalSlice<'_>]) -> Resul
             op.exit_code
         ));
     }
-    Ok(WholeRunReceipt {
+    WholeRunReceipt {
         schema_version: 1,
         kind: "local-release-whole-run",
         state: "reconciled",
@@ -766,7 +778,7 @@ fn build_multi_journal_whole_run_receipt(journals: &[JournalSlice<'_>]) -> Resul
         launch_evidence: "unknown_pending_backend_report",
         custody_evidence: "unknown_pending_backend_report",
         package_first_qualified: false,
-    })
+    }
 }
 
 /// Cross-operation receipt binding every reconciled operation's intent,
@@ -815,7 +827,7 @@ pub(crate) fn write_multi_journal_whole_run_receipt(
     receipt_root: &Path,
     journals: &[JournalSlice<'_>],
 ) -> Result<PathBuf> {
-    let receipt = build_multi_journal_whole_run_receipt(journals)?;
+    let receipt = whole_run_receipt(reconcile_journals(journals)?);
     let limit = 65_536 + receipt.operations.len() * 8192;
     let raw = json_bytes(&receipt, limit)?;
     let path = receipt_root.join("whole-run-receipt.json");
@@ -827,15 +839,35 @@ pub(crate) fn verify_multi_journal_whole_run_receipt(
     receipt_root: &Path,
     journals: &[JournalSlice<'_>],
 ) -> Result<()> {
-    let expected = build_multi_journal_whole_run_receipt(journals)?;
+    verify_whole_run_operations(receipt_root, reconcile_journals(journals)?)
+}
+
+/// Both the live journal and the qualification reader supply their own
+/// reconciled operations. Neither trusts digests declared by the receipt.
+pub(crate) fn verify_whole_run_operations(
+    receipt_root: &Path,
+    operations: Vec<WholeRunOperation>,
+) -> Result<()> {
+    let receipt = whole_run_receipt(operations);
     let path = receipt_root.join("whole-run-receipt.json");
     let actual: serde_json::Value = serde_json::from_slice(
         &fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
     )
     .with_context(|| format!("parsing {}", path.display()))?;
-    if actual
-        != serde_json::to_value(&expected).context("serializing expected whole-run receipt")?
-    {
+    let expected =
+        serde_json::to_value(&receipt).context("serializing expected whole-run receipt")?;
+    if actual != expected {
+        for (slot, operation) in receipt.operations.iter().enumerate() {
+            let path = format!("/operations/{slot}");
+            if actual.pointer(&path) != expected.pointer(&path) {
+                bail!(
+                    "whole-run receipt does not bind {} command `{}` at slot {}",
+                    operation.journal,
+                    operation.name,
+                    slot + 1
+                );
+            }
+        }
         bail!("whole-run receipt does not match reconciled operations");
     }
     Ok(())

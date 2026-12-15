@@ -5,6 +5,10 @@
 //! build, install or journey receipt.
 
 use super::*;
+use crate::local_release_command::{
+    CapturePolicy, CommandJournal, CommandObservation, JournalLimits, JournalSlice,
+    RecordedObservation, ReleaseCommand, SourceBinding, write_multi_journal_whole_run_receipt,
+};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,10 +31,6 @@ fn source() -> Value {
         "source_tree": TREE,
         "selected_version": VERSION,
     })
-}
-
-fn native(text: &str) -> Value {
-    json!({"encoding": "fixture", "units_hex": "00", "display": text})
 }
 
 fn write(path: &Path, bytes: impl AsRef<[u8]>) {
@@ -124,6 +124,16 @@ impl Fixture {
     fn derive(&self) -> Qualification {
         let graph = graph();
         derive(&self.root, Some(&graph), VERSION)
+    }
+
+    fn starter_predicate(&self) -> Result<Vec<String>> {
+        installed_cli_and_starter_execution(&Scope {
+            root: &self.root,
+            provenance: Some(&self.provenance),
+            source: Some(&SourceId::parse(&self.provenance)?),
+            graph: Some(&graph()),
+            version: VERSION,
+        })
     }
 
     /// Write the record the harness checkpoints, mirroring `Provenance`.
@@ -375,6 +385,7 @@ fn build(dir: &Path) {
     let metadata_bytes = fs::read(root.join("install-lock/metadata.json")).expect("metadata");
 
     let locked = command_record(
+        &mut journal(&root.join("install-lock")),
         "install-locked-metadata",
         "cargo",
         &[
@@ -387,15 +398,13 @@ fn build(dir: &Path) {
         ],
         &dir.join("checkout").display().to_string(),
         0,
-        b"{}",
-        b"",
+        [b"{}", b""],
     );
-    locked.write(&root.join("install-lock"), 1);
     write_json(
         &root.join("install-lock/verified.json"),
         &json!({
             "source": source(),
-            "intent_sha256": locked.intent_sha256,
+            "intent_sha256": locked.intent_sha256(),
             "root": "demo-cli",
             "version": VERSION,
             "external_root_archive_sha256": cli_checksum,
@@ -430,6 +439,7 @@ fn build(dir: &Path) {
         json!({"reason": "build-finished", "success": true}),
     );
     let install = command_record(
+        &mut journal(&root.join("install")),
         "cargo-install-cli",
         "cargo",
         &[
@@ -450,10 +460,8 @@ fn build(dir: &Path) {
         ],
         &dir.join("cargo-home").display().to_string(),
         0,
-        installed_stdout.as_bytes(),
-        b"",
+        [installed_stdout.as_bytes(), b""],
     );
-    install.write(&root.join("install"), 1);
     let artifact = |relative: &str| {
         let path = root.join(relative);
         let bytes = fs::read(&path).expect("fixture artifact");
@@ -463,8 +471,8 @@ fn build(dir: &Path) {
         &root.join("install/verified-build.json"),
         &json!({
             "source": source(),
-            "intent_sha256": install.intent_sha256,
-            "stdout_sha256": install.stdout_sha256,
+            "intent_sha256": install.intent_sha256(),
+            "stdout_sha256": sha256(install.stdout()),
             "locked_metadata_sha256": sha256(&metadata_bytes),
             "compiler_units": 2,
             "verified_package_archives": {"demo-dep": dep_checksum, "demo-cli": cli_checksum},
@@ -487,6 +495,7 @@ fn build(dir: &Path) {
     let binary = install_root.join(format!("bin/{BIN}{}", std::env::consts::EXE_SUFFIX));
     let starter_parent = dir.join("starter-parent");
     let init = command_record(
+        &mut journal(&root.join("init")),
         "installed-cli-init",
         &binary.display().to_string(),
         &[
@@ -497,10 +506,8 @@ fn build(dir: &Path) {
         ],
         &dir.join("checkout").display().to_string(),
         0,
-        b"",
-        b"",
+        [b"", b"\xffinit"],
     );
-    init.write(&root.join("init"), 1);
 
     let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }\n";
     write(&root.join("starter-inputs/effective-Cargo.toml"), manifest);
@@ -513,55 +520,49 @@ fn build(dir: &Path) {
         starter_lock.as_bytes(),
     );
     let project = starter_parent.join("calc").display().to_string();
-    let starter = starter_records(&project);
-    for (index, record) in starter.iter().enumerate() {
-        record.write(&root, index + 1);
-    }
-    let operations = starter
-            .iter()
-            .map(|record| {
-                json!({
-                    "name": record.name,
-                    "intent_sha256": record.intent_sha256,
-                    "completion_sha256": record.completion_sha256,
-                    "exit_code": record.exit,
-                    "success": record.exit == 0,
-                    "stdout": {"bytes": record.stdout.len(), "sha256": record.stdout_sha256, "utf8": true},
-                    "stderr": {"bytes": record.stderr.len(), "sha256": record.stderr_sha256, "utf8": true},
-                })
-            })
-            .collect::<Vec<_>>();
-    write_json(
-        &root.join("whole-run-receipt.json"),
-        &json!({
-            "schema_version": 1,
-            "kind": "local-release-whole-run",
-            "state": "reconciled",
-            "operation_count": operations.len(),
-            "operations": operations,
-            "whole_run_sha256": sha256(b"fixture"),
-            "launch_evidence": "unknown_pending_backend_report",
-            "custody_evidence": "unknown_pending_backend_report",
-            "package_first_qualified": false,
-        }),
-    );
+    // Hand the production journal and its actual receipt format to the
+    // qualification reader. The command outcomes themselves are synthetic.
+    let starter = starter_records(&root, &project);
+    write_multi_journal_whole_run_receipt(
+        &root,
+        &[
+            JournalSlice {
+                name: "install",
+                root: &root.join("install"),
+                ordered_names: &["cargo-install-cli"],
+                observations: std::slice::from_ref(&install),
+            },
+            JournalSlice {
+                name: "init",
+                root: &root.join("init"),
+                ordered_names: &["installed-cli-init"],
+                observations: std::slice::from_ref(&init),
+            },
+            JournalSlice {
+                name: "starter",
+                root: &root,
+                ordered_names: &STARTER_PLAN,
+                observations: &starter,
+            },
+        ],
+    )
+    .expect("whole-run receipt");
 
     let resolution = command_record(
+        &mut journal(&root.join("starter-resolution")),
         "starter-locked-metadata",
         "cargo",
         &["metadata", "--locked", "--format-version", "1"],
         &project,
         0,
-        b"{}",
-        b"",
+        [b"{}", b""],
     );
-    resolution.write(&root.join("starter-resolution"), 1);
     write_json(
         &root.join("starter-resolution/verified.json"),
         &json!({
             "source": source(),
-            "intent_sha256": resolution.intent_sha256,
-            "metadata_sha256": resolution.stdout_sha256,
+            "intent_sha256": resolution.intent_sha256(),
+            "metadata_sha256": sha256(resolution.stdout()),
             "manifest_sha256": sha256(manifest.as_bytes()),
             "lock_sha256": lock_digest,
             "registry": INDEX,
@@ -706,124 +707,101 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
     provenance
 }
 
-struct CommandRecord {
-    name: String,
-    exit: i64,
-    intent_sha256: String,
-    completion_sha256: String,
-    stdout_sha256: String,
-    stderr_sha256: String,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    intent: Value,
-    completion: Value,
-}
-
-impl CommandRecord {
-    fn write(&self, journal: &Path, slot: usize) {
-        let slot = journal.join(format!("commands/{slot:08}"));
-        write_json(&slot.join("intent.json"), &self.intent);
-        write(&slot.join("stdout.bin"), &self.stdout);
-        write(&slot.join("stderr.bin"), &self.stderr);
-        write_json(&slot.join("completion.json"), &self.completion);
-    }
+fn journal(root: &Path) -> CommandJournal {
+    fs::create_dir_all(root).expect("journal root");
+    CommandJournal::create(
+        root,
+        SourceBinding {
+            source_commit: COMMIT.into(),
+            source_tree: TREE.into(),
+            selected_version: VERSION.into(),
+        },
+        JournalLimits {
+            commands: 3,
+            request_bytes: 64 * 1024,
+            completion_bytes: 64 * 1024,
+        },
+    )
+    .expect("new command journal")
 }
 
 fn command_record(
+    journal: &mut CommandJournal,
     name: &str,
     program: &str,
     arguments: &[&str],
     cwd: &str,
-    exit: i64,
-    stdout: &[u8],
-    stderr: &[u8],
-) -> CommandRecord {
-    let intent = json!({
-        "schema_version": 1,
-        "kind": "local-release-command",
-        "state": "intent_recorded",
-        "id": 1,
-        "source": source(),
-        "request": {
-            "name": name,
-            "program": native(program),
-            "arguments": arguments.iter().map(|argument| native(argument)).collect::<Vec<_>>(),
-            "cwd": native(cwd),
-            "environment_policy": "inherit_with_ordered_changes",
+    exit: u8,
+    [stdout, stderr]: [&[u8]; 2],
+) -> RecordedObservation {
+    let request = ReleaseCommand::new(
+        name.to_owned(),
+        program.into(),
+        arguments.iter().map(Into::into).collect(),
+        cwd.into(),
+        Vec::new(),
+        CapturePolicy {
+            stdout_bytes: 64 * 1024,
+            stderr_bytes: 64 * 1024,
+            total_millis: 100,
+            drain_millis: 20,
+            cleanup_millis: 20,
         },
-        "package_first_qualified": false,
-    });
-    let intent_sha256 = sha256(&serde_json::to_vec_pretty(&intent).expect("intent"));
-    let completion = json!({
-        "schema_version": 1,
-        "kind": "local-release-command",
-        "state": "observation_recorded",
-        "id": 1,
-        "intent_sha256": intent_sha256,
-        "natural_status": {"platform": "fixture", "code": exit},
-        "observed_failure": Value::Null,
-        "stdout": {
-            "path": "commands/00000001/stdout.bin",
-            "bytes": stdout.len(),
-            "sha256": sha256(stdout),
-            "capture_limit_exceeded": false,
-            "truncated_by_journal": false,
-        },
-        "stderr": {
-            "path": "commands/00000001/stderr.bin",
-            "bytes": stderr.len(),
-            "sha256": sha256(stderr),
-            "capture_limit_exceeded": false,
-            "truncated_by_journal": false,
-        },
-        "package_first_qualified": false,
-    });
-    let completion_sha256 = sha256(&serde_json::to_vec_pretty(&completion).expect("completion"));
-    CommandRecord {
-        name: name.to_owned(),
-        exit,
-        intent_sha256,
-        completion_sha256,
-        stdout_sha256: sha256(stdout),
-        stderr_sha256: sha256(stderr),
-        stdout: stdout.to_vec(),
-        stderr: stderr.to_vec(),
-        intent,
-        completion,
-    }
+    )
+    .expect("command");
+    #[cfg(unix)]
+    let status = {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(i32::from(exit) << 8)
+    };
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(u32::from(exit))
+    };
+    journal
+        .begin(request)
+        .expect("intent")
+        .complete(CommandObservation::natural(
+            status,
+            stdout.to_vec(),
+            stderr.to_vec(),
+        ))
+        .expect("completion")
 }
 
-fn starter_records(project: &str) -> [CommandRecord; 3] {
+fn starter_records(root: &Path, project: &str) -> [RecordedObservation; 3] {
+    let mut commands = journal(root);
     let tests = "running 3 tests\ntest test_generated_parser_respects_precedence ... ok\ntest test_parse_document_exposes_recovered_document ... ok\ntest test_bad_input_reports_diagnostics ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n";
     let invalid =
         "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n";
     [
         command_record(
+            &mut commands,
             "starter-cargo-test",
             "cargo",
             &["test"],
             project,
             0,
-            tests.as_bytes(),
-            b"",
+            [tests.as_bytes(), b""],
         ),
         command_record(
+            &mut commands,
             "starter-parse-valid",
             "cargo",
             &["run", "--example", "parse", "--", "1 + 2 * 3"],
             project,
             0,
-            b"Add(Number(1), (), Mul(Number(2), (), Number(3)))\n",
-            b"",
+            [b"Add(Number(1), (), Mul(Number(2), (), Number(3)))\n", b""],
         ),
         command_record(
+            &mut commands,
             "starter-parse-invalid",
             "cargo",
             &["run", "--example", "parse", "--", "1 + @"],
             project,
             1,
-            b"",
-            invalid.as_bytes(),
+            [b"", invalid.as_bytes()],
         ),
     ]
 }
@@ -905,6 +883,83 @@ fn test_complete_fixture_derives_every_predicate() {
         assert!(entry.derived, "{id}: {entry:#?}");
         assert!(!entry.evidence.is_empty(), "{id} cites no evidence");
     }
+}
+
+#[test]
+fn test_whole_run_requires_five_ordered_operations_and_their_digests() {
+    let fixture = Fixture::new();
+    let path = fixture.path("whole-run-receipt.json");
+    let receipt = read_value(&path);
+    fixture.starter_predicate().expect("complete journey");
+    assert_eq!(receipt["operation_count"], 5);
+    assert_eq!(receipt["operations"][1]["stderr"]["utf8"], false);
+    let mut reordered = receipt["operations"].clone();
+    reordered.as_array_mut().unwrap().swap(0, 1);
+    let starter_only = Value::Array(receipt["operations"].as_array().unwrap()[2..].to_vec());
+    for (pointer, value) in [
+        ("/operations", reordered),
+        ("/operations", starter_only),
+        ("/operation_count", json!(3)),
+        ("/operations/0/journal", json!("init")),
+        ("/operations/0/intent_sha256", json!("wrong")),
+        ("/operations/1/completion_sha256", json!("wrong")),
+        ("/operations/1/stderr/utf8", json!(true)),
+        ("/operations/2/stdout/bytes", json!(0)),
+        ("/operations/3/stdout/sha256", json!("wrong")),
+        ("/operations/4/stderr/sha256", json!("wrong")),
+        ("/operations/4/exit_code", json!(0)),
+        ("/operations/4/success", json!(true)),
+        ("/whole_run_sha256", json!("wrong")),
+        ("/package_first_qualified", json!(true)),
+    ] {
+        let mut changed = receipt.clone();
+        assert_ne!(changed.pointer(pointer), Some(&value), "{pointer}");
+        *changed.pointer_mut(pointer).unwrap() = value;
+        write_json(&path, &changed);
+        let error = fixture.starter_predicate().expect_err(pointer);
+        assert!(
+            error.to_string().contains("whole-run receipt"),
+            "{pointer}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn test_whole_run_refuses_incomplete_or_unplanned_journal_evidence() {
+    let fixture = Fixture::new();
+    let path = fixture.path("init/commands/00000001/completion.json");
+    let completion = read_value(&path);
+    fixture.starter_predicate().expect("complete journey");
+    for (pointer, value, reason) in [
+        ("/id", json!(2), "journal ID"),
+        ("/stdout/path", json!("other.bin"), "stdout path"),
+        ("/stderr/observed_bytes", json!(6), "observed_bytes"),
+        ("/stderr/retained_bytes", json!(0), "retained_bytes"),
+        (
+            "/stderr/truncated_by_journal",
+            json!(true),
+            "incomplete stderr",
+        ),
+        (
+            "/stdout/capture_limit_exceeded",
+            json!(true),
+            "incomplete stdout",
+        ),
+    ] {
+        let mut changed = completion.clone();
+        assert_ne!(changed.pointer(pointer), Some(&value), "{pointer}");
+        *changed.pointer_mut(pointer).unwrap() = value;
+        write_json(&path, &changed);
+        let error = fixture.starter_predicate().expect_err(pointer);
+        assert!(error.to_string().contains(reason), "{pointer}: {error:#}");
+    }
+    write_json(&path, &completion);
+    fs::create_dir(fixture.path("commands/00000004")).unwrap();
+    let error = fixture.starter_predicate().expect_err("orphan slot");
+    assert!(
+        error.to_string().contains("journal contains 4 entries"),
+        "{error:#}"
+    );
 }
 
 /// A refusal must name the evidence that failed, not only report `false`.

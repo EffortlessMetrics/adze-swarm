@@ -873,6 +873,31 @@ fn journaled(
 }
 
 #[test]
+fn test_multi_journal_receipt_refuses_one_journal_under_two_names() {
+    let root = tempfile::tempdir().unwrap();
+    let observations = journaled(root.path(), &[("once", 0, b"ok", b"")]);
+    let first = JournalSlice {
+        name: "first",
+        root: root.path(),
+        ordered_names: &["once"],
+        observations: &observations,
+    };
+    let same_root = root.path().join("commands").join("..");
+    let second = JournalSlice {
+        name: "second",
+        root: &same_root,
+        ..first
+    };
+    let err = write_multi_journal_whole_run_receipt(root.path(), &[first, second])
+        .expect_err("one completed command cannot count twice");
+    assert!(
+        err.to_string().contains("duplicate journal root"),
+        "{err:#}"
+    );
+    assert!(!root.path().join("whole-run-receipt.json").exists());
+}
+
+#[test]
 fn test_multi_journal_whole_run_receipt_binds_install_init_starter_non_utf8() {
     let base = tempfile::tempdir().unwrap();
     let receipt_root = base.path().join("provenance");

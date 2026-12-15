@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::local_release_command::sha256;
+use crate::local_release_command::{
+    ChannelDigest, WholeRunOperation, channel_digest, sha256, verify_whole_run_operations,
+};
 use crate::release_graph::ARTIFACT_PATH as GRAPH_AUTHORITY;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -1028,6 +1030,9 @@ fn served_archive_checksums(ctx: &Scope<'_>) -> Result<BTreeMap<String, String>>
 struct CommandEvidence {
     intent: Value,
     completion: Value,
+    completion_sha256: String,
+    stdout: ChannelDigest,
+    stderr: ChannelDigest,
 }
 
 impl CommandEvidence {
@@ -1035,8 +1040,19 @@ impl CommandEvidence {
         let directory = journal_entry(ctx.root, journal, slot)?;
         let intent_path = directory.join("intent.json");
         let completion_path = directory.join("completion.json");
-        let intent: Value = read_json(&intent_path)?;
-        let completion: Value = read_json(&completion_path)?;
+        let intent_bytes =
+            fs::read(&intent_path).with_context(|| format!("reading {}", intent_path.display()))?;
+        let intent: Value = serde_json::from_slice(&intent_bytes)
+            .with_context(|| format!("parsing {}", intent_path.display()))?;
+        let completion_bytes = fs::read(&completion_path)
+            .with_context(|| format!("reading {}", completion_path.display()))?;
+        let completion: Value = serde_json::from_slice(&completion_bytes)
+            .with_context(|| format!("parsing {}", completion_path.display()))?;
+        for record in [&intent, &completion] {
+            if pointer_value(record, "/id")?.as_u64() != Some(slot as u64) {
+                bail!("{journal} command {slot} has a different journal ID");
+            }
+        }
         if pstr(&intent, "/state")? != "intent_recorded" {
             bail!("{journal} command {slot} intent is not an intent record");
         }
@@ -1056,25 +1072,54 @@ impl CommandEvidence {
         if !pointer_value(&completion, "/observed_failure")?.is_null() {
             bail!("{journal} command {slot} recorded a capture or recording failure");
         }
-        let intent_sha = sha256(&fs::read(&intent_path)?);
+        let intent_sha = sha256(&intent_bytes);
         if pstr(&completion, "/intent_sha256")? != intent_sha {
             bail!("{journal} command {slot} completion does not bind its retained intent");
         }
-        for (channel, file) in [("stdout", "stdout.bin"), ("stderr", "stderr.bin")] {
-            let path = directory.join(file);
+        let read_channel = |channel: &str| -> Result<ChannelDigest> {
+            let file = format!("{channel}.bin");
+            let path = directory.join(&file);
             let bytes = fs::read(&path).with_context(|| format!("missing {journal} {file}"))?;
-            let pointer = format!("/{channel}");
-            let recorded_bytes = pointer_value(&completion, &format!("{pointer}/bytes"))?
-                .as_u64()
-                .with_context(|| format!("{journal} command {slot} records no {channel} length"))?;
-            if recorded_bytes != bytes.len() as u64 {
-                bail!("{journal} command {slot} records a different {channel} length");
+            let record = pointer_value(&completion, &format!("/{channel}"))?;
+            if pstr(record, "/path")? != format!("commands/{slot:08}/{file}") {
+                bail!("{journal} command {slot} records a different {channel} path");
             }
-            if pstr(&completion, &format!("{pointer}/sha256"))? != sha256(&bytes) {
+            if pbool(record, "/capture_limit_exceeded")? || pbool(record, "/truncated_by_journal")?
+            {
+                bail!("{journal} command {slot} retained incomplete {channel}");
+            }
+            for length in ["/observed_bytes", "/retained_bytes"] {
+                if pointer_value(record, length)?.as_u64() != Some(bytes.len() as u64) {
+                    bail!("{journal} command {slot} records a different {channel} {length}");
+                }
+            }
+            let digest = channel_digest(&bytes);
+            if pstr(record, "/sha256")? != digest.sha256 {
                 bail!("{journal} command {slot} {channel} changed after it was retained");
             }
-        }
-        Ok(Self { intent, completion })
+            Ok(digest)
+        };
+        Ok(Self {
+            stdout: read_channel("stdout")?,
+            stderr: read_channel("stderr")?,
+            completion_sha256: sha256(&completion_bytes),
+            intent,
+            completion,
+        })
+    }
+
+    fn into_operation(self, journal: &str) -> Result<WholeRunOperation> {
+        let code = i32::try_from(self.exit_code()?).context("unexpected process exit code")?;
+        Ok(WholeRunOperation {
+            journal: journal.to_owned(),
+            name: pstr(&self.intent, "/request/name")?.to_owned(),
+            intent_sha256: self.intent_sha256()?.to_owned(),
+            completion_sha256: self.completion_sha256,
+            exit_code: Some(code),
+            success: code == 0,
+            stdout: self.stdout,
+            stderr: self.stderr,
+        })
     }
 
     fn intent_sha256(&self) -> Result<&str> {
@@ -1122,6 +1167,17 @@ fn journal_entry(root: &Path, journal: &str, slot: usize) -> Result<std::path::P
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort();
+    let expected = if journal.is_empty() {
+        STARTER_PLAN.len()
+    } else {
+        1
+    };
+    if entries.len() != expected {
+        bail!(
+            "{label} journal contains {} entries, expected {expected}",
+            entries.len()
+        );
+    }
     let directory = entries
         .get(slot.saturating_sub(1))
         .with_context(|| format!("{label} journal is missing command {slot}"))?;
@@ -1421,24 +1477,19 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     starter_manifest_is_isolated(manifest, &ordered, version)?;
     evidence.push("starter-inputs/effective-Cargo.toml".to_string());
 
-    let whole_run = read_json(&ctx.root.join("whole-run-receipt.json"))
-        .context("missing starter whole-run receipt")?;
-    let operations = parr(&whole_run, "/operations")?;
-    if operations.len() != STARTER_PLAN.len() {
-        bail!("starter whole-run receipt does not cover the three-command journey");
+    // Install and init each own a one-command journal. The three starter
+    // commands use slots 1..=3 at the evidence root.
+    let install = CommandEvidence::load(ctx, "install", 1, "cargo-install-cli")?;
+    if install.exit_code()? != 0 {
+        bail!("whole-run receipt requires a successful CLI installation");
     }
-    for (slot, (name, operation)) in STARTER_PLAN.iter().zip(operations).enumerate() {
-        if pstr(operation, "/name")? != *name {
-            bail!(
-                "starter whole-run receipt lists `{}` at slot {}",
-                pstr(operation, "/name")?,
-                slot + 1
-            );
-        }
+    let mut operations = vec![
+        install.into_operation("install")?,
+        init.into_operation("init")?,
+    ];
+    evidence.push("install/commands/00000001/completion.json".to_owned());
+    for (slot, name) in STARTER_PLAN.iter().enumerate() {
         let step = CommandEvidence::load(ctx, "", slot + 1, name)?;
-        if pstr(operation, "/intent_sha256")? != step.intent_sha256()? {
-            bail!("starter whole-run receipt does not bind the `{name}` intent");
-        }
         let code = step.exit_code()?;
         if code
             != if *name == "starter-parse-invalid" {
@@ -1449,15 +1500,6 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         {
             bail!("starter command `{name}` exited {code}");
         }
-        let completion_sha = sha256(&fs::read(
-            journal_entry(ctx.root, "", slot + 1)?.join("completion.json"),
-        )?);
-        if pstr(operation, "/completion_sha256")? != completion_sha {
-            bail!("starter whole-run receipt does not bind the `{name}` completion");
-        }
-        if pstr(&step.completion, "/stdout/sha256")? != pstr(operation, "/stdout/sha256")? {
-            bail!("starter whole-run receipt does not bind the `{name}` stdout bytes");
-        }
         if !step
             .arguments()?
             .first()
@@ -1465,8 +1507,11 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         {
             bail!("starter command `{name}` is not a Cargo test/run invocation");
         }
+        operations.push(step.into_operation("starter")?);
         evidence.push(format!("commands/{:08}/completion.json", slot + 1));
     }
+    verify_whole_run_operations(ctx.root, operations)?;
+    evidence.push("whole-run-receipt.json".to_owned());
 
     // The successful and rejected journeys must carry the documented output.
     let tests = fs::read_to_string(ctx.root.join("commands/00000001/stdout.bin"))
