@@ -28,7 +28,10 @@ class StarterTests(unittest.TestCase):
 
     def test_invalid_parse_cannot_emit_a_value_or_point_at_the_wrong_token(self):
         parse = proof["expected_parse"]
-        error = b'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n'
+        error = (
+            b'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n'
+            b'unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\r\n1 + @\r\n     ^\r\n'
+        )
         parse("1 + @", b"", error, None)
         for stdout, stderr in [
             (b"Number(1)", error),
@@ -36,11 +39,34 @@ class StarterTests(unittest.TestCase):
             (b"", error.replace(b"@", b"~", 1)),
             (b"", error.replace(b"    ^", b"^")),
             (b"", b"cargo failed"),
+            (b"", error.split(b"unexpected end")[0]),
+            (b"", error + b"unrelated failure\n"),
+            (b"", error.replace(b"5..5", b"5..6")),
+            (b"", error.replace(b"number", b"other")),
+
         ]:
             with self.subTest(stderr=stderr), self.assertRaises(ValueError):
                 parse("1 + @", stdout, stderr, None)
         with self.assertRaises(ValueError):
             parse("9 ~ 2", proof["PRECEDENCE"], b"", proof["SUBTRACTION"])
+
+    def test_rejected_operators_require_both_exact_diagnostics(self):
+        parse = proof["expected_parse"]
+        for symbol, expected in [("-", '"*", "+", end'), ("~", '"*", "+", "-", end')]:
+            source = f"9 {symbol} 2"
+            first = f'unexpected token "{symbol}", expected one of: {expected} at 1:3 (bytes 2..3)\n{source}\n  ^\n'
+            second = f'unexpected token "2", expected one of: {expected} at 1:5 (bytes 4..5)\n{source}\n    ^\n'
+            output = (first + second).encode()
+            parse(source, b"", output, None)
+            parse(source, b"", output.replace(b"\n", b"\r\n"), None)
+            for wrong in [
+                first.encode(), output + b"unrelated error\n",
+                output.replace(b"4..5", b"5..6"), output.replace(b"    ^", b"  ^"),
+                output.replace(b'"2"', b'"3"'), output.replace(b"end", b"other"),
+                output.rstrip(b"\n"),
+            ]:
+                with self.subTest(source=source, wrong=wrong), self.assertRaises(ValueError):
+                    parse(source, b"", wrong, None)
 
     def test_unrelated_build_errors_do_not_count_as_the_expected_break(self):
         header = "error: failed to run custom build command for `calc v0.1.0 (/tmp/calc)`"
