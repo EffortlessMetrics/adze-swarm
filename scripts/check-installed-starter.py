@@ -104,6 +104,82 @@ def grammar_edits(original):
     )
 
 
+def evidence_file(base, relative):
+    # These are trusted, freshly generated local files. Reject redirection to
+    # a different run, including a symlink in an intermediate directory.
+    path = base.resolve(strict=True) / relative
+    require(path.is_file() and path.resolve(strict=True) == path, f"unexpected receipt file: {path}")
+    return path
+
+
+def retained_cli(base, candidate, tree, version, target):
+    """Reuse our own local install, never an executable downloaded from a receipt."""
+    raw = evidence_file(base, "receipt.json").read_bytes()
+    require(evidence_file(base, "adze-release-evidence/journey-observations.json").read_bytes() == raw,
+            "receipt differs from retained observation")
+    report = json.loads(raw)
+    require(report["package_first_qualified"] is True and report["source_commit"] == candidate
+            and report["version"] == version and report["target"] == target,
+            "expected a qualified receipt for the selected commit, version and host")
+    record = evidence_file(base, "adze-release-evidence/install/verified-build.json").read_bytes()
+    build = json.loads(record)
+    source = build["source"]
+    require((source["source_commit"], source["source_tree"], source["selected_version"])
+            == (candidate, tree, version), "installed CLI belongs to a different source")
+    image = evidence_file(base, "adze-release-evidence/install/compiler-image.bin").read_bytes()
+    digest = hashlib.sha256(image).hexdigest()
+    installed, retained = build["installed"], build["retained"]
+    require(image and retained["path"] == "install/compiler-image.bin"
+            and installed["size_bytes"] == retained["bytes"] == len(image)
+            and installed["sha256"] == retained["sha256"] == digest, "installed CLI bytes differ")
+    provenance = evidence_file(base, "adze-release-evidence/archive-provenance.json").read_bytes()
+    archive = json.loads(provenance)
+    require(archive["installed_image_observation"]["observed_image"] == installed,
+            "the original install observed a different CLI")
+    for name, data in [("install/verified-build.json", record), ("install/compiler-image.bin", image)]:
+        entry = {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        require([item for item in archive["install_build_artifacts"] if item["path"] == name] == [entry],
+                f"{name} differs from retained install provenance")
+    served = [(row["name"], row["version"], row["served"]["sha256"]) for row in archive["archives"]]
+    require(served and served == [(row["name"], row["version"], row["checksum"]) for row in report["crates"]],
+            "registry receipt and archive inventory disagree")
+    return image, {"receipt_sha256": hashlib.sha256(raw).hexdigest(),
+                   "archive_provenance_sha256": hashlib.sha256(provenance).hexdigest(),
+                   "verified_build_sha256": hashlib.sha256(record).hexdigest(),
+                   "source_tree": tree, "target": target}
+
+
+def original_packages(base, candidate, tree, version, names):
+    """Use the original .crate archives. The served manifests pin a private registry."""
+    path = evidence_file(base, "adze-release-evidence/archive-provenance.json")
+    record = json.loads(path.read_bytes())
+    source = record["source"]
+    require(record["package_first_qualified"] is True and record["selected_version"] == version
+            and (source["commit"], source["tree"]) == (candidate, tree)
+            and record["ordered_crates"] == names
+            and [row["name"] for row in record["archives"]] == names,
+            "archive inventory does not match the local candidate")
+    result = {}
+    for row in record["archives"]:
+        name = row["name"]
+        key = f"{name}-{version}"
+        require(row["version"] == version, f"wrong version in {key}")
+
+        def checked_file(field, expected):
+            entry = row[field]
+            file = evidence_file(base, "adze-release-evidence/" + expected)
+            require(entry["path"] == expected and entry["bytes"] == file.stat().st_size
+                    and entry["sha256"] == fingerprint(file), f"wrong {field} for {key}")
+            return file
+
+        archive = checked_file("original", f"original/{key}.crate")
+        inventory = checked_file("original_members", f"metadata/{key}/original-files.json")
+        files = json.loads(inventory.read_bytes())
+        result[name] = (archive, {"package": row["original"]["sha256"],
+                                  "files": {k: v["sha256"] for k, v in files.items()}})
+    return result
+
+
 def check_lock(project, metadata, vendor, packages):
     lock = tomllib.loads((project / "Cargo.lock").read_text("utf-8"))
     root = metadata["resolve"]["root"]
@@ -131,7 +207,7 @@ def check_lock(project, metadata, vendor, packages):
             "Cargo.lock checksums disagree with the selected packages")
 
 
-def check_packages(vendor, candidate, version):
+def check_packages(vendor, candidate, version, originals=None):
     graph = tomllib.loads((REPO / "policy/release-graph.toml").read_text("utf-8"))
     packages = {}
     names = graph["ordered_crates"]
@@ -139,8 +215,9 @@ def check_packages(vendor, candidate, version):
     for name in names:
         folder = vendor / f"{name}-{version}"
         require(folder.is_dir() and not folder.is_symlink(), f"missing {folder}")
-        vcs = json.loads((folder / ".cargo_vcs_info.json").read_bytes())["git"]
-        require(vcs["sha1"] == candidate and not vcs.get("dirty"), f"wrong revision in {name}")
+        if originals is None:
+            vcs = json.loads((folder / ".cargo_vcs_info.json").read_bytes())["git"]
+            require(vcs["sha1"] == candidate and not vcs.get("dirty"), f"wrong revision in {name}")
         manifest = tomllib.loads((folder / "Cargo.toml").read_text("utf-8"))
         require((manifest["package"]["name"], manifest["package"]["version"]) == (name, version),
                 f"wrong package identity in {folder}")
@@ -156,7 +233,9 @@ def check_packages(vendor, candidate, version):
         checksums = json.loads((folder / ".cargo-checksum.json").read_bytes())
         require(re.fullmatch("[a-f0-9]{64}", checksums["package"]), f"missing checksum for {name}")
         members = {file.relative_to(folder).as_posix() for file in folder.rglob("*") if file.is_file()}
-        require({"Cargo.toml", "Cargo.toml.orig", ".cargo_vcs_info.json"} <= members
+        if originals is not None:
+            require(checksums == originals[name][1], f"vendor differs from original archive for {name}")
+        require({"Cargo.toml", "Cargo.toml.orig"} <= members
                 and members == set(checksums["files"]) | {".cargo-checksum.json"},
                 f"incomplete file inventory for {name}")
         for relative, expected in checksums["files"].items():
@@ -180,7 +259,14 @@ def run(args):
     require(not out.is_relative_to(vendor), "output must be separate from vendor")
     require(re.fullmatch("[0-9a-f]{40}", args.candidate), "supply the complete packaged commit")
     version = tomllib.loads((REPO / "cli/Cargo.toml").read_text("utf-8"))["package"]["version"]
-    packages = check_packages(vendor, args.candidate, version)
+    originals = None
+    if args.from_local_receipt:
+        head, tree = subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"],
+                                             cwd=REPO, text=True).splitlines()
+        require(head == args.candidate, "checkout differs from the selected local receipt candidate")
+        names = tomllib.loads((REPO / "policy/release-graph.toml").read_text("utf-8"))["ordered_crates"]
+        originals = original_packages(args.from_local_receipt, args.candidate, tree, version, names)
+    packages = check_packages(vendor, args.candidate, version, originals)
     out.mkdir()
     home = out / "cargo-home"
     home.mkdir()
@@ -239,11 +325,24 @@ def run(args):
         identity, _ = command(program, [program, "-vV"], cwd=out)
         require(identity.startswith(f"{program} {toolchain} ".encode()), f"unexpected {program}")
         receipt[program] = identity.decode()
-    env["CARGO_TARGET_DIR"] = str(out / "install-target")
     install = out / "install"
-    command("install-cli", ["cargo", "install", "--offline", "--debug", "--root", str(install),
-                           "--version", "=" + version, "--bin", "adze", "adze-cli"], cwd=out)
     binary = install / "bin" / ("adze.exe" if os.name == "nt" else "adze")
+    if args.from_local_receipt:
+        host = re.search(r"^host: (\S+)", receipt["rustc"], flags=re.MULTILINE)
+        require(host, "missing native rustc host")
+        image, link = retained_cli(args.from_local_receipt, args.candidate, tree, version, host[1])
+        binary.parent.mkdir(parents=True)
+        with binary.open("xb") as destination:
+            destination.write(image)
+        binary.chmod(0o700)
+        require(fingerprint(binary) == hashlib.sha256(image).hexdigest(), "CLI copy changed")
+        receipt["local_install"] = link
+        output, _ = command("version", [str(binary), "--version"], cwd=out)
+        require(output.strip() == f"adze {version}".encode(), "wrong installed adze version")
+    else:
+        env["CARGO_TARGET_DIR"] = str(out / "install-target")
+        command("install-cli", ["cargo", "install", "--offline", "--debug", "--root", str(install),
+                               "--version", "=" + version, "--bin", "adze", "adze-cli"], cwd=out)
     receipt["installed_cli"] = fingerprint(binary)
     env["CARGO_TARGET_DIR"] = str(target)
     command("init", [str(binary), "init", "calc", "--output", str(parent)], cwd=parent)
@@ -264,6 +363,14 @@ def run(args):
     receipt["starter_lock"] = fingerprint(lock)
     metadata, _ = cargo("dependencies", "metadata", "--format-version", "1")
     check_lock(project, json.loads(metadata), vendor, packages)
+    if args.from_local_receipt:
+        health, _ = command("doctor", [str(binary), "doctor", "--path", ".", "--format", "json"])
+        report = json.loads(health)
+        checks = report["checks"]
+        require(report["schema"] == "adze.doctor.v1" and report["summary"] == "checks_passed"
+                and report["exit_code"] == 0
+                and {"project", "features", "dependencies", "toolchain"} <= {c["id"] for c in checks}
+                and all(c["status"] == "passed" for c in checks), "unexpected doctor result")
     tests("generated", "parse", GENERATED)
     parse("precedence", "1 + 2 * 3", PRECEDENCE)
     parse("invalid", "1 + @", None)
@@ -304,8 +411,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vendor", required=True, type=Path, help="versioned Cargo directory source")
     parser.add_argument("--candidate", required=True, help="full source commit of the packaged crates")
+    parser.add_argument("--from-local-receipt", type=Path,
+                        help="trusted directory from this local release run (executes its installed CLI)")
     parser.add_argument("--output", required=True, type=Path, help="new directory outside the repository")
     try:
         run(parser.parse_args())
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Starter rehearsal failed: {error}")
