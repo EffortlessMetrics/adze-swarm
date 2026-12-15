@@ -248,7 +248,8 @@ def changed_files(base: str | None, head: str) -> tuple[str, str, list[str]]:
     except RuntimeError as error:
         raise RuntimeError(f"finding a common ancestor of {target} and {head}: {error}") from error
     # Keep both sides of a rename and every byte of each UTF-8 path.
-    paths = git("diff", "--name-only", "--no-renames", "-z", ancestor, head, "--")
+    paths = git("diff", "--name-only", "--no-renames", "--ignore-submodules=none",
+                "-z", ancestor, head, "--")
     files = paths.removesuffix("\0").split("\0") if paths else []
     return (target if base is not None else ancestor), head, files
 

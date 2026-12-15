@@ -371,7 +371,15 @@ fn changed_files(args: &PlanArgs) -> Result<(String, String, Vec<String>)> {
     let paths = git(
         root,
         "diff",
-        &["--name-only", "--no-renames", "-z", ancestor, &head, "--"],
+        &[
+            "--name-only",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            ancestor,
+            &head,
+            "--",
+        ],
     )?;
     let files = paths.split_terminator('\0').map(str::to_owned).collect();
     let base = if args.base.is_some() {

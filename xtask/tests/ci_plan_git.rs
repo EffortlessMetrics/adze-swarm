@@ -205,6 +205,24 @@ fn filenames_are_not_quoted_trimmed_or_split_on_newlines() {
 }
 
 #[test]
+fn changed_submodule_pins_survive_local_diff_preferences() {
+    let dir = fixture();
+    let root = dir.path();
+    let path = "xtask/fixtures/tree-sitter-c";
+    for change in ["add fixture", "update fixture"] {
+        let pin = git(root, &["rev-parse", "HEAD"]);
+        let entry = format!("160000,{pin},{path}");
+        git(root, &["update-index", "--add", "--cacheinfo", &entry]);
+        git(root, &["commit", "-m", change]);
+    }
+    git(root, &["config", "diff.ignoreSubmodules", "all"]);
+    each_planner(&dir, |command| {
+        let plan = success(&dir, command.args(["--base", "HEAD^"]));
+        assert_eq!(plan["changed"]["files"], serde_json::json!([path]));
+    });
+}
+
+#[test]
 fn missing_tree_is_a_diff_error() {
     let dir = fixture();
     let root = dir.path();

@@ -33,13 +33,15 @@ defaults to `GITHUB_STEP_SUMMARY` when set.
 - `base` and `head` in the JSON are resolved commit IDs. With no explicit
   base, `base` is the merge base. `changed.files` preserves UTF-8 filenames
   including whitespace and newlines. A rename contributes both old and new
-  paths so moving code to `docs/` still records the deletion.
+  paths so moving code to `docs/` still records the deletion. Changes to
+  pinned submodule commits count even when local Git preferences hide them.
 - A successful comparison can have zero changed files. An unknown revision,
   missing history, failed Git diff or non-UTF-8 path makes planning fail
   before writing a report. Check the exit status before reading a previous
   report. Fetch the missing refs or deepen a shallow clone, then retry.
   To inspect the same paths directly, run
-  `git diff --name-only --no-renames BASE...HEAD --` with your revisions.
+  `git diff --name-only --no-renames --ignore-submodules=none BASE...HEAD --`
+  with your revisions.
 
 ## Read the forecast
 
