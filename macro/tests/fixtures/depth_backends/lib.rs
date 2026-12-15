@@ -53,7 +53,7 @@ mod tests {
         assert_eq!((errors[0].start, errors[0].end), (0, 3));
     }
 
-    fn refusal(errors: Vec<ParseError>) {
+    fn refusal(errors: Vec<ParseError>, at: usize) {
         assert_eq!(errors.len(), 1);
         assert!(
             matches!(
@@ -65,8 +65,7 @@ mod tests {
             ),
             "{errors:?}"
         );
-        // The document is depth zero. Array 257 begins at byte 256.
-        assert_eq!((errors[0].start, errors[0].end), (256, 256));
+        assert_eq!((errors[0].start, errors[0].end), (at, at));
     }
 
     #[test]
@@ -75,6 +74,10 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(|| {
+                // Whitespace is not part of the refused array. The document is depth zero.
+                let spaced = format!("{}   []{}", "[".repeat(256), "]".repeat(256));
+                refusal(plain::parse(&spaced).unwrap_err(), 259);
+                refusal(checked::parse(&spaced).unwrap_err(), 259);
                 for depth in [256, 257, 1024] {
                     let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
                     if depth == 256 {
@@ -86,8 +89,8 @@ mod tests {
                         assert!(current.array.is_none());
                         drop(checked::parse(&text).unwrap());
                     } else {
-                        refusal(plain::parse(&text).unwrap_err());
-                        refusal(checked::parse(&text).unwrap_err());
+                        refusal(plain::parse(&text).unwrap_err(), 256);
+                        refusal(checked::parse(&text).unwrap_err(), 256);
                     }
                 }
             })

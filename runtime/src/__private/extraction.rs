@@ -38,12 +38,19 @@ impl<T> Future for Child<T> {
 }
 
 impl<'tree> Stack<'tree> {
-    pub fn construct<T: 'tree, F>(&self, at: usize, build: impl FnOnce(Self) -> F) -> Child<T>
+    pub fn construct<T: 'tree, F>(
+        &self,
+        node: Option<Node<'tree>>,
+        at: usize,
+        build: impl FnOnce(Self) -> F,
+    ) -> Child<T>
     where
         F: Future<Output = Result<T, ParseError>> + 'tree,
     {
         let result = Rc::new(Cell::new(None));
         if self.depth > TYPED_EXTRACTION_DEPTH_LIMIT {
+            // The previous sibling can end before whitespace or extras.
+            let at = node.map_or(at, |node| node.start_byte());
             result.set(Some(Err(ParseError {
                 reason: ParseErrorReason::RecursionLimit {
                     depth: self.depth,
@@ -105,6 +112,7 @@ pub fn run<'tree, T: Extract<T>>(
 }
 
 /// Strip syntax-only wrappers without recursion or per-level allocation.
+#[inline]
 pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, usize) {
     loop {
         #[cfg(feature = "pure-rust")]
@@ -134,6 +142,7 @@ use super::{TreeCursor, fields::extract_field_with};
 #[cfg(not(feature = "pure-rust"))]
 use {super::extract_field_with, crate::tree_sitter::TreeCursor};
 
+#[inline]
 pub fn fields(node: Node<'_>) -> (Option<TreeCursor<'_>>, usize) {
     #[cfg(feature = "pure-rust")]
     let (mut cursor, at) = (TreeCursor::new(node), node.start_byte);
@@ -145,14 +154,15 @@ pub fn fields(node: Node<'_>) -> (Option<TreeCursor<'_>>, usize) {
 /// Reuse the same field selection as the synchronous helpers. Advancing
 /// this constructor's private cursor before awaiting the value is safe:
 /// on failure the whole constructor is discarded.
-pub async fn field<'tree, LT: Extract<T>, T>(
+#[inline]
+pub fn field<'tree, LT: Extract<T>, T>(
     stack: &Stack<'tree>,
     cursor: &mut Option<TreeCursor<'tree>>,
     source: &'tree [u8],
     last_idx: &mut usize,
     name: &str,
     leaf: Option<&LT::LeafFn>,
-) -> Result<T, ParseError> {
+) -> impl Future<Output = Result<T, ParseError>> {
     let Ok((node, at)): Result<_, core::convert::Infallible> = extract_field_with(
         cursor,
         last_idx,
@@ -161,5 +171,5 @@ pub async fn field<'tree, LT: Extract<T>, T>(
         LT::OPTIONAL_TUPLE_SLOT,
         |node, at| Ok((node, at)),
     );
-    LT::__adze_extract(stack, node, source, at, leaf).await
+    LT::__adze_extract(stack, node, source, at, leaf)
 }

@@ -117,7 +117,7 @@ mod grammar {
                     expected: ::std::vec::Vec::new(),
                 })
             };
-            stack.construct(last_idx, constructor)
+            stack.construct(node, last_idx, constructor)
         }
     }
     unsafe extern "C" {

@@ -66,7 +66,7 @@ mod grammar {
                     })
                 }
             };
-            stack.construct(last_idx, constructor)
+            stack.construct(node, last_idx, constructor)
         }
     }
     include!(concat!(

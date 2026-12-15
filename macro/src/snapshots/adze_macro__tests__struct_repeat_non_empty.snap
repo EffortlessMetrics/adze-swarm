@@ -65,7 +65,7 @@ mod grammar {
                     })
                 }
             };
-            stack.construct(last_idx, constructor)
+            stack.construct(node, last_idx, constructor)
         }
     }
     pub struct Number {
@@ -130,7 +130,7 @@ mod grammar {
                     })
                 }
             };
-            stack.construct(last_idx, constructor)
+            stack.construct(node, last_idx, constructor)
         }
     }
     unsafe extern "C" {

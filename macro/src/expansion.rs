@@ -585,7 +585,7 @@ fn generated_extract(
                     };
                     #body
                 };
-                stack.construct(last_idx, constructor)
+                stack.construct(node, last_idx, constructor)
             }
         }
     }
