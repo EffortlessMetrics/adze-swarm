@@ -917,7 +917,19 @@ fn gen_struct_or_variant(
     }
 }
 
-// The inliner preserves offsets, but spans do not carry their source
+// syn strips a leading BOM and shebang while keeping source line numbers.
+// Compare at the reported line and character column, including for CRLF.
+fn source_at(source: &str, line: usize, column: usize) -> Option<&str> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let rest = source.splitn(line, '\n').nth(line.checked_sub(1)?)?;
+    let (offset, _) = rest
+        .char_indices()
+        .take_while(|(_, c)| *c != '\n')
+        .nth(column)?;
+    rest.get(offset..)
+}
+
+// The inliner preserves spans, but they do not carry their source
 // path. Only on a syntax error, match the entire declaration against the
 // files loaded by that same resolver. A repeated token is not sufficient.
 fn declaration_source(
@@ -925,10 +937,12 @@ fn declaration_source(
     declaration: proc_macro2::Span,
 ) -> Option<std::path::PathBuf> {
     let text = declaration.source_text().filter(|text| !text.is_empty())?;
+    let start = declaration.start();
     let mut matches = std::collections::BTreeSet::new();
     syn_inline_mod::InlinerBuilder::default()
         .inline_with_callback(root, |path, src| {
-            if src.get(declaration.byte_range()) == Some(text.as_str()) {
+            if source_at(&src, start.line, start.column).is_some_and(|tail| tail.starts_with(&text))
+            {
                 matches.insert(path.to_owned());
             }
         })

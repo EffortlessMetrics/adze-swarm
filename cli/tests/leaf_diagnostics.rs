@@ -103,12 +103,24 @@ fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
             }
         }
     "#;
-    fs::write(dir.path().join("first.rs"), grammar).unwrap();
+    // The parser strips a byte-order mark or shebang, so comparing raw
+    // byte offsets can pick the wrong file even for identical declarations.
     let other = grammar.replace("left", "also");
-    for (second, unique) in [(other.clone(), false), (other.replace("a-z", "A-Z"), true)] {
-        // Same token and offset in both files. Only the second case has a
-        // unique match for the entire malformed declaration.
-        fs::write(dir.path().join("other.rs"), second).unwrap();
+    let different = other.replace("a-z", "A-Z");
+    for (prefix, second_prefix, second, line) in [
+        ("", "", &other, None),
+        ("\u{feff}", "", &other, None),
+        ("#!/bin/example\n", "\n", &other, None),
+        ("", "", &different, Some(6)),
+        ("\u{feff}", "", &different, Some(6)),
+        ("#!/bin/example\n", "\n", &different, Some(7)),
+    ] {
+        fs::write(dir.path().join("first.rs"), format!("{prefix}{grammar}")).unwrap();
+        fs::write(
+            dir.path().join("other.rs"),
+            format!("{second_prefix}{second}"),
+        )
+        .unwrap();
         let failed = cargo_bin_cmd!("adze")
             .arg("check")
             .arg(&root)
@@ -125,6 +137,10 @@ fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
             assert!(stderr.contains(message), "missing {message:?}: {stderr}");
         }
         assert!(!stderr.contains("other.rs:"), "{stderr}");
-        assert_eq!(stderr.contains("first.rs:6:"), unique, "{stderr}");
+        if let Some(line) = line {
+            assert!(stderr.contains(&format!("first.rs:{line}:")), "{stderr}");
+        } else {
+            assert!(!stderr.contains("first.rs:"), "{stderr}");
+        }
     }
 }
