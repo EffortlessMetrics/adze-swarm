@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 /// Checked-in replay seed. The only order "randomness": a tiny LCG shuffles
 /// corpus replay order deterministically to prove order independence.
-const REPLAY_SEED: u64 = 0x1071_9E37_5EED_42u64;
+const REPLAY_SEED: u64 = 0x0010_719E_375E_ED42;
 /// Multiparse winner determinism loop bound.
 const DETERMINISM_RUNS: usize = 25;
 
@@ -270,7 +270,8 @@ fn assert_document_invariants(doc: &AdzeDocument, source: &str, label: &str) {
 
 #[test]
 fn test_replay_seed_fixed_length_has_deterministic_permutation() {
-    assert_eq!(REPLAY_SEED, 0x1071_9E37_5EED_42u64);
+    assert_eq!(REPLAY_SEED, 0x0010_719E_375E_ED42);
+    eprintln!("streaming-replay seed={REPLAY_SEED:#x} determinism_runs={DETERMINISM_RUNS}");
     let first = replay_order(21);
     assert_eq!(first, replay_order(21), "replay order is deterministic");
     let mut sorted = first.clone();
@@ -394,7 +395,9 @@ fn test_whitespace_only_input_requires_a_number_at_physical_eof() {
 /// not acceptance. The overlong rr:xx row now rejects at its second byte.
 #[test]
 fn test_truncated_inputs_never_accept_and_pin_bare_driver_spans() {
-    let corpus: &[(&str, &str, Option<(usize, usize)>, (usize, usize))] = &[
+    type Span = (usize, usize);
+    type Rejection<'a> = (&'a str, &'a str, Option<Span>, Span);
+    let corpus: &[Rejection<'_>] = &[
         ("cnf", "", Some((0, 0)), (0, 0)),
         ("cnf", "7 +", Some((0, 3)), (3, 3)),
         ("rr", "", Some((0, 0)), (0, 0)),

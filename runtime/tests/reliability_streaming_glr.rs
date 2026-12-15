@@ -707,8 +707,10 @@ mod alias_field_fixture {
     };
 }
 
-fn constructed_alias_forest(source: &str) -> (Forest, Grammar, adze_glr_core::ParseTable) {
-    let language = &alias_field_fixture::LANGUAGE;
+fn constructed_alias_forest(
+    source: &str,
+    language: &'static TSLanguage,
+) -> (Forest, Grammar, adze_glr_core::ParseTable) {
     let mut parse_table = decode_parse_table(language);
     align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
     let grammar = parse_table.grammar.clone();
@@ -749,9 +751,19 @@ fn constructed_alias_forest(source: &str) -> (Forest, Grammar, adze_glr_core::Pa
 
 #[test]
 fn test_alias_projection_on_streaming_materializer() {
+    // Alias sequence entries are columns. The public map [0, 5, 9]
+    // makes column 1 a same-name alias and column 2 a visible rename.
+    static RENAMED: TSLanguage = TSLanguage {
+        alias_sequences: [2u16].as_ptr(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    check_alias_projection(&alias_field_fixture::LANGUAGE, 5, "num");
+    check_alias_projection(&RENAMED, 9, "start");
+}
+
+fn check_alias_projection(language: &'static TSLanguage, visible: u16, name: &str) {
     let source = "42";
-    let language = &alias_field_fixture::LANGUAGE;
-    let (forest, grammar, parse_table) = constructed_alias_forest(source);
+    let (forest, grammar, parse_table) = constructed_alias_forest(source, language);
 
     let materialize = || {
         materialize_streaming_forest_document(
@@ -779,14 +791,10 @@ fn test_alias_projection_on_streaming_materializer() {
         Some(identity.visible_id()),
         "the alias symbol drives the visible identity"
     );
-    // For this fixture the alias resolves to the same public symbol as the
-    // grammar symbol, so visible == grammar while alias metadata is still
-    // present. That combination is why alias presence must be asserted through
-    // `alias_symbol_id`/`has_alias`, not through inequality.
-    assert!(
-        identity.has_alias() && identity.alias_symbol_id().is_some(),
-        "alias metadata is present regardless of visible/grammar equality"
-    );
+    assert_eq!(identity.grammar_id(), adze_ir::SymbolId(5));
+    assert_eq!(identity.grammar_name(), Some("num"));
+    assert_eq!(identity.visible_id(), adze_ir::SymbolId(visible));
+    assert_eq!(identity.visible_name(), Some(name));
     assert_eq!(child.record().alias_symbol_id(), identity.alias_symbol_id());
     assert_eq!(
         root.edge_by_field_name("value")
