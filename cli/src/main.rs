@@ -425,8 +425,8 @@ fn init_location(dir: &Path, name: &str, project: &Path) -> (String, String) {
         );
     }
     let command = if dir == Path::new(".") {
-        // validate_init_name already restricts the project name to plain characters.
-        format!("cd {name}")
+        // A bare name can select an unrelated project through CDPATH.
+        format!("cd ./{name}")
     } else if cfg!(windows) {
         format!("Set-Location -LiteralPath '{}'", path.replace('\'', "''"))
     } else {

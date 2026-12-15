@@ -18,7 +18,7 @@ claim blocked on the post-publish install receipt tracked in #325.
 
 ```bash
 adze init calc
-cd calc
+cd ./calc
 cargo test
 cargo run --example parse -- "1 + 2 * 3"
 ```
@@ -28,10 +28,12 @@ Use `--output "My projects"` to choose its parent. Follow the printed
 directory command in a POSIX shell on Unix or PowerShell on Windows.
 Existing nonempty directories are left alone.
 
-In Rust imports, `Json-Lang` becomes `json_lang`. Names that collide with
-the runtime, the `std`, `core` or `test` crates, the generated `grammar`
-module or a Rust keyword after lowercasing get a `_parser` suffix.
-For example, the package `adze` exposes `adze_parser`.
+Use a name that starts with a letter and contains only ASCII letters,
+digits, hyphens and underscores. Rust keywords such as `type` and `Self`
+are rejected. In imports, `Json-Lang` becomes `json_lang`. If lowercasing
+creates a keyword, the library gets a `_parser` suffix, so `Type` exposes
+`type_parser`. The same suffix avoids conflicts with `adze`, `std`, `core`,
+`test` and `grammar`.
 The generated README shows the exact imports and how to extend the
 grammar with a subtraction rule and a test.
 

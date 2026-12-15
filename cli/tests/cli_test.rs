@@ -123,6 +123,40 @@ fn test_init_next_step_enters_the_output_project() {
 
 #[cfg(unix)]
 #[test]
+fn test_init_default_step_stays_local_with_cdpath() {
+    for output in [None, Some(".")] {
+        let temp = tempfile::tempdir().unwrap();
+        let elsewhere = temp.path().join("other");
+        std::fs::create_dir_all(elsewhere.join("calc")).unwrap();
+        let mut init = cargo_bin_cmd!("adze");
+        init.current_dir(temp.path()).args(["init", "calc"]);
+        if let Some(parent) = output {
+            init.args(["--output", parent]);
+        }
+        let result = init.assert().success();
+        let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        let step = stdout
+            .lines()
+            .map(str::trim)
+            .find(|s| s.starts_with("cd "))
+            .unwrap();
+        let entered = Command::new("sh")
+            .env("CDPATH", elsewhere)
+            .current_dir(temp.path())
+            .args(["-c", &format!("{step} && pwd -P")])
+            .output()
+            .unwrap();
+        assert!(entered.status.success());
+        let expected = temp.path().join("calc").canonicalize().unwrap();
+        assert_eq!(
+            String::from_utf8(entered.stdout).unwrap().lines().last(),
+            expected.to_str()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn test_init_avoids_suggesting_lossy_or_multiline_commands() {
     use std::os::unix::ffi::OsStrExt;
     let temp = tempfile::tempdir().expect("tempdir");
@@ -161,7 +195,7 @@ fn test_init_names_produce_consistent_library_and_grammar_paths() {
             .args(["init", name])
             .assert()
             .success()
-            .stdout(predicate::str::contains(format!("  cd {name}\n")));
+            .stdout(predicate::str::contains(format!("  cd ./{name}\n")));
         let project = temp.path().join(name);
         let read = |path| std::fs::read_to_string(project.join(path)).unwrap();
         let manifest = read("Cargo.toml").parse::<toml::Table>().unwrap();

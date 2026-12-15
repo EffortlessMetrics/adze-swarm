@@ -13,7 +13,7 @@ Use a project name other than `calc` if that directory is already in use.
 
 ```bash
 cargo run -p adze-cli -- init calc
-cd calc
+cd ./calc
 cargo test
 cargo run --quiet --example parse -- "1 + 2 * 3"
 ```
