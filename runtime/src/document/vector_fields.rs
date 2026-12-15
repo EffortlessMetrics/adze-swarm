@@ -191,7 +191,7 @@ fn promote(
         // The checked preorder has one step per visited node. Move each
         // child exactly once, preserving extras and delimiters in place.
         for step in steps {
-            let mut child = pending.pop().expect("checked carrier traversal");
+            let mut child = pending.pop()?;
             match step {
                 Step::Expand => {
                     pending.extend(std::mem::take(&mut child.children).into_iter().rev())

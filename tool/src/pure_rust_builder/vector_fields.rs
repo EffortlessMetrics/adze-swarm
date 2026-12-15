@@ -84,8 +84,13 @@ impl VectorOrigins {
                         // A named empty value must never turn into absence.
                         continue;
                     }
-                    let slot =
-                        &mut source.to_mut().rules[&owner.owner][ordinal].rhs[field.position];
+                    let slot = source
+                        .to_mut()
+                        .rules
+                        .get_mut(&owner.owner)
+                        .and_then(|rules| rules.get_mut(ordinal))
+                        .and_then(|rule| rule.rhs.get_mut(field.position))
+                        .context("missing prepared vector owner slot")?;
                     let expected = field.optional.as_ref().map_or(entry, |o| o.helper);
                     ensure!(
                         *slot == Symbol::NonTerminal(expected),
