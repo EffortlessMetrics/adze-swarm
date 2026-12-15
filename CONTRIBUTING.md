@@ -162,6 +162,27 @@ registrations and state before removal:
 Run the cleanup helper only after validating ownership and preserving uncommitted
 work. On Windows, use the corresponding `just` recipes or Git Bash as appropriate.
 
+## Check API documentation
+
+Build the workspace documentation from the repository root. The second
+command also checks feature-gated APIs and the crates' `strict_docs` lints.
+
+```sh
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
+```
+
+Open `doc/adze/index.html` under Cargo's target directory for the runtime
+API. For command usage, run `cargo run --locked -p adze-cli -- --help`.
+The CLI binary and runtime library are both named `adze`, so Cargo would
+write both sets of pages to the same directory. Workspace builds reserve it
+for the library. To inspect the CLI implementation, select its binary
+explicitly and use a separate target directory.
+
+```sh
+RUSTDOCFLAGS="-D warnings" cargo doc --locked -p adze-cli --bin adze --no-deps --target-dir target/cli-docs
+```
+
 ## Code and architecture conventions
 
 Follow nearby patterns. Public APIs need useful rustdoc, including errors/panics

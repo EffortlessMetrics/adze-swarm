@@ -28,24 +28,33 @@ pub enum CandidateOrigin {
 /// One lexical candidate at the current position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenCandidate {
+    /// Token kind and byte range proposed at the current input position.
     pub token: NextToken,
+    /// Lexer or scanner that supplied the token.
     pub origin: CandidateOrigin,
 }
 
 /// Deterministic reason the global winner was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LexicalSelectionReason {
+    /// The initial candidate stayed in the lead, even if others were considered.
     SoleCandidate,
+    /// The winner consumed more input bytes than the previous leader.
     LongerMatch,
+    /// Only the winner had an action on an active stack at the same match length.
     ActionableOverNonActionable,
+    /// An internal token won a tie in length and action availability.
     PreferredInternalOrigin,
+    /// The smaller symbol ID broke a tie in length, action availability and origin.
     LowerSymbolId,
 }
 
 /// Result of global lexical commitment at one position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LexicalSelection {
+    /// Token committed for all active stacks.
     pub token: NextToken,
+    /// How this candidate took the lead during selection.
     pub reason: LexicalSelectionReason,
 }
 

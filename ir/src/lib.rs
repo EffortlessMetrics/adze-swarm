@@ -1568,7 +1568,7 @@ pub enum GrammarError {
     ///
     /// Carries the same fail-closed semantics as [`GrammarError::UnresolvedSymbol`];
     /// only the diagnostic content is richer. Source spans are not carried:
-    /// [`Rule`](crate::Rule) retains no source location, so file/line
+    /// [`Rule`] retains no source location, so file/line
     /// resolution needs a wider IR change (tracked follow-up).
     #[error("{message}")]
     UnresolvedSymbolInRule {

@@ -1,3 +1,8 @@
+//! Command-line tools for creating, building and inspecting Adze grammars.
+//!
+//! Run `adze --help` for the installed commands and `adze <command> --help`
+//! for the options and defaults of a specific command.
+
 use adze_tool::pure_rust_builder::{BuildOptions, BuildResult, build_parser_for_crate};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -52,7 +57,7 @@ pub(crate) enum Commands {
     Init {
         /// Name of the grammar (single directory name; existing non-empty directories are refused)
         name: String,
-        /// Parent directory for <NAME> (defaults to the current directory)
+        /// Parent directory for the new project (defaults to the current directory)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -64,7 +69,7 @@ pub(crate) enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Output directory for generated parser artifacts (defaults to
-        /// <project>/target/adze-build)
+        /// target/adze-build inside the project)
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Watch for changes and rebuild automatically

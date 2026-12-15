@@ -18,6 +18,9 @@ include = ["Cargo.toml", "LICENSE*", "README*", "src/**", "tests/**", "!tests/re
 [[bin]]
 name = "adze"
 path = "src/main.rs"
+# The runtime library owns doc/adze/ in a workspace build. Use --bin adze
+# with a separate target directory for the CLI implementation docs.
+doc = false
 
 [features]
 dynamic = ["libloading"]

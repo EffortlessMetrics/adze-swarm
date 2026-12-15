@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod converter;
+/// Recognize common grammar helpers and expand them into rule expressions.
 pub mod helpers;
 pub mod imported_identity;
 pub mod json_converter;
 pub mod parser;
 pub mod parser_v2;
+/// Regression tests for the second-generation grammar importer.
 pub mod parser_v2_test;
+/// Read supported `grammar.js` declarations and precedence constants.
 pub mod parser_v3;
 
 pub use converter::GrammarJsConverter;
@@ -80,15 +83,24 @@ pub struct GrammarJs {
 pub enum Rule {
     /// A literal string
     #[serde(rename = "STRING")]
-    String { value: String },
+    String {
+        /// Exact text to match, without the JavaScript string delimiters.
+        value: String,
+    },
 
     /// A regular expression pattern
     #[serde(rename = "PATTERN")]
-    Pattern { value: String },
+    Pattern {
+        /// Regular expression source without the surrounding slashes.
+        value: String,
+    },
 
     /// A reference to another rule
     #[serde(rename = "SYMBOL")]
-    Symbol { name: String },
+    Symbol {
+        /// Referenced rule name, such as `identifier` for `$.identifier`.
+        name: String,
+    },
 
     /// A blank rule (no content)
     #[serde(rename = "BLANK")]
@@ -96,65 +108,116 @@ pub enum Rule {
 
     /// A sequence of rules
     #[serde(rename = "SEQ")]
-    Seq { members: Vec<Rule> },
+    Seq {
+        /// Elements in the order they must match.
+        members: Vec<Rule>,
+    },
 
     /// A choice between rules
     #[serde(rename = "CHOICE")]
-    Choice { members: Vec<Rule> },
+    Choice {
+        /// Alternatives in declaration order.
+        members: Vec<Rule>,
+    },
 
     /// An optional rule
     #[serde(rename = "OPTIONAL")]
-    Optional { value: Box<Rule> },
+    Optional {
+        /// Expression that may occur once or be absent.
+        value: Box<Rule>,
+    },
 
     /// Zero or more repetitions
     #[serde(rename = "REPEAT")]
-    Repeat { content: Box<Rule> },
+    Repeat {
+        /// Expression matched by each occurrence, if any.
+        content: Box<Rule>,
+    },
 
     /// One or more repetitions
     #[serde(rename = "REPEAT1")]
-    Repeat1 { content: Box<Rule> },
+    Repeat1 {
+        /// Expression required once and repeated for subsequent occurrences.
+        content: Box<Rule>,
+    },
 
-    /// Immediate token (no whitespace)
+    /// Token that must start without intervening extras
     #[serde(rename = "IMMEDIATE_TOKEN")]
-    ImmediateToken { content: Box<Rule> },
+    ImmediateToken {
+        /// Expression to match as a single adjacent token.
+        content: Box<Rule>,
+    },
 
-    /// Token with precedence
+    /// A single lexical token
     #[serde(rename = "TOKEN")]
-    Token { content: Box<Rule> },
+    Token {
+        /// Expression grouped into one token by `token(...)`.
+        content: Box<Rule>,
+    },
 
     /// Rule with precedence
     #[serde(rename = "PREC")]
-    Prec { value: i32, content: Box<Rule> },
+    Prec {
+        /// Static precedence used to resolve conflicts during generation.
+        value: i32,
+        /// Expression to which the precedence applies.
+        content: Box<Rule>,
+    },
 
     /// Rule with dynamic precedence
     #[serde(rename = "PREC_DYNAMIC")]
-    PrecDynamic { value: i32, content: Box<Rule> },
+    PrecDynamic {
+        /// Precedence contribution for comparing parses at runtime.
+        value: i32,
+        /// Expression carrying the dynamic precedence.
+        content: Box<Rule>,
+    },
 
     /// Rule with left associativity
     #[serde(rename = "PREC_LEFT")]
-    PrecLeft { value: i32, content: Box<Rule> },
+    PrecLeft {
+        /// Precedence level at which left associativity breaks ties.
+        value: i32,
+        /// Expression that groups to the left.
+        content: Box<Rule>,
+    },
 
     /// Rule with right associativity
     #[serde(rename = "PREC_RIGHT")]
-    PrecRight { value: i32, content: Box<Rule> },
+    PrecRight {
+        /// Precedence level at which right associativity breaks ties.
+        value: i32,
+        /// Expression that groups to the right.
+        content: Box<Rule>,
+    },
 
     /// Aliased rule
     #[serde(rename = "ALIAS")]
     Alias {
+        /// Expression matched under the alias.
         content: Box<Rule>,
+        /// Replacement node kind requested by the grammar.
         value: String,
+        /// Whether the alias denotes a named node.
         named: bool,
     },
 
     /// Field assignment
     #[serde(rename = "FIELD")]
-    Field { name: String, content: Box<Rule> },
+    Field {
+        /// Field label on the parent, such as `left` in a binary expression.
+        name: String,
+        /// Expression supplying the field value.
+        content: Box<Rule>,
+    },
 }
 
 /// Represents an external token
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalToken {
+    /// Name declared in the grammar's external token list.
     pub name: String,
+    /// Grammar symbol associated with the scanner token.
     pub symbol: String,
 }
 

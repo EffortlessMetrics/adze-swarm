@@ -14,19 +14,33 @@ pub enum ToolError {
 
     /// Expected a string literal but found something else
     #[error("expected string literal for {context}: {actual}")]
-    ExpectedStringLiteral { context: String, actual: String },
+    ExpectedStringLiteral {
+        /// Grammar attribute or argument that requires a string.
+        context: String,
+        /// Input supplied in place of the string literal.
+        actual: String,
+    },
 
     /// Expected an integer literal but found something else
     #[error("expected integer literal for precedence: {actual}")]
-    ExpectedIntegerLiteral { actual: String },
+    ExpectedIntegerLiteral {
+        /// Expression supplied as a precedence level.
+        actual: String,
+    },
 
     /// Expected a path type but found something else
     #[error("expected a path or unit type: {actual}")]
-    ExpectedPathType { actual: String },
+    ExpectedPathType {
+        /// Type expression that could not be interpreted as a path or unit.
+        actual: String,
+    },
 
     /// Expected a single segment path but found multiple segments
     #[error("expected a single segment path: {actual}")]
-    ExpectedSingleSegmentPath { actual: String },
+    ExpectedSingleSegmentPath {
+        /// Qualified path supplied where a single name was required.
+        actual: String,
+    },
 
     /// Nested Option types are not supported
     #[error("Option<Option<_>> is not supported")]
@@ -34,35 +48,61 @@ pub enum ToolError {
 
     /// Struct has no non-skipped fields
     #[error("struct {name} has no non-skipped fields")]
-    StructHasNoFields { name: String },
+    StructHasNoFields {
+        /// Struct whose fields are all skipped or absent.
+        name: String,
+    },
 
     /// Complex symbols should be normalized before processing
     #[error("complex symbols should be normalized before {operation}")]
-    ComplexSymbolsNotNormalized { operation: String },
+    ComplexSymbolsNotNormalized {
+        /// Processing step that requires a normalized grammar.
+        operation: String,
+    },
 
     /// Expected a specific symbol type but found something else
     #[error("expected {expected} symbol")]
-    ExpectedSymbolType { expected: String },
+    ExpectedSymbolType {
+        /// Required grammar symbol kind.
+        expected: String,
+    },
 
     /// Expected a specific action type but found something else
     #[error("expected {expected} action")]
-    ExpectedActionType { expected: String },
+    ExpectedActionType {
+        /// Required parser action kind.
+        expected: String,
+    },
 
     /// Expected a specific error type but found something else
     #[error("expected {expected} error")]
-    ExpectedErrorType { expected: String },
+    ExpectedErrorType {
+        /// Error kind required by the caller.
+        expected: String,
+    },
 
     /// String too long for extraction
     #[error("string too long for {operation}: length {length} exceeds maximum")]
-    StringTooLong { operation: String, length: usize },
+    StringTooLong {
+        /// Extraction step whose size limit was exceeded.
+        operation: String,
+        /// Observed length before extraction.
+        length: usize,
+    },
 
     /// Invalid production rule
     #[error("invalid production rule: {details}")]
-    InvalidProduction { details: String },
+    InvalidProduction {
+        /// Explanation of the invalid production.
+        details: String,
+    },
 
     /// Grammar validation failed
     #[error("grammar validation failed: {reason}")]
-    GrammarValidation { reason: String },
+    GrammarValidation {
+        /// Grammar constraint that failed validation.
+        reason: String,
+    },
 
     /// Other tool error with custom message
     #[error("{0}")]
@@ -91,6 +131,7 @@ pub enum ToolError {
     /// Syn parsing error
     #[error(transparent)]
     SynError {
+        /// Original Rust syntax error, including its source span.
         #[from]
         syn_error: syn::Error,
     },
