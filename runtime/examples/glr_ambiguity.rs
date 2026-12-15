@@ -9,6 +9,8 @@
 //! - Tree-sitter-compatible projections expose the selected tree; raw GLR
 //!   forest alternatives are not the stable product API.
 
+use adze::document::ParseOutcome;
+use adze::errors::ParseErrorReason;
 use adze_example::ambiguous_expr::grammar::{self, Expr};
 
 fn main() {
@@ -58,6 +60,22 @@ fn main() {
         );
     }
 
+    // A syntactically complete expression can still contain an integer that
+    // does not fit in the application's type. Keep the document for tooling.
+    let overflow = "2 * 2147483648 + 3";
+    let syntax = grammar::parse_document(overflow).expect("valid expression syntax");
+    assert_eq!(syntax.outcome(), ParseOutcome::Complete);
+    assert!(syntax.diagnostics().is_empty());
+    let errors = syntax.ast::<Expr>().expect_err("operand exceeds i32::MAX");
+    let error = errors.first().expect("conversion error");
+    assert!(matches!(
+        error.reason,
+        ParseErrorReason::ConversionFailed(_)
+    ));
+    assert_eq!(error.byte_span(), 4..14);
+    println!("valid syntax, integer out of range:");
+    println!("{}", error.display_with_source(overflow));
+
     let bad_input = "1 + @";
     let diagnostic_document =
         grammar::parse_document(bad_input).expect("bad input should produce diagnostic document");
@@ -70,17 +88,13 @@ fn main() {
         "bad input should not claim a complete ambiguity summary"
     );
 
-    println!("bad input: {bad_input}");
+    println!("syntax error:");
     for diagnostic in diagnostic_document.diagnostics() {
-        println!(
-            "  diagnostic: {} expected={:?}",
-            diagnostic.display_with_source(bad_input),
-            diagnostic.expected
-        );
+        println!("{}", diagnostic.display_with_source(bad_input));
     }
 
     println!(
-        "compatibility note: Tree-sitter-shaped output exposes the selected tree; \
-         native AdzeDocument ambiguity summaries keep the GLR ambiguity facts."
+        "The Tree-sitter adapter exposes the selected tree. \
+         AdzeDocument retains the ambiguity summary."
     );
 }

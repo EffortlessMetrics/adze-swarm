@@ -23,8 +23,8 @@ pub use generated::{LANGUAGE, SMALL_PARSE_TABLE, SMALL_PARSE_TABLE_MAP};
 // Input: "1 + 2 * 3"
 //
 // Conflict: After parsing "1 + 2", on lookahead "*":
-//   - SHIFT: Continue to form potentially "(1 + 2) * 3" (left-associative)
-//   - REDUCE: Complete "1 + 2", then form "1 + (2 * 3)" (right-associative)
+//   - SHIFT: Continue with "*" and form "1 + (2 * 3)".
+//   - REDUCE: Complete "1 + 2" first and form "(1 + 2) * 3".
 //
 // Key Differences from arithmetic.rs:
 //   1. NO precedence annotations (no prec_left, prec_right)
@@ -50,14 +50,8 @@ pub mod grammar {
             Box<Expr>,
         ),
 
-        /// Number terminal
-        Number(
-            #[adze::leaf(pattern = r"\d+", transform = |v| {
-            println!("DEBUG: parsing number: {:?}", v);
-            v.parse().unwrap()
-        })]
-            i32,
-        ),
+        /// A digit sequence can be valid syntax and still overflow `i32`.
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
     }
 
     /// Whitespace handling
@@ -212,41 +206,42 @@ mod tests {
         }
     }
 
+    // Allow any grouping, but require every number and operator in source order.
+    fn assert_complete_expression(source: &str) {
+        fn infix(expr: &Expr) -> String {
+            match expr {
+                Expr::Number(n) => n.to_string(),
+                Expr::Binary(left, op, right) => format!("{} {op} {}", infix(left), infix(right)),
+            }
+        }
+
+        let selected = grammar::parse(source).unwrap();
+        assert_eq!(infix(&selected), source);
+        #[cfg(feature = "pure-rust")]
+        {
+            let document = grammar::parse_document(source).unwrap();
+            assert!(
+                document.diagnostics().is_empty(),
+                "{:?}",
+                document.diagnostics()
+            );
+            assert_eq!(document.ast::<Expr>().unwrap(), selected);
+        }
+    }
+
     #[test]
     fn test_multiple_operators() {
-        // Test with multiple operators of different types
-        let result = grammar::parse("1 + 2 - 3");
-        println!("Parse result for '1 + 2 - 3': {:?}", result);
-
-        // Without precedence, this could parse as:
-        //   - (1 + 2) - 3  (left-associative)
-        //   - 1 + (2 - 3)  (right-associative)
-        //
-        // GLR should handle this
+        assert_complete_expression("1 + 2 - 3");
     }
 
     #[test]
     fn test_same_operator_repeated() {
-        // Test with same operator repeated
-        let result = grammar::parse("1 + 2 + 3");
-        println!("Parse result for '1 + 2 + 3': {:?}", result);
-
-        // Even same operator creates ambiguity without associativity:
-        //   - (1 + 2) + 3  (left-associative)
-        //   - 1 + (2 + 3)  (right-associative)
-        //
-        // For commutative operators the result is the same,
-        // but the parse tree structure differs
+        assert_complete_expression("1 + 2 + 3");
     }
 
     #[test]
     fn test_long_expression() {
-        // Test with longer expression
-        let result = grammar::parse("1 + 2 * 3 - 4");
-        println!("Parse result for '1 + 2 * 3 - 4': {:?}", result);
-
-        // This has MANY possible parse trees!
-        // GLR should explore all valid interpretations
+        assert_complete_expression("1 + 2 * 3 - 4");
     }
 
     #[test]

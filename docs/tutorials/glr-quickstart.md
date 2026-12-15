@@ -118,8 +118,13 @@ product boundary:
    same selected tree.
 3. `document.ambiguities()` reports where the GLR runtime retained multiple
    alternatives, which alternative was selected, and the summary-level reason.
-4. Diagnostics for bad ambiguous input remain document facts.
-5. Tree-sitter-shaped projections expose the selected tree only.
+4. In `2 * 2147483648 + 3`, the syntax is complete. The document has no
+   syntax diagnostics. Both `parse()` and `document.ast::<Expr>()` report
+   `ConversionFailed` at bytes `4..14` because the operand exceeds `i32::MAX`.
+   Tooling can still inspect the document.
+5. In `1 + @`, the `@` is a syntax error. Use the document diagnostics to
+   highlight it.
+6. Tree-sitter-shaped projections expose the selected tree only.
 
 The selected typed AST and `document.ast()` should agree for the same source.
 That is the main adoption rule: use `parse()` for the ordinary typed value, and
@@ -175,15 +180,18 @@ Use focused GLR and tablegen proof before relying on serialized table behavior:
 
 ```bash
 cargo run -p adze --features "pure-rust,glr" --example glr_ambiguity
-cargo test -p adze --features "pure-rust,glr,ts-compat" cookbook -- --nocapture
-cargo test -p adze-glr-core conflict ambiguity -- --nocapture
-cargo test -p adze-tablegen --all-features
-cargo test -p adze --features "pure-rust,glr,runtime-e2e" --test test_e2e_ambiguous_grammar_glr -- --nocapture
+cargo test --locked --manifest-path example/Cargo.toml --features adze/glr --test number_conversion
+cargo test --locked -p adze --features "pure-rust,glr,ts-compat" --test cookbook
+cargo test --locked -p adze-glr-core --test conflict_detection_comprehensive --test ambiguity_detection_comprehensive
+cargo test --locked -p adze-tablegen --all-features --test conflict_abi_roundtrip --test test_parsetable_writer
+cargo test --locked -p adze --features "pure-rust,glr,runtime-e2e" --test test_e2e_ambiguous_grammar_glr
 ```
 
-Use the repository-supported gate before submitting product changes:
+Run the full table generator suite and the repository-supported gate before
+submitting changes to conflict serialization:
 
 ```bash
+cargo test --locked -p adze-tablegen --all-features
 just ci-supported
 ```
 
