@@ -551,6 +551,54 @@ fn test_nested_hidden_binding_cannot_vanish_in_an_optional_alternative() {
 }
 
 #[test]
+fn test_direct_binding_does_not_hide_a_same_named_hoist_from_another_slot() {
+    // Payload -> num[value] _Outer | word[value], _Outer -> _Inner,
+    // _Inner -> num[value]. Both positions contribute a distinct value.
+    for (nested_position, alternatives) in [(0, 2), (1, 2), (0, 1), (1, 1)] {
+        let mut grammar = direct_grammar();
+        grammar.tokens.get_mut(&SymbolId(1)).unwrap().pattern = TokenPattern::Regex("[0-9]".into());
+        grammar.rule_names.insert(SymbolId(12), "_Outer".into());
+        grammar.rule_names.insert(SymbolId(13), "_Inner".into());
+        let rules = grammar.rules.get_mut(&SymbolId(11)).unwrap();
+        rules.truncate(alternatives);
+        let direct = &mut rules[0];
+        direct
+            .rhs
+            .insert(nested_position, Symbol::NonTerminal(SymbolId(12)));
+        direct.fields[0].1 = 1 - nested_position;
+        grammar.add_rule(rule(12, vec![Symbol::NonTerminal(SymbolId(13))], vec![], 3));
+        grammar.add_rule(rule(
+            13,
+            vec![Symbol::Terminal(SymbolId(1))],
+            vec![(FieldId(1), 0)],
+            4,
+        ));
+
+        let mut reader = parser(grammar);
+        let doc = reader.parse_document("78").unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        let mut physical: Vec<_> = (0..doc.tree().node_count())
+            .map(|i| doc.tree().node(NodeId::new(i)).unwrap())
+            .filter(|node| node.field_name() == Some("value"))
+            .map(|node| node.utf8_text().unwrap())
+            .collect();
+        physical.sort_unstable();
+        assert_eq!(physical, ["7", "8"]);
+        let id = payload(&doc);
+        assert_eq!(
+            doc.field_projection_view(id, &["value"]).map(|_| ()),
+            Err(adze::document::FieldProjectionError::Unavailable { node: id })
+        );
+        let fact = doc
+            .language()
+            .checked_field_semantics(SymbolId(11), "value")
+            .unwrap()
+            .unwrap();
+        assert!(fact.required && fact.multiple);
+    }
+}
+
+#[test]
 fn test_repeat_one_keeps_its_required_first_item_after_optimization() {
     // Payload -> num+[value] | word[value]. The optimizer moves the
     // mandatory number to the entry and leaves a nullable loop.

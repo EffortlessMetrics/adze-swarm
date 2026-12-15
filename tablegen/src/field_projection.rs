@@ -769,6 +769,38 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
             alternatives,
         });
     }
+    // A transparent transition also needs the helper's own program.
+    // Only one hop is encoded, so an independently refused helper or one
+    // with another carrier cannot satisfy that dependency.
+    let direct_helpers: std::collections::BTreeSet<_> = owners
+        .iter()
+        .filter_map(|owner| {
+            let [alternative] = owner.alternatives.as_slice() else {
+                return None;
+            };
+            alternative
+                .fields
+                .iter()
+                .all(|field| {
+                    field.optional.is_none()
+                        && field.repeat.is_none()
+                        && field.transparent.is_none()
+                })
+                .then_some(owner.owner)
+        })
+        .collect();
+    owners.retain(|owner| {
+        owner
+            .alternatives
+            .iter()
+            .flat_map(|alternative| &alternative.fields)
+            .all(|field| {
+                field
+                    .transparent
+                    .as_ref()
+                    .is_none_or(|transition| direct_helpers.contains(&transition.helper))
+            })
+    });
     owners
 }
 
@@ -1455,6 +1487,36 @@ mod tests {
                     .any(|plan| plan.owner == owner || plan.owner == binding)
             );
         }
+    }
+
+    #[test]
+    fn test_transparent_transition_requires_an_admitted_helper_program() {
+        // Payload -> _Outer[value] | word[value], _Outer -> num _Inner,
+        // _Inner -> num[value]. A resolved target alone cannot authorize
+        // the outer transition when the nested helper cannot be encoded.
+        let mut grammar = multi_alternative_fixture();
+        grammar.rule_names.insert(SymbolId(12), "_Outer".into());
+        grammar.rule_names.insert(SymbolId(13), "_Inner".into());
+        let inner = grammar.rules[&SymbolId(10)][0].clone();
+        grammar.rules.get_mut(&SymbolId(10)).unwrap()[0].rhs[0] = Symbol::NonTerminal(SymbolId(12));
+        grammar.add_rule(Rule {
+            lhs: SymbolId(12),
+            rhs: vec![
+                Symbol::Terminal(SymbolId(1)),
+                Symbol::NonTerminal(SymbolId(13)),
+            ],
+            fields: vec![],
+            production_id: ProductionId(2),
+            ..inner.clone()
+        });
+        grammar.add_rule(Rule {
+            lhs: SymbolId(13),
+            production_id: ProductionId(3),
+            ..inner
+        });
+        let plan = for_grammar(&grammar);
+        assert!(!plan.iter().any(|owner| owner.owner == SymbolId(12)));
+        assert!(!plan.iter().any(|owner| owner.owner == SymbolId(10)));
     }
 
     #[test]
