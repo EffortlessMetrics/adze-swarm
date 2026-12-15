@@ -57,10 +57,45 @@ class Projection(unittest.TestCase):
         self.assertEqual((ledger.ROOT / ledger.OUTPUT).read_text(encoding="utf-8"), rendered)
         self.assertEqual(self.rows, tomllib.loads(rendered)["artifact"])
 
+    def test_primitive_cfg_receipt_has_one_advisory_row(self):
+        markdown = (ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8")
+        tiers = ledger.support_tiers(markdown)
+        profile = "`cfg.nullable_first_follow.v1`"
+        surfaces = [surface for surface in tiers if profile in surface]
+        self.assertEqual(len(surfaces), 1)
+        self.assertEqual(tiers[surfaces[0]], "advisory")
+        row = next(line for line in markdown.splitlines() if line.lstrip().startswith("|") and surfaces[0] in line)
+        _, _, claim, proof, lane, limits = row.strip().strip("|").split("|")
+        self.assertIn("13 primitive CFG cases", claim)
+        self.assertIn("cargo build -p adze-glr-core --example conformance_sets", proof)
+        self.assertIn("Local advisory only", lane)
+        self.assertIn("cfg.nullable_first_follow.v1/receipt.json", limits)
+
+    def test_support_table_rejects_split_and_malformed_rows(self):
+        header = "## Feature-to-proof map\n|Surface|Tier|Claim|Proof command|CI lane|Limitations|\n"
+        separator = "|---|---|---|---|---|---|\n"
+        first = "|Reader|Stable|Reads|test|CI|UTF-8|\n"
+        last = "  |Writer|Advisory|Writes|check|Local|LF|\n"
+        table = header + separator + first + last
+        self.assertEqual(ledger.support_tiers(table), {"Reader": "stable", "Writer": "advisory"})
+        for changed, message in [
+            (table.replace("Advisory", "**Advisory**"), "unknown support-tier"),
+            (table.replace("|Writes", ""), "six cells"),
+            (table.replace("Writes", "Writes|extra"), "six cells"),
+            (table.replace("Writer", "Reader"), "repeats support surface"),
+            (table.replace("Writer", ""), "empty Surface"),
+            (table.replace("Writes", ""), "empty Claim"),
+            (table.replace("test", ""), "empty Proof command"),
+            (table.replace("Local", ""), "empty CI lane"),
+            (table.replace("---", "broken"), "separator"),
+            (table.replace(last, "Addendum\n" + last), "contiguous"),
+        ]:
+            with self.subTest(message=message, table=changed), self.assertRaisesRegex(ValueError, message):
+                ledger.support_tiers(changed)
+
     def test_advisory_success_cannot_mask_an_empty_or_partial_scan(self):
-        tiers = (ledger.ROOT / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
-        section = tiers.split("## Feature-to-proof map", 1)[1].split("## How to", 1)[0]
-        count = sum(line.startswith("| ") for line in section.splitlines()) - 1
+        tiers = (ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8")
+        count = len(ledger.support_tiers(tiers))
         self.assertGreaterEqual(count, 21)
         kinds = {r["id"]: r["kind"] for r in self.rows}
         links = [
@@ -76,6 +111,19 @@ class Projection(unittest.TestCase):
             "summary": {"artifacts": len(self.rows), "links": len(links), "support_tier_rows": count},
         }
         ledger.verify_report(ledger.ROOT, report, self.rows, "check")
+        unreadable = dict(
+            report, summary=dict(report["summary"], support_tier_rows=0),
+            findings=[{"kind": "support_tier", "message": "unknown support-tier level **advisory**"}],
+        )
+        with self.assertRaisesRegex(ValueError, r"0 of \d+ support rows.*unknown support-tier level"):
+            ledger.verify_report(ledger.ROOT, unreadable, self.rows, "check")
+        with self.assertRaisesRegex(ValueError, "unknown support-tier level"):
+            ledger.verify_report(ledger.ROOT, dict(
+                report, findings=unreadable["findings"]
+            ), self.rows, "check")
+        ledger.verify_report(ledger.ROOT, dict(
+            report, findings=[{"kind": "other", "message": "separate advisory"}]
+        ), self.rows, "check")
         for bad_links in [[], links[1:], links[1:] + [links[1]],
                           [dict(links[0], target_kind="wrong"), *links[1:]]]:
             with self.subTest(length=len(bad_links)), self.assertRaises(ValueError):
