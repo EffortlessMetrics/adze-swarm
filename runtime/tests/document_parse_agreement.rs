@@ -404,4 +404,56 @@ fn parse_document_glr_bad_input_returns_consistent_diagnostic_document() {
         first_diag.byte_span(),
         "GLR parse() error span should match document diagnostic span"
     );
+
+    // Keep the native message in structured diagnostics, including JSON. The
+    // document display supplies its own location and should show it only once.
+    assert_eq!(first_diag.message, first_err.to_string());
+    #[cfg(feature = "serialization")]
+    assert_eq!(
+        document.to_json_value()["diagnostics"][0]["message"],
+        first_diag.message
+    );
+    let heading = r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#;
+    assert_eq!(first_diag.to_string(), heading);
+    assert_eq!(
+        first_diag.display_with_source(input).to_string(),
+        format!("{heading}\n1 + @\n    ^")
+    );
+}
+
+#[test]
+fn document_display_preserves_custom_messages_and_other_ranges() {
+    use adze::document::{ParseDiagnostic, PointRange};
+
+    let mut diagnostic = ParseDiagnostic {
+        start_byte: 4,
+        end_byte: 5,
+        point_range: PointRange::from_byte_range("1 + @", 4..5),
+        found: Some("@".to_string()),
+        expected: vec!["number".to_string()],
+        related_nodes: Vec::new(),
+        message: String::new(),
+    };
+    let quoted = r#"unexpected token "at bytes 4..5", expected one of: number at bytes 4..5"#;
+    for message in [
+        "custom note at bytes 4..5",
+        r#"unexpected token "@", expected one of: number at bytes 2..3"#,
+        r#"unexpected token "@", expected one of: number at bytes 4..5 in a macro"#,
+        r#"unexpected token "@", expected one of: identifier at bytes 4..5"#,
+        quoted,
+    ] {
+        diagnostic.message = message.to_string();
+        assert_eq!(
+            diagnostic.to_string(),
+            format!("{message} at 1:5 (bytes 4..5)")
+        );
+    }
+
+    // The same words inside the actual token are part of the summary.
+    diagnostic.found = Some("at bytes 4..5".to_string());
+    diagnostic.message = quoted.to_string();
+    assert_eq!(
+        diagnostic.to_string(),
+        r#"unexpected token "at bytes 4..5", expected one of: number at 1:5 (bytes 4..5)"#
+    );
 }
