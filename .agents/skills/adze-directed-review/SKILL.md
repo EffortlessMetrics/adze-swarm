@@ -75,6 +75,10 @@ Return here with the observation. Neither guide starts a new review.
   fail for the right reason? Check actual test IDs, features, filters,
   selected/executed/ignored counts and process exit. Look for disconnected
   modules, weakened assertions, changed snapshots and hidden retries.
+- Which parts of another accepted change share this path? Compare the
+  [combined result](../../../docs/reference/verification.md#review-combined-changes)
+  to each parent. For example, if both inserted a Windows command, try
+  dropping each one separately. Does the corresponding guard fail?
 - For a landing review, which event, App, subject and latest attempt produced
   each required result? Did the actual group include H under still-valid
   authorization? Follow [the operating model](../../../docs/reference/adze-swarm-operating-model.md)
