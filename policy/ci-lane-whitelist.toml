@@ -361,6 +361,28 @@ review_after = "2026-09-20"
 expires = "2026-11-07"
 
 [[lane]]
+id = "no-panic-policy"
+workflow = ".github/workflows/ci-policy.yml"
+job = "no-panic"
+display_name = "No-Panic Policy"
+kind = "policy"
+tier = "frontdoor"
+default_pr = false
+blocking = false
+runner = "ubuntu_latest"
+base_lem = 2
+owner = "policy/no-panic"
+intent = "Enforce the audited production panic-family debt ceiling from the committed no-panic ledgers."
+failure_mode = "An unreceipted production unwrap/expect/panic/indexing call can merge without a reviewed exception or a regenerated ceiling."
+proof_obligation = "Run cargo xtask check-no-panic-family --mode blocking-ceiling and upload the JSON/Markdown/log receipt."
+evidence = ["target/policy/no-panic.json", "target/policy/no-panic.md", "target/policy/no-panic.log"]
+allowed_triggers = ["push", "workflow_dispatch"]
+routing_note = "Qualification enforcement runs through `just ci-supported` (required `Rust Small Result`); this job adds a named main/dispatch receipt."
+duplicate_of = ["justfile:ci-supported"]
+review_after = "2027-03-14"
+expires = "2027-06-14"
+
+[[lane]]
 id = "source-of-truth-policy"
 workflow = ".github/workflows/ci-policy.yml"
 job = "source-of-truth"

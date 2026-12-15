@@ -1333,8 +1333,9 @@ impl fmt::Display for WardenObservation {
         }
         // Retain the full bounded channels for callers. Only print the same
         // stderr prefix as the process-group capture, never partial stdout.
-        if !self.stderr.bytes.is_empty() {
-            let excerpt = &self.stderr.bytes[..self.stderr.bytes.len().min(4096)];
+        let bytes = self.stderr.bytes.as_slice();
+        if !bytes.is_empty() {
+            let excerpt = bytes.get(..4096).unwrap_or(bytes);
             write!(f, ", captured stderr: {}", String::from_utf8_lossy(excerpt))?;
         }
         Ok(())

@@ -60,6 +60,54 @@ jobs:
             echo '```';
           } >> "$GITHUB_STEP_SUMMARY"
 
+  no-panic:
+    name: No-Panic Policy
+    # #867: the authoritative blocking invocation lives in `just ci-supported`
+    # (the required `Rust Small Result` path). This job gives the policy its own
+    # named receipt on main and manual dispatch, including policy-only changes
+    # that never select a Rust lane.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify policy tools
+        run: |
+          set -euo pipefail
+          command -v cargo
+          command -v rustc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: adze-xtask-${{ hashFiles('Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build xtask
+        run: cargo build -p xtask --bin xtask
+      - name: Run no-panic production gate (blocking-ceiling)
+        run: |
+          set -o pipefail
+          mkdir -p target/policy
+          cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling 2>&1 | tee target/policy/no-panic.log
+      - name: Upload no-panic receipts
+        if: always()
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: no-panic-receipts
+          path: |
+            target/policy/no-panic.json
+            target/policy/no-panic.md
+            target/policy/no-panic.log
+          if-no-files-found: warn
+      - name: Append to step summary
+        if: always()
+        run: |
+          {
+            echo "## No-Panic Policy (blocking-ceiling)";
+            echo "";
+            echo '```';
+            cat target/policy/no-panic.log || true;
+            echo '```';
+          } >> "$GITHUB_STEP_SUMMARY"
+
   source-of-truth:
     name: Source of Truth
     needs: ci-lane-whitelist

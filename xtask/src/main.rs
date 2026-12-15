@@ -305,7 +305,7 @@ enum Commands {
     ///
     /// See docs/NO_PANIC_POLICY.md.
     CheckNoPanicFamily {
-        /// Operating mode: advisory | blocking-allowlist | blocking-strict
+        /// Operating mode: advisory | blocking-allowlist | blocking-strict | blocking-ceiling
         #[arg(long, default_value = "advisory")]
         mode: String,
     },
@@ -315,6 +315,8 @@ enum Commands {
         #[arg(long)]
         baseline: bool,
     },
+    /// Regenerate policy/no-panic-production-ceiling.toml from the current scan.
+    GenerateNoPanicCeiling,
     /// Verify non-Rust files against policy/non-rust-allowlist.toml.
     CheckFilePolicy {
         /// Operating mode: advisory | blocking-allowlist | blocking-strict
@@ -911,11 +913,14 @@ fn run_cli() -> Result<()> {
             fixtures::info_fixtures(&dir)?;
         }
         Commands::CheckNoPanicFamily { mode } => {
-            let mode = policy::Mode::parse(&mode)?;
+            let mode = policy::no_panic::CheckMode::parse(&mode)?;
             policy::no_panic::run_check(mode)?;
         }
         Commands::NoPanicPropose { baseline } => {
             policy::no_panic::run_propose(baseline)?;
+        }
+        Commands::GenerateNoPanicCeiling => {
+            policy::no_panic::run_generate_ceiling()?;
         }
         Commands::CheckFilePolicy { mode } => {
             let mode = policy::Mode::parse(&mode)?;
