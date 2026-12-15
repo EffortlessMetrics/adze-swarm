@@ -292,3 +292,26 @@ fn test_source_free_property_capabilities_remain_explicit() {
         );
     }
 }
+
+#[test]
+fn test_public_cursor_excludes_touching_empty_and_reversed_byte_ranges() {
+    let tree = node(0, 0..5, vec![node(1, 0..2, vec![]), node(1, 3..5, vec![])]);
+    let pair = query(vec![capture(1, 0), capture(1, 0)], vec![]);
+    let mut cursor = QueryCursor::new();
+    for range in [2..3, 1..1, Range { start: 4, end: 1 }, 5..6] {
+        cursor.set_byte_range(range.clone());
+        assert!(cursor.collect_matches(&pair, &tree).is_empty(), "{range:?}");
+    }
+    cursor.set_byte_range(1..2);
+    assert_eq!(
+        facts(&cursor.collect_matches(&pair, &tree)),
+        vec![vec![(0, 0..2), (0, 3..5)]],
+        "one shared byte admits the whole pair"
+    );
+    cursor.clear_byte_range();
+    let point = node(0, 1..1, vec![]);
+    let uncaptured = query(vec![], vec![]);
+    assert_eq!(cursor.collect_matches(&uncaptured, &point).len(), 1);
+    cursor.set_byte_range(0..2);
+    assert!(cursor.collect_matches(&uncaptured, &point).is_empty());
+}

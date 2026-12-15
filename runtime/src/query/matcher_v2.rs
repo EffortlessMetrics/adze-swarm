@@ -259,7 +259,9 @@ struct MatchOptions<'a> {
 }
 
 fn ranges_overlap(left: &Range<usize>, right: &Range<usize>) -> bool {
-    left.start <= right.end && left.end >= right.start
+    // Both the selected bytes and the node span are half-open. Require a
+    // nonempty intersection even when one range is empty or reversed.
+    left.start.max(right.start) < left.end.min(right.end)
 }
 
 /// Query pattern matcher with source text
@@ -452,6 +454,8 @@ impl<'a> QueryMatcher<'a> {
     /// When `root_id` is `None`, matching starts at the document root. An
     /// invalid `root_id` returns no matches. `byte_range` and `root_only`
     /// apply the same cursor restrictions as the recursive-tree entry.
+    /// A supplied range must share a byte with the candidate node and, for
+    /// a match with captures, at least one capture. Empty ranges match nothing.
     #[cfg(feature = "query")]
     pub fn matches_document_with_options(
         &self,
