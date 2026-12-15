@@ -56,9 +56,8 @@ pub mod csv {
 
     #[derive(Debug, PartialEq)]
     pub struct Cell {
-        // NOTE: the generated lexer lowers only a fixed pattern subset
-        // (`\s+`, `\d+`, the identifier shape below, and text literals);
-        // other regex shapes produce no lexer code and never match.
+        // This recipe accepts identifier cells. Unsupported regex patterns
+        // produce a build error during lexer generation.
         #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |v| v.to_string())]
         pub value: String,
     }
@@ -182,9 +181,8 @@ pub mod config {
         #[adze::leaf(pattern = r"\s+")]
         _ws: (),
     }
-    // NOTE: no comment extra: comment shapes need character classes outside
-    // the generated lexer's fixed pattern subset (see Recipe 2), so `#`
-    // comments are a tracked follow-up, not part of this recipe.
+    // This recipe skips whitespace only. See the cookbook index for the
+    // supported line-comment pattern.
 }
 
 // Recipe 4: fallible numeric conversion with structured failure (no unwrap
@@ -361,14 +359,28 @@ mod config_tests {
     #[test]
     fn cookbook_config_keywords_survive_as_identifiers() {
         // Identifier values may start with or contain keyword text; the
-        // generated lexer keeps the longer identifier match (`hostname`,
-        // `truex`). Bare keyword text as an identifier value (`debug`, `host`)
-        // still lexes as the keyword, so that shape is a tracked follow-up.
+        // generated lexer keeps the whole identifier (`hostname`, `truex`).
         let source = "{ host: hostname, port: 1, debug: true, tags: [truex, hostname] }";
         let parsed = config::parse(source).expect("should parse");
         assert_eq!(parsed.host.name.name, "hostname");
         let tags: Vec<&str> = parsed.tags.tags.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(tags, vec!["truex", "hostname"]);
+
+        // A position that expects only an identifier can also use the
+        // same text as a keyword. The boolean slot still requires a keyword.
+        let source = "{ host: host, port: 1, debug: true, tags: [debug, true] }";
+        let parsed = config::parse(source).expect("keyword text in identifier positions");
+        assert_eq!(parsed.host.name.name, "host");
+        let tags: Vec<&str> = parsed.tags.tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tags, ["debug", "true"]);
+        let invalid = "{ host: host, port: 1, debug: truex, tags: [debug, true] }";
+        let start = invalid.find("truex").unwrap();
+        let errors = config::parse(invalid).unwrap_err();
+        assert_eq!(errors[0].start, start);
+        let document = config::parse_document(invalid).unwrap();
+        assert_eq!(document.diagnostics()[0].start_byte, start);
+        assert_eq!(document.diagnostics()[0].expected, ["false", "true"]);
+        assert!(document.ast::<config::Config>().is_err());
     }
 
     #[test]
