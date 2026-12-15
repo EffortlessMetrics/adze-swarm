@@ -115,6 +115,11 @@ the workspace root manifest and that package’s own manifest. The runner also
 accepts long options with `=` and resolves package and manifest together
 through Cargo.
 
+For package-wide proof, the runner checks every executable that Cargo marks
+as a test, including binary unit tests. A named integration target selects
+only its test harness. A regular application with the same name is excluded.
+Doctests still require a separate proof.
+
 Executed proof forwards the requested harness arguments and inherits
 `RUST_TEST_NOCAPTURE`. Each new raw run section stores the process exit
 code and stderr in a single JSON metadata line followed by stdout. An

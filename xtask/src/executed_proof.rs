@@ -1161,6 +1161,20 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         let Some(exe) = v["executable"].as_str() else {
             continue;
         };
+        // An integration test can also build the ordinary application, even
+        // under the same target name. Only Cargo's test-profile artifacts
+        // belong in the harness list, including unit tests in binaries.
+        let is_test = v
+            .pointer("/profile/test")
+            .and_then(|value| value.as_bool())
+            .ok_or_else(|| {
+                ProofError::BuildFailed(format!(
+                    "Cargo did not identify whether {exe} is a test executable"
+                ))
+            })?;
+        if !is_test {
+            continue;
+        }
         let kinds: Vec<&str> = v["target"]["kind"]
             .as_array()
             .map(|a| a.iter().filter_map(|k| k.as_str()).collect())
@@ -1172,11 +1186,13 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         // reported zero selection (#1058, found by executing the ledger rows).
         let library = kinds.iter().any(|kind| is_library_kind(kind));
         let wanted = if let Some(t) = &parsed.test_target {
-            name.replace('-', "_") == t.replace('-', "_")
+            kinds.contains(&"test") && name == t
         } else if parsed.lib {
             library
         } else {
-            kinds.contains(&"test") || library
+            // Package-wide selection includes every test executable that
+            // Cargo selected, just like package_wide_enumeration.
+            true
         };
         if wanted {
             executables.push(PathBuf::from(exe));

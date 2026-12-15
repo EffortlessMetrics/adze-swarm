@@ -918,6 +918,94 @@ fn proof_cli_refuses_lossy_selector_combinations() {
     }
 }
 
+fn binary_fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::create_dir(root.join("tests")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='same-name'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
+    )
+    .unwrap();
+    // Cargo builds both the application and its test harness. The application
+    // and the integration target also have exactly the same Cargo target name.
+    std::fs::write(
+        root.join("src/main.rs"),
+        r#"fn main() { std::process::exit(77); }
+           #[test] fn binary_canary() {}
+           #[test] fn binary_failure() { panic!("binary failure"); }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tests/same-name.rs"),
+        "#[test] fn integration_canary() {}",
+    )
+    .unwrap();
+    dir
+}
+
+fn binary_proof(root: &std::path::Path, tail: &str, label: &str) -> std::process::Output {
+    let command = format!(
+        r#"cargo test --manifest-path "{}" {tail}"#,
+        root.join("Cargo.toml").display()
+    );
+    std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["proof", "run", "--command", &command, "--out"])
+        .arg(root.join(label))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn proof_cli_selects_the_integration_test_over_the_same_named_program() {
+    let dir = binary_fixture();
+    let result = binary_proof(dir.path(), "--test same-name", "targeted");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let path = dir.path().join("targeted/proof-receipt.json");
+    xtask::proof::validate_receipt_file(&path).unwrap();
+    let saved = xtask::proof::read_receipt(&path).unwrap();
+    assert_eq!(saved.selected_test_ids, ["integration_canary"]);
+    assert_eq!(saved.counts.passed, 1);
+    assert_eq!(saved.executables.len(), 1);
+}
+
+#[test]
+fn proof_cli_accounts_for_binary_tests_in_package_wide_selection() {
+    let dir = binary_fixture();
+    let result = binary_proof(dir.path(), "", "all");
+    assert!(
+        !result.status.success(),
+        "a failing binary test was silently omitted"
+    );
+    let err = String::from_utf8_lossy(&result.stderr);
+    assert!(err.contains("test child failed"), "{err}");
+    assert!(!dir.path().join("all/proof-receipt.json").exists());
+    let raw = std::fs::read_to_string(dir.path().join("all/raw-output.log")).unwrap();
+    assert!(raw.contains("binary_failure"), "{raw}");
+
+    let result = binary_proof(dir.path(), "canary", "filtered");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let path = dir.path().join("filtered/proof-receipt.json");
+    xtask::proof::validate_receipt_file(&path).unwrap();
+    let mut saved = xtask::proof::read_receipt(&path).unwrap();
+    saved.selected_test_ids.sort();
+    assert_eq!(
+        saved.selected_test_ids,
+        ["binary_canary", "integration_canary"]
+    );
+    assert_eq!(saved.counts.passed, 2);
+    assert_eq!(saved.executables.len(), 2);
+}
+
 #[test]
 fn proof_cli_keeps_uncaptured_diagnostics_separate_from_named_outcomes() {
     let dir = tempfile::Builder::new()
