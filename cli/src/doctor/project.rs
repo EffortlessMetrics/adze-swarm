@@ -4,7 +4,7 @@
 use super::{Finding, MANIFEST_LIMIT, Status, passed, problem, read_text};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
@@ -230,28 +230,96 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
     }
 }
 
-// Only check names declared at the selected manifest. Do not expand
-// dependency features or read any registry packages.
-fn declared_feature_target(manifest: &Table, features: &Table, target: &str) -> bool {
-    if features.contains_key(target) {
-        return true;
-    }
-    let (dependency, optional) = match target.split_once('/') {
-        Some((name, feature)) if !feature.is_empty() && !feature.contains('/') => {
-            (name.strip_suffix('?').unwrap_or(name), name.ends_with('?'))
+// Check the ASCII syntax and separators. Cargo owns complete Unicode
+// identifier validation, as well as resolution and feature selection.
+fn feature_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.char_indices().all(|(i, c)| {
+            c == '_'
+                || c.is_ascii_alphanumeric()
+                || (i > 0 && matches!(c, '+' | '-' | '.'))
+                || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
+        })
+}
+
+#[derive(Default)]
+struct Declarations<'a> {
+    names: BTreeSet<&'a str>,
+    forwarded: BTreeMap<&'a str, BTreeSet<&'a str>>,
+}
+
+// Cargo validates every local feature declaration, including unused aliases.
+// Collect edges first so declaration order, chains and cycles need no recursion.
+fn declarations(manifest: &Table) -> Option<Declarations<'_>> {
+    let mut dependencies = BTreeSet::new();
+    let mut optional = BTreeSet::new();
+    for section in ["dependencies", "build-dependencies", "dev-dependencies"] {
+        if let Some(table) = manifest.get(section) {
+            for (name, entry) in table.as_table()? {
+                dependencies.insert(name.as_str());
+                if let Some(value) = entry.get("optional")
+                    && value.as_bool()?
+                {
+                    optional.insert(name.as_str());
+                }
+            }
         }
-        Some(_) => return false,
-        None => (target.strip_prefix("dep:").unwrap_or(target), true),
-    };
-    ["dependencies", "build-dependencies", "dev-dependencies"]
+    }
+
+    let mut declared = Declarations::default();
+    let mut aliases = Vec::new();
+    let mut hidden = BTreeSet::new();
+    if let Some(features) = manifest.get("features") {
+        for (key, entries) in features.as_table()? {
+            if !feature_name(key) {
+                return None;
+            }
+            declared.names.insert(key.as_str());
+            for entry in entries.as_array()? {
+                let target = entry.as_str()?;
+                if let Some(dep) = target.strip_prefix("dep:") {
+                    if !optional.contains(dep) {
+                        return None;
+                    }
+                    hidden.insert(dep);
+                } else if let Some((prefix, feature)) = target.split_once('/') {
+                    let dep = prefix.strip_suffix('?').unwrap_or(prefix);
+                    if !dependencies.contains(dep)
+                        || (dep != prefix && !optional.contains(dep))
+                        || !feature_name(feature)
+                    {
+                        return None;
+                    }
+                    declared.forwarded.entry(dep).or_default().insert(feature);
+                } else {
+                    aliases.push(target);
+                }
+            }
+        }
+    }
+
+    // dep:name anywhere suppresses the implicit feature, even when used
+    // after a bare reference to name. Explicit features remain available.
+    for &dep in optional.difference(&hidden) {
+        if !declared.names.insert(dep) && !declared.forwarded.contains_key(dep) {
+            // A same-name feature would leave the optional dependency unused.
+            return None;
+        }
+    }
+    aliases
         .iter()
-        .filter_map(|section| manifest.get(*section)?.get(dependency))
-        .any(|dep| !optional || dep.get("optional").and_then(Value::as_bool) == Some(true))
+        .all(|name| declared.names.contains(name))
+        .then_some(declared)
 }
 
 // For path dependencies the directly requested features are observable.
 // Other sources remain declaration-only checks, without Cargo resolution.
-fn starter_features(dir: &Path, dependency: &Value, forwarded: Option<&str>) -> Option<()> {
+fn starter_features(
+    dir: &Path,
+    dependency: &Value,
+    name: &str,
+    selected: &Declarations<'_>,
+) -> Option<()> {
     if dependency.is_str() {
         return Some(());
     }
@@ -265,7 +333,7 @@ fn starter_features(dir: &Path, dependency: &Value, forwarded: Option<&str>) -> 
     {
         return None;
     }
-    let mut requested = match table.get("features") {
+    let requested = match table.get("features") {
         Some(value) => value
             .as_array()?
             .iter()
@@ -273,64 +341,71 @@ fn starter_features(dir: &Path, dependency: &Value, forwarded: Option<&str>) -> 
             .collect::<Option<Vec<_>>>()?,
         None => Vec::new(),
     };
-    if let Some(forwarded) = forwarded {
-        if requested.iter().any(|name| *name != forwarded) {
-            return None;
-        }
-        requested.push(forwarded);
+    if requested
+        .iter()
+        .any(|f| !feature_name(f) || (name == "adze" && *f != "pure-rust"))
+    {
+        return None;
     }
     if let Some(path) = table.get("path") {
-        let declared = manifest_at(&dir.join(path.as_str()?))?;
-        for name in requested {
-            let features = declared.get("features")?.as_table()?;
-            check_feature(&declared, features, features.get(name)?)?;
+        let local = manifest_at(&dir.join(path.as_str()?))?;
+        let declared = declarations(&local)?;
+        let forwarded = selected.forwarded.get(name).into_iter().flatten().copied();
+        for feature in requested.into_iter().chain(forwarded) {
+            if !declared.names.contains(feature) {
+                return None;
+            }
         }
     }
     Some(())
 }
 
-fn check_feature(manifest: &Table, features: &Table, definition: &Value) -> Option<()> {
-    for entry in definition.as_array()? {
-        if !declared_feature_target(manifest, features, entry.as_str()?) {
-            return None;
-        }
-    }
-    Some(())
-}
-
-fn forwards_default(dir: &Path, manifest: &Table) -> Option<()> {
+fn forwards_default(manifest: &Table) -> Option<()> {
     let features = manifest.get("features")?.as_table()?;
-    for definition in features.values() {
-        check_feature(manifest, features, definition)?;
-    }
     let forwards = |key: &str, value: &str| {
-        let targets = features.get(key)?.as_array()?;
-        (targets.len() == 1 && targets[0].as_str()? == value).then_some(())
+        let [target] = features.get(key)?.as_array()?.as_slice() else {
+            return None;
+        };
+        (target.as_str()? == value).then_some(())
     };
     forwards("default", "pure-rust")?;
-    forwards("pure-rust", "adze/pure-rust")?;
-    starter_features(
-        dir,
-        manifest.get("dependencies")?.get("adze")?,
-        Some("pure-rust"),
-    )?;
-    starter_features(
-        dir,
-        manifest.get("build-dependencies")?.get("adze-tool")?,
-        None,
-    )
+    forwards("pure-rust", "adze/pure-rust")
 }
 
 pub(super) fn features(dir: &Path, manifest: &Table) -> Finding {
-    if forwards_default(dir, manifest).is_some() {
-        passed(
-            "Manifest declares default → pure-rust → adze/pure-rust. Effective Cargo features were not resolved.",
-        )
-    } else {
-        problem(
+    if forwards_default(manifest).is_none() {
+        return problem(
             Status::Unknown,
             "The selected manifest does not establish the default pure-Rust starter profile",
-            "Check default → pure-rust → adze/pure-rust and the requested features in local adze and adze-tool manifests. Verify other profiles with Cargo.",
-        )
+            "Check default → pure-rust → adze/pure-rust in [features]. Verify other profiles with Cargo.",
+        );
     }
+    let Some(selected) = declarations(manifest) else {
+        return problem(
+            Status::Unknown,
+            "Could not confirm the selected manifest's feature names and references",
+            "Check [features] in Cargo.toml. Using dep:NAME hides the implicit NAME feature. To expose it again, define NAME = [\"dep:NAME\"].",
+        );
+    };
+    for (section, name) in [
+        ("dependencies", "adze"),
+        ("build-dependencies", "adze-tool"),
+    ] {
+        let dependency = manifest.get(section).and_then(|table| table.get(name));
+        if dependency
+            .and_then(|dep| starter_features(dir, dep, name, &selected))
+            .is_none()
+        {
+            return problem(
+                Status::Unknown,
+                format!("Could not confirm the starter features requested from {name}"),
+                format!(
+                    "Check {name} in [{section}] and [features]. For a local path, check its Cargo.toml for missing feature names and broken aliases."
+                ),
+            );
+        }
+    }
+    passed(
+        "Manifest declares default → pure-rust → adze/pure-rust. Effective Cargo features were not resolved.",
+    )
 }

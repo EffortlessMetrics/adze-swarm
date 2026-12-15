@@ -325,6 +325,33 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     assert_ne!(check(&json, "dependencies")["status"], "passed");
 }
 
+// Compare against Cargo outside doctor. A lockfile with matching versions can
+// remain intact when the next manifest edit invalidates a feature.
+fn assert_invalid_feature(dir: &Path, action: &str) {
+    let cargo = std::process::Command::new(env!("CARGO"))
+        .current_dir(dir)
+        .args(["metadata", "--offline", "--locked", "--format-version=1"])
+        .output()
+        .unwrap();
+    let reason = String::from_utf8_lossy(&cargo.stderr);
+    assert!(
+        !cargo.status.success() && reason.contains("feature"),
+        "{reason}"
+    );
+    let before = snapshot(dir);
+    let (json, output) = doctor_json(dir);
+    assert_eq!(output.status.code(), Some(2), "{json}");
+    assert_eq!(json["summary"], "incomplete");
+    assert_eq!(check(&json, "dependencies")["status"], "passed");
+    let features = check(&json, "features");
+    assert_eq!(features["status"], "unknown");
+    assert!(
+        features["next_action"].as_str().unwrap().contains(action),
+        "{json}"
+    );
+    assert_eq!(snapshot(dir), before);
+}
+
 #[test]
 fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
     let dir = tempfile::tempdir().unwrap();
@@ -378,7 +405,7 @@ fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
         assert_eq!(check(&json, "features")["status"], "unknown");
         assert_eq!(snapshot(dir.path()), before);
     }
-    fs::write(&runtime, original).unwrap();
+    fs::write(&runtime, &original).unwrap();
     // A supported optional dependency can combine explicit activation and
     // weak feature forwarding. Its prerelease is pinned by the requirement.
     let helper = dir.path().join("deps/helper");
@@ -402,6 +429,67 @@ fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
     let (json, output) = doctor_json(dir.path());
     assert!(output.status.success(), "{json}");
     assert_eq!(check(&json, "features")["status"], "passed");
+
+    // dep:helper anywhere in this manifest hides the implicit helper feature.
+    // A separate explicit feature of that name may expose it again.
+    for (invalid, action) in [
+        ("alias = ['dep:helper']\nsecond = ['helper']", "dep:NAME"),
+        ("helper = []", "[features]"),
+        ("'bad name' = []", "[features]"),
+        ("alias = ['adze/typo']", "adze in [dependencies]"),
+        (
+            "alias = ['adze-tool/typo']",
+            "adze-tool in [build-dependencies]",
+        ),
+    ] {
+        fs::write(&manifest, format!("{supported}{invalid}\n")).unwrap();
+        assert_invalid_feature(dir.path(), action);
+    }
+    fs::write(
+        &manifest,
+        format!("{supported}helper = ['dep:helper']\nalias = ['helper', 'helper?/extra']\n"),
+    )
+    .unwrap();
+    lock(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert!(output.status.success(), "{json}");
+
+    // Local declarations can contain chains and cycles. No feature expansion
+    // is needed to catch a dangling name in a chain.
+    fs::write(
+        &runtime,
+        original.replace(
+            "pure-rust = []",
+            "pure-rust = ['inner']\ninner = ['missing']",
+        ),
+    )
+    .unwrap();
+    assert_invalid_feature(dir.path(), "adze in [dependencies]");
+    fs::write(
+        &runtime,
+        original.replace(
+            "pure-rust = []",
+            "pure-rust = ['inner']\ninner = ['pure-rust']",
+        ),
+    )
+    .unwrap();
+    lock(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert!(output.status.success(), "{json}");
+
+    // An optional dependency without dep: can itself declare the requested
+    // local feature, even without a [features] table.
+    fs::write(
+        &runtime,
+        original.replace(
+            "[features]\npure-rust = []",
+            "[dependencies]\npure-rust = { path = '../helper', package = 'helper', optional = true }",
+        ),
+    )
+    .unwrap();
+    lock(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert!(output.status.success(), "{json}");
 }
 
 #[test]

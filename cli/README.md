@@ -59,6 +59,14 @@ resolution, building or lockfile repair takes place.
 The checks do not establish registry availability, transitive resolution,
 effective compiler flags or parser correctness.
 
+If the features row is incomplete, check aliases in `[features]` and any
+features forwarded to a local `adze` or `adze-tool`. For example, using
+`dep:helper` anywhere in a manifest removes Cargo's automatic `helper`
+feature for that optional dependency. To keep `helper` available to other
+features, define `helper = ["dep:helper"]` in the same `[features]` table.
+Doctor checks these declarations locally. Cargo still validates the full
+feature graph and Unicode identifiers.
+
 Both output formats use exit code 0 for passed checks, 1 for a known
 setup blocker and 2 for incomplete checks or an internal error. Follow the
 next action on each unsuccessful row. Use `--format json` for the
