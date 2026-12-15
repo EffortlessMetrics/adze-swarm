@@ -67,7 +67,7 @@ live at the repository root and under [`docs/`](./docs/).
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | How to contribute |
 | [QUICK_REFERENCE.md](./QUICK_REFERENCE.md) | Everyday development commands |
 | [docs/DEVELOPER_GUIDE.md](./docs/DEVELOPER_GUIDE.md) | Internal developer setup |
-| [docs/how-to/use-playground.md](./docs/how-to/use-playground.md) | Interactive grammar playground — **planned, not yet implemented**; use the local setup above for now |
+| [docs/how-to/use-playground.md](./docs/how-to/use-playground.md) | Explore arithmetic trees and diagnostics in the experimental local playground |
 
 ### Status and Planning
 | Document | Purpose |

@@ -23,7 +23,7 @@ starter to build a parser and see the Rust value it returns.
 - [**Incremental Parsing**](./how-to/incremental-parsing.md): Experimental API and full-reparse fallback.
 - [**Optimizing Performance**](./how-to/optimize-performance.md) - SIMD, GLR tuning, and profiling your parser.
 - [**LSP Generation**](./how-to/generate-lsp.md) - Generating a Language Server for your grammar.
-- [**Using the Playground**](./how-to/use-playground.md) - Developing grammars interactively in the browser.
+- [**Using the Playground**](./how-to/use-playground.md) - Inspect a generated arithmetic parser in your browser or terminal.
 - [**Visualizing GLR**](./how-to/visualize-glr.md) - Inspecting conflict reports and DOT automaton graphs.
 - [**Querying with Metadata**](./how-to/query-with-metadata.md) - Using symbol metadata in Tree-sitter queries.
 - [**C++ Templates Cookbook**](./how-to/cookbook-cpp-templates.md) - Best practices for parsing complex C++ constructs.

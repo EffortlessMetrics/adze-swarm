@@ -633,7 +633,7 @@ owner = "core/playground"
 surface = "demo"
 classification = "production"
 reason = "Interactive grammar playground."
-covered_by = ["cargo build -p playground"]
+covered_by = ["cargo test --locked -p adze-playground", "manual browser review"]
 
 # Misc
 [[allow]]
