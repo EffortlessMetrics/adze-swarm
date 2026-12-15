@@ -6,10 +6,12 @@ It makes no assumption about which versions are available on crates.io.
 
 ## 1. Save a working baseline
 
-Run `cargo test --locked` in your application and save the output. Keep a copy of
-`Cargo.toml` and `Cargo.lock`, plus the Git revision of your current Adze
-checkout. If your application has no lockfile, run `cargo test` first to create
-one. Include a valid expression with a known result and a syntax error with a
+If your application has no lockfile, run `cargo test` to create one. Run
+`cargo test --locked` in your application and keep the output. Save
+`Cargo.toml`, `Cargo.lock` and the Git revision of your current Adze checkout.
+If you inherit dependencies, save the workspace `Cargo.toml` too.
+
+Include a valid expression with a known result and a syntax error with a
 known location. Check your hand-written `Extract` implementations too.
 
 ## 2. Change only the dependencies
@@ -51,8 +53,8 @@ fails, keep its first error and check for mixed dependency sources before
 changing your grammar. Generating a new starter would replace the code you
 need to test.
 
-**Rollback** by restoring both saved files and the prior Adze source revision,
-then running `cargo test --locked` again.
+**Rollback** by restoring the saved manifests, lockfile and prior Adze source
+revision, then running `cargo test --locked` again.
 
 ## 3. Reproduce the checked example
 
@@ -73,9 +75,15 @@ cargo test --locked -p xtask --test consumer_upgrade -- --ignored --exact preser
 ```
 
 The test builds two private copies with the same consumer files and relative
-paths. Each uses its own Adze sources and workspace lockfile, without the
-checkout's local Cargo patch or warning suppression. The pure-Rust application
-prints the following on both runs.
+paths. Each uses its own Adze sources, workspace manifest and lockfile, without
+the checkout's local Cargo patch or warning suppression.
+
+The unchanged consumer manifest inherits its `serde_json` dev-dependency from
+the workspace. In the pinned example, `174f9dfb` declared `1.0` and locked
+`1.0.149`. At `1267c17c`, the workspace declared `1.0.157` and locked
+`1.0.157`. Both enabled `preserve_order`.
+
+The pure-Rust application prints the following on both runs.
 
 ```text
 input: 1 + 2 * 3
