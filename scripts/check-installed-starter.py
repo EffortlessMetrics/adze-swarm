@@ -172,6 +172,44 @@ def check_packages(vendor, candidate, version):
     return packages
 
 
+def expected_cli_document(source, stdout):
+    """Check the parser compiled by adze parse, separate from the starter example."""
+    def expression(node):
+        if node["flags"]["terminal"]:
+            return node["text"]
+        children = [expression(edge["node"]) for edge in node["children"]
+                    if not edge["node"]["flags"]["extra"]]
+        if node["kind"] in ("source_file", "Expr"):
+            require(len(children) == 1, "expected one expression")
+            return children[0]
+        return (node["kind"], *children)
+
+    invalid = source == "1 + @"
+    size = len(source.encode("utf-8"))
+    try:
+        doc = json.loads(stdout.decode("utf-8"))
+        root = doc["tree"]["root"]
+        require(doc["schema"] == "adze.document.v1" and doc["language"]["name"] == "calc"
+                and doc["source"]["byte_len"] == size and root["kind"] == "source_file"
+                and root["range"]["start_byte"] == 0 and root["range"]["end_byte"] == size
+                and root["flags"]["has_error"] is invalid,
+                "wrong CLI document, language or source extent")
+        require(isinstance(doc["diagnostics"], list), "expected a CLI diagnostics list")
+        errors = [(d["found"], d["expected"], d["start_byte"], d["end_byte"]) for d in doc["diagnostics"]]
+        expected = [("@", ["number"], 4, 5), ("end of input", ["number"], 5, 5)] if invalid else []
+        require(errors == expected and doc["metadata"]["error_count"] == len(expected)
+                and doc["metadata"]["outcome"] == ("failed" if invalid else "complete"),
+                f"unexpected CLI outcome or diagnostics for {source!r}")
+        if not invalid:
+            tree = {
+                "1 + 2 * 3": ("Expr_Add", "1", "+", ("Expr_Mul", "2", "*", "3")),
+                "9 ~ 2": ("Expr_Sub", "9", "~", "2"),
+            }
+            require(expression(root) == tree[source], f"unexpected CLI tree for {source!r}")
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"incomplete CLI document for {source!r}: {error}") from error
+
+
 def run(args):
     vendor = args.vendor.resolve(strict=True)
     out = args.output.resolve()
@@ -235,6 +273,14 @@ def run(args):
                                status=1 if expected is None else 0)
         expected_parse(source, stdout, stderr, expected)
 
+    def cli_parse(label, source):
+        sample = out / f"{label}.txt"
+        sample.write_bytes(source.encode("utf-8"))
+        files[sample] = sample.read_bytes()
+        stdout, _ = command(label, [str(binary), "parse", "src/grammar.rs", str(sample),
+                                    "--output", "document-json"])
+        expected_cli_document(source, stdout)
+
     for program in ("rustc", "cargo"):
         identity, _ = command(program, [program, "-vV"], cwd=out)
         require(identity.startswith(f"{program} {toolchain} ".encode()), f"unexpected {program}")
@@ -267,6 +313,8 @@ def run(args):
     tests("generated", "parse", GENERATED)
     parse("precedence", "1 + 2 * 3", PRECEDENCE)
     parse("invalid", "1 + @", None)
+    cli_parse("cli-precedence", "1 + 2 * 3")
+    cli_parse("cli-invalid", "1 + @")
     test = project / "tests/consumer.rs"
     with test.open("xb") as stream:
         stream.write(FIXTURE.read_bytes())
@@ -289,6 +337,7 @@ def run(args):
             parse("alias-before", "9 ~ 2", None)
         else:
             parse("alias-after", "9 ~ 2", SUBTRACTION)
+            cli_parse("cli-alias-after", "9 ~ 2")
             parse("subtraction-after", "9 - 2", SUBTRACTION)
     tests("regression", "parse", GENERATED)
     tests("public-api-after", "consumer", CONSUMER)

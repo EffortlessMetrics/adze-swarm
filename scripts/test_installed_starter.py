@@ -1,5 +1,6 @@
 """Fast refusal controls for the local starter rehearsal. No build or install."""
 
+import json
 import runpy
 import tempfile
 import unittest
@@ -9,6 +10,44 @@ proof = runpy.run_path(str(Path(__file__).with_name("check-installed-starter.py"
 
 
 class StarterTests(unittest.TestCase):
+    def test_installed_cli_requires_a_complete_document_or_both_diagnostics(self):
+        def node(kind, *children, text=None, extra=False):
+            return {"kind": kind, "text": text, "children": [{"node": child} for child in children],
+                    "flags": {"extra": extra, "terminal": text is not None, "has_error": False}}
+
+        def token(text):
+            return node("token", text=text)
+
+        def check(source):
+            proof["expected_cli_document"](source, json.dumps(document).encode())
+
+        sub = node("Expr_Sub", token("9"), node("space", text=" ", extra=True), token("~"), token("2"))
+        root = node("source_file", node("Expr", sub))
+        root["range"] = {"start_byte": 0, "end_byte": 5}
+        document = {"schema": "adze.document.v1", "language": {"name": "calc"},
+                    "source": {"byte_len": 5}, "metadata": {"outcome": "complete", "error_count": 0},
+                    "diagnostics": [], "tree": {"root": root}}
+        check("9 ~ 2")
+        for key, wrong in [("schema", "adze.tree.v1"), ("language", {"name": "other"}),
+                           ("source", {"byte_len": 0}), ("diagnostics", [{}]), ("diagnostics", {}),
+                           ("tree", {})]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                proof["expected_cli_document"]("9 ~ 2", json.dumps({**document, key: wrong}).encode())
+        sub["kind"] = "Expr_Add"
+        with self.assertRaises(ValueError):
+            check("9 ~ 2")
+        root["flags"]["has_error"] = True
+        document["metadata"] = {"outcome": "failed", "error_count": 2}
+        first = {"found": "@", "expected": ["number"], "start_byte": 4, "end_byte": 5}
+        last = {**first, "found": "end of input", "start_byte": 5}
+        document["diagnostics"] = [first, last]
+        check("1 + @")
+        for errors in [[first], [last, first], [first, first], [first, last, last],
+                       [{**first, "start_byte": 3}, last], [first, {**last, "expected": []}]]:
+            with self.subTest(errors=errors), self.assertRaises(ValueError):
+                document["diagnostics"] = errors
+                check("1 + @")
+
     def test_only_three_exact_generated_passes_count(self):
         tests = proof["GENERATED"]
         lines = ["running 3 tests", *(f"test {name} ... ok" for name in reversed(tests)),
