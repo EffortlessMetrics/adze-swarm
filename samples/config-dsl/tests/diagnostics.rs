@@ -82,6 +82,91 @@ fn grouped_offsets_are_bytes_and_underline_counts_characters() {
 }
 
 #[test]
+fn grouped_excerpts_keep_lone_cr_on_the_same_document_line() {
+    for (separator, context, position) in [
+        ("\r", r"retries=3;\rtargets=[api];", "1:26"),
+        ("\r\t", r"retries=3;\r\ttargets=[api];", "1:27"),
+        ("\r\n", "targets=[api];", "2:15"),
+        ("\n", "targets=[api];", "2:15"),
+    ] {
+        let prefix = format!("retries=3;{separator}targets=[api];");
+        let source = format!("{prefix}backoff=7;\r\n");
+        let stderr = reject(&source);
+        let mut lines = stderr.lines();
+        let start = prefix.len();
+        let end = start + "backoff=7;".len();
+        let heading = lines.next().expect("grouped diagnostic");
+        assert!(
+            heading.ends_with(&format!("at {position} (bytes {start}..{end})")),
+            "{stderr:?}"
+        );
+        assert_eq!(
+            lines.next().expect("source line"),
+            format!("{context}backoff=7;")
+        );
+        assert_eq!(
+            lines.next().expect("marker"),
+            format!("{}^^^^^^^^^^", " ".repeat(context.width()))
+        );
+        assert_eq!(lines.next(), None);
+    }
+}
+
+#[test]
+fn combining_marks_use_the_previous_cell_but_eof_uses_the_insertion_point() {
+    for separator in ["", "\r", "\r\n"] {
+        let prefix = format!("retries=3;targets=[api];{separator}");
+        for suffix in ["\u{301}", "\u{301}\u{300}", "timeout="] {
+            let stderr = reject(&format!("{prefix}{suffix}"));
+            let mut lines = stderr.lines();
+            let heading = lines.next().expect("diagnostic");
+            let excerpt = lines.next().expect("source line");
+            let marker = lines.next().expect("marker");
+            let column = if suffix == "timeout=" {
+                assert!(heading.contains("unexpected end of input"), "{stderr:?}");
+                excerpt.width()
+            } else {
+                assert!(excerpt.ends_with(suffix), "{stderr:?}");
+                excerpt.width().saturating_sub(1)
+            };
+            assert_eq!(marker, format!("{}^", " ".repeat(column)), "{stderr:?}");
+        }
+    }
+}
+
+#[test]
+fn lone_cr_cannot_bypass_the_conversion_excerpt_limit() {
+    let padding = " ".repeat(4096);
+    for (source, range) in [
+        (
+            format!("{padding}\rretries=65536;targets=[api];"),
+            "4105..4110",
+        ),
+        (format!("retries=65536;targets=[api];\r{padding}"), "8..13"),
+    ] {
+        let stderr = reject(&source);
+        assert!(stderr.len() < 600, "{} bytes on stderr", stderr.len());
+        let mut lines = stderr.lines();
+        let heading = lines.next().expect("conversion diagnostic");
+        assert!(
+            heading.contains("leaf conversion failed") && heading.contains(range),
+            "{stderr}"
+        );
+        let excerpt = lines.next().expect("source line");
+        assert!(
+            excerpt.contains(r"\r") && excerpt.contains('…'),
+            "{stderr:?}"
+        );
+        let prefix = excerpt.split_once("65536").expect("visible operand").0;
+        assert_eq!(
+            lines.next().expect("marker"),
+            format!("{}^^^^^", " ".repeat(prefix.width()))
+        );
+        assert!(stderr.contains("rerun adze-config-dsl"), "{stderr}");
+    }
+}
+
+#[test]
 fn unrelated_failures_keep_the_native_diagnostics_in_order() {
     for source in [
         "retries=3;targets=[api][];",

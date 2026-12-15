@@ -79,14 +79,16 @@ fn report_group(source: &str, group: &[ParseError]) -> bool {
     let first = &group[0];
     let start = first.start;
     let end = group[group.len() - 1].end;
-    let before = source
-        .get(..start)
-        .and_then(|s| s.rsplit(['\r', '\n']).next())
-        .unwrap_or_default();
-    let after = source
-        .get(start..)
-        .and_then(|s| s.split(['\r', '\n']).next())
-        .unwrap_or_default();
+    // Count the same line as the runtime before choosing the bounded path.
+    // A lone CR is visible text, including when it precedes a long suffix.
+    let (before, after) = source.split_at_checked(start).unwrap_or_default();
+    let before = before.rsplit('\n').next().unwrap_or_default();
+    let before = if after.starts_with('\n') {
+        before.strip_suffix('\r').unwrap_or(before)
+    } else {
+        before
+    };
+    let after = after.lines().next().unwrap_or_default();
     if group.len() == 1
         && before.len() + after.len() <= WIDTH
         && before
@@ -136,10 +138,17 @@ fn report_group(source: &str, group: &[ParseError]) -> bool {
 
     let left = if prefix_len < before.len() { "…" } else { "" };
     let right = if rest_len < after.len() { "…" } else { "" };
-    let indent = " ".repeat(left.width() + prefix.width());
     let visible = text.get(..rest_len.min(text.len())).unwrap_or_default();
     let (marked, _) = fragment(visible, WIDTH, Fragment::After);
-    let marker = "^".repeat(marked.width().max(1));
+    let width = marked.width();
+    let mut column = left.width() + prefix.width();
+    // A combining mark occupies the preceding cell. An EOF insertion
+    // has no source text and stays just after the last visible cell.
+    if !marked.is_empty() && width == 0 {
+        column = column.saturating_sub(1);
+    }
+    let indent = " ".repeat(column);
+    let marker = "^".repeat(width.max(1));
     eprintln!("{left}{prefix}{rest}{right}\n{indent}{marker}");
     long
 }

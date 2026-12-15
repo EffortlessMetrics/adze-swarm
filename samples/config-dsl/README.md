@@ -43,6 +43,12 @@ The digits match the grammar, but `65536` exceeds `u16`. The numeric leaves use
 writes the diagnostic to standard error, leaves standard output empty and
 exits with code 1. Usage and file errors exit with code 2.
 
+The heading gives a one-based line and byte column, followed by a
+zero-based byte range with an exclusive end. LF and CRLF start a new
+line. A lone carriage return stays on the same line and appears as
+`\r` in the excerpt. An ellipsis marks clipped text. The reported byte
+range still refers to the complete input.
+
 ## Extend, break, and repair the grammar
 
 Run this test explicitly from the repository root. The ordinary test command

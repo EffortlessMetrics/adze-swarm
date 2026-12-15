@@ -1843,7 +1843,8 @@ pub mod errors {
 
     /// One-indexed source position for a parse diagnostic.
     ///
-    /// The column is byte-oriented so it matches the parser's byte offsets.
+    /// Columns count bytes. Only LF starts a new line, matching document
+    /// points. A lone CR occupies one byte on the current line.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct SourcePosition {
         /// Byte offset in the original source.
@@ -1859,11 +1860,11 @@ pub mod errors {
         #[must_use]
         pub fn from_byte_offset(source: &[u8], byte: usize) -> Self {
             let byte = byte.min(source.len());
-            let line_col = crate::linecol::LineCol::at_position(source, byte);
+            let (row, column) = crate::linecol::document_point_at(source, byte);
             Self {
                 byte,
-                line: line_col.line + 1,
-                column: line_col.column(byte) + 1,
+                line: row + 1,
+                column: column + 1,
             }
         }
     }
