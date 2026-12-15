@@ -259,6 +259,17 @@ Static parsing currently builds a temporary runner through Cargo on every
 invocation. Changing the input always parses fresh. Progress messages go to
 stderr; document output owns stdout.
 
+If the temporary parser fails to build, check the reported grammar file
+with `adze check src/grammar.rs`. For example, an undefined operand in
+the starter's addition rule should name both the missing symbol and
+`Expr_Add`. Correct the type in `src/grammar.rs` and repeat the parse.
+
+A missing package in offline mode needs a different fix. Cargo resolves
+the temporary parser separately from the starter. Include `adze` with the
+`serialization` and `glr` features, `adze-tool` as a build dependency and
+`serde_json` with `raw_value` when preparing your cache or vendor directory.
+A successful `cargo test` in the starter only covers its own dependencies.
+
 Direct cached-executable reuse is disabled while issue #1067 establishes
 complete build-input custody. The generated runner currently depends on
 mutable workspace packages or floating registry requirements, and a grammar

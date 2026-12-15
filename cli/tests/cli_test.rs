@@ -1509,6 +1509,44 @@ fn test_parse_init_starter_grammar_addition_succeeds() {
 }
 
 #[test]
+fn test_parse_runner_names_the_missing_grammar_symbol() {
+    let temp = tempfile::tempdir().unwrap();
+    cargo_bin_cmd!("adze")
+        .current_dir(temp.path())
+        .args(["init", "calc"])
+        .assert()
+        .success();
+    let project = temp.path().join("calc");
+    let grammar = project.join("src/grammar.rs");
+    let source = std::fs::read_to_string(&grammar).unwrap();
+    let broken = source.replacen("Box<Expr>", "Box<MissingOperand>", 1);
+    assert_ne!(source, broken);
+    std::fs::write(&grammar, &broken).unwrap();
+    std::fs::write(project.join("input.txt"), "1 + 2").unwrap();
+
+    cargo_bin_cmd!("adze")
+        .current_dir(&project)
+        .env("CARGO_TERM_COLOR", "always")
+        .args([
+            "parse",
+            "src/grammar.rs",
+            "input.txt",
+            "--output",
+            "document-json",
+        ])
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("grammar.rs"))
+        .stderr(predicate::str::contains("MissingOperand"))
+        .stderr(predicate::str::contains("Expr_Add"))
+        .stderr(predicate::str::contains("adze check"))
+        .stderr(predicate::str::contains("adze-cli-parse-runner-").not())
+        .stderr(predicate::str::contains("panicked").not());
+    assert_eq!(std::fs::read_to_string(grammar).unwrap(), broken);
+}
+
+#[test]
 fn test_parse_runner_failure_surfaces_root_cause_without_warning_noise() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project_name = "parsebroken";
