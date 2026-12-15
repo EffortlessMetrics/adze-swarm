@@ -105,6 +105,7 @@ fn copy_tree(from: &Path, to: &Path) {
 enum Journey {
     Complete,
     OtherInstallRoot,
+    CallerInitDirectory,
     OtherCargo,
     OtherProject,
     OtherPostflight,
@@ -614,6 +615,11 @@ fn build(dir: &Path, journey: Journey) {
 
     let binary = install_root.join(format!("bin/{BIN}{}", std::env::consts::EXE_SUFFIX));
     let starter_parent = dir.join("starter-parent");
+    let init_cwd = if journey == Journey::CallerInitDirectory {
+        dir.join("checkout")
+    } else {
+        starter_parent.clone()
+    };
     let init = command_record(
         &mut journal(&root.join("init")),
         "installed-cli-init",
@@ -624,7 +630,7 @@ fn build(dir: &Path, journey: Journey) {
             "--output",
             starter_parent.display().to_string().as_str(),
         ],
-        &dir.join("checkout").display().to_string(),
+        &init_cwd.display().to_string(),
         0,
         [b"", b"\xffinit"],
     );
@@ -1056,6 +1062,7 @@ fn test_whole_run_rejects_a_different_executable_project_or_starter_result() {
     let mut accepted = Vec::new();
     for (journey, reason) in [
         (Journey::OtherInstallRoot, "installed binary path"),
+        (Journey::CallerInitDirectory, "init working directory"),
         (Journey::OtherCargo, "Cargo program"),
         (Journey::OtherProject, "working directory"),
         (Journey::OtherPostflight, "working directory"),

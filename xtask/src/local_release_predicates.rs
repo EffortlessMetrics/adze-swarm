@@ -1554,12 +1554,12 @@ fn compiler_image_matches_installed(ctx: &Scope<'_>) -> Result<Vec<String>> {
 // The init argument is the canonical parent. On Windows the live starter
 // can use its verified plain spelling. The temporary project is gone when
 // a retained receipt is re-read, so compare the two recorded spellings.
-fn same_starter_project(project: &Path, cwd: &Path) -> bool {
-    if project == cwd {
+fn same_starter_directory(expected: &Path, cwd: &Path) -> bool {
+    if expected == cwd {
         return true;
     }
     #[cfg(windows)]
-    if let Some(candidate) = project
+    if let Some(candidate) = expected
         .to_str()
         .and_then(crate::local_release_command::plain_windows_candidate)
     {
@@ -1620,6 +1620,9 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     {
         bail!("init argv is not the recorded installed-CLI invocation");
     }
+    if !same_starter_directory(Path::new(parent), init.cwd()?) {
+        bail!("init working directory is not the recorded starter parent");
+    }
     let project = Path::new(parent).join(project_name);
     evidence.push("init/commands/00000001/intent.json".to_string());
     evidence.push("init/commands/00000001/completion.json".to_string());
@@ -1653,7 +1656,7 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         if step.program()? != cargo {
             bail!("starter command `{name}` used a different Cargo program");
         }
-        if !same_starter_project(&project, step.cwd()?) {
+        if !same_starter_directory(&project, step.cwd()?) {
             bail!("starter command `{name}` used a different working directory");
         }
         let arguments = step.arguments()?;
@@ -1688,7 +1691,7 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if resolution_step.program()? != cargo {
         bail!("starter resolution used a different Cargo program");
     }
-    if !same_starter_project(&project, resolution_step.cwd()?) {
+    if !same_starter_directory(&project, resolution_step.cwd()?) {
         bail!("starter resolution used a different working directory");
     }
     if resolution_step.arguments()? != ["metadata", "--locked", "--format-version", "1"] {

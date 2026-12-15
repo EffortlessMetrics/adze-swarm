@@ -645,9 +645,8 @@ impl IsolatedRegistry {
         let journal = self.command_journal("init")?;
         let (status, init) = match journal {
             Some((artifact_root, mut journal)) => {
-                // The unjournaled path inherits the process cwd; record that
-                // effective cwd instead of moving execution to the parent.
-                let cwd = std::env::current_dir().context("binding init command cwd")?;
+                // Start the user journey in the owned parent, outside the checkout
+                // and its .cargo configuration, before the starter exists.
                 let request = ReleaseCommand::new(
                     "installed-cli-init".into(),
                     adze_binary.as_os_str().to_owned(),
@@ -657,7 +656,7 @@ impl IsolatedRegistry {
                         OsString::from("--output"),
                         parent_path.as_os_str().to_owned(),
                     ],
-                    cwd,
+                    parent_path.clone(),
                     vec![EnvironmentChange::Set {
                         name: "CARGO_HOME".into(),
                         value: self.cargo_home.path().as_os_str().to_owned(),
@@ -676,6 +675,7 @@ impl IsolatedRegistry {
             }
             None => (
                 Command::new(adze_binary)
+                    .current_dir(&parent_path)
                     .args(["init", project_name, "--output"])
                     .arg(&parent_path)
                     .env("CARGO_HOME", self.cargo_home.path())
@@ -2507,6 +2507,8 @@ script = b"""#!/bin/sh
 set -eu
 test "$1" = init
 test "$3" = --output
+pwd -P
+printf '%s\\n' "$CARGO_HOME"
 mkdir "$4/$2"
 printf '[package]\nname = "calc"\nversion = "0.1.0"\n' > "$4/$2/Cargo.toml"
 """
@@ -2728,7 +2730,7 @@ binary.write_text('installed fixture')
         let evidence_root = evidence.path().join("retained");
         let (mut registry, install) =
             fixture_installed_image_journey(workspace.path(), &evidence_root, false);
-        registry
+        let starter = registry
             .init_starter_project(&install, workspace.path(), "calc")
             .unwrap();
         let entry = evidence_root.join("init/commands/00000001");
@@ -2737,12 +2739,25 @@ binary.write_text('installed fixture')
         let completion: Value =
             serde_json::from_slice(&fs::read(entry.join("completion.json")).unwrap()).unwrap();
         assert_eq!(intent["request"]["name"], "installed-cli-init");
-        // The pre-journal init inherited the process cwd (no explicit
-        // current_dir); journaling must record that effective cwd, not
-        // silently move execution into the starter output parent.
+        // Verify the actual process location and Cargo home, independently of
+        // the request record. Init must not inherit the caller's checkout.
+        let parent = starter.project_dir.parent().unwrap();
+        assert!(!parent.starts_with(workspace.path()));
+        assert_ne!(parent, std::env::current_dir().unwrap());
+        assert_eq!(
+            fs::read_to_string(entry.join("stdout.bin")).unwrap(),
+            format!(
+                "{}\n{}\n",
+                parent.display(),
+                registry.cargo_home.path().display()
+            ),
+        );
         assert_eq!(
             intent["request"]["cwd"]["display"],
-            std::env::current_dir().unwrap().to_str().unwrap(),
+            parent.to_str().unwrap()
+        );
+        assert_eq!(
+            intent["request"]["cwd"], intent["request"]["arguments"][3],
             "{intent}"
         );
         assert_eq!(intent["package_first_qualified"], false);
