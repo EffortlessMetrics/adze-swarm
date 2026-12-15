@@ -17,6 +17,7 @@ starter to build a parser and see the Rust value it returns.
 ## 🛠️ How-to Guides
 *Task-oriented: step-by-step guides to solve specific problems.*
 
+- [**Upgrade an existing parser**](./how-to/upgrade-a-parser.md) - Change both dependencies, check the same application and roll back if needed.
 - [**Handling Precedence**](./how-to/handle-precedence.md) - How to resolve operator ambiguity and associativity.
 - [**External Scanners**](./how-to/external-scanners.md) - Integrating custom Rust/C logic for indentation and complex tokens.
 - [**Testing Grammars**](./how-to/test-grammars.md) - Using unit tests, snapshots, and golden tests.

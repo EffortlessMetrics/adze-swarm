@@ -268,6 +268,34 @@ class WorkflowWiring(unittest.TestCase):
                         self.assertEqual("true", result["run_stable"])
                         self.assertEqual(f"stable_surface:{path}", result["reason"])
 
+    def test_preserved_upgrade_is_selected_for_its_own_merge_group(self) -> None:
+        for path in ("xtask/tests/consumer_upgrade.rs", "docs/how-to/upgrade-a-parser.md"):
+            for change in ("modify", "delete", "rename"):
+                result = self._product_path_selection(path, change=change)
+                self.assertEqual("true", result["run_stable"])
+                self.assertEqual("true", result["run_upgrade"])
+            admission = self._product_path_selection(path, event="pull_request")
+            self.assertNotEqual("true", admission.get("run_upgrade"))
+        ordinary = self._product_path_selection("runtime/src/lib.rs")
+        self.assertEqual("true", ordinary["run_stable"])
+        self.assertNotEqual("true", ordinary.get("run_upgrade"))
+
+    def test_preserved_upgrade_runs_same_fixture_on_both_hosts(self) -> None:
+        import re
+
+        path = ".github/workflows/product-proof.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        source = (ROOT / "xtask/tests/consumer_upgrade.rs").read_text(encoding="utf-8")
+        prior = re.search(r'const PRIOR: &str = "([0-9a-f]{40})";', source).group(1)
+        self.assertIn(f"UPGRADE_BASE: {prior}", workflow)
+        self.assertIn("run_upgrade: ${{ steps.detect.outputs.run_upgrade }}", workflow)
+        for job in ("ci-product-stable", "ci-product-windows"):
+            block = self._job_block(path, job)
+            self.assertIn("if: needs.detect-stable-product-paths.outputs.run_upgrade == 'true'", block)
+            self.assertIn("ADZE_UPGRADE_HEAD: ${{ github.sha }}", block)
+            self.assertIn("--test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade", block)
+            self.assertIn("${{ runner.temp }}/consumer-upgrade/attempt-*", block)
+
     def test_static_runner_contract_inputs_select_product_qualification(self) -> None:
         paths = (
             "cli/Cargo.toml",
@@ -801,7 +829,13 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(16, len(commands))
+        self.assertEqual(17, len(commands))
+        self.assertEqual(
+            'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
+            "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
+            "--test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade --format pretty --nocapture",
+            commands[14],
+        )
         targets = [
             "--test runner_windows_process_contract -- --nocapture",
             "--test runner_windows_output_contract -- --nocapture",
