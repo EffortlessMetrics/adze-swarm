@@ -626,6 +626,13 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if pstr(&verified, "/external_root_archive_sha256")? != root_checksum {
         bail!("verified install-lock resolution does not bind the served install-root archive");
     }
+    // Cargo may retain [[patch.unused]] for the release packages that
+    // packaging offered but the CLI did not use. They are never lock rows.
+    let unused = ordered
+        .iter()
+        .map(String::as_str)
+        .filter(|&name| name != install_root && !expected.contains_key(name))
+        .collect();
     verify_lock_rows(
         std::str::from_utf8(&served_lock).context("served lock is not UTF-8 TOML")?,
         install_root,
@@ -633,6 +640,7 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         version,
         index,
         &expected,
+        &unused,
     )?;
     verify_locked_metadata(
         &metadata_bytes,
@@ -754,15 +762,31 @@ fn verify_lock_rows(
     version: &str,
     registry: &str,
     expected: &BTreeMap<String, String>,
+    unused: &BTreeSet<&str>,
 ) -> Result<()> {
     let lock: Lock = toml::from_str(text).context("parsing served Cargo lock")?;
-    if lock.version != 4 || lock.patch.is_some() {
-        bail!("served lock is unsupported or patched");
+    if lock.version != 4 {
+        bail!("unsupported served lock version");
+    }
+    if let Some(patch) = &lock.patch {
+        let mut remaining = unused.clone();
+        if patch.unused.is_empty()
+            || patch
+                .unused
+                .iter()
+                .any(|row| row.version != version || !remaining.remove(row.name.as_str()))
+            || !remaining.is_empty()
+        {
+            bail!("unexpected unused patch entries in the served lock");
+        }
     }
     let mut seen = BTreeSet::new();
     let mut selected = BTreeSet::new();
     let mut has_root = false;
     for row in &lock.package {
+        if unused.contains(row.name.as_str()) {
+            bail!("starter-only package {} appears in the CLI lock", row.name);
+        }
         if !seen.insert((
             row.name.as_str(),
             row.version.as_str(),
@@ -830,7 +854,20 @@ struct FileIdentity {
 struct Lock {
     version: u32,
     package: Vec<LockRow>,
-    patch: Option<toml::Value>,
+    patch: Option<UnusedPatches>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnusedPatches {
+    unused: Vec<UnusedPatch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnusedPatch {
+    name: String,
+    version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1684,6 +1721,7 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         version,
         ctx.install_index()?,
         &expected_dependencies,
+        &BTreeSet::new(),
     )?;
     // Third-party rows may legitimately come from crates.io; the selected
     // release rows must never do so.

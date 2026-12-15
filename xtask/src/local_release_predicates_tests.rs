@@ -322,7 +322,7 @@ fn build(dir: &Path, journey: Journey) {
     }
 
     let cli = stage.join("demo-cli-0.10.0");
-    let original_lock = "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\n";
+    let original_lock = "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\n\n[[patch.unused]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\n";
     write(
         &cli.join("Cargo.toml"),
         "[package]\nname = \"demo-cli\"\nversion = \"0.10.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-dep = \"0.10.0\"\n",
@@ -337,7 +337,7 @@ fn build(dir: &Path, journey: Journey) {
     );
 
     let served_lock = format!(
-        "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n"
+        "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n\n[[patch.unused]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\n"
     );
     let served_cli = served_stage.join("demo-cli-0.10.0");
     write(
@@ -1654,8 +1654,32 @@ fn test_verify_lock_rows_refuses_unpinned_dependencies() {
         "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{}\"\n",
         "a".repeat(64)
     );
-    verify_lock_rows(&good, "demo-cli", VERSION, VERSION, INDEX, &expected).expect("valid rows");
+    let unused = BTreeSet::from(["demo-runtime"]);
+    let verify = |lock: &str, allowed: &BTreeSet<&str>| {
+        verify_lock_rows(
+            lock, "demo-cli", VERSION, VERSION, INDEX, &expected, allowed,
+        )
+    };
+    verify(&good, &unused).expect("valid rows without unused patches");
+    let row = "\n[[patch.unused]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\n";
+    let recorded = format!("{good}{row}");
+    verify(&recorded, &unused).expect("exact unused starter-only entry");
+    assert!(
+        verify(&recorded, &BTreeSet::new()).is_err(),
+        "starter patch"
+    );
+    let missing = BTreeSet::from(["demo-runtime", "another"]);
+    assert!(verify(&recorded, &missing).is_err(), "partial unused set");
     for broken in [
+        format!("{good}\n[patch]\n"),
+        format!("{good}\n[patch.crates-io]\nother = {{ path = \"local\" }}\n"),
+        format!("{recorded}path = \"local\"\n"),
+        format!("{recorded}source = \"{INDEX}\"\n"),
+        format!("{recorded}{row}"),
+        recorded.replace("demo-runtime", "demo-cli"),
+        recorded.replace("demo-runtime", "demo-dep"),
+        recorded.replace("demo-runtime", "unlisted"),
+        format!("{good}{}", row.replace(VERSION, "0.11.0")),
         good.replace(
             INDEX,
             "registry+https://github.com/rust-lang/crates.io-index",
@@ -1668,10 +1692,7 @@ fn test_verify_lock_rows_refuses_unpinned_dependencies() {
         format!("{good}\n[[package]]\nname = \"local\"\nversion = \"1.0.0\"\n"),
         good.replace("version = 4", "version = 3"),
     ] {
-        assert!(
-            verify_lock_rows(&broken, "demo-cli", VERSION, VERSION, INDEX, &expected).is_err(),
-            "accepted {broken}"
-        );
+        assert!(verify(&broken, &unused).is_err(), "accepted {broken}");
     }
 }
 
