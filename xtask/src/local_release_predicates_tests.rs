@@ -143,7 +143,11 @@ impl Fixture {
 
     fn derive(&self) -> Qualification {
         let graph = graph();
-        derive(&self.root, Some(&graph), VERSION)
+        if self.provenance.get("qualification").is_some() {
+            derive(&self.root, Some(&graph), VERSION)
+        } else {
+            derive_initial(&self.root, Some(&graph), VERSION)
+        }
     }
 
     fn starter_predicate(&self) -> Result<Vec<String>> {
@@ -1733,9 +1737,48 @@ fn test_declared_aggregate_without_derivation_refuses() {
     fixture.set("/package_first_qualified", json!(true));
     assert_refused(&fixture, AGGREGATE);
 
-    // Undeclaring it again does not change any raw predicate.
+    // The writer can evaluate fresh inputs before either copy is present.
+    // A receipt reader must never fall back to that path.
     fixture.set("/package_first_qualified", json!(false));
     assert!(fixture.derive().package_first_qualified);
+    let mut admitted = Vec::new();
+    if build_fixture_receipt(&fixture).package_first_qualified {
+        admitted.push("persisted read without either copy");
+    }
+    for status in ["completed_qualified", "completed_unqualified", "failed"] {
+        fixture.set("/harness_status", json!(status));
+        if fixture.derive().derived(AGGREGATE) {
+            admitted.push(status);
+        }
+    }
+    fixture.set("/harness_status", json!("in_progress"));
+    fixture.qualify();
+    fixture.set("/harness_status", json!("completed_qualified"));
+    assert!(fixture.derive().package_first_qualified);
+    for (pointer, wrong, original) in [
+        ("/stage", json!("archives_prepared"), json!("qualification")),
+        ("/error", json!("failed"), Value::Null),
+        (
+            "/harness_status",
+            json!("completed_unqualified"),
+            json!("completed_qualified"),
+        ),
+        (
+            "/harness_status",
+            json!("failed"),
+            json!("completed_qualified"),
+        ),
+    ] {
+        fixture.set(pointer, wrong);
+        if fixture.derive().derived(AGGREGATE) {
+            admitted.push(pointer);
+        }
+        fixture.set(pointer, original);
+    }
+    assert!(
+        admitted.is_empty(),
+        "accepted invalid release states: {admitted:?}"
+    );
 }
 
 #[test]

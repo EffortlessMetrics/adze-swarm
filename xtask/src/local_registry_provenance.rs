@@ -306,7 +306,7 @@ impl Provenance {
         self.stage("qualification")?;
         self.record_starter_journal()?;
         let graph = crate::release_graph::ordered_crate_names(&self.source_root)?;
-        let qualification = crate::local_release_predicates::derive(
+        let qualification = crate::local_release_predicates::derive_initial(
             &self.root,
             Some(&graph),
             &self.receipt.selected_version,

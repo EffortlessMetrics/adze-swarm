@@ -128,13 +128,36 @@ impl Qualification {
     }
 }
 
-/// Compute the qualification for one evidence root.
+enum Phase {
+    BeforeWrite,
+    Retained,
+}
+
+/// Only the writer can make the initial decision before both copies exist.
+pub(crate) fn derive_initial(
+    evidence_root: &Path,
+    graph: Option<&[String]>,
+    version: &str,
+) -> Qualification {
+    derive_for(evidence_root, graph, version, Phase::BeforeWrite)
+}
+
+/// Recompute the qualification from an existing pair of retained records.
 ///
 /// `graph` is the freshly loaded commit authority (`policy/release-graph.toml`);
 /// `None` means the authority could not be reloaded and the source predicate
 /// refuses. `version` is the selected release version the caller believes it is
 /// qualifying, so a stale receipt cannot masquerade as this candidate.
 pub fn derive(evidence_root: &Path, graph: Option<&[String]>, version: &str) -> Qualification {
+    derive_for(evidence_root, graph, version, Phase::Retained)
+}
+
+fn derive_for(
+    evidence_root: &Path,
+    graph: Option<&[String]>,
+    version: &str,
+    phase: Phase,
+) -> Qualification {
     let provenance = read_json(&evidence_root.join(PROVENANCE_RECEIPT)).ok();
     let source = provenance
         .as_ref()
@@ -172,7 +195,7 @@ pub fn derive(evidence_root: &Path, graph: Option<&[String]>, version: &str) -> 
             },
         });
     }
-    let aggregate = match aggregate_receipt_derived(&ctx, &predicates) {
+    let aggregate = match aggregate_receipt_derived(&ctx, &predicates, phase) {
         Ok(evidence) => Predicate {
             id: AGGREGATE.to_string(),
             derived: true,
@@ -1897,7 +1920,11 @@ fn starter_project_identity(manifest: &str) -> Result<(String, String)> {
 // Predicate 7: the aggregate is computed from the above, not declared
 // ---------------------------------------------------------------------------
 
-fn aggregate_receipt_derived(ctx: &Scope<'_>, raw: &[Predicate]) -> Result<Vec<String>> {
+fn aggregate_receipt_derived(
+    ctx: &Scope<'_>,
+    raw: &[Predicate],
+    phase: Phase,
+) -> Result<Vec<String>> {
     let provenance = ctx.provenance()?;
     let mut evidence = vec![PROVENANCE_RECEIPT.to_string()];
     let ids: BTreeSet<&str> = raw.iter().map(|predicate| predicate.id.as_str()).collect();
@@ -1981,16 +2008,34 @@ fn aggregate_receipt_derived(ctx: &Scope<'_>, raw: &[Predicate]) -> Result<Vec<S
     // The first derivation precedes both writes. On every subsequent read
     // the checkpoint and its standalone qualification must be the same record.
     let copy = ctx.root.join(QUALIFICATION_FILE);
-    match provenance.get("qualification") {
-        None => {
-            if copy.try_exists()? {
-                bail!("standalone qualification has no corresponding provenance block");
-            }
+    let status = pstr(provenance, "/harness_status")?;
+    if pstr(provenance, "/stage")? != "qualification"
+        || !pointer_value(provenance, "/error")?.is_null()
+    {
+        bail!("release harness did not reach qualification without error");
+    }
+    match phase {
+        Phase::BeforeWrite => {
             if declared {
                 bail!("receipt declares package-first qualification without a computed aggregate");
             }
+            if status != "in_progress"
+                || provenance.get("qualification").is_some()
+                || copy.try_exists()?
+            {
+                bail!("initial qualification requires a fresh, in-progress checkpoint");
+            }
         }
-        Some(stored) => {
+        Phase::Retained => {
+            if !matches!(
+                (status, declared),
+                ("in_progress", _)
+                    | ("completed_qualified", true)
+                    | ("completed_unqualified", false)
+            ) {
+                bail!("release harness status contradicts the retained qualification");
+            }
+            let stored = pointer_value(provenance, "/qualification")?;
             let metadata =
                 fs::symlink_metadata(&copy).context("missing standalone qualification")?;
             if !metadata.is_file() || metadata.len() > ARTIFACT_LIMIT {
