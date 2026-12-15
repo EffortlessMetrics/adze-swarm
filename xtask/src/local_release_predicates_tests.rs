@@ -1756,6 +1756,80 @@ fn test_retained_aggregate_must_match_current_evidence() {
     fixture.qualify();
     fixture.set("/qualification/package_first_qualified", json!(false));
     assert_refused(&fixture, AGGREGATE);
+
+    // Change both retained copies together to exercise the verdict itself,
+    // independently of the check that the two copies agree.
+    let mut fixture = Fixture::new();
+    fixture.qualify();
+    let path = fixture.path(QUALIFICATION_FILE);
+    let valid: Qualification = read_json_from(&path);
+    let mut admitted = Vec::new();
+    let mut probe = |name: &'static str, edit: fn(&mut Qualification)| {
+        let mut altered = valid.clone();
+        edit(&mut altered);
+        let block = serde_json::to_value(&altered).unwrap();
+        write_json(&path, &block);
+        fixture.set("/qualification", block);
+        let current = fixture.derive();
+        if current.derived(AGGREGATE)
+            || current.package_first_qualified
+            || valid.agrees_with(&altered)
+            || altered.agrees_with(&valid)
+        {
+            admitted.push(name);
+        }
+    };
+    probe("schema", |q| q.schema_version += 1);
+    probe("kind", |q| q.kind = "unrelated".into());
+    probe("authority", |q| {
+        q.release_graph_authority = "other.toml".into()
+    });
+    probe("missing aggregate", |q| {
+        q.predicates.retain(|p| p.id != AGGREGATE)
+    });
+    probe("contradictory aggregate", |q| {
+        let row = q.predicates.iter_mut().find(|p| p.id == AGGREGATE).unwrap();
+        row.derived = false;
+        row.reason = Some("refused".into());
+    });
+    probe("duplicate", |q| {
+        let row = q.predicates.first().unwrap().clone();
+        q.predicates.push(row);
+    });
+    probe("unexpected", |q| {
+        let mut row = q.predicates.first().unwrap().clone();
+        row.id = "other".into();
+        q.predicates.push(row);
+    });
+    probe("contradictory reason", |q| {
+        q.predicates.first_mut().unwrap().reason = Some("refused".into());
+    });
+
+    let valid_block = serde_json::to_value(&valid).unwrap();
+    fixture.set("/qualification", valid_block.clone());
+    if fixture.derive().derived(AGGREGATE) {
+        admitted.push("different standalone copy");
+    }
+    fs::remove_file(&path).unwrap();
+    if fixture.derive().derived(AGGREGATE) {
+        admitted.push("missing standalone copy");
+    }
+    write_json(&path, &valid_block);
+    fixture
+        .provenance
+        .as_object_mut()
+        .unwrap()
+        .remove("qualification");
+    fixture.set("/package_first_qualified", json!(false));
+    if fixture.derive().derived(AGGREGATE) {
+        admitted.push("missing provenance block");
+    }
+    fs::remove_file(&path).unwrap();
+    assert!(fixture.derive().package_first_qualified);
+    assert!(
+        admitted.is_empty(),
+        "accepted malformed verdicts: {admitted:?}"
+    );
 }
 
 #[test]

@@ -100,11 +100,27 @@ impl Qualification {
             .is_some_and(|predicate| predicate.derived)
     }
 
+    fn well_formed(&self) -> bool {
+        // Exact length and full coverage exclude duplicates and unknown IDs.
+        self.schema_version == SCHEMA_VERSION
+            && self.kind == KIND
+            && self.release_graph_authority == GRAPH_AUTHORITY
+            && self.predicates.len() == REQUIRED.len()
+            && REQUIRED.iter().all(|id| self.predicate(id).is_some())
+            && self
+                .predicates
+                .iter()
+                .all(|row| row.derived == row.reason.is_none())
+            && self.package_first_qualified == self.predicates.iter().all(|row| row.derived)
+    }
+
     /// True when two derivations reach the same verdict for the same candidate.
     /// Evidence paths may legitimately differ between runs (for example when a
     /// retained record is re-read), so only verdicts are compared.
     pub fn agrees_with(&self, other: &Self) -> bool {
-        self.selected_version == other.selected_version
+        self.well_formed()
+            && other.well_formed()
+            && self.selected_version == other.selected_version
             && self.package_first_qualified == other.package_first_qualified
             && REQUIRED
                 .iter()
@@ -1962,15 +1978,33 @@ fn aggregate_receipt_derived(ctx: &Scope<'_>, raw: &[Predicate]) -> Result<Vec<S
     }
     let raw_all = raw.iter().all(|predicate| predicate.derived);
     let declared = pbool(provenance, "/package_first_qualified")?;
+    // The first derivation precedes both writes. On every subsequent read
+    // the checkpoint and its standalone qualification must be the same record.
+    let copy = ctx.root.join(QUALIFICATION_FILE);
     match provenance.get("qualification") {
         None => {
+            if copy.try_exists()? {
+                bail!("standalone qualification has no corresponding provenance block");
+            }
             if declared {
                 bail!("receipt declares package-first qualification without a computed aggregate");
             }
         }
         Some(stored) => {
-            let stored: Qualification = serde_json::from_value(stored.clone())
+            let metadata =
+                fs::symlink_metadata(&copy).context("missing standalone qualification")?;
+            if !metadata.is_file() || metadata.len() > ARTIFACT_LIMIT {
+                bail!("invalid standalone qualification file");
+            }
+            let standalone: Value = read_json(&copy)?;
+            if &standalone != stored {
+                bail!("standalone qualification differs from the retained aggregate");
+            }
+            let stored: Qualification = serde_json::from_value(standalone)
                 .context("retained qualification block is not a qualification record")?;
+            if !stored.well_formed() || !stored.derived(AGGREGATE) {
+                bail!("retained aggregate requires a complete, consistent qualification");
+            }
             if stored.selected_version != ctx.version {
                 bail!("retained aggregate was computed for a different selected version");
             }
