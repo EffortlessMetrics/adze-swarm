@@ -277,11 +277,11 @@ pub struct GeneratedRepeatCarrier {
     /// Allocated loop-helper grammar identity; the ordinals below index its
     /// rule list.
     pub helper: u16,
-    /// Recursive syntax alternative ordinal (`helper item`).
+    /// Recursive alternative ordinal (`helper item` before left-recursion
+    /// elimination, `item helper` afterwards).
     pub recursive_alternative: usize,
-    /// Zero-occurrence syntax alternative ordinal for `ZeroOrMore` repeats,
-    /// or the single-occurrence base alternative ordinal for `OneOrMore`
-    /// (`RepeatOne`) repeats.
+    /// Base alternative ordinal. The mandatory item of a `OneOrMore`
+    /// repeat moves from this base to the entry rule during optimization.
     pub empty_alternative: usize,
 }
 /// A producer-declared hidden-helper transition (revision 4 only).
@@ -389,6 +389,15 @@ impl GeneratedLanguageDescriptorV2 {
                 .map(|rule| rule.rhs_len as usize)
                 .collect::<Vec<_>>()
         };
+        // A split `RepeatOne` puts its mandatory first item in the entry
+        // and leaves an empty loop base. Only revision 4 supplies the entry
+        // program needed to verify both symbols of that transition.
+        let mandatory_entry = |repeat: GeneratedRepeatCarrier, target: u16| {
+            projection.projection_revision == 4
+                && repeat.entry != repeat.helper
+                && matches!(owners.get(&repeat.entry).map(|owner| owner.alternatives),
+                    Some([entry]) if entry.fields.is_empty() && entry.rhs == [target, repeat.helper])
+        };
         for owner in projection.owners {
             if !public.contains(&owner.owner) || owner.alternatives.is_empty() {
                 return Err(GeneratedSchemaError::InvalidProjection);
@@ -441,14 +450,14 @@ impl GeneratedLanguageDescriptorV2 {
                             .collect()
                     })
                     .collect();
-                // A direct field always occupies its slot; a repeat field does
-                // too exactly when its base alternative holds one item
-                // (`OneOrMore`), never for `ZeroOrMore`.
+                // A repeat is mandatory if its base or its split entry
+                // contributes the first item.
                 let required = per_alternative.iter().all(|fields| {
                     fields.iter().any(|field| {
                         field.optional.is_none()
                             && field.repeat.is_none_or(|repeat| {
                                 widths_for(repeat.helper).get(repeat.empty_alternative) == Some(&1)
+                                    || mandatory_entry(repeat, field.target)
                             })
                     })
                 });
@@ -507,11 +516,9 @@ impl GeneratedLanguageDescriptorV2 {
                         })
                         || field.repeat.is_some_and(|repeat| {
                             let widths = widths_for(repeat.helper);
-                            // The declared entry must lead to the loop. RHS
-                            // identities are not transported, so this is a
-                            // shape check: the loop itself (untransformed
-                            // carrier), the single-symbol entry wrapper, or the
-                            // optimizer's verbatim copy of the loop alternatives.
+                            // Preserve the loop, unit wrapper and copied-loop
+                            // shapes. A two-symbol entry needs an explicit
+                            // item-to-loop transition with an empty loop base.
                             let mut entry_widths = widths_for(repeat.entry);
                             let mut loop_widths = widths.clone();
                             entry_widths.sort_unstable();
@@ -530,7 +537,10 @@ impl GeneratedLanguageDescriptorV2 {
                                 )
                                 || !(repeat.entry == repeat.helper
                                     || entry_widths == [1]
-                                    || entry_widths == loop_widths)
+                                    || entry_widths == loop_widths
+                                    || (entry_widths == [2]
+                                        && widths.get(repeat.empty_alternative) == Some(&0)
+                                        && mandatory_entry(repeat, field.target)))
                         })
                         || field.transparent.is_some_and(|transparent| {
                             // A width alone cannot distinguish two children

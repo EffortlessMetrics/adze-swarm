@@ -148,6 +148,7 @@ fn generate_variants() {
             },
         );
     }
+    generate_split_repeat_one(grammar.clone());
     for (id, name) in [(10, "source_file"), (11, "_Numbers"), (12, "_Word")] {
         grammar.rule_names.insert(SymbolId(id), name.into());
     }
@@ -177,13 +178,49 @@ fn generate_variants() {
         });
     }
     grammar.normalize();
+    emit_variant_parser(grammar, "variants.rs");
+}
+
+/// The optimizer splits the required first number from the nullable tail.
+fn generate_split_repeat_one(mut split: Grammar) {
+    split.name = "schema_split_repeat_one".into();
+    split.tokens.retain(|id, _| id.0 <= 2);
+    split.tokens.get_mut(&SymbolId(1)).unwrap().pattern = TokenPattern::Regex("[0-9]".into());
+    split.rule_names.insert(SymbolId(10), "source_file".into());
+    split.rule_names.insert(SymbolId(11), "Payload".into());
+    split.fields.insert(FieldId(1), "value".into());
+    for (id, lhs, symbol, fields) in [
+        (0, 10, Symbol::NonTerminal(SymbolId(11)), vec![]),
+        (
+            1,
+            11,
+            Symbol::RepeatOne(Box::new(Symbol::Terminal(SymbolId(1)))),
+            vec![(FieldId(1), 0)],
+        ),
+        (2, 11, Symbol::Terminal(SymbolId(2)), vec![(FieldId(1), 0)]),
+    ] {
+        split.add_rule(Rule {
+            lhs: SymbolId(lhs),
+            rhs: vec![symbol],
+            fields,
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(id),
+        });
+    }
+    split.normalize();
+    adze_ir::GrammarOptimizer::new().optimize(&mut split);
+    emit_variant_parser(split, "split.rs");
+}
+
+fn emit_variant_parser(grammar: Grammar, output: &str) {
     let generated = adze_tool::pure_rust_builder::build_parser(
         grammar,
         adze_tool::pure_rust_builder::BuildOptions::default(),
     )
     .unwrap();
     std::fs::write(
-        std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("variants.rs"),
+        std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join(output),
         generated.parser_code,
     )
     .unwrap();

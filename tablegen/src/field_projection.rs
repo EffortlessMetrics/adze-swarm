@@ -31,7 +31,7 @@
 //! refused wholesale. A field slot may also name one hidden single-alternative
 //! helper whose all-leaf rule carries the declared target; that transition is
 //! explicit ([`TransparentCarrier`]) and never guessed from a helper's shape.
-use adze_ir::{Grammar, RepeatKind, Symbol, SymbolId};
+use adze_ir::{Grammar, RepeatFieldOrigin, RepeatKind, Symbol, SymbolId};
 
 /// Shared projection interpretation revision. Revision 2 certifies direct FIELD
 /// observations for admitted single-rule owners with no optional transitions.
@@ -72,18 +72,18 @@ pub struct OptionalCarrier {
     pub empty_alternative: usize,
 }
 /// Explicit producer-sanctioned recursive repeat carrier.
-/// The recursive alternative is `helper item`; the empty alternative is
-/// epsilon for `ZeroOrMore` repeats, or a single item for `OneOrMore`
-/// (`RepeatOne`) repeats. Selected targets are the item children, in source
-/// order.
+/// Initially the loop recurs as `helper item`. A `OneOrMore` repeat has
+/// a mandatory item in the base. After left-recursion elimination the loop
+/// recurs as `item helper`, its base is empty and the mandatory first item
+/// moves to the entry rule. Selected items remain in source order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepeatCarrier {
     /// Allocated carrier identity.
     pub helper: SymbolId,
     /// Recursive syntax alternative in the carrier's rule list.
     pub recursive_alternative: usize,
-    /// Zero-occurrence syntax alternative for `ZeroOrMore`, or the
-    /// single-occurrence base alternative for `OneOrMore`, in that same list.
+    /// Base alternative in that same list. It contains one item only on
+    /// an untransformed `OneOrMore` loop.
     pub empty_alternative: usize,
 }
 /// Explicit producer-sanctioned pass-through through one hidden helper rule.
@@ -259,31 +259,29 @@ fn repeat_carrier_head(grammar: &Grammar, helper: SymbolId) -> SymbolId {
     helper
 }
 
-/// Whether the producer/optimizer entry helper actually leads to the loop.
-///
-/// `entry == loop` for an untransformed carrier. After left-recursion
-/// elimination the entry is either the single-symbol wrapper `entry -> loop` or
-/// the optimizer's copy of the loop alternatives, whose recursive alternative
-/// ends in the loop after the same item. Anything else is stale provenance and
-/// must not be admitted just because the origin's ordinals still fit.
-fn entry_reaches_loop(
-    grammar: &Grammar,
-    entry: SymbolId,
-    loop_helper: SymbolId,
-    item: &Symbol,
-) -> bool {
-    if entry == loop_helper {
+/// A split `RepeatOne` entry always carries the first item. A zero-or-more
+/// entry is a unit wrapper or the optimizer's copy of the loop alternatives.
+fn entry_reaches_loop(grammar: &Grammar, origin: &RepeatFieldOrigin) -> bool {
+    let entry = origin.entry_helper();
+    let helper = origin.helper();
+    if entry == helper {
         return true;
     }
-    grammar.rules.get(&entry).is_some_and(|rules| {
-        rules.iter().any(|rule| {
-            let rhs = rule.rhs.as_slice();
-            rhs == [Symbol::NonTerminal(loop_helper)]
-                || rhs.split_last().is_some_and(|(tail, prefix)| {
-                    *tail == Symbol::NonTerminal(loop_helper) && prefix == [item.clone()]
-                })
-        })
-    })
+    let Some(rules) = grammar.rules.get(&entry) else {
+        return false;
+    };
+    let tail = Symbol::NonTerminal(helper);
+    match (origin.kind(), rules.as_slice()) {
+        (RepeatKind::OneOrMore, [rule]) => rule.rhs == [origin.item().clone(), tail],
+        (RepeatKind::ZeroOrMore, [rule]) => rule.rhs == [tail],
+        (RepeatKind::ZeroOrMore, [_, _]) => grammar.rules.get(&helper).is_some_and(|loop_rules| {
+            rules
+                .iter()
+                .map(|rule| &rule.rhs)
+                .eq(loop_rules.iter().map(|rule| &rule.rhs))
+        }),
+        _ => false,
+    }
 }
 
 /// Classify one candidate repeat item: a nested composite helper denies.
@@ -385,7 +383,8 @@ fn hoisted_fields(
     let mut fields = Vec::with_capacity(rule.fields.len());
     let mut occurrences = std::collections::BTreeSet::new();
     for (field, position) in &rule.fields {
-        if !occurrences.insert((field.0, *position)) {
+        // A FIELD edge has one name even when another slot shares its kind.
+        if !occurrences.insert(*position) {
             return None;
         }
         let name = grammar.fields.get(field)?;
@@ -416,22 +415,31 @@ fn hoisted_fields(
     Some(fields)
 }
 
-/// Whether one repeat carrier's non-recursive alternative holds a single item.
-fn repeat_base_is_single(grammar: &Grammar, repeat: &RepeatCarrier) -> bool {
-    grammar
-        .rules
-        .get(&repeat.helper)
-        .and_then(|rules| rules.get(repeat.empty_alternative))
-        .is_some_and(|rule| {
-            // `[Epsilon]` is the zero-occurrence base; every other shape counts
-            // its real slots.
-            let width = if rule.rhs == [Symbol::Epsilon] {
-                0
-            } else {
-                rule.rhs.len()
-            };
-            width == 1
-        })
+/// A repeat's mandatory first item moves from the loop base to the
+/// validated entry when the optimizer eliminates left recursion.
+fn occurrence_is_required(
+    grammar: &Grammar,
+    alternative: &OwnerAlternative,
+    field: &FieldOccurrence,
+) -> bool {
+    if field.optional.is_some() {
+        return false;
+    }
+    let Some(repeat) = &field.repeat else {
+        return true;
+    };
+    let Some(entry) = alternative.rhs.get(field.position) else {
+        return false;
+    };
+    let Some(rules) = grammar.rules.get(entry) else {
+        return false;
+    };
+    if *entry != repeat.helper {
+        return matches!(rules.as_slice(), [rule] if rule.rhs.len() == 2);
+    }
+    rules
+        .get(repeat.empty_alternative)
+        .is_some_and(|rule| matches!(rule.rhs.as_slice(), [item] if *item != Symbol::Epsilon))
 }
 
 /// Cross-check a multi-alternative program against the canonical owner facts.
@@ -473,15 +481,14 @@ fn program_matches_facts(
         // A field is required exactly when every alternative provides a
         // mandatory occurrence; an alternative that omits it makes it optional
         // for the whole owner, matching `combine_across_alternatives`.
-        let required = per_alternative.iter().all(|fields| {
-            fields.iter().any(|field| {
-                field.optional.is_none()
-                    && field
-                        .repeat
-                        .as_ref()
-                        .is_none_or(|repeat| repeat_base_is_single(grammar, repeat))
-            })
-        });
+        let required = alternatives
+            .iter()
+            .zip(&per_alternative)
+            .all(|(alternative, fields)| {
+                fields
+                    .iter()
+                    .any(|field| occurrence_is_required(grammar, alternative, field))
+            });
         if required != fact.required {
             return false;
         }
@@ -554,7 +561,7 @@ fn alternative_program(
     let mut fields = Vec::new();
     let mut occurrences = std::collections::BTreeSet::new();
     for (field, position) in bindings {
-        if !occurrences.insert((field.0, position)) {
+        if !occurrences.insert(position) {
             return None;
         }
         let name = grammar.fields.get(&field)?;
@@ -592,24 +599,19 @@ fn alternative_program(
             // to exactly one item, so zero targets stay impossible. After
             // left-recursion elimination the entry carries the mandatory
             // item and the loop's base is the empty alternative.
-            let empty_ok = match origin.kind() {
-                RepeatKind::ZeroOrMore => carrier_rules
-                    .get(origin.empty_alternative())
-                    .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon]),
-                RepeatKind::OneOrMore if transformed => carrier_rules
-                    .get(origin.empty_alternative())
-                    .is_some_and(|rule| {
-                        rule.rhs.is_empty()
-                            || rule.rhs == [Symbol::Epsilon]
-                            || rule.rhs == [origin.item().clone()]
-                    }),
-                RepeatKind::OneOrMore => carrier_rules
-                    .get(origin.empty_alternative())
-                    .is_some_and(|rule| rule.rhs == [origin.item().clone()]),
-            };
-            if !recursive_ok
+            let empty_ok = carrier_rules
+                .get(origin.empty_alternative())
+                .is_some_and(|rule| {
+                    if !transformed && origin.kind() == RepeatKind::OneOrMore {
+                        rule.rhs == [origin.item().clone()]
+                    } else {
+                        rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon]
+                    }
+                });
+            if carrier_rules.len() != 2
+                || !recursive_ok
                 || !empty_ok
-                || !entry_reaches_loop(grammar, origin.entry_helper(), carrier_id, origin.item())
+                || !entry_reaches_loop(grammar, origin)
                 || origin.recursive_alternative() == origin.empty_alternative()
                 || target == carrier_id
             {
@@ -1432,6 +1434,27 @@ mod tests {
         }
         grammar.normalize();
         grammar
+    }
+
+    #[test]
+    fn test_conflicting_names_on_one_edge_refuse_direct_and_hoisted_owners() {
+        // One native FIELD edge cannot transport two distinct names. Refuse
+        // that program here before the generated descriptor becomes invalid.
+        for (mut grammar, owner, binding) in [
+            (multi_alternative_fixture(), SymbolId(10), SymbolId(10)),
+            (hidden_variant_fixture(), SymbolId(11), SymbolId(12)),
+        ] {
+            grammar.fields.insert(FieldId(2), "other".into());
+            grammar.rules.get_mut(&binding).unwrap()[0]
+                .fields
+                .push((FieldId(2), 0));
+            let program = for_grammar(&grammar);
+            assert!(
+                !program
+                    .iter()
+                    .any(|plan| plan.owner == owner || plan.owner == binding)
+            );
+        }
     }
 
     #[test]

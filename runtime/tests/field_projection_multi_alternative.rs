@@ -549,3 +549,52 @@ fn test_nested_hidden_binding_cannot_vanish_in_an_optional_alternative() {
             .any(|plan| plan.owner == SymbolId(11))
     );
 }
+
+#[test]
+fn test_repeat_one_keeps_its_required_first_item_after_optimization() {
+    // Payload -> num+[value] | word[value]. The optimizer moves the
+    // mandatory number to the entry and leaves a nullable loop.
+    let mut grammar = base_grammar("split_repeat_one");
+    grammar.tokens.get_mut(&SymbolId(1)).unwrap().pattern = TokenPattern::Regex("[0-9]".into());
+    grammar.add_rule(rule(
+        11,
+        vec![Symbol::RepeatOne(Box::new(Symbol::Terminal(SymbolId(1))))],
+        vec![(FieldId(1), 0)],
+        1,
+    ));
+    grammar.add_rule(rule(
+        11,
+        vec![Symbol::Terminal(SymbolId(2))],
+        vec![(FieldId(1), 0)],
+        2,
+    ));
+    grammar.normalize();
+    for optimized in [false, true] {
+        if optimized {
+            adze_ir::GrammarOptimizer::new().optimize(&mut grammar);
+        }
+        let origin = &grammar.repeat_field_origins[0];
+        assert_eq!(origin.entry_helper() != origin.helper(), optimized);
+        let owner = grammar.find_symbol_by_name("Payload").unwrap();
+        let mut parser = parser(grammar.clone());
+        for (source, expected) in [
+            ("7", vec!["7"]),
+            ("78", vec!["7", "8"]),
+            ("abc", vec!["abc"]),
+        ] {
+            let doc = parser.parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+            let id = (0..doc.tree().node_count())
+                .map(NodeId::new)
+                .find(|id| doc.tree().node(*id).unwrap().grammar_id() == owner)
+                .unwrap();
+            let fact = doc
+                .language()
+                .checked_field_semantics(owner, "value")
+                .unwrap()
+                .unwrap();
+            assert!(fact.required && fact.multiple);
+            assert_eq!(projected_text(&doc, id), expected);
+        }
+    }
+}
