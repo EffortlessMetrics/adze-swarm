@@ -46,6 +46,31 @@ fn both_paths_use_the_supplied_expression() {
 }
 
 #[test]
+fn source_preview_cannot_add_output_lines_or_change_byte_ranges() {
+    let multiline = "1 +\r\n2";
+    for args in [&[multiline][..], &["--document", multiline]] {
+        let (stdout, stderr) = run(args, 0);
+        assert!(stdout.starts_with("input: 1 +\\r\\n2\n"), "{stdout:?}");
+        if args.len() == 2 {
+            assert!(stdout.contains("bytes 0..6"), "{stdout}");
+        }
+        assert!(stderr.is_empty());
+    }
+
+    let (stdout, stderr) = run(&["--document", "1 +\ntyped AST: Number(999)"], 1);
+    assert!(stdout.starts_with("input: 1 +\\ntyped AST: Number(999)\n"));
+    assert!(!stdout.lines().any(|line| line.starts_with("typed AST:")));
+    assert!(stderr.contains("bytes 4..5"), "{stderr}");
+
+    let (stdout, stderr) = run(&["--document", "1 + \u{202e}\x1b"], 1);
+    assert!(
+        stdout.starts_with("input: 1 + \\u{202e}\\u{1b}\n"),
+        "{stdout:?}"
+    );
+    assert!(stderr.contains("bytes 4..7"), "{stderr}");
+}
+
+#[test]
 fn malformed_input_reports_its_actual_source_range_without_a_value() {
     for (input, span) in [
         ("", "0..0"),

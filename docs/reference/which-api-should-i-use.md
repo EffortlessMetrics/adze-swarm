@@ -27,7 +27,8 @@ cargo run --locked -p downstream-demo --quiet -- --document "4 + 5 * 6"
 ```
 
 Both commands print the same final value. The second also shows what the
-parser recognized before conversion to Rust types.
+parser recognized before conversion to Rust types. The preview escapes
+line breaks and control characters. Byte ranges refer to the original input.
 
 ```text
 input: 4 + 5 * 6

@@ -45,7 +45,7 @@ fn main() -> io::Result<ExitCode> {
         };
         let root = document.tree().root();
         let outcome = document.outcome();
-        writeln!(out, "input: {}", document.source_text())?;
+        writeln!(out, "input: {}", document.source_text().escape_debug())?;
         writeln!(out, "syntax: {}", outcome.as_str())?;
         writeln!(
             out,
@@ -71,7 +71,7 @@ fn main() -> io::Result<ExitCode> {
         Err(problems) => return report_errors(source, &problems),
     };
     if !inspect {
-        writeln!(out, "input: {source}")?;
+        writeln!(out, "input: {}", source.escape_debug())?;
     }
     writeln!(out, "typed AST: {expr:?}")?;
 
