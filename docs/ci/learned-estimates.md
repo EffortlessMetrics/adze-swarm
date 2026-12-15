@@ -1,8 +1,9 @@
 # Learned LEM estimates (PR 18)
 
-Static `base_lem` values in `policy/ci-lane-whitelist.toml` are the
-starting estimate. Once `ci-actuals.json` artifacts have accumulated,
-the planner can use observed durations instead.
+The current [PR Plan](./pr-plan.md) command, `cargo xtask ci-plan`, uses
+static `base_lem` values and runner multipliers from
+`policy/ci-lane-whitelist.toml`. This document records the deferred PR 18
+proposal to use observed durations from `ci-actuals.json`.
 
 ## Promotion criteria
 
@@ -33,7 +34,7 @@ PR 18 will:
 1. Add a `learned_estimates` section to the planner that loads the
    most recent `ci-actuals.json` artifacts (from the previous N runs on
    `main` or any matching workflow).
-2. Replace the static `base_lem` lookup in `xtask ci plan` with
+2. Replace the static `base_lem` lookup in `cargo xtask ci-plan` with
    `max(static_floor, p50_recent × 1.15)`.
 3. Continue to fall back to `base_lem` whenever fewer than 5 actuals
    exist for a lane.
@@ -46,7 +47,7 @@ Until enough actuals exist, learned estimates are noisier than static
 ones. Worse, they make PR planning depend on historical data that may
 not exist for new lanes (a new lane has zero actuals and would either
 fall back to `base_lem` or be silently underestimated). Static
-estimates are correct in the meantime.
+estimates remain the current baseline.
 
 ## Privacy and stability
 
