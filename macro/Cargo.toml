@@ -33,6 +33,8 @@ proc-macro2 = { workspace = true }
 adze-common = { version = "0.10.0", path = "../common" }
 
 [dev-dependencies]
+# Cache the fixture grammar for the isolated, offline C backend tests.
+tree-sitter-json = "0.24"
 insta = { workspace = true }
 tempfile = { workspace = true }
 trybuild = "1.0"

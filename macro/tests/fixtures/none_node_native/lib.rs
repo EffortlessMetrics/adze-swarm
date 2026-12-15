@@ -91,7 +91,16 @@ mod tests {
         }
     }
     #[test]
-    fn test_infallible_none_boundary_remains_explicitly_separate() {
+    fn ordinary_grammars_report_missing_nodes_through_try_extract() {
+        let Err(error) = infallible_struct::Root::try_extract(None, SOURCE, OFFSET, None) else {
+            panic!("required struct unexpectedly succeeded");
+        };
+        assert_missing(error, "struct");
+        let Err(error) = infallible_enum::Root::try_extract(None, SOURCE, OFFSET, None) else {
+            panic!("required enum unexpectedly succeeded");
+        };
+        assert_missing(error, "enum");
+        // Only the legacy signature lacks a refusal channel.
         assert!(
             std::panic::catch_unwind(|| <infallible_struct::Root as Extract<_>>::extract(
                 None, SOURCE, OFFSET, None

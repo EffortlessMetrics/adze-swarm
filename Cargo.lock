@@ -246,6 +246,7 @@ dependencies = [
  "quote",
  "syn 2.0.117",
  "tempfile",
+ "tree-sitter-json",
  "trybuild",
 ]
 

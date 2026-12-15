@@ -8,13 +8,6 @@ use proc_macro2::Span;
 use quote::{ToTokens, quote};
 use syn::{parse::Parse, punctuated::Punctuated, *};
 
-/// Whether generated extraction should propagate leaf conversion failures.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExtractMode {
-    Infallible,
-    Fallible,
-}
-
 /// The `transform` and `try_transform` expressions declared on one leaf.
 struct LeafTransforms {
     transform: Option<Expr>,
@@ -178,33 +171,6 @@ fn shape_arity(variant: &Variant) -> Option<usize> {
     Some(count)
 }
 
-fn attrs_have_try_transform(attrs: &[Attribute]) -> bool {
-    // Callers run after `validate_leaf_attrs`, so a parse failure here is
-    // unreachable in `expand_grammar`; keep the boolean probe total.
-    leaf_params(attrs)
-        .ok()
-        .flatten()
-        .is_some_and(|params| params.iter().any(|param| param.path == "try_transform"))
-}
-
-fn field_has_try_transform(field: &Field) -> bool {
-    attrs_have_try_transform(&field.attrs)
-}
-
-fn grammar_uses_try_transform(contents: &[Item]) -> bool {
-    contents.iter().any(|item| match item {
-        Item::Enum(item_enum) => item_enum.variants.iter().any(|variant| {
-            attrs_have_try_transform(&variant.attrs)
-                || variant.fields.iter().any(field_has_try_transform)
-        }),
-        Item::Struct(item_struct) => {
-            attrs_have_try_transform(&item_struct.attrs)
-                || item_struct.fields.iter().any(field_has_try_transform)
-        }
-        _ => false,
-    })
-}
-
 /// Whether `path` is the `adze::WithLeaf<...>` wrapper introduced by
 /// `wrap_leaf_type`.
 ///
@@ -344,7 +310,7 @@ impl ToTokens for ParamOrField {
     }
 }
 
-fn gen_field(ident_str: String, leaf: Field, mode: ExtractMode) -> Result<Expr> {
+fn gen_field(ident_str: String, leaf: Field) -> Result<Expr> {
     let leaf_type = leaf.ty;
     let transforms = leaf_transforms(&leaf.attrs)?;
 
@@ -375,14 +341,11 @@ fn gen_field(ident_str: String, leaf: Field, mode: ExtractMode) -> Result<Expr> 
         } => (leaf_type, syn::parse_quote!(::core::option::Option::None)),
     };
 
-    Ok(match mode {
-        ExtractMode::Infallible => syn::parse_quote!({
-            ::adze::__private::extract_field::<#leaf_type,_>(cursor, source, last_idx, #ident_str, #closure_expr)
-        }),
-        ExtractMode::Fallible => syn::parse_quote!({
-            ::adze::__private::extract_field_try::<#leaf_type,_>(cursor, source, last_idx, #ident_str, #closure_expr)?
-        }),
-    })
+    Ok(syn::parse_quote!({
+        ::adze::__private::extraction::field::<#leaf_type,_>(
+            &__adze_stack, cursor, source, last_idx, #ident_str, #closure_expr
+        ).await?
+    }))
 }
 
 fn gen_struct_or_variant(
@@ -390,7 +353,6 @@ fn gen_struct_or_variant(
     variant_ident: Option<Ident>,
     containing_type: Ident,
     container_attrs: Vec<Attribute>,
-    mode: ExtractMode,
 ) -> Result<Expr> {
     // Special handling for single-field enum variants that might be leaf nodes
     if let (Some(variant_name), Fields::Unnamed(unnamed_fields)) = (&variant_ident, &fields)
@@ -451,20 +413,12 @@ fn gen_struct_or_variant(
                 #containing_type::#variant_name
             };
 
-            // In both modes, 'node' should be passed appropriately.
-            // For tree-sitter, it's Node by value. For pure-rust, it's &ParsedNode.
-            // We use 'Some(node)' because gen_struct_or_variant is called inside extract()
-            // where 'node' is already un-Optioned.
-            return Ok(match mode {
-                ExtractMode::Infallible => syn::parse_quote!({
-                    let value = <#leaf_type as ::adze::Extract<_>>::extract(::core::option::Option::Some(node), source, 0, #closure_expr);
-                    #construct_name(value)
-                }),
-                ExtractMode::Fallible => syn::parse_quote!({
-                    let value = <#leaf_type as ::adze::Extract<_>>::try_extract(::core::option::Option::Some(node), source, 0, #closure_expr)?;
-                    ::core::result::Result::Ok(#construct_name(value))
-                }),
-            });
+            return Ok(syn::parse_quote!({
+                let value = <#leaf_type as ::adze::Extract<_>>::__adze_extract(
+                    &__adze_stack, ::core::option::Option::Some(node), source, 0, #closure_expr
+                ).await?;
+                ::core::result::Result::Ok(#construct_name(value))
+            }));
         }
     }
 
@@ -479,7 +433,7 @@ fn gen_struct_or_variant(
                 ty: Type::Verbatim(quote!(())), // unit type.
             };
 
-            gen_field("unit".to_string(), dummy_field, mode)?
+            gen_field("unit".to_string(), dummy_field)?
         };
         vec![ParamOrField::Param(expr)]
     } else {
@@ -510,7 +464,7 @@ fn gen_struct_or_variant(
                         None => (i - skipped).to_string(),
                     };
 
-                    gen_field(ident_str, field.clone(), mode)?
+                    gen_field(ident_str, field.clone())?
                 };
 
                 let field = if let Some(field_name) = &field.ident {
@@ -564,14 +518,77 @@ fn gen_struct_or_variant(
         }
     };
 
-    Ok(match mode {
-        ExtractMode::Infallible => syn::parse_quote!(
-            ::adze::__private::extract_struct_or_variant(node, move |cursor, last_idx| #construct_expr)
-        ),
-        ExtractMode::Fallible => syn::parse_quote!(
-            ::adze::__private::extract_struct_or_variant_try(node, move |cursor, last_idx| ::core::result::Result::Ok(#construct_expr))
-        ),
-    })
+    Ok(syn::parse_quote!({
+        let (mut __adze_cursor, mut __adze_at) = ::adze::__private::extraction::fields(node);
+        let cursor = &mut __adze_cursor;
+        let last_idx = &mut __adze_at;
+        ::core::result::Result::Ok(#construct_expr)
+    }))
+}
+
+/// Generate one fallible body for both backends and all leaf styles.
+/// Only the compatibility entry point lacks a Result channel. Downstream
+/// callers can still implement the open trait without the hidden method.
+fn generated_extract(
+    name: &Ident,
+    grammar: &str,
+    kind: &str,
+    body: proc_macro2::TokenStream,
+) -> Item {
+    let grammar_name = cfg!(feature = "pure-rust").then(|| {
+        quote! {
+            const GRAMMAR_NAME: &'static str = #grammar;
+        }
+    });
+    let missing = format!("Extract called with None node for {kind} {{}}");
+    syn::parse_quote! {
+        impl ::adze::Extract<#name> for #name {
+            type LeafFn = ();
+            #grammar_name
+
+            fn extract(
+                node: ::core::option::Option<::adze::__private::extraction::Node<'_>>,
+                source: &[u8],
+                last_idx: usize,
+                leaf_fn: ::core::option::Option<&Self::LeafFn>,
+            ) -> Self {
+                <Self as ::adze::Extract<Self>>::try_extract(node, source, last_idx, leaf_fn)
+                    .unwrap_or_else(|error| panic!("{error}"))
+            }
+
+            fn try_extract(
+                node: ::core::option::Option<::adze::__private::extraction::Node<'_>>,
+                source: &[u8],
+                last_idx: usize,
+                _leaf_fn: ::core::option::Option<&Self::LeafFn>,
+            ) -> ::core::result::Result<Self, ::adze::errors::ParseError> {
+                ::adze::__private::extraction::run::<Self>(node, source, last_idx)
+            }
+
+            fn __adze_extract<'tree>(
+                stack: &::adze::__private::extraction::Stack<'tree>,
+                node: ::core::option::Option<::adze::__private::extraction::Node<'tree>>,
+                source: &'tree [u8],
+                last_idx: usize,
+                _leaf_fn: ::core::option::Option<&Self::LeafFn>,
+            ) -> impl ::core::future::Future<Output = ::core::result::Result<Self, ::adze::errors::ParseError>> {
+                let constructor = move |__adze_stack| async move {
+                    let ::core::option::Option::Some(node) = node else {
+                        return ::core::result::Result::Err(::adze::errors::ParseError {
+                            reason: ::adze::errors::ParseErrorReason::MissingToken(
+                                format!(#missing, stringify!(#name))
+                            ),
+                            start: last_idx,
+                            end: last_idx,
+                            expected: ::std::vec::Vec::new(),
+                        });
+                    };
+                    #body
+                };
+                stack.construct(last_idx, constructor)
+            }
+        }
+    }
 }
 
 /// Expands an annotated Rust module into grammar definitions and parser code.
@@ -642,12 +659,6 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
     };
 
     validate_leaf_attrs(&new_contents)?;
-    let extraction_mode = if grammar_uses_try_transform(&new_contents) {
-        ExtractMode::Fallible
-    } else {
-        ExtractMode::Infallible
-    };
-
     let mut transformed: Vec<Item> = new_contents
         .iter()
         .cloned()
@@ -665,7 +676,6 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             Some(v.ident.clone()),
                             e.ident.clone(),
                             v.attrs.clone(),
-                            extraction_mode,
                         )?;
 
                         let enum_name_str = e.ident.to_string();
@@ -710,12 +720,10 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             Some(v.ident.clone()),
                             e.ident.clone(),
                             v.attrs.clone(),
-                            extraction_mode,
                         ).ok()?;
 
                         Some(quote! {
-                            if unwrapped_node.kind() == stringify!(#enum_name) && non_extra_children.len() == #arity {
-                                let node = unwrapped_node;
+                            if node.kind() == stringify!(#enum_name) && child_count == #arity {
                                 return #extract_expr;
                             }
                         })
@@ -755,7 +763,6 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             Some(v.ident.clone()),
                             e.ident.clone(),
                             v.attrs.clone(),
-                            extraction_mode,
                         ).ok()?;
 
                         // Dispatch from the selected native identity for both
@@ -764,7 +771,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         match leaf_token_kind(leaf_attr_source) {
                             Some(expected_kind) => {
                                 Some(quote! {
-                                    if unwrapped_node.kind() == #expected_kind {
+                                    if node.kind() == #expected_kind {
                                         return #extract_expr;
                                     }
                                 })
@@ -783,228 +790,46 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         });
                     });
 
-                    let variant_detection_logic_std = e.variants.iter().map(|v| {
-                        let extract_expr = gen_struct_or_variant(
-                            v.fields.clone(),
-                            Some(v.ident.clone()),
-                            e.ident.clone(),
-                            v.attrs.clone(),
-                            extraction_mode,
-                        )?;
-
-                        let enum_name_str = e.ident.to_string();
-                        let variant_name = v.ident.to_string();
-                        let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
-
-                        let detection_expr = quote! {
-                            if child_node.kind() == #expected_symbol {
-                                return #extract_expr;
-                            }
-                        };
-
-                        Ok(detection_expr)
-                    }).collect::<Result<Vec<_>>>()?;
-
-                    // The tree-sitter route only gains a leaf-token block when
-                    // the enum actually has single-token leaf variants.
-                    let leaf_variant_detection_std =
-                        if leaf_variant_detection.is_empty() {
-                            quote! {}
-                        } else {
-                            quote! {
-                                if non_extra_children.is_empty() {
-                                    let node = unwrapped_node;
-                                    #(#leaf_variant_detection)*
-                                }
-                            }
-                        };
-
-                    let fallible = extraction_mode == ExtractMode::Fallible;
-                    // A `None` node reaches generated `try_extract` whenever a
-                    // required child is absent (see `extract_field_try`, which
-                    // forwards `None`, and `Box<T>`, which forwards its input).
-                    // The fallible path reports that as a structured
-                    // `MissingToken` error; the infallible `extract() -> Self`
-                    // signature has no error channel, so it keeps the
-                    // historical `expect` (owner decision under ADR-0008).
-                    let none_arm = if fallible {
-                        quote! {
-                            let ::core::option::Option::Some(node) = node else {
-                                return ::core::result::Result::Err(::adze::errors::ParseError {
-                                    reason: ::adze::errors::ParseErrorReason::MissingToken(format!("Extract called with None node for enum {}", stringify!(#enum_name))),
-                                    start: _last_idx,
-                                    end: _last_idx,
-                                    expected: ::std::vec::Vec::new(),
-                                });
-                            };
-                        }
+                    let (shape_detection, detail, start, end) = if cfg!(feature = "pure-rust") {
+                        (
+                            quote! { #(#unique_shape_variant_detection)* },
+                            quote!(format!(
+                                "Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
+                                node.kind(), node.symbol, node.children.len()
+                            )),
+                            quote!(node.start_byte),
+                            quote!(node.end_byte),
+                        )
                     } else {
-                        quote! {
-                            let node = node.expect("Extract called with None node for enum");
-                        }
+                        (
+                            quote! {},
+                            quote!(format!(
+                                "Could not determine enum variant from tree structure: node kind='{}', child_count={}",
+                                node.kind(), node.child_count()
+                            )),
+                            quote!(node.start_byte()),
+                            quote!(node.end_byte()),
+                        )
                     };
-                    let enum_body: proc_macro2::TokenStream = if cfg!(feature = "pure-rust") {
-                        let self_call = if fallible {
-                            quote!(Self::try_extract)
-                        } else {
-                            quote!(Self::extract)
-                        };
-                        let tail = if fallible {
-                            quote! {
-                                return ::core::result::Result::Err(::adze::errors::ParseError {
-                                    reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
-                                        "Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
-                                        unwrapped_node.kind(), unwrapped_node.symbol, unwrapped_node.children.len()
-                                    )),
-                                    start: unwrapped_node.start_byte,
-                                    end: unwrapped_node.end_byte,
-                                    expected: ::std::vec::Vec::new(),
-                                });
-                            }
-                        } else {
-                            quote! {
-                                panic!("Could not determine enum variant from tree structure: node kind='{}', symbol={}, child_count={}",
-                                    unwrapped_node.kind(), unwrapped_node.symbol, unwrapped_node.children.len())
-                            }
-                        };
-                        quote! {
-                            #none_arm
-
-                            fn unwrap_hidden_rules<'a>(node: &'a ::adze::pure_parser::ParsedNode) -> &'a ::adze::pure_parser::ParsedNode {
-                                let non_extra_children: ::std::vec::Vec<_> = node.children.iter().filter(|c| !c.is_extra).collect();
-                                if (node.kind() == "source_file" || node.kind().starts_with('_')) && !non_extra_children.is_empty() {
-                                    return unwrap_hidden_rules(non_extra_children[0]);
-                                }
-                                node
-                            }
-
-                            let unwrapped_node = unwrap_hidden_rules(node);
-
-                            // Check if this is an enum wrapper node, ignoring extras
-                            let non_extra_children: ::std::vec::Vec<_> = unwrapped_node.children.iter().filter(|c| !c.is_extra).collect();
-                            if unwrapped_node.kind() == stringify!(#enum_name) && non_extra_children.len() == 1 {
-                                let child_node = non_extra_children[0];
-                                return #self_call(::core::option::Option::Some(child_node), source, _last_idx, _leaf_fn);
-                            }
-
-                            let node = unwrapped_node;
-                            #(#variant_detection_logic)*
-                            #(#unique_shape_variant_detection)*
-
-                            if non_extra_children.is_empty() {
-                                let node = unwrapped_node;
-                                #(#leaf_variant_detection)*
-                            }
-
-                            #tail
+                    let leaf_detection = (!leaf_variant_detection.is_empty()).then(|| quote! {
+                        if child_count == 0 {
+                            #(#leaf_variant_detection)*
                         }
-                    } else {
-                        let self_call = if fallible {
-                            quote!(Self::try_extract)
-                        } else {
-                            quote!(Self::extract)
-                        };
-                        let tail = if fallible {
-                            quote! {
-                                return ::core::result::Result::Err(::adze::errors::ParseError {
-                                    reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
-                                        "Could not determine enum variant from tree structure: node kind='{}', child_count={}",
-                                        unwrapped_node.kind(), unwrapped_node.child_count()
-                                    )),
-                                    start: unwrapped_node.start_byte(),
-                                    end: unwrapped_node.end_byte(),
-                                    expected: ::std::vec::Vec::new(),
-                                });
-                            }
-                        } else {
-                            quote! {
-                                panic!("Could not determine enum variant from tree structure: node kind='{}', child_count={}",
-                                    unwrapped_node.kind(), unwrapped_node.child_count())
-                            }
-                        };
-                        quote! {
-                            #none_arm
-
-                            fn unwrap_hidden_rules(node: ::adze::tree_sitter::Node) -> ::adze::tree_sitter::Node {
-                                let mut cursor = node.walk();
-                                let non_extra_children: ::std::vec::Vec<_> = node.children(&mut cursor).filter(|c| !c.is_extra()).collect();
-                                if (node.kind() == "source_file" || node.kind().starts_with('_')) && !non_extra_children.is_empty() {
-                                    if let ::core::option::Option::Some(child) = non_extra_children.first() {
-                                        return unwrap_hidden_rules(*child);
-                                    }
-                                }
-                                node
-                            }
-
-                            let unwrapped_node = unwrap_hidden_rules(node);
-
-                            // Check if this is an enum wrapper node, ignoring extras
-                            let mut cursor = unwrapped_node.walk();
-                            let non_extra_children: ::std::vec::Vec<_> = unwrapped_node.children(&mut cursor).filter(|c| !c.is_extra()).collect();
-                            if unwrapped_node.kind() == stringify!(#enum_name) && non_extra_children.len() == 1 {
-                                let child = non_extra_children[0];
-                                return #self_call(::core::option::Option::Some(child), source, _last_idx, _leaf_fn);
-                            }
-
-                            let child_node = unwrapped_node;
-                            #(#variant_detection_logic_std)*
-
-                            #leaf_variant_detection_std
-
-                            #tail
-                        }
-                    };
-
-                    let extract_impl: Item = match (cfg!(feature = "pure-rust"), fallible) {
-                        (true, true) => syn::parse_quote! {
-                            impl ::adze::Extract<#enum_name> for #enum_name {
-                                type LeafFn = ();
-                                const GRAMMAR_NAME: &'static str = #grammar_name_str;
-
-                                fn extract(node: ::core::option::Option<&::adze::pure_parser::ParsedNode>, source: &[u8], _last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    Self::try_extract(node, source, _last_idx, _leaf_fn)
-                                        .unwrap_or_else(|error| panic!("leaf conversion failed: {error}"))
-                                }
-
-                                fn try_extract(node: ::core::option::Option<&::adze::pure_parser::ParsedNode>, source: &[u8], _last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> ::core::result::Result<Self, ::adze::errors::ParseError> {
-                                    #enum_body
-                                }
-                            }
-                        },
-                        (true, false) => syn::parse_quote! {
-                            impl ::adze::Extract<#enum_name> for #enum_name {
-                                type LeafFn = ();
-                                const GRAMMAR_NAME: &'static str = #grammar_name_str;
-
-                                fn extract(node: ::core::option::Option<&::adze::pure_parser::ParsedNode>, source: &[u8], _last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    #enum_body
-                                }
-                            }
-                        },
-                        (false, true) => syn::parse_quote! {
-                            impl ::adze::Extract<#enum_name> for #enum_name {
-                                type LeafFn = ();
-
-                                fn extract(node: ::core::option::Option<::adze::tree_sitter::Node>, source: &[u8], _last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    Self::try_extract(node, source, _last_idx, _leaf_fn)
-                                        .unwrap_or_else(|error| panic!("leaf conversion failed: {error}"))
-                                }
-
-                                fn try_extract(node: ::core::option::Option<::adze::tree_sitter::Node>, source: &[u8], _last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> ::core::result::Result<Self, ::adze::errors::ParseError> {
-                                    #enum_body
-                                }
-                            }
-                        },
-                        (false, false) => syn::parse_quote! {
-                            impl ::adze::Extract<#enum_name> for #enum_name {
-                                type LeafFn = ();
-
-                                fn extract(node: ::core::option::Option<::adze::tree_sitter::Node>, source: &[u8], _last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    #enum_body
-                                }
-                            }
-                        },
-                    };
+                    });
+                    let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
+                        let (node, child_count) = ::adze::__private::extraction::variant_node(
+                            node, stringify!(#enum_name)
+                        );
+                        #(#variant_detection_logic)*
+                        #shape_detection
+                        #leaf_detection
+                        ::core::result::Result::Err(::adze::errors::ParseError {
+                            reason: ::adze::errors::ParseErrorReason::UnexpectedToken(#detail),
+                            start: #start,
+                            end: #end,
+                            expected: ::std::vec::Vec::new(),
+                        })
+                    });
                     Ok(vec![Item::Enum(e), extract_impl])
             }
 
@@ -1015,7 +840,6 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         None,
                         s.ident.clone(),
                         s.attrs.clone(),
-                        extraction_mode,
                     )?;
 
                     s.attrs.retain(|a| !is_sitter_attr(a));
@@ -1023,78 +847,9 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         f.attrs.retain(|a| !is_sitter_attr(a));
                     });
 
-                    let extract_impl: Item = match (
-                        cfg!(feature = "pure-rust"),
-                        extraction_mode == ExtractMode::Fallible,
-                    ) {
-                        (true, true) => syn::parse_quote! {
-                            impl ::adze::Extract<#struct_name> for #struct_name {
-                                type LeafFn = ();
-                                const GRAMMAR_NAME: &'static str = #grammar_name_str;
-
-                                fn extract(node: ::core::option::Option<&::adze::pure_parser::ParsedNode>, source: &[u8], last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    Self::try_extract(node, source, last_idx, _leaf_fn)
-                                        .unwrap_or_else(|error| panic!("leaf conversion failed: {error}"))
-                                }
-
-                                fn try_extract(node: ::core::option::Option<&::adze::pure_parser::ParsedNode>, source: &[u8], last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> ::core::result::Result<Self, ::adze::errors::ParseError> {
-                                    let ::core::option::Option::Some(node) = node else {
-                                        return ::core::result::Result::Err(::adze::errors::ParseError {
-                                            reason: ::adze::errors::ParseErrorReason::MissingToken(format!("Extract called with None node for struct {}", stringify!(#struct_name))),
-                                            start: last_idx,
-                                            end: last_idx,
-                                            expected: ::std::vec::Vec::new(),
-                                        });
-                                    };
-                                    #extract_expr
-                                }
-                            }
-                        },
-                        (true, false) => syn::parse_quote! {
-                            impl ::adze::Extract<#struct_name> for #struct_name {
-                                type LeafFn = ();
-                                const GRAMMAR_NAME: &'static str = #grammar_name_str;
-
-                                fn extract(node: ::core::option::Option<&::adze::pure_parser::ParsedNode>, source: &[u8], last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    let node = node.expect("Extract called with None node for struct");
-                                    #extract_expr
-                                }
-                            }
-                        },
-                        (false, true) => syn::parse_quote! {
-                            impl ::adze::Extract<#struct_name> for #struct_name {
-                                type LeafFn = ();
-
-                                fn extract(node: ::core::option::Option<::adze::tree_sitter::Node>, source: &[u8], last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    Self::try_extract(node, source, last_idx, _leaf_fn)
-                                        .unwrap_or_else(|error| panic!("leaf conversion failed: {error}"))
-                                }
-
-                                fn try_extract(node: ::core::option::Option<::adze::tree_sitter::Node>, source: &[u8], last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> ::core::result::Result<Self, ::adze::errors::ParseError> {
-                                    let ::core::option::Option::Some(node) = node else {
-                                        return ::core::result::Result::Err(::adze::errors::ParseError {
-                                            reason: ::adze::errors::ParseErrorReason::MissingToken(format!("Extract called with None node for struct {}", stringify!(#struct_name))),
-                                            start: last_idx,
-                                            end: last_idx,
-                                            expected: ::std::vec::Vec::new(),
-                                        });
-                                    };
-                                    #extract_expr
-                                }
-                            }
-                        },
-                        (false, false) => syn::parse_quote! {
-                            impl ::adze::Extract<#struct_name> for #struct_name {
-                                type LeafFn = ();
-
-                                fn extract(node: ::core::option::Option<::adze::tree_sitter::Node>, source: &[u8], last_idx: usize, _leaf_fn: ::core::option::Option<&Self::LeafFn>) -> Self {
-                                    let node = node.expect("Extract called with None node for struct");
-                                    #extract_expr
-                                }
-                            }
-                        },
-                    };
-
+                    let extract_impl = generated_extract(
+                        struct_name, &grammar_name_str, "struct", quote!(#extract_expr)
+                    );
                     Ok(vec![Item::Struct(s), extract_impl])
             }
 
@@ -1438,32 +1193,22 @@ mod none_node_error_tests {
     }
 
     #[test]
-    fn test_infallible_struct_keeps_expect_without_error_channel() {
-        // `extract() -> Self` cannot return `ParseError`; changing that is a
-        // trait-signature decision owned under ADR-0008, so the infallible
-        // path keeps its historical `expect` until that decision lands.
-        let text = infallible_struct_text();
-        assert!(
-            !text.contains("try_extract"),
-            "infallible grammar must not emit a fallible path: {text}"
-        );
-        assert!(
-            text.contains("Extract called with None node for struct"),
-            "infallible struct keeps the documented expect boundary: {text}"
-        );
-    }
-
-    #[test]
-    fn test_infallible_enum_keeps_expect_without_error_channel() {
-        let text = infallible_enum_text();
-        assert!(
-            !text.contains("try_extract"),
-            "infallible grammar must not emit a fallible path: {text}"
-        );
-        assert!(
-            text.contains("Extract called with None node for enum"),
-            "infallible enum keeps the documented expect boundary: {text}"
-        );
+    fn ordinary_grammars_delegate_to_a_fallible_constructor() {
+        for (kind, text) in [
+            ("struct", infallible_struct_text()),
+            ("enum", infallible_enum_text()),
+        ] {
+            assert!(text.contains("fn try_extract"), "{text}");
+            assert!(text.contains(":: try_extract ("), "{text}");
+            assert!(text.contains("fn __adze_extract"), "{text}");
+            assert!(text.contains("stack . construct"), "{text}");
+            assert!(text.contains("MissingToken"), "{text}");
+            assert!(
+                text.contains(&format!("Extract called with None node for {kind}")),
+                "{text}"
+            );
+            assert!(!text.contains("expect ("), "{text}");
+        }
     }
 }
 

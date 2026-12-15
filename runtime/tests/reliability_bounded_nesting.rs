@@ -1,52 +1,6 @@
-//! W4 bounded runtime reliability campaign — bounded nesting (#1071 → #879).
-//!
-//! Two independent obligations are separated here:
-//!
-//! 1. **Bounded execution evidence (green).** Within a recorded structural
-//!    bound, valid deep nesting parses cleanly with an exact node-count oracle,
-//!    unclosed deep nesting returns a clean structured error, and dropping the
-//!    flat document is stack-safe far beyond the typed bound. An intentionally
-//!    ambiguous conflicted chain is refused at the engine's explicit stack cap
-//!    (that receipt lives in `reliability_streaming_glr.rs`).
-//!
-//! 2. **A genuine, minimized defect (red, currently unpatched).** The *typed*
-//!    extraction path (`grammar::parse()` and `Document::ast::<T>()`) recurses
-//!    one frame per nesting level with no explicit depth cap and overflows the
-//!    thread stack at depth 512 (1025-byte input) under the lane's recorded
-//!    `RUST_TEST_THREADS=2` test configuration. A stack overflow aborts the
-//!    process (`0xC00000FD`), so it cannot be caught, converted to
-//!    `Result::Err`, or recovered by the caller. `parse_document()` without
-//!    typed extraction survives depth 4096, so the defect is in typed
-//!    extraction, not the flat tree builder.
-//!
-//! The defect regression is `#[ignore]`d so ordinary CI stays green while the
-//! failure remains reproducible on demand:
-//!
-//! ```text
-//! cargo test -p adze --features "pure-rust,glr,runtime-e2e" \
-//!   --test reliability_bounded_nesting \
-//!   defect_typed_extraction_stack_overflow_at_depth_512 \
-//!   -- --exact --ignored --nocapture
-//! ```
-//!
-//! Observed raw failure text (Windows, rustc 1.95.0, debug test build):
-//!
-//! ```text
-//! thread 'defect_typed_extraction_stack_overflow_at_depth_512' (NNNNN) has overflowed its stack
-//! error: test failed, to rerun pass `-p adze --test reliability_bounded_nesting`
-//!   process didn't exit successfully: `...reliability_bounded_nesting-<hash>.exe
-//!   defect_typed_extraction_stack_overflow_at_depth_512 --exact --ignored --nocapture`
-//!   (exit code: 0xc00000fd, STATUS_STACK_OVERFLOW)
-//! ```
-//!
-//! Minimized reproducer (smallest bounded stack): a 129-byte input
-//! `"("*64 + "1" + ")"*64` on a 256 KiB thread aborts; the default-config
-//! reproducer is depth 512. The observed boundary at depth is: 384 passes,
-//! 448 aborts (single-thread default stack), 512 aborts with
-//! `RUST_TEST_THREADS=2`. This is reported, not patched: `runtime/src` belongs
-//! to other lanes. Fix direction (for the owning lane): an explicit depth
-//! budget in typed extraction that returns a structured
-//! `ParseErrorReason::ParserWorkLimit`-style refusal, or an iterative extractor.
+//! Pin the distinction between valid syntax and bounded typed values.
+//! The former depth-512 abort (#1474), default grammar (#1480) and
+//! smallest reproducer all run as ordinary tests, including drop.
 
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "runtime-e2e"))]
 
@@ -57,12 +11,9 @@ use adze::document::ParseOutcome;
 use harness::{TIME_BOUND, assert_document_invariants};
 use std::time::Instant;
 
-/// Largest typed-extraction nesting depth proven clean on this host under the
-/// lane's recorded test configuration, with margin below the observed abort
-/// boundary (384 passes / 448 aborts on a single 1 MiB thread; 512 aborts with
-/// `RUST_TEST_THREADS=2`). Depth 384 is additionally observed to pass here; the
-/// green suite asserts the safer 256.
-const TYPED_SAFE_DEPTH: usize = 256;
+use adze::errors::{ParseError, ParseErrorReason};
+use adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT as TYPED_SAFE_DEPTH;
+use adze_example::{lambda_calculus::grammar as lambda, typed_ast_contract::mixed};
 
 /// Structural depth exercised for the flat-document route, whose builder is
 /// stack-safe far beyond the typed bound.
@@ -78,10 +29,8 @@ fn unclosed(depth: usize) -> String {
 
 #[test]
 fn test_valid_nesting_within_bound_is_clean_and_exact() {
-    use adze_example::typed_ast_contract::mixed;
-
     let started = Instant::now();
-    let depths = [1usize, 2, 4, 8, 16, 32, 64, 128, 256, TYPED_SAFE_DEPTH];
+    let depths = [1usize, 2, 4, 8, 16, 32, 64, 128, 255, TYPED_SAFE_DEPTH];
     for depth in depths {
         let source = nested(depth);
         let document = mixed::parse_document(&source)
@@ -133,8 +82,6 @@ fn test_valid_nesting_within_bound_is_clean_and_exact() {
 
 #[test]
 fn test_unclosed_nesting_returns_clean_structured_error() {
-    use adze_example::typed_ast_contract::mixed;
-
     let started = Instant::now();
     let depths = [1usize, 2, 8, 64, 512, DOCUMENT_SAFE_DEPTH];
     for depth in depths {
@@ -194,8 +141,6 @@ fn test_unclosed_nesting_returns_clean_structured_error() {
 /// that localizes the defect to typed extraction.
 #[test]
 fn test_document_builder_and_drop_are_stack_safe() {
-    use adze_example::typed_ast_contract::mixed;
-
     let source = nested(DOCUMENT_SAFE_DEPTH);
     let started = Instant::now();
     let document = mixed::parse_document(&source).expect("deep document facts");
@@ -215,36 +160,126 @@ fn test_document_builder_and_drop_are_stack_safe() {
     eprintln!("w4-receipt nesting-document-bounds depth={DOCUMENT_SAFE_DEPTH} elapsed={elapsed:?}");
 }
 
-/// DEFECT (unpatched, owner: typed extraction / no-panic boundary #867 family).
-///
-/// `mixed::parse()` on a *valid* 1025-byte nested document aborts the process
-/// with `STATUS_STACK_OVERFLOW` instead of returning a value or a structured
-/// error. Reproduce with:
-///
-/// ```text
-/// cargo test -p adze --features "pure-rust,glr,runtime-e2e" \
-///   --test reliability_bounded_nesting \
-///   defect_typed_extraction_stack_overflow_at_depth_512 \
-///   -- --exact --ignored --nocapture
-/// ```
-///
-/// The same input is accepted by `parse_document()` (green test above), so the
-/// unbalanced/non-extraction paths stay bounded. `RUST_MIN_STACK` or a larger
-/// thread stack moves the boundary but does not cap it: on a 256 KiB thread the
-/// 129-byte input at depth 64 already aborts.
-#[test]
-#[ignore = "genuine unpatched defect: typed extraction stack overflow at depth 512 (see module docs)"]
-fn defect_typed_extraction_stack_overflow_at_depth_512() {
-    use adze_example::typed_ast_contract::mixed;
-
-    let depth = 512;
-    let source = nested(depth);
-    assert_eq!(source.len(), 2 * depth + 1);
-    // This call aborts the process on the recorded host configuration.
-    let parsed = mixed::parse(&source).expect("the document route accepts this input");
-    assert_eq!(
-        format!("{parsed:?}").matches("Group").count(),
-        depth,
-        "every nesting level extracts one Group"
+fn refused(errors: Vec<ParseError>) {
+    let [error] = errors.as_slice() else {
+        panic!("expected exactly one depth refusal, got {errors:?}");
+    };
+    assert!(
+        matches!(
+            error.reason,
+            ParseErrorReason::RecursionLimit {
+                depth: 257,
+                limit: 256
+            }
+        ),
+        "{error:?}"
     );
+    // The first refused inner value starts after 257 opening parentheses.
+    assert_eq!((error.start, error.end), (257, 257));
+    assert!(error.expected.is_empty());
+    assert!(error.to_string().contains("typed extraction depth 257"));
+}
+
+fn check_refusal(depth: usize) {
+    let source = nested(depth);
+    let doc = mixed::parse_document(&source).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    refused(mixed::parse(&source).unwrap_err());
+    refused(doc.ast::<mixed::Expr>().unwrap_err());
+    refused(
+        doc.ast_from_node::<mixed::Expr>(doc.tree().root().node_id())
+            .unwrap_err(),
+    );
+    assert_eq!(doc.tree().node_count(), 3 * depth + 3);
+    assert!(doc.diagnostics().is_empty());
+
+    let source = source.replace('1', "x");
+    let doc = lambda::parse_document(&source).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    refused(lambda::parse(&source).unwrap_err());
+    refused(doc.ast::<lambda::Expr>().unwrap_err());
+    refused(
+        doc.ast_from_node::<lambda::Expr>(doc.tree().root().node_id())
+            .unwrap_err(),
+    );
+    assert!(doc.diagnostics().is_empty());
+}
+
+#[test]
+fn nested_values_above_the_limit_return_one_structured_error() {
+    assert_eq!(TYPED_SAFE_DEPTH, 256);
+    for depth in [257, 512, 1024] {
+        check_refusal(depth);
+    }
+}
+
+fn check_small_stack_success(depth: usize) {
+    let source = nested(depth);
+    let doc = mixed::parse_document(&source).unwrap();
+    for value in [
+        mixed::parse(&source).unwrap(),
+        doc.ast::<mixed::Expr>().unwrap(),
+    ] {
+        let mut inner = &value;
+        for _ in 0..depth {
+            let mixed::Expr::Group(7, (), next, ()) = inner else {
+                panic!("expected group");
+            };
+            inner = next;
+        }
+        assert!(matches!(inner, mixed::Expr::Number(1)));
+        drop(value);
+    }
+    let source = source.replace('1', "x");
+    let doc = lambda::parse_document(&source).unwrap();
+    for value in [
+        lambda::parse(&source).unwrap(),
+        doc.ast::<lambda::Expr>().unwrap(),
+    ] {
+        let mut inner = &value;
+        for _ in 0..depth {
+            let lambda::Expr::Paren((), next, ()) = inner else {
+                panic!("expected parens");
+            };
+            inner = next;
+        }
+        assert!(matches!(inner, lambda::Expr::Var(s) if s == "x"));
+        drop(value);
+    }
+}
+
+#[test]
+fn small_stack_builds_and_drops_the_limit_and_recovers_from_refusal() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            check_small_stack_success(64);
+            check_small_stack_success(256);
+            check_refusal(257);
+            check_refusal(DOCUMENT_SAFE_DEPTH);
+            check_small_stack_success(256);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn legacy_shim_panics_with_the_reason_instead_of_overflowing() {
+    use adze::Extract;
+    let source = nested(257);
+    let mut parser = adze::pure_parser::Parser::new();
+    parser.set_language(mixed::language()).unwrap();
+    let result = parser.parse_string(&source);
+    assert!(result.errors.is_empty());
+    let root = result.root.as_ref().unwrap();
+    refused(vec![
+        mixed::Expr::try_extract(Some(root), source.as_bytes(), 0, None).unwrap_err(),
+    ]);
+    let payload =
+        std::panic::catch_unwind(|| mixed::Expr::extract(Some(root), source.as_bytes(), 0, None))
+            .expect_err("raw extract has no Result channel");
+    let text = payload.downcast_ref::<String>().expect("formatted panic");
+    assert!(text.contains("typed extraction depth 257"), "{text}");
+    assert!(text.contains("256"));
 }

@@ -4,6 +4,8 @@
 //! They need to be public so they can be accessed at all (\*cough\* macro hygiene), but
 //! they are not intended to actually be called in any other circumstance.
 
+#[doc(hidden)]
+pub mod extraction;
 use crate::Extract;
 #[cfg(feature = "pure-rust")]
 use crate::document::SourceLineIndex;
@@ -206,16 +208,8 @@ pub fn extract_struct_or_variant<T>(
     node: tree_sitter::Node,
     construct_expr: impl Fn(&mut Option<tree_sitter::TreeCursor>, &mut usize) -> T,
 ) -> T {
-    let mut parent_cursor = node.walk();
-    let has_child = parent_cursor.goto_first_child();
-
-    let mut cursor_opt = if has_child { Some(parent_cursor) } else { None };
-
-    // If the node has only one child and it's a wrapper, we might need to go deeper
-    // But Tree-sitter cursors usually point to the immediate children.
-    // The issue is likely that 'Program' kind is being matched instead of its fields.
-
-    construct_expr(&mut cursor_opt, &mut node.start_byte())
+    let (mut cursor, mut at) = extraction::fields(node);
+    construct_expr(&mut cursor, &mut at)
 }
 
 #[cfg(not(feature = "pure-rust"))]
@@ -226,10 +220,7 @@ pub fn extract_struct_or_variant_try<T>(
         &mut usize,
     ) -> core::result::Result<T, crate::errors::ParseError>,
 ) -> core::result::Result<T, crate::errors::ParseError> {
-    let mut parent_cursor = node.walk();
-    let has_child = parent_cursor.goto_first_child();
-    let mut cursor_opt = if has_child { Some(parent_cursor) } else { None };
-    construct_expr(&mut cursor_opt, &mut node.start_byte())
+    extract_struct_or_variant(node, construct_expr)
 }
 
 #[cfg(feature = "pure-rust")]
@@ -240,6 +231,38 @@ pub use fields::{
 };
 
 #[cfg(not(feature = "pure-rust"))]
+fn extract_field_with<'tree, T, E>(
+    cursor_opt: &mut Option<tree_sitter::TreeCursor<'tree>>,
+    last_idx: &mut usize,
+    field_name: &str,
+    convert: impl FnOnce(Option<tree_sitter::Node<'tree>>, usize) -> Result<T, E>,
+) -> Result<T, E> {
+    if let Some(cursor) = cursor_opt.as_mut() {
+        loop {
+            let n = cursor.node();
+            let name = cursor.field_name();
+            if name == Some(field_name) || (name.is_none() && n.kind() == field_name) {
+                let out = convert(Some(n), *last_idx)?;
+                if !cursor.goto_next_sibling() {
+                    *cursor_opt = None;
+                };
+                *last_idx = n.end_byte();
+                return Ok(out);
+            } else if name.is_some() {
+                return convert(None, *last_idx);
+            } else {
+                *last_idx = n.end_byte();
+            }
+            if !cursor.goto_next_sibling() {
+                return convert(None, *last_idx);
+            }
+        }
+    } else {
+        convert(None, *last_idx)
+    }
+}
+
+#[cfg(not(feature = "pure-rust"))]
 pub fn extract_field_try<LT: Extract<T>, T>(
     cursor_opt: &mut Option<tree_sitter::TreeCursor>,
     source: &[u8],
@@ -247,29 +270,9 @@ pub fn extract_field_try<LT: Extract<T>, T>(
     field_name: &str,
     closure_ref: Option<&LT::LeafFn>,
 ) -> core::result::Result<T, crate::errors::ParseError> {
-    if let Some(cursor) = cursor_opt.as_mut() {
-        loop {
-            let n = cursor.node();
-            let name = cursor.field_name();
-            if name == Some(field_name) || (name.is_none() && n.kind() == field_name) {
-                let out = LT::try_extract(Some(n), source, *last_idx, closure_ref)?;
-                if !cursor.goto_next_sibling() {
-                    *cursor_opt = None;
-                };
-                *last_idx = n.end_byte();
-                return Ok(out);
-            } else if name.is_some() {
-                return LT::try_extract(None, source, *last_idx, closure_ref);
-            } else {
-                *last_idx = n.end_byte();
-            }
-            if !cursor.goto_next_sibling() {
-                return LT::try_extract(None, source, *last_idx, closure_ref);
-            }
-        }
-    } else {
-        LT::try_extract(None, source, *last_idx, closure_ref)
-    }
+    extract_field_with(cursor_opt, last_idx, field_name, |node, at| {
+        LT::try_extract(node, source, at, closure_ref)
+    })
 }
 
 #[cfg(not(feature = "pure-rust"))]
@@ -280,34 +283,11 @@ pub fn extract_field<LT: Extract<T>, T>(
     field_name: &str,
     closure_ref: Option<&LT::LeafFn>,
 ) -> T {
-    if let Some(cursor) = cursor_opt.as_mut() {
-        loop {
-            let n = cursor.node();
-            let name = cursor.field_name();
-            if name == Some(field_name) || (name.is_none() && n.kind() == field_name) {
-                let out = LT::extract(Some(n), source, *last_idx, closure_ref);
-
-                if !cursor.goto_next_sibling() {
-                    *cursor_opt = None;
-                };
-
-                *last_idx = n.end_byte();
-
-                return out;
-            } else if name.is_some() {
-                return LT::extract(None, source, *last_idx, closure_ref);
-            } else {
-                // If it's an anonymous node, skip it and continue
-                *last_idx = n.end_byte();
-            }
-
-            if !cursor.goto_next_sibling() {
-                return LT::extract(None, source, *last_idx, closure_ref);
-            }
-        }
-    } else {
-        LT::extract(None, source, *last_idx, closure_ref)
-    }
+    let Ok(value): Result<_, core::convert::Infallible> =
+        extract_field_with(cursor_opt, last_idx, field_name, |node, at| {
+            Ok(LT::extract(node, source, at, closure_ref))
+        });
+    value
 }
 
 #[cfg(not(feature = "pure-rust"))]
