@@ -64,6 +64,12 @@ setup blocker and 2 for incomplete checks or an internal error. Follow the
 next action on each unsuccessful row. Use `--format json` for the
 `adze.doctor.v1` report.
 
+On Linux, each version probe runs under the same process supervisor as
+`adze parse`. The supervisor needs access to `/proc` and Linux process
+file descriptors. If it has to collect children left by a probe, doctor
+reports an incomplete check. Run `rustc --version` and `cargo --version`
+in the project directory and check any wrappers on your PATH.
+
 ### Generating parsers
 
 `adze build` works outside a Cargo build script and does not need

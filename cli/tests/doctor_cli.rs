@@ -672,7 +672,12 @@ mod native {
 
     #[test]
     fn version_probe_bounds_both_a_live_child_and_descendant_held_pipes() {
-        for scenario in ["held", "timeout"] {
+        for scenario in [
+            #[cfg(target_os = "linux")]
+            "silent",
+            "held",
+            "timeout",
+        ] {
             let (root, target) = fixture();
             let mut cmd = command(&target, scenario, "json");
             let before = snapshot(&target);
@@ -681,6 +686,16 @@ mod native {
             assert_eq!(output.status.code(), Some(2), "{json}");
             let row = check(&json, "toolchain");
             assert_eq!(row["status"], "unknown", "{json}");
+            assert!(output.stderr.is_empty());
+            #[cfg(target_os = "linux")]
+            let expected = if scenario == "timeout" {
+                "rustc --version exceeded its execution deadline"
+            } else {
+                "rustc --version left child processes for cleanup"
+            };
+            #[cfg(target_os = "linux")]
+            assert_eq!(row["message"], expected, "{scenario}: {json}");
+            #[cfg(windows)]
             assert!(
                 row["message"].as_str().unwrap().contains("deadline"),
                 "{json}"
@@ -706,6 +721,7 @@ mod native {
         let output = bounded(child);
         assert_eq!(output.status.signal(), Some(libc::SIGTERM));
         assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("sensitive-canary"));
         verify_released(root.path());
     }
 

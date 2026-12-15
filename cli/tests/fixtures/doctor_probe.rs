@@ -69,7 +69,7 @@ fn main() {
     let scenario = fs::read_to_string(".cargo/config.toml").unwrap_or_default();
     let mode = scenario.lines().next().unwrap_or_default();
     match mode {
-        "# good" | "# held" | "# timeout" => {}
+        "# good" | "# held" | "# timeout" | "# silent" => {}
         "# old" => return println!("{program} 1.42.0 (abcde0123 2020-01-01)"),
         "# old-cargo" if program == "cargo" => return println!("cargo 1.70.0"),
         "# old-cargo" => {}
@@ -91,12 +91,21 @@ fn main() {
         _ => std::process::exit(33),
     }
     if program == "rustc" && mode == "# timeout" {
+        #[cfg(target_os = "linux")]
+        eprintln!("sensitive-canary");
         return hold();
     }
-    if program == "rustc" && mode == "# held" {
-        // Leave the pipe open after the immediate child succeeds. Wait for
-        // positive evidence that a live descendant owns the file lock.
-        let _child = Command::new(&exe).arg("--hold").spawn().unwrap();
+    if program == "rustc" && matches!(mode, "# held" | "# silent") {
+        // A descendant can retain the lease with or without the output pipes.
+        // Wait until the lock is held before the successful leader exits.
+        let mut child = Command::new(&exe);
+        child.arg("--hold");
+        if mode == "# silent" {
+            child
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+        let _child = child.spawn().unwrap();
         let path = env::var_os("ADZE_FIXTURE_LEASE").unwrap();
         while !fs::read(&path).is_ok_and(|value| value == b"running") {
             std::thread::sleep(Duration::from_millis(5));
