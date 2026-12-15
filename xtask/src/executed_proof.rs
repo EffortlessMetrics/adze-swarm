@@ -241,9 +241,16 @@ fn parse(tokens: &[String]) -> Result<Parsed, ProofError> {
         return Err(ProofError::Malformed(tokens.join(" ")));
     }
     let mut p = Parsed::default();
+    let mut selectors = cargo_flags::SelectorUse::default();
+    let mut record = |flag: &str| {
+        selectors
+            .record(flag)
+            .map_err(|reason| ProofError::UnsupportedFlag(reason.into()))
+    };
     let mut filters = Vec::new();
     let mut it = tokens.iter().skip(2).peekable();
     while let Some(tok) = it.next() {
+        record(tok)?;
         match tok.as_str() {
             "--" => {
                 for rest in it.by_ref() {
@@ -255,6 +262,7 @@ fn parse(tokens: &[String]) -> Result<Parsed, ProofError> {
                         // Harness flags affect selection/output; never drop one.
                         return Err(ProofError::UnsupportedFlag(rest.clone()));
                     }
+                    record(rest)?;
                 }
             }
             // Supported selectors: the accept set is the shared `cargo_flags`
@@ -451,7 +459,28 @@ fn cargo_metadata(root: &Path, parsed: &Parsed) -> Result<(PathBuf, Vec<String>)
         Some(name) => packages
             .iter()
             .find(|p| p["name"].as_str() == Some(name.as_str())),
-        None => packages.first(),
+        None => {
+            // Even a member's --manifest-path returns the whole workspace in
+            // packages. Cargo resolves that path and any default-members for us.
+            let defaults = value
+                .get("workspace_default_members")
+                .and_then(|members| members.as_array())
+                .ok_or_else(|| {
+                    ProofError::InconsistentReceipt("metadata workspace_default_members".into())
+                })?;
+            let [member] = defaults.as_slice() else {
+                return Err(ProofError::Malformed(format!(
+                    "specify one package with -p or --package (Cargo selected {} default members)",
+                    defaults.len()
+                )));
+            };
+            let id = member.as_str().ok_or_else(|| {
+                ProofError::InconsistentReceipt("metadata default package ID".into())
+            })?;
+            packages
+                .iter()
+                .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id))
+        }
     }
     .ok_or_else(|| ProofError::Malformed("package not found by cargo metadata".into()))?;
     let manifest = PathBuf::from(
@@ -720,6 +749,19 @@ fn validate_executable_runs(
 ) -> Result<Vec<Counts>, ProofError> {
     let mut totals = Vec::new();
     let parsed = parse(&receipt.command_argv)?;
+    // The writer copies the requested selectors verbatim, including feature
+    // order and whether a profile was explicitly requested. Check these
+    // redundant fields without consulting the current checkout or Cargo.
+    if receipt.features != parsed.features {
+        return Err(ProofError::InconsistentReceipt(
+            "features disagree with command_argv".into(),
+        ));
+    }
+    if receipt.profile != parsed.profile {
+        return Err(ProofError::InconsistentReceipt(
+            "profile disagrees with command_argv".into(),
+        ));
+    }
     if receipt
         .selected_test_ids
         .iter()
@@ -1153,6 +1195,20 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         let Some(exe) = v["executable"].as_str() else {
             continue;
         };
+        // An integration test can also build the ordinary application, even
+        // under the same target name. Only Cargo's test-profile artifacts
+        // belong in the harness list, including unit tests in binaries.
+        let is_test = v
+            .pointer("/profile/test")
+            .and_then(|value| value.as_bool())
+            .ok_or_else(|| {
+                ProofError::BuildFailed(format!(
+                    "Cargo did not identify whether {exe} is a test executable"
+                ))
+            })?;
+        if !is_test {
+            continue;
+        }
         let kinds: Vec<&str> = v["target"]["kind"]
             .as_array()
             .map(|a| a.iter().filter_map(|k| k.as_str()).collect())
@@ -1164,11 +1220,13 @@ pub fn run_executed_proof(spec: &ProofSpec) -> Result<ProofReceipt, ProofError> 
         // reported zero selection (#1058, found by executing the ledger rows).
         let library = kinds.iter().any(|kind| is_library_kind(kind));
         let wanted = if let Some(t) = &parsed.test_target {
-            name.replace('-', "_") == t.replace('-', "_")
+            kinds.contains(&"test") && name == t
         } else if parsed.lib {
             library
         } else {
-            kinds.contains(&"test") || library
+            // Package-wide selection includes every test executable that
+            // Cargo selected, just like package_wide_enumeration.
+            true
         };
         if wanted {
             executables.push(PathBuf::from(exe));

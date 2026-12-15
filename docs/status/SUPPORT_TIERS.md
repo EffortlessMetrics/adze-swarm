@@ -105,6 +105,23 @@ so ledger rows in those forms are runner-executable. Execution remains
 batch-scoped: see the executed addendum below; unexecuted rows stay
 quarantined.
 
+For one proof command, specify at most one package (`-p` or `--package`),
+one `--manifest-path`, one `--profile` and one explicit target (`--lib` or
+`--test NAME`). Use separate proof commands and fresh output directories for
+multiple targets or packages. Repeated `--features` values accumulate. After
+`--`, use `--exact` and `--nocapture` at most once each. The static screen
+accepts separate flag and value tokens. For a named package, it recognizes
+the workspace root manifest and that package’s own manifest. The runner also
+accepts long options with `=` and resolves package and manifest together
+through Cargo. Without `-p`, the runner checks features on the single
+package Cargo selects for that manifest. If Cargo selects zero or multiple
+default members, name one package with `-p`.
+
+For package-wide proof, the runner checks every executable that Cargo marks
+as a test, including binary unit tests. A named integration target selects
+only its test harness. A regular application with the same name is excluded.
+Doctests still require a separate proof.
+
 Executed proof forwards the requested harness arguments and inherits
 `RUST_TEST_NOCAPTURE`. Each new raw run section stores the process exit
 code and stderr in a single JSON metadata line followed by stdout. An
@@ -133,8 +150,10 @@ to require a retained pre-run ignored listing and selected ignored IDs for each
 executable. A historical receipt missing either must be regenerated with
 `cargo xtask proof run --command "<original cargo test command>" --out <fresh-dir>`
 for strict validation. A valid legacy single-target
-receipt can still pass default validation. Revalidation checks consistency
-of retained local evidence.
+receipt can still pass default validation. Both modes check that the recorded
+feature list and explicit profile agree with the saved command. Before reusing
+a result, independently check the source, toolchain and executable identities
+against the candidate.
 
 Executed addendum (#1058 Gate A2, Batch 1): the executed suite (xtask test
 package_wide_executed, test_batch1_package_wide_rows_execute_with_nonzero_counts)
