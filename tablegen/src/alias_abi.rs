@@ -63,6 +63,15 @@ pub(crate) fn checked_alias_tables(
     let map = (0..production_count)
         .map(|index| checked_alias_map_offset(&grammar.name, index, index * usize::from(stride)))
         .collect::<Result<Vec<_>>>()?;
+    // The public symbol map is rebuilt from the forward index. Two symbols
+    // sharing a column can overwrite one another even if the reverse entry
+    // agrees with the alias. Count owners once, bounded by the ABI domain.
+    let mut owners = vec![0u8; table.symbol_count.min(usize::from(u16::MAX) + 1)];
+    for &index in table.symbol_to_index.values() {
+        if let Some(count) = owners.get_mut(index) {
+            *count = count.saturating_add(1);
+        }
+    }
     let mut cells = vec![0; production_count * usize::from(stride)];
     // A positive stride makes every index no greater than its checked offset.
     for (id, &offset) in (0..=u16::MAX).zip(&map) {
@@ -71,9 +80,15 @@ pub(crate) fn checked_alias_tables(
         };
         for (position, alias) in sequence.aliases.iter().enumerate() {
             if let Some(name) = alias
-                && let Some(column) = resolve_alias_symbol(grammar, table, name)?
+                && let Some(column) = resolve_alias_symbol(grammar, table, &owners, name)?
             {
-                cells[usize::from(offset) + position] = column;
+                let cell = cells.get_mut(usize::from(offset) + position).ok_or_else(|| {
+                    TableGenError::InvalidTable(format!(
+                        "grammar '{}' production {id} alias position {position} exceeds the generated alias table",
+                        grammar.name
+                    ))
+                })?;
+                *cell = column;
             }
         }
     }
@@ -116,12 +131,16 @@ fn checked_alias_map_offset(
 
 /// Resolve an alias name to its parse-table symbol column.
 ///
-/// `Ok(None)` means the alias names no declared token or rule, so the
-/// caller keeps the "no alias at this position" sentinel. A name that
-/// resolves to a declared symbol which has no table column is a
-/// grammar/table skew and fails closed: the ABI stores a table column,
-/// so the raw `SymbolId` would alias an unrelated symbol.
-fn resolve_alias_symbol(grammar: &Grammar, table: &ParseTable, alias: &str) -> Result<Option<u16>> {
+/// External tokens have their own parse-table columns. Check them after
+/// internal tokens and rules to preserve existing name precedence. Only
+/// undeclared names return `Ok(None)` and leave a zero cell. Declared names
+/// must have an unambiguous, nonzero column in the table.
+fn resolve_alias_symbol(
+    grammar: &Grammar,
+    table: &ParseTable,
+    owners: &[u8],
+    alias: &str,
+) -> Result<Option<u16>> {
     let Some(symbol_id) = grammar
         .tokens
         .iter()
@@ -131,6 +150,12 @@ fn resolve_alias_symbol(grammar: &Grammar, table: &ParseTable, alias: &str) -> R
                 .rule_names
                 .iter()
                 .find_map(|(id, name)| (name == alias).then_some(*id))
+        })
+        .or_else(|| {
+            grammar
+                .externals
+                .iter()
+                .find_map(|token| (token.name == alias).then_some(token.symbol_id))
         })
     else {
         return Ok(None);
@@ -146,11 +171,40 @@ fn resolve_alias_symbol(grammar: &Grammar, table: &ParseTable, alias: &str) -> R
                 grammar.name, alias, symbol_id.0
             ))
         })?;
-    let index = u16::try_from(index).map_err(|_| {
+    let column = u16::try_from(index).map_err(|_| {
         TableGenError::InvalidTable(format!(
             "grammar '{}' alias '{}' resolved to symbol {}, whose table column {} exceeds the generated ABI symbol domain",
             grammar.name, alias, symbol_id.0, index
         ))
     })?;
-    Ok(Some(index))
+    let invalid = |reason: &str| {
+        TableGenError::InvalidTable(format!(
+            "grammar '{}' alias '{}' resolved to symbol {}, but column {index} {reason}: regenerate the table from the same grammar",
+            grammar.name, alias, symbol_id.0
+        ))
+    };
+    if index == 0 {
+        return Err(invalid("is reserved for an empty alias"));
+    }
+    if index >= table.symbol_count {
+        return Err(invalid(&format!(
+            "is outside the {}-column table",
+            table.symbol_count
+        )));
+    }
+    if owners.get(index) != Some(&1) {
+        return Err(invalid("is shared by multiple symbols"));
+    }
+    // LanguageBuilder defaults to SymbolId(column) without a reverse map.
+    // Only identity columns can safely use that fallback.
+    match table.index_to_symbol.get(index) {
+        Some(actual) if *actual != symbol_id => {
+            return Err(invalid(&format!("belongs to symbol {}", actual.0)));
+        }
+        None if !table.index_to_symbol.is_empty() || symbol_id.0 != column => {
+            return Err(invalid("has no reverse symbol entry"));
+        }
+        _ => {}
+    }
+    Ok(Some(column))
 }

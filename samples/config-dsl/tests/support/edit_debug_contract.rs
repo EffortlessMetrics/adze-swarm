@@ -18,23 +18,28 @@ const BACKOFF_TYPE: &str = r#"    /// Optional delay between retries; absence an
 
 "#;
 
-const BASELINE_TEST: &str = r#"use edit_debug_probe::grammar;
+const BASELINE_TEST: &str = r#"use adze::errors::ParseErrorReason;
+use edit_debug_probe::grammar;
 
 #[test]
-fn journey_contract() {
+fn rejects_backoff() {
     let old = grammar::parse("retries=3;targets=[api,worker];timeout=30;").expect("old input");
     assert_eq!(old.retries, 3);
     assert_eq!(old.targets, vec!["api", "worker"]);
     assert_eq!(old.timeout.expect("timeout").seconds, 30);
-    assert!(grammar::parse("retries=3;targets=[api];backoff=7;").is_err());
+    let errors = grammar::parse("retries=3;targets=[api];backoff=7;").expect_err("unknown backoff");
+    let first = errors.first().expect("backoff diagnostic");
+    assert!(matches!(first.reason, ParseErrorReason::UnexpectedToken(_)));
+    assert_eq!(first.byte_span(), 24..25);
 }
 "#;
 
-const EXTENSION_TEST: &str = r#"use adze::errors::ParseErrorReason;
+const BACKOFF_CHECKS: &str = r#"use adze::errors::ParseErrorReason;
 use edit_debug_probe::grammar;
 
-#[test]
-fn journey_contract() {
+const WITH_DELAY: &str = "retries=3;targets=[api];timeout=30;delay=7;";
+
+fn check_backoff() {
     for value in [0, 7, u16::MAX] {
         let source = format!("retries=3;targets=[api,worker];backoff={value};");
         let policy = grammar::parse(&source).expect("extended input");
@@ -57,6 +62,29 @@ fn journey_contract() {
     assert!(matches!(error.reason, ParseErrorReason::ConversionFailed(_)));
     let start = source.find("65536").expect("token");
     assert_eq!(error.byte_span(), start..start + 5);
+}
+"#;
+
+const EXTENSION_TEST: &str = r#"
+#[test]
+fn parses_backoff() {
+    check_backoff();
+    let errors = grammar::parse(WITH_DELAY).expect_err("delay is not yet a keyword");
+    let first = errors.first().expect("delay diagnostic");
+    assert!(matches!(first.reason, ParseErrorReason::UnexpectedToken(_)));
+    assert_eq!(first.byte_span(), 35..36);
+}
+"#;
+
+const REPAIR_TEST: &str = r#"
+#[test]
+fn parses_backoff_and_delay() {
+    check_backoff();
+    let policy = grammar::parse(WITH_DELAY).expect("repaired parser must accept the delay alias");
+    assert_eq!(policy.retries, 3);
+    assert_eq!(policy.targets, vec!["api"]);
+    assert_eq!(policy.timeout.expect("timeout").seconds, 30);
+    assert_eq!(policy.backoff.expect("delay").seconds, 7);
 }
 "#;
 
@@ -97,9 +125,18 @@ impl Phase {
         }
     }
 
+    // An executable from a different successful phase must select zero tests.
+    pub(crate) fn test_name(self) -> &'static str {
+        match self {
+            Self::Baseline => "rejects_backoff",
+            Self::Extension | Self::Break => "parses_backoff",
+            Self::Repair => "parses_backoff_and_delay",
+        }
+    }
+
     /// Supply the prepared, selected manifest and an isolated target in the caller.
     /// Pass `locked = true` when that exact consumer lock is already prepared.
-    pub(crate) fn cargo_args(locked: bool) -> Vec<&'static str> {
+    pub(crate) fn cargo_args(self, locked: bool) -> Vec<&'static str> {
         let mut args = vec!["test", "--color", "never"];
         if locked {
             args.extend(["--locked", "--offline"]);
@@ -109,7 +146,7 @@ impl Phase {
             "journey_contract",
             "--",
             "--exact",
-            "journey_contract",
+            self.test_name(),
             "--test-threads=1",
             "--format",
             "pretty",
@@ -121,20 +158,33 @@ impl Phase {
 
     /// Baseline resolves the fresh checkout; later phases must reuse its lock.
     pub(crate) fn source_cargo_args(self) -> Vec<&'static str> {
-        Self::cargo_args(self != Self::Baseline)
+        self.cargo_args(self != Self::Baseline)
     }
 
-    pub(crate) fn inputs(self, base: &str) -> (String, &'static str) {
+    pub(crate) fn inputs(self, base: &str) -> (String, String) {
         match self {
-            Self::Baseline => (base.to_owned(), BASELINE_TEST),
-            Self::Extension | Self::Repair => (extended_grammar(base), EXTENSION_TEST),
+            Self::Baseline => (base.to_owned(), BASELINE_TEST.to_owned()),
+            Self::Extension => (
+                extended_grammar(base),
+                format!("{BACKOFF_CHECKS}{EXTENSION_TEST}"),
+            ),
             Self::Break => (
                 extended_grammar(base).replacen(
                     "pub backoff: Option<Backoff>",
                     "pub backoff: Option<MissingBackoffType1138>",
                     1,
                 ),
-                EXTENSION_TEST,
+                format!("{BACKOFF_CHECKS}{EXTENSION_TEST}"),
+            ),
+            // Keep the extension checks, but also require syntax that the
+            // last successfully generated parser demonstrably rejected.
+            Self::Repair => (
+                extended_grammar(base).replacen(
+                    r#"#[adze::leaf(text = "backoff")]"#,
+                    r#"#[adze::leaf(pattern = "backoff|delay")]"#,
+                    1,
+                ),
+                format!("{BACKOFF_CHECKS}{REPAIR_TEST}"),
             ),
         }
     }
@@ -149,9 +199,9 @@ impl Phase {
     ) -> Result<(), String> {
         let stdout = std::str::from_utf8(stdout).map_err(|_| "non-UTF-8 stdout")?;
         let stderr = std::str::from_utf8(stderr).map_err(|_| "non-UTF-8 stderr")?;
-        let failure = |why| {
+        let failure = |why: &str| {
             Err(format!(
-                "{}: {why}; natural status {exit_code:?}",
+                "[{}] {why} (Cargo status {exit_code:?})",
                 self.label()
             ))
         };
@@ -162,20 +212,21 @@ impl Phase {
                 || !expected_compile_failure(stderr)
             {
                 return failure(
-                    "expected the deliberate missing-type compilation failure, not other errors or test output",
+                    "expected Cargo to reject MissingBackoffType1138 before running tests",
                 );
             }
             return Ok(());
         }
         if exit_code != Some(0)
-            || !exact_success_output(stdout)
+            || !exact_success_output(stdout, self.test_name())
             || stderr
                 .lines()
                 .any(|line| is_libtest_row(line) || is_primary_error(line))
         {
-            return failure(
-                "expected one ordered, exact libtest sequence and no extra test output",
-            );
+            return failure(&format!(
+                "expected `{}` to be the only test to run and pass",
+                self.test_name()
+            ));
         }
         Ok(())
     }
@@ -208,13 +259,16 @@ fn ascii_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn exact_success_output(stdout: &str) -> bool {
+fn exact_success_output(stdout: &str, test_name: &str) -> bool {
     let mut lines = stdout.lines().filter(|line| !line.is_empty());
-    let (Some("running 1 test"), Some("test journey_contract ... ok"), Some(terminal), None) =
+    let (Some("running 1 test"), Some(row), Some(terminal), None) =
         (lines.next(), lines.next(), lines.next(), lines.next())
     else {
         return false;
     };
+    if row != format!("test {test_name} ... ok") {
+        return false;
+    }
     terminal
         .strip_prefix(SUCCESS_TERMINAL_PREFIX)
         .and_then(|tail| tail.strip_suffix('s'))
@@ -287,12 +341,20 @@ fn generator_failure_block<'a>(mut lines: impl Iterator<Item = &'a str>) -> bool
     ) {
         return false;
     }
-    lines
-        .by_ref()
-        .find(|line| *line == "  --- stderr")
-        .is_some()
-        && lines.next()
-            == Some("  Failed to build pure-Rust parser: Failed to convert grammar JSON to IR")
+    if !lines.by_ref().any(|line| line == "  --- stderr") {
+        return false;
+    }
+    // The preflight check wraps the same IR failure with the grammar path.
+    // Accept only the probe's source and the exact cause chain in order.
+    let ir_failure = match lines.next() {
+        Some(
+            "  Failed to build pure-Rust parser: checking grammars in src/lib.rs"
+            | r"  Failed to build pure-Rust parser: checking grammars in src\lib.rs",
+        ) => lines.next() == Some("    Caused by: Failed to convert grammar JSON to IR"),
+        Some("  Failed to build pure-Rust parser: Failed to convert grammar JSON to IR") => true,
+        _ => false,
+    };
+    ir_failure
         && lines.next() == Some("    Caused by: grammar.js source validation failed")
         && lines.next() == Some(GENERATOR_CAUSE)
 }
@@ -301,50 +363,50 @@ fn generator_failure_block<'a>(mut lines: impl Iterator<Item = &'a str>) -> bool
 mod tests {
     use super::*;
 
-    const OK: &[u8] = b"running 1 test\ntest journey_contract ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+    const OK: &[u8] = b"running 1 test\ntest parses_backoff_and_delay ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
 
     #[test]
     fn test_cargo_args_after_baseline_require_locked_offline() {
-        let expected = [
-            "test",
-            "--color",
-            "never",
-            "--locked",
-            "--offline",
-            "--test",
-            "journey_contract",
-            "--",
-            "--exact",
-            "journey_contract",
-            "--test-threads=1",
-            "--format",
-            "pretty",
-            "--color",
-            "never",
-        ];
-        assert_eq!(Phase::cargo_args(true), expected);
-        assert_eq!(
-            Phase::Baseline.source_cargo_args(),
-            Phase::cargo_args(false)
-        );
-        for phase in [Phase::Extension, Phase::Break, Phase::Repair] {
+        for (phase, name) in [
+            (Phase::Baseline, "rejects_backoff"),
+            (Phase::Extension, "parses_backoff"),
+            (Phase::Break, "parses_backoff"),
+            (Phase::Repair, "parses_backoff_and_delay"),
+        ] {
+            let mut expected = vec![
+                "test",
+                "--color",
+                "never",
+                "--locked",
+                "--offline",
+                "--test",
+                "journey_contract",
+                "--",
+                "--exact",
+                name,
+                "--test-threads=1",
+                "--format",
+                "pretty",
+                "--color",
+                "never",
+            ];
+            assert_eq!(phase.cargo_args(true), expected);
+            if phase == Phase::Baseline {
+                expected.drain(3..5);
+            }
             assert_eq!(phase.source_cargo_args(), expected);
         }
-        assert!(!Phase::cargo_args(false).contains(&"--locked"));
     }
 
     #[test]
-    fn test_edit_inputs_after_repair_restore_the_extended_oracle() {
+    fn test_edit_inputs_break_only_the_new_field() {
         let baseline = include_str!("../../src/lib.rs");
         let (original, old_test) = Phase::Baseline.inputs(baseline);
         let (edit, edited_test) = Phase::Extension.inputs(baseline);
         let (broken, broken_test) = Phase::Break.inputs(baseline);
-        let (repair, repaired_test) = Phase::Repair.inputs(baseline);
         assert_eq!(original, baseline);
         assert_ne!(old_test, edited_test);
         assert_eq!(broken_test, edited_test);
-        assert_eq!(repaired_test, edited_test);
-        assert_eq!(edit, repair);
         assert_eq!(
             broken.replace("MissingBackoffType1138", "Backoff"),
             edit,
@@ -363,12 +425,50 @@ mod tests {
     }
 
     #[test]
+    fn test_stale_success_output_cannot_qualify_a_different_phase() {
+        let ok = std::str::from_utf8(OK).unwrap();
+        for (origin, name) in [
+            (Phase::Baseline, "rejects_backoff"),
+            (Phase::Extension, "parses_backoff"),
+            (Phase::Repair, "parses_backoff_and_delay"),
+        ] {
+            let transcript = ok.replace("parses_backoff_and_delay", name);
+            for phase in Phase::ORDERED {
+                assert_eq!(
+                    phase
+                        .audit_output(Some(0), transcript.as_bytes(), b"")
+                        .is_ok(),
+                    phase == origin,
+                    "{origin:?} output during {phase:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_stale_extended_parser_lacks_the_repair_alias() {
+        let base = include_str!("../../src/lib.rs");
+        let (edit, edited_test) = Phase::Extension.inputs(base);
+        let (repair, repaired_test) = Phase::Repair.inputs(base);
+        assert_ne!(edit, repair);
+        assert_eq!(
+            repair.replace(r#"pattern = "backoff|delay""#, r#"text = "backoff""#),
+            edit
+        );
+        assert_eq!(edited_test, format!("{BACKOFF_CHECKS}{EXTENSION_TEST}"));
+        assert_eq!(repaired_test, format!("{BACKOFF_CHECKS}{REPAIR_TEST}"));
+    }
+
+    #[test]
     fn test_success_oracle_with_missing_or_duplicate_rows_rejects_output() {
-        assert!(Phase::Baseline.audit_output(Some(0), OK, b"").is_ok());
+        assert!(Phase::Repair.audit_output(Some(0), OK, b"").is_ok());
         let ok = std::str::from_utf8(OK).unwrap();
         for changed in [
             ok.replace("1 passed", "0 passed"),
-            ok.replace("test journey_contract ... ok", "test unrelated ... ok"),
+            ok.replace(
+                "test parses_backoff_and_delay ... ok",
+                "test unrelated ... ok",
+            ),
             format!("{ok}{ok}"),
         ] {
             assert!(
@@ -381,7 +481,7 @@ mod tests {
         assert!(Phase::Repair.audit_output(Some(0), b"\xff", b"").is_err());
         let crlf = ok.replace('\n', "\r\n");
         assert!(
-            Phase::Extension
+            Phase::Repair
                 .audit_output(Some(0), crlf.as_bytes(), b"")
                 .is_ok()
         );
@@ -450,6 +550,33 @@ mod tests {
     }
 
     #[test]
+    fn test_break_oracle_accepts_only_the_checked_grammar_source() {
+        let checked = GENERATOR.replace(
+            "  Failed to build pure-Rust parser: Failed to convert grammar JSON to IR",
+            "  Failed to build pure-Rust parser: checking grammars in src/lib.rs\n    Caused by: Failed to convert grammar JSON to IR",
+        );
+        for path in ["src/lib.rs", r"src\lib.rs"] {
+            let output = checked.replace("src/lib.rs", path);
+            assert!(
+                Phase::Break
+                    .audit_output(Some(101), b"", output.as_bytes())
+                    .is_ok()
+            );
+        }
+        for output in [
+            checked.replace("src/lib.rs", "src/other.rs"),
+            checked.replace("Failed to convert grammar JSON to IR", "unrelated failure"),
+            checked.replace("MissingBackoffType1138", "AnotherType"),
+        ] {
+            assert!(
+                Phase::Break
+                    .audit_output(Some(101), b"", output.as_bytes())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn test_break_oracle_with_unrelated_cargo_error_rejects_excerpt() {
         let fake = "error: failed to download adze\nnote: pasted old output: Symbol 'MissingBackoffType1138' referenced in 'Policy' not found\n";
         let wrong_context = GENERATOR.replace("edit-debug-probe", "unrelated");
@@ -502,12 +629,12 @@ mod tests {
         let ok = std::str::from_utf8(OK).unwrap();
         for fake in [
             ok.replace(
-                "test journey_contract ... ok",
-                "test unrelated ... ok\ntest journey_contract ... ok",
+                "test parses_backoff_and_delay ... ok",
+                "test unrelated ... ok\ntest parses_backoff_and_delay ... ok",
             ),
             ok.replace(
-                "running 1 test\ntest journey_contract ... ok",
-                "test journey_contract ... ok\nrunning 1 test",
+                "running 1 test\ntest parses_backoff_and_delay ... ok",
+                "test parses_backoff_and_delay ... ok\nrunning 1 test",
             ),
             ok.replace("finished in 0.00s", "finished in 0.00s unexpected"),
         ] {

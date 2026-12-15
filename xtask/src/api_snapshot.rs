@@ -1,6 +1,6 @@
 //! Machine-readable public-API snapshot/diff for `adze` (#1072).
 //!
-//! Extraction is compiler-based: `cargo +nightly rustdoc --output-format json`
+//! Extraction uses a pinned nightly and `cargo rustdoc --output-format json`
 //! (rustdoc JSON), never a regex scan for `pub`. Reachable items are walked
 //! from the crate root, following named and glob re-exports, so cfg-gated
 //! modules appear in the profile that enables them.
@@ -21,10 +21,13 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+// Match the compiler recorded in all six baselines. Update together.
+const SNAPSHOT_TOOLCHAIN: &str = "nightly-2026-11-12";
 
 /// Minimum items for a non-empty, apparently-valid snapshot.
 pub const MIN_ITEMS: usize = 20;
@@ -105,6 +108,26 @@ impl Profile {
             }
         };
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    // Pin the effective runtime features too. Added defaults or implicit
+    // dependencies change the meaning of a profile even if its CLI and
+    // visible item lines remain identical.
+    fn resolved_features(self) -> &'static [&'static str] {
+        match self {
+            Self::Default => &["default", "pure-rust"],
+            Self::NativeGlr => &["default", "glr", "pure-rust"],
+            Self::Serialization => &[
+                "default",
+                "pure-rust",
+                "serde",
+                "serde_json",
+                "serialization",
+            ],
+            Self::TsCompat => &["default", "pure-rust", "ts-compat"],
+            Self::TreeSitterStandard => &["tree-sitter-standard"],
+            Self::TreeSitterC2rust => &["tree-sitter-c2rust", "tree-sitter-runtime-c2rust"],
+        }
     }
 
     /// Feature list recorded in the snapshot (empty means manifest default).
@@ -225,6 +248,12 @@ pub fn diff_snapshots(baseline: &Snapshot, new: &Snapshot) -> SnapshotDiff {
             baseline.features, new.features
         ));
     }
+    if baseline.extractor != new.extractor {
+        diff.notes.push(format!(
+            "extractor mismatch: baseline={} new={}",
+            baseline.extractor, new.extractor
+        ));
+    }
     if baseline.format_version != new.format_version {
         diff.notes.push(format!(
             "rustdoc format_version mismatch: baseline={} new={}",
@@ -278,61 +307,186 @@ pub fn baseline_path(root: &Path, profile: Profile) -> PathBuf {
         .join(format!("adze-{}.json", profile.name()))
 }
 
-fn kind_of(inner: &Value) -> &str {
+fn kind_of(inner: &Value) -> Result<&str> {
     inner
         .as_object()
         .and_then(|o| o.keys().next().map(String::as_str))
-        .unwrap_or("unknown")
+        .context("missing rustdoc item kind")
 }
 
-/// Replace id-arrays (`items`/`variants`/`fields`) with child names and drop
-/// raw `id` keys, so unrelated private edits cannot churn item lines.
-fn canonicalize(value: &Value, index: &HashMap<String, Value>) -> Value {
+type Index = serde_json::Map<String, Value>;
+
+fn item_id(id: &Value) -> Result<String> {
+    match id {
+        Value::Number(n) => Ok(n.to_string()),
+        Value::String(s) => Ok(s.clone()),
+        _ => bail!("invalid rustdoc item id {id}"),
+    }
+}
+
+// ID arrays inside a declaration carry only the child names. We emit
+// their actual signatures separately. Tuple holes preserve the positions
+// of stripped fields. A tuple *type* contains type objects, not item IDs.
+fn canonicalize(value: &Value, index: &Index, paths: Option<&Index>) -> Result<Value> {
     match value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
-            for (k, v) in map {
-                if k == "id" || k == "impls" {
+            for (key, v) in map {
+                if matches!(key.as_str(), "id" | "impls" | "implementations") {
                     continue;
                 }
-                if matches!(
-                    k.as_str(),
-                    "items" | "variants" | "fields" | "associated_items"
-                ) && v
-                    .as_array()
-                    .is_some_and(|a| a.iter().all(|x| x.is_i64() || x.is_u64() || x.is_string()))
+                // Rustdoc can spell a type through a private import. The
+                // same spelling may resolve to another type, and the same
+                // type may have several local spellings. Resolve the ID to
+                // its definition path before discarding compiler-local IDs.
+                let normalized = if key == "path"
+                    && let Some(id) = map.get("id").filter(|v| !v.is_null())
+                    && let Some(paths) = paths
+                    && let Some(info) = paths.get(&item_id(id)?)
                 {
-                    let mut names: Vec<String> = v
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|id| {
-                            let key = match id {
-                                Value::Number(n) => n.to_string(),
-                                Value::String(s) => s.clone(),
-                                _ => String::new(),
-                            };
-                            index
-                                .get(&key)
-                                .and_then(|it| it.get("name"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("?")
-                                .to_string()
-                        })
-                        .collect();
-                    names.sort();
-                    out.insert(
-                        k.clone(),
-                        Value::Array(names.into_iter().map(Value::String).collect()),
-                    );
+                    let segments: Vec<&str> = Deserialize::deserialize(&info["path"])
+                        .context("invalid resolved rustdoc definition path")?;
+                    if segments.is_empty() {
+                        bail!("empty resolved rustdoc definition path");
+                    }
+                    Value::String(segments.join("::"))
+                } else if let Some(ids) = v.as_array()
+                    && (matches!(
+                        key.as_str(),
+                        "items" | "variants" | "fields" | "associated_items"
+                    ) || (key == "tuple" && ids.iter().all(|id| !id.is_object())))
+                {
+                    let mut names = Vec::new();
+                    for id in ids {
+                        if id.is_null() && key == "tuple" {
+                            names.push(Value::Null);
+                        } else {
+                            let name = index
+                                .get(&item_id(id)?)
+                                .and_then(|v| v["name"].as_str())
+                                .with_context(|| format!("missing rustdoc {key} member {id}"))?;
+                            names.push(Value::String(name.to_owned()));
+                        }
+                    }
+                    // Field and variant order can be observable, e.g. for
+                    // repr(C) fields or implicit enum discriminants.
+                    if key == "items" || key == "associated_items" {
+                        names.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                    }
+                    Value::Array(names)
                 } else {
-                    out.insert(k.clone(), canonicalize(v, index));
+                    canonicalize(v, index, paths)?
+                };
+                out.insert(key.clone(), normalized);
+            }
+            Ok(Value::Object(out))
+        }
+        Value::Array(a) => a
+            .iter()
+            .map(|v| canonicalize(v, index, paths))
+            .collect::<Result<_>>()
+            .map(Value::Array),
+        other => Ok(other.clone()),
+    }
+}
+
+struct Surface<'a> {
+    index: &'a Index,
+    paths: Option<&'a Index>,
+    recorded: HashSet<(String, String)>,
+    lines: BTreeSet<String>,
+}
+
+impl Surface<'_> {
+    // rustdoc paths only list *some* members. Walk the actual ownership
+    // edges, including trait declarations and inherent (non-trait) impls.
+    fn definition(&mut self, id: &str, path: &str, scope: Option<&Value>) -> Result<()> {
+        if !self.recorded.insert((id.to_owned(), path.to_owned())) {
+            return Ok(());
+        }
+        let inner = &self.index[id]["inner"];
+        let kind = kind_of(inner)?;
+        let data = &inner[kind];
+        let mut signature = canonicalize(inner, self.index, self.paths)?;
+        if let Some(scope) = scope {
+            // Distinguish methods on specialized receivers and changes to
+            // the bounds required by their enclosing impl.
+            signature["impl"] = canonicalize(
+                &serde_json::json!({
+                    "for":scope["for"], "generics":scope["generics"]
+                }),
+                self.index,
+                self.paths,
+            )?;
+        }
+        self.lines.insert(format!("{kind} {path} {signature}"));
+
+        let children = match kind {
+            "struct" => data
+                .pointer("/kind/plain/fields")
+                .or_else(|| data.pointer("/kind/tuple")),
+            "union" => data.get("fields"),
+            "enum" => data.get("variants"),
+            "variant" => data
+                .pointer("/kind/struct/fields")
+                .or_else(|| data.pointer("/kind/tuple")),
+            "trait" => data.get("items"),
+            _ => return Ok(()),
+        };
+        if let Some(ids) = children {
+            self.members(path, ids, kind, None)?;
+        }
+        if let Some(impls) = data.get("impls") {
+            for id in impls.as_array().context("invalid rustdoc impl list")? {
+                let body = self
+                    .index
+                    .get(&item_id(id)?)
+                    .and_then(|v| v.pointer("/inner/impl"))
+                    .with_context(|| format!("missing rustdoc impl {id} for {path}"))?;
+                if body["trait"].is_null() && body["is_synthetic"] != true {
+                    self.members(path, &body["items"], "impl", Some(body))?;
                 }
             }
-            Value::Object(out)
         }
-        Value::Array(a) => Value::Array(a.iter().map(|v| canonicalize(v, index)).collect()),
-        other => other.clone(),
+        Ok(())
+    }
+
+    fn members(
+        &mut self,
+        path: &str,
+        ids: &Value,
+        owner: &str,
+        scope: Option<&Value>,
+    ) -> Result<()> {
+        for id in ids.as_array().context("invalid rustdoc member list")? {
+            if id.is_null() && matches!(owner, "struct" | "variant") {
+                continue; // stripped tuple slot
+            }
+            let key = item_id(id)?;
+            let item = self
+                .index
+                .get(&key)
+                .with_context(|| format!("missing rustdoc member {key} for {path}"))?;
+            // Only enum variants own another level of fields. Enforce
+            // that shape even for incomplete or cyclic input.
+            let kind = kind_of(&item["inner"])?;
+            if !matches!(
+                (owner, kind),
+                ("enum", "variant")
+                    | ("struct" | "union" | "variant", "struct_field")
+                    | ("trait" | "impl", "function" | "assoc_type" | "assoc_const")
+            ) {
+                bail!("unexpected {kind} member of {owner} {path}");
+            }
+            let inherited = matches!(owner, "trait" | "enum" | "variant");
+            if item["visibility"] == "public" || (inherited && item["visibility"] == "default") {
+                let name = item["name"]
+                    .as_str()
+                    .context("missing rustdoc member name")?;
+                self.definition(&key, &format!("{path}::{name}"), scope)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -342,77 +496,63 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
     let format_version = doc
         .get("format_version")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let index_val = doc.get("index").context("rustdoc JSON missing index")?;
-    let index: HashMap<String, Value> = serde_json::from_value(index_val.clone())?;
-    let root_id = doc
-        .get("root")
-        .context("rustdoc JSON missing root")?
-        .to_string()
-        .trim_matches('"')
-        .to_string();
-    let root_key = if index.contains_key(&root_id) {
-        root_id.clone()
-    } else {
-        // `root` is numeric in JSON; HashMap keys are its string form.
-        doc["root"]
-            .as_u64()
-            .map(|n| n.to_string())
-            .unwrap_or(root_id)
-    };
+        .filter(|v| *v != 0)
+        .context("rustdoc JSON missing a valid format_version")?;
+    let index = doc["index"]
+        .as_object()
+        .context("rustdoc JSON missing index")?;
+    if doc["includes_private"] == true
+        || index.values().any(|item| {
+            item["crate_id"] == 0
+                && item["attrs"]
+                    .as_array()
+                    .is_some_and(|attrs| attrs.iter().any(|a| a["other"] == "#[doc(hidden)]"))
+        })
+    {
+        bail!("API snapshots require documented public items only. Check RUSTDOCFLAGS");
+    }
+    let root_key = item_id(&doc["root"])?;
     let root = index.get(&root_key).context("rustdoc root not in index")?;
-    let crate_name = root
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("adze")
-        .to_string();
-
-    let mut items = BTreeSet::new();
-    let mut visited: HashSet<(String, String)> = HashSet::new();
-    // Stack of (module item key, path prefix).
-    let mut stack: Vec<(String, String)> = vec![(root_key, crate_name.clone())];
-    items.insert(format!("module {crate_name}"));
-
-    while let Some((mod_key, prefix)) = stack.pop() {
-        if !visited.insert((mod_key.clone(), prefix.clone())) {
-            continue;
-        }
-        let Some(module) = index.get(&mod_key) else {
-            continue;
-        };
-        let child_ids: Vec<Value> = module
+    if root["name"] != "adze"
+        || root
             .pointer("/inner/module/items")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        for child in child_ids {
-            let key = match &child {
-                Value::Number(n) => n.to_string(),
-                Value::String(s) => s.clone(),
-                _ => continue,
-            };
-            let Some(item) = index.get(&key) else {
-                continue;
-            };
-            if item.get("visibility").and_then(Value::as_str) != Some("public") {
+            .is_none()
+    {
+        bail!("expected rustdoc JSON for the adze root module");
+    }
+
+    let mut items = BTreeSet::new();
+    let mut definitions = BTreeSet::new();
+    let mut visited = HashSet::new();
+    let mut stack = vec![(root_key, "adze".to_owned(), Vec::<String>::new())];
+    items.insert("module adze".to_owned());
+
+    while let Some((mod_key, prefix, mut ancestors)) = stack.pop() {
+        // Recursive named re-exports can keep growing the path while
+        // referring to the very same module. Preserve the re-export edge
+        // without expanding an ancestor again.
+        if ancestors.contains(&mod_key) || !visited.insert((mod_key.clone(), prefix.clone())) {
+            continue;
+        }
+        ancestors.push(mod_key.clone());
+        let children = index[&mod_key]
+            .pointer("/inner/module/items")
+            .and_then(Value::as_array)
+            .context("missing rustdoc module items")?;
+        for child in children {
+            let key = item_id(child)?;
+            let item = index
+                .get(&key)
+                .with_context(|| format!("missing rustdoc item {key} in {prefix}"))?;
+            if item["visibility"] != "public" {
                 continue;
             }
-            let inner = item.get("inner").cloned().unwrap_or(Value::Null);
-            let kind = kind_of(&inner).to_string();
-            if kind == "use" || kind == "import" {
-                // rustdoc JSON v61 uses `use`; older formats used `import`.
-                let u = inner
-                    .get("use")
-                    .or_else(|| inner.get("import"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let name = u.get("name").and_then(Value::as_str).unwrap_or("?");
-                let source = u.get("source").and_then(Value::as_str).unwrap_or("?");
-                let glob = u
-                    .get("is_glob")
-                    .or_else(|| u.get("glob"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+            let inner = &item["inner"];
+            if let Some(u) = inner.get("use").or_else(|| inner.get("import")) {
+                let name = u["name"].as_str().context("missing re-export name")?;
+                let source = u["source"].as_str().context("missing re-export source")?;
+                let glob = u["is_glob"] == true || u["glob"] == true;
                 let path = if glob {
                     prefix.clone()
                 } else {
@@ -422,133 +562,205 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
                     "reexport {path} -> {source}{}",
                     if glob { "::*" } else { "" }
                 ));
-                // Follow local re-exports (incl. `parser` -> `parser_v4` alias modules).
-                if let Some(target) = u.get("id") {
-                    let tkey = match target {
-                        Value::Number(n) => n.to_string(),
-                        Value::String(s) => s.clone(),
-                        _ => continue,
-                    };
-                    if let Some(titem) = index.get(&tkey)
-                        && titem.pointer("/inner/module").is_some()
-                        && titem.pointer("/inner/module/is_stripped") != Some(&Value::Bool(true))
+                if !u["id"].is_null() {
+                    let target = item_id(&u["id"])?;
+                    if let Some(titem) = index.get(&target)
+                        && titem.pointer("/inner/module/is_stripped") == Some(&Value::Bool(false))
+                        && titem["crate_id"] == 0
                     {
-                        stack.push((tkey, path));
+                        stack.push((target, path, ancestors.clone()));
                     }
                 }
                 continue;
             }
-            let name = item.get("name").and_then(Value::as_str).unwrap_or("?");
+            let name = item["name"].as_str().context("missing public item name")?;
             let path = format!("{prefix}::{name}");
-            if kind == "module" {
-                if inner.pointer("/module/is_stripped") == Some(&Value::Bool(true)) {
-                    continue;
+            if inner.get("module").is_some() {
+                if inner.pointer("/module/is_stripped") != Some(&Value::Bool(true)) {
+                    items.insert(format!("module {path}"));
+                    stack.push((key, path, ancestors.clone()));
                 }
-                items.insert(format!("module {path}"));
-                stack.push((key, path));
             } else {
-                let canon = canonicalize(&inner, &index);
-                items.insert(format!("{kind} {path} {}", serde_json::to_string(&canon)?));
+                definitions.insert((path, key));
             }
         }
     }
-    // Supplement with rustdoc `paths` (canonical paths for associated
-    // items/variants that module walking does not visit as children).
-    if let Some(paths) = doc.get("paths").and_then(Value::as_object) {
+    // Include canonical definition sites for local re-exports, even when
+    // their enclosing module is stripped. Skip external and private items.
+    if let Some(paths) = doc["paths"].as_object() {
         for (id, info) in paths {
-            if info.get("crate_id").and_then(Value::as_u64) != Some(0) {
+            if info["crate_id"] != 0 || info["kind"] == "module" {
                 continue;
             }
-            let Some(path) = info.get("path").and_then(Value::as_array) else {
-                continue;
-            };
-            let joined = path
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("::");
-            let kind = info.get("kind").and_then(Value::as_str).unwrap_or("item");
-            let line_prefix = format!("{kind} {joined} ");
-            if items
-                .iter()
-                .any(|i| i.starts_with(&line_prefix) || i == &format!("{kind} {joined}"))
-            {
-                continue;
-            }
-            // Associated items (methods, assoc consts/types) are not module
-            // children and their parent's `impls` are dropped by
-            // canonicalize, so a bare name line would hide signature
-            // changes. Emit the canonicalized inner JSON when available.
-            match index.get(id).and_then(|it| it.get("inner")) {
-                Some(inner) => {
-                    let canon = canonicalize(inner, &index);
-                    items.insert(format!(
-                        "{kind} {joined} {}",
-                        serde_json::to_string(&canon)?
-                    ));
-                }
-                None => {
-                    items.insert(format!("{kind} {joined}"));
-                }
+            let item = index
+                .get(id)
+                .with_context(|| format!("missing local rustdoc item {id}"))?;
+            if item["visibility"] == "public" {
+                let path: Vec<&str> = Deserialize::deserialize(&info["path"])?;
+                definitions.insert((path.join("::"), id.clone()));
             }
         }
     }
+    // Parents sort before their children, so a member's richer impl
+    // signature wins if rustdoc also supplies a paths entry for it.
+    let mut surface = Surface {
+        index,
+        paths: doc["paths"].as_object(),
+        recorded: HashSet::new(),
+        lines: items,
+    };
+    for (path, id) in definitions {
+        surface.definition(&id, &path, None)?;
+    }
+    let items = surface.lines;
     if items.len() < MIN_ITEMS {
         bail!(
             "rustdoc extraction yielded only {} public item(s)",
             items.len()
         );
     }
-    // Group by module for readability of the BTreeMap import (kept for future use).
-    let _grouped: BTreeMap<String, usize> = BTreeMap::new();
     Ok((format_version, items.into_iter().collect()))
 }
 
-/// Run `cargo +nightly rustdoc` for `profile` and build its snapshot.
-pub fn generate_snapshot(root: &Path, profile: Profile) -> Result<Snapshot> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("+nightly")
-        .arg("rustdoc")
-        .arg("-p")
-        .arg("adze")
-        .arg("--lib")
-        .args(profile.cargo_args())
-        .arg("--")
-        .arg("-Z")
-        .arg("unstable-options")
-        .arg("--output-format")
-        .arg("json")
-        .current_dir(root);
-    let out = cmd
+fn pinned(root: &Path, tool: &str) -> Command {
+    let mut command = Command::new("rustup");
+    command
+        .current_dir(root)
+        .args(["run", SNAPSHOT_TOOLCHAIN, tool])
+        // Resolve the tools through rustup's selected bin directory even
+        // when a parent Cargo process supplied different tool overrides.
+        .env("RUSTC", "rustc")
+        .env("RUSTDOC", "rustdoc");
+    command
+}
+
+fn checked_stdout(command: &mut Command, step: &str) -> Result<String> {
+    let output = command
         .output()
-        .context("running cargo +nightly rustdoc for api snapshot")?;
-    if !out.status.success() {
+        .with_context(|| format!("running {step}"))?;
+    if !output.status.success() {
         bail!(
-            "rustdoc JSON extraction failed for profile {} (exit {}): {}",
-            profile.name(),
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-                .chars()
-                .rev()
-                .take(2000)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<String>()
+            "{step} failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
         );
     }
-    let json_path = root.join("target/doc/adze.json");
+    String::from_utf8(output.stdout).with_context(|| format!("reading {step} output"))
+}
+
+// Cargo may report many dependencies. Only the selected runtime's artifact
+// in this invocation's private output directory is a candidate.
+fn rustdoc_artifact(
+    messages: &str,
+    manifest: &Path,
+    doc_dir: &Path,
+    profile: Profile,
+) -> Result<PathBuf> {
+    let mut found = None;
+    for line in messages.lines() {
+        let message: Value = serde_json::from_str(line).context("reading Cargo JSON message")?;
+        if message["reason"] != "compiler-artifact"
+            || message["target"]["name"] != "adze"
+            || message["manifest_path"].as_str().map(Path::new) != Some(manifest)
+        {
+            continue;
+        }
+        let mut features: Vec<&str> = serde::Deserialize::deserialize(&message["features"])
+            .context("reading adze artifact features")?;
+        features.sort_unstable();
+        if features != profile.resolved_features() {
+            bail!(
+                "adze artifact features {features:?} do not match profile {} ({:?})",
+                profile.name(),
+                profile.resolved_features()
+            );
+        }
+        let files: Vec<PathBuf> = serde::Deserialize::deserialize(&message["filenames"])
+            .context("reading adze artifact filenames")?;
+        for path in files {
+            if path.ends_with("adze.json") {
+                if path.parent() != Some(doc_dir) || found.is_some() {
+                    bail!("expected one adze.json in the private Cargo target");
+                }
+                found = Some(path);
+            }
+        }
+    }
+    found.context("Cargo did not report adze.json for the selected runtime")
+}
+
+/// Run the same rustdoc used by the committed snapshots for one profile.
+pub fn generate_snapshot(root: &Path, profile: Profile) -> Result<Snapshot> {
+    let version = checked_stdout(pinned(root, "rustc").arg("-vV"), "rustc -vV")
+        .with_context(|| format!(
+            "API snapshots require `rustup toolchain install {SNAPSHOT_TOOLCHAIN} --profile minimal`"
+        ))?;
+    let rustc = version
+        .lines()
+        .next()
+        .filter(|v| v.starts_with("rustc "))
+        .context("missing rustc version")?;
+    let host = version
+        .lines()
+        .find_map(|v| v.strip_prefix("host: "))
+        .context("missing rustc host")?;
+
+    // Reuse Cargo's build cache, including customized build directories,
+    // but isolate the final doc/adze.json link. Two profiles can otherwise
+    // race between Cargo releasing its build lock and us reading the file.
+    #[derive(Deserialize)]
+    struct Directories {
+        workspace_root: PathBuf,
+        target_directory: PathBuf,
+        build_directory: PathBuf,
+    }
+    let dirs: Directories = serde_json::from_str(&checked_stdout(
+        pinned(root, "cargo").args(["metadata", "--locked", "--no-deps", "--format-version=1"]),
+        "cargo metadata",
+    )?)?;
+    std::fs::create_dir_all(&dirs.target_directory)?;
+    let target = tempfile::Builder::new()
+        .prefix("api-snapshot-")
+        .tempdir_in(dirs.target_directory)?;
+    // A fresh Cargo artifact is linked without first creating this directory.
+    let doc_dir = target.path().join(host).join("doc");
+    std::fs::create_dir_all(&doc_dir)?;
+    let messages = checked_stdout(
+        pinned(root, "cargo")
+            .env("CARGO_BUILD_BUILD_DIR", dirs.build_directory)
+            .args([
+                "rustdoc",
+                "--locked",
+                "--manifest-path",
+                "runtime/Cargo.toml",
+                "-p",
+                "adze",
+                "--lib",
+            ])
+            .args(profile.cargo_args())
+            .args(["--target", host, "--target-dir"])
+            .arg(target.path())
+            .args([
+                "--message-format=json-render-diagnostics",
+                "-Z",
+                "unstable-options",
+                "--output-format",
+                "json",
+            ]),
+        &format!("cargo rustdoc for profile {}", profile.name()),
+    )?;
+    let json_path = rustdoc_artifact(
+        &messages,
+        &dirs.workspace_root.join("runtime/Cargo.toml"),
+        &doc_dir,
+        profile,
+    )?;
     let text = std::fs::read_to_string(&json_path)
         .with_context(|| format!("reading {}", json_path.display()))?;
     let (format_version, items) = items_from_rustdoc_json(&text)?;
-    let rustc = Command::new("rustc")
-        .args(["+nightly", "--version"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|_| "unknown".into());
     Snapshot::new(
         profile,
-        &format!("cargo xtask api-snapshot (rustdoc-json); {rustc}"),
+        &format!("cargo xtask api-snapshot (rustdoc-json v2); {rustc}"),
         format_version,
         items,
     )
@@ -565,11 +777,10 @@ pub fn run(root: &Path, profile: Profile, output: Option<PathBuf>, check: bool) 
         let diff = diff_snapshots(&baseline, &snapshot);
         if !diff.is_empty() {
             bail!(
-                "public API changed for profile {} vs {}:\n{diff}\n\
-                 If intentional, regenerate: cargo xtask api-snapshot --profile {}",
+                "API snapshot differs for profile {} vs {}:\n{diff}\n\
+                 Review the changes and toolchain. To regenerate this file, repeat the command without --check.",
                 profile.name(),
                 out_path.display(),
-                profile.name()
             );
         }
         println!(
@@ -592,4 +803,54 @@ pub fn run(root: &Path, profile: Profile, output: Option<PathBuf>, check: bool) 
         snapshot.items.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artifact(features: &[&str], filename: &str) -> String {
+        serde_json::json!({
+            "reason": "compiler-artifact",
+            "manifest_path": "runtime/Cargo.toml",
+            "target": {"name": "adze"},
+            "features": features,
+            "filenames": [filename],
+            "fresh": true,
+        })
+        .to_string()
+    }
+
+    fn select(messages: &str) -> Result<PathBuf> {
+        rustdoc_artifact(
+            messages,
+            Path::new("runtime/Cargo.toml"),
+            Path::new("private/doc"),
+            Profile::Default,
+        )
+    }
+
+    #[test]
+    fn cargo_reports_exactly_one_selected_runtime_artifact() {
+        let runtime = artifact(&["pure-rust", "default"], "private/doc/adze.json");
+        let other = runtime.replace("runtime/Cargo.toml", "other/Cargo.toml");
+        let messages = format!("{other}\n{runtime}");
+        assert_eq!(
+            select(&messages).unwrap(),
+            Path::new("private/doc/adze.json")
+        );
+        assert!(select(&other).is_err());
+        assert!(select(&format!("{messages}\n{runtime}")).is_err());
+        assert!(select(&runtime.replace("private/doc", "target/doc")).is_err());
+        assert!(select(&runtime.replace("adze.json", "libadze.rlib")).is_err());
+    }
+
+    #[test]
+    fn cargo_feature_drift_cannot_masquerade_as_the_default_profile() {
+        for p in Profile::ALL {
+            let message = artifact(p.resolved_features(), "private/doc/adze.json");
+            assert_eq!(select(&message).is_ok(), *p == Profile::Default);
+        }
+        assert!(select(&artifact(&["default"], "private/doc/adze.json")).is_err());
+    }
 }

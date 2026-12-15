@@ -248,6 +248,30 @@ fn test_matches_document_with_options_selected_root_scopes_matches() {
 }
 
 #[test]
+fn test_document_query_walks_a_long_repetition_in_source_order() {
+    // Each additional entry can nest another generated repeat helper.
+    let entry = r#""k":1"#;
+    let count = 4096;
+    let source = format!("{{{}}}", vec![entry; count].join(","));
+    let document = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    assert_eq!(document.outcome(), adze::document::ParseOutcome::Complete);
+    let query =
+        adze::query::compile_query("(Entry @entry)", &query_grammar_for(&document)).unwrap();
+    let matcher = QueryMatcher::new(&query, &source, &[]);
+    let hits = matcher.matches_document(&document);
+    assert_eq!(hits.len(), count);
+    for (i, hit) in hits.iter().enumerate() {
+        let [capture] = hit.captures.as_slice() else {
+            panic!("each entry has exactly one capture")
+        };
+        let node = document.tree().node(capture.node_id).unwrap();
+        let start = 1 + i * (entry.len() + 1);
+        assert_eq!(node.byte_range(), start..start + entry.len());
+        assert_eq!(&source[node.byte_range()], entry);
+    }
+}
+
+#[test]
 fn test_matches_document_with_options_byte_range_overlap_and_disjoint() {
     let source = "1+2";
     let (document, query) = document_and_expr_query(source);

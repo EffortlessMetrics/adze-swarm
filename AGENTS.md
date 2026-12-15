@@ -56,6 +56,18 @@ qualification. A previous clean review never suppresses a new finding. Fix a
 coherent defect in its owning PR, or link a separate durable owner. Do not change
 an oracle merely because the implementation disagrees with it.
 
+For [directed review](.agents/skills/adze-directed-review/SKILL.md), keep the
+same reviewer in the active thread. Ask one question about the change, check
+the answer against the source or a test and use it to choose the next question.
+Carry the findings through repairs and recheck the final diff.
+
+Use [Rust verification](.agents/skills/adze-rust-verification/SKILL.md) for
+build and test questions and [release evidence](.agents/skills/adze-release-evidence/SKILL.md)
+for package journeys. Continue in the same review thread. When a failure
+reveals a reusable lesson, put the reproduction in a test or the
+[verification guide](docs/reference/verification.md) and link it from the
+relevant skill. Keep live run IDs and temporary worktree paths in receipts.
+
 After each merge or checkpoint, reconcile the landed child acceptance and pick
 the next eligible issue under #853. A session percentage, finished PR batch,
 empty queue or green subset is not product completion. Stop for the selected
@@ -79,13 +91,12 @@ H, a PR test-merge/check subject, G and M are different identities. New findings
 changed heads and revoked authorization invalidate eligibility. Successful G
 fulfills the conditional landing decision without a routine second approval wait.
 
-**Deployment is not inferred from this text.** At the October 22, 2026 readback,
-#1070 restores expensive non-draft PR qualification before queue qualification;
-that is the recorded workaround, not the requested final spending policy.
-Consult #1028 and current effective protection/workflows before acting. Do not
-remove required producers before their replacement works, synthesize passing
-proof statuses, relax protection, or treat Ready/reopen as a cheap control action.
-Finish the protected cutover without stranding otherwise qualified candidates.
+The [December 12, 2026 audit](https://github.com/EffortlessMetrics/adze-swarm/issues/1028)
+records cheap non-draft PR admission and selected qualification on G. This
+supersedes October's #1070 workaround. Check current effective protection,
+workflow producers and authorization before acting. The audit leaves inherited
+protection and revocation checks open. Never relax protection, manufacture
+success or retire a required producer before its replacement works.
 
 Record source/build identity, features, full command, exit status and actual
 selected/executed/ignored counts. Zero selected tests, an ignored-only run, absent
@@ -143,12 +154,12 @@ Rust Small Result
 Product Proof Result
 ```
 
-These are the two contexts in the live branch protection for `main` (mirrored
-in `.github/settings.yml`). `Rust Small Result` is the normalized result check
-from the routed Rust-small workflow. Do not require the implementation lanes
-(`Rust Small on CPX42`, `Rust Small on CX43`, `Rust Small on CX33`,
-`Rust Small on CX53`, or `Rust Small on GitHub Hosted`) directly; exactly one
-of those may run or skip depending on router state.
+Check both aggregate contexts for `main`. Individual routed jobs are
+implementation details. In the audited workflows drafts get no admission.
+Ready PRs get formatting, detection and a canary dry run. The actual
+`merge_group` runs routed Rust and Supported Proof, plus Linux and Windows
+Product proof when selected. A green PR or a no-work decision proves no
+runtime execution.
 
 ### Local Supported Proof
 
@@ -223,8 +234,8 @@ still useful for the workspace, especially after
 ### Linting
 
 ```bash
-just fmt                   # cargo fmt --all --check
-just clippy                # clippy on core crates, -D warnings
+just fmt                   # Check declared members via scripts/fmt-workspace.sh
+just clippy                # Lint the four libraries selected in justfile with -D warnings
 cargo fmt --all            # Auto-format
 ```
 
@@ -252,37 +263,36 @@ These are checked by `just ci-supported`:
 
 ### Other Layers
 
-- **`runtime2/`** — Development-only proving ground; not the supported production runtime.
-- **`grammars/`** — Language implementations: `python`, `javascript`, `go`, `python-simple`, `test-vec-wrapper`
-- **`crates/`** — durable support crates after the microcrate-to-SRP collapse:
-  `bdd-governance-core`, `common-type-ops-core`, `linecol-core`,
-  `parsetable-metadata`, plus the excluded `ts-c-harness`
-- **`tools/ts-bridge/`** — Tree-sitter parse table extraction (excluded from workspace)
-- **`cli/`**, **`lsp-generator/`**, **`playground/`**, **`wasm-demo/`** — Developer tools
-- **`golden-tests/`** — Tree-sitter parity validation
-- **`benchmarks/`** — Criterion benchmarks
-- **`testing/`**, **`glr-test-support/`**, **`test-mini/`** — Test infrastructure
+- [`runtime2/`](runtime2/) — Development-only proving ground. The supported runtime lives in [`runtime/`](runtime/).
+- [`grammars/`](grammars/) — Python, JavaScript, Go, `python-simple` and `test-vec-wrapper` grammars
+- [`crates/`](crates/) — Support crates for [BDD governance](crates/bdd-governance-core/),
+  [type operations](crates/common-type-ops-core/), [line and column offsets](crates/linecol-core/)
+  and [parse table metadata](crates/parsetable-metadata/)
+- [`tools/ts-bridge/`](tools/ts-bridge/) — Tree-sitter parse table extraction
+- [`cli/`](cli/), [`lsp-generator/`](lsp-generator/), [`playground/`](playground/) and [`wasm-demo/`](wasm-demo/) — Developer tools
+- [`golden-tests/`](golden-tests/) — Tree-sitter parity validation
+- [`benchmarks/`](benchmarks/) — Criterion benchmarks
+- [`glr-test-support/`](glr-test-support/) and [`tests/governance/`](tests/governance/) — Test helpers and governance integration tests
 
 ### Workspace Exclusions
 
-These are excluded from workspace commands. Use the selected package’s explicit
-`--manifest-path <path>/Cargo.toml` and required features where appropriate:
-```
-runtime/fuzz, tools/ts-bridge, crates/ts-c-harness, example
-```
+The [workspace manifest](Cargo.toml) excludes [`runtime/fuzz`](runtime/fuzz/Cargo.toml),
+[`tools/ts-bridge`](tools/ts-bridge/Cargo.toml) and [`example`](example/Cargo.toml).
+Use `--manifest-path <path>/Cargo.toml` with the package's required features
+to select one explicitly.
 
 ## Code Conventions
 
 ### Dependencies
 
-Always use workspace dependencies:
+Use shared versions from `[workspace.dependencies]` in the [root manifest](Cargo.toml).
+For example, a workspace member can declare these dependencies.
+
 ```toml
 [dependencies]
 serde = { workspace = true }
 thiserror = { workspace = true }
 ```
-
-Available workspace deps: `tree-sitter`, `serde`, `serde_json`, `proptest`, `insta`, `criterion`, `thiserror`, `syn`, `quote`, `proc-macro2`, `anyhow`, `tempfile`, `indexmap`, `bincode`, `clap`, `rayon`, `rustc-hash`, `smallvec`, `regex`
 
 ### Error Types
 
@@ -299,7 +309,10 @@ Application crates use `anyhow`.
 
 ### Workspace Lints
 
-Enforced via `[workspace.lints.rust]`:
+The [root manifest](Cargo.toml) defines these settings in `[workspace.lints.rust]`.
+A member inherits them only if it sets `workspace = true` under `[lints]`.
+Check the member manifest, crate attributes and command flags for effective levels.
+
 - `unsafe_op_in_unsafe_fn = "deny"`
 - `unused_must_use = "deny"`
 - `missing_docs = "warn"`
@@ -335,6 +348,13 @@ For each slice:
 4. Review intentional snapshot changes against independently expected semantics.
 5. Admit only the exact reviewed head through the current protected path. Retain
    integration and landing identities; reconcile the actual landed acceptance.
+
+Keep build outputs separate across worktrees. Check Cargo target and build
+directory overrides when an artifact disagrees with source. For changed test
+helpers, include test targets in Clippy. The supported script uses
+`--all-targets` across seven crates. For install evidence, check the CLI
+and starter dependency sets separately and read the qualification verdict
+even when the command exits successfully.
 
 `--all-features` is not a substitute for separately advertised feature profiles.
 Do not invalidate unaffected evidence merely because main moved; do refresh

@@ -120,13 +120,20 @@ def evaluate_rust() -> int:
 def evaluate_product() -> int:
     event = env("EVENT_NAME")
     run_stable = env("RUN_STABLE")
+    run_upgrade = env("RUN_UPGRADE")
     reason = env("DETECT_REASON")
     print(f"mode={'pull-request-admission' if event == 'pull_request' else 'full-qualification'}")
     print(f"run_stable={run_stable}")
+    print(f"run_upgrade={run_upgrade}")
     print(f"reason={reason}")
 
     if (err := check_detector()) is not None:
         return fail(err)
+
+    if run_upgrade not in {"true", "false"}:
+        return fail(f"Upgrade selector is missing or malformed (run_upgrade={run_upgrade!r}).")
+    if run_upgrade == "true" and (event != "merge_group" or run_stable != "true"):
+        return fail("An upgrade replay requires both native jobs on the integration group.")
 
     # Explicit valid no-work is the only selector value other than
     # ``true`` that may pass, and only with a recorded reason.

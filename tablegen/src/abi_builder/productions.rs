@@ -211,8 +211,9 @@ mod tests {
     #[test]
     fn test_alias_symbol_uses_table_column_not_symbol_id() {
         let mut grammar = Grammar::new("alias_column".to_string());
-        let start = SymbolId(1);
-        let alias_token = SymbolId(1);
+        let mut table = crate::empty_table!(states: 1, terms: 3, nonterms: 1);
+        let start = table.start_symbol;
+        let alias_token = SymbolId(2);
         grammar.rule_names.insert(start, "start".to_string());
         grammar.tokens.insert(
             alias_token,
@@ -230,9 +231,10 @@ mod tests {
             },
         );
 
-        let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
-        // A non-identity column makes raw-SymbolId emission observable.
+        // Swap two terminals in both indexes to keep a valid non-identity map.
         table.symbol_to_index.insert(alias_token, 3);
+        table.symbol_to_index.insert(SymbolId(3), 2);
+        table.index_to_symbol.swap(2, 3);
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
         let aliases = builder

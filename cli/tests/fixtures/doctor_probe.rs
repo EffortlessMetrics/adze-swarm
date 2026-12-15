@@ -75,6 +75,12 @@ fn main() {
         "# old-cargo" => {}
         "# malformed" => return println!("not-{program} 99.0.0"),
         "# unstable" => return println!("{program} 1.99.0-nightly"),
+        "# custom" => return println!("{program} 1.99.0+custom"),
+        "# bad-month" => return println!("{program} 1.99.0 (abcde0123 2026-99-99)"),
+        "# bad-day" => return println!("{program} 1.99.0 (abcde0123 2026-04-31)"),
+        "# non-leap" => return println!("{program} 1.99.0 (abcde0123 2100-02-29)"),
+        "# leap" => return println!("{program} 1.99.0 (abcde0123 2000-02-29)"),
+        "# short-stable" => return println!("{program} 1.99.0"),
         "# garbage" => return println!("{program} 1.99.0\nunexpected"),
         "# stdout" => return println!("{program} 1.99.0 {}", "x".repeat(32768)),
         "# stderr" => eprintln!("sensitive-canary{}", "x".repeat(32768)),

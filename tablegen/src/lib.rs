@@ -98,9 +98,8 @@ pub use typed_cst::TypedCstGenerator;
 /// ABI language validator and validation error types.
 pub use validation::{LanguageValidator, ValidationError};
 
-// use indexmap::IndexMap; // Currently unused
-use adze_glr_core::*;
-use adze_ir::*;
+use adze_glr_core::ParseTable;
+use adze_ir::Grammar;
 use proc_macro2::TokenStream;
 
 // Tree-sitter backend selection will be done in the relevant modules
@@ -141,171 +140,12 @@ impl StaticLanguageGenerator {
         generator.generate()
     }
 
-    /// Generate NODE_TYPES JSON string
+    /// Generate node types with the static API's named-token inventory.
+    /// Fields, children and subtypes use the same schema as [`NodeTypesGenerator`].
     pub fn generate_node_types(&self) -> String {
-        use serde_json::json;
-
-        // Canonical children/subtypes (including repeat carriers) are
-        // consumed from the same field schema as node-types generation;
-        // the legacy stub emitted empty type lists for both.
-        let child_schema = crate::field_schema::child_semantics_for_grammar(&self.grammar);
-        let subtype_schema = crate::field_schema::subtype_semantics_for_grammar(&self.grammar);
-        let type_ref = |symbol: &adze_ir::Symbol| -> serde_json::Value {
-            match symbol {
-                adze_ir::Symbol::Terminal(id) => match self.grammar.tokens.get(id) {
-                    Some(token) => match &token.pattern {
-                        adze_ir::TokenPattern::String(text) => {
-                            json!({"type": text, "named": false})
-                        }
-                        adze_ir::TokenPattern::Regex(_) => {
-                            json!({"type": token.name, "named": true})
-                        }
-                    },
-                    None => json!({"type": "unknown", "named": false}),
-                },
-                adze_ir::Symbol::NonTerminal(id) => {
-                    let name = self
-                        .grammar
-                        .rule_names
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| format!("rule_{}", id.0));
-                    json!({"type": name, "named": true})
-                }
-                adze_ir::Symbol::External(_) => json!({"type": "external", "named": true}),
-                _ => json!({"type": "unknown", "named": false}),
-            }
-        };
-
-        let mut types = Vec::new();
-
-        // Generate node types for non-terminal rules
-        for (symbol_id, rules) in &self.grammar.rules {
-            let rule_name = self
-                .grammar
-                .rule_names
-                .get(symbol_id)
-                .cloned()
-                .unwrap_or_else(|| format!("rule_{}", symbol_id.0));
-
-            // Skip hidden rules (those starting with underscore)
-            if rule_name.starts_with('_') {
-                continue;
-            }
-
-            let mut node_type = json!({
-                "type": rule_name,
-                "named": true
-            });
-
-            // Collect fields from all rules for this symbol
-            let mut all_fields = serde_json::Map::new();
-
-            for rule in rules {
-                // Add fields if this rule has any
-                for (field_id, _position) in &rule.fields {
-                    if let Some(field_name) = self.grammar.fields.get(field_id) {
-                        all_fields.insert(
-                            field_name.clone(),
-                            json!({
-                                "multiple": false,
-                                "required": true,
-                                "types": []
-                            }),
-                        );
-                    }
-                }
-            }
-
-            // Add fields if any
-            if !all_fields.is_empty() {
-                node_type["fields"] = json!(all_fields);
-            }
-
-            // Add children only when the canonical schema admits a
-            // named type: an empty `types` list is not a valid
-            // node-types `children` entry, so anonymous-only owners
-            // (absent from the schema, or filtered to no types) emit
-            // no `children` key at all.
-            if let Some(semantics) = child_schema.get(symbol_id) {
-                let mut child_types: Vec<serde_json::Value> = semantics
-                    .targets
-                    .iter()
-                    .map(&type_ref)
-                    .filter(|kind| {
-                        !kind["type"]
-                            .as_str()
-                            .is_some_and(|name| name.starts_with('_'))
-                    })
-                    .collect();
-                child_types.sort_by(|a, b| {
-                    a["type"]
-                        .as_str()
-                        .cmp(&b["type"].as_str())
-                        .then(a["named"].as_bool().cmp(&b["named"].as_bool()))
-                });
-                child_types.dedup();
-                if !child_types.is_empty() {
-                    node_type["children"] = json!({
-                        "multiple": semantics.multiple,
-                        "required": semantics.required,
-                        "types": child_types,
-                    });
-                }
-            }
-
-            // Subtypes from the canonical schema for declared supertypes.
-            if self.grammar.supertypes.contains(symbol_id) {
-                let mut refs: Vec<serde_json::Value> = subtype_schema
-                    .get(symbol_id)
-                    .map(|targets| {
-                        targets
-                            .iter()
-                            .map(&type_ref)
-                            .collect::<Vec<serde_json::Value>>()
-                    })
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|kind| {
-                        !kind["type"]
-                            .as_str()
-                            .is_some_and(|name| name.starts_with('_'))
-                    })
-                    .collect();
-                refs.sort_by(|a, b| {
-                    a["type"]
-                        .as_str()
-                        .cmp(&b["type"].as_str())
-                        .then(a["named"].as_bool().cmp(&b["named"].as_bool()))
-                });
-                refs.dedup();
-                node_type["subtypes"] = json!(refs);
-            }
-
-            types.push(node_type);
-        }
-
-        // Generate node types for named tokens
-        for (_, token) in &self.grammar.tokens {
-            if !token.name.starts_with('_') && matches!(&token.pattern, TokenPattern::Regex(_)) {
-                types.push(json!({
-                    "type": token.name,
-                    "named": true
-                }));
-            }
-        }
-
-        // Generate node types for external tokens
-        for external in &self.grammar.externals {
-            if !external.name.starts_with('_') {
-                types.push(json!({
-                    "type": external.name,
-                    "named": true
-                }));
-            }
-        }
-
-        serde_json::to_string_pretty(&json!(types)).unwrap_or_else(|_| "[]".to_string())
+        NodeTypesGenerator::new(&self.grammar)
+            .generate_static()
+            .unwrap_or_else(|_| "[]".to_string())
     }
 
     /// Apply table compression
@@ -336,6 +176,8 @@ impl StaticLanguageGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adze_glr_core::{Action, FirstFollowSets, build_lr1_automaton};
+    use adze_ir::{ProductionId, Rule, RuleId, StateId, Symbol, SymbolId, Token, TokenPattern};
 
     #[cfg(not(debug_assertions))]
     macro_rules! debug_trace {

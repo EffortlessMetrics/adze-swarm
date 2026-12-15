@@ -85,7 +85,7 @@ impl BytePattern {
         }
     }
 
-    pub(super) fn generate(self) -> TokenStream {
+    pub(super) fn generate(self, stop: Option<&TokenStream>) -> TokenStream {
         match self {
             Self::AsciiClass { mask, repeated } => {
                 // A class may contain NUL, which is also the byte reader's
@@ -104,26 +104,36 @@ impl BytePattern {
                             break;
                         }
                         len += 1;
+                        #stop
                     }
                     (len > 0).then_some(len)
                 }
             }
-            Self::Fraction { required } => quote! {
-                let mut pos = 0usize;
-                while (lexer_byte_at_rel(lexer, pos) as u8).is_ascii_digit() {
-                    pos += 1;
+            Self::Fraction { required } => {
+                // An optional fraction already accepts the integer prefix.
+                // A required fraction needs the dot and at least one digit
+                // before a longer match can rule out a literal.
+                let integer_stop = if required { None } else { stop };
+                quote! {
+                    let mut len = 0usize;
+                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                        len += 1;
+                        #integer_stop
+                    }
+                    if len == 0 { return None; }
+                    if lexer_byte_at_rel(lexer, len) != u32::from(b'.')
+                        || !(lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
+                        return (!#required).then_some(len);
+                    }
+                    len += 2;
+                    #stop
+                    while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
+                        len += 1;
+                        #stop
+                    }
+                    Some(len)
                 }
-                if pos == 0 { return None; }
-                if lexer_byte_at_rel(lexer, pos) != u32::from(b'.')
-                    || !(lexer_byte_at_rel(lexer, pos + 1) as u8).is_ascii_digit() {
-                    return (!#required).then_some(pos);
-                }
-                pos += 2;
-                while (lexer_byte_at_rel(lexer, pos) as u8).is_ascii_digit() {
-                    pos += 1;
-                }
-                Some(pos)
-            },
+            }
             Self::Alphanumeric => quote! {
                 (lexer_byte_at_rel(lexer, 0) as u8).is_ascii_alphanumeric().then_some(1usize)
             },
@@ -135,6 +145,7 @@ impl BytePattern {
                         return (len > 0).then_some(len);
                     }
                     len += 1;
+                    #stop
                 }
             },
             Self::LowerIdentifier => quote! {
@@ -148,6 +159,7 @@ impl BytePattern {
                         return Some(len);
                     }
                     len += 1;
+                    #stop
                 }
             },
             // No backslash escapes in "[^"]*". The escaped string matcher
@@ -212,6 +224,7 @@ impl BytePattern {
                             break;
                         }
                         len += 1;
+                        #stop
                     }
                     (len > 0).then_some(len)
                 }
@@ -248,11 +261,11 @@ mod tests {
         // Generated parsers are compiled with -D warnings by consumers;
         // a literal `true &&` / `false &&` fails clippy::nonminimal_bool.
         for pattern in [BytePattern::PlainQuoted, BytePattern::EitherPlainQuote] {
-            let generated = pattern.generate().to_string();
+            let generated = pattern.generate(None).to_string();
             assert!(!generated.contains("true &&"), "{generated}");
             assert!(!generated.contains("false &&"), "{generated}");
         }
-        let either = BytePattern::EitherPlainQuote.generate().to_string();
+        let either = BytePattern::EitherPlainQuote.generate(None).to_string();
         assert!(
             either.contains("delimiter != u32 :: from (b'\"')"),
             "{either}"

@@ -1,6 +1,7 @@
 use adze_ir::{FieldId, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 
 fn main() {
+    generate_variants();
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo::rustc-cfg=adze_unsafe_attrs");
     let mut grammar = Grammar::new("schema_hidden_consumer".into());
@@ -122,6 +123,104 @@ fn main() {
     .unwrap();
     std::fs::write(
         std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("foreign_generated.rs"),
+        generated.parser_code,
+    )
+    .unwrap();
+}
+
+/// A repeated binding inside a single hidden variant and a sibling with
+/// no binding. The middle number has the same kind but no FIELD edge.
+fn generate_variants() {
+    let mut grammar = Grammar::new("schema_hidden_variants".into());
+    grammar.start_symbol = Some(SymbolId(10));
+    for (id, name, pattern) in [
+        (1, "num", TokenPattern::Regex(r"\d+".into())),
+        (2, "word", TokenPattern::Regex("[a-z]+".into())),
+        (3, "comma", TokenPattern::String(",".into())),
+        (4, "dash", TokenPattern::String("-".into())),
+    ] {
+        grammar.tokens.insert(
+            SymbolId(id),
+            Token {
+                name: name.into(),
+                pattern,
+                fragile: false,
+            },
+        );
+    }
+    generate_split_repeat_one(grammar.clone());
+    for (id, name) in [(10, "source_file"), (11, "_Numbers"), (12, "_Word")] {
+        grammar.rule_names.insert(SymbolId(id), name.into());
+    }
+    grammar.fields.insert(FieldId(1), "value".into());
+    let t = |id| Symbol::Terminal(SymbolId(id));
+    let n = |id| Symbol::NonTerminal(SymbolId(id));
+    for (id, lhs, rhs, fields) in [
+        (0, 10, vec![n(11)], vec![]),
+        (1, 10, vec![n(12)], vec![]),
+        (2, 10, vec![t(4)], vec![]),
+        // Declaration order deliberately differs from source order.
+        (
+            3,
+            11,
+            vec![t(1), t(3), t(1), t(3), t(1)],
+            vec![(FieldId(1), 4), (FieldId(1), 0)],
+        ),
+        (4, 12, vec![t(2)], vec![(FieldId(1), 0)]),
+    ] {
+        grammar.add_rule(Rule {
+            lhs: SymbolId(lhs),
+            rhs,
+            fields,
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(id),
+        });
+    }
+    grammar.normalize();
+    emit_variant_parser(grammar, "variants.rs");
+}
+
+/// The optimizer splits the required first number from the nullable tail.
+fn generate_split_repeat_one(mut split: Grammar) {
+    split.name = "schema_split_repeat_one".into();
+    split.tokens.retain(|id, _| id.0 <= 2);
+    split.tokens.get_mut(&SymbolId(1)).unwrap().pattern = TokenPattern::Regex("[0-9]".into());
+    split.rule_names.insert(SymbolId(10), "source_file".into());
+    split.rule_names.insert(SymbolId(11), "Payload".into());
+    split.fields.insert(FieldId(1), "value".into());
+    for (id, lhs, symbol, fields) in [
+        (0, 10, Symbol::NonTerminal(SymbolId(11)), vec![]),
+        (
+            1,
+            11,
+            Symbol::RepeatOne(Box::new(Symbol::Terminal(SymbolId(1)))),
+            vec![(FieldId(1), 0)],
+        ),
+        (2, 11, Symbol::Terminal(SymbolId(2)), vec![(FieldId(1), 0)]),
+    ] {
+        split.add_rule(Rule {
+            lhs: SymbolId(lhs),
+            rhs: vec![symbol],
+            fields,
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(id),
+        });
+    }
+    split.normalize();
+    adze_ir::GrammarOptimizer::new().optimize(&mut split);
+    emit_variant_parser(split, "split.rs");
+}
+
+fn emit_variant_parser(grammar: Grammar, output: &str) {
+    let generated = adze_tool::pure_rust_builder::build_parser(
+        grammar,
+        adze_tool::pure_rust_builder::BuildOptions::default(),
+    )
+    .unwrap();
+    std::fs::write(
+        std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join(output),
         generated.parser_code,
     )
     .unwrap();

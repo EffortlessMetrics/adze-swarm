@@ -112,8 +112,107 @@ fn generated_lexer_keyword_and_word_token_both_register_candidates() {
 
     let code = codegen(&grammar, None);
     assert!(code.contains("is_identifier_start"), "word-token pattern");
-    assert!(code.contains("is_word_char"), "keyword boundary check");
+    assert!(code.contains("is_word_char"), "identifier continuation");
     assert!(code.contains("better_match"), "priority tie-break");
+}
+
+#[test]
+fn test_generated_lexer_uses_literal_lengths_without_a_word_rule() {
+    let grammar = GrammarBuilder::new("keyword_lengths")
+        .token("keyword", "true")
+        .token("longer", "truer")
+        .token("underscore", "my_kw")
+        .token("separator", ";")
+        .rule("S", vec!["keyword", "separator"])
+        .start("S")
+        .build();
+    run_generated_lexer_control(
+        &grammar,
+        None,
+        r###"
+fn main() {
+    for input in ["true", "true;", "true😀", "true\u{a0}", "truex", "true9", "true_"] {
+        check(input, Some((1, 4)));
+    }
+    check("truerx", Some((2, 5)));
+    check("my_kwx", Some((3, 5)));
+    check(";", Some((4, 1)));
+    check("tru", None);
+}
+"###,
+    );
+}
+
+#[test]
+fn test_declared_word_only_delimits_text_in_keyword_mode() {
+    // Both "if" and "iffy" are text tokens. The single-character /a/
+    // regex also lowers to literal byte checks but retains regex semantics.
+    let grammar = GrammarBuilder::new("word_boundary")
+        .token("keyword", "if")
+        .token("long_keyword", "iffy")
+        .token("letter", "/a/")
+        .token("name", "[a-z_][a-z0-9_]*")
+        .word_token("name")
+        .rule("S", vec!["keyword", "name"])
+        .rule("S", vec!["long_keyword", "name"])
+        .rule("S", vec!["letter", "name"])
+        .start("S")
+        .build();
+    let table = build_table(&grammar);
+    run_generated_lexer_control(
+        &grammar,
+        Some(&table),
+        r###"
+fn main() {
+    check("if", Some((1, 2)));
+    check("ifλ", Some((1, 2)));
+    check("iffy", Some((2, 4)));
+    check("iffy_", None);
+    check("if9", None);
+    check("ifx", None);
+    check("abc", Some((3, 1)));
+    check("name", None);
+}
+"###,
+    );
+}
+
+#[test]
+fn test_declared_fraction_needs_a_complete_match_to_block_a_literal() {
+    for (pattern, control) in [
+        (
+            r"[0-9]+\.[0-9]+",
+            r#"fn main() {
+                check("123456", Some((1, 2)));
+                check("123456.", Some((1, 2)));
+                check("123456.7", None);
+            }"#,
+        ),
+        (
+            r"[0-9]+(\.[0-9]+)?",
+            r#"fn main() {
+                check("12.", Some((1, 2)));
+                check("12.3", None);
+                check("123456", None);
+            }"#,
+        ),
+    ] {
+        let grammar = GrammarBuilder::new("fraction_boundary")
+            .token("literal", "12")
+            .token("number", pattern)
+            .word_token("number")
+            .rule("S", vec!["literal", "number"])
+            .start("S")
+            .build();
+        // In the first mode only the literal can be shifted.
+        run_generated_lexer_control(&grammar, Some(&build_table(&grammar)), control);
+        // With both candidates eligible the winner must consume the full number.
+        run_generated_lexer_control(
+            &grammar,
+            None,
+            r#"fn main() { check("123456.789;", Some((2, 10))); }"#,
+        );
+    }
 }
 
 #[test]
@@ -177,6 +276,7 @@ fn test_generated_lexer_executes_config_numeric_whitespace_and_comment_patterns(
     }
     run_generated_lexer_control(
         &grammar,
+        None,
         r###"
 fn main() {
     check("0", Some((1, 1)));
@@ -212,6 +312,7 @@ fn test_generated_lexer_executes_single_lowercase_and_preserves_lowercase_plus()
     );
     run_generated_lexer_control(
         &grammar,
+        None,
         r###"
 fn main() {
     check("", None);
@@ -239,6 +340,7 @@ fn main() {
         .pattern = TokenPattern::Regex(r"[a-z]+".to_owned());
     run_generated_lexer_control(
         &grammar,
+        None,
         r###"
 fn main() {
     check("", None);
@@ -260,10 +362,14 @@ fn main() {
     );
 }
 
-fn run_generated_lexer_control(grammar: &Grammar, control: &str) {
+fn run_generated_lexer_control(
+    grammar: &Grammar,
+    table: Option<&adze_glr_core::ParseTable>,
+    control: &str,
+) {
     use std::process::Command;
 
-    let generated = codegen(grammar, None);
+    let generated = codegen(grammar, table);
     // Compile and execute the emitted matcher. The minimal callback ABI below
     // provides the same repr(C) input-slice/position backing as the runtime.
     let source = [

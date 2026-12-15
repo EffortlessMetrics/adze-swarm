@@ -5,12 +5,13 @@ use crate::runner_windows_request::{
 };
 use std::ffi::OsStr;
 use std::io;
-use std::mem::{size_of, size_of_val, zeroed};
+use std::mem::{offset_of, size_of, size_of_val, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering, fence};
+use std::time::Instant;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_DATA,
     ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
@@ -26,9 +27,10 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, GetProcessHeap, HeapAlloc, HeapFree,
@@ -41,10 +43,10 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 #[path = "runner_windows_status.rs"]
@@ -533,6 +535,39 @@ pub(crate) struct OwnedChild {
     pub(crate) process_id: u32,
 }
 
+/// Process objects observed in this job immediately before termination.
+/// The lifetime assignment count also covers processes that join and exit
+/// between enumeration and the final empty-job check.
+pub(crate) struct JobMembers {
+    handles: Vec<Handle>,
+    total_processes: u32,
+}
+
+impl JobMembers {
+    /// TerminateJobObject has TerminateProcess semantics. Its return does
+    /// not establish that each process object is signaled. Share one finite
+    /// deadline, then release the references before final job accounting.
+    pub(crate) fn wait_for_exit(self, deadline: Instant) -> io::Result<u32> {
+        for process in self.handles {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // MAX is INFINITE. A zero timeout still checks the signaled state.
+            let millis = remaining.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+            // SAFETY: the guard owns a synchronization handle for this wait.
+            match unsafe { WaitForSingleObject(process.raw(), millis) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "job member did not exit within cleanup grace",
+                    ));
+                }
+                _ => return Err(io::Error::last_os_error()),
+            }
+        }
+        Ok(self.total_processes)
+    }
+}
+
 impl std::fmt::Debug for OwnedChild {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OwnedChild")
@@ -740,7 +775,7 @@ impl OwnedChild {
         Ok(())
     }
 
-    pub(crate) fn active_processes(&self) -> io::Result<u32> {
+    pub(crate) fn accounting(&self) -> io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
         // SAFETY: zero-valid output structure and its exact writable extent.
         let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { zeroed() };
         if unsafe {
@@ -755,7 +790,90 @@ impl OwnedChild {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(accounting.ActiveProcesses)
+        Ok(accounting)
+    }
+
+    pub(crate) fn retain_members(&self, deadline: Instant) -> io::Result<JobMembers> {
+        let counts = self.accounting()?;
+        let mut members = JobMembers {
+            handles: Vec::new(),
+            total_processes: counts.TotalProcesses,
+        };
+        let active = counts.ActiveProcesses as usize;
+        if active == 0 {
+            return Ok(members);
+        }
+
+        // Win32 declares ProcessIdList as a one-element trailing array.
+        // Allocate the header plus exactly the observed number of ULONG_PTRs.
+        const HEADER: usize =
+            offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) / size_of::<usize>();
+        let words = HEADER
+            .checked_add(active)
+            .ok_or_else(|| io::Error::other("job process list length overflow"))?;
+        let bytes = words
+            .checked_mul(size_of::<usize>())
+            .and_then(|size| u32::try_from(size).ok())
+            .ok_or_else(|| io::Error::other("job process list too large for Win32"))?;
+        let mut storage = Vec::<usize>::new();
+        storage.try_reserve_exact(words).map_err(io::Error::other)?;
+        storage.resize(words, 0);
+        // SAFETY: ULONG_PTR alignment covers the two DWORD counts and the
+        // nonempty trailing array. bytes is the exact writable allocation.
+        if unsafe {
+            QueryInformationJobObject(
+                self.job.raw(),
+                JobObjectBasicProcessIdList,
+                storage.as_mut_ptr().cast(),
+                bytes,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the initialized storage above covers the entire fixed-size
+        // prefix including the first PID. Access the tail through storage.
+        let list = unsafe { &*storage.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+        if list.NumberOfAssignedProcesses != counts.ActiveProcesses
+            || list.NumberOfProcessIdsInList != counts.ActiveProcesses
+        {
+            return Err(io::Error::other("incomplete or changing job process list"));
+        }
+        members
+            .handles
+            .try_reserve_exact(active)
+            .map_err(io::Error::other)?;
+        for id in storage.into_iter().skip(HEADER) {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "job enumeration exceeded cleanup grace",
+                ));
+            }
+            let pid = u32::try_from(id).map_err(|_| io::Error::other("invalid job PID"))?;
+            // SAFETY: request only observation rights, without inheritance.
+            // A PID alone never authorizes a wait or a termination.
+            let process = Handle::from_created(unsafe {
+                OpenProcess(
+                    PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                )
+            })?;
+            let mut member = 0;
+            // SAFETY: both handles are owned through this membership check.
+            if unsafe { IsProcessInJob(process.raw(), self.job.raw(), &mut member) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if member == 0 {
+                return Err(io::Error::other(
+                    "process no longer belongs to the runner job",
+                ));
+            }
+            members.handles.push(process);
+        }
+        Ok(members)
     }
 
     pub(crate) fn leader_closed(&self) -> bool {

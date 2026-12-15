@@ -23,11 +23,18 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- Generated typed extraction now accepts up to 256 levels below the root.
+  Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
+  `try_extract` and document projections (#1474, #1480). Use the existing
+  syntax document for deeper inputs. The legacy `Extract::extract` method
+  still panics when conversion fails.
 - **Diagnostics**: true EOF named as end of input, GLR cannot-lex errors point at the offending byte, and expected tokens use friendly names (#1007–#1021)
 - **IR normalization**: total `RuleId`-to-`ProductionId` map, full-symbol-domain helper allocation, and field origins preserved when sequences flatten (#978–#981, #1044–#1054)
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- Long native lists preserve element order and spans without recursively
+  traversing repetition helpers (#1474).
 - **Ambiguity retention**: reduce/reduce and shift/reduce ambiguity retained in the streaming driver with deterministic document-JSON summaries (#954, #955, #959, #1021, #1037)
 - **Repetition traversal**: exact aux-tail selection and atomic `try_normalize` accounting for nested `RepeatOne` (#1059, #1062, #1089, #1093)
 - **Macro hygiene**: scoped `WithLeaf` rewrite and hygienic fallible bindings (#1086, #1091)

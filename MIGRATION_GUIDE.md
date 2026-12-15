@@ -1,22 +1,9 @@
-# Migration Guide: Tree-sitter to Adze
+# Legacy Tree-sitter migration notes for Adze 0.6.0
 
-**Updated for v0.6.0**: This guide includes critical migration information for GLR grammar normalization, enhanced SymbolMetadata, and memory safety improvements.
-
-This guide helps you migrate existing Tree-sitter grammars to adze v0.6.0+ with comprehensive safety and GLR enhancements.
-
-## Overview
-
-Adze v0.6.0 provides 99% compatibility with Tree-sitter grammars while offering:
-- **Pure Rust implementation** (no C dependencies, WASM-compatible)
-- **GLR Grammar Normalization** with enhanced SymbolMetadata for comprehensive symbol classification
-- **Memory Safety Breakthrough** - eliminated FFI segmentation faults through safe mock language approach
-- **Type-safe grammar definitions** with comprehensive span bounds checking
-- **Enhanced error recovery** with advanced GLR conflict resolution strategies
-- **Superior incremental parsing** performance with conservative subtree reuse
-- **Production-ready GLR support** for ambiguous grammars with multi-action cells
-- **Automatic LSP generation** with 45+ language constructs and hover support
-- **Built-in testing framework** with memory safety validation
-- **Interactive development playground** with performance monitoring
+For the current parser, see [Upgrade an existing Adze parser](docs/how-to/upgrade-a-parser.md)
+or [Migrating from Tree-sitter](docs/reference/migrating-from-tree-sitter.md).
+The examples below describe 0.6.0. Check the [support tiers](docs/status/SUPPORT_TIERS.md)
+for current compatibility and limitations.
 
 ## Breaking Changes in v0.6.0
 

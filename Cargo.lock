@@ -52,6 +52,7 @@ dependencies = [
  "tree-sitter-c2rust",
  "tree-sitter-json",
  "ts-bridge",
+ "unicode-width",
  "wasm-bindgen",
 ]
 
@@ -246,6 +247,7 @@ dependencies = [
  "quote",
  "syn 2.0.117",
  "tempfile",
+ "tree-sitter-json",
  "trybuild",
 ]
 

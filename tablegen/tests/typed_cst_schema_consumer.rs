@@ -232,8 +232,10 @@ adze-ir = {{ path = {:?} }}
     let stdout = String::from_utf8_lossy(&output.stdout);
     println!("{stdout}");
     assert!(
-        stdout.contains("8 passed; 0 failed; 0 ignored"),
-        "all eight selected downstream controls must execute: {stdout}"
+        stdout.contains("11 passed; 0 failed; 0 ignored")
+            && stdout
+                .contains("test split::test_required_repeat_on_an_optimized_alternative ... ok"),
+        "all eleven selected downstream controls must execute: {stdout}"
     );
     std::fs::remove_dir_all(fixture).unwrap();
 }

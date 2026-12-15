@@ -78,6 +78,25 @@ fn test_public_cursor_and_legacy_matcher_keep_distinct_equal_text_occurrences() 
 }
 
 #[test]
+fn test_public_cursor_visits_deep_subtree_before_following_sibling() {
+    let mut left = node(1, 0..1, vec![]);
+    for _ in 0..32_768 {
+        left = node(2, 0..1, vec![left]);
+    }
+    let tree = node(0, 0..3, vec![left, node(1, 2..3, vec![])]);
+    let mut query = query(vec![], vec![]);
+    query.patterns[0].root = capture(1, 0);
+
+    let mut cursor = QueryCursor::new();
+    assert_eq!(
+        facts(&cursor.collect_matches(&query, &tree)),
+        [vec![(0, 0..1)], vec![(0, 2..3)]]
+    );
+    cursor.set_match_root(true);
+    assert!(cursor.collect_matches(&query, &tree).is_empty());
+}
+
+#[test]
 fn test_public_cursor_orders_capture_ids_then_preserves_occurrence_order() {
     let tree = node(
         0,
@@ -291,4 +310,27 @@ fn test_source_free_property_capabilities_remain_explicit() {
             count
         );
     }
+}
+
+#[test]
+fn test_public_cursor_excludes_touching_empty_and_reversed_byte_ranges() {
+    let tree = node(0, 0..5, vec![node(1, 0..2, vec![]), node(1, 3..5, vec![])]);
+    let pair = query(vec![capture(1, 0), capture(1, 0)], vec![]);
+    let mut cursor = QueryCursor::new();
+    for range in [2..3, 1..1, Range { start: 4, end: 1 }, 5..6] {
+        cursor.set_byte_range(range.clone());
+        assert!(cursor.collect_matches(&pair, &tree).is_empty(), "{range:?}");
+    }
+    cursor.set_byte_range(1..2);
+    assert_eq!(
+        facts(&cursor.collect_matches(&pair, &tree)),
+        vec![vec![(0, 0..2), (0, 3..5)]],
+        "one shared byte admits the whole pair"
+    );
+    cursor.clear_byte_range();
+    let point = node(0, 1..1, vec![]);
+    let uncaptured = query(vec![], vec![]);
+    assert_eq!(cursor.collect_matches(&uncaptured, &point).len(), 1);
+    cursor.set_byte_range(0..2);
+    assert!(cursor.collect_matches(&uncaptured, &point).is_empty());
 }

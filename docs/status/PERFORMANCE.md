@@ -24,6 +24,47 @@ These ranges come from `benchmarks/benches/glr_performance_real.rs` using valid
 arithmetic expression fixtures on a developer machine. Treat them as directional
 unless you reproduce them locally with the commands in this document.
 
+### Cost of bounded typed extraction
+
+For a deeply nested expression, the parser can finish before it is safe to
+build a recursive Rust value. Generated extraction uses an explicit stack
+and checks the [typed depth limit](../adr/ADZE-ADR-0010-extraction-depth-safety.md).
+Syntax-only wrappers and flat list elements do not consume that budget.
+
+Run the [advisory example](../../benchmarks/examples/typed_extraction.rs)
+to compare extraction from a parsed node, projection from a document and
+the complete typed parse. It checks the values before timing. Each iteration
+includes dropping the result.
+
+```sh
+cargo run --locked --release -p adze-benchmarks --example typed_extraction
+```
+
+The table shows before → after in **µs per operation** on December 15, 2026.
+The expression is `1` in the indicated number of parentheses. The list
+contains the numbers 0 through 127 separated by a comma and a space.
+
+| Fixture | Direct extraction | Document AST | Typed parse |
+| --- | ---: | ---: | ---: |
+| Depth 0 | 0.223 → 0.165 | 0.449 → 0.414 | 41.515 → 39.763 |
+| Depth 16 | 3.584 → 3.821 | 8.435 → 8.803 | 58.673 → 59.463 |
+| Depth 128 | 28.778 → 37.994 | 63.237 → 65.359 | 162.260 → 168.449 |
+| Flat list | — | 55.560 → 54.844 | 1,742.436 → 1,762.308 |
+
+These are medians of 17 interleaved pairs, reversing order each time.
+The isolated driver used the same fixtures, loop counts and 100 warmups
+as the example. It linked `adze` with `pure-rust,glr` and `adze-example`
+from `6199bfc1` and the extraction sources in `546684cd`, built with
+Rust 1.100.1 at optimization level 3. The driver read scheduled thread
+time from Linux procfs on one pinned x86-64 CPU. The example reports
+wall time if scheduled time is unavailable. Compare like clocks.
+
+At depth 128 the explicit stack cost about 9 µs in direct extraction
+and the complete typed parse took about 4% longer. The machine was
+shared and a separate nine-pair run showed smaller differences. Treat
+these results as a local tradeoff estimate. Fixed-runner release
+measurements have their own candidate, compiler and receipt requirements.
+
 ### Memory Usage Patterns
 
 - **Parse tables** are generated at build time and embedded as static data. Table

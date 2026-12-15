@@ -1,6 +1,6 @@
 //! Admission for a completed static runner's existing JSON projections.
 //!
-//! The runtime's `AdzeDocument::to_json_value` and document/json_projection.rs
+//! The runtime's `AdzeDocument::to_json_string` and document/json_projection.rs
 //! remain the serialization authority. These checks require their emitted
 //! fields before CLI consumers render or forward them; they infer no document
 //! outcome, syntax, aliases, or diagnostics. Borrowed RawValue views retain

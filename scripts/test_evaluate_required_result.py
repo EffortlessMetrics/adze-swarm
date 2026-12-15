@@ -39,6 +39,7 @@ PRODUCT_PASS = {
     "EVENT_NAME": "merge_group",
     "DETECT_RESULT": "success",
     "RUN_STABLE": "true",
+    "RUN_UPGRADE": "false",
     "DETECT_REASON": "stable_surface:runtime/lib.rs",
     "STABLE_RESULT": "success",
     "WINDOWS_RESULT": "success",
@@ -161,6 +162,17 @@ class FailRows(unittest.TestCase):
         self.assertEqual(1, rust(EVENT_NAME="pull_request", PR_ADMISSION_RESULT="failure"))
         self.assertEqual(1, product(EVENT_NAME="pull_request", PR_CANARY_RESULT="failure"))
 
+    def test_upgrade_requires_explicit_selection_inside_a_qualified_group(self) -> None:
+        self.assertEqual(0, product(RUN_UPGRADE="true"))
+        for bad in ("", "tru", "True", "false "):
+            with self.subTest(run_upgrade=bad):
+                self.assertEqual(1, product(RUN_UPGRADE=bad))
+        self.assertEqual(1, run("product", {k: v for k, v in PRODUCT_PASS.items() if k != "RUN_UPGRADE"}))
+        self.assertEqual(1, product(RUN_UPGRADE="true", RUN_STABLE="false"))
+        self.assertEqual(1, product(RUN_UPGRADE="true", EVENT_NAME="pull_request", PR_CANARY_RESULT="success"))
+        self.assertEqual(1, product(RUN_UPGRADE="true", WINDOWS_RESULT="skipped"))
+        self.assertEqual(1, product(RUN_UPGRADE="true", STABLE_RESULT="failure"))
+
     def test_selected_windows_proof_missing_skipped_cancelled_failed_or_malformed(self) -> None:
         for event in ("merge_group", "workflow_dispatch", "schedule"):
             for bad in ("", "skipped", "cancelled", "failure", "succ", "Success", "success ", "success\n"):
@@ -268,6 +280,37 @@ class WorkflowWiring(unittest.TestCase):
                         result = self._product_path_selection(path, event=event, change=change)
                         self.assertEqual("true", result["run_stable"])
                         self.assertEqual(f"stable_surface:{path}", result["reason"])
+
+    def test_preserved_upgrade_is_selected_for_its_own_merge_group(self) -> None:
+        for path in ("xtask/tests/consumer_upgrade.rs", "docs/how-to/upgrade-a-parser.md"):
+            for change in ("modify", "delete", "rename"):
+                result = self._product_path_selection(path, change=change)
+                self.assertEqual("true", result["run_stable"])
+                self.assertEqual("true", result["run_upgrade"])
+            admission = self._product_path_selection(path, event="pull_request")
+            self.assertEqual("false", admission["run_upgrade"])
+        ordinary = self._product_path_selection("runtime/src/lib.rs")
+        self.assertEqual("true", ordinary["run_stable"])
+        self.assertEqual("false", ordinary["run_upgrade"])
+        for event in ("workflow_dispatch", "schedule", "merge_group"):
+            other = self._product_path_selection("docs/unrelated.md", event=event)
+            self.assertEqual("false", other["run_upgrade"])
+
+    def test_preserved_upgrade_runs_same_fixture_on_both_hosts(self) -> None:
+        import re
+
+        path = ".github/workflows/product-proof.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        source = (ROOT / "xtask/tests/consumer_upgrade.rs").read_text(encoding="utf-8")
+        prior = re.search(r'const PRIOR: &str = "([0-9a-f]{40})";', source).group(1)
+        self.assertIn(f"UPGRADE_BASE: {prior}", workflow)
+        self.assertIn("run_upgrade: ${{ steps.detect.outputs.run_upgrade }}", workflow)
+        for job in ("ci-product-stable", "ci-product-windows"):
+            block = self._job_block(path, job)
+            self.assertIn("if: needs.detect-stable-product-paths.outputs.run_upgrade == 'true'", block)
+            self.assertIn("ADZE_UPGRADE_HEAD: ${{ github.sha }}", block)
+            self.assertIn("--test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade", block)
+            self.assertIn("${{ runner.temp }}/consumer-upgrade/attempt-*", block)
 
     def test_static_runner_contract_inputs_select_product_qualification(self) -> None:
         paths = (
@@ -846,16 +889,22 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(17, len(commands))
+        self.assertEqual(18, len(commands))
+        self.assertEqual(
+            'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
+            "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
+            "--test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade --format pretty --nocapture",
+            commands[14],
+        )
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows package-first qualification predicates" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
             "local_release_predicates::tests:: -- --format pretty --test-threads=1 "
             "| Tee-Object -Variable predicateOutput",
-            commands[16],
+            commands[17],
         )
         self.assertIn(
-            commands[16] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+            commands[17] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
             "          $predicateOutput | python scripts/check_local_release_predicates.py\n"
             "          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
             block,
@@ -1036,6 +1085,7 @@ if mode == "extra_summary": print(summary)
             "needs: [detect-stable-product-paths, pr-canary-plan, ci-product-stable, ci-product-windows]",
             block,
         )
+        self.assertIn("RUN_UPGRADE: ${{ needs.detect-stable-product-paths.outputs.run_upgrade }}", block)
         self.assertIn("WINDOWS_RESULT: ${{ needs.ci-product-windows.result }}", block)
         self.assertIn("name: Product Proof Result", block)
         self.assertIn("always() &&", block)

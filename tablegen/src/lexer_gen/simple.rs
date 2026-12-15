@@ -8,7 +8,7 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 
 #[derive(Debug, Clone)]
 pub(super) struct SimplePattern {
-    pub(super) code: TokenStream,
+    code: TokenStream,
     pub(super) max_length: usize,
 }
 
@@ -46,11 +46,24 @@ impl SimplePattern {
         };
         Some(Self {
             max_length: properties.maximum_len().unwrap_or(usize::MAX),
-            code: quote! {
-                let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
-                #code
-            },
+            code,
         })
+    }
+
+    pub(super) fn generate(&self, literal_limit: Option<usize>) -> TokenStream {
+        let code = &self.code;
+        // Only run() lowers unbounded expressions. Always allow the first
+        // scalar after its mandatory prefix, even if that prefix is longer
+        // than the longest literal in this mode.
+        let limit = (self.max_length == usize::MAX).then(|| {
+            let end = literal_limit.map_or_else(|| quote! { remaining }, |n| quote! { #n });
+            quote! { let run_limit = #end; }
+        });
+        quote! {
+            let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+            #limit
+            #code
+        }
     }
 }
 
@@ -92,7 +105,7 @@ fn run(prefix: Option<&Hir>, tail: &Hir) -> Option<TokenStream> {
     Some(quote! {
         let start = #first;
         let mut pos = start;
-        while pos < remaining {
+        while pos < remaining && (pos == start || pos <= run_limit) {
             let Some(width) = (#read) else { break };
             pos += width;
         }

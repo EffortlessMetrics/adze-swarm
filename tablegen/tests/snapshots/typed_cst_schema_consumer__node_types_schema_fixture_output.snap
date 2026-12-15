@@ -49,7 +49,7 @@ expression: json
         "types": [
           {
             "type": "_sep",
-            "named": true
+            "named": false
           },
           {
             "type": "item",

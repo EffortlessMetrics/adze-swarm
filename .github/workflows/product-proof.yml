@@ -24,6 +24,7 @@ permissions:
   contents: read
 
 env:
+  UPGRADE_BASE: 174f9dfb646cafb8a3df901e0629089c12cc32a5
   # Include the recorded shared-pipeline and workspace-input dependencies
   # from #1027, not only the top-level runtime/compiler claim surfaces.
   STABLE_PRODUCT_PATHS: |
@@ -112,6 +113,8 @@ env:
     xtask/src/local_release_receipt.rs
     xtask/src/local_release_capture.rs
     xtask/src/local_release_command.rs
+    xtask/tests/consumer_upgrade.rs
+    docs/how-to/upgrade-a-parser.md
     xtask/tests/local_release_command_contract.rs
     xtask/src/release_graph.rs
     policy/release-graph.toml
@@ -152,6 +155,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_stable: ${{ steps.detect.outputs.run_stable }}
+      run_upgrade: ${{ steps.detect.outputs.run_upgrade }}
       reason: ${{ steps.detect.outputs.reason }}
       use_hosted: ${{ steps.detect.outputs.use_hosted }}
     steps:
@@ -182,6 +186,7 @@ jobs:
 
           if [[ "$EVENT_NAME" != "merge_group" && "$EVENT_NAME" != "pull_request" ]]; then
             echo "run_stable=true" >> "$GITHUB_OUTPUT"
+            echo "run_upgrade=false" >> "$GITHUB_OUTPUT"
             echo "reason=event:${EVENT_NAME}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -198,6 +203,11 @@ jobs:
           fi
           if [[ -z "$base_sha" || -z "$head_sha" ]]; then
             echo "run_stable=true" >> "$GITHUB_OUTPUT"
+            if [[ "$EVENT_NAME" == merge_group ]]; then
+              echo "run_upgrade=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_upgrade=false" >> "$GITHUB_OUTPUT"
+            fi
             echo "reason=merge_group_sha_unresolved_fail_closed" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -210,6 +220,15 @@ jobs:
           fi
           echo "Changed paths:"
           printf '%s\n' "$changed_paths"
+
+          # #1139 builds two source graphs. Select once on the actual group,
+          # before the first stable path can short-circuit the general scan.
+          if [[ "$EVENT_NAME" == merge_group ]] && grep -Fxq \
+            -e xtask/tests/consumer_upgrade.rs -e docs/how-to/upgrade-a-parser.md <<< "$changed_paths"; then
+            echo "run_upgrade=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_upgrade=false" >> "$GITHUB_OUTPUT"
+          fi
 
           while IFS= read -r changed_path; do
             [[ -z "$changed_path" ]] && continue
@@ -453,6 +472,28 @@ jobs:
           set -euo pipefail
           python3 scripts/run-required-test.py --label "executed-proof negative controls" --expected-tests 5 -- cargo test --locked -p xtask --test proof_negative_controls -- --format pretty --test-threads=1
           python3 scripts/run-required-test.py --label "queue authorization controls" --expected-tests 1 -- cargo test --locked -p xtask --test queue_authorization_controls -- --format pretty --test-threads=1
+
+      - name: Replay preserved consumer on Linux
+        id: upgrade
+        if: needs.detect-stable-product-paths.outputs.run_upgrade == 'true'
+        timeout-minutes: 10
+        env:
+          ADZE_UPGRADE_HEAD: ${{ github.sha }}
+          ADZE_UPGRADE_OUT: ${{ runner.temp }}/consumer-upgrade
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          git fetch --no-tags --depth=1 origin "$UPGRADE_BASE"
+          python3 scripts/run-required-test.py --label "Linux preserved consumer upgrade" --expected-tests 1 -- cargo test --locked -p xtask --test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade --format pretty --nocapture
+
+      - name: Retain Linux upgrade receipts
+        if: always() && steps.upgrade.outcome != 'skipped'
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: consumer-upgrade-Linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consumer-upgrade/attempt-*
+          if-no-files-found: error
 
       - name: Run stable product lane
         run: scripts/ci-product-stable.sh
@@ -715,6 +756,29 @@ jobs:
           path: ${{ runner.temp }}/registry-child.log
           if-no-files-found: error
 
+      - name: Replay preserved consumer on Windows
+        id: upgrade
+        if: needs.detect-stable-product-paths.outputs.run_upgrade == 'true'
+        timeout-minutes: 10
+        env:
+          ADZE_UPGRADE_HEAD: ${{ github.sha }}
+          ADZE_UPGRADE_OUT: ${{ runner.temp }}/consumer-upgrade
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          git fetch --no-tags --depth=1 origin $env:UPGRADE_BASE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/run-required-test.py --label "Windows preserved consumer upgrade" --expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade --format pretty --nocapture
+
+      - name: Retain Windows upgrade receipts
+        if: always() && steps.upgrade.outcome != 'skipped'
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: consumer-upgrade-Windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consumer-upgrade/attempt-*
+          if-no-files-found: error
+
       - name: Qualify Windows doctor setup checks
         run: python scripts/run-required-test.py --label "Windows doctor_cli" --expected-tests 20 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
 
@@ -756,6 +820,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           DETECT_RESULT: ${{ needs.detect-stable-product-paths.result }}
           RUN_STABLE: ${{ needs.detect-stable-product-paths.outputs.run_stable }}
+          RUN_UPGRADE: ${{ needs.detect-stable-product-paths.outputs.run_upgrade }}
           DETECT_REASON: ${{ needs.detect-stable-product-paths.outputs.reason }}
           STABLE_RESULT: ${{ needs.ci-product-stable.result }}
           WINDOWS_RESULT: ${{ needs.ci-product-windows.result }}

@@ -20,6 +20,7 @@ struct Package {
     version: String,
     source: Option<String>,
     checksum: Option<String>,
+    replace: Option<String>,
     #[serde(default)]
     dependencies: Vec<String>,
 }
@@ -69,13 +70,27 @@ impl Lock {
         let mut seen = BTreeSet::new();
         for p in &self.package {
             Version::parse(&p.version).ok()?;
-            if p.name.trim().is_empty() || !seen.insert((&p.name, &p.version, &p.source)) {
+            if p.name.is_empty()
+                || p.name.contains(char::is_whitespace)
+                || p.replace.is_some()
+                || !seen.insert((&p.name, &p.version, &p.source))
+            {
                 return None;
             }
             match p.source.as_deref() {
                 Some(source)
                     if source.starts_with("registry+") || source.starts_with("sparse+") =>
                 {
+                    // Require an absolute index location. A registry prefix and
+                    // plausible checksum alone don't identify a lock source.
+                    let (scheme, location) = source.split_once('+')?.1.split_once("://")?;
+                    if scheme.is_empty()
+                        || location.is_empty()
+                        || (scheme != "file" && location.starts_with('/'))
+                        || source.contains(char::is_whitespace)
+                    {
+                        return None;
+                    }
                     let digest = p.checksum.as_deref()?;
                     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return None;
@@ -91,7 +106,9 @@ impl Lock {
 
     fn resolve_direct(&self, edge: &str) -> Option<&Package> {
         // Cargo disambiguates a name with an optional version and source.
-        let mut parts = edge.split_whitespace();
+        // Cargo's serialized package IDs use one literal space. Folding
+        // whitespace can turn a stale or malformed edge into a match.
+        let mut parts = edge.split(' ');
         let name = parts.next()?;
         let version = parts.next();
         let source = parts.next();
@@ -213,36 +230,99 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
     }
 }
 
-fn forwards_default(manifest: &Table) -> Option<()> {
+// Only check names declared at the selected manifest. Do not expand
+// dependency features or read any registry packages.
+fn declared_feature_target(manifest: &Table, features: &Table, target: &str) -> bool {
+    if features.contains_key(target) {
+        return true;
+    }
+    let (dependency, optional) = match target.split_once('/') {
+        Some((name, feature)) if !feature.is_empty() && !feature.contains('/') => {
+            (name.strip_suffix('?').unwrap_or(name), name.ends_with('?'))
+        }
+        Some(_) => return false,
+        None => (target.strip_prefix("dep:").unwrap_or(target), true),
+    };
+    ["dependencies", "build-dependencies", "dev-dependencies"]
+        .iter()
+        .filter_map(|section| manifest.get(*section)?.get(dependency))
+        .any(|dep| !optional || dep.get("optional").and_then(Value::as_bool) == Some(true))
+}
+
+// For path dependencies the directly requested features are observable.
+// Other sources remain declaration-only checks, without Cargo resolution.
+fn starter_features(dir: &Path, dependency: &Value, forwarded: Option<&str>) -> Option<()> {
+    if dependency.is_str() {
+        return Some(());
+    }
+    let table = dependency.as_table()?;
+    if table.contains_key("package")
+        || table.contains_key("workspace")
+        || table
+            .get("optional")
+            .is_some_and(|v| v.as_bool() != Some(false))
+        || table.get("default-features").is_some_and(|v| !v.is_bool())
+    {
+        return None;
+    }
+    let mut requested = match table.get("features") {
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    if let Some(forwarded) = forwarded {
+        if requested.iter().any(|name| *name != forwarded) {
+            return None;
+        }
+        requested.push(forwarded);
+    }
+    if let Some(path) = table.get("path") {
+        let declared = manifest_at(&dir.join(path.as_str()?))?;
+        for name in requested {
+            let features = declared.get("features")?.as_table()?;
+            check_feature(&declared, features, features.get(name)?)?;
+        }
+    }
+    Some(())
+}
+
+fn check_feature(manifest: &Table, features: &Table, definition: &Value) -> Option<()> {
+    for entry in definition.as_array()? {
+        if !declared_feature_target(manifest, features, entry.as_str()?) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn forwards_default(dir: &Path, manifest: &Table) -> Option<()> {
     let features = manifest.get("features")?.as_table()?;
+    for definition in features.values() {
+        check_feature(manifest, features, definition)?;
+    }
     let forwards = |key: &str, value: &str| {
         let targets = features.get(key)?.as_array()?;
         (targets.len() == 1 && targets[0].as_str()? == value).then_some(())
     };
     forwards("default", "pure-rust")?;
     forwards("pure-rust", "adze/pure-rust")?;
-    let runtime = manifest.get("dependencies")?.get("adze")?;
-    if let Some(table) = runtime.as_table() {
-        if table.contains_key("package")
-            || table.contains_key("workspace")
-            || table
-                .get("optional")
-                .is_some_and(|v| v.as_bool() != Some(false))
-            || table.get("features").is_some_and(|v| {
-                v.as_array()
-                    .is_none_or(|items| items.iter().any(|item| item.as_str() != Some("pure-rust")))
-            })
-        {
-            return None;
-        }
-    } else {
-        runtime.as_str()?;
-    }
-    Some(())
+    starter_features(
+        dir,
+        manifest.get("dependencies")?.get("adze")?,
+        Some("pure-rust"),
+    )?;
+    starter_features(
+        dir,
+        manifest.get("build-dependencies")?.get("adze-tool")?,
+        None,
+    )
 }
 
-pub(super) fn features(manifest: &Table) -> Finding {
-    if forwards_default(manifest).is_some() {
+pub(super) fn features(dir: &Path, manifest: &Table) -> Finding {
+    if forwards_default(dir, manifest).is_some() {
         passed(
             "Manifest declares default → pure-rust → adze/pure-rust. Effective Cargo features were not resolved.",
         )
@@ -250,7 +330,7 @@ pub(super) fn features(manifest: &Table) -> Finding {
         problem(
             Status::Unknown,
             "The selected manifest does not establish the default pure-Rust starter profile",
-            "Check that default selects pure-rust and pure-rust forwards to adze/pure-rust. Verify other profiles with Cargo.",
+            "Check default → pure-rust → adze/pure-rust and the requested features in local adze and adze-tool manifests. Verify other profiles with Cargo.",
         )
     }
 }

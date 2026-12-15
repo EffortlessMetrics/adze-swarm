@@ -3,7 +3,7 @@
 
 use crate::compress::CompressedTables;
 use adze_glr_core::ParseTable;
-use adze_ir::{Grammar, SymbolId};
+use adze_ir::Grammar;
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -29,6 +29,7 @@ macro_rules! debug_trace {
 // They are declared after `debug_trace!` so the macro is in scope.
 mod code_pieces;
 mod counts;
+#[cfg(debug_assertions)]
 mod diagnostics;
 mod fields;
 mod metadata;
@@ -65,7 +66,8 @@ impl<'a> AbiLanguageBuilder<'a> {
     }
 
     /// Get the name of a symbol for debugging
-    fn get_symbol_name(&self, symbol_id: SymbolId) -> String {
+    #[cfg(debug_assertions)]
+    fn get_symbol_name(&self, symbol_id: adze_ir::SymbolId) -> String {
         if symbol_id == self.parse_table.eof_symbol {
             "end".to_string()
         } else if let Some(name) = self.grammar.rule_names.get(&symbol_id) {
@@ -104,9 +106,12 @@ impl<'a> AbiLanguageBuilder<'a> {
 
     /// Generate the complete language module, rejecting unsupported lexer
     /// patterns and productions whose RHS length exceeds [`MAX_ABI_RHS_LENGTH`] before any code is emitted.
+    /// A declared alias must map to a unique nonzero `u16` column in the
+    /// parse table and agree with its reverse mapping.
     ///
     /// Returns [`crate::TableGenError::InvalidTable`] if the alias row width
-    /// or a row start exceeds 65,535 cells.
+    /// or a row start exceeds 65,535 cells, or if a production ID needs
+    /// more than 65,535 metadata slots (including gaps).
     ///
     /// The generated library exports `tree_sitter_<name>` with C calling
     /// convention. It returns Adze's native `TSLanguage`. Each export must
@@ -160,11 +165,27 @@ impl<'a> AbiLanguageBuilder<'a> {
             Some(self.parse_table),
         )?;
 
-        self.log_generation_start(language_name);
-        self.log_state0_actions();
+        #[cfg(debug_assertions)]
+        {
+            self.log_generation_start(language_name);
+            self.log_state0_actions();
+        }
 
         // Check the alias layout before the independent u8 syntax RHS limit.
         let aliases = self.generate_alias_tables()?;
+        let counts = self.calculate_counts();
+        // Sparse IDs can require more slots than there are syntax rules.
+        // The native ABI advertises the same dense allocation in both
+        // production_id_count (u32) and production_count (u16).
+        let production_count = u16::try_from(counts.production_id_count).map_err(|_| {
+            crate::TableGenError::InvalidTable(format!(
+                "grammar '{}' production {} requires {} metadata slots, which exceeds the generated ABI production count domain (maximum {})",
+                self.grammar.name,
+                counts.production_id_count - 1,
+                counts.production_id_count,
+                u16::MAX,
+            ))
+        })?;
 
         // Generate all static data with deterministic ordering.
         let (symbol_names, symbol_name_ptrs) = self.generate_symbol_names();
@@ -183,10 +204,10 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         // Build conditional fragments via the SRP-decomposed helpers.
         let (external_scanner_code, external_scanner_struct) = self.build_external_scanner_pieces();
-        let counts = self.calculate_counts();
         let alias_pieces = self.build_alias_table_pieces(&aliases);
         let field_names_array = self.build_field_names_array(&counts, &field_name_ptrs);
 
+        #[cfg(debug_assertions)]
         self.log_lexer_token_mapping(&counts);
 
         // Bind LanguageCounts fields and alias fragments into named locals so
@@ -309,7 +330,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                 external_scanner: #external_scanner_struct,
                 primary_state_ids: PRIMARY_STATE_IDS.as_ptr(),
                 production_lhs_index: PRODUCTION_LHS_INDEX.as_ptr(),
-                production_count: #production_id_count as u16,
+                production_count: #production_count,
                 eof_symbol: 0, // EOF is always column 0 in Tree-sitter convention
                 rules: TS_RULES.as_ptr(),
                 rule_count: TS_RULES.len() as u16,

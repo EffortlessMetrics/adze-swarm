@@ -166,30 +166,47 @@ fn node_types_json_projects_field_metadata_from_language_grammar() {
         .as_object()
         .expect("expression should expose field metadata");
 
-    for field_name in ["left", "operator", "right"] {
-        let field = fields
-            .get(field_name)
-            .unwrap_or_else(|| panic!("field {field_name:?} should be present"));
-        assert_eq!(field["multiple"], false);
-        assert_eq!(field["required"], true);
-        assert!(field["types"].is_array());
+    // Only the subtraction alternative binds these fields. The number
+    // and product alternatives make all three optional on expression.
+    assert_eq!(fields.len(), 3);
+    for (field_name, target, named) in [
+        ("left", "expression", true),
+        ("operator", "-", false),
+        ("right", "expression", true),
+    ] {
+        let value = field(expression, field_name);
+        assert_eq!(value["multiple"], false, "{field_name}");
+        assert_eq!(value["required"], false, "{field_name}");
+        assert_eq!(
+            field_type_names(value),
+            vec![(target.to_owned(), named)],
+            "{field_name}"
+        );
     }
+}
 
-    // The runtime projection currently preserves field names and field shape.
-    // Field target type refs remain an advisory gap covered separately by
-    // tablegen node-types tests.
+#[test]
+fn node_types_json_combines_targets_and_requires_a_field_present_on_all_arms() {
+    let mut lang = arithmetic_with_fields();
+    let expression = symbol_named(&lang, "expression");
+    // Add the same left binding to number and multiplication. Its target
+    // is now either a number token or a nested expression.
+    for rule in lang.grammar.rules.get_mut(&expression).unwrap() {
+        if rule.production_id.0 != 2 {
+            rule.fields.push((FieldId(0), 0));
+        }
+    }
+    let entries = node_types(&lang);
+    let expression = entry(&entries, "expression");
+    let left = field(expression, "left");
+    assert_eq!(left["required"], true);
+    assert_eq!(left["multiple"], false);
     assert_eq!(
-        field_type_names(field(expression, "left")),
-        Vec::<(String, bool)>::new()
+        field_type_names(left),
+        vec![("expression".into(), true), ("number".into(), true)]
     );
-    assert_eq!(
-        field_type_names(field(expression, "operator")),
-        Vec::<(String, bool)>::new()
-    );
-    assert_eq!(
-        field_type_names(field(expression, "right")),
-        Vec::<(String, bool)>::new()
-    );
+    assert_eq!(field(expression, "operator")["required"], false);
+    assert_eq!(field(expression, "right")["required"], false);
 }
 
 #[test]

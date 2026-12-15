@@ -3,23 +3,27 @@
 //! These four call sites inherit the CLI's cwd and environment and apply only
 //! ordered environment sets. This is deliberately narrower than `Command`:
 //! there is no `env_clear`, removal, raw argument or arbitrary creation option.
-//! Linux and Windows use the existing bounded custody implementation. Other
-//! platforms retain the existing output path without claiming those bounds.
+//! Linux and Windows use bounded capture and require positive descendant
+//! evidence before reporting a successful runner result. Other platforms
+//! retain the existing output path without claiming those bounds.
 
+use crate::runner_custody::CapturedOutput;
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::fmt;
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", windows))]
 use std::path::PathBuf;
-use std::process::Output;
 
 /// Reserved authority boundary for a platform-proved empty execution owner.
 ///
-/// No platform receipt is bound to a cache owner yet. This uninhabited facade
-/// has no constructor, including under cfg(test); generic Output, exit status,
-/// an error name, pipe EOF and a destructor cannot produce release authority.
-/// The future platform-only producer must bind its private invocation/cleanup
-/// evidence to the exact opaque durable-owner binding supplied by its caller.
+/// This is the *cache-owner* authority, not the success receipt: a capture may
+/// report a runner success with [`crate::runner_custody::CapturedOutput`]
+/// while this type stays uninhabited. No platform receipt is bound to a cache
+/// owner yet. It has no constructor, including under cfg(test); generic Output,
+/// exit status, an error name, pipe EOF, a descendant receipt and a destructor
+/// cannot produce release authority. The future platform-only producer must
+/// bind its private invocation/cleanup evidence to the exact opaque
+/// durable-owner binding supplied by its caller.
 pub(crate) enum OwnedCleanupReceipt {}
 
 impl OwnedCleanupReceipt {
@@ -51,18 +55,16 @@ pub(crate) struct RunnerInvocation {
 
 /// Choose custody once, before any cache or build operation.
 pub(crate) struct ProcessRunner {
-    #[cfg(target_os = "linux")]
-    pub(crate) warden: bool,
-    #[cfg(windows)]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) bootstrap: PathBuf,
 }
 
 impl ProcessRunner {
-    pub(crate) fn capture(&self, invocation: &RunnerInvocation) -> Result<Output> {
+    pub(crate) fn capture(&self, invocation: &RunnerInvocation) -> Result<CapturedOutput> {
         self.capture_inner(invocation).context(ProcessFailure)
     }
 
-    fn capture_inner(&self, invocation: &RunnerInvocation) -> Result<Output> {
+    fn capture_inner(&self, invocation: &RunnerInvocation) -> Result<CapturedOutput> {
         #[cfg(windows)]
         {
             use crate::runner_windows_request::{
@@ -81,14 +83,15 @@ impl ProcessRunner {
                 // Preserve Cargo's inherited cwd/config discovery.
                 cwd: None,
             };
-            Ok(crate::runner_windows::capture(
+            let captured = crate::runner_windows::capture_with_custody(
                 &request,
                 &self.bootstrap,
                 crate::runner_windows::CARGO_RUN_POLICY,
-            )?)
+            )?;
+            Ok(CapturedOutput::from_job(captured))
         }
         #[cfg(target_os = "linux")]
-        if self.warden {
+        {
             use crate::runner_process::CARGO_RUN_POLICY;
             use crate::runner_warden::{WardenPolicy, WardenRequest};
 
@@ -104,36 +107,16 @@ impl ProcessRunner {
                 total_timeout: CARGO_RUN_POLICY.total_timeout,
                 cleanup_timeout: CARGO_RUN_POLICY.cleanup_timeout,
             };
-            let output = capture_warden(&request, policy)?;
-            // This is proof of descendant exhaustion for this invocation,
-            // not an authority to release a durable cache owner.
-            if output.status.success() && output.owned_cleanup_receipt().is_none() {
-                anyhow::bail!("static runner warden custody produced no cleanup receipt");
-            }
-            return Ok(Output {
-                status: output.status,
-                stdout: output.stdout,
-                stderr: output.stderr,
-            });
+            capture_warden(&request, policy, &self.bootstrap).map(CapturedOutput::from_warden)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let mut command = std::process::Command::new(&invocation.program);
             command.args(&invocation.args);
             for (key, value) in &invocation.environment {
                 command.env(key, value);
             }
-            #[cfg(target_os = "linux")]
-            {
-                Ok(crate::runner_process::capture(
-                    &mut command,
-                    crate::runner_process::CARGO_RUN_POLICY,
-                )?)
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                Ok(command.output()?)
-            }
+            Ok(CapturedOutput::unverified(command.output()?))
         }
     }
 }
@@ -144,13 +127,13 @@ impl ProcessRunner {
 fn capture_warden(
     request: &crate::runner_warden::WardenRequest,
     policy: crate::runner_warden::WardenPolicy,
+    bootstrap: &std::path::Path,
 ) -> Result<crate::runner_warden::WardenOutput> {
     use crate::{runner_process, runner_warden};
 
     if rustix::process::getpid().is_init() {
         anyhow::bail!("static runner signal custody is unavailable when the CLI is Linux PID 1");
     }
-    let exe = std::env::current_exe().context("locating the static runner warden")?;
     let mut guard = runner_process::SignalGuard::acquire()?;
     // Finish even after partial installation. A late signal can win the
     // guard's atomic close after capture_polling has already returned.
@@ -162,26 +145,17 @@ fn capture_warden(
                 request,
                 policy,
                 runner_process::CARGO_RUN_POLICY.drain_timeout,
-                &exe,
+                bootstrap,
                 || runner_process::cancellation().is_some(),
             )
-            .map_err(|failure| {
-                let mut error = anyhow::Error::new(failure.cause);
-                if let Some(problem) = failure.observation.cleanup_problem {
-                    error = error.context(format!("warden cleanup: {problem}"));
-                }
-                if let Some(problem) = failure.observation.helper_cleanup_error {
-                    error = error.context(format!("warden helper cleanup: {problem}"));
-                }
-                error
-            })
+            .map_err(|failure| anyhow::Error::new(failure.cause).context(failure.observation))
         });
     let (signal, restore_error) = guard.finish();
     if signal.is_none() && restore_error.is_none() {
         return result;
     }
     let mut error = match result {
-        Ok(output) => anyhow::anyhow!("static runner finished with {}", output.status),
+        Ok(output) => anyhow::Error::msg(runner_warden::WardenObservation::from(output)),
         Err(error) => error,
     };
     if let Some(problem) = restore_error {

@@ -21,7 +21,7 @@ mod typed_ast;
 mod typed_conversion;
 
 use changed_ranges::conservative_changed_ranges;
-use diagnostics::{attach_related_nodes, build_diagnostics, source_line};
+use diagnostics::{attach_related_nodes, build_diagnostics};
 #[cfg(feature = "serialization")]
 use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
@@ -1765,6 +1765,9 @@ impl ParseDiagnostic {
     }
 
     /// Return a formatter that includes source location and context.
+    ///
+    /// Locations use byte columns. The marker covers the visible part of
+    /// the span on its first line, with tabs expanded to eight-cell stops.
     #[must_use]
     pub fn display_with_source<'a>(&'a self, source: &'a str) -> ParseDiagnosticWithSource<'a> {
         ParseDiagnosticWithSource {
@@ -1810,21 +1813,12 @@ pub struct ParseDiagnosticWithSource<'a> {
 
 impl std::fmt::Display for ParseDiagnosticWithSource<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.diagnostic)?;
-
-        if let Some(line) = source_line(self.source, self.diagnostic.start_byte) {
-            let range = self.diagnostic.point_range;
-            let marker_width = if range.start.row == range.end.row {
-                range.end.column.saturating_sub(range.start.column).max(1)
-            } else {
-                1
-            };
-            let marker =
-                " ".repeat(range.start.column as usize) + &"^".repeat(marker_width as usize);
-            write!(f, "\n{line}\n{marker}")?;
-        }
-
-        Ok(())
+        crate::diagnostic_format::write_with_source(
+            f,
+            &self.diagnostic.to_string(),
+            self.source,
+            self.diagnostic.byte_span(),
+        )
     }
 }
 

@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Offline smoke checks for Adze's active review instructions (#1029)."""
+import re
+import shlex
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DIRECTED = ROOT / ".agents/skills/adze-directed-review/SKILL.md"
+VERIFY = ROOT / "docs/reference/verification.md"
+PROFILES = [
+    *ROOT.glob(".agents/skills/*/SKILL.md"),
+    ROOT / ".claude/skills/adze-repo-boundaries/SKILL.md",
+    ROOT / ".factory/skills/review-guidelines/SKILL.md",
+    *ROOT.glob(".github/agents/*.agent.md"),
+    *ROOT.glob(".claude/agents/*.md"),
+]
+ENTRYPOINTS = [
+    ROOT / "AGENTS.md",
+    VERIFY,
+    ROOT / "docs/reference/PUBLISH_CHECKLIST.md",
+    ROOT / "CLAUDE.md",
+    ROOT / "CONTRIBUTING.md",
+    ROOT / "docs/reference/adze-swarm-operating-model.md",
+    ROOT / ".github/copilot-instructions.md",
+    ROOT / ".factory/rules/droid-review.md",
+    *PROFILES,
+]
+
+
+def conflicts(text):
+    """Catch known regressions in live guidance, excluding historical receipts."""
+    text = " ".join(text.split())
+    if ("Rust Small Result" in text) != ("Product Proof Result" in text):
+        yield "only one required context"
+    text = text.lower()
+    for phrase in (
+        "msrv 1.92",
+        "no ci available",
+        "no ci checks available",
+        "ci/actions disabled",
+        "no ci/actions",
+        "gh pr merge <number>",
+        "push early as draft pr",
+        "still qualifies non-draft prs",
+    ):
+        if phrase in text:
+            yield phrase
+
+
+class ReviewGuidance(unittest.TestCase):
+    def test_profile_headers(self):
+        # Check delimiters and discovery fields. This is not a full YAML parser.
+        for path in PROFILES:
+            with self.subTest(path=path):
+                name = (path.parent.name if path.name == "SKILL.md"
+                        else path.stem.removesuffix(".agent"))
+                text = path.read_text(encoding="utf-8")
+                header = re.match(r"---\n(.*?)\n---\n", text, re.S)
+                self.assertIsNotNone(header)
+                self.assertIn(f"name: {name}", header[1].splitlines())
+                description = re.search(r"(?m)^description: (\S.*)$", header[1])
+                self.assertIsNotNone(description)
+                if not description[1].startswith(("'", '"')):
+                    self.assertNotIn(": ", description[1], "quote descriptions containing ': '")
+
+    def test_review_entrypoints_link_to_shared_questions(self):
+        for path in (
+            ROOT / "AGENTS.md",
+            ROOT / ".github/agents/gatekeeper-merge-or-dispose.agent.md",
+            ROOT / ".claude/agents/pr-merger.md",
+            ROOT / ".factory/skills/review-guidelines/SKILL.md",
+        ):
+            with self.subTest(path=path):
+                self.assertIn(DIRECTED.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8"))
+
+    def test_specialists_keep_review_and_reproduction_connected(self):
+        for name in ("adze-rust-verification", "adze-release-evidence"):
+            skill = DIRECTED.parent.parent / name / "SKILL.md"
+            with self.subTest(name=name):
+                for entry in (DIRECTED, ROOT / "AGENTS.md"):
+                    self.assertIn(f"{name}/SKILL.md", entry.read_text(encoding="utf-8"))
+                text = skill.read_text(encoding="utf-8")
+                self.assertIn("adze-directed-review/SKILL.md", text)
+                self.assertIn("docs/reference/verification.md", text)
+
+    def test_documented_lint_matches_supported_selection(self):
+        script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
+        packages = re.search(r"(?ms)^supported_crates=\((.*?)^\)", script)
+        self.assertIsNotNone(packages)
+        prefix = 'cargo clippy "${supported_crates[@]}"'
+        command = next(line for line in script.splitlines() if line.startswith(prefix))
+        expected = ["cargo", "clippy", *shlex.split(packages[1]),
+                    *shlex.split(command[len(prefix):])]
+        text = VERIFY.read_text(encoding="utf-8").replace("\\\n", " ")
+        documented = [shlex.split(line) for line in text.splitlines()
+                      if line.startswith("cargo clippy ")]
+        self.assertEqual(documented, [expected])
+        self.assertIn("--all-targets", expected)
+
+    def test_local_links(self):
+        for path in ENTRYPOINTS:
+            for url in re.findall(r"\]\(([^)\s]+)\)", path.read_text(encoding="utf-8")):
+                if "://" not in url and not url.startswith("#"):
+                    with self.subTest(path=path, link=url):
+                        self.assertTrue((path.parent / url.split("#")[0]).exists())
+
+    def test_active_guidance(self):
+        for path in ENTRYPOINTS:
+            with self.subTest(path=path):
+                self.assertEqual(list(conflicts(path.read_text(encoding="utf-8"))), [])
+
+    def test_obsolete_guidance_is_detected(self):
+        for line in (
+            "No CI checks available", "CI/Actions disabled", "MSRV 1.92.0",
+            "Merge when Rust Small Result is green", "gh pr merge <number> --squash",
+            "Push early as Draft PR", "#1070 still qualifies\nnon-draft PRs",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(list(conflicts(line)))
+
+
+if __name__ == "__main__":
+    unittest.main()

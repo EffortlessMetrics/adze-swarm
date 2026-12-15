@@ -291,3 +291,37 @@ fn refusal_and_genuine_no_match_are_distinguishable_by_the_caller() {
         }
     }
 }
+
+#[test]
+fn test_checked_range_requires_shared_bytes_with_the_selected_node() {
+    let language = arithmetic_language();
+    let document = parse_arithmetic("12-34");
+    let query = adze::query::compile_query_validated("(number) @value", &language.grammar)
+        .expect("the number kind is declared");
+    let matcher = QueryMatcher::new(&query, document.source_text(), &[]);
+    let all = matcher.matches_document_checked(&document).unwrap();
+    let spans: Vec<_> = all
+        .iter()
+        .map(|matched| {
+            let [capture] = matched.captures.as_slice() else {
+                panic!("expected one number capture");
+            };
+            document.tree().node(capture.node_id).unwrap().byte_range()
+        })
+        .collect();
+    assert_eq!(spans, [0..2, 3..5]);
+
+    let selected = all[0].captures[0].node_id;
+    let run = |root, range, root_only| {
+        matcher
+            .matches_document_with_options_checked(&document, root, Some(&range), root_only)
+            .unwrap()
+    };
+    assert_eq!(run(None, 1..2, false), all[..1]);
+    assert_eq!(run(None, 3..4, false), all[1..]);
+    assert_eq!(run(Some(selected), 1..2, true), all[..1]);
+    assert!(run(None, 2..3, false).is_empty(), "only the minus sign");
+    assert!(run(Some(selected), 2..3, true).is_empty());
+    assert!(run(None, 1..1, false).is_empty());
+    assert!(run(None, 5..6, false).is_empty());
+}

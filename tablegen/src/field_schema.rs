@@ -47,13 +47,22 @@ pub struct FieldSemantics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuxShape {
     /// `aux -> [aux, inner] | [Epsilon]` (either nesting order): zero or more.
-    Repeat { inner: Symbol },
+    Repeat {
+        /// The symbol repeated zero or more times.
+        inner: Symbol,
+    },
     /// `aux -> [aux, inner] | [inner]`: one or more.
-    RepeatOne { inner: Symbol },
+    RepeatOne {
+        /// The symbol repeated at least once.
+        inner: Symbol,
+    },
     /// Every alternative is a single symbol: exactly one of the members is
     /// admitted. An epsilon member makes the whole choice optional without
     /// contributing a target.
-    Choice { members: Vec<Symbol> },
+    Choice {
+        /// The alternatives in grammar order, including any epsilon arm.
+        members: Vec<Symbol>,
+    },
     /// Not a recognized helper shape: treat the symbol as an opaque leaf.
     Opaque,
 }
@@ -173,7 +182,7 @@ impl TargetSet {
 /// Apply the ABI's named-token rule before composing child cardinality.
 /// Hidden regex and external tokens, like literals, never contribute a
 /// named child. They can still be the value of an explicit field.
-fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
+pub(crate) fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
     match symbol {
         Symbol::Terminal(id) => grammar.tokens.get(id).is_none_or(|token| {
             token.name.starts_with('_') || !matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
@@ -682,6 +691,40 @@ fn hoisted_field_targets(
     }
 }
 
+/// Preserve the legacy JSON delimited-list facts (#1061). This producer
+/// binds the first item directly and reuses its field on the delimiter
+/// sequence, without allocating a repeat-field origin. This check never
+/// projects a target through the recursive auxiliary.
+fn legacy_delimited_tail(grammar: &Grammar, rule: &adze_ir::Rule, name: &str) -> bool {
+    let [first, tail @ Symbol::NonTerminal(id)] = rule.rhs.as_slice() else {
+        return false;
+    };
+    let [(field, 0)] = rule.fields.as_slice() else {
+        return false;
+    };
+    if grammar.fields.get(field).map(String::as_str) != Some(name)
+        || grammar
+            .repeat_field_origins
+            .iter()
+            .any(|origin| origin.entry_helper() == *id)
+    {
+        return false;
+    }
+    let Some([empty, recursive]) = grammar.rules.get(id).map(Vec::as_slice) else {
+        return false;
+    };
+    let [head, Symbol::NonTerminal(sequence)] = recursive.rhs.as_slice() else {
+        return false;
+    };
+    let Some([item]) = grammar.rules.get(sequence).map(Vec::as_slice) else {
+        return false;
+    };
+    empty.rhs.is_empty()
+        && head == tail
+        && item.fields == [(*field, 1)]
+        && matches!(item.rhs.as_slice(), [_, target] if target == first)
+}
+
 /// Compute canonical field semantics for every rule left-hand side that
 /// carries fields.
 ///
@@ -693,6 +736,16 @@ fn hoisted_field_targets(
 /// presence (per-alternative AND, not OR).
 pub fn field_semantics_for_grammar(
     grammar: &Grammar,
+) -> BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> {
+    field_semantics_with_hoists(grammar, |_, _| {})
+}
+
+/// Record alternatives with a binding contributed by a hidden rule.
+/// The merged facts alone cannot distinguish omission from an unencoded
+/// path to the same field through another alternative.
+pub(crate) fn field_semantics_with_hoists(
+    grammar: &Grammar,
+    mut record_hoist: impl FnMut(SymbolId, usize),
 ) -> BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> {
     let mut per_owner: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> = BTreeMap::new();
 
@@ -721,16 +774,6 @@ pub fn field_semantics_for_grammar(
                     }
                 }
             }
-            // Count bindings per field within this one alternative so a
-            // field bound twice here is multiple even without a repeat.
-            let mut bound_in_rule: HashMap<&str, usize> = HashMap::new();
-            for (field_id, position) in &source_fields {
-                if rule.rhs.get(*position).is_some()
-                    && let Some(field_name) = grammar.fields.get(field_id)
-                {
-                    *bound_in_rule.entry(field_name.as_str()).or_default() += 1;
-                }
-            }
             // Combine occurrences within one alternative before combining
             // alternatives: a mandatory plus an optional occurrence in the
             // same rule still guarantees presence.
@@ -748,32 +791,29 @@ pub fn field_semantics_for_grammar(
                     .or_default()
                     .push(resolved);
             }
-            // Fields of transparent hidden rules reachable from any
-            // position hoist to this owner under their own names.
-            let mut hoisted: BTreeMap<String, TargetSet> = BTreeMap::new();
-            for symbol in &rule.rhs {
-                let mut visiting = Vec::new();
-                let nested = hoisted_field_targets(grammar, symbol, &mut visiting);
-                merge_within_alternative(&mut hoisted, nested);
-            }
-            let hoisted_names: Vec<String> = hoisted.keys().cloned().collect();
-            for (field_name, set) in hoisted {
-                // A hoisted field already bound directly in this
-                // alternative is the same occurrence seen through the
-                // hidden rule, not a second binding: counting it again
-                // would falsely mark the field multiple (and disagree
-                // with the generated projection, which records one
-                // occurrence). The direct resolution already resolves
-                // through the helper to the same targets.
-                if per_rule.contains_key(&field_name) {
-                    continue;
+            // A retained carrier can expose its own field through a
+            // hidden rule as well as through the direct binding. Match
+            // both the slot and name before suppressing that duplicate.
+            for (position, symbol) in rule.rhs.iter().enumerate() {
+                let nested = hoisted_field_targets(grammar, symbol, &mut Vec::new());
+                for (field_name, set) in nested {
+                    if source_fields.iter().any(|(field, slot)| {
+                        *slot == position && grammar.fields.get(field) == Some(&field_name)
+                    }) || (rules.len() == 1
+                        && position == 1
+                        && legacy_delimited_tail(grammar, rule, &field_name))
+                    {
+                        continue;
+                    }
+                    record_hoist(*lhs, alternative);
+                    per_rule.entry(field_name).or_default().push(set);
                 }
-                per_rule.entry(field_name).or_default().push(set);
             }
             for (field_name, cards) in per_rule {
                 let rule_optional = cards.iter().all(|card| card.optional);
                 let rule_multiple = cards.len() > 1 || cards.iter().any(|card| card.multiple);
-                let facts = field_facts.entry(field_name.clone()).or_default();
+                let facts = field_facts.entry(field_name).or_default();
+                facts.present_in_alternatives += 1;
                 facts.multiple |= rule_multiple;
                 facts.optional |= rule_optional;
                 for card in &cards {
@@ -782,22 +822,6 @@ pub fn field_semantics_for_grammar(
                             facts.targets.push(target.clone());
                         }
                     }
-                }
-            }
-            let direct_names: Vec<String> =
-                bound_in_rule.keys().map(|name| name.to_string()).collect();
-            for field_name in bound_in_rule.into_keys() {
-                field_facts
-                    .entry(field_name.to_string())
-                    .or_default()
-                    .present_in_alternatives += 1;
-            }
-            for field_name in hoisted_names {
-                if !direct_names.contains(&field_name) {
-                    field_facts
-                        .entry(field_name)
-                        .or_default()
-                        .present_in_alternatives += 1;
                 }
             }
         }
@@ -1047,6 +1071,15 @@ mod tests {
             vec![(FieldId(1), 0)],
         );
 
+        grammar.rule_names.insert(SymbolId(13), "indent".into());
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            13,
+            vec![Symbol::External(SymbolId(3))],
+            vec![(FieldId(1), 0)],
+        );
+
         let children = child_semantics_for_grammar(&grammar);
         assert!(!children.contains_key(&SymbolId(10)));
         assert_eq!(
@@ -1075,6 +1108,24 @@ mod tests {
             .find(|n| n["type"] == "number")
             .unwrap();
         assert!(number.get("children").is_none(), "{number}");
+        for (owner, hidden) in [("field", "_num"), ("indent", "_indent")] {
+            let row = types
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["type"] == owner)
+                .unwrap();
+            assert!(row.get("children").is_none(), "{row}");
+            assert_eq!(
+                row["fields"]["value"],
+                serde_json::json!({
+                    "required": true,
+                    "multiple": false,
+                    "types": [{"type": hidden, "named": false}]
+                }),
+                "{owner}"
+            );
+        }
     }
 
     /// Six-shape acceptance grammar. Field ids: 1 = value, 2 = items,
@@ -1382,6 +1433,41 @@ mod tests {
     }
 
     #[test]
+    fn test_static_node_types_agree_on_normalized_rules() {
+        let grammar = normalized_acceptance_grammar();
+        let canonical = crate::NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let canonical: Vec<serde_json::Value> = serde_json::from_str(&canonical).unwrap();
+        let generator = crate::StaticLanguageGenerator::new(
+            grammar,
+            crate::empty_table!(states: 1, terms: 0, nonterms: 0),
+        );
+        let projected: Vec<serde_json::Value> =
+            serde_json::from_str(&generator.generate_node_types()).unwrap();
+        for name in ["start", "item", "pair", "opts", "pick", "seqfield"] {
+            let expected = canonical.iter().find(|row| row["type"] == name).unwrap();
+            let actual = projected.iter().find(|row| row["type"] == name).unwrap();
+            assert_eq!(actual, expected, "{name}");
+        }
+        assert!(
+            projected
+                .iter()
+                .all(|n| !n["type"].as_str().unwrap().starts_with("rule_"))
+        );
+        // Preserve the distinct top-level token inventories.
+        assert!(
+            projected
+                .iter()
+                .any(|n| n["type"] == "num" && n["named"] == true)
+        );
+        assert!(!projected.iter().any(|n| n["type"] == "+"));
+        assert!(
+            canonical
+                .iter()
+                .any(|n| n["type"] == "+" && n["named"] == false)
+        );
+    }
+
+    #[test]
     fn test_node_types_json_reflects_canonical_schema() {
         use crate::node_types::NodeTypesGenerator;
 
@@ -1682,6 +1768,9 @@ mod tests {
             vec![(FieldId(1), 0)],
         );
 
+        grammar.rule_names.insert(SymbolId(26), "unfielded".into());
+        add_rule(&mut grammar, &mut pid, 26, vec![nt(24)], vec![]);
+
         let fields = field_semantics_for_grammar(&grammar);
         assert_eq!(field(&fields, 25, "value").targets, vec![nt(24)]);
         let subtypes = subtype_semantics_for_grammar(&grammar);
@@ -1698,6 +1787,78 @@ mod tests {
             "field must reference the declared supertype: {json}"
         );
         assert!(by_type.contains_key("_expression"));
+        assert_eq!(
+            by_type["unfielded"]["children"]["types"],
+            serde_json::json!([{"type": "_expression", "named": true}])
+        );
+        let generator = crate::StaticLanguageGenerator::new(
+            grammar,
+            crate::empty_table!(states: 1, terms: 0, nonterms: 0),
+        );
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&generator.generate_node_types()).unwrap();
+        for name in ["holder", "unfielded", "_expression"] {
+            let row = rows.iter().find(|row| row["type"] == name).unwrap();
+            assert_eq!(row, by_type[name], "{name}");
+        }
+    }
+
+    #[test]
+    fn test_choice_supertype_always_has_a_row_for_field_and_child_references() {
+        let mut grammar = Grammar::new("choice_supertype".into());
+        grammar.tokens.insert(
+            SymbolId(1),
+            token("num", TokenPattern::Regex(r"\d+".into())),
+        );
+        grammar.tokens.insert(
+            SymbolId(2),
+            token("word", TokenPattern::Regex("[a-z]+".into())),
+        );
+        grammar.fields.insert(FieldId(1), "value".into());
+        for (id, name) in [(10, "holder"), (11, "reader"), (42, "_expr")] {
+            grammar.rule_names.insert(SymbolId(id), name.into());
+        }
+        let mut pid = 0;
+        let expr = SymbolId(42);
+        let reference = || vec![Symbol::NonTerminal(expr)];
+        add_rule(
+            &mut grammar,
+            &mut pid,
+            10,
+            reference(),
+            vec![(FieldId(1), 0)],
+        );
+        add_rule(&mut grammar, &mut pid, 11, reference(), vec![]);
+        add_rule(&mut grammar, &mut pid, 42, vec![term(1)], vec![]);
+        add_rule(&mut grammar, &mut pid, 42, vec![term(2)], vec![]);
+        grammar.supertypes.push(expr);
+        for name in ["_expr", "rule_42"] {
+            if name == "rule_42" {
+                grammar.rule_names.shift_remove(&expr);
+            }
+            grammar.validate().unwrap();
+            let projected = crate::StaticLanguageGenerator::new(
+                grammar.clone(),
+                crate::empty_table!(states: 1, terms: 0, nonterms: 0),
+            );
+            for json in [
+                crate::NodeTypesGenerator::new(&grammar).generate().unwrap(),
+                projected.generate_node_types(),
+            ] {
+                let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+                let get = |key: &str| rows.iter().find(|row| row["type"] == key).unwrap();
+                let target = serde_json::json!([{"type": name, "named": true}]);
+                assert_eq!(get("holder")["fields"]["value"]["types"], target);
+                assert_eq!(get("reader")["children"]["types"], target);
+                assert_eq!(
+                    get(name)["subtypes"],
+                    serde_json::json!([
+                        {"type": "num", "named": true},
+                        {"type": "word", "named": true}
+                    ])
+                );
+            }
+        }
     }
 
     #[test]

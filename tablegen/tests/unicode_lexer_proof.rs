@@ -5,8 +5,9 @@
 //! These bounded cases do not establish complete Unicode XID conformance or
 //! independent upstream Tree-sitter parity.
 
+use adze_glr_core::{Action, LexMode, ParseTable};
 use adze_ir::builder::GrammarBuilder;
-use adze_ir::{LexicalMetadata, SymbolId};
+use adze_ir::{LexicalMetadata, StateId, SymbolId};
 use adze_tablegen::lexer_gen::generate_lexer_with_table;
 use std::collections::BTreeMap;
 
@@ -26,7 +27,23 @@ fn generated_unicode_lexer() -> String {
         },
     );
     let map = BTreeMap::from([(SymbolId(1), 1usize), (SymbolId(2), 2usize)]);
-    generate_lexer_with_table(&grammar, &map, None).to_string()
+    // Both candidates are eligible in mode 0. Mode 1 can only consume
+    // the keyword, so a longer word must block the split without shifting.
+    let shift = vec![Action::Shift(StateId(1))];
+    let table = ParseTable {
+        action_table: vec![
+            vec![vec![], shift.clone(), shift.clone()],
+            vec![vec![], shift, vec![]],
+        ],
+        lex_modes: (0..2)
+            .map(|lex_state| LexMode {
+                lex_state,
+                external_lex_state: 0,
+            })
+            .collect(),
+        ..ParseTable::default()
+    };
+    generate_lexer_with_table(&grammar, &map, Some(&table)).to_string()
 }
 
 #[test]
@@ -98,6 +115,9 @@ const DRIVER: &str = r###"
 struct Backing<'a> { input: &'a [u8], pos: usize }
 unsafe extern "C" fn mark_end(_: *mut adze::lex::TsLexer) {}
 fn check(input: &[u8], expected: Option<(u16, usize)>) {
+    check_mode(0, input, expected)
+}
+fn check_mode(lex_state: u16, input: &[u8], expected: Option<(u16, usize)>) {
     let mut backing = Backing { input, pos: 0 };
     let mut lexer = adze::lex::TsLexer {
         data: &mut backing as *mut _ as *mut std::ffi::c_void,
@@ -105,12 +125,13 @@ fn check(input: &[u8], expected: Option<(u16, usize)>) {
         mark_end,
     };
     let matched = unsafe { lexer_fn(&mut lexer as *mut _ as *mut std::ffi::c_void,
-        adze::pure_parser::TSLexState { lex_state: 0 }) };
+        adze::pure_parser::TSLexState { lex_state }) };
     assert_eq!(matched, expected.is_some(), "input {input:?}");
     if let Some((symbol, length)) = expected {
         assert_eq!((lexer.result_symbol, backing.pos), (symbol, length), "input {input:?}");
     } else {
         assert_eq!(backing.pos, 0, "failed candidates must not consume input");
+        assert_eq!(lexer.result_symbol, u16::MAX, "no ineligible word may be committed");
     }
 }
 fn main() {
@@ -120,6 +141,23 @@ fn main() {
     check(b"hello", Some((2, 5))); check(b"_x1", Some((2, 3)));
     check(b"if", Some((1, 2))); check(b"ifx", Some((2, 3)));
     check("ifé".as_bytes(), Some((2, 4)));
+    for input in ["ifx", "if_", "if9", "ifé", "if日本", "if\u{301}", "if𐐀"] {
+        check(input.as_bytes(), Some((2, input.len())));
+        check_mode(1, input.as_bytes(), None);
+    }
+    for input in ["if", "if ", "if(", "if😀", "if\u{a0}", "if\0"] {
+        check(input.as_bytes(), Some((1, 2)));
+        check_mode(1, input.as_bytes(), Some((1, 2)));
+    }
+    // Invalid bytes cannot extend an identifier. Leave them for the next
+    // lexical call, which must fail at the invalid suffix without advancing.
+    for input in [b"if\xff", b"if\xc3"] {
+        check(input, Some((1, 2)));
+        check_mode(1, input, Some((1, 2)));
+        check(&input[2..], None);
+    }
+    check_mode(1, b"name", None);
+    check_mode(9, b"if", None);
     check(b"1abc", None); check(b"", None);
     check("\u{301}".as_bytes(), None);
     check(b"\xFF", None); check(b"\xC3", None);

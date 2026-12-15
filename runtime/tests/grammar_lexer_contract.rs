@@ -11,6 +11,54 @@ fn literal(text: &str) -> TokenPattern {
 }
 
 #[test]
+fn test_checked_tokens_distinguish_a_bad_byte_after_trivia_from_eof() {
+    let mut lexer = GrammarLexer::new(&[
+        (SymbolId(1), regex(r"\p{L}+"), 0),
+        (SymbolId(2), regex(r"\s+"), 0),
+    ]);
+    lexer.set_skip_symbols(vec![SymbolId(2)]);
+    // The first token and skipped non-breaking space are each two bytes.
+    let input = b"\xc3\xa9\xc2\xa0\xffz  ";
+    let first = lexer.try_next_token(input, 0).unwrap().unwrap();
+    assert_eq!(first.text, "é".as_bytes());
+    assert_eq!((first.start, first.end), (0, 2));
+
+    let error = lexer.try_next_token(input, first.end).unwrap_err();
+    assert_eq!(error.position, 4);
+    assert_eq!(input[error.position], 0xff);
+    assert_eq!(lexer.try_next_token(input, first.end), Err(error));
+
+    let next = lexer
+        .try_next_token(input, error.position + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.text, b"z");
+    assert_eq!((next.start, next.end), (5, 6));
+    assert_eq!(lexer.try_next_token(input, next.end), Ok(None));
+
+    // The compatibility API loses the offset on failure and uses a sentinel at EOF.
+    assert_eq!(lexer.next_token(input, first.end), None);
+    let eof = lexer.next_token(input, next.end).unwrap();
+    assert_eq!((eof.symbol, eof.start, eof.end), (SymbolId(0), 8, 8));
+}
+
+#[test]
+fn test_checked_eof_depends_on_consumption_even_for_symbol_zero() {
+    let lexer = GrammarLexer::new(&[(SymbolId(0), literal("a"), 0)]);
+    let token = lexer.try_next_token(b"a!", 0).unwrap().unwrap();
+    assert_eq!(token.symbol, SymbolId(0));
+    assert_eq!(token.text, b"a");
+    assert_eq!(
+        lexer.try_next_token(b"a!", token.end).unwrap_err().position,
+        1
+    );
+    for position in [2, 3, usize::MAX] {
+        assert_eq!(lexer.try_next_token(b"a!", position), Ok(None));
+    }
+    assert_eq!(lexer.try_next_token(b"", 0), Ok(None));
+}
+
+#[test]
 fn test_alternation_requires_a_match_at_the_requested_byte() {
     let mut lexer = GrammarLexer::new(&[(SymbolId(1), regex("cat|dog"), 0)]);
     assert!(lexer.next_token(b"xdog", 0).is_none());

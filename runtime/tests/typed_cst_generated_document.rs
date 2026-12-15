@@ -249,8 +249,8 @@ fn generated_parse_document_diagnostics_include_multibyte_byte_span() {
         "document diagnostic display should include byte-oriented multibyte location: {rendered}"
     );
     assert!(
-        rendered.contains("    ^^"),
-        "document diagnostic display should mark the full UTF-8 byte width: {rendered}"
+        rendered.ends_with("1 + λ\n    ^"),
+        "document diagnostic should mark the single visible cell occupied by λ: {rendered}"
     );
 }
 

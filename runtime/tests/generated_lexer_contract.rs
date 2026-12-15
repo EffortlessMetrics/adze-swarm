@@ -1,4 +1,4 @@
-//! Runtime contract for mode-aware generated lexer integration on the deterministic path (#927).
+//! Generated lexer integration on deterministic and streaming paths (#927, #1500).
 
 #![cfg(all(test, feature = "pure-rust"))]
 
@@ -46,6 +46,35 @@ fn keyword_boundary_rejects_glued_identifier_prefix() {
         words::grammar::parse("ifhello").is_err(),
         "keyword prefix glued to identifier letters must not silently lex as keyword+word"
     );
+}
+
+#[test]
+fn test_declared_word_delimits_only_matching_continuations() {
+    use adze_example::lambda_calculus::grammar::{self as lambda, Expr as Lambda};
+
+    // With both tokens eligible, a longer identifier wins.
+    for source in ["letx", "let1"] {
+        let expected = Lambda::Var(source.into());
+        assert_eq!(lambda::parse(source).unwrap(), expected);
+        let document = lambda::parse_document(source).unwrap();
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.ast::<Lambda>().unwrap(), expected);
+    }
+
+    // The words grammar requires "if" followed by [a-z_]+. Neither "9"
+    // nor "λ" can extend that class. Only that scalar is invalid.
+    for (source, span) in [("if9hello", 2..3), ("ifλhello", 2..4)] {
+        let errors = words::grammar::parse(source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source:?}");
+        assert_eq!(errors[0].byte_span(), span);
+        let document = words::grammar::parse_document(source).unwrap();
+        assert_eq!(document.diagnostics().len(), 1);
+        let diagnostic = &document.diagnostics()[0];
+        assert_eq!(diagnostic.byte_span(), span);
+        assert_eq!(diagnostic.found.as_deref(), Some(&source[span]));
+        assert_eq!(diagnostic.expected, ["identifier"]);
+        assert!(document.ast::<words::grammar::Words>().is_err());
+    }
 }
 
 #[test]
@@ -101,5 +130,94 @@ fn conflict_free_glr_routing_uses_generated_lexer_path() {
     assert_eq!(
         typed,
         Expr::Add(Box::new(Expr::Number(3)), (), Box::new(Expr::Number(4)),)
+    );
+}
+
+fn assert_bad_suffix<T: adze::Extract<T>>(
+    source: &str,
+    prefix_len: usize,
+    errors: &[adze::errors::ParseError],
+    document: &adze::document::AdzeDocument,
+    outcome: adze::document::ParseOutcome,
+) {
+    use adze::errors::ParseErrorReason;
+
+    let span = prefix_len..source.len();
+    assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
+    assert!(matches!(
+        errors[0].reason,
+        ParseErrorReason::UnexpectedToken(_)
+    ));
+    assert_eq!(errors[0].byte_span(), span, "{source:?}");
+    assert_eq!(document.outcome(), outcome, "{source:?}");
+    assert_eq!(document.diagnostics().len(), 1, "{source:?}");
+    let diagnostic = &document.diagnostics()[0];
+    assert_eq!(diagnostic.byte_span(), span, "{source:?}");
+    assert_eq!(diagnostic.found.as_deref(), Some(&source[span.clone()]));
+    let [related] = diagnostic.related_nodes.as_slice() else {
+        panic!("expected one related error node for {source:?}");
+    };
+    let node = document.tree().node(*related).unwrap();
+    assert_eq!(node.byte_range(), span);
+    assert!(node.is_error() && !node.is_missing());
+    assert_eq!(diagnostic.expected, errors[0].expected);
+    assert_eq!(diagnostic.point_range.start.row, 0);
+    assert_eq!(diagnostic.point_range.end.row, 0);
+    assert_eq!(diagnostic.point_range.start.column as usize, prefix_len);
+    assert_eq!(diagnostic.point_range.end.column as usize, source.len());
+    assert!(document.tree().has_errors());
+    assert!(document.ast::<T>().is_err());
+}
+
+#[test]
+fn test_literal_keyword_suffix_is_one_diagnostic_after_the_keyword() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    use adze::document::ParseOutcome;
+    use adze_example::boolean_expr::grammar::{self, BoolExpr};
+
+    assert_eq!(
+        engine_dispatch_for_language(grammar::language()),
+        EngineDispatch::DeterministicLr
+    );
+    for suffix in ["😀", "\u{a0}", "x", "_", "9", "é", "\0"] {
+        let source = format!("true{suffix}");
+        let errors = grammar::parse(&source).unwrap_err();
+        let document = grammar::parse_document(&source).unwrap();
+        assert_bad_suffix::<BoolExpr>(&source, 4, &errors, &document, ParseOutcome::Recovered);
+    }
+
+    let clean = "true&&false";
+    let expected = BoolExpr::And(
+        Box::new(BoolExpr::Literal(true)),
+        (),
+        Box::new(BoolExpr::LiteralFalse(false)),
+    );
+    assert_eq!(grammar::parse(clean).unwrap(), expected);
+    let document = grammar::parse_document(clean).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    assert_eq!(document.ast::<BoolExpr>().unwrap(), expected);
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn test_streaming_keyword_suffix_is_one_diagnostic_after_the_keyword() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    use adze::document::ParseOutcome;
+    use adze_example::dangling_else::grammar::{self, Statement};
+
+    assert_eq!(
+        engine_dispatch_for_language(grammar::language()),
+        EngineDispatch::StreamingGlr
+    );
+    for suffix in ["😀", "\u{a0}", "x", "9"] {
+        let source = format!("other{suffix}");
+        let errors = grammar::parse(&source).unwrap_err();
+        let document = grammar::parse_document(&source).unwrap();
+        assert_bad_suffix::<Statement>(&source, 5, &errors, &document, ParseOutcome::Failed);
+    }
+    assert_eq!(grammar::parse("other").unwrap(), Statement::Other(()));
+    assert_eq!(
+        grammar::parse_document("other").unwrap().outcome(),
+        ParseOutcome::Complete
     );
 }

@@ -171,7 +171,8 @@ fn test_projection_transport_rejects_bad_version_slot_and_carrier_alternative() 
     for bad_slot in [false, true] {
         let mut owners = projection.owners.to_vec();
         let owner = owners.iter_mut().find(|owner| owner.owner == 10).unwrap();
-        let mut fields = owner.fields.to_vec();
+        let mut alternatives = owner.alternatives.to_vec();
+        let mut fields = alternatives[0].fields.to_vec();
         let field = fields
             .iter_mut()
             .find(|field| field.optional.is_some())
@@ -181,9 +182,53 @@ fn test_projection_transport_rejects_bad_version_slot_and_carrier_alternative() 
         } else {
             field.optional.as_mut().unwrap().present_alternative = usize::MAX;
         }
-        owner.fields = Box::leak(fields.into_boxed_slice());
+        alternatives[0].fields = Box::leak(fields.into_boxed_slice());
+        owner.alternatives = Box::leak(alternatives.into_boxed_slice());
         let bad = adze::generated_schema::GeneratedFieldProjectionV1 {
             owners: Box::leak(owners.into_boxed_slice()),
+            ..projection
+        };
+        assert_eq!(validate(bad), Err(GeneratedSchemaError::InvalidProjection));
+    }
+    // The alternative dimension is identity-bearing: a duplicated alternative
+    // and a dropped alternative both leave the owner partially admitted.
+    for duplicate in [true, false] {
+        let mut owners = projection.owners.to_vec();
+        let owner = owners.iter_mut().find(|owner| owner.owner == 10).unwrap();
+        let mut alternatives = owner.alternatives.to_vec();
+        if duplicate {
+            let repeated = alternatives[0];
+            alternatives.push(repeated);
+        } else {
+            alternatives.pop();
+        }
+        owner.alternatives = Box::leak(alternatives.into_boxed_slice());
+        let bad = adze::generated_schema::GeneratedFieldProjectionV1 {
+            owners: Box::leak(owners.into_boxed_slice()),
+            ..projection
+        };
+        assert_eq!(validate(bad), Err(GeneratedSchemaError::InvalidProjection));
+    }
+    // A hidden-helper transition names a different identity than its target and
+    // needs revision 4; neither is inferable from the slot alone.
+    for revision in [projection.projection_revision, 3] {
+        let mut owners = projection.owners.to_vec();
+        let owner = owners.iter_mut().find(|owner| owner.owner == 10).unwrap();
+        let mut alternatives = owner.alternatives.to_vec();
+        let mut fields = alternatives[0].fields.to_vec();
+        let field = fields
+            .iter_mut()
+            .find(|field| field.optional.is_none())
+            .unwrap();
+        field.transparent = Some(adze::generated_schema::GeneratedTransparentCarrier {
+            helper: field.target,
+            position: 0,
+        });
+        alternatives[0].fields = Box::leak(fields.into_boxed_slice());
+        owner.alternatives = Box::leak(alternatives.into_boxed_slice());
+        let bad = adze::generated_schema::GeneratedFieldProjectionV1 {
+            owners: Box::leak(owners.into_boxed_slice()),
+            projection_revision: revision,
             ..projection
         };
         assert_eq!(validate(bad), Err(GeneratedSchemaError::InvalidProjection));
@@ -278,5 +323,133 @@ mod external_field_consumer {
         assert_eq!(root.value_item()[0].node_id(), legacy[0].node_id());
         let absent: Vec<syntax::IndentToken<'_>> = root.value_indent();
         assert!(absent.is_empty());
+    }
+}
+
+#[cfg(test)]
+pub mod variants {
+    use adze::document::{ParseOutcome, SyntaxNode};
+    use adze::generated_schema::GeneratedSchemaError;
+    const GRAMMAR_NAME: &str = "schema_hidden_variants";
+    include!(concat!(env!("OUT_DIR"), "/variants.rs"));
+
+    #[test]
+    fn test_hoisted_repeated_and_absent_fields() {
+        assert_eq!(LANGUAGE_DESCRIPTOR_V2.validate(), Ok(()));
+        for (source, numbers, words) in [
+            ("7,8,9", vec![("7", 0..1), ("9", 4..5)], vec![]),
+            ("word", vec![], vec!["word"]),
+            ("-", vec![], vec![]),
+        ] {
+            let doc = parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+            let root = syntax::source_file(&doc).unwrap();
+            assert_eq!(doc.validate_fields_strict_at(root.node_id()), Ok(()));
+            assert_eq!(
+                root.value_num()
+                    .iter()
+                    .map(|n| (n.text().unwrap(), n.byte_range().unwrap()))
+                    .collect::<Vec<_>>(),
+                numbers,
+            );
+            assert_eq!(
+                root.value_word()
+                    .iter()
+                    .map(|n| n.text().unwrap())
+                    .collect::<Vec<_>>(),
+                words
+            );
+        }
+    }
+
+    #[test]
+    fn test_reject_stale_or_duplicate_inner_occurrence() {
+        assert_eq!(LANGUAGE_DESCRIPTOR_V2.validate(), Ok(()));
+        for stale_slot in [2, 4] {
+            let mut descriptor = LANGUAGE_DESCRIPTOR_V2;
+            let program = descriptor.field_projection.as_mut().unwrap();
+            let mut owners = program.owners.to_vec();
+            let owner = owners.iter_mut().find(|o| o.owner == 10).unwrap();
+            let mut alternatives = owner.alternatives.to_vec();
+            let numbers = alternatives.iter_mut().find(|a| a.rhs == [11]).unwrap();
+            let mut fields = numbers.fields.to_vec();
+            let carrier = fields[0].transparent.as_mut().unwrap();
+            assert_eq!(carrier.position, 0);
+            carrier.position = stale_slot;
+            numbers.fields = Box::leak(fields.into_boxed_slice());
+            owner.alternatives = Box::leak(alternatives.into_boxed_slice());
+            program.owners = Box::leak(owners.into_boxed_slice());
+            assert_eq!(
+                descriptor.validate(),
+                Err(GeneratedSchemaError::InvalidProjection)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod split {
+    use adze::document::{NodeId, ParseOutcome, SyntaxNode};
+    use adze::generated_schema::GeneratedSchemaError;
+    const GRAMMAR_NAME: &str = "schema_split_repeat_one";
+    include!(concat!(env!("OUT_DIR"), "/split.rs"));
+
+    #[test]
+    fn test_required_repeat_on_an_optimized_alternative() {
+        assert_eq!(LANGUAGE_DESCRIPTOR_V2.validate(), Ok(()));
+        for (source, numbers, words) in [
+            ("7", vec!["7"], vec![]),
+            ("78", vec!["7", "8"], vec![]),
+            ("abc", vec![], vec!["abc"]),
+        ] {
+            let doc = parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+            let id = (0..doc.tree().node_count())
+                .map(NodeId::new)
+                .find(|id| doc.tree().node(*id).unwrap().kind_name() == Some("Payload"))
+                .unwrap();
+            let typed = syntax::Payload::try_cast(&doc, id).unwrap().unwrap();
+            assert_eq!(
+                typed
+                    .value_num()
+                    .iter()
+                    .map(|t| t.text().unwrap())
+                    .collect::<Vec<_>>(),
+                numbers
+            );
+            assert_eq!(
+                typed
+                    .value_word()
+                    .iter()
+                    .map(|t| t.text().unwrap())
+                    .collect::<Vec<_>>(),
+                words
+            );
+        }
+
+        // The mandatory entry must actually lead to the loop. A stale
+        // two-symbol entry with the same native width cannot qualify.
+        let mut descriptor = LANGUAGE_DESCRIPTOR_V2;
+        let projection = descriptor.field_projection.as_mut().unwrap();
+        let mut owners = projection.owners.to_vec();
+        let field = owners
+            .iter()
+            .flat_map(|o| o.alternatives)
+            .flat_map(|a| a.fields)
+            .find(|f| f.repeat.is_some())
+            .unwrap();
+        let repeat = field.repeat.unwrap();
+        assert_ne!(repeat.entry, repeat.helper);
+        let entry = owners.iter_mut().find(|o| o.owner == repeat.entry).unwrap();
+        let mut rules = entry.alternatives.to_vec();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].rhs, [field.target, repeat.helper]);
+        rules[0].rhs = Box::leak(vec![field.target, field.target].into_boxed_slice());
+        entry.alternatives = Box::leak(rules.into_boxed_slice());
+        projection.owners = Box::leak(owners.into_boxed_slice());
+        assert_eq!(
+            descriptor.validate(),
+            Err(GeneratedSchemaError::InvalidProjection)
+        );
     }
 }

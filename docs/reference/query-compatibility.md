@@ -70,10 +70,16 @@ match.
 - clearing a byte range;
 - root-only matching.
 
-Byte-range filtering keeps a match only when the candidate node overlaps the
-configured range and, when the match has captures, at least one capture overlaps
-it (`runtime/src/query/matcher_v2.rs:416-438`; control case in
-`test_matches_with_options_byte_range_parent_root_outside_range_keeps_capture_match`).
+Byte ranges are half-open. A match must share at least one byte with the
+requested range. For a match with captures, both the candidate node and at
+least one capture must overlap. The result keeps all captures in the match.
+For example, in `12-34`, selecting `2..3` covers only the minus sign. Neither
+number overlaps that range. Empty or reversed ranges select nothing. Pass
+`None` or call `clear_byte_range()` to remove the restriction.
+
+The checked document entry applies these rules within the selected root.
+With `root_only` enabled it tests just that node and can still match a pattern
+against the node's children.
 
 Use cursor filtering for structural matches that do not need source text. If a
 pattern relies on text-sensitive predicates or anonymous token literals, use the

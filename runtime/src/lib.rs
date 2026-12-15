@@ -80,6 +80,7 @@ pub(crate) mod diagnostic_format;
 pub mod external_scanner;
 /// FFI bindings for external scanners.
 pub mod external_scanner_ffi;
+pub mod extract_budget;
 /// FFI bindings and types for Tree-sitter compatibility.
 pub mod ffi;
 /// Field mapping support for parse trees.
@@ -430,8 +431,9 @@ pub trait Extract<Output> {
     ///
     /// The default implementation wraps the infallible extraction, so
     /// existing implementations remain source-compatible (ADR-0008 trait
-    /// evolution rule). Generated grammars that use
-    /// `#[adze::leaf(try_transform = ...)]` override this method and
+    /// evolution rule). All generated grammars enforce the typed
+    /// [depth limit](crate::extract_budget) and report missing nodes.
+    /// Leaves with `#[adze::leaf(try_transform = ...)]`
     /// propagate conversion failures with the failing token's byte range.
     #[cfg(not(feature = "pure-rust"))]
     fn try_extract(
@@ -443,7 +445,10 @@ pub trait Extract<Output> {
         Ok(Self::extract(node, source, last_idx, leaf_fn))
     }
 
-    /// Pure-Rust counterpart of the fallible extraction contract.
+    /// Extract a native value. Generated implementations enforce the typed
+    /// [depth limit](crate::extract_budget), propagate leaf conversion failures
+    /// and report missing required nodes. The default calls `extract` for
+    /// compatibility with handwritten implementations.
     #[cfg(feature = "pure-rust")]
     fn try_extract(
         node: Option<&crate::pure_parser::ParsedNode>,
@@ -452,6 +457,19 @@ pub trait Extract<Output> {
         leaf_fn: Option<&Self::LeafFn>,
     ) -> Result<Output, crate::errors::ParseError> {
         Ok(Self::extract(node, source, last_idx, leaf_fn))
+    }
+
+    // Generated parents drive children on an explicit stack. The default
+    // remains synchronous so downstream implementations need no changes.
+    #[doc(hidden)]
+    fn __adze_extract<'tree>(
+        _stack: &crate::__private::extraction::Stack<'tree>,
+        node: Option<crate::__private::extraction::Node<'tree>>,
+        source: &'tree [u8],
+        last_idx: usize,
+        leaf_fn: Option<&Self::LeafFn>,
+    ) -> impl core::future::Future<Output = Result<Output, crate::errors::ParseError>> {
+        std::future::ready(Self::try_extract(node, source, last_idx, leaf_fn))
     }
 }
 
@@ -1123,6 +1141,20 @@ impl<T: Extract<U>, U> Extract<Option<U>> for Option<T> {
         node.map(|n| T::try_extract(Some(n), source, last_idx, leaf_fn))
             .transpose()
     }
+
+    #[doc(hidden)]
+    async fn __adze_extract<'tree>(
+        stack: &crate::__private::extraction::Stack<'tree>,
+        node: Option<crate::__private::extraction::Node<'tree>>,
+        source: &'tree [u8],
+        last_idx: usize,
+        leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<Option<U>, crate::errors::ParseError> {
+        let Some(node) = node else { return Ok(None) };
+        T::__adze_extract(stack, Some(node), source, last_idx, leaf_fn)
+            .await
+            .map(Some)
+    }
 }
 
 impl<T: Extract<U>, U> Extract<Box<U>> for Box<T> {
@@ -1169,6 +1201,19 @@ impl<T: Extract<U>, U> Extract<Box<U>> for Box<T> {
         leaf_fn: Option<&Self::LeafFn>,
     ) -> Result<Box<U>, crate::errors::ParseError> {
         Ok(Box::new(T::try_extract(node, source, last_idx, leaf_fn)?))
+    }
+
+    #[doc(hidden)]
+    async fn __adze_extract<'tree>(
+        stack: &crate::__private::extraction::Stack<'tree>,
+        node: Option<crate::__private::extraction::Node<'tree>>,
+        source: &'tree [u8],
+        last_idx: usize,
+        leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<Box<U>, crate::errors::ParseError> {
+        T::__adze_extract(stack, node, source, last_idx, leaf_fn)
+            .await
+            .map(Box::new)
     }
 }
 
@@ -1339,42 +1384,34 @@ fn repeat_inputs(
     })
 }
 
+#[cfg(not(feature = "pure-rust"))]
+fn repeat_inputs(
+    node: Option<crate::tree_sitter::Node<'_>>,
+    mut last_idx: usize,
+) -> impl Iterator<Item = (Option<crate::tree_sitter::Node<'_>>, usize)> {
+    let mut cursor = node.map(|n| n.walk());
+    let mut more = cursor.as_mut().is_some_and(|c| c.goto_first_child());
+    std::iter::from_fn(move || {
+        let c = cursor.as_mut()?;
+        while more {
+            let child = c.node();
+            let keep = c.field_name().is_some() || child.is_named();
+            let at = last_idx;
+            last_idx = child.end_byte();
+            more = c.goto_next_sibling();
+            if keep {
+                return Some((Some(child), at));
+            }
+        }
+        None
+    })
+}
+
 impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
     type LeafFn = T::LeafFn;
 
-    #[cfg(not(feature = "pure-rust"))]
     fn extract(
-        node: Option<crate::tree_sitter::Node>,
-        source: &[u8],
-        mut last_idx: usize,
-        leaf_fn: Option<&Self::LeafFn>,
-    ) -> Vec<U> {
-        node.map(|node| {
-            let mut cursor = node.walk();
-            let mut out = vec![];
-            if cursor.goto_first_child() {
-                loop {
-                    let n = cursor.node();
-                    if cursor.field_name().is_some() || n.is_named() {
-                        out.push(T::extract(Some(n), source, last_idx, leaf_fn));
-                    }
-
-                    last_idx = n.end_byte();
-
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
-                }
-            }
-
-            out
-        })
-        .unwrap_or_default()
-    }
-
-    #[cfg(feature = "pure-rust")]
-    fn extract(
-        node: Option<&crate::pure_parser::ParsedNode>,
+        node: Option<crate::__private::extraction::Node<'_>>,
         source: &[u8],
         last_idx: usize,
         leaf_fn: Option<&Self::LeafFn>,
@@ -1384,36 +1421,8 @@ impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
             .collect()
     }
 
-    #[cfg(not(feature = "pure-rust"))]
     fn try_extract(
-        node: Option<crate::tree_sitter::Node>,
-        source: &[u8],
-        last_idx: usize,
-        leaf_fn: Option<&Self::LeafFn>,
-    ) -> Result<Vec<U>, crate::errors::ParseError> {
-        let mut out = Vec::new();
-        if let Some(node) = node {
-            let mut cursor = node.walk();
-            let mut last_idx = last_idx;
-            if cursor.goto_first_child() {
-                loop {
-                    let n = cursor.node();
-                    if cursor.field_name().is_some() || n.is_named() {
-                        out.push(T::try_extract(Some(n), source, last_idx, leaf_fn)?);
-                    }
-                    last_idx = n.end_byte();
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    #[cfg(feature = "pure-rust")]
-    fn try_extract(
-        node: Option<&crate::pure_parser::ParsedNode>,
+        node: Option<crate::__private::extraction::Node<'_>>,
         source: &[u8],
         last_idx: usize,
         leaf_fn: Option<&Self::LeafFn>,
@@ -1421,6 +1430,21 @@ impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
         repeat_inputs(node, last_idx)
             .map(|(input, at)| T::try_extract(input, source, at, leaf_fn))
             .collect()
+    }
+
+    #[doc(hidden)]
+    async fn __adze_extract<'tree>(
+        stack: &crate::__private::extraction::Stack<'tree>,
+        node: Option<crate::__private::extraction::Node<'tree>>,
+        source: &'tree [u8],
+        last_idx: usize,
+        leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<Vec<U>, crate::errors::ParseError> {
+        let mut values = Vec::new();
+        for (input, at) in repeat_inputs(node, last_idx) {
+            values.push(T::__adze_extract(stack, input, source, at, leaf_fn).await?);
+        }
+        Ok(values)
     }
 }
 
@@ -1518,6 +1542,24 @@ impl<T: Extract<U>, U> Extract<Spanned<U>> for Spanned<T> {
         Ok(Spanned {
             value: T::try_extract(node, source, last_idx, leaf_fn)?,
             span: node.map(pure_node_span).unwrap_or((last_idx, last_idx)),
+        })
+    }
+
+    #[doc(hidden)]
+    async fn __adze_extract<'tree>(
+        stack: &crate::__private::extraction::Stack<'tree>,
+        node: Option<crate::__private::extraction::Node<'tree>>,
+        source: &'tree [u8],
+        last_idx: usize,
+        leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<Spanned<U>, crate::errors::ParseError> {
+        #[cfg(feature = "pure-rust")]
+        let span = node.map(pure_node_span);
+        #[cfg(not(feature = "pure-rust"))]
+        let span = node.map(|n| (n.start_byte(), n.end_byte()));
+        Ok(Spanned {
+            value: T::__adze_extract(stack, node, source, last_idx, leaf_fn).await?,
+            span: span.unwrap_or((last_idx, last_idx)),
         })
     }
 }
@@ -1752,6 +1794,14 @@ pub mod errors {
     pub enum ParseErrorReason {
         /// Parsing stopped at a work limit rather than an unexpected input token.
         ParserWorkLimit(ParserWorkLimit),
+        /// Constructing the next generated value would exceed the typed
+        /// [depth limit](crate::extract_budget). The syntax may still be valid.
+        RecursionLimit {
+            /// First refused depth below the root.
+            depth: usize,
+            /// Maximum depth admitted, inclusive.
+            limit: usize,
+        },
         /// Generated native language identity failed before parsing.
         #[cfg(feature = "pure-rust")]
         InvalidLanguageIdentity(crate::generated_identity::NativeIdentityError),
@@ -1855,6 +1905,9 @@ pub mod errors {
         }
 
         /// Return a formatter that includes line/column and source context.
+        ///
+        /// Locations use byte columns. The marker covers the visible part of
+        /// the span on its first line, with tabs expanded to eight-cell stops.
         #[must_use]
         pub fn display_with_source<'a>(&'a self, source: &'a str) -> ParseErrorWithSource<'a> {
             ParseErrorWithSource {
@@ -1867,6 +1920,10 @@ pub mod errors {
     impl std::fmt::Display for ParseErrorReason {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
+                ParseErrorReason::RecursionLimit { depth, limit } => write!(
+                    f,
+                    "typed extraction depth {depth} exceeds the limit of {limit}"
+                ),
                 ParseErrorReason::ParserWorkLimit(limit) => write!(
                     f,
                     "parser work limit reached after {} LR iterations without input-frontier or stack-minimum progress (limit {})",
@@ -1955,45 +2012,17 @@ pub mod errors {
             } else {
                 self.error.reason.to_string()
             };
-            write!(
-                f,
+            let heading = format!(
                 "{} at {} (bytes {}..{})",
                 reason_text, span.start, self.error.start, self.error.end
-            )?;
-
-            if let Some(line) = source_line(self.source, span.start.byte) {
-                let marker_width = if span.start.line == span.end.line {
-                    span.end.column.saturating_sub(span.start.column).max(1)
-                } else {
-                    1
-                };
-                let marker =
-                    " ".repeat(span.start.column.saturating_sub(1)) + &"^".repeat(marker_width);
-                write!(f, "\n{line}\n{marker}")?;
-            }
-
-            Ok(())
+            );
+            crate::diagnostic_format::write_with_source(
+                f,
+                &heading,
+                self.source,
+                self.error.byte_span(),
+            )
         }
-    }
-
-    fn source_line(source: &str, byte_offset: usize) -> Option<&str> {
-        if source.is_empty() {
-            return None;
-        }
-
-        let bytes = source.as_bytes();
-        let offset = byte_offset.min(bytes.len());
-        let mut start = offset;
-        while start > 0 && bytes[start - 1] != b'\n' && bytes[start - 1] != b'\r' {
-            start -= 1;
-        }
-
-        let mut end = offset;
-        while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\r' {
-            end += 1;
-        }
-
-        source.get(start..end)
     }
 
     /// Given the root node of a Tree Sitter parsing result, accumulates all

@@ -1,46 +1,31 @@
 ---
 name: adze-repo-boundaries
-description: Use this when a task explicitly involves moving work between EffortlessMetrics/adze, adze-dev, and adze-swarm — promoting swarm work to public, syncing external PRs back, or migrating between repos. Do not use for normal work inside a single repo.
+description: Check the Adze repository and authority boundary when reviewing a release candidate, promotion, external contribution, sync or migration.
 ---
 
-# Adze Repo Boundaries
+# Adze repository boundaries
 
-Use this skill only when the task explicitly involves moving work between repos.
+Read [AGENTS.md](../../../AGENTS.md) and the
+[operating model](../../../docs/reference/adze-swarm-operating-model.md).
+In a [directed review](../../../.agents/skills/adze-directed-review/SKILL.md),
+ask these questions in the current thread.
 
-## Repos
+1. **Where does this change belong?** Ordinary development, tests and candidate
+   proof target `EffortlessMetrics/adze-swarm` and its protected `main`.
+   Public `EffortlessMetrics/adze` owns external intake, promotion and releases.
+   A public sync or work in `adze-dev` needs explicit direction.
+2. **Which source was proved?** Record repository, commit, tree, release graph,
+   package hashes and platform. Distinguish a source run, a local registry
+   install and a public install. Reconcile any delta before carrying evidence
+   across a boundary.
+3. **Which action was authorized?** Read the latest decision in
+   [#325](https://github.com/EffortlessMetrics/adze-swarm/issues/325).
+   The [November 28 decision](https://github.com/EffortlessMetrics/adze-swarm/issues/325#issuecomment-7245948984)
+   permits a pre-release audit only. The tracker itself grants no authority.
+   Without a superseding decision, keep promotion, tags, publishing, signing,
+   token use and public install claims out of scope.
 
-- `EffortlessMetrics/adze` — public release and external contribution repo.
-- `EffortlessMetrics/adze-swarm` — swarm working repo.
-- `EffortlessMetrics/adze-dev` — contributor/dev integration repo.
-
-## Default behavior
-
-When inside a repo, treat it as independent. Do not mention or target another repo unless the task explicitly says to promote, sync, or migrate.
-
-## Swarm work
-
-Swarm work targets:
-
-- `EffortlessMetrics/adze-swarm`
-
-Open PRs to:
-
-- `adze-swarm:main`
-
-Do not open swarm PRs against public `adze`.
-
-## Promotion
-
-Promotion from `adze-swarm` to public `adze` happens by explicit promotion PR.
-
-- Push to `adze:promote/<date-or-version>`.
-- Open PR into `adze:main`.
-- Public hosted checks gate the merge.
-
-## Public PR backflow
-
-External PRs land in public `adze`. Sync public `adze` back into `adze-swarm` / `adze-dev` only through explicit sync branches/PRs — never by copying files.
-
-## Runner / CI boundary
-
-The `em-ci-small` self-hosted runner group is scoped to `adze-swarm` only. Neither `adze` nor `adze-dev` should be added to the runner group or receive `EM_RUNNER_READ_TOKEN`. Release / publish / signing / cargo-token workflows stay on public `adze` with GitHub-hosted runners.
+For an explicitly authorized transfer, preserve history in a dedicated
+promotion or sync PR. Verify source and destination refs and destination
+protection. Keep release credentials on the public release surface. Never
+copy swarm runner access or secrets across repositories.

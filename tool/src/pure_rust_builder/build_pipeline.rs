@@ -1,7 +1,6 @@
-use super::{
-    BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers,
-    open_builder_debug_file,
-};
+#[cfg(debug_assertions)]
+use super::open_builder_debug_file;
+use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::{Grammar, Symbol, SymbolId};
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, TypedCstGenerator};
@@ -34,11 +33,27 @@ impl BuildPipeline {
 
     pub(super) fn run(mut self) -> Result<BuildResult> {
         let first_follow = self.prepare_grammar()?;
+        #[cfg(debug_assertions)]
         let mut debug_file = open_builder_debug_file(&self.grammar_name);
+        #[cfg(debug_assertions)]
         self.write_grammar_debug(&mut debug_file);
 
         let parse_table = self.build_parse_table(&first_follow)?;
-        self.write_parse_table_debug(&parse_table, &mut debug_file);
+        // An unmapped terminal is a real generation error in every profile.
+        let unmapped: Vec<_> = self
+            .grammar
+            .tokens
+            .keys()
+            .filter(|token_id| !parse_table.symbol_to_index.contains_key(token_id))
+            .collect();
+        #[cfg(debug_assertions)]
+        self.write_parse_table_debug(&parse_table, &unmapped, &mut debug_file);
+        if !unmapped.is_empty() {
+            eprintln!(
+                "ERROR: {} terminals not mapped in parse table",
+                unmapped.len()
+            );
+        }
 
         let language_code = self.generate_language_code(&parse_table, &first_follow)?;
         let node_types_json = self.generate_node_types_json()?;
@@ -197,46 +212,59 @@ impl BuildPipeline {
         let projection_owners = adze_tablegen::field_projection::for_grammar(&self.grammar)
             .into_iter().map(|owner| {
                 let id = owner.owner.0;
-                let rhs: Vec<_> = owner.rhs.iter().map(|id| id.0).collect();
-                let fields = owner.fields.into_iter().map(|field| {
-                    let name = field.name; let position = field.position; let target = field.target.0;
-                    let optional = match field.optional {
-                        Some(optional) => {
-                            let helper = optional.helper.0;
-                            let present = optional.present_alternative;
-                            let empty = optional.empty_alternative;
-                            quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedOptionalCarrier {
-                                helper: #helper, present_alternative: #present, empty_alternative: #empty,
-                            }))
-                        }
-                        None => quote::quote!(::core::option::Option::None),
-                    };
-                    let repeat = match field.repeat {
-                        Some(repeat) => {
-                            let helper = repeat.helper.0;
-                            let recursive = repeat.recursive_alternative;
-                            let empty = repeat.empty_alternative;
-                            // The owner's prepared slot names the producer-declared
-                            // entry helper. Left-recursion elimination can split
-                            // that entry from the self-recursive loop helper whose
-                            // rule list the ordinals index, so transport both.
-                            // A missing slot degrades to the untransformed shape
-                            // (entry == helper); validation then refuses the
-                            // descriptor, so this path does not need to panic.
-                            let entry = rhs.get(position).copied().unwrap_or(helper);
-                            quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedRepeatCarrier {
-                                entry: #entry, helper: #helper,
-                                recursive_alternative: #recursive, empty_alternative: #empty,
-                            }))
-                        }
-                        None => quote::quote!(::core::option::Option::None),
-                    };
-                    quote::quote!(::adze::generated_schema::GeneratedFieldOccurrence {
-                        name: #name, position: #position, target: #target, optional: #optional, repeat: #repeat,
+                let alternatives = owner.alternatives.into_iter().map(|alternative| {
+                    let rhs: Vec<_> = alternative.rhs.iter().map(|id| id.0).collect();
+                    let fields = alternative.fields.into_iter().map(|field| {
+                        let name = field.name; let position = field.position; let target = field.target.0;
+                        let optional = match field.optional {
+                            Some(optional) => {
+                                let helper = optional.helper.0;
+                                let present = optional.present_alternative;
+                                let empty = optional.empty_alternative;
+                                quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedOptionalCarrier {
+                                    helper: #helper, present_alternative: #present, empty_alternative: #empty,
+                                }))
+                            }
+                            None => quote::quote!(::core::option::Option::None),
+                        };
+                        let repeat = match field.repeat {
+                            Some(repeat) => {
+                                let helper = repeat.helper.0;
+                                let recursive = repeat.recursive_alternative;
+                                let empty = repeat.empty_alternative;
+                                // The prepared slot names the producer-declared
+                                // entry helper; left-recursion elimination can
+                                // split it from the loop the ordinals index. A
+                                // missing slot degrades to entry == helper,
+                                // which validation then refuses.
+                                let entry = rhs.get(position).copied().unwrap_or(helper);
+                                quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedRepeatCarrier {
+                                    entry: #entry, helper: #helper, recursive_alternative: #recursive, empty_alternative: #empty,
+                                }))
+                            }
+                            None => quote::quote!(::core::option::Option::None),
+                        };
+                        let transparent = match field.transparent {
+                            Some(transparent) => {
+                                let helper = transparent.helper.0;
+                                let inner = transparent.position;
+                                quote::quote!(::core::option::Option::Some(::adze::generated_schema::GeneratedTransparentCarrier {
+                                    helper: #helper, position: #inner,
+                                }))
+                            }
+                            None => quote::quote!(::core::option::Option::None),
+                        };
+                        quote::quote!(::adze::generated_schema::GeneratedFieldOccurrence {
+                            name: #name, position: #position, target: #target,
+                            optional: #optional, repeat: #repeat, transparent: #transparent,
+                        })
+                    });
+                    quote::quote!(::adze::generated_schema::GeneratedOwnerAlternative {
+                        rhs: &[#(#rhs),*], fields: &[#(#fields),*],
                     })
                 });
                 quote::quote!(::adze::generated_schema::GeneratedOwnerProjection {
-                    owner: #id, rhs: &[#(#rhs),*], fields: &[#(#fields),*],
+                    owner: #id, alternatives: &[#(#alternatives),*],
                 })
             });
         let projection_revision = adze_tablegen::field_projection::FIELD_PROJECTION_REVISION;
@@ -382,12 +410,15 @@ impl BuildPipeline {
             format!("Failed to write .parsetable file to {:?}", parsetable_path)
         })?;
 
-        let mut debug_file = open_builder_debug_file(&self.grammar_name);
-        debug_file_writeln!(
-            debug_file,
-            "Generated .parsetable file: {}",
-            parsetable_path.display()
-        );
+        #[cfg(debug_assertions)]
+        {
+            let mut debug_file = open_builder_debug_file(&self.grammar_name);
+            debug_file_writeln!(
+                debug_file,
+                "Generated .parsetable file: {}",
+                parsetable_path.display()
+            );
+        }
 
         Ok(())
     }
@@ -473,7 +504,10 @@ impl BuildPipeline {
 
         Ok(())
     }
+}
 
+#[cfg(debug_assertions)]
+impl BuildPipeline {
     fn write_grammar_debug(&self, debug_file: &mut Option<fs::File>) {
         debug_file_writeln!(
             debug_file,
@@ -556,7 +590,12 @@ impl BuildPipeline {
         );
     }
 
-    fn write_parse_table_debug(&self, parse_table: &ParseTable, debug_file: &mut Option<fs::File>) {
+    fn write_parse_table_debug(
+        &self,
+        parse_table: &ParseTable,
+        unmapped: &[&SymbolId],
+        debug_file: &mut Option<fs::File>,
+    ) {
         debug_file_writeln!(
             debug_file,
             "Debug: Parse table has {} states, {} symbols",
@@ -580,30 +619,23 @@ impl BuildPipeline {
             parse_table.goto_table.len()
         );
 
-        self.write_terminal_mapping_debug(parse_table, debug_file);
+        self.write_terminal_mapping_debug(unmapped, debug_file);
         self.write_action_table_debug(parse_table, debug_file);
         self.write_state_zero_debug(parse_table);
     }
 
     fn write_terminal_mapping_debug(
         &self,
-        parse_table: &ParseTable,
+        unmapped_terminals: &[&SymbolId],
         debug_file: &mut Option<fs::File>,
     ) {
-        let unmapped_terminals: Vec<_> = self
-            .grammar
-            .tokens
-            .keys()
-            .filter(|token_id| !parse_table.symbol_to_index.contains_key(token_id))
-            .collect();
-
         if !unmapped_terminals.is_empty() {
             debug_file_writeln!(
                 debug_file,
                 "ERROR: {} terminals not in symbol_to_index:",
                 unmapped_terminals.len()
             );
-            for tid in &unmapped_terminals {
+            for tid in unmapped_terminals {
                 let name = self
                     .grammar
                     .tokens
@@ -612,10 +644,6 @@ impl BuildPipeline {
                     .unwrap_or("<unknown>");
                 debug_file_writeln!(debug_file, "  - Token {:?}: {}", tid, name);
             }
-            eprintln!(
-                "ERROR: {} terminals not mapped in parse table",
-                unmapped_terminals.len()
-            );
         }
     }
 

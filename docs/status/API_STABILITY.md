@@ -117,6 +117,19 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > pre-1.0 breaking change at the 0.10.0 boundary (issue #871): downstream
 > exhaustive matches need a wildcard arm. Display text is unchanged.
 
+> **Generated extraction in 0.10.0 (#1474, #1480)**
+> The existing non-exhaustive `errors::ParseErrorReason` gains
+> `RecursionLimit { depth: usize, limit: usize }`. The public
+> `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` is 256. A generated root
+> starts at zero. Each generated struct or enum inside it adds a level.
+> Transparent wrappers and list length add none. Generated `try_extract`
+> reports conversion, missing-node and depth errors even for grammars with
+> no fallible leaves. The legacy `extract` shim panics with the displayed
+> error, which terminates the process under `panic = "abort"`. Use the
+> fallible method for input-dependent code. The hidden constructor hook on
+> the open `Extract` trait has a default. Existing handwritten implementations
+> require no source change and remain responsible for their own recursion.
+
 > **0.10.0 scoped addition (#1211):** The existing non-exhaustive
 > `errors::ParseErrorReason` gains `ParserWorkLimit(errors::ParserWorkLimit)`.
 > Its payload records the LR loop-body limit and the completed bodies since
@@ -132,6 +145,13 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > it must use `std::mem::take(&mut node.children)` and explicit construction.
 > These are scoped API notes, not a refresh of the matrix or support tiers.
 > See [the LR work policy and lifecycle boundary](../reference/parser-engine-ownership.md#deterministic-lr-work-refusal-and-lifecycle-1211).
+
+> **0.10.0 lexer addition (#1501)**
+> The Unstable `lexer::GrammarLexer::try_next_token` returns
+> `Result<Option<Token>, LexError>`. EOF is `Ok(None)` and
+> `lexer::LexError::position` gives the first unrecognized byte offset
+> after skipped symbols. The existing `next_token` keeps its zero-width
+> EOF token and returns `None` on failure without the offset.
 
 ### Feature-Gated Re-exports
 
