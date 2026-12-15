@@ -72,7 +72,11 @@ target resolves against the caller's working directory, while the default
 output always belongs to the selected project. Missing or invalid input,
 a project with no grammar, and an unwritable output are reported as
 errors rather than panics. `adze build --watch` uses the same initial
-build and keeps watching after a later rebuild error.
+build and keeps watching after a later rebuild error. It watches Rust
+files under the selected directory or, for a file target, its parent
+directory and subdirectories. Saving a sibling module or replacing a
+source file triggers a rebuild. Reading source and writing generated
+parser modules leave the watcher idle.
 
 Static `adze parse` output is still advisory. The default `tree`, `json`,
 `sexp`, `dot`, and document projection modes compile a temporary
