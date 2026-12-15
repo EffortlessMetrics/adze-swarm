@@ -361,159 +361,60 @@ fn gen_field(
     }
 }
 
-/// Precedence attributes handler for grammar rules.
-///
-/// Manages the three types of precedence attributes:
-/// - `#[adze::prec(n)]`: Non-associative precedence
-/// - `#[adze::prec_left(n)]`: Left-associative precedence  
-/// - `#[adze::prec_right(n)]`: Right-associative precedence
-///
-/// Only one precedence attribute can be applied per rule. The precedence value
-/// must be an integer literal in the range 0 to 4294967295 (u32).
-#[derive(Default)]
-struct Precs<'a> {
-    prec: Option<&'a Attribute>,
-    prec_left: Option<&'a Attribute>,
-    prec_right: Option<&'a Attribute>,
+/// One precedence annotation on a struct or enum variant. A plain `prec` sets
+/// the level without choosing left or right associativity.
+struct Precedence {
+    kind: &'static str,
+    value: u32,
 }
 
-impl<'a> Precs<'a> {
-    /// Extracts precedence attributes from a list of attributes.
-    ///
-    /// Searches for `prec`, `prec_left`, and `prec_right` attributes
-    /// and stores references to them for later validation and application.
-    fn new(attrs: &'a [Attribute]) -> Self {
-        Self {
-            prec: attrs
-                .iter()
-                .find(|attr| attr.path() == &syn::parse_quote!(adze::prec)),
-            prec_left: attrs
-                .iter()
-                .find(|attr| attr.path() == &syn::parse_quote!(adze::prec_left)),
-            prec_right: attrs
-                .iter()
-                .find(|attr| attr.path() == &syn::parse_quote!(adze::prec_right)),
-        }
-    }
-
-    /// Applies precedence to a grammar rule, validating attribute usage.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `syn::Error` in the following cases:
-    /// - Multiple precedence attributes are specified on the same rule
-    /// - The precedence value is not an integer literal (e.g., string, float, variable)
-    /// - The precedence value is outside the valid u32 range (0 to 4294967295)
-    ///
-    /// Error messages include specific guidance on how to fix the issue.
-    fn apply(&self, base_rule: Value) -> syn::Result<Value> {
-        let count = self.prec.iter().count()
-            + self.prec_left.iter().count()
-            + self.prec_right.iter().count();
-        if count > 1 {
-            let span = self
-                .prec
-                .map(|a| a.span())
-                .or_else(|| self.prec_left.map(|a| a.span()))
-                .or_else(|| self.prec_right.map(|a| a.span()))
-                .unwrap();
-
-            // Collect which attributes were found for a better error message
-            let mut found_attrs = Vec::new();
-            if self.prec.is_some() {
-                found_attrs.push("prec");
-            }
-            if self.prec_left.is_some() {
-                found_attrs.push("prec_left");
-            }
-            if self.prec_right.is_some() {
-                found_attrs.push("prec_right");
-            }
-
+impl Precedence {
+    fn from_attrs(attrs: &[Attribute]) -> syn::Result<Option<Self>> {
+        // Visit every annotation in source order, including repeats of the
+        // same kind. Point at the first attribute the author needs to remove.
+        let mut annotations = attrs.iter().filter_map(|attr| {
+            let (name, kind, description) = if attr.path() == &syn::parse_quote!(adze::prec) {
+                ("prec", "PREC", "precedence")
+            } else if attr.path() == &syn::parse_quote!(adze::prec_left) {
+                ("prec_left", "PREC_LEFT", "left-associative precedence")
+            } else if attr.path() == &syn::parse_quote!(adze::prec_right) {
+                ("prec_right", "PREC_RIGHT", "right-associative precedence")
+            } else {
+                return None;
+            };
+            Some((attr, name, kind, description))
+        });
+        let Some((attr, name, kind, description)) = annotations.next() else {
+            return Ok(None);
+        };
+        if let Some((extra, other, ..)) = annotations.next() {
             return Err(syn::Error::new(
-                span,
+                extra.span(),
                 format!(
-                    "only one of prec, prec_left, and prec_right can be specified, but found: {}",
-                    found_attrs.join(", ")
+                    "only one of prec, prec_left, and prec_right can be specified, but found: {name}, {other}. Keep a single precedence attribute on this rule."
                 ),
             ));
         }
 
-        if let Some(attr) = self.prec {
-            let expr: Expr = attr.parse_args()?;
-            if let Expr::Lit(ExprLit {
-                lit: Lit::Int(i), ..
-            }) = expr
-            {
-                let value = i.base10_parse::<u32>().map_err(|e| {
-                    syn::Error::new(
-                        i.span(),
-                        format!(
-                            "Invalid integer literal for precedence: {} (must be a valid u32)",
-                            e
-                        ),
-                    )
-                })?;
-                Ok(json!({
-                    "type": "PREC",
-                    "value": value,
-                    "content": base_rule
-                }))
-            } else {
-                Err(syn::Error::new(
-                    expr.span(),
-                    "Expected integer literal for precedence. Use #[adze::prec(123)] with a positive integer (0 to 4294967295).",
-                ))
-            }
-        } else if let Some(attr) = self.prec_left {
-            let expr: Expr = attr.parse_args()?;
-            if let Expr::Lit(ExprLit {
-                lit: Lit::Int(i), ..
-            }) = expr
-            {
-                let value = i
-                    .base10_parse::<u32>()
-                    .map_err(|e| syn::Error::new(
-                        i.span(),
-                        format!("Invalid integer literal for left-associative precedence: {} (must be a valid u32)", e)
-                    ))?;
-                Ok(json!({
-                    "type": "PREC_LEFT",
-                    "value": value,
-                    "content": base_rule
-                }))
-            } else {
-                Err(syn::Error::new(
-                    expr.span(),
-                    "Expected integer literal for left-associative precedence. Use #[adze::prec_left(123)] with a positive integer (0 to 4294967295).",
-                ))
-            }
-        } else if let Some(attr) = self.prec_right {
-            let expr: Expr = attr.parse_args()?;
-            if let Expr::Lit(ExprLit {
-                lit: Lit::Int(i), ..
-            }) = expr
-            {
-                let value = i
-                    .base10_parse::<u32>()
-                    .map_err(|e| syn::Error::new(
-                        i.span(),
-                        format!("Invalid integer literal for right-associative precedence: {} (must be a valid u32)", e)
-                    ))?;
-                Ok(json!({
-                    "type": "PREC_RIGHT",
-                    "value": value,
-                    "content": base_rule
-                }))
-            } else {
-                Err(syn::Error::new(
-                    expr.span(),
-                    "Expected integer literal for right-associative precedence. Use #[adze::prec_right(123)] with a positive integer (0 to 4294967295).",
-                ))
-            }
-        } else {
-            Ok(base_rule)
-        }
+        let expr: Expr = attr.parse_args()?;
+        let Expr::Lit(ExprLit {
+            lit: Lit::Int(i), ..
+        }) = expr
+        else {
+            return Err(syn::Error::new(
+                expr.span(),
+                format!(
+                    "Expected integer literal for {description}. Use #[adze::{name}(123)] with zero or a positive integer up to 4294967295."
+                ),
+            ));
+        };
+        let value = i.base10_parse::<u32>().map_err(|e| {
+            syn::Error::new(
+                i.span(),
+                format!("Invalid integer literal for {description}: {e} (must be a valid u32)"),
+            )
+        })?;
+        Ok(Some(Self { kind, value }))
     }
 }
 
@@ -631,6 +532,9 @@ fn gen_struct_or_variant(
     inline: bool, // If true, return rule instead of inserting into out
     wrapper_relations: &mut IndexMap<String, String>,
 ) -> ToolResult<Option<Value>> {
+    // Single-token rules return early below, so validate their annotations too.
+    let precedence = Precedence::from_attrs(&attrs)?;
+
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
     if let Fields::Unnamed(fields_unnamed) = &fields
         && fields_unnamed.unnamed.len() == 1
@@ -699,12 +603,7 @@ fn gen_struct_or_variant(
         }
     }
 
-    // Check for precedence attributes early to determine if we should inline operators
-    let has_precedence = attrs.iter().any(|attr| {
-        attr.path() == &syn::parse_quote!(adze::prec)
-            || attr.path() == &syn::parse_quote!(adze::prec_left)
-            || attr.path() == &syn::parse_quote!(adze::prec_right)
-    });
+    let has_precedence = precedence.is_some();
 
     fn gen_field_optional(
         path: &str,
@@ -904,9 +803,14 @@ fn gen_struct_or_variant(
         );
     }
 
-    let rule = Precs::new(&attrs)
-        .apply(base_rule)
-        .map_err(|e| ToolError::SynError { syn_error: e })?;
+    let rule = match precedence {
+        Some(prec) => json!({
+            "type": prec.kind,
+            "value": prec.value,
+            "content": base_rule
+        }),
+        None => base_rule,
+    };
 
     // If inlining, return the rule directly instead of inserting into map
     if inline {
