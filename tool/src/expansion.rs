@@ -215,6 +215,15 @@ fn gen_field(
         let delimited_params =
             delimited_attr.and_then(|a| a.parse_args_with(FieldThenParams::parse).ok());
 
+        // A named delimiter is a real grammar child. Promoting it would
+        // require a corresponding unfielded child grant on the source owner.
+        let token_separator = delimited_params.as_ref().is_none_or(|params| {
+            params
+                .field
+                .attrs
+                .iter()
+                .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
+        });
         let delimiter_json = if let Some(p) = delimited_params {
             Some(gen_field(
                 format!("{path}_vec_delimiter"),
@@ -246,6 +255,23 @@ fn gen_field(
             .map(|e| e == syn::parse_quote!(true))
             .unwrap_or(false);
 
+        // Only the producer knows this container belongs to a Vec.
+        // Preserve the declaration alongside the physical Tree-sitter rule.
+        // Fielded nullable elements retain their distinct occurrence shape.
+        let vector = (!field_optional
+            && token_separator
+            && field_json.get("type").and_then(Value::as_str) == Some("SYMBOL")
+            && delimiter_json.as_ref().is_none_or(|(rule, optional)| {
+                !optional && rule.get("type").and_then(Value::as_str) == Some("SYMBOL")
+            }))
+        .then(|| {
+            json!({
+                "element_field": format!("{path}_vec_element"),
+                "item": field_json.get("name"),
+                "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
+            })
+        });
+
         let field_rule_non_optional = json!({
             "type": "FIELD",
             "name": format!("{path}_vec_element"),
@@ -273,7 +299,7 @@ fn gen_field(
             field_rule_non_optional
         };
 
-        let vec_contents = if let Some((delimiter_json, delimiter_optional)) = delimiter_json {
+        let mut vec_contents = if let Some((delimiter_json, delimiter_optional)) = delimiter_json {
             let delim_made_optional = if delimiter_optional {
                 json!({
                     "type": "CHOICE",
@@ -315,6 +341,15 @@ fn gen_field(
 
         // Always create a named rule with REPEAT1 (never empty)
         let contents_ident = format!("{path}_vec_contents");
+        if let Some(origin) = vector {
+            let contents =
+                vec_contents
+                    .as_object_mut()
+                    .ok_or_else(|| ToolError::GrammarValidation {
+                        reason: format!("Expected an object for vector rule '{contents_ident}'"),
+                    })?;
+            contents.insert("adze_vector".to_owned(), origin);
+        }
         out.insert(contents_ident.clone(), vec_contents);
 
         // Return a reference to the named rule
@@ -540,6 +575,13 @@ fn gen_struct_or_variant(
         && fields_unnamed.unnamed.len() == 1
     {
         let field = &fields_unnamed.unnamed[0];
+        let inline_leaf = |leaf: Value| -> ToolResult<Option<Value>> {
+            let label = declared_field_name(&field.attrs)?;
+            Ok(Some(match label {
+                Some(name) => json!({"type": "FIELD", "name": name, "content": leaf}),
+                None => leaf,
+            }))
+        };
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
@@ -561,8 +603,7 @@ fn gen_struct_or_variant(
                         });
 
                         if inline {
-                            // Inline: return the pattern directly
-                            return Ok(Some(pattern_rule));
+                            return inline_leaf(pattern_rule);
                         } else {
                             // Not inline: create named rule
                             out.insert(path.clone(), pattern_rule);
@@ -588,8 +629,7 @@ fn gen_struct_or_variant(
                     });
 
                     if inline {
-                        // Inline: return the string directly
-                        return Ok(Some(string_rule));
+                        return inline_leaf(string_rule);
                     } else {
                         // Not inline: create named rule
                         out.insert(path.clone(), string_rule);
@@ -1214,6 +1254,31 @@ mod tests {
             Err(other) => panic!("expected a spanned syntax error, got: {other}"),
             Ok(_) => panic!("malformed grammar unexpectedly expanded without error"),
         }
+    }
+
+    #[test]
+    fn test_declared_tuple_leaf_fields_survive_variant_inlining() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("tuple_fields")]
+            mod grammar {
+                #[adze::language]
+                pub enum Payload {
+                    Number(#[adze::field("value")] #[adze::leaf(pattern = "[0-9]+")] usize),
+                    Word(#[adze::field("value")] #[adze::leaf(text = "w")] ()),
+                    Empty(#[adze::leaf(text = "-")] ()),
+                }
+            }
+        };
+        let generated = generate_grammar(&module).unwrap();
+        let members = &generated["rules"]["Payload"]["members"];
+        assert_eq!(
+            members,
+            &serde_json::json!([
+                {"type": "FIELD", "name": "value", "content": {"type": "PATTERN", "value": "[0-9]+"}},
+                {"type": "FIELD", "name": "value", "content": {"type": "STRING", "value": "w"}},
+                {"type": "STRING", "value": "-"},
+            ])
+        );
     }
 
     #[test]

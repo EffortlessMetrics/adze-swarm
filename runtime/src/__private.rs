@@ -464,7 +464,7 @@ pub fn parse_document_with_descriptor(
         input,
         descriptor.language,
         grammar_name,
-        crate::document::DocumentFieldSchema::Generated(&descriptor.field_schema),
+        crate::document::DocumentFieldSchema::Generated(&descriptor.field_schema, None),
     )
 }
 
@@ -487,7 +487,10 @@ pub fn parse_document_with_descriptor_v2(
         input,
         descriptor.language,
         grammar_name,
-        crate::document::DocumentFieldSchema::Generated(&descriptor.field_schema),
+        crate::document::DocumentFieldSchema::Generated(
+            &descriptor.field_schema,
+            descriptor.field_projection.as_ref(),
+        ),
     )?;
     document.bind_field_projection(descriptor.field_projection.as_ref());
     Ok(document)
@@ -554,7 +557,10 @@ pub fn parse_document_with_descriptor_v2_and_identity(
         descriptor.language,
         grammar_name,
         table,
-        crate::document::DocumentFieldSchema::Generated(&descriptor.field_schema),
+        crate::document::DocumentFieldSchema::Generated(
+            &descriptor.field_schema,
+            descriptor.field_projection.as_ref(),
+        ),
     )?;
     document.bind_field_projection(descriptor.field_projection.as_ref());
     Ok(document)

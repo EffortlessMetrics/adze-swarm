@@ -44,6 +44,10 @@ use adze_ir::{Grammar, RepeatFieldOrigin, RepeatKind, Symbol, SymbolId};
 /// explicit hidden-helper transitions.
 pub const FIELD_PROJECTION_REVISION: u32 = 4;
 
+/// Generated programs containing annotated vector element transitions.
+/// Older projections remain at their original revision.
+pub const VECTOR_PROJECTION_REVISION: u32 = 5;
+
 /// One original field occurrence in an unambiguous prepared owner alternative.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldOccurrence {

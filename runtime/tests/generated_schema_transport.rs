@@ -553,3 +553,214 @@ fn test_projection_revisions_preserve_legacy_positional_and_reject_unknown() {
         ));
     }
 }
+
+#[test]
+fn annotated_repetition_schema_and_typed_children_preserve_cardinality_and_order() {
+    use adze::document::SyntaxNode;
+    use adze_example::repetitions::{grammar as required, grammar2 as plain, grammar3 as nullable};
+
+    let document = required::parse_document("3, 40,5").unwrap();
+    let id = required::syntax::source_file(&document)
+        .unwrap()
+        .child(0)
+        .unwrap()
+        .node_id();
+    let owner = required::syntax::NumberList::try_cast(&document, id)
+        .unwrap()
+        .unwrap();
+    let numbers = owner.numbers();
+    let values: Vec<_> = numbers
+        .iter()
+        .map(|number| (number.text().unwrap(), number.byte_range().unwrap()))
+        .collect();
+    assert_eq!(values, [("3", 0..1), ("40", 3..5), ("5", 6..7)]);
+    let facts = document
+        .language()
+        .checked_field_semantics(owner.node().unwrap().grammar_id(), "numbers")
+        .unwrap()
+        .unwrap();
+    assert!(facts.required && facts.multiple);
+    assert_eq!(
+        facts.target_kinds,
+        [numbers[0].node().unwrap().grammar_id()]
+    );
+    let ast: required::NumberList = document.ast().unwrap();
+    assert_eq!(ast.numbers.span, (0, 7));
+    assert_eq!(
+        ast.numbers
+            .value
+            .iter()
+            .map(|n| (n.value, n.span))
+            .collect::<Vec<_>>(),
+        [(3, (0, 1)), (40, (3, 5)), (5, (6, 7))]
+    );
+
+    for (source, values) in [
+        ("", vec![]),
+        ("8", vec!["8"]),
+        ("8 9 10", vec!["8", "9", "10"]),
+    ] {
+        let document = plain::parse_document(source).unwrap();
+        let id = plain::syntax::source_file(&document)
+            .unwrap()
+            .child(0)
+            .unwrap()
+            .node_id();
+        let owner = plain::syntax::NumberList::try_cast(&document, id)
+            .unwrap()
+            .unwrap();
+        let facts = document
+            .language()
+            .checked_field_semantics(owner.node().unwrap().grammar_id(), "numbers")
+            .unwrap()
+            .unwrap();
+        assert!(!facts.required && facts.multiple);
+        let typed = owner.numbers();
+        assert_eq!(
+            typed.iter().map(|n| n.text().unwrap()).collect::<Vec<_>>(),
+            values
+        );
+        let view = document.field_projection_view(id, &["numbers"]).unwrap();
+        assert_eq!(
+            typed.iter().map(SyntaxNode::node_id).collect::<Vec<_>>(),
+            view.nodes("numbers")
+                .map(|n| n.node_id())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // Unadmitted nullable elements retain zero-width occurrences.
+    assert_eq!(
+        nullable::LANGUAGE_DESCRIPTOR_V2
+            .field_projection
+            .unwrap()
+            .projection_revision,
+        4
+    );
+    let ast: nullable::NumberList = nullable::parse_document("8,,9,").unwrap().ast().unwrap();
+    assert_eq!(
+        ast.numbers
+            .value
+            .iter()
+            .map(|n| (n.value, n.span))
+            .collect::<Vec<_>>(),
+        [
+            (Some(8), (0, 1)),
+            (None, (2, 2)),
+            (Some(9), (3, 4)),
+            (None, (5, 5))
+        ]
+    );
+}
+
+#[test]
+fn generated_vector_program_rejects_stale_and_incomplete_transitions() {
+    use adze::generated_schema::{GeneratedFieldOccurrence, GeneratedLanguageDescriptorV2};
+    use adze_example::fielded_cardinality_contract::grammar;
+
+    fn modified(edit: impl FnOnce(&mut GeneratedFieldOccurrence)) -> GeneratedLanguageDescriptorV2 {
+        let mut descriptor = grammar::LANGUAGE_DESCRIPTOR_V2;
+        let projection = descriptor.field_projection.as_mut().unwrap();
+        let mut owners = projection.owners.to_vec();
+        let owner = owners
+            .iter_mut()
+            .find(|owner| {
+                owner
+                    .alternatives
+                    .iter()
+                    .flat_map(|a| a.fields)
+                    .any(|f| f.name == "item")
+            })
+            .unwrap();
+        let mut alternatives = owner.alternatives.to_vec();
+        let mut fields = alternatives[0].fields.to_vec();
+        edit(fields.iter_mut().find(|f| f.name == "item").unwrap());
+        alternatives[0].fields = fields.leak();
+        owner.alternatives = alternatives.leak();
+        projection.owners = owners.leak();
+        descriptor
+    }
+
+    let descriptor = grammar::LANGUAGE_DESCRIPTOR_V2;
+    assert_eq!(descriptor.validate(), Ok(()));
+    assert_eq!(descriptor.field_projection.unwrap().projection_revision, 5);
+    for revision in [4, 6] {
+        let mut stale = descriptor;
+        stale.field_projection.as_mut().unwrap().projection_revision = revision;
+        assert_eq!(
+            stale.validate(),
+            Err(GeneratedSchemaError::InvalidProjection)
+        );
+    }
+    for stale in [
+        modified(|field| field.transparent = None),
+        modified(|field| field.optional = None),
+        modified(|field| field.repeat.as_mut().unwrap().entry = field.target),
+        modified(|field| field.repeat.as_mut().unwrap().recursive_alternative = 0),
+        modified(|field| field.transparent.as_mut().unwrap().position = 0),
+        modified(|field| field.transparent.as_mut().unwrap().helper = field.target),
+    ] {
+        assert_eq!(
+            stale.validate(),
+            Err(GeneratedSchemaError::InvalidProjection)
+        );
+    }
+}
+
+#[test]
+fn selected_vector_rejects_a_same_width_wrong_separator_without_losing_the_tree() {
+    use adze::document::{FieldProjectionError, SyntaxNode};
+    use adze_example::fielded_cardinality_contract::grammar;
+
+    // Native rule widths cannot attest to a delimiter identity. The selected
+    // carrier must match that identity before any original edges are moved.
+    let mut descriptor = grammar::LANGUAGE_DESCRIPTOR_V2;
+    let projection = descriptor.field_projection.as_mut().unwrap();
+    let mut owners = projection.owners.to_vec();
+    let field = owners
+        .iter()
+        .flat_map(|owner| owner.alternatives)
+        .flat_map(|rule| rule.fields)
+        .find(|field| field.name == "item")
+        .unwrap();
+    let wrong_delimiter = owners
+        .iter()
+        .flat_map(|owner| owner.alternatives)
+        .flat_map(|rule| rule.fields)
+        .find(|field| field.name == "_open")
+        .unwrap()
+        .target;
+    let tail = owners
+        .iter_mut()
+        .find(|owner| owner.owner == field.transparent.unwrap().helper)
+        .unwrap();
+    let mut rules = tail.alternatives.to_vec();
+    let mut rhs = rules[0].rhs.to_vec();
+    rhs[0] = wrong_delimiter;
+    rules[0].rhs = rhs.leak();
+    tail.alternatives = rules.leak();
+    projection.owners = owners.leak();
+    assert_eq!(descriptor.validate(), Ok(()));
+
+    let document = adze::__private::parse_document_with_descriptor_v2_and_identity(
+        "(1)[7]{8,9}",
+        Box::leak(Box::new(descriptor)),
+        Some(&grammar::START_IDENTITY),
+        "fielded_cardinality_contract",
+    )
+    .unwrap();
+    let root = grammar::syntax::source_file(&document)
+        .unwrap()
+        .child(0)
+        .unwrap();
+    let list = root.child_by_field_name("list").unwrap();
+    assert_eq!(
+        document.validate_fields_strict_at(list.node_id()),
+        Err(FieldProjectionError::Incomplete {
+            node: list.node_id()
+        })
+    );
+    let physical = list.child_by_field_name("item").unwrap();
+    assert_eq!(physical.kind_name(), Some("List_item_vec_contents"));
+    assert_eq!(physical.utf8_text().unwrap(), "8,9");
+}

@@ -485,14 +485,33 @@ fn matrix_trailing_extra_does_not_extend_last_entry_span() {
         Some("}"),
         "the extra sits immediately before the closing delimiter"
     );
-    assert_eq!(
-        extra_parent
-            .child(extra_index - 1)
-            .expect("entries container precedes the extra")
-            .byte_range(),
-        4..22,
-        "the extra follows the entries container, not the last Entry"
-    );
+    // The generated document exposes each concrete item as an entries
+    // edge. The full list extent is unchanged after removing the helper.
+    let previous = extra_parent.child(extra_index - 1).unwrap();
+    assert_eq!(previous.node_id(), last_entry.node_id());
+    assert_eq!(previous.field_name(), Some("entries"));
+    assert_eq!(previous.byte_range(), 16..22);
+    let first = document.tree().node(entries[0]).unwrap();
+    assert_eq!(first.start_byte()..previous.end_byte(), 4..22);
+
+    // The facts-only descriptor retains the original container edge.
+    let physical = adze::__private::parse_document_with_descriptor(
+        TRAILING_EXTRA_SOURCE,
+        &adze_example::json_like::grammar::LANGUAGE_DESCRIPTOR,
+        "json_like",
+    )
+    .expect("facts-only descriptor parses the same input");
+    let physical_extra = (0..physical.tree().node_count())
+        .filter_map(|i| physical.tree().node(adze::document::NodeId::new(i)))
+        .find(|node| node.is_extra() && node.byte_range() == (22..23))
+        .expect("the physical document keeps the newline");
+    let container = physical_extra
+        .parent()
+        .unwrap()
+        .child(physical_extra.child_index().unwrap() - 1)
+        .expect("entries container precedes the extra");
+    assert_eq!(container.kind_name(), Some("Object_entries_vec_contents"));
+    assert_eq!(container.byte_range(), 4..22);
     // No node inside the last `Entry` subtree reaches past its own end.
     let last_entry_end = last_entry.end_byte();
     let mut pending = vec![last_entry.node_id()];

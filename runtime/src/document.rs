@@ -19,6 +19,7 @@ mod syntax_tree;
 mod tree_builder;
 mod typed_ast;
 mod typed_conversion;
+mod vector_fields;
 
 use changed_ranges::conservative_changed_ranges;
 use diagnostics::{attach_related_nodes, build_diagnostics};
@@ -160,7 +161,7 @@ impl AdzeDocument {
 
     pub(crate) fn from_parse_result_with_diagnostics_and_ambiguities(
         source: &str,
-        root: ParseNode,
+        mut root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
         diagnostics: Vec<ParseDiagnostic>,
@@ -183,7 +184,17 @@ impl AdzeDocument {
                 id
             },
         );
-        let syntax = build_flat_tree(&root, source, &language, error_count);
+        let syntax = match runtime.field_schema {
+            DocumentFieldSchema::Generated(_, Some(program))
+                if program.projection_revision
+                    == adze_tablegen::field_projection::VECTOR_PROJECTION_REVISION
+                    && error_count == 0
+                    && diagnostics.is_empty() =>
+            {
+                tree_builder::build_vector_tree(&mut root, source, &language, program)
+            }
+            _ => build_flat_tree(&root, source, &language, error_count),
+        };
         drop(root);
         Self::from_parse_result_with_built_parts(
             source,
@@ -721,6 +732,7 @@ pub struct SyntaxTree {
     nodes: Vec<NodeRecord>,
     edges: Vec<EdgeRecord>,
     links: Vec<NodeLinks>,
+    vectors: vector_fields::Bindings,
 }
 
 // Two words per node, replacing the old Option<NodeId> parent table.
@@ -1295,7 +1307,7 @@ impl LanguageMetadata {
                 BTreeMap::new(),
                 BTreeMap::new(),
             ),
-            DocumentFieldSchema::Generated(schema) => {
+            DocumentFieldSchema::Generated(schema, _) => {
                 let mut facts: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> =
                     BTreeMap::new();
                 for fact in schema.facts {
