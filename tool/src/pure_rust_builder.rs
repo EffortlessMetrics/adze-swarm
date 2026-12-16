@@ -78,6 +78,7 @@ pub struct BuildResult {
     pub build_stats: BuildStats,
 }
 
+/// Size and conflict counts for the generated parse table.
 #[derive(Clone, Debug)]
 pub struct BuildStats {
     /// Number of states in the generated parse table

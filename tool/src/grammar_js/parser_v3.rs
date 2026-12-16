@@ -46,6 +46,7 @@ pub struct GrammarJsParserV3 {
 }
 
 impl GrammarJsParserV3 {
+    /// Store the full `grammar.js` source for a later call to [`Self::parse`].
     pub fn new(content: String) -> Self {
         Self {
             content,
@@ -53,6 +54,10 @@ impl GrammarJsParserV3 {
         }
     }
 
+    /// Read precedence constants and the exported `grammar(...)` declaration.
+    ///
+    /// This parser recognizes a subset of the grammar DSL without executing
+    /// JavaScript. A missing export or malformed declaration can return an error.
     pub fn parse(&mut self) -> Result<GrammarJs> {
         // First, extract any JavaScript constants like PREC
         self.extract_js_constants()?;

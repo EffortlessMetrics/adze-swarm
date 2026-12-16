@@ -108,29 +108,32 @@ pub mod ts_lexer;
 #[cfg(feature = "serialization")]
 pub mod serialization;
 
-// Trace macro for debugging GLR conflicts and decisions
-/// Internal tracing macro used by the GLR runtime in debug/test builds.
+/// Print a GLR trace line to standard error when `glr_trace` or `debug_glr`
+/// is enabled.
 #[cfg(any(feature = "glr_trace", feature = "debug_glr"))]
 #[macro_export]
 macro_rules! debug_trace {
     ($($t:tt)*) => { eprintln!("[GLR] {}", format!($($t)*)); }
 }
+/// Discard a trace line without evaluating its arguments when neither
+/// `glr_trace` nor `debug_glr` is enabled.
 #[cfg(not(any(feature = "glr_trace", feature = "debug_glr")))]
 #[macro_export]
 macro_rules! debug_trace {
     ($($t:tt)*) => {};
 }
 
-/// Backward-compatible trace macro.
-#[cfg(any(feature = "glr_trace", feature = "debug_glr"))]
+/// Backward-compatible alias for [`debug_trace!`].
+///
+/// Call this macro directly. If older code imported `debug_trace` only to
+/// make `glr_trace!` expand, remove that now-unused import.
+///
+/// ```
+/// adze_glr_core::glr_trace!("parser state {}", 3);
+/// ```
 #[macro_export]
 macro_rules! glr_trace {
-    ($($t:tt)*) => { debug_trace!($($t)*); }
-}
-#[cfg(not(any(feature = "glr_trace", feature = "debug_glr")))]
-#[macro_export]
-macro_rules! glr_trace {
-    ($($t:tt)*) => { debug_trace!($($t)*); }
+    ($($t:tt)*) => { $crate::debug_trace!($($t)*); }
 }
 
 #[doc(hidden)]
