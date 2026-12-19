@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.1491.named-first-use-tests.v1"
+generation = 1
+source_issue = "issue:1491"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "spec_or_policy_change"
+claim_boundary = "Keep required starter and doctor checks visible by name in Product Proof as the test suites grow."
+non_goals = ["No change to the starter, doctor behavior, branch protections, required result producers or release qualification predicates."]
+return_conditions = ["Review the named cases when a required test changes identity, selection or native platform."]
+owned_seams = ["scripts/required-test-suites.json"]
+shared_seams = [
+    ".github/workflows/product-proof.yml",
+    "scripts/run-required-test.py",
+    "scripts/test_run_required_test.py",
+    "scripts/test_evaluate_required_result.py",
+    "docs/reference/verification.md",
+]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", "cli/src", "xtask/src"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -94,6 +94,34 @@ cargo test --locked -p adze-cli --test runner_cache_process_contract -- \
   --ignored --exact test_runner_refuses_denied_pidfd_before_starting_cargo
 ```
 
+### Check a required test suite
+
+For doctor and the Windows starter, Product Proof checks the names in
+[`scripts/required-test-suites.json`](../../scripts/required-test-suites.json).
+Run a whole doctor target with captured output. For example, on Linux run
+
+```sh
+python3 scripts/run-required-test.py --label "Linux doctor_cli" \
+  --required-suite linux-doctor-cli -- cargo test --locked -p adze-cli \
+  --test doctor_cli -- --format pretty --test-threads=1
+```
+
+Each listed test must pass once. New passing tests work without a count
+change. To make a new regression case mandatory, add its full libtest name
+to the relevant list. Windows runs the shared doctor CLI cases and the
+Windows additions. Only the Windows starter selection may filter unrelated
+tests in its larger xtask binary.
+
+A missing name may indicate a renamed test, a platform condition or a wrong
+selector. Compare the missing and additional names in the log. For a deliberate
+rename, verify the same behavior is still covered and update the list with the
+test. Check the guard and the workflow together.
+
+```sh
+python3 scripts/test_run_required_test.py
+python3 scripts/test_evaluate_required_result.py
+```
+
 ## Lint and test the code that changed
 
 For a unit-test helper in `runtime/src`, use
