@@ -3,7 +3,7 @@
 Reference for the current adze command-line interface.
 
 > **Current support note:** `adze init`, `adze check`, `adze stats`, `adze build`,
-> `adze test`, and `adze doc` are implemented. Static `adze parse` emits
+> `adze test`, `adze doctor` and `adze doc` are implemented. Static `adze parse` emits
 > document-backed tree, S-expression, DOT, and JSON representations from a Rust
 > grammar file. The CLI remains **Stabilizing**, and public JSON projections
 > remain **Experimental**; see [Support Tiers](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/status/SUPPORT_TIERS.md).
@@ -92,6 +92,30 @@ json-parser/
 │   └── parse.rs
 └── README.md
 ```
+
+### `doctor`
+
+Check setup without building the selected project, resolving dependencies
+or creating a lockfile. The default target is the current directory.
+To check a different project, pass its directory or manifest.
+
+```bash
+adze doctor --path ./calc
+adze doctor --path ./calc/Cargo.toml --format json
+```
+
+Both formats report the same four checks. On Linux and Windows, doctor
+probes Rust and Cargo versions in the selected directory. It reads the
+manifest, looks for matching direct dependencies in the project or workspace
+lockfile and checks the starter's feature declarations. It cannot verify
+parser behavior, registry availability or effective Cargo resolution.
+
+The `adze.doctor.v1` JSON report contains a `summary`, `exit_code` and
+`checks`. Each check has an `id`, `status`, `message` and `next_action`.
+A completed report returns 0 when all four checks pass, 1 for a known
+blocker and 2 for incomplete checks or an internal error.
+See [Troubleshooting](../guide/troubleshooting.md) for missing lockfiles,
+workspace selection and what to share in a bug report.
 
 ### `build`
 
@@ -215,33 +239,35 @@ adze test
 adze test --update
 ```
 
-Uses `cargo test` internally with `insta` snapshot testing.
+This runs `cargo test` in the selected project. If the project uses `insta`,
+`--update` sets `INSTA_UPDATE=always` for that test run.
 
 ### `doc`
 
-Generate documentation from grammar files.
+Use `adze doc <GRAMMAR> [-o <FILE>]` to render Markdown from Rust doc
+comments on an Adze grammar and its items. From a generated project you can pass either the grammar file or the crate
+entry point. These two commands document the same starter grammar.
 
-**Usage:**
 ```bash
-adze doc <GRAMMAR> [OPTIONS]
-```
-
-**Arguments:**
-- `<GRAMMAR>` - Path to grammar file
-
-**Options:**
-- `--output, -o <FILE>` - Output file (default: stdout)
-
-**Example:**
-```bash
-# Output to console
 adze doc src/grammar.rs
-
-# Save to file
-adze doc src/grammar.rs --output docs/grammar.md
+adze doc src/lib.rs --output docs/grammar.md
 ```
 
-Extracts documentation from `///` comments in grammar files.
+Without `--output` the command writes Markdown alone to standard output.
+For a project with several grammars, each gets a heading. Use `///` above
+the grammar module, types, variants and fields. Blank lines and Markdown
+indentation are preserved. Literal `#[doc = "..."]` attributes also work.
+Module lookup follows the parser generator. It handles the starter's
+`#[path = "grammar.rs"]` in `src/lib.rs`. Some nested `#[path]` declarations
+resolve differently from rustc. If the reported location is wrong, pass the
+grammar file directly. Macros such as `include_str!` in doc attributes
+are not evaluated.
+
+`--output` (or `-o`) creates missing parent directories. Choose a separate
+Markdown file. The command refuses to replace any source file it read,
+a hard link to a source, a symbolic link or a read-only file. If a module
+is missing or invalid, fix the reported file and run the command again.
+The previous documentation stays in place.
 
 ### `check`
 
@@ -357,15 +383,24 @@ Output example:
 
 ### `INSTA_UPDATE`
 
-Control snapshot testing behavior:
+A normal `adze test` removes the inherited `INSTA_UPDATE` value before
+running Cargo in the selected project. Use `adze test --update` only when
+you intend to accept all snapshot changes from the run. It sets
+`INSTA_UPDATE=always` for that child process and can overwrite existing
+snapshots without a review prompt.
+
+For individual review, run Cargo directly in the project directory.
+These POSIX shell commands assume the project uses `insta` and the
+`cargo-insta` tool is installed. Changed tests fail and leave proposed
+snapshots for review.
 
 ```bash
-# Always update snapshots
-INSTA_UPDATE=always adze test
-
-# Never update snapshots (CI mode)
-INSTA_UPDATE=no adze test
+INSTA_UPDATE=new cargo test
+cargo insta review
 ```
+
+See [Test a generated grammar](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/test-grammars.md)
+for an example with the arithmetic starter.
 
 ## Exit Status
 
@@ -374,6 +409,8 @@ build/runner failures and other operational errors produce nonzero exits.
 The CLI does not implement a stable numeric taxonomy that assigns distinct
 codes to missing features, invalid arguments and filesystem failures. Do not
 interpret particular nonzero values as those categories.
+
+The [`doctor` report](#doctor) has its own setup-specific exit codes.
 
 For `parse`, successful command completion can still carry a recovered document
 or diagnostics. Inspect the canonical document metadata and diagnostics for
@@ -470,9 +507,9 @@ fi
 
 ### CI/CD Pipeline
 
-These steps assume a source-built CLI is already on PATH and the selected
-project's dependencies are available. `--update` is a boolean opt-in flag;
-do not pass a boolean value to it. Keep snapshot updates disabled in CI:
+For a project with a committed `Cargo.lock`, run these steps from the
+project root with the CLI on `PATH`. Pass the snapshot policy directly
+to Cargo.
 
 ```yaml
 # GitHub Actions example
@@ -480,11 +517,10 @@ do not pass a boolean value to it. Keep snapshot updates disabled in CI:
   run: adze check src/grammar.rs
 
 - name: Test Grammar
-  run: INSTA_UPDATE=no adze test .
+  env:
+    INSTA_UPDATE: "no"
+  run: cargo test --locked
 ```
-
-`adze test` already invokes Cargo tests for the selected project, so this
-example does not immediately repeat the same `cargo test` obligation.
 
 ### Editor Integration
 

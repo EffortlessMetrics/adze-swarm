@@ -309,8 +309,8 @@ fn test_undelimited_repetition_exact_values() {
 /// Row: keyword-versus-identifier word tokens (#876). A literal keyword plus
 /// a `#[adze::word]` leaf keeps the keyword boundary: `if` followed by a
 /// word parses with the exact word value, while the glued `ifhello` and
-/// uppercase or empty inputs are rejected. The word leaf here is a plain
-/// `String`, so spans stay an explicit gap.
+/// uppercase or empty inputs are rejected. The binding grammar below
+/// exercises the corresponding `Spanned<String>` field.
 #[test]
 fn test_keyword_boundary_word_token_exact_values() {
     use adze_example::words::grammar::parse;
@@ -322,5 +322,46 @@ fn test_keyword_boundary_word_token_exact_values() {
     }
     for input in ["ifhello", "if HELLO", "", "   ", "123", "hello"] {
         assert!(parse(input).is_err(), "{input:?} must be rejected");
+    }
+}
+
+/// Row: a word's byte span excludes the keyword, comments and surrounding trivia.
+#[test]
+fn test_word_leaf_byte_spans() {
+    use adze_example::words::binding::{self, Binding};
+
+    for (source, name, span, value) in [
+        ("let x=0", "x", (4, 5), 0),
+        ("let letter = 7", "letter", (4, 10), 7),
+        ("let let=12", "let", (4, 7), 12),
+        ("let # λ\r\n x=7", "x", (11, 12), 7),
+        ("# café\r\nlet _key = 42 # done", "_key", (13, 17), 42),
+    ] {
+        let document = binding::parse_document(source).expect("binding document");
+        assert!(document.diagnostics().is_empty(), "{source:?}");
+        assert_eq!(document.source_slice(span.0..span.1), Some(name));
+        for parsed in [
+            binding::parse(source).expect("typed binding"),
+            document.ast::<Binding>().expect("document AST"),
+        ] {
+            assert_eq!(parsed.name.value, name, "{source:?}");
+            assert_eq!(parsed.name.span, span, "{source:?}");
+            assert_eq!(parsed.value, value, "{source:?}");
+        }
+    }
+
+    // A keyword prefix cannot split a longer word into two valid tokens.
+    assert!(binding::parse("letx=0").is_err());
+    for (source, span) in [("let = 0", 4..5), ("let X = 0", 4..5), ("let λ=0", 4..6)] {
+        let errors = binding::parse(source).expect_err(source);
+        assert_eq!(errors[0].byte_span(), span);
+        assert_eq!(errors[0].expected, ["identifier"]);
+
+        let document = binding::parse_document(source).expect("error document");
+        let diagnostic = &document.diagnostics()[0];
+        assert_eq!(diagnostic.byte_span(), span);
+        assert_eq!(diagnostic.expected, ["identifier"]);
+        assert_eq!(diagnostic.found.as_deref(), Some(&source[span]));
+        assert!(document.ast::<Binding>().is_err(), "{source:?}");
     }
 }

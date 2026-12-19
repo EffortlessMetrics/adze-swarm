@@ -12,11 +12,11 @@ use super::{FileIdentity, Provenance, copy_new, file_inventory, sha256_hex_file}
 use crate::local_registry::LocalCliInstall;
 use crate::local_release_command::sha256;
 
-struct Build {
-    root: Value,
+pub(crate) struct Build {
+    pub(crate) root: Value,
     // The actual release packages Cargo compiled, indexed by package name.
-    manifests: BTreeMap<String, PathBuf>,
-    units: usize,
+    pub(crate) manifests: BTreeMap<String, PathBuf>,
+    pub(crate) units: usize,
 }
 
 fn compiler_output(
@@ -26,6 +26,35 @@ fn compiler_output(
     package: &str,
     version: &str,
     binary: &str,
+) -> Result<Build> {
+    parse_compiler_output(
+        raw,
+        metadata,
+        index,
+        package,
+        version,
+        binary,
+        |_, _, source| {
+            ensure!(
+                fs::symlink_metadata(source)?.is_file(),
+                "compiler target source disagrees with locked package"
+            );
+            Ok(())
+        },
+    )
+}
+
+/// Live verification checks the extracted source on disk. Retained verification
+/// checks the same package-relative target against the served archive because
+/// the installation home is temporary.
+pub(crate) fn parse_compiler_output(
+    raw: &[u8],
+    metadata: &Value,
+    index: &str,
+    package: &str,
+    version: &str,
+    binary: &str,
+    check_source: impl Fn(&str, &Path, &Path) -> Result<()>,
 ) -> Result<Build> {
     // The preflight metadata has a path root. Cargo install instead builds
     // that package from the same sparse registry as its release dependencies.
@@ -85,16 +114,31 @@ fn compiler_output(
                     );
                     ensure!(
                         path.is_absolute()
+                            && path.file_name() == Some("Cargo.toml".as_ref())
                             && message["fresh"] == false
                             && message["profile"]["test"] == false,
                         "expected an actual release package compilation for {name}"
                     );
-                    verify_target(locked, &message["target"], &path)?;
+                    let (relative, source) = verify_target(locked, &message["target"], &path)?;
+                    check_source(name, relative, source)?;
                     if let Some(other) = manifests.insert(name.to_owned(), path.clone()) {
                         ensure!(other == path, "multiple compiler manifests for {name}");
                     }
                 }
                 if !message["executable"].is_null() {
+                    let executable = Path::new(
+                        message["executable"]
+                            .as_str()
+                            .context("binary compiler path")?,
+                    );
+                    let expected = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+                    ensure!(
+                        executable.is_absolute()
+                            && executable.file_name() == Some(expected.as_ref())
+                            && executable.parent().and_then(Path::file_name)
+                                == Some("release".as_ref()),
+                        "unexpected binary compiler path"
+                    );
                     ensure!(
                         id == root_id
                             && root.is_none()
@@ -135,7 +179,11 @@ fn compiler_output(
 
 /// Preflight and install have different homes. Compare the declared target
 /// relative to its own package rather than accepting any file in that tree.
-fn verify_target(locked: &Value, actual: &Value, manifest: &Path) -> Result<()> {
+fn verify_target<'a>(
+    locked: &'a Value,
+    actual: &'a Value,
+    manifest: &Path,
+) -> Result<(&'a Path, &'a Path)> {
     let base = Path::new(
         locked["manifest_path"]
             .as_str()
@@ -168,11 +216,10 @@ fn verify_target(locked: &Value, actual: &Value, manifest: &Path) -> Result<()> 
                 == manifest
                     .parent()
                     .context("compiler package root")?
-                    .join(relative)
-            && fs::symlink_metadata(source)?.is_file(),
+                    .join(relative),
         "compiler target source disagrees with locked package"
     );
-    Ok(())
+    Ok((relative, source))
 }
 
 /// Cargo's extraction marker is local state. Everything else, including
@@ -438,10 +485,12 @@ mod tests {
             ],
             "resolve":{"root":"path+root"}
         });
+        let binary = format!("cli{}", std::env::consts::EXE_SUFFIX);
+        let executable = dir.path().join("release").join(&binary);
         let artifact = json!({
             "reason":"compiler-artifact", "package_id":format!("{id}#fixture@1.0.0"),
             "target":target, "manifest_path":manifest, "profile":{"test":false},
-            "fresh":false, "executable":"cli", "filenames":["cli"]
+            "fresh":false, "executable":executable, "filenames":[executable]
         });
         let finished = json!({"reason":"build-finished","success":true});
         let parse = |messages: &[&Value]| {
@@ -453,6 +502,28 @@ mod tests {
             compiler_output(raw.as_bytes(), &metadata, id, "fixture", "1.0.0", "cli")
         };
         assert_eq!(parse(&[&artifact, &finished]).unwrap().units, 1);
+        // Keep filenames consistent with the claimed executable so this
+        // specifically checks the recorded path and its native basename.
+        let mut accepted = Vec::new();
+        for replacement in [
+            json!("unrelated"),
+            json!(1),
+            json!(dir.path().join("release/OtherName")),
+            json!(dir.path().join("other").join(&binary)),
+        ] {
+            let mut wrong = artifact.clone();
+            wrong["executable"] = replacement.clone();
+            wrong["filenames"] = json!([replacement]);
+            if parse(&[&wrong, &finished]).is_ok() {
+                accepted.push(replacement);
+            }
+        }
+        let mut wrong = artifact.clone();
+        wrong["manifest_path"] = json!(dir.path().join("Wrong.toml"));
+        if parse(&[&wrong, &finished]).is_ok() {
+            accepted.push(wrong["manifest_path"].clone());
+        }
+        assert!(accepted.is_empty(), "accepted compiler paths: {accepted:?}");
         assert!(parse(&[&finished]).is_err());
         assert!(parse(&[&artifact]).is_err());
         assert!(parse(&[&artifact, &artifact, &finished]).is_err());

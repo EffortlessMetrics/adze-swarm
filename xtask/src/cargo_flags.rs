@@ -1,11 +1,8 @@
 //! Shared `cargo test` flag classifier for static proof screening (#1058).
 //!
-//! This mirrors the discrete flag table embedded in `executed_proof.rs`.
-//! The executed runner still owns its parser and inline table; agreement for
-//! these discrete forms is pinned by
-//! `test_shared_flag_table_agrees_with_executed_runner` in
-//! `xtask/tests/support_tier_proof_commands.rs`. This is not yet one shared
-//! parser, nor does recognizing a flag establish compiled selection.
+//! Both the executed runner and the static screen use the discrete flag
+//! table and occurrence limits below. They still parse commands separately.
+//! Recognizing a flag does not establish compiled selection.
 //!
 //! The executed runner additionally accepts `--flag=value` forms of the
 //! supported value flags below. The static validator conservatively rejects
@@ -65,4 +62,42 @@ pub fn is_supported_flag(flag: &str) -> bool {
 /// Whether a discrete flag token is rejected by name by the executed runner.
 pub fn is_rejected_flag(flag: &str) -> bool {
     REJECTED_TARGET_SELECTORS.contains(&flag) || REJECTED_PROFILE_SHORTCUTS.contains(&flag)
+}
+
+/// Both proof parsers store one package, manifest, profile and explicit
+/// target. Refuse a second selector before it can erase the first. Features
+/// accumulate and are intentionally exempt. Only pass flags, never values.
+#[derive(Default)]
+pub struct SelectorUse {
+    package: bool,
+    manifest: bool,
+    profile: bool,
+    target: bool,
+    exact: bool,
+    nocapture: bool,
+}
+
+impl SelectorUse {
+    /// Record one occurrence. The caller handles unsupported spellings and
+    /// the distinction between Cargo flags and post-`--` harness arguments.
+    pub fn record(&mut self, token: &str) -> Result<(), &'static str> {
+        let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+        let (seen, reason) = match flag {
+            "-p" | "--package" => (&mut self.package, "only one -p/--package per proof"),
+            "--manifest-path" => (&mut self.manifest, "only one --manifest-path per proof"),
+            "--profile" => (&mut self.profile, "only one --profile per proof"),
+            "--lib" | "--test" => (
+                &mut self.target,
+                "only one target per proof (--lib or --test)",
+            ),
+            "--exact" => (&mut self.exact, "only one --exact per proof"),
+            "--nocapture" => (&mut self.nocapture, "only one --nocapture per proof"),
+            _ => return Ok(()),
+        };
+        if *seen {
+            return Err(reason);
+        }
+        *seen = true;
+        Ok(())
+    }
 }

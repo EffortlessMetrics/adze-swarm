@@ -65,6 +65,24 @@ The ledger location is `../../policy/package-boundary.toml`. This spec is the
 behavior contract and implementation plans must not invent conflicting category
 names.
 
+## Normative Requirements
+
+For the packaged consumer, dependency availability is the observable
+boundary. Use the classifications above together with
+[ADR-0005](../adr/ADZE-ADR-0005-durable-published-support-crates.md)
+when evaluating a support crate.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "production-dependency-closure"
+generation = 1
+status = "accepted"
+statement = "Each production dependency needed by a released package must be available through its declared dependency sources without requiring a checkout of Adze or an unpublished workspace crate."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 This spec does not:

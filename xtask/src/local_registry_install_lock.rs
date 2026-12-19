@@ -15,12 +15,12 @@ use super::{
 };
 use crate::local_release_command::{sha256, write_atomic_new};
 
-pub(super) struct Prepared {
+pub(crate) struct Prepared {
     pub contents: String,
-    dependencies: BTreeMap<String, String>,
+    pub(crate) dependencies: BTreeMap<String, String>,
 }
 
-pub(super) fn prepare(
+pub(crate) fn prepare(
     original: &str,
     root: &str,
     version: &str,

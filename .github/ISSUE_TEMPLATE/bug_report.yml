@@ -50,27 +50,40 @@ body:
     id: adze-version
     attributes:
       label: Adze Version
-      description: Output of `cargo tree -p adze` or the git commit SHA.
-      placeholder: "0.7.0 / main@abc1234"
+      description: Output of `adze --version` for CLI issues, the runtime version or the checkout revision.
+      placeholder: "adze 0.10.0 or main@abc1234"
     validations:
       required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Setup check (optional)
+      description: >-
+        For setup problems, run `adze doctor --path <package> --format json`
+        if available. Include the exit code and relevant check. Remove private
+        package names and paths. Omit credentials and environment dumps.
+      render: text
+    validations:
+      required: false
 
   - type: input
     id: rust-version
     attributes:
       label: Rust Version
       description: Output of `rustc --version`.
-      placeholder: "rustc 1.89.0 (xxx 2025-xx-xx)"
+      placeholder: "rustc 1.95.0 (59807616e 2026-04-14)"
     validations:
       required: true
 
   - type: dropdown
     id: backend
     attributes:
-      label: Tree-sitter Backend
+      label: Parser backend
       description: Which backend are you using?
       options:
-        - tree-sitter-c2rust (default, pure Rust)
+        - pure-rust (default)
+        - tree-sitter-c2rust
         - tree-sitter-standard (C runtime)
         - Not sure
     validations:

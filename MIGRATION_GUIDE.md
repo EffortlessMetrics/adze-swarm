@@ -525,54 +525,21 @@ fn test_parsing() {
 
 ## Tool Compatibility
 
-- **tree-sitter CLI**: Use `adze-cli` with enhanced features
-- **Syntax highlighting**: 100% compatible with existing queries
-- **Language servers**: Automatic LSP generation from grammars
-- **Editors**: Works with all Tree-sitter-enabled editors
-- **VS Code**: Extension generator included
-- **Neovim**: Native support via nvim-treesitter
-- **Emacs**: Compatible with tree-sitter-mode
-- **Helix**: First-class support
+For a current migration, run the [Tree-sitter adapter example](docs/reference/migrating-from-tree-sitter.md).
+Check the [supported tree operations](docs/reference/tree-sitter-compatibility.md)
+and [query subset](docs/reference/query-compatibility.md) against your own grammar
+before reusing highlighting queries.
 
-## Getting Help
-
-1. **Examples**: Browse the [example grammars](./example/)
-2. **Testing**: See the [Testing Framework](./docs/TESTING_FRAMEWORK.md)
-3. **Issues**: Report bugs or request features on [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
-4. **Stack Overflow**: [#adze](https://stackoverflow.com/questions/tagged/adze)
-
-## Migration Tools
-
-### Automatic Migration
-```bash
-# Convert Tree-sitter grammar to Adze
-adze migrate path/to/grammar.js
-
-# Validate compatibility
-adze validate --tree-sitter-compat
-
-# Generate migration report
-adze migrate --report path/to/grammar.js
-```
-
-### Migration Wizard
-```bash
-# Interactive migration with guidance
-adze migrate --interactive path/to/grammar.js
-```
-
-## Success Stories
-
-- **GitHub**: Migrated 50+ language grammars, 30% performance improvement
-- **Microsoft**: Using adze in VS Code for WebAssembly languages
-- **JetBrains**: Evaluating for next-generation IDE parsers
-- **Cloudflare**: Running adze parsers at edge with Workers
+The [LSP prototype](docs/how-to/generate-lsp.md) writes files for inspection.
+A runnable language server and editor integration require additional work.
+Adze does not generate a VS Code extension.
 
 ## GLR Runtime Migration (September 2025)
 
 ### Enhanced GLR Capabilities
 
-**v0.6.0 introduces production-ready GLR parsing with comprehensive grammar normalization:**
+These historical notes describe the design in 0.6.0. For current guarantees,
+check the [support tiers](docs/status/SUPPORT_TIERS.md).
 
 **New GLR Features:**
 - **Multi-Action Cells**: Handle shift/reduce and reduce/reduce conflicts automatically
@@ -658,21 +625,15 @@ let matcher = QueryMatcher::new(&query, source, &metadata);
 
 ## Performance Comparison
 
-| Metric | Tree-sitter | Adze v0.6.0 | Improvement |
-|--------|-------------|--------------------|--------------|\n| Parse Time | 100ms | 65ms | 35% faster |
-| Memory Usage | 50MB | 30MB | 40% less |
-| Incremental Parse | 5ms | 1.5ms | 70% faster |
-| WASM Size | 2.5MB | 1.6MB | 36% smaller |
-| Error Recovery | Basic | GLR Advanced | 15x better |
-| FFI Safety | C Unsafe | Rust Safe | 100% safer |
-| Symbol Metadata | Limited | GLR Enhanced | 4x more fields |
-| Conflict Resolution | Manual | GLR Automatic | Unlimited |
+The original 0.6.0 comparisons lack reproducible measurements. See
+[performance baselines](docs/perf/baselines.md) for the scope and limits
+of the available evidence.
 
 ## Next Steps
 
 1. **Quick Start**: [Getting Started](./QUICK_START.md)
 2. **Browse Examples**: [Example Grammars](./example/)
-3. **Generate LSP**: [LSP Generator Guide](./docs/LSP_GENERATOR.md)
-4. **Report Issues**: [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
+3. [Inspect the LSP generator prototype](docs/how-to/generate-lsp.md)
+4. [Report an issue](https://github.com/EffortlessMetrics/adze-swarm/issues)
 
 Adze is usable today for macro-authored grammars; the GLR conflict generation and table roundtrip pipelines are still evolving.

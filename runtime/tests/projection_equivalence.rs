@@ -4,6 +4,14 @@
 //! parse truth, and typed AST, typed CST, JSON, diagnostics, and Tree-sitter
 //! compatibility should agree with document facts instead of constructing
 //! separate parse-shaped products.
+//!
+//! The fixture manifest in `projection_equivalence/facts.rs` covers the generated
+//! arithmetic, object, optional, ambiguity, newline, recovery, comment and conversion cases.
+//! A manual arithmetic table supplies the production alias. The generated
+//! examples do not provide one. Tree-sitter sees only the selected tree.
+//! Query selection belongs to `upstream_query_independent_matrix`. Repeated
+//! field transport has its own field-cardinality tests. The external word
+//! example declares scanner tokens but provides no scanner implementation.
 
 #![cfg(all(
     test,
@@ -18,8 +26,11 @@ use adze::{
     parser_v4::Parser as CoreParser,
     ts_compat::{Language, Node as TsNode, Tree},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::Arc;
+
+#[path = "projection_equivalence/facts.rs"]
+mod facts;
 
 #[test]
 fn generated_document_ast_cst_and_json_projections_agree() {
@@ -81,7 +92,31 @@ fn generated_document_ast_cst_and_json_projections_agree() {
         json["diagnostics"].as_array().map(Vec::len),
         Some(document.diagnostics().len())
     );
-    assert_json_node_matches_document(root, &json["tree"]["root"]);
+    facts::PRECEDENCE.check(source, &document, &json, grammar::language());
+    let mul_node = generic_right.child(0).unwrap();
+    let mul = grammar::syntax::ExprMul::cast(&document, mul_node.node_id()).unwrap();
+    assert_same_node(mul.left().unwrap(), mul_node.child(0).unwrap());
+    assert_same_node(mul.operator().unwrap(), mul_node.child(1).unwrap());
+    assert_same_node(mul.right().unwrap(), mul_node.child(2).unwrap());
+    let product = Expr::Mul {
+        left: Box::new(Expr::Number(2)),
+        operator: (),
+        right: Box::new(Expr::Number(3)),
+    };
+    let operand = document.ast_from_node::<Expr>(right.node_id()).unwrap();
+    assert_eq!(operand.value(), &product);
+    assert_eq!(
+        operand.provenance(),
+        &adze::document::Provenance::Node(right.node_id())
+    );
+    assert_eq!(
+        parsed,
+        Expr::Add {
+            left: Box::new(Expr::Number(1)),
+            operator: (),
+            right: Box::new(product),
+        }
+    );
 }
 
 #[test]
@@ -109,6 +144,51 @@ fn tree_sitter_projection_matches_document_selected_tree() {
 }
 
 #[test]
+fn alias_changes_operator_identity_without_moving_its_field() {
+    use adze::adze_ir::SymbolId;
+
+    // Give the subtraction production's anonymous '-' a named visible alias.
+    let mut language = fielded_arithmetic_language();
+    let table = &mut Arc::make_mut(&mut language).table;
+    let alias = SymbolId(u16::try_from(table.symbol_metadata.len()).unwrap());
+    let mut minus = table.symbol_metadata[3].clone();
+    minus.name = "minus".into();
+    minus.is_named = true;
+    minus.symbol_id = alias;
+    table.symbol_metadata.push(minus);
+    table.symbol_count = table.symbol_metadata.len();
+    table.index_to_symbol.push(alias);
+    table.alias_sequences.resize(3, vec![]);
+    table.alias_sequences[2] = vec![None, Some(alias), None];
+
+    let mut parser = CoreParser::new(
+        language.grammar.clone(),
+        language.table.clone(),
+        language.name.clone(),
+    );
+    let document = parser.parse_document("1-2").unwrap();
+    let root = document.tree().root();
+    let operator = root.child(0).unwrap().child(1).unwrap();
+    let identity = operator.identity();
+    assert_eq!(operator.field_name(), Some("operator"));
+    assert_eq!(operator.field_id().unwrap().get(), 2);
+    assert_eq!(operator.byte_range(), 1..2);
+    assert_eq!(identity.visible_name(), Some("minus"));
+    assert_eq!(identity.grammar_name(), Some("-"));
+    assert_eq!(identity.grammar_id(), SymbolId(3));
+    assert_eq!(identity.alias_symbol_id(), Some(alias));
+    assert_eq!(identity.visible_id(), alias);
+    assert!(identity.has_alias() && identity.visible_is_named() && !identity.grammar_is_named());
+    let ts = Tree::from_document(language, &document);
+    assert_json_node_matches_document(root, &document.to_json_value()["tree"]["root"]);
+    assert_ts_node_matches_document(root, ts.root_node(), b"1-2");
+    assert_eq!(
+        ts.root_node().to_sexp(),
+        "(source_file (expression left: (expression (number)) operator: (minus) right: (expression (number))))"
+    );
+}
+
+#[test]
 fn diagnostic_document_and_json_projection_agree_for_recovered_input() {
     use adze_example::typed_ast_contract::grammar;
 
@@ -118,42 +198,107 @@ fn diagnostic_document_and_json_projection_agree_for_recovered_input() {
     let parse_errors = grammar::parse(source).expect_err("strict typed parse should reject input");
     let json = document.to_json_value();
 
-    assert!(document.tree().has_errors());
-    assert!(!document.diagnostics().is_empty());
-    assert_eq!(
-        json["tree"]["root"]["flags"]["has_error"].as_bool(),
-        Some(true)
-    );
-    assert_eq!(
-        json["diagnostics"].as_array().map(Vec::len),
-        Some(document.diagnostics().len())
-    );
+    assert_eq!(parse_errors.len(), 1);
+    assert_eq!(parse_errors[0].byte_span(), 3..3);
+    assert_eq!(parse_errors[0].expected, ["number"]);
+    facts::FAILED_EOF.check(source, &document, &json, grammar::language());
+}
 
-    for (error, diagnostic) in parse_errors.iter().zip(document.diagnostics()) {
-        assert_eq!(error.byte_span(), diagnostic.byte_span());
-        assert_eq!(error.expected, diagnostic.expected);
+#[test]
+fn recognized_token_error_is_on_the_second_plus() {
+    use adze_example::typed_ast_contract::grammar;
+
+    let source = "1 ++2";
+    let errors = grammar::parse(source).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].byte_span(), 3..4);
+    assert_eq!(errors[0].expected, ["number"]);
+    let document = grammar::parse_document(source).unwrap();
+    assert!(document.ast::<grammar::Expr>().is_err());
+    let json = document.to_json_value();
+    facts::RECOGNIZED.check(source, &document, &json, grammar::language());
+}
+
+#[test]
+fn multibyte_comment_and_line_break_are_separate_extras() {
+    use adze_example::native_extra_provenance_1191::grammar;
+
+    let source = "#λ\n42";
+    let document = grammar::parse_document(source).unwrap();
+    let expected = grammar::Number { value: 42 };
+    assert_eq!(grammar::parse(source).unwrap(), expected);
+    assert_eq!(document.ast::<grammar::Number>().unwrap(), expected);
+    facts::COMMENT.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
+    );
+}
+
+#[test]
+fn object_fields_share_the_declared_key_and_value() {
+    use adze_example::object_like_contract::grammar;
+
+    let source = "{k:4}";
+    let document = grammar::parse_document(source).unwrap();
+    facts::OBJECT.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
+    );
+    let object = document.tree().root().child(0).unwrap();
+    let syntax = grammar::syntax::Object::cast(&document, object.node_id()).unwrap();
+    assert_same_node(syntax.key().unwrap(), object.child(1).unwrap());
+    assert_same_node(syntax.value().unwrap(), object.child(3).unwrap());
+    for ast in [
+        grammar::parse(source).unwrap(),
+        document.ast::<grammar::Object>().unwrap(),
+    ] {
+        assert_eq!((ast.key.as_str(), ast.value), ("k", 4));
     }
+}
 
-    let json_diagnostic = json["diagnostics"]
-        .as_array()
-        .and_then(|diagnostics| diagnostics.first())
-        .expect("diagnostic JSON should serialize the native diagnostic");
-    let native_diagnostic = document
-        .diagnostics()
-        .first()
-        .expect("recovered document should contain a diagnostic");
-    assert_eq!(
-        json_diagnostic["start_byte"].as_u64(),
-        Some(native_diagnostic.byte_span().start as u64)
+#[test]
+fn optional_fields_distinguish_outer_and_nested_numbers() {
+    use adze_example::optionals::grammar;
+
+    let source = "1_2.";
+    let document = grammar::parse_document(source).unwrap();
+    facts::OPTIONAL.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
     );
-    assert_eq!(
-        json_diagnostic["end_byte"].as_u64(),
-        Some(native_diagnostic.byte_span().end as u64)
-    );
-    assert_eq!(
-        json_diagnostic["expected"].as_array().map(Vec::len),
-        Some(native_diagnostic.expected.len())
-    );
+    let owner = document.tree().root().child(0).unwrap();
+    let syntax = grammar::syntax::Language::cast(&document, owner.node_id()).unwrap();
+    assert_same_node(syntax.v().unwrap(), owner.child(0).unwrap());
+    let nested = owner.child(2).unwrap();
+    assert_same_node(syntax.t().unwrap(), nested);
+    assert_same_node(syntax.t().unwrap().v().unwrap(), nested.child(0).unwrap());
+    for ast in [
+        grammar::parse(source).unwrap(),
+        document.ast::<grammar::Language>().unwrap(),
+    ] {
+        assert_eq!(ast.v, Some(1));
+        assert_eq!(ast.t.value.unwrap().v, 2);
+        assert_eq!(ast.t.span, (2, 3));
+        assert_eq!(ast._d, Some(()));
+    }
+    let absent = grammar::parse_document("_").unwrap();
+    for ast in [
+        grammar::parse("_").unwrap(),
+        absent.ast::<grammar::Language>().unwrap(),
+    ] {
+        assert!(ast.v.is_none() && ast.t.value.is_none() && ast._d.is_none());
+        assert_eq!(ast.t.span, (1, 1));
+    }
+    let owner = absent.tree().root().child(0).unwrap();
+    let syntax = grammar::syntax::Language::cast(&absent, owner.node_id()).unwrap();
+    assert!(syntax.v().is_none() && syntax.t().is_none() && syntax.d().is_none());
+    assert_eq!(syntax.s().unwrap().text(), Some("_"));
 }
 
 fn fielded_arithmetic_language() -> Arc<Language> {
@@ -210,6 +355,29 @@ fn assert_json_node_matches_document(node: AdzeNode<'_>, json: &Value) {
         json["range"]["end_point"]["column"].as_u64(),
         Some(node.point_range().end.column as u64)
     );
+    let identity = node.identity();
+    let leaf_text = (node.child_count() == 0).then(|| node.utf8_text().unwrap());
+    let id = node.node_id();
+    for (key, expected) in [
+        (
+            "alias_symbol_id",
+            json!(identity.alias_symbol_id().map(|id| id.0)),
+        ),
+        ("has_alias", json!(identity.has_alias())),
+        ("visible_is_named", json!(identity.visible_is_named())),
+        ("grammar_is_named", json!(identity.grammar_is_named())),
+        ("text", json!(leaf_text)),
+    ] {
+        assert_eq!(json.get(key), Some(&expected), "JSON {key} on {id:?}");
+    }
+    let flags = node.flags();
+    assert_eq!(json["flags"]["visible"], flags.is_visible());
+    assert_eq!(
+        json["flags"]["terminal"],
+        flags.is_terminal(),
+        "JSON terminal on {id:?}"
+    );
+    assert_eq!(json["flags"]["supertype"], flags.is_supertype());
     assert_eq!(json["flags"]["named"].as_bool(), Some(node.is_named()));
     assert_eq!(json["flags"]["extra"].as_bool(), Some(node.is_extra()));
     assert_eq!(json["flags"]["error"].as_bool(), Some(node.is_error()));
@@ -225,10 +393,10 @@ fn assert_json_node_matches_document(node: AdzeNode<'_>, json: &Value) {
             .child_edge(child_index)
             .expect("native document edge should resolve");
         assert_eq!(json_edge["child_index"].as_u64(), Some(child_index as u64));
-        assert_eq!(json_edge["field_name"].as_str(), edge.field_name());
+        assert_eq!(json_edge.get("field_name"), Some(&json!(edge.field_name())));
         assert_eq!(
-            json_edge["field_id"].as_u64(),
-            edge.field_id().map(|field_id| field_id.get() as u64)
+            json_edge.get("field_id"),
+            Some(&json!(edge.field_id().map(|id| id.get())))
         );
         assert_json_node_matches_document(
             edge.child().expect("native edge child should resolve"),
@@ -249,7 +417,20 @@ fn assert_ts_node_matches_document(
     );
     assert_eq!(ts_node.kind_id(), document_node.kind_id().0);
     assert_eq!(ts_node.grammar_id(), document_node.grammar_id().0);
-    assert_eq!(ts_node.byte_range(), document_node.byte_range());
+    assert_eq!(
+        ts_node.start_byte()..ts_node.end_byte(),
+        document_node.byte_range(),
+        "ts-compat endpoints for {:?} at {:?}",
+        document_node.kind_name(),
+        document_node.node_id()
+    );
+    assert_eq!(
+        ts_node.byte_range(),
+        document_node.byte_range(),
+        "ts-compat byte range for {:?} at {:?}",
+        document_node.kind_name(),
+        document_node.node_id()
+    );
     assert_eq!(
         ts_node
             .utf8_text(source)
@@ -307,6 +488,10 @@ fn assert_ts_node_matches_document(
         let ts_child = ts_node
             .child(child_index)
             .expect("Tree-sitter projection child should resolve");
+        assert_eq!(
+            ts_child.field_name(),
+            document_node.field_name_for_child(child_index)
+        );
         assert_ts_node_matches_document(document_child, ts_child, source);
     }
 }
@@ -349,15 +534,12 @@ fn glr_ambiguous_expr_parse_document_ast_and_json_agree() {
 
     let json = document.to_json_value();
     assert_eq!(json["schema"].as_str(), Some(ADZE_DOCUMENT_JSON_SCHEMA));
-    let json_ambiguities = json["ambiguities"]
-        .as_array()
-        .expect("document JSON should serialize ambiguity summaries");
+    facts::EXPRESSION.check(source, &document, &json, grammar::language());
+    let add = |a, b| Expr::Binary(Box::new(a), "+".into(), Box::new(b));
     assert_eq!(
-        json_ambiguities.len(),
-        document.ambiguities().len(),
-        "JSON ambiguity summaries should match native document facts"
+        selected,
+        add(Expr::Number(1), add(Expr::Number(2), Expr::Number(3)))
     );
-    assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
 }
 
 #[cfg(feature = "glr")]
@@ -373,11 +555,13 @@ fn glr_reduce_reduce_document_ambiguity_matches_json() {
     );
 
     let json = document.to_json_value();
-    let json_ambiguities = json["ambiguities"]
-        .as_array()
-        .expect("reduce/reduce ambiguity should serialize to JSON");
-    assert_eq!(json_ambiguities.len(), document.ambiguities().len());
-    assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
+    let selected = grammar::parse(source).unwrap();
+    assert!(matches!(selected, grammar::Choice::FromA(_)));
+    assert_eq!(document.ast::<grammar::Choice>().unwrap(), selected);
+    facts::REDUCE_REDUCE.check(source, &document, &json, grammar::language());
+    let again = grammar::parse_document(source).unwrap();
+    assert_eq!(again.ambiguities(), document.ambiguities());
+    assert_eq!(again.ast::<grammar::Choice>().unwrap(), selected);
 }
 
 #[cfg(feature = "glr")]
@@ -411,53 +595,29 @@ fn glr_ambiguous_expr_recovered_input_diagnostic_json_agrees() {
 
     let source = "1 + @";
     let document =
-        grammar::parse_document(source).expect("bad input should return a recovered document");
+        grammar::parse_document(source).expect("invalid token should retain a diagnostic document");
     let json = document.to_json_value();
 
-    assert!(document.tree().has_errors());
-    assert!(!document.diagnostics().is_empty());
-    assert_eq!(
-        json["diagnostics"].as_array().map(Vec::len),
-        Some(document.diagnostics().len())
-    );
-    assert!(
-        document.ambiguities().is_empty(),
-        "error documents should not claim ambiguity summaries"
-    );
-    assert!(
-        json["ambiguities"].as_array().is_some_and(Vec::is_empty),
-        "error document JSON should not serialize ambiguity summaries"
-    );
+    facts::INVALID.check(source, &document, &json, grammar::language());
+    assert_eq!(grammar::parse(source).unwrap_err()[0].byte_span(), 4..5);
+    assert!(document.ast::<grammar::Expr>().is_err());
 }
 
-/// GLR generated grammars may not yet preserve every Tree-sitter metadata bit
-/// (e.g. `is_named`) through decode-only `Language` tables; prove the selected-tree
-/// subset: kind, span, text, and error facts agree.
 #[cfg(feature = "glr")]
 fn assert_glr_ts_compat_selected_tree_matches_document(
     document: &adze::document::AdzeDocument,
     ts_tree: &Tree,
     source: &str,
 ) {
-    let doc_root = document.tree().root();
-    let ts_root = ts_tree.root_node();
-    let bytes = source.as_bytes();
-
-    assert_eq!(ts_root.kind(), doc_root.kind_name().unwrap_or(""));
-    assert_eq!(ts_root.start_byte(), doc_root.byte_range().start);
-    assert_eq!(ts_root.end_byte(), doc_root.byte_range().end);
-    assert_eq!(
-        ts_root
-            .utf8_text(bytes)
-            .expect("ts-compat text should be UTF-8"),
-        doc_root.utf8_text().expect("document text should be UTF-8")
-    );
     assert_eq!(ts_tree.error_count(), document.metadata().error_count);
-    assert_eq!(ts_root.has_error(), doc_root.has_error());
+    assert_ts_node_matches_document(
+        document.tree().root(),
+        ts_tree.root_node(),
+        source.as_bytes(),
+    );
     assert!(
-        !ts_root.to_sexp().contains("MISSING"),
-        "GLR ts-compat projection should not produce a MISSING root for {source:?}: {}",
-        ts_root.to_sexp()
+        !ts_tree.root_node().to_sexp().contains("MISSING"),
+        "clean GLR input {source:?}"
     );
 }
 
@@ -469,7 +629,7 @@ fn assert_glr_ts_compat_selected_tree_matches_document(
 #[cfg(feature = "glr")]
 #[test]
 fn glr_dangling_else_parse_document_ast_and_json_agree() {
-    use adze_example::dangling_else::grammar::{self, Statement};
+    use adze_example::dangling_else::grammar::{self, Expr, Statement};
 
     let source = "if a then if b then other else other";
     let selected = grammar::parse(source).expect("dangling-else GLR parse should succeed");
@@ -479,6 +639,13 @@ fn glr_dangling_else_parse_document_ast_and_json_agree() {
         .ast()
         .expect("document-backed AST should agree with parse()");
     assert_eq!(document_ast, selected);
+    let variable = |name: &str| Box::new(Expr::Var(name.into()));
+    let other = || Box::new(Statement::Other(()));
+    let inner = Statement::IfThenElse((), variable("b"), (), other(), (), other());
+    assert_eq!(
+        selected,
+        Statement::IfThen((), variable("a"), (), Box::new(inner))
+    );
     assert!(
         document.diagnostics().is_empty(),
         "dangling-else clean input should not emit diagnostics"
@@ -490,16 +657,7 @@ fn glr_dangling_else_parse_document_ast_and_json_agree() {
 
     let json = document.to_json_value();
     assert_eq!(json["schema"].as_str(), Some(ADZE_DOCUMENT_JSON_SCHEMA));
-    let json_ambiguities = json["ambiguities"]
-        .as_array()
-        .expect("dangling-else JSON should serialize ambiguity summaries");
-    assert_eq!(
-        json_ambiguities.len(),
-        document.ambiguities().len(),
-        "JSON ambiguity summaries should match native document facts"
-    );
-    assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
-    assert_dangling_else_ambiguity_json_matches_native(&document, &json);
+    facts::NEAREST_ELSE.check(source, &document, &json, grammar::language());
 
     // Clean-after-failure: a truncated input produces an error document,
     // and parsing the clean source afterwards reproduces the same facts.
@@ -517,138 +675,9 @@ fn glr_dangling_else_parse_document_ast_and_json_agree() {
     assert_eq!(reparsed.to_json_value(), json);
 }
 
-/// Complete alternative identity for the dangling-else ambiguity: every
-/// serialized alternative field must equal the native summary, and the
-/// native facts themselves are pinned to independently expected values.
-/// The two alternatives share root, span, precedence, cost and node count,
-/// so they are distinguished structurally (nearest- versus outer-else) in
-/// `glr_ambiguity_parity_probe`; here `selected` must be the canonical
-/// index of that nearest-else alternative, not merely an in-range index.
-fn assert_dangling_else_ambiguity_json_matches_native(
-    document: &adze::document::AdzeDocument,
-    json: &Value,
-) {
-    assert_eq!(document.ambiguities().len(), 1);
-    let ambiguity = &document.ambiguities()[0];
-    assert_eq!(ambiguity.span, 0..36);
-    assert_eq!(
-        format!("{:?}", ambiguity.selection_reason),
-        "StableStructuralTieBreak"
-    );
-    assert_eq!(ambiguity.selected, Some(0));
-    assert_eq!(ambiguity.alternatives.len(), 2);
-
-    // `root_symbol` is the GLR table symbol of the alternative root, a
-    // different identity domain from the document node's grammar id; for
-    // this generated grammar both alternatives root at symbol 13.
-    for (position, alternative) in ambiguity.alternatives.iter().enumerate() {
-        assert_eq!(alternative.index, position);
-        assert_eq!(alternative.root_symbol.0, 13);
-        assert_eq!(alternative.span, 0..36);
-        assert_eq!(alternative.dynamic_precedence, 0);
-        assert!(!alternative.in_error);
-        assert_eq!(alternative.cost, 0);
-        assert_eq!(alternative.node_count, 15);
-    }
-
-    let json_ambiguity = &json["ambiguities"][0];
-    assert_eq!(json_ambiguity["span"]["start_byte"].as_u64(), Some(0));
-    assert_eq!(json_ambiguity["span"]["end_byte"].as_u64(), Some(36));
-    assert_eq!(
-        json_ambiguity["selection_reason"].as_str(),
-        Some("StableStructuralTieBreak")
-    );
-    assert_eq!(json_ambiguity["selected"].as_u64(), Some(0));
-    let json_alternatives = json_ambiguity["alternatives"]
-        .as_array()
-        .expect("ambiguity JSON should serialize alternatives");
-    assert_eq!(json_alternatives.len(), ambiguity.alternatives.len());
-    for (native, projected) in ambiguity.alternatives.iter().zip(json_alternatives) {
-        assert_eq!(projected["index"].as_u64(), Some(native.index as u64));
-        assert_eq!(
-            projected["root_symbol"].as_u64(),
-            Some(u64::from(native.root_symbol.0))
-        );
-        assert_eq!(
-            projected["span"]["start_byte"].as_u64(),
-            Some(native.span.start as u64)
-        );
-        assert_eq!(
-            projected["span"]["end_byte"].as_u64(),
-            Some(native.span.end as u64)
-        );
-        assert_eq!(
-            projected["dynamic_precedence"].as_i64(),
-            Some(i64::from(native.dynamic_precedence))
-        );
-        assert_eq!(projected["in_error"].as_bool(), Some(native.in_error));
-        assert_eq!(projected["cost"].as_u64(), Some(native.cost as u64));
-        assert_eq!(
-            projected["node_count"].as_u64(),
-            Some(native.node_count as u64)
-        );
-    }
-}
-
-/// Recursive selected-tree subset for generated GLR grammars: kind, grammar
-/// name, byte/point ranges, text, error/missing/has-error flags, child
-/// order and field names must agree at every node. (`is_named` is excluded:
-/// generated tables do not preserve that bit through the ts-compat adapter,
-/// as noted on `assert_glr_ts_compat_selected_tree_matches_document`.)
-fn assert_ts_node_matches_document_recursive(
-    document_node: AdzeNode<'_>,
-    ts_node: TsNode<'_>,
-    source: &[u8],
-) {
-    assert_eq!(ts_node.kind(), document_node.kind_name().unwrap_or(""));
-    assert_eq!(
-        ts_node.grammar_name(),
-        document_node.grammar_name().unwrap_or("")
-    );
-    assert_eq!(ts_node.byte_range(), document_node.byte_range());
-    assert_eq!(
-        ts_node.start_position().row,
-        document_node.point_range().start.row
-    );
-    assert_eq!(
-        ts_node.start_position().column,
-        document_node.point_range().start.column
-    );
-    assert_eq!(
-        ts_node.end_position().row,
-        document_node.point_range().end.row
-    );
-    assert_eq!(
-        ts_node.end_position().column,
-        document_node.point_range().end.column
-    );
-    assert_eq!(
-        ts_node
-            .utf8_text(source)
-            .expect("ts-compat text should be UTF-8"),
-        document_node
-            .utf8_text()
-            .expect("document text should be UTF-8")
-    );
-    assert_eq!(ts_node.is_error(), document_node.is_error());
-    assert_eq!(ts_node.is_missing(), document_node.is_missing());
-    assert_eq!(ts_node.has_error(), document_node.has_error());
-    assert_eq!(ts_node.child_count(), document_node.child_count());
-    for child_index in 0..document_node.child_count() {
-        assert_eq!(
-            ts_node.field_name_for_child(child_index),
-            document_node.field_name_for_child(child_index)
-        );
-        let document_child = document_node
-            .child(child_index)
-            .expect("document child should resolve");
-        let ts_child = ts_node
-            .child(child_index)
-            .expect("ts-compat child should resolve");
-        assert_ts_node_matches_document_recursive(document_child, ts_child, source);
-    }
-}
-
+// The separate glr_ambiguity_parity_probe verifies the nearest-else
+// alternative structurally. Here the full selected tree and the canonical
+// index of that alternative must agree across the public projections.
 #[cfg(feature = "glr")]
 #[test]
 fn glr_dangling_else_tree_sitter_projection_matches_document_recursively() {
@@ -664,11 +693,6 @@ fn glr_dangling_else_tree_sitter_projection_matches_document_recursively() {
     let ts_tree = Tree::from_document(Arc::clone(&lang), &document);
 
     assert_glr_ts_compat_selected_tree_matches_document(&document, &ts_tree, source);
-    assert_ts_node_matches_document_recursive(
-        document.tree().root(),
-        ts_tree.root_node(),
-        source.as_bytes(),
-    );
     // to_sexp renders named nodes only (the established ts-compat
     // convention); anonymous keywords and leaves are proved node-by-node
     // by the recursive match above, not by this string.
@@ -677,11 +701,13 @@ fn glr_dangling_else_tree_sitter_projection_matches_document_recursively() {
         "(source_file (Statement (Expr (/[a-z]+/)) (Statement (Expr (/[a-z]+/)) (Statement) (Statement))))",
         "ts-compat should project the nearest-else selected tree recursively"
     );
-    assert_dangling_else_ambiguity_json_matches_native(&document, &document.to_json_value());
+    facts::NEAREST_ELSE.assert_result(&document, &document.to_json_value());
 }
 
+#[cfg(feature = "glr")]
 const DANGLING_ELSE_CHILD_ENV: &str = "ADZE_1031_DANGLING_ELSE_CHILD";
 
+#[cfg(feature = "glr")]
 fn dangling_else_projection_digest() -> String {
     use adze_example::dangling_else::grammar::{self, Statement};
 
@@ -757,7 +783,7 @@ fn glr_dangling_else_separate_processes_agree_on_projection() {
 #[cfg(feature = "glr")]
 #[test]
 fn glr_streaming_lex_modes_parse_document_ast_and_json_agree() {
-    use adze_example::streaming_lex_modes::grammar::{self, Document};
+    use adze_example::streaming_lex_modes::grammar::{self, Document, Expr};
 
     let source = "1+2\n";
     let selected = grammar::parse(source).expect("streaming_lex_modes GLR parse should succeed");
@@ -767,6 +793,9 @@ fn glr_streaming_lex_modes_parse_document_ast_and_json_agree() {
         .ast()
         .expect("document-backed AST should agree with parse()");
     assert_eq!(document_ast, selected);
+    let number = |n| Box::new(Expr::Number(n));
+    let sum = Expr::Binary(number(1), "+".into(), number(2));
+    assert_eq!(selected, Document::Line(Box::new(sum), ()));
     assert!(
         document.diagnostics().is_empty(),
         "streaming_lex_modes clean input should not emit diagnostics"
@@ -778,7 +807,57 @@ fn glr_streaming_lex_modes_parse_document_ast_and_json_agree() {
 
     let json = document.to_json_value();
     assert_eq!(json["schema"].as_str(), Some(ADZE_DOCUMENT_JSON_SCHEMA));
-    assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
+    facts::STREAMING_NEWLINE.check(source, &document, &json, grammar::language());
+}
+
+// The generated converter counter is process-global. Both tests using that
+// grammar must own it from reset through the last assertion.
+#[cfg(feature = "glr")]
+static CONVERTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "glr")]
+#[test]
+fn complete_streaming_syntax_converts_once_per_projection() {
+    use adze_example::native_failure_facts_1030::{
+        NATIVE_FAILURE_FACTS_1030_CALLS as calls, grammar,
+    };
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let _guard = CONVERTER.lock().unwrap();
+    calls.store(0, SeqCst);
+    let source = "2147483648"; // i32::MAX + 1 is valid syntax.
+    let document = grammar::parse_document(source).unwrap();
+    facts::OVERFLOW.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
+    );
+    assert_eq!(calls.load(SeqCst), 0);
+    let parsed = grammar::parse(source).unwrap_err();
+    assert_eq!(calls.swap(0, SeqCst), 1);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].byte_span(), 0..10);
+    assert!(matches!(
+        parsed[0].reason,
+        adze::errors::ParseErrorReason::ConversionFailed(_)
+    ));
+    let extracted = document.ast::<grammar::Expr>().unwrap_err();
+    assert_eq!(calls.swap(0, SeqCst), 1);
+    let expr = document.tree().root().child(0).unwrap();
+    let targeted = document
+        .ast_from_node::<grammar::Expr>(expr.node_id())
+        .unwrap_err();
+    assert_eq!(calls.load(SeqCst), 1);
+    for errors in [extracted, targeted] {
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 0..10);
+        assert!(matches!(
+            errors[0].reason,
+            adze::errors::ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(errors[0].to_string(), parsed[0].to_string());
+    }
 }
 
 /// #898/#870: real generated streaming-GLR EOF recovery must agree across
@@ -794,8 +873,7 @@ fn glr_streaming_recovered_eof_projections_agree() {
     use adze_example::native_failure_facts_1030::grammar::{self, Expr};
     use std::sync::atomic::Ordering;
 
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().unwrap();
+    let _guard = CONVERTER.lock().unwrap();
     NATIVE_FAILURE_FACTS_1030_CALLS.store(0, Ordering::SeqCst);
 
     let source = "7 +";
@@ -805,67 +883,22 @@ fn glr_streaming_recovered_eof_projections_agree() {
     assert_eq!(parse_errors[0].expected, vec!["number".to_string()]);
 
     let document = grammar::parse_document(source).expect("document keeps recovery facts");
-    assert_eq!(document.outcome(), adze::document::ParseOutcome::Recovered);
-    assert_eq!(document.metadata().error_count, 1);
-    assert!(document.tree().has_errors());
-    assert!(document.tree().root().has_error());
-    assert_eq!(document.diagnostics().len(), 1);
-    let diagnostic = &document.diagnostics()[0];
-    assert_eq!(diagnostic.byte_span(), 3..3);
-    assert_eq!(diagnostic.expected, vec!["number".to_string()]);
-    assert_eq!(
-        diagnostic.byte_span(),
-        parse_errors[0].byte_span(),
-        "document and parse() must agree on the EOF failure span"
-    );
-    // A missing/error node at EOF is the native recovery fact behind the outcome.
-    let mut missing_at_eof = false;
-    for index in 0..document.tree().node_count() {
-        let node = document
-            .tree()
-            .node(adze::document::NodeId::new(index))
-            .expect("node id from node_count must resolve");
-        if node.is_missing() && node.byte_range() == (3..3) {
-            missing_at_eof = true;
-            assert!(
-                node.is_error(),
-                "missing EOF node must also be error: {node:?}"
-            );
-        }
+    let json = document.to_json_value();
+    facts::STREAMING_EOF.check(source, &document, &json, grammar::language());
+    for errors in [
+        document.ast::<Expr>().unwrap_err(),
+        document
+            .ast_from_node::<Expr>(document.tree().root().node_id())
+            .unwrap_err(),
+    ] {
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), parse_errors[0].byte_span());
+        assert_eq!(errors[0].expected, parse_errors[0].expected);
     }
-    assert!(
-        missing_at_eof,
-        "recovered tree must retain a missing node at EOF"
-    );
-
-    let ast_errors = document
-        .ast::<Expr>()
-        .expect_err("recovered document must reject typed extraction");
-    assert_eq!(ast_errors[0].byte_span(), parse_errors[0].byte_span());
     assert_eq!(
         NATIVE_FAILURE_FACTS_1030_CALLS.load(Ordering::SeqCst),
         0,
         "recovered extraction must reject before any converter runs"
-    );
-
-    let json = document.to_json_value();
-    assert_eq!(json["metadata"]["outcome"].as_str(), Some("recovered"));
-    assert_eq!(json["metadata"]["error_count"].as_u64(), Some(1));
-    assert_json_node_matches_document(document.tree().root(), &json["tree"]["root"]);
-    assert!(
-        json["ambiguities"].as_array().is_some_and(Vec::is_empty),
-        "recovered EOF document must not claim ambiguities"
-    );
-
-    let lang = Arc::new(Language::from_ts_language(
-        "native_failure_facts_1030",
-        grammar::language(),
-    ));
-    let ts_tree = Tree::from_document(Arc::clone(&lang), &document);
-    assert_ts_node_matches_document(
-        document.tree().root(),
-        ts_tree.root_node(),
-        source.as_bytes(),
     );
 }
 

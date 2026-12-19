@@ -217,12 +217,33 @@ mod tests {
                 diagnostic.message
             );
 
+            // The structured message retains the offending token. The terminal
+            // heading must show CR and LF visibly, on a single line.
             let rendered = diagnostic.display_with_source(case.source).to_string();
+            let heading = rendered.lines().next().expect("diagnostic heading");
+            let visible = diagnostic.message.replace('\r', r"\r").replace('\n', r"\n");
             assert!(
-                rendered.contains(&diagnostic.message),
-                "{} source-rendered diagnostic should include the diagnostic message",
+                !visible.is_empty() && heading.starts_with(&visible),
+                "{} expected {visible:?} in the heading, got {rendered:?}",
                 case.label
             );
+        }
+    }
+
+    #[test]
+    fn external_newline_tokens_keep_raw_bytes_and_one_visible_heading() {
+        for (source, raw, visible) in [("if 1:\n@", "\n", r"\n"), ("if 1:\r\n@", "\r", r"\r")] {
+            let document = super::grammar::parse_document(source).expect("diagnostic document");
+            let first = document.diagnostics().first().expect("newline diagnostic");
+            assert_eq!(first.byte_span(), 5..6);
+            assert_eq!(first.found.as_deref(), Some(raw));
+            assert!(first.message.starts_with(raw));
+
+            let rendered = first.display_with_source(source).to_string();
+            let (heading, excerpt) = rendered.split_once('\n').expect("source excerpt");
+            assert!(heading.starts_with(visible), "{rendered:?}");
+            assert!(heading.contains("bytes 5..6"), "{rendered:?}");
+            assert_eq!(excerpt, "if 1:\n     ^");
         }
     }
 }

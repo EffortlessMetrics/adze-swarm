@@ -1,0 +1,2 @@
+# Replay compares the original bytes, including LF inside whitespace-only input.
+corpus_1071/* -text

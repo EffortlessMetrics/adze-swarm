@@ -18,6 +18,12 @@ only for a genuinely missing decision. Report the findings and evidence.
    issue, accepted spec or ADR, diff, current review threads and prior findings.
    Pin the repository, base, exact source head H and any uncommitted delta.
    Identify the affected caller and which files or interfaces other work owns.
+   For a [behavior slice](../../../docs/reference/SPEC_SYSTEM.md#scope-a-change-with-an-implementation-slice),
+   which requirement and generation does it implement? Run
+   `scripts/spec-system.sh explain '<qualified-id>'`. Compare the returned
+   paths to the diff. Does a second change own or share an affected path?
+   Which combined test would reveal a conflict? What still lacks execution
+   evidence even if the graph is clean?
 2. **What would that caller observe before and after?** Give a small input,
    expected output and a nearby case that must stay unchanged. Derive these
    facts independently of the implementation, snapshots and PR description.
@@ -75,6 +81,10 @@ Return here with the observation. Neither guide starts a new review.
   fail for the right reason? Check actual test IDs, features, filters,
   selected/executed/ignored counts and process exit. Look for disconnected
   modules, weakened assertions, changed snapshots and hidden retries.
+- Which parts of another accepted change share this path? Compare the
+  [combined result](../../../docs/reference/verification.md#review-combined-changes)
+  to each parent. For example, if both inserted a Windows command, try
+  dropping each one separately. Does the corresponding guard fail?
 - For a landing review, which event, App, subject and latest attempt produced
   each required result? Did the actual group include H under still-valid
   authorization? Follow [the operating model](../../../docs/reference/adze-swarm-operating-model.md)

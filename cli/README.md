@@ -52,6 +52,16 @@ adze build . --output path/to/artifacts
 ### Inspecting a project
 
 Run `adze doctor --path <directory-or-Cargo.toml>` to check local setup.
+The project row shows the selected package name when it contains up to 64
+ASCII letters, digits, hyphens or underscores. Other names and full paths
+are omitted. Select a member package when the workspace root has no package.
+
+A fresh starter has no `Cargo.lock` until Cargo resolves its dependencies.
+In a new starter, run `cargo generate-lockfile` or the first `cargo test`.
+Then run `adze doctor --path .` there, or repeat your original command
+from the original directory. These separate Cargo commands can access the
+network. Restore a tracked lockfile if one is missing.
+
 On Linux and Windows, the CLI runs the Rust and Cargo version probes in
 the selected project with toolchain auto-install disabled. Each probe
 has a five-second limit and bounded output. Doctor checks compiler
@@ -64,7 +74,8 @@ produce an incomplete check.
 Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including
 the matching Adze runtime and build tool. It recognizes standalone
-projects and explicit workspace members, and checks the starter's
+projects and simple literal workspace members like `calc` and `./calc`.
+It checks the starter's
 `default` → `pure-rust` → `adze/pure-rust` forwarding. For local path
 dependencies it also reads the `adze` and `adze-tool` manifests to check
 that they declare the requested features. More complex layouts, inherited
@@ -73,10 +84,26 @@ resolution, building or lockfile repair takes place.
 The checks do not establish registry availability, transitive resolution,
 effective compiler flags or parser correctness.
 
+If the features row is incomplete, check aliases in `[features]` and any
+features forwarded to a local `adze` or `adze-tool`. For example, using
+`dep:helper` anywhere in a manifest removes Cargo's automatic `helper`
+feature for that optional dependency. To keep `helper` available to other
+features, define `helper = ["dep:helper"]` in the same `[features]` table.
+Doctor checks local names and references. A feature name can start with
+`_`, an ASCII digit or a character allowed at the start of a Unicode
+identifier. Later characters can include `.`, `+` and `-`. Cargo resolves
+the full feature graph.
+
 Both output formats use exit code 0 for passed checks, 1 for a known
 setup blocker and 2 for incomplete checks or an internal error. Follow the
 next action on each unsuccessful row. Use `--format json` for the
 `adze.doctor.v1` report.
+
+On Linux, each version probe runs under the same process supervisor as
+`adze parse`. The supervisor needs access to `/proc` and Linux process
+file descriptors. If it has to collect children left by a probe, doctor
+reports an incomplete check. Run `rustc --version` and `cargo --version`
+in the project directory and check any wrappers on your PATH.
 
 ### Generating parsers
 
@@ -90,7 +117,28 @@ target resolves against the caller's working directory, while the default
 output always belongs to the selected project. Missing or invalid input,
 a project with no grammar, and an unwritable output are reported as
 errors rather than panics. `adze build --watch` uses the same initial
-build and keeps watching after a later rebuild error.
+build and keeps watching after a later rebuild error. It watches Rust
+files under the selected directory or, for a file target, its parent
+directory and subdirectories. Saving a sibling module or replacing a
+source file triggers a rebuild. Reading source and writing generated
+parser modules leave the watcher idle.
+
+### Documenting a grammar
+
+Put `///` comments on the grammar module, types and fields. In a starter
+project, use either command to read them as Markdown.
+
+```bash
+adze doc src/grammar.rs
+adze doc src/lib.rs --output docs/grammar.md
+```
+
+The first command prints Markdown to stdout. The second follows the
+modules in `src/lib.rs` and creates the `docs` directory if needed. Use a
+separate file for the output. Invalid or missing modules stop generation
+before the command replaces existing documentation.
+
+### Parsing input
 
 Static `adze parse` output is still advisory. The default `tree`, `json`,
 `sexp`, `dot`, and document projection modes compile a temporary
@@ -210,6 +258,17 @@ console or installed-package proof.
 Static parsing currently builds a temporary runner through Cargo on every
 invocation. Changing the input always parses fresh. Progress messages go to
 stderr; document output owns stdout.
+
+If the temporary parser fails to build, check the reported grammar file
+with `adze check src/grammar.rs`. For example, an undefined operand in
+the starter's addition rule should name both the missing symbol and
+`Expr_Add`. Correct the type in `src/grammar.rs` and repeat the parse.
+
+A missing package in offline mode needs a different fix. Cargo resolves
+the temporary parser separately from the starter. Include `adze` with the
+`serialization` and `glr` features, `adze-tool` as a build dependency and
+`serde_json` with `raw_value` when preparing your cache or vendor directory.
+A successful `cargo test` in the starter only covers its own dependencies.
 
 Direct cached-executable reuse is disabled while issue #1067 establishes
 complete build-input custody. The generated runner currently depends on

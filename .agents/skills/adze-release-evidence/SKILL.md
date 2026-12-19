@@ -30,6 +30,13 @@ immediate digest and test that the expected predicate rejects the contradiction.
 Check that the reader still accepts the unmodified original. Keep the receipt
 and raw outputs intact.
 
+**Would a partial journey pass?** Check the complete error stream and
+natural exit for each expected rejection. Remove the second diagnostic,
+append an unrelated failure or restore stale output on a copy. Would the
+reader notice? Then compare the live result with a fresh read of the saved
+files and the exported workflow artifact. Check each reader separately.
+See [install checks](../../../docs/reference/verification.md#check-an-install-receipt).
+
 **What remains unproved?** Report the terminal status of each command,
 the individual predicate verdicts and the aggregate for that candidate.
 Keep Linux and Windows observations separate. Return missing evidence and

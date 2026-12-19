@@ -1843,7 +1843,8 @@ pub mod errors {
 
     /// One-indexed source position for a parse diagnostic.
     ///
-    /// The column is byte-oriented so it matches the parser's byte offsets.
+    /// Columns count bytes. Only LF starts a new line, matching document
+    /// points. A lone CR occupies one byte on the current line.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct SourcePosition {
         /// Byte offset in the original source.
@@ -1859,11 +1860,11 @@ pub mod errors {
         #[must_use]
         pub fn from_byte_offset(source: &[u8], byte: usize) -> Self {
             let byte = byte.min(source.len());
-            let line_col = crate::linecol::LineCol::at_position(source, byte);
+            let (row, column) = crate::linecol::document_point_at(source, byte);
             Self {
                 byte,
-                line: line_col.line + 1,
-                column: line_col.column(byte) + 1,
+                line: row + 1,
+                column: column + 1,
             }
         }
     }
@@ -1968,25 +1969,26 @@ pub mod errors {
         }
     }
 
-    impl std::fmt::Display for ParseError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl ParseError {
+        pub(crate) fn write_summary(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             let reason = self.reason.to_string();
+            f.write_str(&reason)?;
             if matches!(
                 self.reason,
                 ParseErrorReason::UnexpectedToken(_) | ParseErrorReason::UnexpectedEof
             ) && !self.expected.is_empty()
                 && !reason.contains("expected one of:")
             {
-                write!(
-                    f,
-                    "{reason}, expected one of: {} at bytes {}..{}",
-                    self.expected.join(", "),
-                    self.start,
-                    self.end
-                )
-            } else {
-                write!(f, "{reason} at bytes {}..{}", self.start, self.end)
+                write!(f, ", expected one of: {}", self.expected.join(", "))?;
             }
+            Ok(())
+        }
+    }
+
+    impl std::fmt::Display for ParseError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.write_summary(f)?;
+            write!(f, " at bytes {}..{}", self.start, self.end)
         }
     }
 

@@ -1,55 +1,25 @@
-//! Gate B4 matrix (step 1 + first rows): independent Adze-vs-upstream
-//! parse+query differential beyond the pilot's single-entry source.
+//! Independent Adze and upstream Tree-sitter parses and queries (#861, #870).
 //!
-//! Each row parses the SAME source independently with generated Adze
-//! (`adze_example::json_like`) and upstream tree-sitter (`tree-sitter-json`),
-//! asserts hard-coded expected facts on EACH side first (no oracle-merging),
-//! then compares normalized `(capture name, byte range, source text)` receipts
-//! from the existing document query matcher (`matches_document`) against
-//! upstream `tree_sitter::Query` captures. Node-kind spellings (`Entry` vs
-//! `pair`) intentionally differ and are NOT equated here.
+//! Generated `json_like` and `tree-sitter-json` parse the same input. Each
+//! selected tree has its own expected facts. Compare capture names, byte
+//! ranges and text across grammars whose kind names differ (`Entry`, `pair`).
+//! The matrix covers empty and repeated entries, whitespace and trailing
+//! extras (#1463), UTF-8, predicates, and root and range selection.
 //!
-//! Rows in this file (one focused test per row):
-//! - empty object `{}`: zero entries on both sides, zero captures;
-//! - multi-entry object `{"a": 1, "b": 2}`: two entries/pairs in source
-//!   order with agreeing normalized captures;
-//! - repeats: the same multi-entry source yields one single-capture match
-//!   per repeated entry/pair, in source order, on both sides;
-//! - significant whitespace/extras: newlines, indentation, and multi-space
-//!   gaps around tokens still select the same entry texts on both sides;
-//! - trailing extra before the closing delimiter: the last semantic
-//!   entry/pair ends at its own text (`16..22`) while the newline remains an
-//!   extra beside it (`22..23`) instead of extending the entry (#1463).
+//! Nested objects remain outside this common grammar subset. The Adze
+//! example accepts only decimal digits as values. Its recovery on a nested
+//! object is checked separately from upstream's successful parse.
 //!
-//! Documented gaps (no agreeing differential row possible; recorded here
-//! instead of claimed):
-//! - nested object `{"outer": {"inner": 1}}`: `json_like::Entry::value` is
-//!   `\d+`-only, so generated Adze never parses it cleanly (error recovery
-//!   with diagnostics) while upstream parses a nested pair. The gap test
-//!   locks this boundary instead of claiming agreement. Closing it needs
-//!   grammar/schema work owned outside this lane (canonical schema owners
-//!   #1061/#1165/#1187); this file must NOT add language packs or modify
-//!   grammars, schemas, or the matcher.
-//! - whole-node text predicates: Adze `matches_document` filters
-//!   `(Entry @entry)` by `#eq?` on the composite entry text, but upstream
-//!   `tree-sitter-json` 0.24.8 does NOT filter `(pair) @entry` by `#eq?` or
-//!   `#match?` on the composite pair text (both pairs are returned), while
-//!   the same upstream `#eq?` on a leaf `(string)` capture filters
-//!   correctly. Neither predicate semantics nor the upstream behavior may be
-//!   changed from this lane, so no agreeing predicate row is claimed; the
-//!   repeats row above is the chosen fourth matrix row ("ONE of
-//!   repeats/predicates").
-//!
-//! Explicitly out of scope here (sibling lane owns validated refusal in its
-//! own new file): `compile_query_validated` promotion and absent/mismatched
-//! schema refusal rows. This file only ADDS tests and uses the permissive
-//! `compile_query` over a test-built grammar, exactly like the pilot.
+//! Upstream predicates must be grouped with their target, as in
+//! `((pair) @entry (#eq? @entry "…"))`. The ungrouped form declares two
+//! patterns and leaves the first unfiltered. Adze attaches a following
+//! predicate to the preceding pattern without that outer group.
 
 #![cfg(all(feature = "pure-rust", feature = "query", feature = "with-grammars"))]
 
 use adze::document::{AdzeDocument, ParseOutcome};
+use adze::query::compile_query_for_document;
 use adze::query::matcher_v2::QueryMatcher;
-use adze_ir::Grammar;
 use tree_sitter::StreamingIterator;
 use tree_sitter_json as ts_json;
 use tree_sitter_runtime_standard as tree_sitter;
@@ -87,20 +57,6 @@ fn receipt(
         end_byte,
         text: text.into(),
     }
-}
-
-/// Query grammar over the document's own language facts. Only names used by
-/// the matrix queries are ever resolved, so generated leaf spellings that
-/// are not valid query identifiers are never looked up.
-fn matrix_query_grammar(document: &AdzeDocument) -> Grammar {
-    let mut grammar = Grammar::new("json_like_matrix_query".to_string());
-    for symbol in document.language().symbols() {
-        grammar
-            .rule_names
-            .insert(symbol.symbol_id(), symbol.name().to_string());
-        grammar.rules.entry(symbol.symbol_id()).or_default();
-    }
-    grammar
 }
 
 /// All `Entry` node ids in pre-order (source order for this grammar).
@@ -184,12 +140,13 @@ fn upstream_parse(source: &str) -> (tree_sitter::Language, tree_sitter::Tree) {
     (language, tree)
 }
 
-fn adze_captures(document: &AdzeDocument, source: &str, adze_query: &str) -> Vec<CaptureReceipt> {
-    let query = adze::query::compile_query(adze_query, &matrix_query_grammar(document))
-        .expect("matrix Adze query compiles");
-    let matcher = QueryMatcher::new(&query, source, &[]);
-    matcher
+fn adze_captures(document: &AdzeDocument, adze_query: &str) -> Vec<CaptureReceipt> {
+    let query =
+        compile_query_for_document(adze_query, document).expect("matrix Adze query compiles");
+    let source = document.source_text();
+    query
         .matches_document(document)
+        .expect("the selected document has the query's schema")
         .iter()
         .flat_map(|query_match| {
             query_match.captures.iter().map(|capture| {
@@ -217,6 +174,11 @@ fn upstream_captures(
 ) -> Vec<CaptureReceipt> {
     let query = tree_sitter::Query::new(language, upstream_query)
         .expect("supported upstream matrix query compiles");
+    assert_eq!(
+        query.pattern_count(),
+        1,
+        "the predicate must belong to its capture"
+    );
     let capture_names = query.capture_names();
     let mut cursor = tree_sitter::QueryCursor::new();
     let mut out = Vec::new();
@@ -253,7 +215,7 @@ fn matrix_empty_object_has_no_entries_and_no_captures_both_sides() {
     );
 
     // Upstream side: hard-coded facts first.
-    let (_language, tree) = upstream_parse(EMPTY_SOURCE);
+    let (language, tree) = upstream_parse(EMPTY_SOURCE);
     let upstream_root = tree.root_node();
     assert_eq!(upstream_root.kind(), "document");
     assert!(
@@ -264,11 +226,11 @@ fn matrix_empty_object_has_no_entries_and_no_captures_both_sides() {
     // Normalized comparison last.
     let expected: Vec<CaptureReceipt> = Vec::new();
     assert_eq!(
-        adze_captures(&document, EMPTY_SOURCE, "(Entry @entry)"),
+        adze_captures(&document, "(Entry @entry)"),
         expected,
         "Adze selects no entry captures for the empty object"
     );
-    let (language, tree) = upstream_parse(EMPTY_SOURCE);
+
     assert_eq!(
         upstream_captures(&language, &tree, EMPTY_SOURCE, "(pair) @entry"),
         expected,
@@ -304,7 +266,7 @@ fn matrix_multi_entry_object_captures_agree_in_source_order() {
     );
 
     // Upstream side: hard-coded facts first.
-    let (_language, tree) = upstream_parse(MULTI_SOURCE);
+    let (language, tree) = upstream_parse(MULTI_SOURCE);
     let pairs = upstream_pairs_in_order(tree.root_node());
     assert_eq!(pairs.len(), 2, "upstream sees exactly two pairs");
     assert_eq!((pairs[0].start_byte(), pairs[0].end_byte()), (1, 7));
@@ -331,9 +293,9 @@ fn matrix_multi_entry_object_captures_agree_in_source_order() {
         receipt("entry", 1, 7, r#""a": 1"#),
         receipt("entry", 9, 15, r#""b": 2"#),
     ];
-    let adze = adze_captures(&document, MULTI_SOURCE, "(Entry @entry)");
+    let adze = adze_captures(&document, "(Entry @entry)");
     assert_eq!(adze, expected, "Adze selects both entries in source order");
-    let (language, tree) = upstream_parse(MULTI_SOURCE);
+
     let upstream = upstream_captures(&language, &tree, MULTI_SOURCE, "(pair) @entry");
     assert_eq!(
         upstream, expected,
@@ -429,7 +391,7 @@ fn matrix_significant_whitespace_extras_captures_agree() {
     );
 
     // Upstream side: hard-coded facts first.
-    let (_language, tree) = upstream_parse(WS_SOURCE);
+    let (language, tree) = upstream_parse(WS_SOURCE);
     let pairs = upstream_pairs_in_order(tree.root_node());
     assert_eq!(pairs.len(), 2, "upstream sees exactly two pairs");
     assert_eq!((pairs[0].start_byte(), pairs[0].end_byte()), (4, 12));
@@ -440,12 +402,12 @@ fn matrix_significant_whitespace_extras_captures_agree() {
         receipt("entry", 4, 12, "\"a\"  : 1"),
         receipt("entry", 16, 22, "\"b\": 2"),
     ];
-    let adze = adze_captures(&document, WS_SOURCE, "(Entry @entry)");
+    let adze = adze_captures(&document, "(Entry @entry)");
     assert_eq!(
         adze, expected,
         "Adze entry texts are stable under significant whitespace"
     );
-    let (language, tree) = upstream_parse(WS_SOURCE);
+
     let upstream = upstream_captures(&language, &tree, WS_SOURCE, "(pair) @entry");
     assert_eq!(
         upstream, expected,
@@ -550,7 +512,7 @@ fn matrix_trailing_extra_does_not_extend_last_entry_span() {
     }
 
     // Upstream side: hard-coded facts first.
-    let (_language, tree) = upstream_parse(TRAILING_EXTRA_SOURCE);
+    let (language, tree) = upstream_parse(TRAILING_EXTRA_SOURCE);
     let pairs = upstream_pairs_in_order(tree.root_node());
     assert_eq!(pairs.len(), 2, "upstream sees exactly two pairs");
     assert_eq!((pairs[0].start_byte(), pairs[0].end_byte()), (4, 12));
@@ -565,12 +527,12 @@ fn matrix_trailing_extra_does_not_extend_last_entry_span() {
         receipt("entry", 4, 12, "\"a\"  : 1"),
         receipt("entry", 16, 22, "\"b\": 2"),
     ];
-    let adze = adze_captures(&document, TRAILING_EXTRA_SOURCE, "(Entry @entry)");
+    let adze = adze_captures(&document, "(Entry @entry)");
     assert_eq!(
         adze, expected,
         "Adze capture text excludes the trailing extra"
     );
-    let (language, tree) = upstream_parse(TRAILING_EXTRA_SOURCE);
+
     let upstream = upstream_captures(&language, &tree, TRAILING_EXTRA_SOURCE, "(pair) @entry");
     assert_eq!(
         upstream, expected,
@@ -666,9 +628,9 @@ fn matrix_repeated_entries_yield_one_match_each_in_source_order() {
     // repeated `Entry`, each carrying exactly one `entry` capture.
     let document = adze_example::json_like::grammar::parse_document(MULTI_SOURCE)
         .expect("generated Adze parses the multi-entry object");
-    let query = adze::query::compile_query("(Entry @entry)", &matrix_query_grammar(&document))
+    let query = compile_query_for_document("(Entry @entry)", &document)
         .expect("matrix Adze repeats query compiles");
-    let matches = QueryMatcher::new(&query, MULTI_SOURCE, &[]).matches_document(&document);
+    let matches = query.matches_document(&document).unwrap();
     assert_eq!(matches.len(), 2, "one Adze match per repeated Entry");
     let mut adze_per_match = Vec::new();
     for (query_match, range) in matches.iter().zip([1..7_usize, 9..15_usize]) {
@@ -733,4 +695,165 @@ fn matrix_repeated_entries_yield_one_match_each_in_source_order() {
         upstream_per_match, adze_per_match,
         "{UPSTREAM_GRAMMAR} {UPSTREAM_CRATE_VERSION} repeats agree per match"
     );
+}
+const UTF8_SOURCE: &str = "{\n \"é\": 1,\n \"東京\": 22, \"x\": 333\n}";
+
+struct ExpectedPair {
+    range: std::ops::Range<usize>,
+    text: &'static str,
+    key: std::ops::Range<usize>,
+    value: std::ops::Range<usize>,
+}
+
+const PAIRS: [ExpectedPair; 3] = [
+    ExpectedPair {
+        range: 3..10,
+        text: r#""é": 1"#,
+        key: 3..7,
+        value: 9..10,
+    },
+    ExpectedPair {
+        range: 13..25,
+        text: r#""東京": 22"#,
+        key: 13..21,
+        value: 23..25,
+    },
+    ExpectedPair {
+        range: 27..35,
+        text: r#""x": 333"#,
+        key: 27..30,
+        value: 32..35,
+    },
+];
+
+/// Check each selected tree against the byte map before using either in a
+/// query. The grammars agree on key/value edges, even though only upstream
+/// gives the two leaf kinds queryable names.
+fn parsed_utf8() -> (AdzeDocument, tree_sitter::Language, tree_sitter::Tree) {
+    let document = adze_example::json_like::grammar::parse_document(UTF8_SOURCE).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    assert!(document.diagnostics().is_empty());
+    let entries = adze_entries_in_order(&document);
+    assert_eq!(entries.len(), PAIRS.len());
+    for (id, expected) in entries.into_iter().zip(&PAIRS) {
+        let node = document.tree().node(id).unwrap();
+        assert!(node.is_named() && !node.is_extra());
+        assert_eq!(node.grammar_name(), Some("Entry"));
+        assert_eq!(node.byte_range(), expected.range);
+        assert_eq!(
+            document.source_slice(node.byte_range()),
+            Some(expected.text)
+        );
+        for (field, range) in [("key", &expected.key), ("value", &expected.value)] {
+            let child = node.edge_by_field_name(field).unwrap().child().unwrap();
+            assert_eq!(child.field_name(), Some(field));
+            assert_eq!(&child.byte_range(), range);
+        }
+        let extra = node.child(2).unwrap();
+        assert!(extra.is_extra());
+        assert_eq!(document.source_slice(extra.byte_range()), Some(" "));
+    }
+
+    let (language, tree) = upstream_parse(UTF8_SOURCE);
+    let pairs = upstream_pairs_in_order(tree.root_node());
+    assert_eq!(pairs.len(), PAIRS.len());
+    for (pair, expected) in pairs.into_iter().zip(&PAIRS) {
+        assert!(pair.is_named() && !pair.is_extra());
+        assert_eq!(pair.byte_range(), expected.range);
+        assert_eq!(UTF8_SOURCE.get(pair.byte_range()), Some(expected.text));
+        for (field, kind, range) in [
+            ("key", "string", &expected.key),
+            ("value", "number", &expected.value),
+        ] {
+            let child = pair.child_by_field_name(field).unwrap();
+            assert_eq!(child.kind(), kind);
+            assert_eq!(&child.byte_range(), range);
+        }
+    }
+    (document, language, tree)
+}
+
+#[test]
+fn matrix_utf8_whole_entry_predicates_filter_the_same_matches() {
+    let (document, language, tree) = parsed_utf8();
+    let rows: [(&str, &[usize]); 7] = [
+        ("", &[0, 1, 2]),
+        (r#"(#eq? @entry "\"é\": 1")"#, &[0]),
+        (r#"(#eq? @entry "absent")"#, &[]),
+        (r#"(#not-eq? @entry "\"é\": 1")"#, &[1, 2]),
+        (r#"(#match? @entry "^.*22$")"#, &[1]),
+        (r#"(#not-match? @entry "^.*22$")"#, &[0, 2]),
+        (r#"(#any-of? @entry "\"é\": 1" "\"x\": 333")"#, &[0, 2]),
+    ];
+    for (predicate, selected) in rows {
+        let expected: Vec<_> = selected
+            .iter()
+            .map(|&index| {
+                let pair = &PAIRS[index];
+                receipt("entry", pair.range.start, pair.range.end, pair.text)
+            })
+            .collect();
+        let adze = adze_captures(&document, &format!("(Entry) @entry {predicate}"));
+        let upstream = upstream_captures(
+            &language,
+            &tree,
+            UTF8_SOURCE,
+            &format!("((pair) @entry {predicate})"),
+        );
+        assert_eq!(adze, expected, "Adze {predicate}");
+        assert_eq!(upstream, expected, "Tree-sitter {predicate}");
+    }
+}
+
+#[test]
+fn matrix_selected_root_and_byte_range_return_exact_document_local_ids() {
+    let (document, language, tree) = parsed_utf8();
+    let entries = adze_entries_in_order(&document);
+    let pairs = upstream_pairs_in_order(tree.root_node());
+    let query = compile_query_for_document("(Entry) @entry", &document).unwrap();
+    let matcher = QueryMatcher::new(&query, document.source_text(), &[]);
+    let upstream_query = tree_sitter::Query::new(&language, "(pair) @entry").unwrap();
+    assert_eq!(query.capture_names(), ["entry"]);
+    assert_eq!(upstream_query.capture_names(), ["entry"]);
+
+    // 15..16 is inside a multibyte character. The filter operates on bytes
+    // and still returns the complete capture. 11..12 is only a newline.
+    for (selected, bytes, root_only, expected) in [
+        (None, Some(15..16), false, Some(1usize)),
+        (None, Some(11..12), false, None),
+        (None, None, true, None),
+        (Some(1usize), None, true, Some(1)),
+        (Some(1), Some(15..16), false, Some(1)),
+        (Some(1), Some(8..9), false, None),
+    ] {
+        let hits = matcher
+            .matches_document_with_options_checked(
+                &document,
+                selected.map(|i| entries[i]),
+                bytes.as_ref(),
+                root_only,
+            )
+            .unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        cursor.set_max_start_depth(root_only.then_some(0));
+        if let Some(range) = bytes.clone() {
+            cursor.set_byte_range(range);
+        }
+        let root = selected.map_or_else(|| tree.root_node(), |i| pairs[i]);
+        let mut upstream = cursor.matches(&upstream_query, root, UTF8_SOURCE.as_bytes());
+        let context = format!("root {selected:?}, bytes {bytes:?}, root_only {root_only}");
+        if let Some(index) = expected {
+            assert_eq!(hits.len(), 1, "Adze {context}");
+            let capture = &hits[0].captures;
+            assert_eq!(capture.len(), 1);
+            assert_eq!((capture[0].index, capture[0].node_id), (0, entries[index]));
+            let hit = upstream.next().expect(&context);
+            assert_eq!(hit.captures.len(), 1);
+            assert_eq!(hit.captures[0].index, 0);
+            assert_eq!(hit.captures[0].node, pairs[index]);
+        } else {
+            assert!(hits.is_empty(), "Adze {context}");
+        }
+        assert!(upstream.next().is_none(), "Tree-sitter {context}");
+    }
 }

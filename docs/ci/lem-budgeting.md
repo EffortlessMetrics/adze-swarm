@@ -28,18 +28,20 @@ Multipliers live in `policy/ci-lane-whitelist.toml` under `[runner_multipliers]`
 | ordinary | 0–35 | green; preferred default <25 |
 | elevated | 36–75 | warning; reviewer should see why |
 | high | 76–125 | warning, label-ack expected |
-| over ceiling | >125 | fails unless `full-ci` or `ci-budget-override` |
+| over ceiling | >125 | warning by default, optional hard enforcement |
 
 Budget bands live in `policy/ci-lane-whitelist.toml` under `[budget]`.
 
 ## Estimation
 
-A PR's estimated LEM is the sum of `base_lem` for every selected lane, scaled
-by runner multiplier when the lane runs on a non-Linux runner. Lanes that the
-PR Plan deselects (because no risk pack matched) contribute 0.
+Run `cargo xtask ci-plan` to preview the cost of committed changes.
+For each selected lane, the planner multiplies `base_lem` by its runner
+multiplier and rounds to the nearest integer. It sums those values in
+`budget.estimated_lem` in `target/ci/ci-plan.json`.
 
-Estimates start from `base_lem` in the whitelist. Once `target/ci/ci-actuals.json`
-artifacts have accumulated, learned estimates replace static numbers via:
+The current estimate is static. The deferred
+[learned estimates proposal](./learned-estimates.md) would use durations
+from `target/ci/ci-actuals.json` in the following model.
 
 ```
 estimate = max(static_floor, p50_recent_actual × 1.15)
@@ -47,13 +49,14 @@ warning  = p90_recent_actual
 hard     = p95_recent_actual
 ```
 
-Static fallback is always available; learned estimates never raise the hard
-ceiling without an explicit policy update.
+The proposal keeps a static fallback. Raising the hard ceiling requires an
+explicit policy update.
 
 ## Soft enforcement
 
-`xtask ci plan` (and the PR Plan workflow) emits warnings into
-`ci-plan.json` and the GitHub step summary based on the budget band:
+`cargo xtask ci-plan` records budget warnings in `target/ci/ci-plan.json`
+and in the optional GitHub step summary. The Python fallback reports the
+estimated band and omits the budget warning list.
 
 | Band | Behavior |
 | --- | --- |
@@ -62,21 +65,22 @@ ceiling without an explicit policy update.
 | high | warning suggesting `ci-budget-ack` |
 | over-ceiling | warning unless `ci-budget-override` or `full-ci` is present |
 
-Hard enforcement is opt-in via `--enforce-hard-ceiling`. When that flag is
-passed, the planner exits non-zero if the plan exceeds the hard ceiling
-without `full-ci` or `ci-budget-override`. Today the workflow does **not**
-pass `--enforce-hard-ceiling`; soft warnings only.
-
-PR 17 of the rollout is the dedicated change that promotes hard enforcement
-once actuals confirm the band thresholds.
+For an opt-in check, run `cargo xtask ci-plan --enforce-hard-ceiling`.
+An over-ceiling estimate then exits non-zero unless `full-ci` or
+`ci-budget-override` is present. The [PR Plan workflow](./pr-plan.md)
+leaves this flag off. Rollout PR 17 described a separate, deferred change
+to branch protection.
 
 ## Ack and override labels
 
-| Label | Effect |
+The rollout's labels express intended checks. Actual job selection depends
+on each workflow's triggers and conditions.
+
+| Label | Forecast or intended effect |
 | --- | --- |
-| `ci-budget-ack` | acknowledge elevated/high LEM |
+| `ci-budget-ack` | suppress the elevated warning and leave the high warning visible |
 | `ci-budget-override` | allow >125 LEM |
-| `full-ci` | run all heavy lanes; implies budget override |
+| `full-ci` | include matched packs' deep lanes and the OS matrix in the forecast, with a budget override |
 | `ci:perf` / `ci:golden` / `ci:microcrate` / `ci:concurrency` | risk-pack opt-in |
 | `platform-matrix` | run full OS/toolchain matrix |
 | `fuzz` | run fuzz runtime on this PR |

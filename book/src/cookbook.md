@@ -1,41 +1,90 @@
 # Cookbook
 
-This cookbook answers common user tasks with complete, compile-tested
-examples. Every recipe below is a runnable grammar plus tests in the
-`examples/cookbook` crate — there are no prose-only snippets here, so the
-code cannot drift from its proof. The task-oriented reference with full
-recipe text lives in the [parser cookbook reference](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md).
+Run these recipes from the root of an Adze checkout. If you are starting
+a new project, begin with the [quick start](getting-started/quickstart.md).
 
-Start with the [Quick Start](getting-started/quickstart.md) if you have not
-built a first parser yet; the cookbook links back to it instead of redoing
-the tutorial path.
+| Task | Start here |
+| --- | --- |
+| Parse expressions with precedence | [Arithmetic and typed values](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#arithmetic-with-precedence) |
+| Return a list of identifiers | [CSV-like lists](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#list-shape) |
+| Read settings with optional fields, comments and lists | [Parse a settings record](#parse-a-settings-record) |
+| Keep numeric overflow distinct from syntax errors | [Fallible conversion](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#fallible-numeric-conversion) |
+| Find whole cells and their byte ranges | [Document queries](guide/query-patterns.md) |
+| Inspect diagnostics, ambiguity or a selected tree | [Document recipes](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#document-tooling-path) |
 
-## Available now
+## Parse a settings record
 
-| Task | Recipe (crate module) | Proof test |
-| --- | --- | --- |
-| Arithmetic with typed values and precedence, plus `parse()` versus `parse_document()` | `arithmetic` | `cookbook_arithmetic_*` |
-| CSV-like delimited repetition | `csv` | `cookbook_csv_*` |
-| Object-like grammar with named fields, repetition, keywords versus identifiers, whitespace extras | `config` | `cookbook_config_*` |
-| Fallible numeric conversion with structured failure | `fallible` | `cookbook_fallible_*` |
-| Find whole cells and their byte ranges | [Document queries](guide/query-patterns.md) | `cookbook_document_query_*` |
+The `config` example accepts one record with its keys in order. The
+`debug` clause is optional. The `tags` field is required and its list can
+be empty. A `#` comment runs to the end of the line.
 
-Each recipe states its prerequisites, support tier, expected output,
-limitations, and exact proof command in its module header. Support tiers
-for every surface live in `docs/status/SUPPORT_TIERS.md`.
+```text
+{ host: api, port: 8080, # local server
+  tags: [] }
+```
 
-Run the proof:
+Run the example with this built-in input.
 
 ```bash
-cargo test --manifest-path examples/cookbook/Cargo.toml -- --test-threads=1 --nocapture
-cargo test --manifest-path examples/cookbook/Cargo.toml --features serialization -- --test-threads=1 --nocapture
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config
+```
+
+```text
+host=api port=8080 debug=unset tags=[]
+```
+
+Now give it an explicit value for `debug` and two tags.
+
+```bash
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config -- "{ host: web, port: 80, debug: false, tags: [a, b] }"
+```
+
+```text
+host=web port=80 debug=false tags=[a, b]
+```
+
+### Keep omission distinct from false
+
+In the [grammar](https://github.com/EffortlessMetrics/adze-swarm/blob/main/examples/cookbook/src/lib.rs),
+`debug: Option<DebugFlag>` includes the comma after the flag. When the
+clause is absent, parsing continues directly at `tags`. The typed value
+lets the application decide what an omitted flag means.
+
+```rust
+{{#include ../../examples/cookbook/examples/config.rs:config_summary}}
+```
+
+### Allow an empty list
+
+The brackets belong to the clause. Only the identifiers repeat.
+`non_empty = false` permits zero items. After a comma the parser still
+expects another identifier.
+
+```rust
+{{#include ../../examples/cookbook/src/lib.rs:config_tags}}
+```
+
+Try `"{ host: web, port: 80, tags: [x,] }"` as the last argument. The
+example exits with status 1 and points to `]` at bytes `32..33`.
+Remove the trailing comma to get `tags=[x]`.
+
+## Run the tests
+
+Run `just cookbook` with Bash and Python 3 to test the standalone recipes
+and the runtime cookbook. To try the standalone tests individually, use
+the commands below. The first two exercise the grammar library without
+and with JSON projection. The other two run the example tests.
+
+```bash
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib --features serialization
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --example config
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
 ```
 
-## Follow-ups (owned by [#882](https://github.com/EffortlessMetrics/adze-swarm/issues/882))
-
-Remaining required recipes stay out until their behavior is proved:
-optional-field syntax, comment extras, richer leaf patterns, empty delimited
-lists, ambiguity summaries, ts-compat selected trees, external scanners, and performance receipts. The reference page's
-"Not Yet Promoted" table records each blocker with its failing-input
-evidence.
+For a hands-on grammar change, [add a retry setting and repair a build
+error](https://github.com/EffortlessMetrics/adze-swarm/blob/main/samples/config-dsl/README.md#extend-break-and-repair-the-grammar).
+The [reference](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md)
+lists the exact tests and limits for each recipe. Check
+[support tiers](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/status/SUPPORT_TIERS.md)
+before relying on a feature in production.

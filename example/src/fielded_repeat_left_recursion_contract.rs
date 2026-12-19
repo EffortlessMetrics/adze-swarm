@@ -7,9 +7,9 @@
 //! the loop helper.
 #[cfg(feature = "pure-rust")]
 pub mod grammar {
-    const GRAMMAR_NAME: &str = "fielded_repeat_left_recursion";
+    // The builder emits a formatted module with its own GRAMMAR_NAME.
     include!(concat!(
         env!("OUT_DIR"),
-        "/fielded_repeat_left_recursion.rs"
+        "/grammar_fielded_repeat_left_recursion/parser_fielded_repeat_left_recursion.rs"
     ));
 }

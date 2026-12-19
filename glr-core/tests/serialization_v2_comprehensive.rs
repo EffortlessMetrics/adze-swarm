@@ -2,8 +2,9 @@
 
 //! Comprehensive v2 serialization tests for ParseTable.
 //!
-//! Run with:
-//!   cargo test -p adze-glr-core --test serialization_v2_comprehensive --features test-api
+//! ```sh
+//! cargo test -p adze-glr-core --features test-api,serialization --test serialization_v2_comprehensive
+//! ```
 
 #[cfg(feature = "serialization")]
 mod tests {

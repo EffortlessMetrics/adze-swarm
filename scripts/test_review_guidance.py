@@ -106,6 +106,20 @@ class ReviewGuidance(unittest.TestCase):
                     with self.subTest(path=path, link=url):
                         self.assertTrue((path.parent / url.split("#")[0]).exists())
 
+    def test_verification_section_links(self):
+        # The guide uses plain, unique headings. The section links should
+        # take a reviewer to the actual recipe even after a heading edit.
+        guide = VERIFY.read_text(encoding="utf-8")
+        anchors = {"-".join(title.lower().split())
+                   for title in re.findall(r"(?m)^## (.+)$", guide)}
+        for path in ENTRYPOINTS:
+            links = re.findall(r"\]\(([^)\s]*verification\.md#([^)\s]+))\)",
+                               path.read_text(encoding="utf-8"))
+            for link, anchor in links:
+                if (path.parent / link.split("#")[0]).resolve() == VERIFY:
+                    with self.subTest(path=path, link=link):
+                        self.assertIn(anchor, anchors)
+
     def test_active_guidance(self):
         for path in ENTRYPOINTS:
             with self.subTest(path=path):

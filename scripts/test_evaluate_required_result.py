@@ -9,6 +9,7 @@ Run: python3 scripts/test_evaluate_required_result.py
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -383,6 +384,7 @@ class WorkflowWiring(unittest.TestCase):
 
     def test_local_release_provenance_inputs_select_product_qualification(self) -> None:
         paths = (
+            "scripts/check_local_release_predicates.py",
             "scripts/test_local_release_archive.py",
             "xtask/Cargo.toml",
             "xtask/src/main.rs",
@@ -400,6 +402,8 @@ class WorkflowWiring(unittest.TestCase):
             "xtask/src/local_registry_starter_resolution.rs",
             "xtask/src/local_release_archive.py",
             "xtask/src/local_release_install.rs",
+            "xtask/src/local_release_predicates.rs",
+            "xtask/src/local_release_predicates_tests.rs",
             "xtask/src/local_release_receipt.rs",
             "xtask/src/local_release_capture.rs",
             "xtask/src/local_release_command.rs",
@@ -436,6 +440,43 @@ class WorkflowWiring(unittest.TestCase):
         self.assertNotIn("verify-local-release-install", block)
         self.assertNotIn("continue-on-error", block)
 
+    def test_release_predicates_require_every_named_pass_and_exact_count(self) -> None:
+        source = ROOT / "xtask/src/local_release_predicates_tests.rs"
+        names = re.findall(r"^fn (test_[a-z0-9_]+)\(", source.read_text(encoding="utf-8"), re.M)
+        self.assertEqual(26, len(names))
+        lines = [f"test local_release_predicates::tests::{name} ... ok" for name in names]
+        summary = ("test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; "
+                   "287 filtered out; finished in 3.25s")
+        checker = ROOT / "scripts/check_local_release_predicates.py"
+
+        def accepted(output: list[str]) -> bool:
+            return subprocess.run(
+                [sys.executable, str(checker)], input="\r\n".join(output) + "\r\n",
+                text=True, capture_output=True, check=False,
+            ).returncode == 0
+
+        self.assertTrue(accepted([*lines, summary]))
+        for index, name in enumerate(names):
+            with self.subTest(missing=name):
+                changed = lines.copy()
+                changed[index] = lines[(index + 1) % len(lines)]
+                self.assertFalse(accepted([*changed, summary]))
+        self.assertFalse(accepted([*lines, "test unrelated ... ok", summary]))
+        self.assertFalse(accepted([*lines, summary, summary]))
+        self.assertFalse(accepted(lines))
+        self.assertFalse(accepted([*lines, summary.replace("26 passed", "25 passed")]))
+        self.assertFalse(accepted([*lines, summary.replace("0 ignored", "1 ignored")]))
+
+    def test_linux_requires_every_release_predicate(self) -> None:
+        linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
+        self.assertIn(
+            "run_release_contract 'package-first qualification predicates' "
+            "cargo test --locked -p xtask --bin xtask local_release_predicates::tests:: "
+            "-- --format pretty --test-threads=1\n"
+            '          python3 scripts/check_local_release_predicates.py <<< "$release_output"',
+            linux,
+        )
+
     def test_linux_requires_every_native_capture_boundary_once(self) -> None:
         linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
         self.assertEqual(1, linux.count('require_linux_capture "$release_output"'))
@@ -450,6 +491,10 @@ class WorkflowWiring(unittest.TestCase):
             "test_capture_records_cancellation_before_relay",
         )
         passes = [f"test local_registry::starter::tests::bounds::{name} ... ok" for name in names]
+        passes.append("test local_registry::starter::tests::"
+                      "test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok")
+        passes.append("test local_registry::tests::"
+                      "test_starter_rejects_an_unrelated_registry_before_journaling ... ok")
         passes.extend(f"test {name} ... ok" for name in STAGED_INSTALL_CASES)
 
         def accepted(lines: list[str]) -> bool:
@@ -844,12 +889,25 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(17, len(commands))
+        self.assertEqual(18, len(commands))
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
             "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
             "--test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade --format pretty --nocapture",
             commands[14],
+        )
+        self.assertEqual(
+            'python scripts/run-required-test.py --label "Windows package-first qualification predicates" '
+            "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
+            "local_release_predicates::tests:: -- --format pretty --test-threads=1 "
+            "| Tee-Object -Variable predicateOutput",
+            commands[17],
+        )
+        self.assertIn(
+            commands[17] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+            "          $predicateOutput | python scripts/check_local_release_predicates.py\n"
+            "          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            block,
         )
         targets = [
             "--test runner_windows_process_contract -- --nocapture",
@@ -879,12 +937,14 @@ if mode == "extra_summary": print(summary)
             commands[9],
         )
         self.assertIn(commands[9] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
-        self.assertIn("$passed.Count -ne 19 -or $passed -cnotcontains "
+        self.assertIn("if ($passed.Count -ne 20 -or $passed -cnotcontains "
                       "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' "
                       "-or $passed -cnotcontains "
                       "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
                       "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
+                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok' "
+                      "-or $passed -cnotcontains "
+                      "'test local_registry::starter::tests::test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok') {", block)
         self.assertIn("$evidence = @($starterOutput | Where-Object { $_ -cmatch "
                       "'^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \\.\\.\\. ok$' })", block)
         expected_receipts = [

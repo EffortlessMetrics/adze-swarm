@@ -1,0 +1,28 @@
+# Copy to .allow/spec-system/slices/adze-<issue>-<slug>-v1.toml.
+# This example is parseable. Replace the entire identity, scope and paths.
+# Link a requirement from docs/reference/SPEC_SYSTEM.md and verify its generation.
+schema_version = "2.0"
+id = "adze.slice.870.query-captures.v1"
+generation = 1
+source_issue = "issue:870"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "Compare generated and upstream query results for the common grammar."
+non_goals = ["No general query compatibility claim."]
+return_conditions = ["Recheck selected captures if the grammar or matcher changes."]
+owned_seams = ["runtime/tests/upstream_query_independent_matrix.rs"]
+shared_seams = ["runtime/src/document.rs"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

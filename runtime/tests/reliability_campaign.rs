@@ -23,8 +23,8 @@
 //! 5. nullable and repetition shapes keep exact values, order and spans,
 //!    including zero-width hidden aux nodes.
 //!
-//! Bounded campaign: 30 fixed seeds × 8 repeats plus one permuted pass. No
-//! randomness, no unbounded fuzzing, no wall-clock dependence.
+//! Replay 39 fixed seeds in natural order, eight permuted passes and one
+//! final natural pass. The ten-second assertion checks elapsed time.
 
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "runtime-e2e"))]
 
@@ -322,10 +322,12 @@ fn test_generated_determinism_across_repeated_and_permuted_runs() {
         .copied()
         .collect();
     assert_eq!(seeds.len(), 39, "39 fixed seeds retained");
+    let mut indices = replay_order(seeds.len());
+    indices.sort_unstable();
     assert_eq!(
-        replay_order(seeds.len()).len(),
-        seeds.len(),
-        "permutation covers the corpus"
+        indices,
+        (0..seeds.len()).collect::<Vec<_>>(),
+        "permutation covers each seed once"
     );
 
     let started = Instant::now();
@@ -386,27 +388,34 @@ fn test_generated_determinism_across_repeated_and_permuted_runs() {
         "bounded determinism campaign took {elapsed:?} (bound {TIME_BOUND:?})"
     );
 
-    // Non-vacuous accounting: both classes really executed.
-    let clean_parsed = CLEAN_SEEDS
-        .iter()
-        .filter(|seed| typed_projection(seed.grammar, seed.source).starts_with("Ok("))
-        .count();
-    let rejected = REJECTED_SEEDS
-        .iter()
-        .filter(|seed| !typed_projection(seed.grammar, seed.source).starts_with("Ok("))
-        .count();
-    assert_eq!(
-        clean_parsed,
-        CLEAN_SEEDS.len(),
-        "all clean seeds typed-parse"
-    );
-    assert_eq!(rejected, REJECTED_SEEDS.len(), "all rejected seeds reject");
+    // Count the actual baseline observations. Another typed-only run would
+    // miss a stable disagreement between parse() and the document AST.
+    let mut clean_parsed = 0;
+    for (index, (_, typed, ast, _)) in baseline.iter().enumerate() {
+        let seed = seeds[index];
+        let accepted = typed.starts_with("Ok(");
+        assert_eq!(
+            accepted,
+            index < CLEAN_SEEDS.len(),
+            "{}: typed outcome",
+            label(seed)
+        );
+        if accepted {
+            assert_eq!(typed, ast, "{}: typed and document values", label(seed));
+            clean_parsed += 1;
+        } else {
+            assert!(
+                ast.starts_with("Err("),
+                "{}: malformed document yielded {ast}",
+                label(seed)
+            );
+        }
+    }
     eprintln!(
-        "w4-receipt determinism seeds={} clean={} rejected={} repeats={} elapsed={elapsed:?}",
+        "w4-receipt determinism seed={REPLAY_SEED:#x} seeds={} clean={clean_parsed} rejected={} observations_per_seed={} elapsed={elapsed:?}",
         seeds.len(),
-        clean_parsed,
-        rejected,
-        DETERMINISM_RUNS + 1
+        baseline.len() - clean_parsed,
+        DETERMINISM_RUNS + 2
     );
 }
 
@@ -419,10 +428,24 @@ fn test_flat_document_invariants_across_input_classes() {
     let mut failed = 0usize;
     let mut seeds_with_fielded_edges = 0usize;
 
-    for seed in CLEAN_SEEDS.iter().chain(REJECTED_SEEDS.iter()).copied() {
+    for (index, seed) in CLEAN_SEEDS
+        .iter()
+        .chain(REJECTED_SEEDS)
+        .copied()
+        .enumerate()
+    {
         let document = parse_document(seed.grammar, seed.source);
         let stats = assert_document_invariants(&document, seed.source, &label(seed));
-        receipt_line(&label(seed), stats);
+        assert_eq!(
+            document.outcome() == ParseOutcome::Complete,
+            index < CLEAN_SEEDS.len(),
+            "{}: syntax outcome",
+            label(seed)
+        );
+        receipt_line(
+            &format!("{} outcome={:?}", label(seed), document.outcome()),
+            stats,
+        );
         totals.nodes += stats.nodes;
         totals.edges += stats.edges;
         totals.diagnostics += stats.diagnostics;

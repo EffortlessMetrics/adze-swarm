@@ -1,192 +1,174 @@
-# Migrating From Tree-sitter
+# Migrating from Tree-sitter
 
-Status: advisory guide backed by the selected-tree and query compatibility
-contracts.
+Keep the parts of your application that walk a tree. First port one rule
+to a Rust grammar, then compare the results on a few of your own inputs.
+Adze's `ts-compat` feature exposes a Tree-sitter-shaped view of the selected
+syntax tree. The [support tiers](../status/SUPPORT_TIERS.md) classify this
+subset as **Stabilizing**. This guide covers an application using generated
+Rust parsers. Check the features of each imported grammar against the
+[compatibility reference](./tree-sitter-compatibility.md).
 
-This guide is for users who already know Tree-sitter's mental model and want to
-understand where the same concepts live in Adze.
+Already using Adze? See [Upgrade an existing parser](../how-to/upgrade-a-parser.md).
 
-The key difference is:
+## Run a small migration
 
-```text
-Tree-sitter:
-  grammar.js -> parser -> Tree/Node -> queries
+From the repository root, run the [example](../../samples/downstream-demo/examples/inspect_tree.rs)
+with the [arithmetic grammar](../../samples/downstream-demo/src/lib.rs).
 
-Adze:
-  Rust grammar types -> generated parser -> AdzeDocument
-      -> typed AST
-      -> typed CST
-      -> diagnostics
-      -> ambiguity summaries
-      -> Tree-sitter-compatible selected tree
-      -> queries
-      -> JSON / CLI projections
+```sh
+cargo run --locked -p downstream-demo --example inspect_tree -- "1 + 2 * 3"
 ```
 
-`AdzeDocument` is the native parse truth. Tree-sitter compatibility is an
-adapter over the selected document tree, not the core parse product.
+Look for `syntax  complete`, a `source_file` root covering bytes `0..9` and
+an `Expr_Mul` inside `Expr_Add` in the S-expression. The Rust value is
+`Add(Number(1), (), Mul(Number(2), (), Number(3)))`. The example parses once.
+The adapter and typed value both come from that document.
 
-## Entry Points
+Change the last quoted argument to see how your application should handle
+errors. Each of these inputs produces a tree, a diagnostic and a nonzero exit.
 
-| Tree-sitter concept | Adze equivalent | Notes |
+| Input | Syntax outcome | What a consumer sees |
 | --- | --- | --- |
-| `parser.parse(source)` | `grammar::parse(source)` | Use this when you want typed Rust values. |
-| `Tree` | `grammar::parse_document(source)` | Use this when you want tooling facts and projections. |
-| `Node` | `doc.tree().root()`, document syntax nodes, or `ts_compat::Tree::from_document(...).root_node()` | Native APIs keep document facts; `ts_compat` exposes the selected-tree adapter. |
-| `Language` | generated grammar module and `ts_compat::Language` | Metadata comes from generated language schema/table data. |
-| `node-types.json` | `ts_compat::Language::node_types_json()` | Advisory until alias-visible node-types parity is proven. |
-| Query | `adze::query` | Documented subset; text predicates require source-aware matching. |
+| `1 +` | `failed` | A missing operand at EOF, bytes `3..3`. |
+| `1 + 2 3` | `recovered` | Usable expression nodes and an unexpected final `3` at `6..7`. |
+| `2 + 2147483648` | `complete` | A valid number token at `4..14` that cannot fit in the grammar's `i32`. |
 
-## Typed Parser Path
+Keep your old parser available while porting. Compare node kinds, fields,
+ranges and diagnostic locations for valid input, a partial edit and a
+multibyte character. A successful build alone says little about these facts.
 
-Tree-sitter users often start with a tree and then write extraction code. In
-Adze, the primary happy path is typed extraction:
+## Entry points
 
-```rust
-let ast = grammar::parse("1 + 2 * 3")?;
-```
+| What your caller needs | Start with |
+| --- | --- |
+| A typed Rust value | `grammar::parse(source)` |
+| A tree and diagnostics, or more than one view | `grammar::parse_document(source)` |
+| Tree-sitter-shaped traversal of an existing document | `Tree::from_document(language, &document)` |
+| A tree-only entry point for an existing consumer | `ts_compat::Parser` |
+| A Rust value after inspecting syntax | `document.ast::<Expr>()` |
 
-Use this path for compilers, interpreters, code generators, and tests that want
-semantic Rust values directly.
+See the [quick start](../../QUICK_START.md) for a generated parser and
+[Choosing an API](./which-api-should-i-use.md) for other projections. To
+use the adapter in your application, enable `ts-compat` on its `adze`
+dependency. The [sample manifest](../../samples/downstream-demo/Cargo.toml)
+enables it as a development dependency for examples and tests.
 
-## Tooling Path
+## Tree and node traversal
 
-Use `parse_document()` when you need Tree-sitter-like tooling data:
+### Reuse an existing document
 
-```rust
-let document = grammar::parse_document(source)?;
-let diagnostics = document.diagnostics();
-let root = document.tree().root();
-```
-
-The document owns source text, selected-tree facts, diagnostics, parse metadata,
-and ambiguity summaries. Typed AST, typed CST, Tree-sitter-compatible output,
-and JSON/CLI output should project from this document rather than reparsing.
-
-## Tree And Node Traversal
-
-If existing code expects Tree-sitter-shaped traversal, use the compatibility
-adapter:
+Use the generated language for the grammar that parsed the input. The
+adapter shares the document snapshot. Keep the tree alive while borrowing
+nodes from it. This function fits in an example using the sample crate.
 
 ```rust
-let mut parser = adze::ts_compat::Parser::new();
-parser.set_language(language)?;
-let tree = parser.parse(source, None)?;
-let root = tree.root_node();
+use adze::document::AdzeDocument;
+use adze::ts_compat::{Language, Tree};
+use downstream_demo::grammar;
+use std::sync::Arc;
+
+fn selected_tree(document: &AdzeDocument) -> Tree {
+    let language = Arc::new(Language::from_ts_language(
+        document.language().name(),
+        grammar::language(),
+    ));
+    Tree::from_document(language, document)
+}
 ```
 
-The selected-tree subset covers root/child traversal, named children, siblings,
-parents, byte and point ranges, fields, identity, error/missing flags where
-facts exist, S-expressions, and language metadata. See
-[Tree-sitter Compatibility](./tree-sitter-compatibility.md) for the exact
-subset and proof commands.
+Call `selected_tree(&document)` and keep the result in `tree`. Start at
+`tree.root_node()`. Use `child(i)` for all children or `named_child(i)`
+for named ones. Use `document.source_slice(node.byte_range())` to read a
+token. Ranges are half-open UTF-8 byte offsets. The S-expression describes
+structure and may omit anonymous punctuation and token text.
 
-## Fields
+### Parse directly into a tree
 
-Tree-sitter fields map to document edge metadata and generated language field
-tables. In compatibility mode, use the familiar field APIs:
+If your consumer only takes a tree, try this as a separate example.
+`set_language` returns a `Result` and `parse` returns an `Option`.
+Convert a missing tree to an error before using `?` in a function that
+returns `Result`.
 
 ```rust
-let child = node.child_by_field_name("left");
-let field_id = language.field_id_for_name("left");
+use adze::ts_compat::{Language, Parser};
+use downstream_demo::grammar;
+use std::sync::Arc;
+
+fn main() -> Result<(), String> {
+    let mut parser = Parser::new();
+    parser.set_language(Arc::new(Language::from_ts_language(
+        "downstream_arithmetic",
+        grammar::language(),
+    )))?;
+    let tree = parser.parse("1 + 2 * 3", None).ok_or("no syntax tree")?;
+    let root = tree.root_node();
+    assert_eq!(root.byte_range(), 0..9);
+    assert!(!root.has_error());
+    println!("{}", root.to_sexp());
+    Ok(())
+}
 ```
 
-Native Adze code should prefer document or typed CST accessors when available,
-because those preserve the one-document projection model.
+A returned tree can contain errors. Passing an old tree currently falls
+back to a fresh parse. See [Tree-sitter compatibility](./tree-sitter-compatibility.md)
+for the exact traversal subset.
 
-## Node Identity
+## Fields and node identity
 
-Tree-sitter splits visible node identity from grammar identity in alias-heavy
-grammars. Adze follows the same distinction for the covered selected-tree
-subset:
+Fields belong to a particular parent-child edge. For a grammar with a
+`left` field, use `parent.child_by_field_name("left")` or look up
+`language.field_id_for_name("left")`. Check for `None` when a field is
+absent. The arithmetic example uses tuple variants and assumes no field names.
 
 | Question | Compatibility API |
 | --- | --- |
-| What should users see? | `node.kind()`, `node.kind_id()` |
-| What grammar symbol produced it? | `node.grammar_name()`, `node.grammar_id()` |
-| Is it named/extra/error/missing? | `is_named()`, `is_extra()`, `is_error()`, `is_missing()` |
+| Which kind is visible, including an alias? | `kind()`, `kind_id()` |
+| Which grammar symbol produced this node? | `grammar_name()`, `grammar_id()` |
+| Is this a named or extra node? | `is_named()`, `is_extra()` |
+| Is this node an error or a missing token? | `is_error()`, `is_missing()` |
+| Does this subtree contain an error? | `has_error()` |
 
-Alias-visible runtime identity is covered by selected-tree canaries. Full
-alias-visible `node-types.json` parity remains a known gap.
+## Error and missing nodes
 
-## Node-types JSON
+Use `document.diagnostics()` and `diagnostic.display_with_source(source)`
+for messages with source locations. Check `document.outcome()` before
+extracting a value and handle extraction errors separately. The example
+requires complete syntax. An editor can still use trustworthy nodes from
+a recovered document.
 
-Tree-sitter tooling often consumes `node-types.json`. Adze exposes a generated
-projection through the compatibility language metadata:
+## Queries and node-types JSON
 
-```rust
-let json = language.node_types_json();
+Check existing patterns against the [query subset](./query-compatibility.md).
+For instance, `(identifier) @name` requires an actual `identifier` node in
+your grammar. Text predicates need source-aware matching. Confirm capture
+names and byte spans against representative inputs before moving consumers.
+
+`language.node_types_json()` provides an advisory metadata projection.
+Alias-visible parity across generated grammars remains a known gap.
+
+## GLR ambiguity
+
+The adapter exposes one selected tree. If you need ambiguity summaries,
+keep the document and read `document.ambiguities()`. A conflict-free
+document has an empty summary. The adapter does not export the full forest.
+
+## Migration checklist
+
+1. Start with a small grammar and a valid input with a known value.
+2. Check the corresponding subtree, node identities and fields.
+3. Verify incomplete input, recovery and typed conversion failures separately.
+4. Compare query captures on your own corpus before retiring the old path.
+
+Run the example’s range checks and the sample’s adapter tests locally.
+
+```sh
+cargo test --locked -p downstream-demo --example inspect_tree
+cargo test --locked -p downstream-demo --lib ts_compat_tests::
 ```
 
-This is useful for tooling experiments, but it is still advisory. It should not
-be treated as full Tree-sitter node-types parity until the support-tier row
-lists alias-visible node-types proof.
+## Known gaps
 
-## Queries
-
-Adze has a Tree-sitter-style query subset:
-
-```scheme
-(identifier) @name
-```
-
-The current covered subset includes named node patterns, captures, child
-sequences, child quantifiers, field constraints, anchors, source-aware text
-predicates, byte-range filtering, and root-only matching.
-
-See [Query Compatibility](./query-compatibility.md) for supported behavior,
-source-aware requirements, and known gaps. Unsupported query features are
-expected gaps, not hidden parity claims.
-
-## Error And Missing Nodes
-
-Tree-sitter users often inspect `ERROR`, missing nodes, and `has_error()`.
-Adze exposes selected-tree error and missing facts through `ts_compat` where the
-document has those facts, but diagnostics remain native document data:
-
-```rust
-let document = grammar::parse_document("1 +")?;
-let diagnostics = document.diagnostics();
-let tree = adze::ts_compat::Tree::from_document(language, &document);
-```
-
-Use diagnostics for user-facing messages. Use `ts_compat` error/missing flags
-for adapter-level behavior and editor interop.
-
-## GLR Ambiguity
-
-Tree-sitter-compatible output exposes one selected tree. Native Adze output also
-exposes ambiguity summaries:
-
-```rust
-let document = grammar::parse_document(ambiguous_source)?;
-let ambiguities = document.ambiguities();
-```
-
-Do not expect `ts_compat` to expose every GLR forest alternative. Full forest
-export is separate future work.
-
-## Migration Checklist
-
-1. Start with `grammar::parse()` if your old code only needed semantic values.
-2. Use `parse_document()` if your old code walked a Tree-sitter tree.
-3. Use `ts_compat::Parser` or `ts_compat::Tree::from_document(...)` only at
-   ecosystem boundaries.
-4. Replace ad hoc extraction with typed AST or typed CST projections where
-   possible.
-5. Check query usage against [Query Compatibility](./query-compatibility.md).
-6. Check node metadata usage against
-   [Tree-sitter Compatibility](./tree-sitter-compatibility.md).
-7. Treat GLR ambiguity summaries as native Adze data, not Tree-sitter adapter
-   data.
-
-## Known Gaps
-
-- Full Tree-sitter query parity is not claimed.
-- Alias-visible `node-types.json` parity is not claimed.
-- Imported grammar corpus parity is not claimed.
-- Full forest export through compatibility APIs is not claimed.
-- Stable incremental changed-range parity is not claimed.
-
-Support-tier promotion requires repeatable proof commands in
-[`SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md).
+Treat full query parity, arbitrary grammar imports, C ABI compatibility
+and incremental changed-range parity as separate requirements. Consult
+the [compatibility reference](./tree-sitter-compatibility.md) and
+[support tiers](../status/SUPPORT_TIERS.md) before relying on them.

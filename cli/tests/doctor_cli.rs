@@ -104,13 +104,17 @@ const OVERRIDE_ENV: [&str; 6] = [
     "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
 ];
 
-fn doctor_json(dir: &Path) -> (Value, std::process::Output) {
+fn doctor_command() -> assert_cmd::Command {
     let mut command = cargo_bin_cmd!("adze");
     command.env("CARGO_HOME", isolated_cargo_home());
     for key in OVERRIDE_ENV {
         command.env_remove(key);
     }
-    let output = command
+    command
+}
+
+fn doctor_json(dir: &Path) -> (Value, std::process::Output) {
+    let output = doctor_command()
         .args(["doctor", "--path"])
         .arg(dir)
         .args(["--format", "json"])
@@ -175,13 +179,44 @@ fn test_doctor_missing_manifest_is_blocked_not_success() {
 #[test]
 fn test_doctor_without_lockfile_is_incomplete_and_creates_nothing() {
     let temp = tempfile::tempdir().expect("tempdir");
-    write_project(temp.path(), false);
-    let (json, output) = doctor_json(temp.path());
+    let project = temp.path().join("calc");
+    write_project(&project, false);
+    let (json, output) = doctor_json(&project);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(json["summary"], "incomplete");
-    assert_eq!(check(&json, "dependencies")["status"], "unknown");
-    assert!(!temp.path().join("Cargo.lock").exists());
-    assert!(!temp.path().join("target").exists());
+    let deps = check(&json, "dependencies");
+    assert_eq!(deps["status"], "unknown");
+    let message = deps["message"].as_str().unwrap();
+    let action = deps["next_action"].as_str().unwrap();
+    assert!(message.contains("Cargo.lock is missing"), "{message}");
+    assert!(action.contains("cargo generate-lockfile"), "{action}");
+    assert!(action.contains("original directory"), "{action}");
+    let text = doctor_command()
+        .current_dir(temp.path())
+        .args(["doctor", "--path", "./calc"])
+        .assert()
+        .code(2);
+    let stdout = String::from_utf8_lossy(&text.get_output().stdout);
+    assert!(
+        stdout.contains(message) && stdout.contains(action),
+        "{stdout}"
+    );
+    assert!(!project.join("Cargo.lock").exists());
+    assert!(!project.join("target").exists());
+
+    // Only the explicit user step creates the lockfile.
+    lock(&project);
+    let before = snapshot(&project);
+    // A relative target is only correct from the original directory.
+    for (cwd, target) in [(temp.path(), "./calc"), (project.as_path(), ".")] {
+        doctor_command()
+            .current_dir(cwd)
+            .args(["doctor", "--path", target])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("package 'fixture'"));
+    }
+    assert_eq!(snapshot(&project), before);
 }
 
 #[test]
@@ -204,6 +239,19 @@ fn test_doctor_workspace_member_uses_workspace_root_lockfile() {
     );
     assert_eq!(check(&json, "dependencies")["status"], "passed");
     assert!(!member.join("Cargo.lock").exists());
+
+    // Cargo also accepts an explicit path relative to the workspace root.
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"./member\"]\n",
+    )
+    .unwrap();
+    lock(&member);
+    let before = snapshot(root.path());
+    let (json, output) = doctor_json(&member);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(check(&json, "dependencies")["status"], "passed");
+    assert_eq!(snapshot(root.path()), before);
 }
 
 #[test]
@@ -211,13 +259,16 @@ fn test_doctor_selected_target_wins_over_caller_cwd_and_text_agrees() {
     let caller = tempfile::tempdir().expect("caller");
     let target = tempfile::tempdir().expect("target");
     write_project(target.path(), true);
-    // Caller has no manifest; a caller-CWD resolver would report blocked.
-    let mut caller_command = cargo_bin_cmd!("adze");
-    caller_command.env("CARGO_HOME", isolated_cargo_home());
-    for key in OVERRIDE_ENV {
-        caller_command.env_remove(key);
-    }
-    let output = caller_command
+    // The caller is also a Cargo project. Only the target should appear.
+    fs::write(
+        caller.path().join("Cargo.toml"),
+        r#"[package]
+name = "unrelated-caller"
+version = "0.1.0"
+"#,
+    )
+    .unwrap();
+    let output = doctor_command()
         .current_dir(caller.path())
         .args(["doctor", "--path"])
         .arg(target.path())
@@ -229,7 +280,25 @@ fn test_doctor_selected_target_wins_over_caller_cwd_and_text_agrees() {
     // Direct Cargo.toml form selects the same project.
     let (json, direct) = doctor_json(&target.path().join("Cargo.toml"));
     assert!(direct.status.success());
-    assert_eq!(check(&json, "project")["status"], "passed");
+    let project = check(&json, "project");
+    assert_eq!(project["status"], "passed");
+    let message = project["message"].as_str().unwrap();
+    assert!(message.contains("package 'fixture'"), "{message}");
+    assert!(text.contains(message), "{text}");
+    assert!(!text.contains("unrelated-caller"));
+    assert!(!text.contains(target.path().to_str().unwrap()));
+
+    // Cargo.toml is untrusted. Do not reflect arbitrary strings, paths or
+    // oversized names into reports, including their machine-readable form.
+    let file = target.path().join("Cargo.toml");
+    let original = fs::read_to_string(&file).unwrap();
+    for name in [r"private\nnext", "private/secret", &"private".repeat(10)] {
+        fs::write(&file, original.replace("fixture", name)).unwrap();
+        let (json, output) = doctor_json(&file);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(check(&json, "project")["status"], "passed");
+        assert!(!json.to_string().contains("private"), "{json}");
+    }
 }
 
 #[test]
@@ -253,7 +322,9 @@ fn test_doctor_malformed_manifest_requires_manual_repair() {
     assert_eq!(row["status"], "blocked");
     let action = row["next_action"].as_str().expect("repair guidance");
     assert!(
-        action.contains("TOML") && action.contains("rerun"),
+        action.contains("TOML")
+            && action.contains("rerun")
+            && action.contains("original directory"),
         "{action}"
     );
     for id in ["dependencies", "features"] {
@@ -275,6 +346,19 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     write_project(dir.path(), true);
     let lock = dir.path().join("Cargo.lock");
     let valid = fs::read_to_string(&lock).unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink("absent", &lock).unwrap();
+        let (json, output) = doctor_json(dir.path());
+        assert_eq!(output.status.code(), Some(2));
+        let action = check(&json, "dependencies")["next_action"]
+            .as_str()
+            .unwrap();
+        assert!(!action.contains("generate-lockfile"), "{action}");
+        assert!(lock.is_symlink());
+        fs::remove_file(&lock).unwrap();
+    }
     // Cargo accepts one ASCII space between name and version. Extra
     // whitespace can make the lock unparsable or force an unlocked update.
     let versioned = valid.replace(r#" "adze","#, r#" "adze 0.10.0","#);
@@ -310,6 +394,12 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
         let (json, output) = doctor_json(dir.path());
         assert!(!output.status.success(), "accepted {invalid:?} {json}");
         assert_ne!(check(&json, "dependencies")["status"], "passed");
+        assert!(
+            !check(&json, "dependencies")["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("generate-lockfile")
+        );
         assert_eq!(snapshot(dir.path()), before);
     }
     fs::write(&lock, &valid).unwrap();
@@ -323,6 +413,33 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     let (json, output) = doctor_json(dir.path());
     assert!(!output.status.success(), "{json}");
     assert_ne!(check(&json, "dependencies")["status"], "passed");
+}
+
+// Compare against Cargo outside doctor. A lockfile with matching versions can
+// remain intact when the next manifest edit invalidates a feature.
+fn assert_invalid_feature(dir: &Path, action: &str) {
+    let cargo = std::process::Command::new(env!("CARGO"))
+        .current_dir(dir)
+        .args(["metadata", "--offline", "--locked", "--format-version=1"])
+        .output()
+        .unwrap();
+    let reason = String::from_utf8_lossy(&cargo.stderr);
+    assert!(
+        cargo.status.code() == Some(101) && reason.contains("feature"),
+        "{reason}"
+    );
+    let before = snapshot(dir);
+    let (json, output) = doctor_json(dir);
+    assert_eq!(output.status.code(), Some(2), "{json}");
+    assert_eq!(json["summary"], "incomplete");
+    assert_eq!(check(&json, "dependencies")["status"], "passed");
+    let features = check(&json, "features");
+    assert_eq!(features["status"], "unknown");
+    assert!(
+        features["next_action"].as_str().unwrap().contains(action),
+        "{json}"
+    );
+    assert_eq!(snapshot(dir), before);
 }
 
 #[test]
@@ -378,7 +495,7 @@ fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
         assert_eq!(check(&json, "features")["status"], "unknown");
         assert_eq!(snapshot(dir.path()), before);
     }
-    fs::write(&runtime, original).unwrap();
+    fs::write(&runtime, &original).unwrap();
     // A supported optional dependency can combine explicit activation and
     // weak feature forwarding. Its prerelease is pinned by the requirement.
     let helper = dir.path().join("deps/helper");
@@ -402,6 +519,75 @@ fn doctor_requires_the_declared_default_profile_and_runtime_forwarding() {
     let (json, output) = doctor_json(dir.path());
     assert!(output.status.success(), "{json}");
     assert_eq!(check(&json, "features")["status"], "passed");
+
+    // dep:helper anywhere in this manifest hides the implicit helper feature.
+    // A separate explicit feature of that name may expose it again.
+    for (invalid, action) in [
+        ("alias = ['dep:helper']\nsecond = ['helper']", "dep:NAME"),
+        ("helper = []", "[features]"),
+        ("'bad name' = []", "[features]"),
+        ("'\u{203f}connector' = []", "[features]"),
+        ("'suffix\u{1f9ea}' = []", "[features]"),
+        ("alias = ['adze/typo']", "adze in [dependencies]"),
+        (
+            "alias = ['adze-tool/typo']",
+            "adze-tool in [build-dependencies]",
+        ),
+    ] {
+        fs::write(&manifest, format!("{supported}{invalid}\n")).unwrap();
+        assert_invalid_feature(dir.path(), action);
+    }
+    fs::write(
+        &manifest,
+        // Digits and _ can start a feature. A connector and combining mark
+        // can continue one, as can Cargo's extra punctuation.
+        format!(
+            "{supported}helper = ['dep:helper']\n\
+             alias = ['helper', 'helper?/extra']\n\
+             '_ok' = []\n'1λa\u{0301}\u{203f}.+-' = []\n"
+        ),
+    )
+    .unwrap();
+    lock(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert!(output.status.success(), "{json}");
+
+    // Local declarations can contain chains and cycles. No feature expansion
+    // is needed to catch a dangling name in a chain.
+    fs::write(
+        &runtime,
+        original.replace(
+            "pure-rust = []",
+            "pure-rust = ['inner']\ninner = ['missing']",
+        ),
+    )
+    .unwrap();
+    assert_invalid_feature(dir.path(), "adze in [dependencies]");
+    fs::write(
+        &runtime,
+        original.replace(
+            "pure-rust = []",
+            "pure-rust = ['inner']\ninner = ['pure-rust']",
+        ),
+    )
+    .unwrap();
+    lock(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert!(output.status.success(), "{json}");
+
+    // An optional dependency without dep: can itself declare the requested
+    // local feature, even without a [features] table.
+    fs::write(
+        &runtime,
+        original.replace(
+            "[features]\npure-rust = []",
+            "[dependencies]\npure-rust = { path = '../helper', package = 'helper', optional = true }",
+        ),
+    )
+    .unwrap();
+    lock(dir.path());
+    let (json, output) = doctor_json(dir.path());
+    assert!(output.status.success(), "{json}");
 }
 
 #[test]
@@ -420,6 +606,22 @@ fn doctor_does_not_borrow_an_unrelated_workspace_lock_or_a_shadow_member_lock() 
     let (json, output) = doctor_json(&dir);
     assert!(!output.status.success(), "{json}");
     assert_ne!(check(&json, "dependencies")["status"], "passed");
+    assert!(
+        check(&json, "dependencies")["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing at the workspace root"),
+        "{json}"
+    );
+    let (workspace, output) = doctor_json(root.path());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        check(&workspace, "dependencies")["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("member"),
+        "{workspace}"
+    );
     fs::write(root.path().join("Cargo.lock"), valid).unwrap();
     fs::write(
         root.path().join("Cargo.toml"),
@@ -430,6 +632,12 @@ fn doctor_does_not_borrow_an_unrelated_workspace_lock_or_a_shadow_member_lock() 
     let (json, output) = doctor_json(&dir);
     assert!(!output.status.success(), "{json}");
     assert_ne!(check(&json, "dependencies")["status"], "passed");
+    assert!(
+        !check(&json, "dependencies")["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("generate-lockfile")
+    );
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -672,7 +880,12 @@ mod native {
 
     #[test]
     fn version_probe_bounds_both_a_live_child_and_descendant_held_pipes() {
-        for scenario in ["held", "timeout"] {
+        for scenario in [
+            #[cfg(target_os = "linux")]
+            "silent",
+            "held",
+            "timeout",
+        ] {
             let (root, target) = fixture();
             let mut cmd = command(&target, scenario, "json");
             let before = snapshot(&target);
@@ -681,6 +894,28 @@ mod native {
             assert_eq!(output.status.code(), Some(2), "{json}");
             let row = check(&json, "toolchain");
             assert_eq!(row["status"], "unknown", "{json}");
+            assert!(output.stderr.is_empty());
+            #[cfg(target_os = "linux")]
+            {
+                // A child holding pipes may outlast the drain budget on a busy
+                // host. Without inherited pipes the cleanup check must suffice.
+                assert!(
+                    matches!(
+                        (scenario, row["message"].as_str().unwrap()),
+                        ("timeout", "rustc --version exceeded its execution deadline")
+                            | (
+                                "held",
+                                "rustc --version exceeded its post-exit pipe deadline"
+                            )
+                            | (
+                                "held" | "silent",
+                                "rustc --version left child processes for cleanup"
+                            )
+                    ),
+                    "{scenario}: {json}"
+                );
+            }
+            #[cfg(windows)]
             assert!(
                 row["message"].as_str().unwrap().contains("deadline"),
                 "{json}"
@@ -693,8 +928,36 @@ mod native {
     #[cfg(target_os = "linux")]
     #[test]
     fn cancelled_doctor_stops_the_probe_before_relaying_the_signal() {
-        use std::os::unix::process::ExitStatusExt;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
         let (root, target) = fixture();
+
+        // With automatic child reaping the CLI can't wait for the helper.
+        // Refuse before launching the same probe that runs below.
+        let mut refused = command(&target, "timeout", "json");
+        let before = snapshot(&target);
+        // SAFETY: change only the forked child's signal disposition using
+        // an async-signal-safe call before exec.
+        unsafe {
+            refused.pre_exec(|| {
+                if libc::signal(libc::SIGCHLD, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = bounded(refused.spawn().unwrap());
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.is_empty());
+        assert!(!root.path().join("lease").try_exists().unwrap());
+        assert_eq!(snapshot(&target), before);
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let row = check(&json, "toolchain");
+        assert_eq!(row["status"], "error", "{json}");
+        let action = row["next_action"].as_str().unwrap();
+        for requirement in ["SIGCHLD", "/proc", "pidfd"] {
+            assert!(action.contains(requirement), "{json}");
+        }
+
         let child = command(&target, "timeout", "json").spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         while !fs::read(root.path().join("lease")).is_ok_and(|v| v == b"running") {
@@ -706,6 +969,7 @@ mod native {
         let output = bounded(child);
         assert_eq!(output.status.signal(), Some(libc::SIGTERM));
         assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("sensitive-canary"));
         verify_released(root.path());
     }
 

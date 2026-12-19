@@ -508,6 +508,24 @@ mod tests {
     }
 
     #[test]
+    fn checkout_only_pipeline_tests_keep_reverse_dependencies_out_of_archives() {
+        let root = policy::workspace_root().expect("workspace root");
+        for (manifest, downstream) in [
+            ("ir/Cargo.toml", "adze-glr-core"),
+            ("glr-core/Cargo.toml", "adze-tablegen"),
+        ] {
+            let source = std::fs::read_to_string(root.join(manifest)).expect("crate manifest");
+            let package: toml::Value = toml::from_str(&source).expect("valid crate manifest");
+            let dep = &package["dev-dependencies"][downstream];
+            assert!(
+                dep.get("path").and_then(toml::Value::as_str).is_some()
+                    && dep.get("version").is_none(),
+                "{manifest} must keep {downstream} as a path-only dev-dependency. A version makes Cargo package the reverse dependency and breaks local tarball verification."
+            );
+        }
+    }
+
+    #[test]
     fn workspace_release_graph_matches_ledger_published_scope() {
         let root = policy::workspace_root().expect("workspace root");
         let graph = compute_release_graph(&root).expect("release graph");

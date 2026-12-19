@@ -29,10 +29,13 @@ serde.workspace = true
 semver = "1.0"
 serde_json = { workspace = true, features = ["raw_value"] }
 syn = { workspace = true, features = ["visit"] }
+syn-inline-mod = "0.6"
+same-file = "1"
 colored = "3.0"
 anyhow.workspace = true
 env_logger = "0.11"
 log = "0.4"
+unicode-ident = "1"
 walkdir = "2.5"
 notify = "8"
 tempfile.workspace = true
