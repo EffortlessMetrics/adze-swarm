@@ -89,7 +89,13 @@ python3 -B scripts/check-installed-starter.py \
     --candidate "$(git rev-parse HEAD)" --output "$base/check"
 ```
 
-This path requires a qualified local receipt. Preparation extracts the original
+This path requires all seven release checks to pass. The receipt, archive
+inventory and `qualification.json` must agree. Before executing the CLI, the
+rehearsal checks its host, image and compiled package hashes against the
+installation lock and the served archives. A disagreement calls for a fresh
+registry run from the selected checkout.
+
+Preparation extracts the original
 `.crate` files with their lockfiles and compares package and member checksums to
 the archive inventory. As above, add `--fetch` to preparation if Cargo needs
 third-party dependencies. The CLI comes from the same run's installation after

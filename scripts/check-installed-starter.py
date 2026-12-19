@@ -119,6 +119,54 @@ def evidence_file(base, relative):
     return path
 
 
+def require_completed(archive):
+    require(archive["package_first_qualified"] is True and archive["harness_status"] == "completed_qualified"
+            and archive["stage"] == "qualification" and archive["archive_preparation_complete"] is True
+            and archive["error"] is None, "local archive run did not complete qualification")
+
+
+def check_qualification(base, report, archive, version):
+    # Reject a partial or internally inconsistent export. The release harness
+    # remains responsible for deriving these predicates from the journals.
+    require_completed(archive)
+    qualified = json.loads(evidence_file(base, "adze-release-evidence/qualification.json").read_bytes())
+    require(qualified == report["qualification"] == archive["qualification"]
+            and qualified.get("kind") == "local-release-qualification"
+            and qualified["selected_version"] == version and qualified["package_first_qualified"] is True,
+            "expected matching positive local qualifications")
+    expected = {
+        "clean_source_and_release_graph", "original_and_served_archives", "locked_dependency_resolution",
+        "journaled_cargo_install", "compiler_image_matches_installed", "installed_cli_and_starter_execution",
+        "aggregate_receipt_derived",
+    }
+    predicates = qualified["predicates"]
+    require(len(predicates) == len(expected) and {p["id"] for p in predicates} == expected
+            and all(p["derived"] is True for p in predicates), "missing or failed release predicate")
+
+
+def check_install(base, report, archive, build, target, version):
+    observation = archive["installed_image_observation"]
+    require((observation["requested_package"], observation["requested_version"]) == ("adze-cli", version)
+            and observation["matched_after_init_exit_zero"] is True
+            and observation["observed_image"] == build["installed"] and build["tracking"]["target"] == target,
+            "the original install did not confirm the same CLI and host")
+    served = [(row["name"], row["version"], row["served"]["sha256"]) for row in archive["archives"]]
+    require(served == [(row["name"], row["version"], row["checksum"]) for row in report["crates"]],
+            "registry receipt and archive inventory disagree")
+    # The CLI and the starter have different dependency sets. The install
+    # lock identifies exactly which archives must be in the compiler record.
+    lock = json.loads(evidence_file(base, "adze-release-evidence/install-lock/verified.json").read_bytes())
+    require((lock["root"], lock["version"]) == ("adze-cli", version)
+            and lock["source"] == build["source"]
+            and lock["locked_metadata_sha256"] == build["locked_metadata_sha256"],
+            "CLI build differs from the selected installation lock")
+    expected = {**lock["dependency_checksums"], "adze-cli": lock["external_root_archive_sha256"]}
+    checksums = {name: checksum for name, selected, checksum in served if selected == version}
+    require(len(checksums) == len(served) and build["verified_package_archives"] == expected
+            and all(checksums.get(name) == sha for name, sha in expected.items()),
+            "compiled packages differ from the installation lock or served archive checksums")
+
+
 def retained_cli(base, candidate, tree, version, target):
     """Reuse our own local install, never an executable downloaded from a receipt."""
     raw = evidence_file(base, "receipt.json").read_bytes()
@@ -141,15 +189,12 @@ def retained_cli(base, candidate, tree, version, target):
             and installed["sha256"] == retained["sha256"] == digest, "installed CLI bytes differ")
     provenance = evidence_file(base, "adze-release-evidence/archive-provenance.json").read_bytes()
     archive = json.loads(provenance)
-    require(archive["installed_image_observation"]["observed_image"] == installed,
-            "the original install observed a different CLI")
+    check_qualification(base, report, archive, version)
+    check_install(base, report, archive, build, target, version)
     for name, data in [("install/verified-build.json", record), ("install/compiler-image.bin", image)]:
         entry = {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         require([item for item in archive["install_build_artifacts"] if item["path"] == name] == [entry],
                 f"{name} differs from retained install provenance")
-    served = [(row["name"], row["version"], row["served"]["sha256"]) for row in archive["archives"]]
-    require(served and served == [(row["name"], row["version"], row["checksum"]) for row in report["crates"]],
-            "registry receipt and archive inventory disagree")
     return image, {"receipt_sha256": hashlib.sha256(raw).hexdigest(),
                    "archive_provenance_sha256": hashlib.sha256(provenance).hexdigest(),
                    "verified_build_sha256": hashlib.sha256(record).hexdigest(),
@@ -161,7 +206,8 @@ def original_packages(base, candidate, tree, version, names):
     path = evidence_file(base, "adze-release-evidence/archive-provenance.json")
     record = json.loads(path.read_bytes())
     source = record["source"]
-    require(record["package_first_qualified"] is True and record["selected_version"] == version
+    require_completed(record)
+    require(record["selected_version"] == version
             and (source["commit"], source["tree"]) == (candidate, tree)
             and record["ordered_crates"] == names
             and [row["name"] for row in record["archives"]] == names,
