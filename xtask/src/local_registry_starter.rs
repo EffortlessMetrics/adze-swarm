@@ -15,8 +15,7 @@ use anyhow::{Context, Result};
 use super::CapturedCommand;
 use super::starter_inputs::StarterInputs;
 use crate::local_release_command::{
-    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, JournalSlice,
-    RecordedObservation, ReleaseCommand,
+    CapturePolicy, CommandJournal, JournalLimits, JournalSlice, RecordedObservation, ReleaseCommand,
 };
 
 pub(crate) const PLAN: [(&str, &[&str]); 3] = [
@@ -93,13 +92,7 @@ fn run_commands(
     prior_journals: &[JournalSlice<'_>],
 ) -> Result<Vec<CapturedCommand>> {
     let mut journal = CommandJournal::create(&inputs.root, inputs.source.clone(), limits())?;
-    let env = [("CARGO_HOME", cargo_home), ("CARGO_TARGET_DIR", target)].map(|(name, value)| {
-        EnvironmentChange::Set {
-            name: name.into(),
-            value: value.as_os_str().into(),
-            record_value: true,
-        }
-    });
+    let env = super::cargo_environment(cargo_home, target);
     let mut observations = Vec::new();
     let mut snapshots = Ok(());
     for (index, (name, args)) in PLAN.into_iter().enumerate() {
@@ -108,7 +101,7 @@ fn run_commands(
             cargo.into(),
             args.iter().map(OsString::from).collect(),
             inputs.project.clone(),
-            env.to_vec(),
+            env.clone(),
             policy(),
         )?;
         let observation = capture(&mut journal, request);

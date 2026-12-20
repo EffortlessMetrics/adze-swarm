@@ -1,7 +1,7 @@
 //! Focused native controls for the starter Cargo journal.
 
 use super::*;
-use crate::local_release_command::{SourceBinding, sha256};
+use crate::local_release_command::{EnvironmentChange, SourceBinding, sha256};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -264,7 +264,11 @@ fn main() {
     let parent = cwd.parent().unwrap();
     // Windows can report the working directory with a different spelling
     // of its ancestor paths (for example, long names instead of 8.3 aliases).
-    for (name, leaf) in [("CARGO_HOME", "home"), ("CARGO_TARGET_DIR", "target")] {
+    for (name, leaf) in [
+        ("CARGO_HOME", "home"),
+        ("CARGO_TARGET_DIR", "target"),
+        ("CARGO_BUILD_BUILD_DIR", "target"),
+    ] {
         let actual = std::path::PathBuf::from(std::env::var_os(name).unwrap());
         assert!(actual.is_absolute(), "{name} must be absolute: {actual:?}");
         assert_eq!(
@@ -316,6 +320,7 @@ fn main() {
         let intent = json(&dir.join("intent.json"));
         assert_eq!(intent["request"]["name"], command.name);
         assert_eq!(intent["request"]["program"]["display"], command.argv[0]);
+        crate::local_registry::tests::assert_cargo_intent(&intent, &home, &target);
         assert_eq!(
             json(&dir.join("completion.json"))["natural_status"]["code"],
             command.exit_code
@@ -741,7 +746,10 @@ fn drift_after_first_slot(filename: &str) {
     let generated_lock = Command::new(&cargo)
         .args(["generate-lockfile", "--offline"])
         .current_dir(&project)
-        .env("CARGO_HOME", root.path().join("home"))
+        .envs(crate::local_registry::cargo_directories(
+            &root.path().join("home"),
+            &root.path().join("target"),
+        ))
         .output()
         .unwrap();
     assert!(generated_lock.status.success());

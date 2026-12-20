@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.880.cargo-build-dir.v1"
+generation = 1
+source_issue = "issue:880"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Keep local registry Cargo intermediates in the selected temporary target. Record the override for each journaled Cargo request."
+non_goals = ["No publication, dependency policy change, hermetic execution claim or package-first qualification."]
+return_conditions = ["Recheck directory isolation and recorded paths when adding a Cargo command to the local registry rehearsal."]
+owned_seams = [
+    "xtask/src/local_registry.rs",
+    "xtask/src/local_registry_install_lock.rs",
+    "xtask/src/local_registry_starter.rs",
+    "xtask/src/local_registry_starter_tests.rs",
+    "xtask/src/local_registry_provenance_tests.rs",
+    "xtask/src/local_registry_lock_fixture.rs",
+]
+shared_seams = [
+    "xtask/src/local_release_install.rs",
+    "docs/release/candidate-receipt-plan-0.10.0.md",
+]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", "xtask/src/local_release_predicates.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

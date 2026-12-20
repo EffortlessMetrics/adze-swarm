@@ -473,13 +473,20 @@ mod tests {
             ]
         );
         assert_eq!(request.cwd(), package);
-        assert_eq!(request.environment().len(), 2);
         let Err(e) = run_locked_metadata(root, &mut log, request) else {
             panic!("missing lock admitted")
         };
         assert!(
             format!("{e:#}").contains("Cargo refused install-locked-metadata"),
             "{e:#}"
+        );
+        let intent: Value =
+            serde_json::from_slice(&fs::read(root.join("commands/00000001/intent.json")).unwrap())
+                .unwrap();
+        crate::local_registry::tests::assert_cargo_intent(
+            &intent,
+            &root.join("home"),
+            &root.join("target"),
         );
         let completion = record(root);
         assert!(completion["natural_status"].is_object());
