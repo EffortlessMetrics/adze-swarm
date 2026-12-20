@@ -153,6 +153,15 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > after skipped symbols. The existing `next_token` keeps its zero-width
 > EOF token and returns `None` on failure without the offset.
 
+> **Generated field metadata in 0.10.0 (#1498)**
+> The `generated_schema` structs used by generated code changed between
+> development revisions. `GeneratedOwnerProjection` now carries `alternatives`.
+> Each `GeneratedOwnerAlternative` has its own `rhs` and `fields` slices.
+> `GeneratedFieldOccurrence` gained a `transparent` field. Direct construction
+> and access using the earlier layout can fail to compile. See the
+> [migration example](../how-to/upgrade-a-parser.md#generated-projection-structs)
+> and [profile comparison](api-snapshot/README.md#compare-the-six-profiles).
+
 ### Feature-Gated Re-exports
 
 | API | Stability | Feature | Docs |

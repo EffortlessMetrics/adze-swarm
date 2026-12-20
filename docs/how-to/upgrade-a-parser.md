@@ -74,6 +74,59 @@ To **roll back**, restore the saved manifests, lockfile and prior Adze
 source revision. Repeat the baseline command with `target/adze-before` and
 compare the results to the ones you saved.
 
+### Generated projection structs
+
+If you build your grammar with `adze-tool`, rebuild the generated parser with
+the matching runtime and tool. Keep changes in the grammar or generator.
+Hand edits to generated files will disappear on the next build.
+
+Code that constructs `adze::generated_schema` structs directly may need
+changes when moving between development revisions of 0.10.0.
+[Field projection changed in #1498](https://github.com/EffortlessMetrics/adze-swarm/pull/1498).
+
+- If `GeneratedOwnerProjection` has no field named `rhs` or `fields`, group
+  those slices in a `GeneratedOwnerAlternative` for each prepared rule.
+  Pass the alternatives in producer order. Read the fields from the
+  selected alternative.
+- If a `GeneratedFieldOccurrence` literal is missing `transparent`, use
+  `None` for a direct field. For a hidden helper, use the transition
+  supplied by the producer.
+- If any owner has multiple alternatives or a field uses a transparent
+  helper, set `GeneratedFieldProjectionV1.projection_revision` to `4`
+  and keep `format_version` at `1`. Rebuild the metadata for the matching
+  runtime.
+
+For example, the direct field below still names the operand at position
+zero with target 13. The numbers illustrate one rule. Use the identities
+from your own grammar.
+
+```rust
+use adze::generated_schema::{
+    GeneratedFieldOccurrence, GeneratedOwnerAlternative, GeneratedOwnerProjection,
+};
+
+const FIELD: GeneratedFieldOccurrence = GeneratedFieldOccurrence {
+    name: "operand",
+    position: 0,
+    target: 13,
+    optional: None,
+    repeat: None,
+    transparent: None,
+};
+
+const PROJECTION: GeneratedOwnerProjection = GeneratedOwnerProjection {
+    owner: 29,
+    alternatives: &[GeneratedOwnerAlternative {
+        rhs: &[13],
+        fields: &[FIELD],
+    }],
+};
+```
+
+The [API comparison](../status/api-snapshot/README.md#compare-the-six-profiles)
+lists the source revisions. The preserved application below does not
+construct these structs directly.
+
 ## 3. Reproduce the checked example
 
 The preserved
