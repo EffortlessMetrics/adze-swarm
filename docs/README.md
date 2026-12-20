@@ -27,7 +27,7 @@ before changing dependencies.
 - [**Testing Grammars**](./how-to/test-grammars.md) - Using unit tests, snapshots, and golden tests.
 - [**Troubleshoot a project**](../book/src/guide/troubleshooting.md) with `adze doctor`, then narrow down build and parser errors.
 - [**Incremental Parsing**](./how-to/incremental-parsing.md): Experimental API and full-reparse fallback.
-- [**Optimizing Performance**](./how-to/optimize-performance.md) - SIMD, GLR tuning, and profiling your parser.
+- [**Measure parser performance**](./how-to/optimize-performance.md) to separate build time, parsing, projections and CLI startup.
 - [**LSP generator prototype**](./how-to/generate-lsp.md) - Inspect the files produced from a serialized Adze grammar.
 - [**Using the Playground**](./how-to/use-playground.md) - Inspect a generated arithmetic parser in your browser or terminal.
 - [**Visualizing GLR**](./how-to/visualize-glr.md) - Inspecting conflict reports and DOT automaton graphs.
@@ -44,7 +44,7 @@ before changing dependencies.
 - [**Which API Should I Use?**](./reference/which-api-should-i-use.md) - Decision guide for `parse`, `parse_document`, document projections, Tree-sitter compatibility, queries, JSON, and CLI surfaces.
 - [**Grammar Examples**](./reference/grammar-examples.md) - Patterns for common constructs (Choices, Repeats, Optionals).
 - [**Parser Cookbook**](./reference/parser-cookbook.md) - Tested recipes for typed parsers, documents, diagnostics, GLR ambiguity, Tree-sitter-compatible output, and query captures.
-- [**Usage Examples**](./reference/usage-examples.md) - Practical code snippets for common tasks.
+- [**Usage examples**](./reference/usage-examples.md) show how to read settings, display errors and match text in a document.
 - [**Language Support**](./reference/language-support.md) - Status of built-in grammars (Python, JS, Go).
 - [**Known Limitations**](./reference/known-limitations.md) - Current status of experimental features.
 - [**Diagnostics And Recovery**](./reference/diagnostics-and-recovery.md) - Typed parser errors, `parse_document()` diagnostics, GLR bad input, JSON projection boundaries, and proof commands.
@@ -61,8 +61,8 @@ before changing dependencies.
 ## 💡 Explanations
 *Understanding-oriented: conceptual background and architectural theory.*
 
-- [**Mental Model**](./explanations/mental-model.md) - How Rust types, generated parsers, `parse()`, `AdzeDocument`, and projections fit together.
-- [**Architecture Overview**](./explanations/architecture.md) - How the Macro, Tool, and Runtime fit together.
+- [**Choose what to keep from a parse**](./explanations/mental-model.md) when a tool needs syntax even if the application cannot extract a value.
+- [**How Adze builds and runs a parser**](./explanations/architecture.md) follows one grammar from `build.rs` to a typed value.
 - [**AdzeDocument Design Contract**](./design/adze-document.md) - Draft native parse-product contract for future CST, typed AST, diagnostics, and compatibility projections.
 - [**Typed CST Design Contract**](./design/typed-cst.md) - Draft generated typed syntax view over the native parse document.
 - [**GLR Internals**](./explanations/glr-internals.md) - Deep dive into the Generalized LR engine.

@@ -1,133 +1,125 @@
-# Adze Architecture Overview
+# How Adze builds and runs a parser
 
-Adze (formerly `rust-sitter`) is a modern, high-performance GLR parser generator for Rust. It enables defining grammars using Rust types and generates robust, typed parsers that can handle ambiguous languages with ease.
+The [arithmetic application](../../samples/downstream-demo/) defines a number,
+addition and multiplication in a Rust enum. The compiler needs to know how
+to build an `Expr`. The parser needs to know how to recognize one in text.
+Both get that information from the [same grammar](../../samples/downstream-demo/src/lib.rs).
 
----
-
-## System Architecture
-
-Adze is structured as a "Governance-as-Code" system, where policies and contracts drive the parser generation pipeline.
-
-```mermaid
-graph TD
-    subgraph "Your Project"
-        UserTypes["Rust Types (#[adze::grammar])"]
-        BuildScript["build.rs"]
-        RuntimeUsage["parser.parse()"]
-    end
-
-    subgraph "Adze Governance Layer"
-        PolicyCore["bdd-governance-core::feature_policy<br/>(Backend Selection)"]
-        BddGrid["bdd-governance-core::grid<br/>(Contract Tracking)"]
-    end
-
-    subgraph "Parser Generation Pipeline"
-        Macro["adze-macro<br/>(Expansion)"]
-        Tool["adze-tool<br/>(Build-time Gen)"]
-        IR["adze-ir<br/>(Grammar IR)"]
-        GLR["adze-glr-core<br/>(Automaton)"]
-        Tablegen["adze-tablegen<br/>(Compression)"]
-    end
-
-    subgraph "Runtime"
-        Runtime["adze<br/>(Runtime API)"]
-    end
-
-    UserTypes --> Macro
-    BuildScript --> Tool
-    Tool --> PolicyCore
-    PolicyCore --> BddGrid
-    Tool --> IR
-    IR --> GLR
-    GLR --> Tablegen
-    Tablegen --> Runtime
-    RuntimeUsage --> Runtime
-    Runtime --> UserTypes
-```
-
----
-
-## Core Components
-
-### 1. The Governance Layer (`crates/governance-*`)
-Unlike traditional parser generators, Adze uses a governance layer to enforce architectural integrity:
-- **Feature Policies**: Automatically selects between Pure-Rust LR, GLR, or Tree-sitter backends based on grammar complexity (e.g., detecting conflicts).
-- **BDD Grid**: Tracks implementation status against a ledger of behavioral requirements (Behavior Driven Development).
-- **Contract Enforcement**: Ensures that generated parsers meet performance and safety invariants before they are compiled.
-
-### 2. The Macro Phase (`adze-macro`)
-Processes Rust `enum` and `struct` definitions decorated with `#[adze::grammar]`.
-- **Extraction**: Generates marker traits that allow the build-tool to "see" the grammar structure.
-- **Typed AST**: Generates the `Extract` trait implementation used to convert raw parse trees back into your typed Rust values.
-
-### 3. The Build-Time Pipeline (`adze-tool`)
-The heavy lifting happens in `build.rs` via `adze_tool::build_parsers()`:
-1. **Desugaring**: Pattern wrappers (e.g., regex literals) are converted into unit productions to ensure LR(1) lookahead stability.
-2. **IR Conversion**: The grammar is lowered into a hardware-friendly Intermediate Representation.
-3. **Automaton Construction**: `adze-glr-core` builds a full LR(1) automaton, identifying shift/reduce and reduce/reduce conflicts.
-4. **Table Compression**: `adze-tablegen` uses the Tree-sitter table format to compress action/goto tables (often >10:1 ratio).
-5. **Codegen**: Produces a optimized `.rs` file in `OUT_DIR` which is pulled into your project via `include!`.
-
-### 4. The Runtime (`adze`)
-A lightweight, zero-dependency (in `pure-rust` mode) runtime that executes the GLR algorithm:
-- **Fork/Merge**: Handles ambiguities by forking the stack and merging identical states (SPPF).
-- **Typed Recovery**: Provides structured error reporting and partial tree extraction.
-
----
-
-## Data Flow: From Source to AST
+## System architecture
 
 ```mermaid
-sequenceDiagram
-    participant U as User Code
-    participant M as adze-macro
-    participant T as adze-tool
-    participant R as adze-runtime
-
-    U->>M: Define types with attributes
-    M-->>U: Generate marker traits
-    U->>T: build.rs calls build_parsers()
-    T->>T: Desugar & Optimize
-    T->>T: Build LR(1) Table
-    T->>T: Generate parser_*.rs
-    U->>R: parser.parse(input)
-    R->>R: GLR fork/merge
-    R-->>U: Raw Tree
-    U->>M: Extract(tree)
-    M-->>U: Typed Rust AST
+flowchart TD
+    types["Annotated Rust types"] --> build["build.rs and adze-tool"]
+    types --> macros["adze-macro"]
+    build --> tables["Grammar, lexer and parse tables"]
+    tables --> generated["Generated Rust module in OUT_DIR"]
+    generated --> compiled["Compiled grammar module"]
+    macros --> compiled
+    compiled --> typed["grammar::parse"]
+    compiled --> document["grammar::parse_document"]
+    typed --> value["Expr or parse errors"]
+    document --> syntax["AdzeDocument or parse errors"]
+    syntax --> views["Source ranges, diagnostics and queries"]
+    syntax --> extract["Typed extraction from the document"]
+    extract --> value
 ```
 
----
+## Core components
 
-## Crate Organization
+### During the build
 
-| Crate | Purpose |
-|-------|---------|
-| `adze-macro` | Procedural macros for grammar definition |
-| `adze` | Core parsing engine and tree APIs |
-| `adze-tool` | Build-time orchestrator for parser generation |
-| `adze-ir` | Intermediate representation of grammars |
-| `adze-glr-core` | Automaton construction and conflict analysis |
-| `adze-tablegen` | Table compression and Rust code generation |
-| `crates/bdd-governance-core/src/feature_policy.rs` | Logic for backend selection and policy enforcement |
-| `crates/bdd-governance-core/src/grid` | Ledger of BDD scenarios and progress tracking |
+1. Cargo runs the application's [build script](../../samples/downstream-demo/build.rs).
+   It calls `adze_tool::build_parsers` with `src/lib.rs`. The
+   [sample manifest](../../samples/downstream-demo/Cargo.toml) enables its
+   `pure-rust` feature by default and forwards it to `adze/pure-rust`.
+2. The [build tool](../../tool/src/build_parsers/pure_rust.rs) reads the
+   grammar source and tells Cargo which inputs to watch. It lowers the
+   grammar into the intermediate representation in `adze-ir`.
+   [Normalization](symbol-normalization.md) explains how the parser generator
+   handles optional and repeated symbols.
+3. The [generation pipeline](../../tool/src/pure_rust_builder/build_pipeline.rs)
+   uses `adze-glr-core` to compute FIRST and FOLLOW sets and construct the
+   LR(1) table. `adze-tablegen` supplies the table compression and code
+   generation. The build writes a Rust module containing the language data
+   and the document entry point.
+4. When rustc compiles the grammar, [`adze-macro`](../../macro/src/expansion.rs)
+   expands `#[adze::grammar]`. It includes the generated file, defines
+   `grammar::parse` and generates implementations of `Extract` that build
+   the Rust values.
 
----
+The pure-Rust path uses [Rust dependencies](../../runtime/Cargo.toml).
+You can inspect the runtime and build tool that Cargo selected with
+`cargo tree --locked -p downstream-demo --depth 1` from the checkout.
 
-## Debugging and Artifacts
+### During a parse
 
-To inspect what Adze is doing under the hood, use the following environment variables:
+Both generated functions use the [runtime's engine selection](../../runtime/src/__private.rs).
+The decision uses the decoded table and the compiled features.
 
-- `ADZE_EMIT_ARTIFACTS=true`: Writes `grammar.ir.json` and `NODE_TYPES.json` to the output directory.
-- `RUST_LOG=adze=debug`: Enables detailed logging during the build and runtime phases.
+- A table with no remaining conflicts uses deterministic LR parsing.
+  Precedence can resolve conflicts during generation. With `glr` disabled,
+  the runtime also selects LR for a conflicted table.
+- With `glr` enabled, a remaining conflict and a streaming-capable generated
+  lexer select the streaming GLR driver. A conflicted table with a generated
+  lexer that cannot stream gets a capability error in that profile.
+- If the selected engine fails, the runtime reports the failure. It does
+  not retry the input with another engine.
 
-### Inspecting Tables
-If you suspect a grammar conflict is being handled incorrectly, check the generated `adze_debug_{grammar}.log` in your system's temp directory. It contains the full LR(1) state transitions and action tables.
+The [engine reference](../reference/parser-engine-ownership.md) also covers
+synthetic tables without a generated lexer. For an ambiguous grammar, see
+[how to inspect the selected parse and its alternatives](../tutorials/glr-quickstart.md#ambiguity-walkthrough).
 
----
+## Data flow from source to a value
 
-## Next Steps
+Run the [example application](../../samples/downstream-demo/src/main.rs)
+from the checkout root.
 
-- **Quick Start**: See [QUICK_START.md](../../QUICK_START.md)
-- **Examples**: Explore the [example/](../../example/) directory
-- **Friction Log**: Report issues in [docs/status/FRICTION_LOG.md](../status/FRICTION_LOG.md)
+```sh
+cargo run --locked -p downstream-demo --quiet -- --document "4 + 5 * 6"
+```
+
+```text
+input: 4 + 5 * 6
+syntax: complete
+root: source_file (bytes 0..9)
+diagnostics: 0
+typed AST: Add(Number(4), (), Mul(Number(5), (), Number(6)))
+```
+
+The document owns the original text and the selected syntax tree. Its
+root spans all nine bytes. Multiplication binds more tightly, so the right
+operand of `Add` is a `Mul`. The application extracts that value with
+`document.ast::<Expr>()`. Calling `grammar::parse` on the same string
+would start a separate parse.
+
+## Debugging and artifacts
+
+The example declares `#[adze::grammar("downstream_arithmetic")]`. Its
+generated Rust file is relative to the build script's `OUT_DIR`.
+
+```text
+grammar_downstream_arithmetic/parser_downstream_arithmetic.rs
+```
+
+To inspect the intermediate grammar and node types, run the following
+from the checkout in a POSIX shell. In a fresh PowerShell session, run
+`$env:ADZE_EMIT_ARTIFACTS = 'true'` and then the `cargo` part of this
+command.
+
+```sh
+ADZE_EMIT_ARTIFACTS=true cargo build --locked -vv -p downstream-demo
+```
+
+Find the `OUT_DIR` for `downstream-demo` in the verbose Cargo output. If
+Cargo reports `Fresh` and skips the script, repeat the build with
+[fresh target and build directories](../how-to/upgrade-a-parser.md#1-save-a-working-baseline).
+Look for `grammar.ir.json` and `NODE_TYPES.json` beside
+the Rust file. Make changes in the annotated source because a later
+build can replace the generated files.
+
+## Next steps
+
+- [Build your first parser](../tutorials/quickstart-10-minutes.md).
+- [Choose between a value and a document](mental-model.md).
+- [Handle syntax and conversion failures](../reference/usage-examples.md#error-handling).
+- [Measure parsing separately from build time](../how-to/optimize-performance.md).
