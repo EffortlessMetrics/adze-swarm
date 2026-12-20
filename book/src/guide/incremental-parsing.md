@@ -1,157 +1,99 @@
 # Incremental Parsing
 
-> **Doc status:** Incremental parsing is Experimental. The accepted contract is
-> a document lifecycle contract, not a stable performance or subtree-reuse
-> promise.
-
-Incremental parsing in Adze must attach to the canonical document model:
-
-```text
-old source
-  -> grammar::parse_document(old_source)
-  -> AdzeDocument snapshot
-  -> edit description
-  -> new AdzeDocument snapshot
-  -> changed ranges / fallback metadata
-```
-
-The key rule is the same as the rest of the parser product:
-
-```text
-AdzeDocument is the one parse truth.
-```
-
-Incremental parsing must not become a separate runtime path with a separate
-tree, separate diagnostics, or hidden reuse claims.
+An editor might change `1 + 2` to `1 + 3`. The old document describes
+the original source. Build a new document for the edited source and
+compare them. This lifecycle is experimental.
 
 ## Current Contract
 
-The accepted lifecycle contract is:
+A parse returns an immutable snapshot. After an edit, use the new
+document for syntax, diagnostics and projections. Keep any old nodes
+with the old source. The same numeric node ID can refer to different
+syntax in two documents.
 
-- a parse returns an immutable document snapshot;
-- edits produce a new document snapshot;
-- document-local node IDs are not stable across documents;
-- cross-document identity requires explicit reuse, changed-range, or provenance
-  metadata;
-- fallback to a full reparse must be visible in parse metadata.
+## Compare two snapshots
 
-The target shape is not a stable API promise yet, but it describes the behavior
-incremental work must converge on:
-
-```rust,ignore
-let old = grammar::parse_document(old_source)?;
-let newer = old.reparse(new_source, &[edit], ParseOptions::default())?;
-
-assert!(newer.metadata().incremental_requested);
-
-if !newer.metadata().incremental_used {
-    eprintln!("full reparse fallback: {:?}", newer.metadata().fallback_reason);
-}
-```
-
-This is a product honesty requirement. It is better to report a full reparse
-fallback than to silently claim incremental reuse that did not happen.
-
-## Non-Goals
-
-The current contract does not promise:
-
-- stable incremental performance;
-- a guaranteed reuse percentage;
-- cross-document stable node handles;
-- full Tree-sitter incremental API parity;
-- full GLR forest reuse;
-- release-blocking incremental support.
-
-## Recommended User Path
-
-Use the stable typed path when you only need values:
+Use `grammar::parse_document` on each input. Handle failure and inspect
+the diagnostics on each document. Once you have both documents, compare
+them as in the [document tests](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/src/document.rs).
 
 ```rust
-let ast = grammar::parse(source)?;
+let ranges: Vec<Range<usize>> = old.changed_ranges(&newer).collect();
+
+assert_eq!(ranges, vec![4..5]);
+assert_eq!(newer.source_slice(ranges[0].clone()), Some("3"));
 ```
 
-Use the document path when you are building editor, CLI, or language tooling:
+Here `old` and `newer` refer to the two documents above, and `Range`
+is `std::ops::Range`. The range belongs to the **new** source. A
+second test changes `a é c` to `a ê c`. The changed range is `2..4`,
+which covers the entire UTF-8 character. Equal source strings give
+an empty list.
 
-```rust
-let document = grammar::parse_document(source)?;
-let diagnostics = document.diagnostics();
-let tree = document.tree();
-```
+A fresh call to `parse_document` parses the new input. It makes no
+request for reuse. The runtime helper
+`with_full_reparse_fallback_metadata` records an actual fallback when
+a caller requested incremental work. Setting metadata does not itself
+perform a parse.
 
-Incremental behavior should layer on top of that document lifecycle. Tooling
-should always be prepared for a full-reparse fallback until the support tier
-changes.
+## Recommended user path
+
+Start with a full parse after each edit. Keep the previous document if
+you need to compare the source. Invalidate dependent editor state even
+if the change is a single byte. A quote can change the meaning of the
+rest of a file.
+
+Use `grammar::parse(source)` if the caller needs only a value. An editor
+can use `grammar::parse_document(source)` and retain diagnostics even
+when no typed value is available. See [Error Recovery](error-recovery.md).
 
 ## Metadata First
 
-Every incremental result needs metadata that answers:
+Use `document.metadata()` to check what happened.
 
-| Question | Why it matters |
-|---|---|
-| Was incremental parsing requested? | Distinguishes ordinary parses from editor-driven reparses. |
-| Was incremental parsing actually used? | Prevents silent reuse claims. |
-| Why did it fall back? | Gives users and agents a debuggable receipt. |
-| What changed? | Lets tooling update diagnostics, highlights, and caches conservatively. |
+| Field | Meaning |
+| --- | --- |
+| `incremental_requested` | The caller requested incremental work. |
+| `incremental_used` | The parser actually used the incremental path. |
+| `fallback_reason` | Why an incremental request needed a full reparse, when available. |
 
-If the runtime cannot safely prove reuse, it should return a correct document
-with fallback metadata.
+When reporting [edit performance](performance.md), include the full
+reparses. Two documents can have the same syntax even if the parser
+rebuilt the whole tree.
 
-## Changed Ranges
+## Changed ranges
 
-Changed ranges are conservative receipts. They should be safe for downstream
-tooling even before Adze claims stable incremental performance.
-
-For a full-reparse fallback, a conservative implementation may report:
-
-- the whole document;
-- the text-diff range;
-- or another explicit fallback range that does not hide uncertainty.
-
-Do not treat unchanged ranges as proof of stable node identity unless the API
-explicitly provides provenance metadata.
+`old.changed_ranges(&newer)` compares source text. A source difference
+can have effects outside its byte range. For example, after a deletion
+the range in the new text may be empty. Keep the edit record as well
+as the new document and refresh any affected diagnostics. The returned
+ranges say nothing about reuse of nodes or subtrees.
 
 ## GLR And Ambiguity
 
-GLR incremental work must preserve the same native truth model:
+If your grammar uses [GLR](../advanced/glr-parsing.md), inspect the
+selected tree and ambiguity summaries from the new document. Avoid
+showing alternatives from the previous input after an edit.
 
-- the new document has one selected tree;
-- ambiguity summaries remain document facts;
-- Tree-sitter-compatible output exposes the selected tree only;
-- raw forest reuse/export stays experimental unless support tiers change.
+## Testing the lifecycle
 
-## Proof Before Promotion
+Run the document-level checks from the checkout root. The first command
+selects the changed-range cases. The second checks how a full reparse
+is recorded.
 
-Incremental parsing should remain Experimental until these receipts exist for
-supported generated parser paths:
-
-- full-reparse fallback metadata canary;
-- changed-range canary;
-- unsupported incremental path fails honestly or reports fallback;
-- reparse result remains an `AdzeDocument`;
-- diagnostics and ambiguity summaries agree with the new document;
-- benchmarks are tied to fixtures and do not replace correctness proof.
-
-Focused proof belongs in the incremental lifecycle lane:
-
-```bash
-cargo test -p adze --features incremental_glr --test glr_incremental_comprehensive -- --nocapture
-git diff --check
+```sh
+cargo test --locked -p adze --lib document::tests::changed_ranges_
+cargo test --locked -p adze --lib document::tests::reparse_fallback_metadata_records_full_reparse_fallback -- --exact
 ```
 
-Use the supported gate before submitting product changes:
+Check that each command ran tests. The metadata test uses a constructed
+document to check the flags and fallback reason.
 
-```bash
-just ci-supported
-```
+## Known limits
 
-## Known Limits
-
-- Incremental parsing is not a Stable product claim.
-- Performance numbers require benchmark receipts.
-- Full Tree-sitter incremental API parity is not claimed.
-- Full GLR forest reuse is not claimed.
-- Node IDs remain document-local.
+The document methods above provide no fixed reuse rate, edit-time
+speedup or cross-document node identity. Check the feature and support
+level of your parser before relying on an incremental path.
 
 ## Next Steps
 
@@ -159,5 +101,5 @@ just ci-supported
 - [Error Recovery](error-recovery.md)
 - [Performance](performance.md)
 - [Known Limitations](../reference/known-limitations.md)
-- `docs/specs/ADZE-SPEC-0009-incremental-document-lifecycle.md`
-- `docs/status/SUPPORT_TIERS.md`
+- [Document lifecycle specification](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/specs/ADZE-SPEC-0009-incremental-document-lifecycle.md)
+- [Support tiers](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/status/SUPPORT_TIERS.md)

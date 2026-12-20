@@ -1,204 +1,99 @@
 # Parser Generation
 
-> **Doc status:** Aligned with the generated-parser product surface. The stable
-> front door is generated `grammar::parse()`. Tooling uses generated
-> `grammar::parse_document()`. GLR, Tree-sitter compatibility, document JSON,
-> and incremental surfaces follow their support-tier rows.
+A generated parser takes two inputs at different times. During the build,
+Adze reads the Rust types that describe your grammar. When the program
+runs, you pass text to the generated functions.
 
-Adze turns Rust grammar types into generated parser code at build time. The
-ordinary user path is:
+## Build-time generation
 
-```text
-Rust type annotations
-  -> grammar IR
-  -> parse table
-  -> generated parser module
-  -> grammar::parse(source)
-```
-
-The tooling path uses the same generated parser and returns the canonical
-document model:
-
-```text
-source
-  -> generated parser
-  -> AdzeDocument
-      -> typed AST
-      -> generic CST
-      -> typed CST
-      -> diagnostics
-      -> ambiguity summaries
-      -> Tree-sitter-compatible selected tree
-      -> JSON / CLI projections
-```
-
-`AdzeDocument` is the one parse truth. Optional views project from it rather
-than creating separate parser products.
-
-## Build-Time Generation
-
-Adze generation has four main steps:
-
-1. **Grammar extraction**: `adze-tool` reads Rust source marked with Adze
-   attributes.
-2. **IR generation**: Rust types become grammar IR.
-3. **Table generation**: tablegen builds compressed parser tables and metadata.
-4. **Parser emission**: generated Rust modules expose the user APIs.
-
-The generated module should be the API most application code calls:
+Follow the [installation steps](../getting-started/installation.md)
+to add the runtime, build tool and local `pure-rust` feature. A library
+that keeps its grammar in `src/lib.rs` can use this build script.
 
 ```rust
-let ast = grammar::parse("1 + 2 * 3")?;
+{{#include ../../../samples/downstream-demo/build.rs}}
 ```
 
-Use the document path when a tool needs syntax facts, diagnostics, ambiguity, or
-compatibility projections:
+When Cargo runs the build script, `adze_tool::build_parsers` reads the
+source, finds grammar modules and generates the parser files. When Rust
+compiles a module with `#[adze::grammar]`, the macro includes the generated
+file and supplies the code that constructs your Rust values.
 
-```rust
-let document = grammar::parse_document("1 +")?;
-let diagnostics = document.diagnostics();
-let root = document.tree().root();
+A module's Rust name and its grammar name can differ. For example, in
+the [arithmetic application](https://github.com/EffortlessMetrics/adze-swarm/blob/main/samples/downstream-demo/src/lib.rs),
+`grammar` is the module you call and `downstream_arithmetic` is the name
+used in the generated file paths.
+
+## Generated artifacts
+
+Try the sample from the checkout root in a POSIX shell. In PowerShell,
+set `$env:ADZE_EMIT_ARTIFACTS = 'true'` in a fresh session, then run
+the `cargo` part of the command.
+
+```sh
+ADZE_EMIT_ARTIFACTS=true cargo build --locked -vv -p downstream-demo
 ```
 
-## Generated Artifacts
+Find the `OUT_DIR` for `downstream-demo` in the build output. Open the
+`grammar_downstream_arithmetic` directory inside it.
 
-When `ADZE_EMIT_ARTIFACTS=true`, builds can emit inspectable artifacts under the
-build output directory. Exact paths depend on the generated grammar, but common
-artifact families are:
+| File | Why open it |
+| --- | --- |
+| `parser_downstream_arithmetic.rs` | See the Rust module that the compiler includes on every build. |
+| `grammar.ir.json` | Inspect rules and symbols after lowering. |
+| `NODE_TYPES.json` | Check the generated node kinds. |
 
-```text
-grammar.json
-parser_tables.rs
-node-types.json
-*.parsetable
+The last two files are optional debug artifacts. Their names are
+case-sensitive. If Cargo reports `Fresh` and omits the output, repeat
+the build with [new target and build directories](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/upgrade-a-parser.md#1-save-a-working-baseline).
+Make changes in the grammar source. Regeneration can overwrite files
+in `OUT_DIR`.
+
+## Runtime surfaces
+
+From the checkout, run the sample both ways.
+
+```sh
+cargo run --locked -p downstream-demo --quiet -- "4 + 5 * 6"
+cargo run --locked -p downstream-demo --quiet -- --document "4 + 5 * 6"
 ```
 
-Treat emitted artifacts as receipts and debugging aids unless a support-tier row
-promotes them for a public surface. For example, `node-types.json` and
-Tree-sitter-compatible metadata are useful, but full Tree-sitter parity is not a
-stable claim.
+Both report the same typed value. The second command also shows the
+selected root, byte range and number of diagnostics. In the
+[application](https://github.com/EffortlessMetrics/adze-swarm/blob/main/samples/downstream-demo/src/main.rs), trace the
+call to `grammar::parse_document`, the outcome check and the extraction
+with `document.ast::<Expr>()`.
 
-## Runtime Surfaces
+## GLR generation
 
-| Surface | Use | Support posture |
-|---|---|---|
-| `grammar::parse(source)` | Typed Rust values | Stable front door |
-| `grammar::parse_document(source)` | Tooling document facts | Experimental/Stabilizing by surface |
-| `adze::ts_compat::Tree::from_document(...)` | Selected-tree compatibility | Advisory subset |
-| document JSON | Schema-tagged document projection | Experimental/advisory |
-| incremental document lifecycle | Reparse/fallback metadata | Experimental |
+Precedence can resolve a conflict when the table is built. For a grammar
+that retains a conflict, [GLR parsing](../advanced/glr-parsing.md)
+also depends on runtime features and lexer capabilities. The presence
+of a generated file by itself cannot tell you which engine ran.
 
-Lower-level parser, table, and compatibility modules exist for generated code
-and implementation work. They are not the ordinary user entry point.
+## Debugging generation
 
-## GLR Generation
+| Symptom | What to inspect |
+| --- | --- |
+| The macro cannot find a generated file. | Check the path passed to `build_parsers`, the grammar name and the first build-script error. |
+| A grammar edit seems to do nothing. | Check the module path, the build script's `rerun-if-changed` output and the selected Cargo directories. Try an input accepted only by the edited grammar. |
+| A valid-looking token fails. | Check the leaf pattern and conversion separately. See [error recovery](error-recovery.md). |
+| The result has the wrong grouping. | Check the operator levels in [precedence](glr-precedence-resolution.md) and [visualize the conflicts](../advanced/visualization.md). |
+| Building takes too long. | [Time the first build and an edit separately](performance.md#time-a-grammar-edit). |
 
-GLR support preserves and routes conflict cells that ordinary LR parsing cannot
-represent as a single action. The current product posture is:
+## Run a focused check
 
-- GLR conflict routing is **Stabilizing**.
-- Generated parser canaries prove selected-tree determinism for specific
-  conflict classes.
-- Ambiguity summaries are native document facts.
-- Tree-sitter-compatible output exposes the selected tree only.
-
-Example generated usage stays the same:
-
-```rust
-let ast = grammar::parse(source)?;
-
-let document = grammar::parse_document(source)?;
-println!("ambiguities: {}", document.ambiguities().len());
+```sh
+cargo test --locked -p downstream-demo --test demo_cli
 ```
 
-Do not infer broad stable GLR, full forest, full Tree-sitter parity, or query
-parity from the existence of generated GLR paths. Use
-`docs/status/SUPPORT_TIERS.md` for the current proof map.
+The [application tests](https://github.com/EffortlessMetrics/adze-swarm/blob/main/samples/downstream-demo/tests/demo_cli.rs)
+check both output modes, exit codes and byte positions. Try changing the
+expression to `1 + @`. Both modes should report the offending byte range
+`4..5` and return code 1.
 
-## Debugging Generation
+## Next steps
 
-### Emit artifacts
-
-```bash
-ADZE_EMIT_ARTIFACTS=true cargo build
-```
-
-Use this when you need to inspect generated grammar JSON, parser tables,
-node-types metadata, or `.parsetable` receipts.
-
-### Enable runtime logging
-
-```bash
-ADZE_LOG_PERFORMANCE=true cargo test -p adze --features "pure-rust,glr"
-```
-
-Runtime performance logs are diagnostic output, not a performance contract.
-Performance claims should be tied to benchmark fixtures and receipts.
-
-### Run focused proof
-
-```bash
-cargo test -p adze-glr-core conflict ambiguity -- --nocapture
-cargo test -p adze-tablegen --all-features
-cargo test -p adze --features "pure-rust,glr,runtime-e2e" --test test_e2e_ambiguous_grammar_glr -- --nocapture
-```
-
-Before submitting product-facing changes, run the supported gate:
-
-```bash
-just ci-supported
-```
-
-## Common Issues
-
-### Large parse tables
-
-Large grammars can produce large tables. Prefer focused changes first:
-
-1. simplify grammar rules when possible;
-2. reduce accidental conflicts;
-3. inspect emitted artifacts;
-4. run tablegen/GLR proof before claiming product support.
-
-### Slow build times
-
-Parser generation can be slow for complex grammars:
-
-1. use `cargo check` or `just check-fast` during iteration;
-2. keep generated artifacts available when debugging;
-3. split large changes into smaller grammar/tablegen slices;
-4. avoid broad full-matrix or coverage proof unless the lane requires it.
-
-### GLR memory usage
-
-GLR parsing may retain more state because it explores conflicting paths:
-
-1. benchmark representative fixtures before optimizing;
-2. inspect ambiguity summaries to understand conflict shape;
-3. keep full-forest export experimental until the support tier changes;
-4. prefer selected-tree/document projections for ordinary tooling.
-
-## Choosing An API
-
-Choose `grammar::parse()` when:
-
-- you want typed semantic Rust values;
-- you are writing an application parser;
-- you do not need diagnostics or syntax-tree inspection.
-
-Choose `grammar::parse_document()` when:
-
-- you need diagnostics, source ranges, fields, or CST facts;
-- you are building CLI/editor/tooling integrations;
-- you need GLR ambiguity summaries;
-- you need Tree-sitter-compatible selected-tree or JSON projections.
-
-Use lower-level table or compatibility modules only for implementation work,
-advanced integration, or proof lanes.
-
-## Next Steps
-
-- [Quickstart](../getting-started/quickstart.md)
-- [API Reference](../reference/api.md)
-- [Known Limitations](../reference/known-limitations.md)
-- `docs/status/SUPPORT_TIERS.md`
+- [Choose the API your application needs](../reference/api.md).
+- [Trace the stages of a build](architecture.md).
+- [Check current limitations](../reference/known-limitations.md).

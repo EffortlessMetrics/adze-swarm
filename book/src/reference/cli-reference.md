@@ -418,18 +418,18 @@ RUST_LOG=debug adze parse grammar.rs input.txt
 RUST_LOG=warn adze build
 ```
 
-### `ADZE_LOG_PERFORMANCE`
+### `ADZE_EMIT_ARTIFACTS`
 
-Enable performance monitoring for GLR parsing:
+Set `ADZE_EMIT_ARTIFACTS=true` when building a pure-Rust grammar with
+Cargo to inspect the grammar IR and node kinds. See
+[generated artifacts](../guide/parser-generation.md#generated-artifacts)
+for the command and file names.
 
-```bash
-ADZE_LOG_PERFORMANCE=true cargo test
-```
-
-Output example:
-```
-🚀 Forest->Tree conversion: 247 nodes, depth 12, took 0.8ms
-```
+For CLI diagnostic logging, use [`RUST_LOG`](#rust_log) or `--verbose`.
+`ADZE_LOG_PERFORMANCE` belongs to the
+[experimental builder](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime2/src/builder.rs) in the
+[unpublished runtime](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime2/Cargo.toml). For timing a command or
+a parse, follow [Performance Optimization](../guide/performance.md).
 
 ### `INSTA_UPDATE`
 
@@ -491,17 +491,17 @@ inside the `[toolchain]` table.
 
 ### `.gitignore` Additions
 
-Generated parser files to ignore:
+In a new Cargo project, exclude the build output directory. Check the
+existing rules before adding an entry.
 
 ```gitignore
-# Adze generated files
-target/
-parser.c
-tree_sitter/
-src/tree_sitter/
-grammar.json
-node-types.json
+/target/
 ```
+
+Cargo puts the generated Rust parser in `OUT_DIR`. Keep your grammar
+source, `build.rs` and any hand-written scanner files under version
+control. Check [where Cargo writes the generated files](../guide/parser-generation.md#generated-artifacts)
+if you use custom build directories.
 
 ## Troubleshooting
 
