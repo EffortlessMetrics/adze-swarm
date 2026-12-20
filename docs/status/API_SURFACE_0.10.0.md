@@ -310,5 +310,5 @@ cargo check --locked -p adze --no-default-features --features tree-sitter-c2rust
 ```
 
 The original package inventory used `cargo public-api -p PACKAGE --simplified`
-on the library packages at the source named above. Reproducing those counts
+on the library packages at `09569d90`. Reproducing those counts
 requires the historical source and tools in section 1.
