@@ -10,6 +10,11 @@ CLI version. It is a user-facing companion to the `adze` runtime and
 This crate is part of the [Adze](https://github.com/effortlessmetrics/adze)
 workspace, an AST-first grammar toolchain for Rust.
 
+For usage and options, run `adze --help` or `adze <command> --help`.
+The binary shares its name with the runtime library. To build its Rustdoc
+pages from the checkout without overwriting the library pages, run
+`cargo doc --locked -p adze-cli --bin adze --no-deps --target-dir target/cli-docs`.
+
 ## Common Commands
 
 These commands assume an `adze` binary built from this checkout or a local

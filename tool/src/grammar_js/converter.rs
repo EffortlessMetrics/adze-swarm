@@ -62,6 +62,7 @@ pub struct GrammarJsConverter {
 }
 
 impl GrammarJsConverter {
+    /// Take ownership of an imported grammar for a later call to [`Self::convert`].
     pub fn new(grammar_js: GrammarJs) -> Self {
         Self {
             grammar_js,

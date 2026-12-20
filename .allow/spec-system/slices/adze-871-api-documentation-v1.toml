@@ -1,0 +1,52 @@
+schema_version = "2.0"
+id = "adze.slice.871.api-documentation.v1"
+generation = 1
+source_issue = "issue:871"
+design_reference = "ADZE-SPEC-0001#production-dependency-closure"
+change_class = "behavior_change"
+claim_boundary = "Build the runtime and CLI pages separately, exercise the published API examples and resolve the exported GLR tracing helper inside its defining crate."
+non_goals = ["No change to package selection, CLI binary name, supported feature profiles, generated parser semantics or API stability tiers."]
+return_conditions = ["Recheck the separate documentation outputs, downstream trace expansion and examples when the CLI target, trace features or example APIs change."]
+owned_seams = [
+    "glr-core/tests/trace_macro.rs",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/conflict_inspection.rs",
+    "glr-core/src/lexical_commitment.rs",
+    "tablegen/src/compress.rs",
+    "tablegen/src/helpers.rs",
+    "tool/src/cli.rs",
+    "tool/src/error.rs",
+    "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/mod.rs",
+    "tool/src/grammar_js/parser_v3.rs",
+    "tool/src/scanner_build.rs",
+    "tool/src/visualization.rs",
+]
+shared_seams = [
+    "CONTRIBUTING.md",
+    "cli/Cargo.toml",
+    "cli/README.md",
+    "cli/src/main.rs",
+    "glr-core/src/lib.rs",
+    "ir/src/lib.rs",
+    "tablegen/src/field_projection.rs",
+    "tool/src/pure_rust_builder.rs",
+]
+forbidden_seams = ["runtime/src", "macro/src", "policy/release-graph.toml", "docs/status/API_STABILITY.md", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

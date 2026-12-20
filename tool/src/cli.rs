@@ -12,10 +12,12 @@ mod test;
 #[command(name = "adze")]
 #[command(about = "A pure-Rust implementation of Tree-sitter", long_about = None)]
 pub struct Cli {
+    /// Build-tool operation selected on the command line.
     #[command(subcommand)]
     pub command: Commands,
 }
 
+/// Commands accepted by the separate `adze-gen` build tool.
 #[derive(Subcommand)]
 pub enum Commands {
     /// Generate a parser from a grammar.js file
@@ -104,12 +106,20 @@ pub enum Commands {
 /// Output format for parse result display.
 #[derive(clap::ValueEnum, Clone, Debug)]
 pub enum OutputFormat {
+    /// Tree display, mapped to the S-expression format.
     Tree,
+    /// Parenthesized S-expression.
     Sexp,
+    /// JSON representation of the tree.
     Json,
+    /// Graphviz DOT graph.
     Dot,
 }
 
+/// Generate a pure Rust parser from a `grammar.js` file.
+///
+/// Set `pure_rust` to `true` and supply a UTF-8 output path. Debug mode
+/// requests additional artifacts and disables table compression.
 pub fn run_generate(
     grammar: &PathBuf,
     output: &PathBuf,
@@ -147,6 +157,10 @@ pub fn run_generate(
     Ok(())
 }
 
+/// Print guidance for the unavailable `adze-gen parse` operation.
+///
+/// This CLI handler can exit the process with status 64 after reading the
+/// input. Use a generated grammar's `parse` function in library code.
 pub fn run_parse(
     file: &Path,
     parser: &Option<PathBuf>,
@@ -165,6 +179,11 @@ pub fn run_parse(
     parse::parse_file(file, parser.as_deref(), parse_format, fields, stats)
 }
 
+/// Inspect corpus files without running a parser or updating expectations.
+///
+/// This CLI handler can exit the process with status 1 for a missing corpus
+/// or 64 when parser execution is unavailable. Use integration tests to
+/// check parse results.
 pub fn run_test(path: &Path, filter: &Option<String>, update: bool) -> Result<()> {
     test::run_tests(Some(path), None, filter.as_deref(), update, true)
 }
@@ -182,6 +201,10 @@ pub fn run_init(_name: &str, _in_place: bool) -> Result<()> {
     )
 }
 
+/// Print the grammar name, rule count and optionally rule names from a `.js` file.
+///
+/// The `node_types` flag reports that a compiled parser is required.
+/// This command currently rejects compiled parser inputs.
 pub fn run_info(path: &PathBuf, node_types: bool, rules: bool) -> Result<()> {
     use crate::grammar_js::parse_grammar_js_v2;
     use std::fs;

@@ -20,6 +20,10 @@ use crate::*;
 use adze_ir::*;
 use std::collections::BTreeMap;
 
+/// Build an LR(1) parse table from a grammar and its FIRST and FOLLOW sets.
+///
+/// Compute `first_follow` from the same grammar. The builder augments the
+/// start rule internally and retains unresolved actions for GLR parsing.
 pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
