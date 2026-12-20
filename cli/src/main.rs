@@ -46,7 +46,7 @@ use grammar_analysis::analyze_grammar_file;
 #[command(about = "Adze CLI - Tools for grammar development")]
 #[command(author, version, long_about = None)]
 pub(crate) struct Cli {
-    /// Enable verbose output
+    /// Write Adze debug logs to stderr unless RUST_LOG sets a filter
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
@@ -56,7 +56,7 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Commands {
-    /// Initialize a new adze grammar project
+    /// Initialize a new Adze grammar project
     Init {
         /// Name of the grammar (single directory name; existing non-empty directories are refused)
         name: String,
@@ -80,24 +80,24 @@ pub(crate) enum Commands {
         watch: bool,
     },
 
-    /// Parse a file using the grammar
+    /// Parse an input file with a Rust grammar
     Parse {
         /// Rust file declaring one top-level grammar, e.g. src/grammar.rs in a starter
         grammar: PathBuf,
         /// Input file to parse
         input: PathBuf,
-        /// Output format (alias --output). One of: tree (default), json, sexp, dot, document-json, tree-json, diagnostics-json, ambiguity-json. Note: json prints the full document envelope.
+        /// Choose the representation written to stdout
         #[arg(short, long, visible_alias = "output", default_value = "tree")]
         format: OutputFormat,
-        /// Dynamic parsing is unavailable and fails without loading anything (not implemented)
+        /// Dynamic parsing is unavailable. Requests fail before loading a library.
         #[arg(long)]
         dynamic: bool,
-        /// Optional exported symbol (default: "language")
+        /// Reserved for dynamic loading. Ignored during static parsing.
         #[arg(long, default_value = "language")]
         symbol: String,
     },
 
-    /// Test grammar against test files
+    /// Run cargo test in a grammar project
     Test {
         /// Path to the grammar project directory or its Cargo.toml (defaults to the current directory)
         #[arg(default_value = ".")]
@@ -144,22 +144,32 @@ pub(crate) enum Commands {
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 pub(crate) enum DoctorOutputFormat {
+    /// Human-readable checks and next steps
     Text,
+    /// Machine-readable setup report (adze.doctor.v1)
     Json,
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]
 pub(crate) enum OutputFormat {
+    /// Selected syntax tree for human inspection
     Tree,
+    /// Full document, equivalent to document-json
     Json,
+    /// Selected tree as an S-expression
     Sexp,
+    /// Selected tree as a Graphviz graph
     Dot,
+    /// Full document including outcome, tree and diagnostics (adze.document.v1)
     #[value(name = "document-json")]
     DocumentJson,
+    /// Selected tree (adze.tree.v1)
     #[value(name = "tree-json")]
     TreeJson,
+    /// Parse diagnostics (adze.diagnostics.v1)
     #[value(name = "diagnostics-json")]
     DiagnosticsJson,
+    /// Retained ambiguity summaries (adze.ambiguity.v1)
     #[value(name = "ambiguity-json")]
     AmbiguityJson,
 }
@@ -239,12 +249,20 @@ fn main() -> Result<()> {
 }
 
 fn run_cli() -> Result<()> {
-    env_logger::init();
     let cli = Cli::parse();
-
-    if cli.verbose {
-        log::set_max_level(log::LevelFilter::Debug);
-    }
+    // A higher log ceiling alone cannot enable messages filtered by env_logger.
+    let default_filter = if cli.verbose {
+        "error,adze=debug"
+    } else {
+        "error"
+    };
+    env_logger::init_from_env(env_logger::Env::default().default_filter_or(default_filter));
+    log::debug!(
+        "adze {} on {}-{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+    );
 
     match cli.command {
         Commands::Init { name, output } => init_grammar(&name, output)?,
@@ -1094,6 +1112,10 @@ fn parse_file(
         );
     }
 
+    log::debug!(
+        "requesting {} output from the static parser",
+        format.cli_name()
+    );
     if matches!(format, OutputFormat::Tree) {
         return parse_file_static_tree(grammar, input);
     }
@@ -1338,9 +1360,14 @@ fn run_static_parse_runner_uncached(
             ("CARGO_TERM_COLOR".into(), "never".into()),
         ],
     };
+    let started = std::time::Instant::now();
     let output = process
         .capture(&invocation)
         .with_context(|| format!("static runner process for {}", spec.grammar.display()))?;
+    log::debug!(
+        "temporary runner Cargo invocation took {:?}",
+        started.elapsed()
+    );
     admit_runner_output(spec.grammar, output_format, output)
 }
 
@@ -2049,6 +2076,8 @@ fn print_version() {
     println!("adze {}", env!("CARGO_PKG_VERSION"));
 }
 
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod generated_runner_argv_tests;
 

@@ -251,12 +251,32 @@ shadowed the prelude. [#1489](https://github.com/EffortlessMetrics/adze-swarm/pu
 qualified the generated paths. Section 4 covers those two names.
 Other naming collisions still need their own tests.
 
-### F4 — `adze-cli` has no library denominator (open, bookkeeping)
+### F4 — CLI commands, options and exit status
 
-`cargo public-api -p adze-cli` fails with `no library targets found in package
-adze-cli`. The release graph still lists `adze-cli`, so "every release package
-has an inventory" needs a CLI-surface inventory (subcommands/flags/exit codes)
-rather than a Rust item snapshot. Counted as an explicit gap, not as zero items.
+`adze-cli` publishes a binary. Its [packaged command table](../../cli/README.md#command-reference)
+lists the nine application commands, generated help, flags and the
+`parse --output` alias. The [exit status table](../../cli/README.md#exit-status)
+covers ordinary outcomes, usage failures and the separate doctor report.
+See the [CLI reference](../../book/src/reference/cli-reference.md) for
+examples, format names and limits.
+
+The binary's unit tests compare the packaged table with its Clap command
+tree. They parse arguments through the same types used at startup.
+Process tests cover help, versions, logging, argument failures and rejection
+of dynamic loading. The doctor suite checks the setup-specific statuses.
+Run these from the checkout root.
+
+```bash
+cargo test --locked -p adze-cli --bin adze command_tests::
+cargo test --locked -p adze-cli --test cli_test -- \
+  test_cli_help test_cli_verbose test_cli_version test_cli_no_args test_cli_unknown \
+  test_cli_usage test_parse_dynamic_rejected test_parse_reports_available test_parse_help
+cargo test --locked -p adze-cli --test cli_test test_parse_static_json_mode_emits_document_json -- --exact
+cargo test --locked -p adze-cli --test doctor_cli
+```
+
+This inventory describes the current command line. It does not promote
+the CLI or any output schema to a new support tier.
 
 ### F5 — no regression witness existed for the fallible entry points
 
