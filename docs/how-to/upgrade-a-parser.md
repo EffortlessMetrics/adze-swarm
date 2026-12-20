@@ -140,6 +140,26 @@ and [Windows x86_64 MSVC](https://github.com/EffortlessMetrics/adze-swarm/action
 with Rust 1.95.0. Both versions refer to source checkouts. The rollback
 pin for this example is `174f9dfb646cafb8a3df901e0629089c12cc32a5`.
 
+### Compare a branch on both native hosts
+
+With Actions write access, open [Product Proof](https://github.com/EffortlessMetrics/adze-swarm/actions/workflows/product-proof.yml),
+choose **Run workflow**, select the reviewed branch and choose
+`stable-with-upgrade`. This runs the stable product checks and the same
+source comparison on Linux and Windows. The default `stable` and the
+`all` option skip this extra comparison.
+
+Check the run's full commit SHA against your intended revision. A branch
+can move between selection and dispatch. Confirm that both native jobs
+and their **Replay preserved consumer** steps succeeded in the same
+attempt. A failed test can still upload logs. If you need to retry, choose
+**Re-run all jobs** so neither host reuses an earlier result.
+
+Download the `consumer-upgrade-Linux-…` and `consumer-upgrade-Windows-…`
+artifacts with the same run ID and attempt number. Keep the two directories
+separate so you can compare each host's results.
+
+### Compare a local checkout
+
 Run the [upgrade test](../../xtask/tests/consumer_upgrade.rs) from the root
 of a clean Adze checkout. It tests **committed HEAD**, so commit any changes
 you want to evaluate first. A shallow clone may need

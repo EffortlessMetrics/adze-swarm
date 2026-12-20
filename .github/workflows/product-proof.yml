@@ -10,12 +10,13 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: Product proof lane to run
+        description: Choose stable-with-upgrade to replay the preserved source consumer on Linux and Windows
         required: true
         default: stable
         type: choice
         options:
           - stable
+          - stable-with-upgrade
           - all
   schedule:
     - cron: '20 4 * * 1' # weekly Monday advisory canary
@@ -178,6 +179,7 @@ jobs:
         # into the shell script.
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PRODUCT_LANE: ${{ inputs.lane }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -191,7 +193,11 @@ jobs:
 
           if [[ "$EVENT_NAME" != "merge_group" && "$EVENT_NAME" != "pull_request" ]]; then
             echo "run_stable=true" >> "$GITHUB_OUTPUT"
-            echo "run_upgrade=false" >> "$GITHUB_OUTPUT"
+            if [[ "$EVENT_NAME" == "workflow_dispatch" && "$PRODUCT_LANE" == "stable-with-upgrade" ]]; then
+              echo "run_upgrade=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_upgrade=false" >> "$GITHUB_OUTPUT"
+            fi
             echo "reason=event:${EVENT_NAME}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -275,6 +281,9 @@ jobs:
     # cancelled by the job timeout.
     timeout-minutes: 45
     name: ci-product stable canaries
+    outputs:
+      upgrade_result: ${{ steps.upgrade.outcome }}
+      upgrade_attempt: ${{ github.run_attempt }}
     needs: detect-stable-product-paths
     if: needs.detect-stable-product-paths.outputs.run_stable == 'true' && github.event_name != 'pull_request'
     # Stable canaries run on GitHub-hosted runners; expensive lanes no
@@ -550,6 +559,9 @@ jobs:
   ci-product-windows:
     timeout-minutes: 30
     name: ci-product Windows runner qualification
+    outputs:
+      upgrade_result: ${{ steps.upgrade.outcome }}
+      upgrade_attempt: ${{ github.run_attempt }}
     needs: detect-stable-product-paths
     if: needs.detect-stable-product-paths.outputs.run_stable == 'true' && github.event_name != 'pull_request'
     # #1066 requires native Windows evidence for its CLI boundary. Reusing
@@ -847,12 +859,17 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PRODUCT_LANE: ${{ inputs.lane }}
           DETECT_RESULT: ${{ needs.detect-stable-product-paths.result }}
           RUN_STABLE: ${{ needs.detect-stable-product-paths.outputs.run_stable }}
           RUN_UPGRADE: ${{ needs.detect-stable-product-paths.outputs.run_upgrade }}
           DETECT_REASON: ${{ needs.detect-stable-product-paths.outputs.reason }}
           STABLE_RESULT: ${{ needs.ci-product-stable.result }}
           WINDOWS_RESULT: ${{ needs.ci-product-windows.result }}
+          LINUX_UPGRADE: ${{ needs.ci-product-stable.outputs.upgrade_result }}
+          WINDOWS_UPGRADE: ${{ needs.ci-product-windows.outputs.upgrade_result }}
+          LINUX_UPGRADE_ATTEMPT: ${{ needs.ci-product-stable.outputs.upgrade_attempt }}
+          WINDOWS_UPGRADE_ATTEMPT: ${{ needs.ci-product-windows.outputs.upgrade_attempt }}
           PR_CANARY_RESULT: ${{ needs.pr-canary-plan.result }}
         run: python3 scripts/evaluate-required-result.py product
 
