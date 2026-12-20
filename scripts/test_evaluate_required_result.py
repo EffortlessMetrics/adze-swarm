@@ -15,6 +15,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -215,7 +216,75 @@ CLI_REFERENCE_CHECKS = (
 )
 
 
+def init_git_fixture(repo: Path) -> tuple[Callable[..., str], dict[str, str]]:
+    """Keep both fixture commits and the scripts reading them in this repository."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(*args: str) -> str:
+        # Hundreds of short-lived repos need no detached maintenance after commits.
+        return subprocess.check_output(
+            [
+                "git", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                "-c", "user.name=Guard fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", f"core.excludesFile={os.devnull}", *args,
+            ],
+            cwd=repo, env=env, text=True,
+        ).strip()
+
+    git("init", "--quiet", "--template=")
+    return git, env
+
+
 class WorkflowWiring(unittest.TestCase):
+    def test_git_fixture_leaves_the_callers_index_alone(self) -> None:
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            caller = Path(tmp).resolve()
+            git, env = init_git_fixture(caller)
+            (caller / "staged").write_text("preserve me\n", encoding="utf-8")
+            git("add", "staged")
+            index = caller / ".git" / "index"
+            before = index.read_bytes()
+            hook = {
+                "GIT_DIR": str(caller / ".git"),
+                "GIT_WORK_TREE": str(caller),
+                "GIT_INDEX_FILE": str(index),
+            }
+            # Without isolation, even a command in a different directory uses this index.
+            with tempfile.TemporaryDirectory() as other:
+                selected = subprocess.check_output(
+                    ["git", "rev-parse", "--git-path", "index"], cwd=other,
+                    env={**env, **hook}, text=True,
+                ).strip()
+                self.assertTrue(index.samefile(Path(other) / selected))
+            settings = caller / "config"
+            settings.write_text("[commit]\n\tgpgSign = invalid\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, hook, GIT_CONFIG_GLOBAL=str(settings)):
+                result = self._product_path_selection("runtime/src/lib.rs")
+                self.assertEqual("stable_surface:runtime/src/lib.rs", result["reason"])
+                self.assertEqual(str(index), os.environ["GIT_INDEX_FILE"])
+            self.assertEqual(before, index.read_bytes())
+
+    def test_git_fixture_commits_without_automatic_maintenance(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git, env = init_git_fixture(repo)
+            trace = repo / ".git" / "events.json"
+            env["GIT_TRACE2_EVENT"] = str(trace.resolve())
+            self.assertEqual("false", git("config", "--bool", "--get", "maintenance.auto"))
+            self.assertEqual("0", git("config", "--int", "--get", "gc.auto"))
+            git("commit", "--quiet", "--allow-empty", "-m", "fixture")
+            events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(any(e["event"] == "cmd_name" and e["name"] == "commit" for e in events))
+            for event in events:
+                if event["event"] == "child_start":
+                    self.assertNotIn("maintenance", event["argv"])
+
     def _job_block(self, path: str, job: str) -> str:
         import re
 
@@ -239,14 +308,7 @@ class WorkflowWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="adze-required-detector-") as directory:
             repo = Path(directory) / "repo"
             repo.mkdir()
-
-            def git(*args: str) -> str:
-                return subprocess.check_output(
-                    ["git", "-c", "user.name=Guard fixture", "-c", "user.email=fixture@example.invalid", *args],
-                    cwd=repo, text=True, stderr=subprocess.PIPE,
-                ).strip()
-
-            git("init", "--quiet")
+            git, env = init_git_fixture(repo)
             source = repo / path
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text("before\n", encoding="utf-8")
@@ -269,7 +331,7 @@ class WorkflowWiring(unittest.TestCase):
             output = Path(directory) / "outputs"
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", detector], cwd=repo,
-                env={**os.environ, "EVENT_NAME": event,
+                env={**env, "EVENT_NAME": event,
                      "MERGE_GROUP_BASE_SHA": base if event == "merge_group" else "unused-base",
                      "MERGE_GROUP_HEAD_SHA": head if event == "merge_group" else "unused-head",
                      "PR_BASE_SHA": base if event == "pull_request" else "unused-base",
@@ -769,11 +831,7 @@ if mode == "extra_summary": print(summary)
         for path, change, mode in cases:
             with self.subTest(path=path, change=change, mode=mode), tempfile.TemporaryDirectory() as tmp:
                 repo = Path(tmp)
-                def git(*args: str) -> str:
-                    return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
-                git("init", "-q")
-                git("config", "user.name", "fixture")
-                git("config", "user.email", "fixture@example.invalid")
+                git, env = init_git_fixture(repo)
                 for name in {guard, manifest, lock, "other.txt", path}:
                     dest = repo / name
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -801,7 +859,7 @@ if mode == "extra_summary": print(summary)
                 fake.write_text(fake_cargo)
                 fake.chmod(0o755)
                 result = subprocess.run(["bash", str(ROOT / driver)], cwd=repo, text=True,
-                    env={**os.environ, "PATH": f"{repo}{os.pathsep}{os.environ['PATH']}", "MODE": mode,
+                    env={**env, "PATH": f"{repo}{os.pathsep}{env['PATH']}", "MODE": mode,
                          "BASE_SHA": base, "EXPECTED_HEAD": base if mode == "wrong_head" else head},
                     capture_output=True)
                 skipped = path in ("README.md", sample + "README.md")
