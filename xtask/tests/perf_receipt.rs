@@ -9,16 +9,18 @@ const TEST: &str = "benchmarks/tests/verify_fixture_parsing.rs";
 const ID: &str = "verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar";
 
 fn run(root: &Path, program: &str, args: &[&str], error: Option<&str>) {
+    // The seed and the measured CLI share a package name and version. Give
+    // each its own intermediates too, including under an outer build.build-dir.
+    let seed = program == "cargo";
+    let target = root.join(if seed { "target" } else { "separate target" });
     let out = Command::new(program)
         .args(args)
         .current_dir(root)
         .env("CARGO_NET_OFFLINE", "true")
         .env_remove("CARGO_BUILD_TARGET")
-        .env("CARGO_TARGET_DIR", root.join("separate target"))
-        .env(
-            "CLI_MARKER",
-            if program == "cargo" { "stale" } else { "built" },
-        )
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_BUILD_DIR", &target)
+        .env("CLI_MARKER", if seed { "stale" } else { "built" })
         .output()
         .unwrap();
     assert_eq!(
@@ -124,15 +126,7 @@ fn setup() -> tempfile::TempDir {
     run(
         root,
         "cargo",
-        &[
-            "build",
-            "--release",
-            "--offline",
-            "--target-dir",
-            "target",
-            "--bin",
-            "adze",
-        ],
+        &["build", "--release", "--offline", "--bin", "adze"],
         None,
     );
     run(root, "git", &["init", "-q"], None);
@@ -191,6 +185,33 @@ fn smoke(root: &Path, error: Option<&str>) {
         error,
     );
     assert_eq!(root.join("out.json").exists(), error.is_none());
+}
+
+#[test]
+fn caller_build_directory_is_not_used_by_smoke_fixtures() {
+    // Give only this child a path Cargo cannot use. The existing end-to-end
+    // test must still see the seeded, newly built and reused executables.
+    let caller = tempfile::tempdir().unwrap();
+    let reserved = caller.path().join("caller build");
+    fs::write(&reserved, b"reserved").unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .env("CARGO_BUILD_BUILD_DIR", &reserved)
+        .args([
+            "--exact",
+            "measures_the_cargo_artifact_even_with_an_old_same_version_binary",
+            "--format=pretty",
+            "--color=never",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success()
+            && String::from_utf8_lossy(&result.stdout)
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(reserved).unwrap(), b"reserved");
 }
 
 #[test]
