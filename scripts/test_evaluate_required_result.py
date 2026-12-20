@@ -8,6 +8,7 @@ Run: python3 scripts/test_evaluate_required_result.py
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -345,6 +346,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_portable_guard_and_evaluator_changes_select_product_qualification(self) -> None:
         paths = (
             "scripts/run-required-test.py",
+            "scripts/required-test-suites.json",
             "scripts/test_run_required_test.py",
             "scripts/check-linux-signal-regression.py",
             "scripts/test_linux_signal_regression.py",
@@ -509,20 +511,27 @@ class WorkflowWiring(unittest.TestCase):
                 self.assertFalse(accepted([line for line in passes if line != case]))
                 self.assertFalse(accepted([*passes, case]))
 
-    def test_windows_runs_each_native_journal_capture_boundary(self) -> None:
-        block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
+    def test_windows_starter_inventory_keeps_capture_and_receipt_controls(self) -> None:
+        inventory = json.loads((ROOT / "scripts/required-test-suites.json").read_bytes())
         names = (
-            "test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
-            "test_capture_limits_each_pipe_before_the_writer_finishes",
-            "test_capture_deadline_interrupts_a_silent_writer",
-            "test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
-            "test_capture_keeps_both_the_limit_and_recording_failure",
+            "bounds::test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
+            "bounds::test_capture_limits_each_pipe_before_the_writer_finishes",
+            "bounds::test_capture_deadline_interrupts_a_silent_writer",
+            "bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
+            "bounds::test_capture_keeps_both_the_limit_and_recording_failure",
+            "test_windows_high_bit_status_is_retained_not_a_parser_refusal",
+            "test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations",
+            "test_whole_run_receipt_rejects_tamper_and_duplicate",
+            "test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt",
+            "receipt::starter_evidence_accepts_lf_and_crlf",
+            "receipt::starter_evidence_requires_the_complete_ordered_plan",
+            "receipt::starter_evidence_requires_the_three_generated_tests_in_one_successful_run",
+            "receipt::starter_evidence_rejects_wrong_values_and_extra_parse_results",
+            "receipt::starter_evidence_rejects_unrelated_failures_and_prefix_success",
         )
-        self.assertIn("local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput", block)
         for name in names:
-            self.assertEqual(1, block.count(f"'test local_registry::starter::tests::bounds::{name} ... ok'"))
-        self.assertIn("if (@($starterOutput | Where-Object { $_ -ceq $expected }).Count -ne 1)", block)
-        self.assertIn('throw "Expected exactly one Windows capture pass for $expected"', block)
+            full_name = f"local_registry::starter::tests::{name}"
+            self.assertEqual(1, inventory["windows-starter"].count(full_name), full_name)
 
     def test_release_command_journal_has_independent_native_target_selection(self) -> None:
         path = ".github/workflows/product-proof.yml"
@@ -932,38 +941,12 @@ if mode == "extra_summary": print(summary)
         )
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows starter journal and input retention" '
-            "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
-            "local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput",
+            "--required-suite windows-starter -- cargo test --locked -p xtask "
+            "--target x86_64-pc-windows-msvc --bin xtask "
+            "local_registry::starter::tests:: -- --format pretty --test-threads=1",
             commands[9],
         )
         self.assertIn(commands[9] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
-        self.assertIn("if ($passed.Count -ne 20 -or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' "
-                      "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
-                      "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok' "
-                      "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok') {", block)
-        self.assertIn("$evidence = @($starterOutput | Where-Object { $_ -cmatch "
-                      "'^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \\.\\.\\. ok$' })", block)
-        expected_receipts = [
-            "starter_evidence_accepts_lf_and_crlf",
-            "starter_evidence_requires_the_complete_ordered_plan",
-            "starter_evidence_requires_the_three_generated_tests_in_one_successful_run",
-            "starter_evidence_rejects_wrong_values_and_extra_parse_results",
-            "starter_evidence_rejects_unrelated_failures_and_prefix_success",
-        ]
-        expected_lines = [
-            f"'test local_registry::starter::tests::receipt::{name} ... ok'"
-            for name in expected_receipts
-        ]
-        self.assertIn("$expectedReceipts = @(\n" + "".join(
-            f"            {line}\n" for line in expected_lines
-        ) + "          )", block)
-        self.assertIn("if ($evidence.Count -ne $expectedReceipts.Count) {", block)
-        self.assertIn("foreach ($expected in $expectedReceipts) {\n"
-                      "            if ($evidence -cnotcontains $expected) {", block)
         self.assertEqual(
             'run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
@@ -1010,15 +993,16 @@ if mode == "extra_summary": print(summary)
         self.assertIn(clippy, block)
 
     def test_doctor_requires_complete_native_suites(self) -> None:
-        for platform, job, python, target, count in [
-            ("Linux", "ci-product-stable", "python3", "", 16),
-            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 20),
+        for platform, job, python, target in [
+            ("Linux", "ci-product-stable", "python3", ""),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc"),
         ]:
             block = self._job_block(".github/workflows/product-proof.yml", job)
-            for suite, expected in [("doctor_cli", count), ("doctor_report", 12)]:
+            for suite, required in [("doctor_cli", platform.lower() + "-doctor-cli"),
+                                    ("doctor_report", "doctor-report")]:
                 invocation = (
                     f'{python} scripts/run-required-test.py --label "{platform} {suite}" '
-                    f'--expected-tests {expected} -- cargo test --locked -p adze-cli{target} '
+                    f'--required-suite {required} -- cargo test --locked -p adze-cli{target} '
                     f'--test {suite} -- --format pretty --test-threads=1'
                 )
                 self.assertEqual(1, block.count(invocation), invocation)
