@@ -90,7 +90,11 @@ changes when moving between development revisions of 0.10.0.
   selected alternative.
 - If a `GeneratedFieldOccurrence` literal is missing `transparent`, use
   `None` for a direct field. For a hidden helper, use the transition
-  supplied by the producer. Rebuild the metadata for the matching revision.
+  supplied by the producer.
+- If any owner has multiple alternatives or a field uses a transparent
+  helper, set `GeneratedFieldProjectionV1.projection_revision` to `4`
+  and keep `format_version` at `1`. Rebuild the metadata for the matching
+  runtime.
 
 For example, the direct field below still names the operand at position
 zero with target 13. The numbers illustrate one rule. Use the identities

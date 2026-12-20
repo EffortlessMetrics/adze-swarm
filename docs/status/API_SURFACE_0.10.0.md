@@ -4,10 +4,10 @@ The [six runtime profile snapshots](api-snapshot/README.md#compare-the-six-profi
 now use the v2 extractor. For direct users of generated field metadata,
 see [upgrading projection structs](../how-to/upgrade-a-parser.md#generated-projection-structs).
 
-The package-wide inventory and the counts in sections 1–3 are historical
-measurements from [#1466](https://github.com/EffortlessMetrics/adze-swarm/pull/1466)
-at `09569d90`. They used an earlier extractor and a different scope. Section 4
-records later consumer checks at `520429a6`.
+Sections 1–3 preserve the historical inventory from
+[#1466](https://github.com/EffortlessMetrics/adze-swarm/pull/1466).
+It used an earlier extractor and included files saved at different revisions.
+Section 4 records later consumer checks at `520429a6`.
 
 This review covers the 0.10.0 pre-1.0 facade. No stability or product tiers
 change. See the [stability matrix](API_STABILITY.md), [support
@@ -97,23 +97,17 @@ These six measurements used separate Cargo feature selections.
 
 ### 2.3 `tree-sitter-standard` vs `tree-sitter-c2rust`
 
-At `09569d90`, the non-`pure-rust` profiles differed in 47 (standard-only) and 40
-(c2rust-only) lines. Path-level comparison: 38 paths appear on both sides and
-differ only in canonicalized payload (cfg'd variant/field details), and the
-substantive path differences are the backend alias and external-scanner
-module layout:
+The files in `800246e8` contain 47 lines unique to the standard snapshot
+and 40 unique to c2rust. The standard snapshot was new in that commit.
+The other five, including c2rust, were unchanged since `8b95a2a9`.
+This comparison mixes source changes with feature selection, so it cannot
+isolate the effect of choosing a backend.
 
-```text
-standard only : reexport adze::tree_sitter -> tree_sitter_runtime_standard
-                reexport adze::external_scanner_ffi::RustLexerAdapter -> cursor::RustLexerAdapter
-                struct adze::external_scanner_ffi::cursor::RustLexerAdapter
-c2rust only   : reexport adze::tree_sitter -> tree_sitter_runtime_c2rust
-                struct adze::external_scanner_ffi::RustLexerAdapter
-```
-
-`adze::document` is absent from both non-`pure-rust` profiles (as expected:
-the document substrate is `pure-rust`). See the [v2 comparison](api-snapshot/README.md#compare-the-six-profiles) for
-updated signatures and re-exports. Neither comparison establishes backend support.
+The [v2 comparison](api-snapshot/README.md#compare-the-six-profiles) uses
+the same source and extractor for both profiles. At `520429a6`, the
+differences are the backend alias and 19 function signatures. The snapshots
+describe the API surface. See the [support tiers](SUPPORT_TIERS.md) for
+backend support.
 
 ## 3. Release-package denominator
 
