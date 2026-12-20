@@ -86,7 +86,7 @@ python3 -B scripts/prepare-starter-vendor.py \
     --from-local-receipt "$receipt" --output "$base/packages"
 python3 -B scripts/check-installed-starter.py \
     --from-local-receipt "$receipt" --vendor "$base/packages/vendor" \
-    --candidate "$(git rev-parse HEAD)" --output "$base/check"
+    --candidate "$(git rev-parse HEAD)" --output "$base/check" --with-config-dsl
 ```
 
 This path requires all seven release checks to pass. The receipt, archive
@@ -110,6 +110,33 @@ and stream hashes against each platform's own evidence. A failed step can
 leave partial logs. Require the final `check/rehearsal.json` and a successful
 job. Its `local_install` field identifies the native receipt and verified build.
 The rehearsal never changes the registry qualification.
+
+## Try the configuration example
+
+Use `--with-config-dsl` with either local command that runs
+`check-installed-starter.py`. The workflow includes it when you select
+`exercise_starter`. Use a clean checkout of the candidate so the sample,
+driver and assertions match the reviewed revision.
+
+The driver copies the [retry policy sample](../../../samples/config-dsl/README.md)
+outside the checkout. It switches the two Adze path dependencies to exact
+versions and compares the lockfile and Cargo metadata with the offline
+packages. For a valid policy the application must print all three expected
+values. For `65536` the CLI must produce a complete syntax document while
+the application reports the `u16` conversion error at bytes `10..15`.
+
+A second consumer runs the sample's four edit phases in the same target
+directory. First it rejects `backoff`, then it accepts that setting.
+A deliberate `MissingBackoffType1138` error must stop the build before
+any test runs. The repair accepts `delay`, a spelling the last working
+parser rejected. The shared [Rust checks](../../../samples/config-dsl/tests/support/edit_debug_contract.rs)
+verify the exact test names, exits and full output for each phase.
+
+Inspect `config_dsl` in `check/rehearsal.json` for the command list and
+file hashes. Compare the manifests, locks, inputs and per-phase tests under
+`check/config/` with the command captures under `check/<label>/`. The
+command list for the arithmetic starter remains separate. On failure, retain
+the last command directory and fix the first error before starting a new run.
 
 ## Release boundary
 

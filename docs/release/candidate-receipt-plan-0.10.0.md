@@ -139,6 +139,10 @@ Optionally select `exercise_starter` for both hosts to run the
 on the same installed CLI and original package archives. This requires a
 qualified local receipt. It writes a separate `starter-rehearsal-<OS>-<run-id>-<attempt>`
 artifact and leaves the registry predicates unchanged. Dry runs skip it.
+The artifact also contains the [configuration example](../../scripts/fixtures/package-starter/README.md#try-the-configuration-example)
+in `check/rehearsal.json` under `config_dsl`. Compare the typed overflow
+failure with the complete syntax document, then verify the four edit phases.
+An unchanged parser cannot pass the final `delay` case.
 
 Before installation, check the CLI resolution under
 `install-lock/commands/00000001/`. The journal records the real native

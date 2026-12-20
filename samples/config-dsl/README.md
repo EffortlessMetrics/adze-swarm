@@ -49,6 +49,23 @@ line. A lone carriage return stays on the same line and appears as
 `\r` in the excerpt. An ellipsis marks clipped text. The reported byte
 range still refers to the complete input.
 
+## Compare a syntax check with a typed conversion
+
+With the matching `adze` executable on your PATH, run both commands from
+the repository root.
+
+```sh
+adze parse samples/config-dsl/src/lib.rs samples/config-dsl/fixtures/overflow.policy --output document-json
+cargo run --quiet --locked --manifest-path samples/config-dsl/Cargo.toml -- samples/config-dsl/fixtures/overflow.policy
+```
+
+The first command succeeds. In the document, `metadata.outcome` is
+`complete`, `diagnostics` is empty and the token at bytes `10..15` is
+`65536`. The second command runs the application and exits 1. The
+application requests typed values, so converting that same token to
+`u16` produces the error. Change it to `65535` in a copy to see the
+largest valid value.
+
 ## Extend, break, and repair the grammar
 
 Run this test explicitly from the repository root. The ordinary test command

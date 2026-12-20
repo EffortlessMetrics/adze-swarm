@@ -194,6 +194,13 @@ adze parse src/grammar.rs input.txt --output diagnostics-json
 adze parse src/grammar.rs input.txt --output ambiguity-json
 ```
 
+A zero exit means the command produced the requested output. In
+`document-json`, inspect `metadata.outcome` and `diagnostics` for syntax
+problems. The CLI does not extract typed values. A decimal token such as
+`65536` can parse cleanly and still exceed a `u16` field. In your application,
+use `grammar::parse(source)` or `document.ast::<Root>()` with your root type
+to check conversions.
+
 These modes are intended for single-file grammar smoke checks and tooling
 receipts. They are not a stable CLI/WASM schema contract.
 

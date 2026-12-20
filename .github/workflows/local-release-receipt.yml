@@ -18,7 +18,7 @@ on:
         required: true
         default: "0.10.0"
       exercise_starter:
-        description: Exercise this run's installed CLI and original archives after qualification
+        description: Exercise the installed CLI, starter and configuration example after qualification
         required: false
         default: false
         type: boolean
@@ -208,9 +208,10 @@ jobs:
           receipt = ["--from-local-receipt", os.environ["EVIDENCE_PARENT"]]
           python = [sys.executable, "-B"]
           subprocess.run([*python, "scripts/test_installed_starter.py", "-v"], check=True)
+          subprocess.run([*python, "scripts/test_installed_config.py", "-v"], check=True)
           subprocess.run([*python, "scripts/prepare-starter-vendor.py", *receipt, "--fetch",
                           "--output", parent / "packages"], check=True)
-          subprocess.run([*python, "scripts/check-installed-starter.py", *receipt,
+          subprocess.run([*python, "scripts/check-installed-starter.py", *receipt, "--with-config-dsl",
                           "--candidate", os.environ["CANDIDATE_SHA"],
                           "--vendor", parent / "packages/vendor", "--output", parent / "check"], check=True)
 
@@ -231,3 +232,11 @@ jobs:
             ${{ steps.starter.outputs.parent }}/check/*/command.json
             ${{ steps.starter.outputs.parent }}/check/*/stdout.bin
             ${{ steps.starter.outputs.parent }}/check/*/stderr.bin
+            ${{ steps.starter.outputs.parent }}/check/config/*/Cargo.toml
+            ${{ steps.starter.outputs.parent }}/check/config/*/Cargo.lock
+            ${{ steps.starter.outputs.parent }}/check/config/*/build.rs
+            ${{ steps.starter.outputs.parent }}/check/config/*/src/*.rs
+            ${{ steps.starter.outputs.parent }}/check/config/sample/fixtures/*.policy
+            ${{ steps.starter.outputs.parent }}/check/config/edit/tests/*.rs
+            ${{ steps.starter.outputs.parent }}/check/config/edit/preserve-me.txt
+            ${{ steps.starter.outputs.parent }}/check/config/plan/*/*.rs

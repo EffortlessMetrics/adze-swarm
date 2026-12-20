@@ -7,11 +7,13 @@ The production registry harness owns archive, install and command provenance.
 """
 
 import argparse
+from functools import partial
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -405,6 +407,33 @@ def expected_cli_document(source, stdout, *, before_alias=False):
         raise ValueError(f"incomplete CLI document for {source!r}: {error}") from error
 
 
+# The sample and shared Rust edit oracle live outside the release archives.
+CONFIG_INPUTS = ("samples/config-dsl", "scripts/fixtures/package-starter", "scripts/check-installed-starter.py")
+
+
+def check_config_source(candidate):
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    changed = subprocess.check_output(["git", "status", "--porcelain", "--", *CONFIG_INPUTS], cwd=REPO)
+    require(head == candidate and not changed, "use the clean candidate for the config example")
+
+
+def snapshot_config(candidate, root, files):
+    # Load the exact committed bytes, even on checkouts with automatic newline
+    # conversion. Monitor both the snapshot and working files during the run.
+    entries = subprocess.check_output(
+        ["git", "ls-tree", "-r", "-z", "--name-only", candidate, "--", *CONFIG_INPUTS], cwd=REPO)
+    for entry in entries.split(b"\0"):
+        if not entry:
+            continue
+        name = entry.decode("utf-8")
+        src = REPO / name
+        dest = root / name
+        files[src] = src.read_bytes()
+        files[dest] = subprocess.check_output(["git", "show", f"{candidate}:{name}"], cwd=REPO)
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        dest.write_bytes(files[dest])
+
+
 def run(args):
     vendor = args.vendor.resolve(strict=True)
     out = args.output.resolve()
@@ -413,6 +442,8 @@ def run(args):
     require(not out.is_relative_to(vendor), "output must be separate from vendor")
     require(re.fullmatch("[0-9a-f]{40}", args.candidate), "supply the complete packaged commit")
     version = tomllib.loads((REPO / "cli/Cargo.toml").read_text("utf-8"))["package"]["version"]
+    if args.with_config_dsl:
+        check_config_source(args.candidate)
     originals = None
     if args.from_local_receipt:
         head, tree = subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"],
@@ -443,8 +474,11 @@ def run(args):
                "commands": [], "consumer_fixture": fingerprint(FIXTURE),
                "driver": fingerprint(Path(__file__)), "platform": sys.platform}
     files = {}
+    if args.with_config_dsl:
+        snapshot = out / "config-source"
+        snapshot_config(args.candidate, snapshot, files)
 
-    def command(label, argv, status=0, cwd=project):
+    def command(label, argv, status=0, cwd=project, *, journal=receipt["commands"]):
         print(f"[{label}] {subprocess.list2cmdline(argv)}", flush=True)
         folder = out / label
         folder.mkdir()
@@ -453,9 +487,9 @@ def run(args):
         with stdout.open("xb") as output, stderr.open("xb") as errors:
             result = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                                     stdout=output, stderr=errors, timeout=900, check=False)
-        receipt["commands"].append(dict(label=label, argv=argv, cwd=str(cwd), status=result.returncode,
-                                        stdout=fingerprint(stdout), stderr=fingerprint(stderr)))
-        (folder / "command.json").write_text(json.dumps(receipt["commands"][-1], indent=2), "utf-8")
+        journal.append(dict(label=label, argv=argv, cwd=str(cwd), status=result.returncode,
+                            stdout=fingerprint(stdout), stderr=fingerprint(stderr)))
+        (folder / "command.json").write_text(json.dumps(journal[-1], indent=2), "utf-8")
         require(result.returncode == status, f"{label}: exit {result.returncode}, expected {status}. See {folder}")
         require(max(stdout.stat().st_size, stderr.stat().st_size) <= 16 * 1024 * 1024,
                 f"unexpectedly large output in {folder}")
@@ -565,10 +599,22 @@ def run(args):
             parse("subtraction-after", "9 - 2", SUBTRACTION)
     tests("regression", "parse", GENERATED)
     tests("public-api-after", "consumer", CONSUMER)
+    if args.with_config_dsl:
+        check_config_source(args.candidate)
+        fixture = snapshot / "scripts/fixtures/package-starter/config.py"
+        config = {"commands": [], "driver": fingerprint(fixture),
+                  "helper": fingerprint(fixture.with_name("config-edit.rs")),
+                  "contract": fingerprint(snapshot / "samples/config-dsl/tests/support/edit_debug_contract.rs")}
+        config["files"] = runpy.run_path(str(fixture))["exercise"](
+            out, binary, version, partial(command, journal=config["commands"]), files,
+            partial(check_lock, vendor=vendor, packages=packages))
+        receipt["config_dsl"] = config
     require(not readme.stat().st_mode & stat.S_IWRITE, "read-only README changed")
     require(fingerprint(binary) == receipt["installed_cli"], "installed image changed")
     receipt["grammar"] = {phase: fingerprint(out / f"{phase}.rs")
                           for phase in ("original", "extend", "break", "repair")}
+    if args.with_config_dsl:
+        check_config_source(args.candidate)
     (out / "rehearsal.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(f"Offline starter rehearsal passed. See {out / 'rehearsal.json'}")
 
@@ -579,6 +625,8 @@ if __name__ == "__main__":
     parser.add_argument("--candidate", required=True, help="full source commit of the packaged crates")
     parser.add_argument("--from-local-receipt", type=Path,
                         help="trusted directory from this local release run (executes its installed CLI)")
+    parser.add_argument("--with-config-dsl", action="store_true",
+                        help="also exercise the policy sample and its shared grammar edit contract")
     parser.add_argument("--output", required=True, type=Path, help="new directory outside the repository")
     try:
         run(parser.parse_args())
