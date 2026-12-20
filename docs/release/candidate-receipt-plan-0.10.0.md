@@ -282,6 +282,12 @@ the command logs under `check/timing-*/` and the edited sources under
 `check/timing/calc/`. Hosted machines can vary between runs. Keep this
 trial separate from fixed-runner evidence and package qualification.
 
+Inspect each Cargo request in `intent.json`. The recorded `CARGO_BUILD_BUILD_DIR`
+and `CARGO_TARGET_DIR` must point to the same temporary directory for that
+request. This keeps intermediate files out of a developer's shared build
+directory. The installation uses a fresh target after packaging. The
+installed CLI's `init` command does not run Cargo.
+
 Before installation, check the CLI resolution under
 `install-lock/commands/00000001/`. The journal records the real native
 request, original output bytes and completion for

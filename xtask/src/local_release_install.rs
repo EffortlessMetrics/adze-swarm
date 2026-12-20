@@ -194,7 +194,9 @@ fn print_plan(plan: &LocalReleasePlan) {
     println!();
     println!("isolated roots:");
     println!("  - temporary CARGO_HOME");
-    println!("  - temporary CARGO_TARGET_DIR");
+    println!(
+        "  - temporary CARGO_TARGET_DIR for final and intermediate artifacts (CARGO_BUILD_BUILD_DIR)"
+    );
     println!("  - persistent owned source/archive/registry evidence outside the checkout");
     println!("  - generated starter project outside the workspace");
     println!();

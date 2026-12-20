@@ -241,7 +241,7 @@ impl IsolatedRegistry {
             bail!("selected release graph does not match the committed source snapshot");
         }
         self.evidence_stage("selected_version_preflight")?;
-        let metadata = load_cargo_metadata(&snapshot)?;
+        let metadata = load_cargo_metadata(&snapshot, self.target_dir.path())?;
         let expected_versions = expected_release_versions(&metadata, ordered_crates)?;
         check_selected_versions(&expected_versions, selected_version)?;
         let package_roots = ordered_crates
@@ -547,18 +547,10 @@ impl IsolatedRegistry {
                 None => EnvironmentChange::Remove(name.to_owned()),
             })
             .collect();
-        environment.extend([
-            EnvironmentChange::Set {
-                name: "CARGO_HOME".into(),
-                value: self.cargo_home.path().as_os_str().to_owned(),
-                record_value: true,
-            },
-            EnvironmentChange::Set {
-                name: "CARGO_TARGET_DIR".into(),
-                value: self.target_dir.path().as_os_str().to_owned(),
-                record_value: true,
-            },
-        ]);
+        environment.extend(cargo_environment(
+            self.cargo_home.path(),
+            self.target_dir.path(),
+        ));
         let cwd = match command.get_current_dir() {
             Some(cwd) => cwd.to_path_buf(),
             None => std::env::current_dir().context("binding install command cwd")?,
@@ -587,8 +579,10 @@ impl IsolatedRegistry {
                 let appended = arguments.len() - command.get_args().len();
                 let status = command
                     .args(&arguments[arguments.len() - appended..])
-                    .env("CARGO_HOME", self.cargo_home.path())
-                    .env("CARGO_TARGET_DIR", self.target_dir.path())
+                    .envs(cargo_directories(
+                        self.cargo_home.path(),
+                        self.target_dir.path(),
+                    ))
                     .stdout(Stdio::inherit())
                     .stderr(Stdio::inherit())
                     .status()
@@ -849,6 +843,32 @@ fn single_journal(
     Ok((artifact_root, journal))
 }
 
+// Cargo can put intermediates outside CARGO_TARGET_DIR. Bind both outputs so a
+// caller's build.build-dir cannot supply stale objects or retain fixture builds.
+fn cargo_build_dirs(target: &Path) -> [(&'static str, &Path); 2] {
+    [
+        ("CARGO_TARGET_DIR", target),
+        ("CARGO_BUILD_BUILD_DIR", target),
+    ]
+}
+
+fn cargo_directories<'a>(
+    home: &'a Path,
+    target: &'a Path,
+) -> impl Iterator<Item = (&'static str, &'a Path)> {
+    std::iter::once(("CARGO_HOME", home)).chain(cargo_build_dirs(target))
+}
+
+fn cargo_environment(home: &Path, target: &Path) -> Vec<EnvironmentChange> {
+    cargo_directories(home, target)
+        .map(|(name, path)| EnvironmentChange::Set {
+            name: name.into(),
+            value: path.as_os_str().into(),
+            record_value: true,
+        })
+        .collect()
+}
+
 /// Cargo interprets the install root using an explicit sparse index, and
 /// the starter using its generated manifest and existing registry config.
 fn locked_metadata_request(
@@ -867,19 +887,13 @@ fn locked_metadata_request(
         "starter-locked-metadata"
     };
     args.extend(["metadata", "--locked", "--format-version", "1"].map(OsString::from));
-    let env = [("CARGO_HOME", home), ("CARGO_TARGET_DIR", target)].map(|(name, path)| {
-        EnvironmentChange::Set {
-            name: name.into(),
-            value: path.as_os_str().into(),
-            record_value: true,
-        }
-    });
+    let env = cargo_environment(home, target);
     ReleaseCommand::new(
         name.into(),
         cargo,
         args,
         package.to_owned(),
-        env.to_vec(),
+        env,
         CapturePolicy {
             total_millis: 300_000,
             ..release_policy()
@@ -1501,8 +1515,7 @@ fn package_crate(
     command
         .args(["package", "-p", crate_name, "--allow-dirty", "--no-verify"])
         .current_dir(workspace_root)
-        .env("CARGO_HOME", cargo_home)
-        .env("CARGO_TARGET_DIR", target_dir);
+        .envs(cargo_directories(cargo_home, target_dir));
 
     for patch_arg in
         package_patch_config_args(workspace_root, crate_name, ordered_crates, metadata)?
@@ -2031,11 +2044,12 @@ struct CargoDependency {
     path: Option<String>,
 }
 
-fn load_cargo_metadata(workspace_root: &Path) -> Result<CargoMetadata> {
+fn load_cargo_metadata(workspace_root: &Path, target: &Path) -> Result<CargoMetadata> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
     let output = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--locked"])
         .current_dir(workspace_root)
+        .envs(cargo_build_dirs(target))
         .output()
         .context("running cargo metadata --format-version 1 --locked")?;
     if !output.status.success() {
@@ -2079,8 +2093,7 @@ fn served_metadata_output(
         ])
         .arg(manifest)
         .current_dir(manifest.parent().context("served manifest has no parent")?)
-        .env("CARGO_HOME", cargo_home)
-        .env("CARGO_TARGET_DIR", target_dir)
+        .envs(cargo_directories(cargo_home, target_dir))
         .output()
         .context("interpreting exact served manifest with cargo metadata --no-deps")
 }
@@ -2316,6 +2329,21 @@ fn index_dependency(
 mod tests {
     use super::*;
 
+    pub(super) fn assert_cargo_intent(intent: &Value, home: &Path, target: &Path) {
+        let env = intent["request"]["environment"].as_array().unwrap();
+        assert_eq!(env.len(), 3);
+        for (entry, (name, path)) in env.iter().zip([
+            ("CARGO_HOME", home),
+            ("CARGO_TARGET_DIR", target),
+            ("CARGO_BUILD_BUILD_DIR", target),
+        ]) {
+            assert_eq!(entry["operation"], "set");
+            assert_eq!(entry["name"]["display"], name);
+            assert_eq!(entry["value"]["display"], path.to_string_lossy().as_ref());
+            assert_eq!(entry["value_redacted"], false);
+        }
+    }
+
     #[test]
     fn test_cli_install_executes_locked_request_with_isolated_roots() {
         let mut registry = IsolatedRegistry::new().expect("isolated registry");
@@ -2332,6 +2360,7 @@ args = sys.argv[1:]
 assert args[:-1] == ['install', '--locked', '--registry', 'adze-local', 'adze-cli', '--bin', 'adze fixture', '--version', '0.10.0', '--message-format=json', '--root'], args
 assert os.environ['CARGO_HOME'] == os.environ['EXPECTED_CARGO_HOME']
 assert os.environ['CARGO_TARGET_DIR'] == os.environ['EXPECTED_TARGET_DIR']
+assert os.environ['CARGO_BUILD_BUILD_DIR'] == os.environ['EXPECTED_TARGET_DIR']
 binary = pathlib.Path(args[-1]) / 'bin' / ('adze fixture.exe' if os.name == 'nt' else 'adze fixture')
 binary.parent.mkdir()
 binary.write_text('installed fixture')

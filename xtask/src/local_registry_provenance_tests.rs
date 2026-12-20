@@ -802,8 +802,10 @@ fn test_provenance_native_cargo_package_removed_dev_edge_is_absent_from_served_i
         ])
         .arg(&manifest)
         .current_dir(fixture.path())
-        .env("CARGO_HOME", registry.cargo_home.path())
-        .env("CARGO_TARGET_DIR", registry.target_dir.path())
+        .envs(super::super::cargo_directories(
+            registry.cargo_home.path(),
+            registry.target_dir.path(),
+        ))
         .output()
         .unwrap();
     assert!(
@@ -1193,9 +1195,15 @@ fn staged_install_matches_cargo_output_and_rechecks_the_retained_image() {
     assert_eq!(intent["source"]["selected_version"], "1.0.0");
     assert_eq!(intent["source"], verified["source"]);
     assert_eq!(intent["request"]["arguments"].as_array().unwrap().len(), 6);
-    assert_eq!(
-        intent["request"]["environment"].as_array().unwrap().len(),
-        2
+    let env = intent["request"]["environment"].as_array().unwrap();
+    assert_eq!(env.len(), 3);
+    assert_eq!(env[1]["name"]["display"], "CARGO_TARGET_DIR");
+    assert_eq!(env[2]["name"]["display"], "CARGO_BUILD_BUILD_DIR");
+    assert_eq!(env[1]["value"], env[2]["value"]);
+    super::super::tests::assert_cargo_intent(
+        &json_file(root.join("install/commands/00000001/intent.json")),
+        registry.cargo_home.path(),
+        registry.target_dir.path(),
     );
     assert_eq!(
         verified["intent_sha256"],
@@ -1271,8 +1279,10 @@ fn staged_install_matches_cargo_output_and_rechecks_the_retained_image() {
     let test = Command::new(&cargo)
         .arg("test")
         .current_dir(&project)
-        .env("CARGO_HOME", registry.cargo_home.path())
-        .env("CARGO_TARGET_DIR", registry.target_dir.path())
+        .envs(super::super::cargo_directories(
+            registry.cargo_home.path(),
+            registry.target_dir.path(),
+        ))
         .output()
         .unwrap();
     assert!(test.status.success(), "{test:?}");
@@ -1281,6 +1291,11 @@ fn staged_install_matches_cargo_output_and_rechecks_the_retained_image() {
         .observe(Some((1, "starter-cargo-test")), "status_success")
         .unwrap();
     registry.verify_starter_resolution(&inputs, cargo).unwrap();
+    super::super::tests::assert_cargo_intent(
+        &json_file(root.join("starter-resolution/commands/00000001/intent.json")),
+        registry.cargo_home.path(),
+        registry.target_dir.path(),
+    );
     let resolution_path = root.join("starter-resolution/verified.json");
     let report = fs::read(&resolution_path).unwrap();
     let resolved: Value = serde_json::from_slice(&report).unwrap();
