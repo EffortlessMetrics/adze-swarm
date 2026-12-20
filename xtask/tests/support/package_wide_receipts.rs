@@ -213,3 +213,32 @@ fn a_failed_live_executable_check_cannot_be_replayed_as_success() {
     assert!(!out.join("SHA256SUMS").exists());
     rows(&root, &out, true, Some("SHA256SUMS"));
 }
+
+#[test]
+fn later_row_cannot_change_a_previously_verified_pair() {
+    for (file, live_error, saved_error) in [
+        ("proof-receipt.json", "receipt changed", "SHA256SUMS"),
+        ("raw-output.log", "SHA-256 mismatch", "SHA-256 mismatch"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let code = r#"
+            #[test] fn conflict() {}
+            #[test] fn ambiguity() {
+                let build = std::path::PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+                let first = build.parent().unwrap().join("05/FILE");
+                // A trailing newline changes a receipt's bytes but keeps the JSON valid.
+                let mut bytes = std::fs::read(&first).unwrap();
+                bytes.push(b'\n');
+                std::fs::write(first, bytes).unwrap();
+            }
+        "#
+        .replace("FILE", file);
+        let root = project(temp.path(), &code);
+        let out = temp.path().join("results");
+        rows(&root, &out, false, Some(live_error));
+        // Both tests finished and each row had passed the live check.
+        assert!(out.join("06/proof-receipt.json").is_file());
+        assert!(!out.join("SHA256SUMS").exists());
+        rows(&root, &out, true, Some(saved_error));
+    }
+}

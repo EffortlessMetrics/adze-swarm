@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
 use super::{RECEIPT_FILE_NAME, RawOutputLayout, SavedProof, checked_receipt, workspace_root};
-use crate::executed_proof::{fnv_digest, proof_process, tokenize};
+use crate::executed_proof::{ProofReceipt, fnv_digest, proof_process, tokenize};
 
 #[path = "../../tests/support/package_wide_ledger_rows.rs"]
 mod ledger;
@@ -161,12 +161,7 @@ fn exercise(root: &Path, build: &Path, dir: &Path, command: &str) -> Result<()> 
     Ok(())
 }
 
-fn verify_row(
-    dir: &Path,
-    build: Option<&Path>,
-    expected: &Candidate,
-    command: &str,
-) -> Result<String> {
+fn read_pair(dir: &Path) -> Result<(ProofReceipt, String)> {
     let path = dir.join(RECEIPT_FILE_NAME);
     ensure!(
         dir.symlink_metadata()?.is_dir() && path.symlink_metadata()?.is_file(),
@@ -180,6 +175,16 @@ fn verify_row(
         "expected an adjacent raw log"
     );
     let receipt = checked_receipt(&path, saved, true)?;
+    Ok((receipt, format!("{:x}", Sha256::digest(&bytes))))
+}
+
+fn verify_row(
+    dir: &Path,
+    build: Option<&Path>,
+    expected: &Candidate,
+    command: &str,
+) -> Result<String> {
+    let (receipt, digest) = read_pair(dir)?;
     ensure!(
         receipt.source_tree == expected.source,
         "source differs from {}",
@@ -217,7 +222,7 @@ fn verify_row(
         "  selected={} executed={} passed={} failed={} ignored={}",
         n.selected, n.executed, n.passed, n.failed, n.ignored
     );
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    Ok(digest)
 }
 
 // A row can have a valid receipt even if checking its executable or cleaning
@@ -266,8 +271,7 @@ pub fn run(group: &str, out: &Path, check: bool) -> Result<()> {
             .with_context(|| format!("use a fresh --out directory: {}", out.display()))?;
     }
     println!("{} with {}", expected.source, expected.rustc);
-    let mut sums = Vec::new();
-    let mut completed = 0;
+    let mut verified = Vec::new();
     for (name, ids) in groups {
         let build = if check {
             None
@@ -288,8 +292,7 @@ pub fn run(group: &str, out: &Path, check: bool) -> Result<()> {
             }
             let digest = verify_row(&dir, build.as_ref().map(|b| b.path()), &expected, command)
                 .with_context(|| format!("checking row {id:02} in {}", dir.display()))?;
-            writeln!(sums, "{digest}  {id:02}/{RECEIPT_FILE_NAME}")?;
-            completed += 1;
+            verified.push((id, digest));
         }
         if let Some(build) = build {
             build
@@ -301,9 +304,25 @@ pub fn run(group: &str, out: &Path, check: bool) -> Result<()> {
             "source or toolchain changed during {name}"
         );
     }
+    // A later command can change an earlier receipt or its adjacent log.
+    // After the last command and build cleanup, compare each retained pair
+    // with the receipt that passed live executable validation.
+    let mut sums = Vec::new();
+    for (id, digest) in &verified {
+        if !check {
+            let (_, retained) = read_pair(&out.join(format!("{id:02}")))
+                .with_context(|| format!("rechecking row {id:02} before publishing SHA256SUMS"))?;
+            ensure!(
+                &retained == digest,
+                "row {id:02} receipt changed after executable validation"
+            );
+        }
+        writeln!(sums, "{digest}  {id:02}/{RECEIPT_FILE_NAME}")?;
+    }
     finish(&out, check, &sums)?;
     println!(
-        "Verified {completed} package-wide rows in {}",
+        "Verified {} package-wide rows in {}",
+        verified.len(),
         out.display()
     );
     Ok(())
