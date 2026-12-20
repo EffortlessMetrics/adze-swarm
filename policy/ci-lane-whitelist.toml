@@ -19,7 +19,7 @@ schema_version = "1.0"
 policy = "ci-lane-whitelist"
 owner = "release/ci"
 status = "advisory"
-updated = "2026-12-15"
+updated = "2026-12-20"
 
 [budget]
 # All values in LEM (Linux-equivalent minutes).
@@ -1050,3 +1050,26 @@ routing_note = "Manual/scheduled Linux receipt lane for #856. Pre-release local-
 duplicate_of = []
 review_after = "2026-09-20"
 expires = "2026-11-21"
+
+[[lane]]
+id = "package-wide-proof"
+workflow = ".github/workflows/package-wide-proof.yml"
+job = "package-wide-proof"
+display_name = "Run and recheck the package-wide support commands"
+kind = "product-proof"
+tier = "deep"
+default_pr = false
+blocking = false
+runner = "ubuntu_latest"
+base_lem = 75
+expensive = true
+owner = "core/product"
+intent = "Retain current, independently checkable execution results for the package-wide support rows in #1058."
+failure_mode = "A missing, failed or stale test selection can be mistaken for executed support evidence."
+proof_obligation = "Run xtask proof package-wide --group all at the dispatch commit, recheck every saved row offline and verify the checksum list."
+evidence = ["package-wide GitHub artifact", "SHA256SUMS", "*/proof-receipt.json", "*/raw-output.log"]
+allowed_triggers = ["workflow_dispatch"]
+routing_note = "Manual Linux verification at a single commit. No PR or merge-group trigger."
+duplicate_of = []
+review_after = "2027-01-20"
+expires = "2027-03-20"

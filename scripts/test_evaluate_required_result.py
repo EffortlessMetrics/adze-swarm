@@ -464,6 +464,101 @@ class WorkflowWiring(unittest.TestCase):
                         self.assertEqual("true", result["run_stable"])
                         self.assertEqual(f"stable_surface:{path}", result["reason"])
 
+    def test_manual_package_proof_rechecks_before_upload(self) -> None:
+        import tempfile
+        import textwrap
+
+        path = ".github/workflows/package-wide-proof.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        self.assertEqual("workflow_dispatch:", workflow.split("\non:\n")[1].split("\n\n")[0].strip())
+        self.assertIn("permissions:\n  contents: read\n\n", workflow)
+        job = self._job_block(path, "package-wide-proof")
+        setup, tail = job.split("        id: proof\n")
+        self.assertIn("ref: ${{ github.sha }}", setup)
+        self.assertIn("persist-credentials: false", setup)
+        self.assertIn("cargo fetch --locked\n", setup)
+        self.assertIn("cargo fetch --locked --manifest-path example/Cargo.toml", setup)
+        step, upload = tail.split("      - name: Upload package-wide evidence")
+        self.assertIn('CARGO_NET_OFFLINE: "true"', step)
+        self.assertNotIn("continue-on-error", job)
+        self.assertIn("steps.proof.outcome", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertEqual([
+            "${{ runner.temp }}/package-wide/" + name
+            for name in ("SHA256SUMS", "*/proof-receipt.json", "*/raw-output.log")
+        ], [line.strip() for line in upload.split("          path: |\n")[1].splitlines()])
+
+        # Exercise the actual shell. A valid-looking final output cannot erase
+        # a failed test run, unsuccessful readback or damaged receipt.
+        script = textwrap.dedent(step.split("        run: |\n")[1])
+        fake = """\
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test "$*" = "build --locked -p xtask --bin xtask"
+            if [[ $FAIL == build ]]; then git switch --quiet --detach "$OTHER"; fi
+            mkdir -p "$CARGO_TARGET_DIR/debug"
+            cat > "$CARGO_TARGET_DIR/debug/xtask" <<'END'
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test "${*:1:5}" = "proof package-wide --group all --out"
+            test "$6" = "$RUNNER_TEMP/package-wide"
+            if [[ $# == 6 ]]; then
+              echo run >> "$RUNNER_TEMP/calls"
+              mkdir -p "$6"/{00..29}
+              cd "$6"
+              digest=$(echo sample | sha256sum)
+              for i in {00..29}; do
+                echo sample > "$i/raw-output.log"
+                sha="$GITHUB_SHA"
+                if [[ $FAIL == stale && $i == 29 ]]; then sha="$OTHER"; fi
+                if [[ $FAIL == empty && $i == 29 ]]; then
+                  : > "$i/raw-output.log"
+                  digest=$(sha256sum "$i/raw-output.log")
+                fi
+                printf '{"source_tree":"%s (clean)","raw_output_sha256":"%s"}\\n' \\
+                    "$sha" "${digest%% *}" > "$i/proof-receipt.json"
+              done
+              sha256sum */proof-receipt.json > SHA256SUMS
+              if [[ $FAIL == run ]]; then exit 7; fi
+            else
+              test "$7" = --check
+              echo check >> "$RUNNER_TEMP/calls"
+              if [[ $FAIL == check ]]; then exit 8; fi
+              if [[ $FAIL == moved ]]; then git switch --quiet --detach "$OTHER"; fi
+              if [[ $FAIL == log ]]; then mv "$6/00/raw-output.log" missing; fi
+              if [[ $FAIL == damaged ]]; then echo damaged > "$6/29/raw-output.log"; fi
+              if [[ $FAIL == short ]]; then
+                head -n 29 "$6/SHA256SUMS" > short
+                mv short "$6/SHA256SUMS"
+              fi
+              if [[ $FAIL == changed ]]; then echo >> "$6/29/proof-receipt.json"; fi
+            fi
+            END
+            chmod +x "$CARGO_TARGET_DIR/debug/xtask"
+        """
+        for failure in ("checkout", "build", "run", "check", "moved", "stale", "log", "damaged",
+                        "empty", "short", "changed", ""):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                git, env = init_git_fixture(root)
+                git("commit", "--quiet", "--allow-empty", "-m", "other")
+                other = git("rev-parse", "HEAD")
+                git("commit", "--quiet", "--allow-empty", "-m", "subject")
+                cargo = root / "cargo"
+                cargo.write_text(textwrap.dedent(fake), encoding="utf-8")
+                cargo.chmod(0o755)
+                sha = "0" * 40 if failure == "checkout" else git("rev-parse", "HEAD").strip()
+                result = subprocess.run(
+                    ["bash", "-c", script], cwd=root, capture_output=True, text=True,
+                    env={**env, "PATH": str(root) + os.pathsep + env["PATH"], "FAIL": failure,
+                         "RUNNER_TEMP": str(root / "temp dir"), "GITHUB_SHA": sha, "OTHER": other},
+                )
+                self.assertEqual(result.returncode == 0, not failure, result.stderr)
+                calls = root / "temp dir" / "calls"
+                expected = {"checkout": [], "build": [], "run": ["run"]}.get(failure, ["run", "check"])
+                observed = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+                self.assertEqual(expected, observed)
+
     def test_manual_starter_timing_is_opt_in(self) -> None:
         path = ".github/workflows/local-release-receipt.yml"
         workflow = (ROOT / path).read_text(encoding="utf-8")

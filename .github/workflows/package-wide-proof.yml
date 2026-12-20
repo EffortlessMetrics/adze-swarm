@@ -1,0 +1,88 @@
+name: Package-wide support proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-wide-proof:
+    name: Run and recheck the package-wide support commands
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUST_TEST_THREADS: "2"
+      RAYON_NUM_THREADS: "3"
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare the pinned toolchain and both locked dependency sets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git show -s --format='Commit %H, tree %T'
+          rustup show active-toolchain
+          rustc -vV
+          cargo -V
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path example/Cargo.toml
+
+      - name: Run all groups and check the saved results offline
+        id: proof
+        timeout-minutes: 75
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/xtask-build"
+          export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
+          cargo build --locked -p xtask --bin xtask
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          xtask="$CARGO_TARGET_DIR/debug/xtask"
+          results="$RUNNER_TEMP/package-wide"
+          "$xtask" proof package-wide --group all --out "$results"
+          "$xtask" proof package-wide --group all --out "$results" --check
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cd "$results"
+          test "$(wc -l < SHA256SUMS)" -eq 30
+          sha256sum --strict -c SHA256SUMS
+          # Bind the actual download to the dispatch commit, independently
+          # of the checkout seen by each invocation of xtask.
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          expected = os.environ["GITHUB_SHA"] + " (clean)"
+          for index in range(30):
+              row = Path(f"{index:02}")
+              receipt = json.loads((row / "proof-receipt.json").read_bytes())
+              if receipt["source_tree"] != expected:
+                  raise SystemExit(f"Row {row} does not match {expected}")
+              raw = (row / "raw-output.log").read_bytes()
+              if not raw or hashlib.sha256(raw).hexdigest() != receipt["raw_output_sha256"]:
+                  raise SystemExit(f"Row {row} has an empty or changed log")
+          PY
+
+      - name: Upload package-wide evidence
+        if: ${{ !cancelled() && steps.proof.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: package-wide-${{ steps.proof.outcome }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/package-wide/SHA256SUMS
+            ${{ runner.temp }}/package-wide/*/proof-receipt.json
+            ${{ runner.temp }}/package-wide/*/raw-output.log
