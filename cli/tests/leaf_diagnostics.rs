@@ -92,7 +92,6 @@ fn test_malformed_operator_leaf_cannot_become_an_ordinary_field() {
 fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("lib.rs");
-    fs::write(&root, "mod first; mod other;").unwrap();
     let grammar = r#"
         #[adze::grammar("left")]
         mod grammar {
@@ -108,39 +107,48 @@ fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
     let other = grammar.replace("left", "also");
     let different = other.replace("a-z", "A-Z");
     for (prefix, second_prefix, second, line) in [
-        ("", "", &other, None),
-        ("\u{feff}", "", &other, None),
-        ("#!/bin/example\n", "\n", &other, None),
-        ("", "", &different, Some(6)),
-        ("\u{feff}", "", &different, Some(6)),
-        ("#!/bin/example\n", "\n", &different, Some(7)),
+        ("", "", &other, 6),
+        ("\u{feff}", "", &other, 6),
+        ("#!/bin/example\n", "\n", &other, 7),
+        ("", "", &different, 6),
+        ("\u{feff}", "", &different, 6),
+        ("#!/bin/example\n", "\n", &different, 7),
     ] {
-        fs::write(dir.path().join("first.rs"), format!("{prefix}{grammar}")).unwrap();
-        fs::write(
-            dir.path().join("other.rs"),
-            format!("{second_prefix}{second}"),
-        )
-        .unwrap();
-        let failed = cargo_bin_cmd!("adze")
-            .arg("check")
-            .arg(&root)
-            .assert()
-            .failure();
-        let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
-        for message in [
-            "left",
-            "Token",
-            "field `word`",
-            "adze::leaf",
-            "expected `,`",
+        let first = format!("{prefix}{grammar}");
+        let other = format!("{second_prefix}{second}");
+        // Both declarations can have identical text at identical offsets.
+        // Reverse the traversal to prove the location follows the failed span.
+        for (selected, bad, owner, rejected, sibling) in [
+            ("first", &first, "left", "other", &other),
+            ("other", &other, "also", "first", &first),
         ] {
-            assert!(stderr.contains(message), "missing {message:?}: {stderr}");
-        }
-        assert!(!stderr.contains("other.rs:"), "{stderr}");
-        if let Some(line) = line {
-            assert!(stderr.contains(&format!("first.rs:{line}:")), "{stderr}");
-        } else {
-            assert!(!stderr.contains("first.rs:"), "{stderr}");
+            fs::write(dir.path().join(format!("{selected}.rs")), bad).unwrap();
+            // Also put a valid declaration first. Keep the line and column
+            // coverage identical, so the builder must use the second file's span.
+            for (order, source) in [
+                (format!("mod {selected}; mod {rejected};"), sibling.clone()),
+                (
+                    format!("mod {rejected}; mod {selected};"),
+                    sibling.replace(" transform", ",transform"),
+                ),
+            ] {
+                fs::write(dir.path().join(format!("{rejected}.rs")), source).unwrap();
+                fs::write(&root, order).unwrap();
+                let failed = cargo_bin_cmd!("adze")
+                    .arg("check")
+                    .arg(&root)
+                    .assert()
+                    .failure();
+                let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+                for message in [owner, "Token", "field `word`", "adze::leaf", "expected `,`"] {
+                    assert!(stderr.contains(message), "missing {message:?}: {stderr}");
+                }
+                assert!(!stderr.contains(&format!("{rejected}.rs:")), "{stderr}");
+                assert!(
+                    stderr.contains(&format!("{selected}.rs:{line}:49:")),
+                    "{stderr}"
+                );
+            }
         }
     }
 }

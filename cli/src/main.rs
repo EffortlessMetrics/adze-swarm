@@ -1,4 +1,4 @@
-use adze_tool::pure_rust_builder::{BuildOptions, BuildResult, build_parser_for_crate};
+use adze_tool::pure_rust_builder::{BuildOptions, BuildResult};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use colored::Colorize;
@@ -10,6 +10,8 @@ mod doctor;
 mod doctor_report;
 mod grammar_analysis;
 mod grammar_docs;
+mod grammar_output;
+mod grammar_source;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -75,7 +77,7 @@ pub(crate) enum Commands {
 
     /// Parse a file using the grammar
     Parse {
-        /// Grammar file to parse with (shared-library grammars are not supported)
+        /// Rust file declaring one top-level grammar, e.g. src/grammar.rs in a starter
         grammar: PathBuf,
         /// Input file to parse
         input: PathBuf,
@@ -109,15 +111,15 @@ pub(crate) enum Commands {
         output: Option<PathBuf>,
     },
 
-    /// Validate grammar syntax
+    /// Check Rust grammar syntax and construct the parser without running Cargo
     Check {
-        /// Path to grammar file
+        /// Rust grammar file or crate entry point, e.g. src/lib.rs
         grammar: PathBuf,
     },
 
-    /// Show grammar statistics
+    /// Show state, symbol and conflict counts for each grammar
     Stats {
-        /// Path to grammar file
+        /// Rust grammar file or crate entry point, e.g. src/lib.rs
         grammar: PathBuf,
     },
 
@@ -249,7 +251,7 @@ fn run_cli() -> Result<()> {
             if watch {
                 watch_and_build(&path, output)?;
             } else {
-                build_grammar(&path, output.as_deref())?;
+                build_grammar(&path, output.as_deref(), None)?;
             }
         }
         Commands::Parse {
@@ -863,29 +865,29 @@ fn resolve_build_roots(path: &Path) -> Result<(Vec<PathBuf>, PathBuf)> {
 /// pure-Rust builder. This is the ordinary-CLI boundary: it never consults
 /// Cargo build-script variables such as `OUT_DIR`, and internal generation
 /// panics are converted to contextual errors.
-fn build_one_grammar(root_file: &Path, output_dir: &Path) -> Result<Vec<BuildResult>> {
-    if !root_file.is_file() {
-        anyhow::bail!("Grammar file does not exist: {}", root_file.display());
-    }
-    let content = fs::read_to_string(root_file)
-        .with_context(|| format!("Could not read grammar file: {}", root_file.display()))?;
-    syn::parse_file(&content)
-        .with_context(|| format!("Grammar syntax is invalid: {}", root_file.display()))?;
-
+fn build_one_grammar(
+    source: &grammar_source::Source,
+    output_dir: &Path,
+) -> Result<Vec<BuildResult>> {
     let options = BuildOptions {
         out_dir: output_dir.to_string_lossy().into_owned(),
         emit_artifacts: false,
         compress_tables: true,
     };
-    let root = root_file.to_path_buf();
-    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        build_parser_for_crate(&root, options)
-    }))
-    .map_err(|_| anyhow::anyhow!("Grammar generation panicked for {}", root_file.display()))?;
+    let root_file = &source.path;
+    let built =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || source.build(options)))
+            .map_err(|_| {
+                anyhow::anyhow!("Grammar generation panicked for {}", root_file.display())
+            })?;
     built.with_context(|| format!("Failed to build grammar from {}", root_file.display()))
 }
 
-fn build_grammar(path: &Path, output: Option<&Path>) -> Result<PathBuf> {
+fn build_grammar(
+    path: &Path,
+    output: Option<&Path>,
+    mut watch: Option<&mut WatchBuild>,
+) -> Result<()> {
     let (roots, project_dir) = resolve_build_roots(path)?;
     let output_dir = match output {
         Some(output) => absolute_path(output)?,
@@ -898,61 +900,112 @@ fn build_grammar(path: &Path, output: Option<&Path>) -> Result<PathBuf> {
         );
     }
 
+    // Validate every discovered entry point before the first parser write.
+    let sources = roots
+        .iter()
+        .map(|path| grammar_source::Source::read(path))
+        .collect::<Result<Vec<_>>>()?;
+
     println!("{} Building grammar...", "🔨".blue());
     println!("  {} {}", "Output".bright_black(), output_dir.display());
-    let mut built = 0;
-    for root in &roots {
-        println!("  {} {}", "Building".bright_black(), root.display());
-        for result in build_one_grammar(root, &output_dir)? {
-            println!(
-                "  {} {} -> {}",
-                "Built".bright_black(),
-                result.grammar_name,
-                result.parser_path
+    // Later roots can fail during grammar lowering even after syntax checks.
+    // Finish generation in a private directory before replacing any parser.
+    let staging = match watch.as_deref_mut() {
+        Some(state) => {
+            state.parsers.clear();
+            tempfile::tempdir_in(state.staging.path())?
+        }
+        None => tempfile::tempdir()?,
+    };
+    let mut parsers = Vec::new();
+    let mut staged = std::collections::HashSet::new();
+    let mut destinations = std::collections::HashSet::new();
+    for source in &sources {
+        println!("  {} {}", "Building".bright_black(), source.path.display());
+        for result in build_one_grammar(source, staging.path())? {
+            let parser = PathBuf::from(result.parser_path);
+            let relative = parser.strip_prefix(staging.path())?;
+            anyhow::ensure!(
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+                "Unexpected generated parser path: {}",
+                relative.display()
             );
-            built += 1;
+            let destination = output_dir.join(relative);
+            anyhow::ensure!(
+                staged.insert(same_file::Handle::from_path(&parser)?)
+                    && destinations.insert(grammar_output::destination_key(&destination)?),
+                "Multiple grammars would write {}. Use a unique name for each grammar and check for directory links.",
+                destination.display()
+            );
+            parsers.push((result.grammar_name, parser, destination));
         }
     }
-    if built == 0 {
+    drop(staged);
+    if parsers.is_empty() {
         anyhow::bail!("No adze grammar definitions found in {}", path.display());
     }
+    for (name, parser, destination) in parsers {
+        grammar_output::write(&destination, &sources, fs::File::open(parser)?)
+            .with_context(|| format!("Could not write parser to {}", destination.display()))?;
+        if let Some(state) = watch.as_deref_mut() {
+            // Resolve each installed path, including directory links. A later
+            // parser may fail to write while these events are already queued.
+            let key = grammar_output::destination_key(&destination)?;
+            state.parsers.insert(key, name.clone());
+        }
+        println!(
+            "  {} {} -> {}",
+            "Built".bright_black(),
+            name,
+            destination.display()
+        );
+    }
     println!("{} Grammar built successfully!", "✅".green());
-    Ok(output_dir)
+    Ok(())
 }
 
-// A build may emit one parser and then fail on another before returning
-// any BuildResults. Check the output location and the writer's header.
-// Neither a shared --output src directory nor a parser-like name alone
-// identifies a generated file.
-fn emitted_parser(path: &Path, output: &Path) -> bool {
-    use std::io::Read;
+struct WatchBuild {
+    staging: tempfile::TempDir,
+    parsers: std::collections::HashMap<PathBuf, String>,
+}
 
-    let Some(dir) = path.parent() else {
-        return false;
-    };
-    let Some(grammar) = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.strip_prefix("grammar_"))
-    else {
-        return false;
-    };
-    let parser = format!("parser_{}.rs", grammar.to_lowercase().replace('-', "_"));
-    if path.file_name().is_none_or(|name| name != parser.as_str())
-        || !dir
-            .parent()
-            .is_some_and(|p| p == output || p.canonicalize().is_ok_and(|p| p == output))
-        || !path.is_file()
-    {
-        return false;
+impl WatchBuild {
+    fn emitted_parser(&self, path: &Path) -> bool {
+        use std::io::Read;
+
+        // An editor can replace a parser with a real source. Neither a
+        // parser-like name nor a shared --output src directory is enough.
+        let Ok(key) = grammar_output::destination_key(path) else {
+            return false;
+        };
+        let Some(grammar) = self.parsers.get(&key) else {
+            return false;
+        };
+        if !path.is_file() {
+            return false;
+        }
+        let header = format!(
+            "// Auto-generated parser for {grammar}\n// Generated by adze pure-Rust builder"
+        );
+        let mut prefix = vec![0; header.len()];
+        match fs::File::open(path) {
+            Ok(mut file) => file.read_exact(&mut prefix).is_ok() && prefix == header.as_bytes(),
+            // The writer preserves write-only permissions on an existing output.
+            Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+        }
     }
-    let header =
-        format!("// Auto-generated parser for {grammar}\n// Generated by adze pure-Rust builder");
-    let mut prefix = vec![0; header.len()];
-    fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut prefix))
-        .is_ok()
-        && prefix == header.as_bytes()
+}
+
+fn in_staging(path: &Path, private_dir: &Path) -> bool {
+    // A notification can spell the watched tree through a directory link.
+    // Compare the persistent ancestor: the per-build child may be gone.
+    path.starts_with(private_dir)
+        || path.ancestors().any(|dir| {
+            dir.file_name() == private_dir.file_name()
+                && same_file::is_same_file(dir, private_dir).unwrap_or(false)
+        })
 }
 
 fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
@@ -971,6 +1024,13 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
     } else {
         &target
     };
+    // TMPDIR can be inside the watched tree. Exclude just this session's
+    // private directory, including events delivered after a build cleans up.
+    let mut state = WatchBuild {
+        staging: tempfile::tempdir()?,
+        parsers: std::collections::HashMap::new(),
+    };
+    let private_dir = state.staging.path().canonicalize()?;
     let (tx, rx) = channel();
     let mut watcher = notify::recommended_watcher(move |mut result: notify::Result<Event>| {
         if let Ok(event) = &mut result
@@ -982,9 +1042,9 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
                     event.kind,
                     EventKind::Access(AccessKind::Close(AccessMode::Write))
                 );
-            event
-                .paths
-                .retain(|p| p.extension().is_some_and(|ext| ext == "rs"));
+            event.paths.retain(|p| {
+                p.extension().is_some_and(|ext| ext == "rs") && !in_staging(p, &private_dir)
+            });
             if !change || event.paths.is_empty() {
                 return;
             }
@@ -993,10 +1053,10 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
     })?;
     watcher.watch(directory, RecursiveMode::Recursive)?;
 
-    let output_dir = build_grammar(path, output.as_deref())?.canonicalize()?;
+    build_grammar(path, output.as_deref(), Some(&mut state))?;
     loop {
         let event = rx.recv().context("Grammar watcher disconnected")??;
-        if !event.need_rescan() && event.paths.iter().all(|p| emitted_parser(p, &output_dir)) {
+        if !event.need_rescan() && event.paths.iter().all(|p| state.emitted_parser(p)) {
             continue;
         }
 
@@ -1009,7 +1069,7 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
             pending?;
         }
         println!("{} Change detected, rebuilding...", "🔄".yellow());
-        if let Err(error) = build_grammar(path, output.as_deref()) {
+        if let Err(error) = build_grammar(path, output.as_deref(), Some(&mut state)) {
             eprintln!("{} Build failed: {error:#}", "❌".red());
         }
     }

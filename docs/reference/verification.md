@@ -96,7 +96,8 @@ cargo test --locked -p adze-cli --test runner_cache_process_contract -- \
 
 ### Check a required test suite
 
-For doctor and the Windows starter, Product Proof checks the names in
+For doctor, grammar diagnostics, watch mode, grammar documentation and the
+Windows starter, Product Proof checks the names in
 [`scripts/required-test-suites.json`](../../scripts/required-test-suites.json).
 Run a whole doctor target with captured output. For example, on Linux run
 
@@ -109,8 +110,9 @@ python3 scripts/run-required-test.py --label "Linux doctor_cli" \
 Each listed test must pass once. New passing tests work without a count
 change. To make a new regression case mandatory, add its full libtest name
 to the relevant list. Windows runs the shared doctor CLI cases and the
-Windows additions. Only the Windows starter selection may filter unrelated
-tests in its larger xtask binary.
+Windows additions. Linux also checks the Unix symlink and write access
+cases in `grammar_docs`. Only the Windows starter selection may filter
+unrelated tests in its larger xtask binary.
 
 A missing name may indicate a renamed test, a platform condition or a wrong
 selector. Compare the missing and additional names in the log. For a deliberate

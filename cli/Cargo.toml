@@ -28,14 +28,15 @@ adze-tool = { version = "0.10.0", path = "../tool" }
 serde.workspace = true
 semver = "1.0"
 serde_json = { workspace = true, features = ["raw_value"] }
-syn = { workspace = true, features = ["visit"] }
-syn-inline-mod = "0.6"
+syn = { workspace = true, features = ["visit", "visit-mut"] }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 same-file = "1"
 colored = "3.0"
 anyhow.workspace = true
 env_logger = "0.11"
 log = "0.4"
 unicode-ident = "1"
+unicode-normalization.workspace = true
 walkdir = "2.5"
 notify = "8"
 tempfile.workspace = true

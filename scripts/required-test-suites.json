@@ -68,5 +68,60 @@
     "local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations",
     "local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate",
     "local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal"
+  ],
+  "grammar-diagnostics": [
+    "a_file_module_in_a_block_needs_an_explicit_path",
+    "a_valid_grammar_does_not_hide_a_missing_or_broken_sibling",
+    "ambiguity_and_circular_imports_are_errors_but_siblings_may_share_a_file",
+    "an_invalid_token_in_a_later_root_keeps_the_previous_parser",
+    "build_checks_all_discovered_roots_before_replacing_a_parser",
+    "build_must_not_replace_a_module_or_an_alias_of_it",
+    "conditional_blocks_warn_only_for_their_own_missing_imports",
+    "conditional_imports_do_not_silently_invalidate_a_standalone_grammar",
+    "declaration_locations_skip_attributes_and_truncated_files_point_to_the_end",
+    "different_spellings_of_the_same_destination_cannot_overwrite_each_other",
+    "direct_syntax_errors_keep_the_cause_and_one_based_location",
+    "duplicate_output_names_require_a_decision_before_replacing_a_parser",
+    "enclosing_conditions_and_conditional_paths_have_explicit_boundaries",
+    "explicit_parent_inline_and_raw_names_resolve_like_rust",
+    "first_build_refuses_output_aliases_before_creating_any_parser",
+    "inline_module_inside_a_block_starts_at_the_containing_file",
+    "literal_module_paths_and_unicode_use_the_edited_source_location",
+    "malformed_import_names_the_broken_file_and_its_declaration",
+    "missing_import_lists_both_standard_paths_but_only_the_explicit_path",
+    "module_identifiers_are_normalized_but_explicit_paths_remain_literal",
+    "nested_conditional_does_not_mask_a_required_module",
+    "nested_path_loads_the_actual_source_even_if_there_is_a_shadow_file",
+    "parse_explains_how_to_select_a_starter_grammar",
+    "raw_attribute_names_protect_the_real_file_instead_of_a_shadow",
+    "repeated_file_in_a_different_module_directory_can_terminate"
+  ],
+  "grammar-docs": [
+    "test_doc_from_starter_entry_matches_the_grammar_and_creates_parent_directories",
+    "test_doc_groups_multiple_grammars_and_explains_undocumented_ones",
+    "test_doc_names_a_broken_import_without_creating_output",
+    "test_doc_preserves_output_on_incomplete_module_expansion",
+    "test_doc_refuses_a_loaded_source_file_and_its_hard_link",
+    "test_doc_refuses_to_overwrite_grammar_file_itself",
+    "test_doc_rejects_invalid_syntax_and_preserves_existing_output",
+    "test_doc_rejects_non_grammar_and_preserves_existing_output",
+    "test_doc_replaces_only_regular_writable_outputs",
+    "test_doc_valid_grammar_writes_doc_comments",
+    "test_doc_walks_only_grammar_docs_and_preserves_indentation"
+  ],
+  "unix-grammar-docs-extra": [
+    "test_doc_preserves_symlinked_sources",
+    "test_doc_replacement_respects_the_callers_actual_write_access"
+  ],
+  "leaf-diagnostics": [
+    "test_ambiguous_inlined_declarations_never_guess_a_filename",
+    "test_malformed_operator_leaf_cannot_become_an_ordinary_field",
+    "test_missing_leaf_comma_reports_the_starter_declaration_and_preserves_the_parser"
+  ],
+  "build-watch": [
+    "test_watch_explicit_crate_root_sees_sibling_grammar",
+    "test_watch_file_with_default_output",
+    "test_watch_project_with_output_beside_source",
+    "test_watch_staging_inside_project_does_not_trigger_rebuilds"
   ]
 }
