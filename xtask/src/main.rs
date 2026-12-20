@@ -633,6 +633,18 @@ enum ProofAction {
         #[arg(long)]
         command: Option<String>,
     },
+    /// Execute a group of package-wide support commands or recheck its saved outputs.
+    PackageWide {
+        /// Group to select. "all" runs every group in sequence and can take a long time.
+        #[arg(long, value_parser = proof::package_wide::group_names())]
+        group: String,
+        /// New results directory outside the checkout, or the existing directory for --check.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Check the saved rows against this clean revision and rustc without running tests.
+        #[arg(long)]
+        check: bool,
+    },
     /// Re-check a saved attempt, not the outcome of a newer run.
     Validate {
         /// Require a pre-run inventory of selected ignored IDs for each executable.
@@ -1053,6 +1065,9 @@ fn run_cli() -> Result<()> {
                 let written =
                     proof::run_stable_canary(&out, ledger.as_deref(), command.as_deref())?;
                 println!("proof receipt: {}", written.display());
+            }
+            ProofAction::PackageWide { group, out, check } => {
+                proof::package_wide::run(&group, &out, check)?;
             }
             ProofAction::Validate {
                 receipt,

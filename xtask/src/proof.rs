@@ -10,6 +10,8 @@
 //! `cargo xtask proof run --out <fresh-dir>`; hashing an old log cannot
 //! recreate its original execution binding.
 
+pub mod package_wide;
+
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -235,10 +237,19 @@ pub fn validate_receipt_file(path: &Path) -> Result<()> {
 }
 
 pub fn validate_receipt_with_mode(path: &Path, require_ignore_intent: bool) -> Result<()> {
+    checked_receipt(path, read_saved_proof(path)?, require_ignore_intent).map(drop)
+}
+
+// The package-wide caller also binds the exact JSON bytes it decoded.
+fn checked_receipt(
+    path: &Path,
+    saved: SavedProof,
+    require_ignore_intent: bool,
+) -> Result<ProofReceipt> {
     let SavedProof {
         raw_output_layout,
         receipt,
-    } = read_saved_proof(path)?;
+    } = saved;
     let sibling = path.with_file_name(RAW_FILE_NAME);
     let raw_path = match raw_output_layout {
         RawOutputLayout::Adjacent => sibling,
@@ -270,5 +281,6 @@ pub fn validate_receipt_with_mode(path: &Path, require_ignore_intent: bool) -> R
     } else {
         receipt.validate_against_output(&raw)
     };
-    result.map_err(|e| anyhow::anyhow!("receipt {} invalid: {e}", path.display()))
+    result.map_err(|e| anyhow::anyhow!("receipt {} invalid: {e}", path.display()))?;
+    Ok(receipt)
 }

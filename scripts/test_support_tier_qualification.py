@@ -218,10 +218,17 @@ class SupportedQualificationControls(unittest.TestCase):
             root = Path(temporary)
             repo = root / "repo"
             repo.mkdir()
+            # A hook can pass an absolute Git directory and index to both
+            # the fixture writer and the selector. Keep both in the fixture.
+            env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
             def git(*args, cwd=repo):
                 return subprocess.check_output(
-                    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
-                     "-c", "commit.gpgSign=false", *args], cwd=cwd, text=True,
+                    ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                     "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                     "-c", f"core.excludesFile={os.devnull}",
+                     "-c", "commit.gpgSign=false", *args], cwd=cwd, text=True, env=env,
                 ).strip()
 
             git("init", "-q")
@@ -245,7 +252,7 @@ class SupportedQualificationControls(unittest.TestCase):
                 }}))
                 subprocess.run(
                     [BASH, _posix(ROOT / "scripts/check-proof-receipt-targets.sh")], cwd=checkout,
-                    env={**os.environ, "GITHUB_EVENT_PATH": str(event),
+                    env={**env, "GITHUB_EVENT_PATH": str(event),
                          "PATH": str(root) + os.pathsep + os.environ["PATH"],
                          "QUALIFICATION_CALLS": str(calls), "QUALIFICATION_CASE": "success",
                          "QUALIFICATION_SUMMARY": SUMMARY}, check=True, timeout=20,
@@ -253,7 +260,11 @@ class SupportedQualificationControls(unittest.TestCase):
                 self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
                                  expected if selected else [])
 
-            for path in ("tool/Cargo.toml", "crates/common-type-ops-core/Cargo.toml", "tool/README.md"):
+            for path in (
+                "tool/Cargo.toml", "crates/common-type-ops-core/Cargo.toml",
+                "xtask/src/proof/package_wide.rs", "xtask/tests/support/package_wide_ledger_rows.rs",
+                "xtask/tests/support/package_wide_receipts.rs", "tool/README.md",
+            ):
                 with self.subTest(path=path):
                     base = git("rev-parse", "HEAD")
                     file = repo / path
@@ -261,7 +272,7 @@ class SupportedQualificationControls(unittest.TestCase):
                     file.write_text("fixture\n")
                     git("add", path)
                     git("commit", "-qm", path)
-                    check(repo, base, file.name == "Cargo.toml")
+                    check(repo, base, file.name != "README.md")
             shallow = root / "shallow"
             git("clone", "-q", "--depth=1", repo.as_uri(), str(shallow))
             self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=shallow), "true")

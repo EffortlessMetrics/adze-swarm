@@ -1,18 +1,31 @@
 schema_version = "2.0"
 id = "adze.slice.1058.proof-workspace.v1"
-generation = 2
+generation = 3
 source_issue = "issue:1058"
 design_reference = "ADZE-SPEC-0003#canonical-parse-product"
 change_class = "behavior_change"
-claim_boundary = "Run the default projection comparison and named proof commands from the invoking Cargo workspace. Read each copy of a colocated receipt with its own raw log. Preserve the recorded location when the writer uses a separate ledger directory."
+claim_boundary = "Run the default projection comparison and named proof commands from the invoking Cargo workspace. Read each copy of a colocated receipt with its own raw log. Preserve the recorded location when the writer uses a separate ledger directory. Run the pinned package-wide support rows by group and recheck their saved results against a clean checkout."
 # The consumer caller and its Git root checks belong to
 # adze.slice.1139.consumer-upgrade-isolation.v1. Recheck both together.
 non_goals = ["No change to parser behavior, test selection, the execution protocol, supported tiers or release authorization."]
-return_conditions = ["Recheck member paths, Git hook overrides, independent worktrees and missing or invalid manifests after changing the proof entry point or the Cargo workspace. Recheck copied and split output, relative paths and historical receipts when the writer or reader changes."]
-owned_seams = ["xtask/src/proof.rs", "xtask/tests/proof_receipts.rs"]
-# Scope in executed_proof.rs is limited to repository discovery for child processes.
-shared_seams = ["xtask/src/executed_proof.rs", "xtask/src/main.rs", "docs/reference/verification.md", ".agents/skills/adze-rust-verification/SKILL.md"]
-forbidden_seams = ["runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "policy"]
+return_conditions = ["Recheck member paths, Git hook overrides, independent worktrees and missing or invalid manifests after changing the proof entry point or the Cargo workspace. Recheck copied and split output, relative paths and historical receipts when the writer or reader changes. Revisit the group membership and build limits when package-wide commands, selector syntax or compiler profiles change."]
+owned_seams = [
+    "xtask/src/proof.rs",
+    "xtask/src/proof/package_wide.rs",
+    "xtask/tests/proof_receipts.rs",
+    "xtask/tests/support/package_wide_receipts.rs",
+]
+# Generation 3 reuses the existing argv tokenizer and executable identity
+# helper in executed_proof.rs. Selection and process accounting stay intact.
+shared_seams = [
+    "xtask/src/main.rs",
+    "xtask/src/executed_proof.rs",
+    "scripts/check-proof-receipt-targets.sh",
+    "scripts/test_support_tier_qualification.py",
+    "docs/reference/verification.md",
+    ".agents/skills/adze-rust-verification/SKILL.md",
+]
+forbidden_seams = ["xtask/tests/support/package_wide_ledger_rows.rs", "runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "policy"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0003#canonical-parse-product"

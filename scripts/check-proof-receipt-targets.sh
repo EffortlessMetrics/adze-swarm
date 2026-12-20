@@ -14,7 +14,9 @@ elif git diff --quiet --no-renames "$base" "$head" -- \
   ':(glob)**/Cargo.toml' Cargo.lock .cargo rust-toolchain.toml justfile \
   .github/workflows/em-ci-routed-rust.yml \
   xtask/src/{cargo_flags,executed_proof,proof,lib,main}.rs \
+  xtask/src/proof/package_wide.rs \
   xtask/tests/{executed_proof,proof_receipts}.rs \
+  xtask/tests/support/{package_wide_ledger_rows,package_wide_receipts}.rs \
   scripts/{ci-supported.sh,check-proof-receipt-targets.sh,run-required-test.py} \
   scripts/lib/required-test-output.sh; then
   echo 'Proof receipt inputs unchanged; skipping focused suites.'

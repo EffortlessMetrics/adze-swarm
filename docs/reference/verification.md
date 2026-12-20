@@ -181,6 +181,60 @@ To reproduce the original mix-up, keep the first directory intact and
 truncate **only** the copied log. Validation of the copy must fail with a
 SHA-256 mismatch. The original must still pass.
 
+### Run package-wide support checks
+
+For the package-wide commands in [Support tiers](../status/SUPPORT_TIERS.md),
+use a full, clean Git checkout and a fresh output path outside it.
+The command refuses paths marked `assume-unchanged` or `skip-worktree`
+because those flags can hide edits. It leaves your index flags alone.
+
+This example runs the conflict and ambiguity filters, then checks the
+saved results without running the test executables again.
+
+```bash
+set -euo pipefail
+evidence=$(mktemp -d)
+cargo xtask proof package-wide --group glr-core --out "$evidence/core"
+cargo xtask proof package-wide --group glr-core --out "$evidence/core" --check
+```
+
+Choose `--group all` to run all 30 distinct commands in sequence. Allow
+time for several full builds. The [pinned row numbers](../../xtask/tests/support/package_wide_ledger_rows.rs)
+give each result a stable directory name, such as `05/proof-receipt.json`
+and `05/raw-output.log` for the conflict filter. Keep both files per row
+and the top-level `SHA256SUMS`. The runner writes this list of receipt
+hashes after all selected commands, executable checks and cleanup succeed.
+Pass the same `--group` when checking it. A partial run can have valid
+individual receipts but cannot pass the group check.
+
+| Group | Rows | What runs |
+| --- | --- | --- |
+| `basics` | 00–03 | Downstream consumer, Python, the standalone example and a JavaScript reference |
+| `cli` | 04 and 15–29 | Help, tutorials, init, project checks and document output |
+| `glr-core` | 05–06 | Conflicts and ambiguity |
+| `tablegen` | 07 | Typed CST generation |
+| `runtime-glr` | 08 | GLR with end-to-end runtime tests |
+| `parse-errors` | 09 | Runtime parse errors |
+| `scanners` | 10–13 | External scanner suite and three exact cases |
+| `incremental` | 14 | Reparse fallback metadata |
+
+The runner puts each group's Cargo build and target files under a private
+temporary directory on the output volume. It requests nonincremental builds
+without debug information. Package overrides can affect those defaults.
+The runner verifies the executables and removes the temporary build at
+the end of the group. Earlier logs remain available if a later row fails.
+Use a fresh output path to retry.
+The standalone example has its own lockfile. Before an offline run,
+fetch its dependencies with `cargo fetch --locked --manifest-path example/Cargo.toml`
+as well as the workspace dependencies.
+
+`--check` requires the same clean commit, rustc version and command
+arguments. It rechecks the saved selection, ignored tests and process
+outcomes against the raw log. It does not reconstruct removed binaries
+or prove a different commit. Some filters overlap. Count the commands
+and each row's results separately. Passing these checks leaves the
+static quarantine and support tiers unchanged.
+
 ### Check the CLI reference
 
 On Linux and Windows, Product Proof checks the
