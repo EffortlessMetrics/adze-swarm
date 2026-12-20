@@ -1,10 +1,10 @@
 schema_version = "2.0"
 id = "adze.slice.1058.proof-workspace.v1"
-generation = 3
+generation = 4
 source_issue = "issue:1058"
 design_reference = "ADZE-SPEC-0003#canonical-parse-product"
 change_class = "behavior_change"
-claim_boundary = "Run the default projection comparison and named proof commands from the invoking Cargo workspace. Read each copy of a colocated receipt with its own raw log. Preserve the recorded location when the writer uses a separate ledger directory. Run the pinned package-wide support rows by group and recheck their saved results against a clean checkout."
+claim_boundary = "Run the default projection comparison and named proof commands from the invoking Cargo workspace. Read each copy of a colocated receipt with its own raw log. Preserve the recorded location when the writer uses a separate ledger directory. Run the pinned package-wide support rows by group and recheck their saved results against a clean checkout. Allow compiled enumeration to use the same groups in disposable build directories."
 # The consumer caller and its Git root checks belong to
 # adze.slice.1139.consumer-upgrade-isolation.v1. Recheck both together.
 non_goals = ["No change to parser behavior, test selection, the execution protocol, supported tiers or release authorization."]
@@ -13,9 +13,10 @@ owned_seams = [
     "xtask/src/proof.rs",
     "xtask/src/proof/package_wide.rs",
     "xtask/tests/proof_receipts.rs",
+    "xtask/tests/package_wide_enumeration.rs",
     "xtask/tests/support/package_wide_receipts.rs",
 ]
-# Generation 3 reuses the existing argv tokenizer and executable identity
+# The grouped runner reuses the existing argv tokenizer and executable identity
 # helper in executed_proof.rs. Selection and process accounting stay intact.
 shared_seams = [
     "xtask/src/main.rs",
