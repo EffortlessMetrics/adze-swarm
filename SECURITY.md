@@ -12,20 +12,15 @@ will address reported issues promptly.
 
 ## Reporting a Vulnerability
 
-**Please do not open a public issue for security vulnerabilities.**
+Email [git@effortlesssteven.com](mailto:git@effortlesssteven.com) privately.
+**Keep vulnerability details out of public issues and pull requests.**
 
-Instead, report through one of the following channels:
+Include the following details when available.
 
-1. **GitHub Security Advisories** (preferred):
-   [Report a vulnerability](https://github.com/EffortlessMetrics/adze/security/advisories/new)
-
-2. **Email**: git@effortlesssteven.com
-
-Please include:
-- A description of the vulnerability
-- Steps to reproduce the issue
-- Any relevant logs or error output
-- The severity you believe this represents
+- The affected Adze version or commit and platform
+- A description of the issue, its potential impact and estimated severity
+- Steps to reproduce it
+- Relevant logs or error messages with credentials and personal data removed
 
 ## Response Timeline
 

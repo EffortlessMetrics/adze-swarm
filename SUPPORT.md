@@ -2,7 +2,10 @@
 
 ## Public Adze Users
 
-Use public `EffortlessMetrics/adze` for released-user support:
+For a suspected security vulnerability, follow the
+[private reporting instructions](SECURITY.md#reporting-a-vulnerability).
+
+Use public `EffortlessMetrics/adze` for other released-user support requests.
 
 - **Bug reports**: [Open a public Adze issue](https://github.com/EffortlessMetrics/adze/issues/new?template=bug_report.yml)
 - For questions, check the [FAQ](./FAQ.md) and [search public issues](https://github.com/EffortlessMetrics/adze/issues). If you still need help, [open a public issue](https://github.com/EffortlessMetrics/adze/issues/new).
@@ -41,4 +44,5 @@ tracked through #325 or its successor.
 
 ## Security Issues
 
-Please **do not** open public issues for security vulnerabilities. See [SECURITY.md](SECURITY.md) for reporting instructions.
+Report security issues [privately by email](SECURITY.md#reporting-a-vulnerability).
+Keep reproduction steps and logs out of public issues.
