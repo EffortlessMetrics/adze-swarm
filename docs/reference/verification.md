@@ -114,6 +114,42 @@ cargo test --locked -p adze-cli --test runner_cache_process_contract -- \
   --ignored --exact test_runner_refuses_denied_pidfd_before_starting_cargo
 ```
 
+### Retain a proof from the right checkout
+
+Run `cargo xtask proof run` inside the workspace you want to check. It
+uses `cargo locate-project --workspace` at run time. This matters when
+two worktrees share an xtask binary. Relative manifest paths in the test
+command start at that workspace root. Proof subprocesses discard Git
+repository and index overrides inherited from hooks, so the recorded
+commit and status come from the checkout being tested. Keep build and
+output directories separate between worktrees and use a fresh output
+path for each attempt.
+
+From a clean Adze checkout, run the [projection canary](../../xtask/src/proof.rs)
+and check the saved result. The following Bash example writes outside the
+checkout.
+
+```bash
+set -euo pipefail
+out=$(mktemp -d)
+# Compare against this checkout even when a hook exported another one.
+(
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+  unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+  git rev-parse HEAD
+)
+cargo xtask proof run --out "$out"
+cargo xtask proof validate --require-ignore-intent --receipt "$out/proof-receipt.json"
+```
+
+Check that `source_tree` in the JSON matches the commit above and says
+`(clean)`. Check the features, executable and selected test name. The
+default command should run one projection test with one pass. Keep the
+receipt with `raw-output.log`. Validation rechecks that saved attempt.
+It cannot show that another checkout or a newer commit passed. If the
+workspace lookup fails, check your current directory and Cargo manifest
+before trying again.
+
 ### Check the CLI reference
 
 On Linux and Windows, Product Proof checks the

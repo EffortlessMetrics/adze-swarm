@@ -5,8 +5,7 @@
 use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
-use xtask::executed_proof::{ProofError, ProofSpec, run_executed_proof};
+use xtask::executed_proof::{ProofError, ProofSpec, proof_process, run_executed_proof};
 use xtask::proof;
 
 // The same documented checkout as the #874 source journey. The consumer
@@ -22,7 +21,7 @@ const MANUAL: &str =
     "cargo test -p downstream-demo --features pure-rust --test extract_open_contract";
 
 fn checked(root: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let result = Command::new(program)
+    let result = proof_process(program)
         .args(args)
         .current_dir(root)
         .output()
@@ -41,10 +40,22 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(checked(root, "git", args)?.trim_end().to_owned())
 }
 
+fn require_git_root(root: &Path) -> Result<()> {
+    let top = git(root, &["rev-parse", "--show-toplevel"])?;
+    ensure!(
+        same_file::is_same_file(root, &top)?,
+        "expected Git root {}, found {top}",
+        root.display()
+    );
+    Ok(())
+}
+
 fn prepare(repo: &Path, root: &Path, out: &Path, commit: &str, version: &str) -> Result<String> {
     // Fetch only from the local checkout. A shallow CI checkout can have
     // both objects without a branch pointing at the historical commit.
     git(root, &["init", "--quiet"])?;
+    // Confirm the disposable worktree before fetch, checkout or restore.
+    require_git_root(root)?;
     git(
         root,
         &[
@@ -163,6 +174,13 @@ fn check_directory_controls() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("copy");
     fs::create_dir(&root)?;
+    // A valid repository above the copy is still the wrong repository.
+    git(temp.path(), &["init", "--quiet"])?;
+    require_git_root(temp.path())?;
+    ensure!(
+        require_git_root(&root).is_err(),
+        "accepted a parent checkout"
+    );
     let local = root.join("target");
     let mut paths = CargoDirectories {
         workspace_root: root.clone(),
@@ -268,7 +286,8 @@ fn incompatible_default(root: &Path, out: &Path) -> Result<()> {
 #[test]
 #[ignore = "opt-in source upgrade builds two historical dependency graphs and a negative control"]
 fn preserved_consumer_upgrade() -> Result<()> {
-    let repo = proof::workspace_root();
+    let repo = proof::workspace_root()?;
+    require_git_root(&repo)?;
     git(&repo, &["cat-file", "-e", &format!("{PRIOR}^{{commit}}")])
         .context("missing 0.9.0 checkout, see docs/how-to/upgrade-a-parser.md")?;
     let head = git(&repo, &["rev-parse", "HEAD"])?;

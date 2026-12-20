@@ -14,7 +14,8 @@ at a time and use the answer to choose the next check. The
    target triple, features, profile and flags. If a compiler cannot find a
    field visible in source, inspect the producer crate's path and artifact.
    Repeat in a fresh target directory specific to this worktree. Preserve
-   the original failure and other workers' builds.
+   the original failure and other workers' builds. For a saved result,
+   [check which workspace ran the proof](../../../docs/reference/verification.md#retain-a-proof-from-the-right-checkout).
 2. **Which target exposes the difference?** A library check can miss a
    unit-test helper. An optimized consumer can expose warnings suppressed
    in the workspace. Run the affected package's all-target lint or replay
