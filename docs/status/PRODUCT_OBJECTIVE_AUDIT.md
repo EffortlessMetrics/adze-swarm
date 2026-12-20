@@ -1,5 +1,55 @@
 # Product Objective Audit
 
+**December 20, 2026** · Full 0.10.0 qualification is incomplete.
+
+Use [Support tiers](SUPPORT_TIERS.md) to check the scope of a feature,
+the [proof map](PRODUCT_PROOF_MAP.md) to find its tests and the
+[candidate plan](../release/candidate-receipt-plan-0.10.0.md) to gather
+evidence for one revision. This page tracks the gaps between those steps.
+
+## What can I verify today?
+
+| Area | What is implemented | What remains to be checked |
+| --- | --- | --- |
+| Parsing and extraction | The [cookbook](../reference/parser-cookbook.md) shows generated typed parsing and document projections. [Grammar diagnostics](../../cli/README.md#fixing-a-grammar-error) cover specific authoring errors. | Check unsupported lexer forms and verify that failed generation preserves the prior parser. See [#1429](https://github.com/EffortlessMetrics/adze-swarm/issues/1429) and [#1130](https://github.com/EffortlessMetrics/adze-swarm/issues/1130). |
+| Native document | [AdzeDocument](../../runtime/src/document.rs) shares a snapshot with a flat selected tree, source, diagnostics and ambiguity summaries. The [tree builder](../../runtime/src/document/tree_builder.rs) constructs the flat records. | Verify child order, field identities and spans against independent expectations for repeated and optional elements. See [#1187](https://github.com/EffortlessMetrics/adze-swarm/issues/1187). |
+| Queries | [Document queries](../reference/query-compatibility.md) compile against the document schema and match its text. The [CSV example](../reference/parser-cookbook.md#query-captures) reads capture ranges. | Check each promised matcher, range and schema behavior separately. Compatibility with upstream implementations has its own [comparison requirements](https://github.com/EffortlessMetrics/adze-swarm/issues/861). |
+| Project diagnosis | [Doctor](../../cli/README.md#inspecting-a-project) probes the selected project and inspects its manifest, existing lockfile and supported feature forwarding. | An incomplete probe leaves the result unknown. Run the actual build and tests to establish that the project works. Track remaining cases in [#1131](https://github.com/EffortlessMetrics/adze-swarm/issues/1131). |
+| API and upgrade | The [six runtime API snapshots](api-snapshot/README.md) include `tree-sitter-standard`. The [upgrade guide](../how-to/upgrade-a-parser.md) exercises a preserved 0.9.0 consumer and a handwritten extractor. | The snapshots cover documented items on specific profiles. Verify downstream behavior for each claimed profile and classify the other published crates. See [#1072](https://github.com/EffortlessMetrics/adze-swarm/issues/1072) and [#1139](https://github.com/EffortlessMetrics/adze-swarm/issues/1139). |
+
+## What would qualify a candidate?
+
+1. **Check the exact test selection.** For [package-wide commands](../reference/verification.md#run-package-wide-support-checks),
+   retain the numbered receipts, logs and checksum list together. A test
+   can appear under several filters. Report results per command and keep
+   ignored tests separate. A later commit requires new execution.
+2. **Exercise the installed product.** Run the [isolated registry journey](../../.github/workflows/local-release-receipt.yml)
+   on both target platforms. Compare the archives, resolved dependencies,
+   compiler output and installed binary for the same revision. Select
+   `exercise_starter` to collect [starter observations](../../scripts/fixtures/package-starter/README.md#exercise-the-exact-cli-from-a-local-registry-run)
+   after qualification. The default run omits this step. `measure_starter`
+   also enables it and adds advisory timings. In the separate starter
+   artifact, check the typed values and invalid-input failures through the
+   edit and repair. Public registry installation remains unverified. See [#880](https://github.com/EffortlessMetrics/adze-swarm/issues/880) and
+   [#1065](https://github.com/EffortlessMetrics/adze-swarm/issues/1065).
+3. **Measure and observe.** Follow the [performance protocol](../perf/baselines.md)
+   on a fixed runner. Keep portable or workstation timings advisory.
+   Use the [developer task packet](../product/developer-tasks/README.md)
+   to distinguish independent, assisted and blocked outcomes. Human
+   usability remains unevaluated here.
+
+The [full release criteria](https://github.com/EffortlessMetrics/adze-swarm/issues/853)
+also include compiler, reliability and integration work. Rebuild the
+[handoff packet](https://github.com/EffortlessMetrics/adze-swarm/issues/881)
+with evidence for the chosen candidate before requesting public promotion.
+
+<details>
+<summary>July 19, 2026 audit, commands and historical receipts</summary>
+
+These notes retain the scope of the older runs. Their queue state,
+commands and rollback suggestions are historical. For current integration
+instructions, use the [operating model](../reference/adze-swarm-operating-model.md).
+
 **Last updated:** 2026-07-19
 **Status:** incomplete; use this as an audit checklist, not as a support-tier
 promotion. Prior non-release lanes through first-use starter workspace
@@ -679,3 +729,5 @@ separate and tracked in
 5. If no release/publish authorization exists and no material product/proof gap
    is selected, leave the repo without an invented active lane rather than
    creating routine status-refresh PRs.
+
+</details>

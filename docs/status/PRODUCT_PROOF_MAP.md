@@ -2,7 +2,7 @@
 
 **Status:** release-readable companion to `SUPPORT_TIERS.md`
 **Source of truth:** `SUPPORT_TIERS.md`
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-20
 
 This map answers one question quickly: which product claims have proof, and
 where is that proof owned?
@@ -37,41 +37,51 @@ For the stricter objective-level completion audit, see
 | WASM compiles for the demo target. | Advisory | `SUPPORT_TIERS.md`; `KNOWN_RED.md` | `cargo check --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown` | Compile signal only; browser/runtime behavior is not certified. |
 | Benchmarks use documented parser/projection fixture families and compile on explicit benchmark lanes. | Advisory | `SUPPORT_TIERS.md`; `benchmarks/README.md`; `docs/perf/baselines.md` | `cargo run -q -p xtask -- perf-receipt --profile product-smoke`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_parse_bench_uses_real_parser_workload -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_benchmark_fixture_families_are_documented -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_benchmark_inventory_is_exhaustive -- --exact --nocapture`; `cargo bench -p adze-benchmarks --bench document_projection --no-run` | Benchmark evidence is manual/scheduled and advisory; compile-only projection benchmark proof is not a throughput or regression-threshold claim. |
 
+## Read a Product Proof result
+
+Open the [Product Proof workflow](../../.github/workflows/product-proof.yml)
+for the commit you are reviewing. Check the event and the individual jobs
+before interpreting `Product Proof Result`.
+
+| Event | Work selected |
+| --- | --- |
+| Ready pull request | Detect affected paths and check the canary plan with a dry run. A draft skips these steps. |
+| Merge group | Compare the queue base with the integration commit. A change to a listed product input selects the Linux and Windows jobs. Otherwise path detection can record a skip. |
+| Weekly schedule or manual dispatch | Run the native jobs. The schedule and manual `lane=all` also run the broader advisory checks. |
+
+Both of these merge groups passed the required aggregate check.
+
+- [Run 50606603447](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/50606603447)
+  tested `3597b75e`. The CLI checks included 79 named tests on
+  [Linux](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/50606603447/job/156153401346)
+  and 81 on [Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/50606603447/job/156153401306).
+- [Run 50619280247](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/50619280247)
+  checked `bc83f471` and skipped both native jobs. It supplies no native
+  test results for that commit.
+
+For a candidate, match the checkout and the actual test names to the
+change. Keep results for a pull request head separate from those for
+the integration commit. For [package-wide tests](../reference/verification.md#download-package-wide-results),
+match the manual run's commit, command and retained output to the claim.
+
 ## Promotion Rules
 
-- A README Stable claim must have a matching `SUPPORT_TIERS.md` row and a
-  repeatable proof command.
-- `Product Proof Result` is the required aggregate Stable-claim proof gate in
-  `adze-swarm` branch protection. The path-selected `ci-product stable
-  canaries` implementation job runs on stable-claim PR surfaces, schedule, and
-  stable-only manual dispatch. For unrelated PRs, the aggregate result passes
-  after path detection records the explicit skip reason. Manual dispatch runs
-  the broad advisory product lane only when `lane=all` is selected.
-- Current referenced hosted stable-product receipt:
-  [`Product Proof` run 27025600278](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27025600278)
-  passed on 2026-06-05 from `adze-swarm` PR #741 head `d8d24b34`. The
-  path-selected `ci-product stable canaries` job `79764814421` passed in
-  3m44s, the broad advisory canaries skipped under the stable-only default, and
-  the aggregate `Product Proof Result` job `79767362834` passed. Treat this as
-  stable-product proof evidence for the current release-facing README
-  claim-boundary state, not a support-tier promotion, release authorization,
-  branch protection change, public promotion, or crates.io install receipt.
-  Post-merge main
-  [`CI Policy` run 27026436572](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27026436572)
-  passed on commit `95c41dc9`.
-- Status-only PRs can produce newer Product Proof runs. Update this reference
-  when selecting a new release-readable stable-product proof receipt, not merely
-  to chase each subsequent docs/status run.
-- Historical hosted receipt:
-  [`Product Proof` run 26104726428](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/26104726428)
-  passed on 2026-05-19 from `adze-swarm/main` after PR #281. The
-  `ci-product stable canaries` job passed in 3m02s and the broad advisory
-  canaries skipped under the stable-only default.
-- Experimental, Stabilizing, and Advisory rows here are not marketing claims.
-  They are current evidence snapshots.
-- Do not promote any Stabilizing or Advisory surface to Stable from this
-  summary alone. Stable promotion happens by updating `SUPPORT_TIERS.md` with
-  proof, limitations, README/book wording, and a release-readable rollback.
+- A README Stable claim needs a matching [support row](SUPPORT_TIERS.md)
+  and a repeatable proof command.
+- Changes to support levels require evidence, limitations, matching
+  README and book wording, and a rollback plan in the support ledger.
+  The aggregate result alone cannot promote a feature.
+
+### Historical hosted results
+
+- [June 5, 2026](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27025600278)
+  recorded PR #741 head `d8d24b34`. The stable job `79764814421` passed in
+  3m44s and the aggregate job `79767362834` passed. The advisory job
+  skipped. The [post-merge policy run](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27026436572)
+  passed at `95c41dc9`.
+- [May 19, 2026](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/26104726428)
+  ran on main after PR #281. The stable job passed in 3m02s and the
+  advisory job skipped.
 
 ## Related Artifacts
 
