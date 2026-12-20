@@ -40,7 +40,7 @@ for the status and limits of each surface.
 ## Getting Help
 
 - **GitHub Issues**: Report bugs or request features at [adze/issues](https://github.com/EffortlessMetrics/adze/issues)
-- **Discussions**: Ask questions and share experiences in [GitHub Discussions](https://github.com/EffortlessMetrics/adze/discussions)
+- Read the [FAQ](appendix/faq.md) for answers to common questions.
 - **Examples**: Check out the [example grammars](reference/grammar-examples.md) for inspiration
 
 ## License
