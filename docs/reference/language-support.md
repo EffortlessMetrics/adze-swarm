@@ -12,8 +12,8 @@ reference implementations and integration fixtures:
 
 | Language | Location | Features Demonstrated |
 |----------|----------|-----------------------|
-| **Python** | [`grammars/python`](../../grammars/python) | External scanners (indentation), Complex rules |
-| **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | Large grammar, GLR conflict resolution |
+| **Python** | [`grammars/python`](../../grammars/python) | Indentation scanner and assignment statements |
+| **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Declarators and right-associative assignments](../../grammars/javascript/README.md#tested-syntax) |
 | **Go** | [`grammars/go`](../../grammars/go) | Standard grammar structure |
 | **Python (Simple)** | [`grammars/python-simple`](../../grammars/python-simple) | Simplified subset for testing |
 | **Vector wrapper** | [`grammars/test-vec-wrapper`](../../grammars/test-vec-wrapper) | [Grammar construction check](../../grammars/test-vec-wrapper/SMOKE_STATUS.md) |
@@ -21,10 +21,11 @@ reference implementations and integration fixtures:
 For the local contributor-facing boundary, see
 [`grammars/README.md`](../../grammars/README.md).
 
-## Importing Tree-sitter Grammars (Experimental)
+## Importing Tree-sitter Grammars
 
 The experimental [ts-bridge](../../tools/ts-bridge/README.md) extracts
 parse tables from a compiled grammar. It produces JSON for inspection.
+The [interop smoke checks](../status/SUPPORT_TIERS.md) are advisory.
 Generating a Rust parser from your own types is a separate workflow.
 For that, follow [Build your first parser](../tutorials/quickstart-10-minutes.md).
 
