@@ -94,6 +94,25 @@ cargo test --locked -p adze-cli --test runner_cache_process_contract -- \
   --ignored --exact test_runner_refuses_denied_pidfd_before_starting_cargo
 ```
 
+### Check the CLI reference
+
+On Linux and Windows, Product Proof checks the
+[packaged command table](../../cli/README.md#command-reference), projection
+names, help, usage errors, log filtering and verbose JSON output.
+Each check selects one test by its exact name.
+For example, to reproduce the help check on Linux, run
+
+```sh
+python3 scripts/run-required-test.py --label "Linux CLI command help" \
+  -- cargo test --locked -p adze-cli --test cli_test test_cli_help_for_every_command -- --exact
+```
+
+A mistyped filter can leave Cargo successful with zero tests. The wrapper
+rejects that result. Check usage text against the invoked filename because
+Clap can print `adze.exe` on Windows. See the
+[full local selection](../status/API_SURFACE_0.10.0.md#f4--cli-commands-options-and-exit-status)
+for the other parser and process tests.
+
 ### Check a required test suite
 
 For doctor, grammar diagnostics, watch mode, grammar documentation and the

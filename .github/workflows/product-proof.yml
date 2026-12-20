@@ -391,6 +391,24 @@ jobs:
           run_contract 'disabled cache native process and candidate controls' cargo test --locked -p adze-cli --test runner_cache_process_contract -- --nocapture
           run_contract 'direct runner protocol admission' cargo test --locked -p adze-cli --bin adze tests::test_direct_runner_keeps_completed_output_admission -- --exact --nocapture
 
+      - name: Qualify Linux packaged CLI reference
+        run: python3 scripts/run-required-test.py --label "Linux packaged CLI reference" -- cargo test --locked -p adze-cli --bin adze command_tests::packaged_command_table_matches_clap -- --exact
+
+      - name: Qualify Linux CLI projection names
+        run: python3 scripts/run-required-test.py --label "Linux CLI projection names" -- cargo test --locked -p adze-cli --bin adze command_tests::parse_defaults_and_projection_names -- --exact
+
+      - name: Qualify Linux CLI command help
+        run: python3 scripts/run-required-test.py --label "Linux CLI command help" -- cargo test --locked -p adze-cli --test cli_test test_cli_help_for_every_command -- --exact
+
+      - name: Qualify Linux CLI usage errors
+        run: python3 scripts/run-required-test.py --label "Linux CLI usage errors" -- cargo test --locked -p adze-cli --test cli_test test_cli_usage_errors_exit_two_before_running_commands -- --exact
+
+      - name: Qualify Linux CLI log filtering
+        run: python3 scripts/run-required-test.py --label "Linux CLI log filtering" -- cargo test --locked -p adze-cli --test cli_test test_cli_verbose_respects_rust_log_and_keeps_stdout_clean -- --exact
+
+      - name: Qualify Linux verbose JSON output
+        run: python3 scripts/run-required-test.py --label "Linux verbose JSON output" -- cargo test --locked -p adze-cli --test cli_test test_parse_static_json_mode_emits_document_json -- --exact
+
       - name: Qualify Linux doctor setup checks
         shell: bash
         run: |
@@ -785,6 +803,24 @@ jobs:
 
       - name: Qualify Windows grammar documentation
         run: python scripts/run-required-test.py --label "Windows grammar_docs" --required-suite windows-grammar-docs -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test grammar_docs -- --format pretty --test-threads=1
+
+      - name: Qualify Windows packaged CLI reference
+        run: python scripts/run-required-test.py --label "Windows packaged CLI reference" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --bin adze command_tests::packaged_command_table_matches_clap -- --exact
+
+      - name: Qualify Windows CLI projection names
+        run: python scripts/run-required-test.py --label "Windows CLI projection names" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --bin adze command_tests::parse_defaults_and_projection_names -- --exact
+
+      - name: Qualify Windows CLI command help
+        run: python scripts/run-required-test.py --label "Windows CLI command help" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_cli_help_for_every_command -- --exact
+
+      - name: Qualify Windows CLI usage errors
+        run: python scripts/run-required-test.py --label "Windows CLI usage errors" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_cli_usage_errors_exit_two_before_running_commands -- --exact
+
+      - name: Qualify Windows CLI log filtering
+        run: python scripts/run-required-test.py --label "Windows CLI log filtering" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_cli_verbose_respects_rust_log_and_keeps_stdout_clean -- --exact
+
+      - name: Qualify Windows verbose JSON output
+        run: python scripts/run-required-test.py --label "Windows verbose JSON output" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_parse_static_json_mode_emits_document_json -- --exact
 
   product-proof-result:
     timeout-minutes: 5

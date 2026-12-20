@@ -1,12 +1,12 @@
 schema_version = "2.0"
 id = "adze.slice.1072.cli-command-reference.v1"
-generation = 1
+generation = 2
 source_issue = "issue:1072"
 design_reference = "ADZE-SPEC-0008#versioned-projections"
 change_class = "behavior_change"
-claim_boundary = "Document the command line and projection format names against the actual parser. Enable requested debug logging on stderr while preserving machine-readable output and explicit log filters."
-non_goals = ["No grammar, loader, runner, projection schema, support policy, dependency, CI or release change."]
-return_conditions = ["Recheck command names, aliases, formats, help, exit statuses and output streams when changing the CLI or Clap."]
+claim_boundary = "Document the command line and projection format names against the actual parser. Enable requested debug logging on stderr while preserving machine-readable output and explicit log filters. Check selected CLI contracts on Linux and Windows."
+non_goals = ["No grammar, loader, runner, projection schema, support policy, dependency, routing, required result producer or release change."]
+return_conditions = ["Recheck command names, aliases, formats, help, exit statuses and output streams on both native jobs when changing the CLI, Clap or test selection."]
 owned_seams = ["cli/src/command_tests.rs"]
 shared_seams = [
     "cli/src/main.rs",
@@ -14,8 +14,11 @@ shared_seams = [
     "cli/README.md",
     "book/src/reference/cli-reference.md",
     "docs/status/API_SURFACE_0.10.0.md",
+    ".github/workflows/product-proof.yml",
+    "scripts/test_evaluate_required_result.py",
+    "docs/reference/verification.md",
 ]
-forbidden_seams = ["runtime", "tool", "cli/src/runner_cache.rs", "cli/src/runner_warden.rs", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["runtime", "tool", "cli/src/runner_cache.rs", "cli/src/runner_warden.rs", "scripts/run-required-test.py", "scripts/evaluate-required-result.py", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0008#versioned-projections"

@@ -205,6 +205,16 @@ class FailRows(unittest.TestCase):
         self.assertEqual(1, product(STABLE_RESULT="succ"))
 
 
+CLI_REFERENCE_CHECKS = (
+    ("packaged CLI reference", "--bin adze command_tests::packaged_command_table_matches_clap"),
+    ("CLI projection names", "--bin adze command_tests::parse_defaults_and_projection_names"),
+    ("CLI command help", "--test cli_test test_cli_help_for_every_command"),
+    ("CLI usage errors", "--test cli_test test_cli_usage_errors_exit_two_before_running_commands"),
+    ("CLI log filtering", "--test cli_test test_cli_verbose_respects_rust_log_and_keeps_stdout_clean"),
+    ("verbose JSON output", "--test cli_test test_parse_static_json_mode_emits_document_json"),
+)
+
+
 class WorkflowWiring(unittest.TestCase):
     def _job_block(self, path: str, job: str) -> str:
         import re
@@ -317,6 +327,9 @@ class WorkflowWiring(unittest.TestCase):
     def test_static_runner_contract_inputs_select_product_qualification(self) -> None:
         paths = (
             "cli/Cargo.toml",
+            "cli/README.md",
+            "cli/src/main.rs",
+            "cli/src/command_tests.rs",
             "cli/src/runner_warden.rs",
             "cli/tests/cli_test.rs",
             "cli/tests/doctor_cli.rs",
@@ -903,7 +916,7 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(22, len(commands))
+        self.assertEqual(22 + len(CLI_REFERENCE_CHECKS), len(commands))
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
             "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
@@ -996,6 +1009,24 @@ if mode == "extra_summary": print(summary)
             "--test runner_windows_protocol_contract --test runner_cache_process_contract -- -D warnings"
         )
         self.assertIn(clippy, block)
+
+    def test_cli_reference_checks_run_once_on_each_native_host(self) -> None:
+        for platform, job, python, target in [
+            ("Linux", "ci-product-stable", "python3", ""),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc"),
+        ]:
+            block = self._job_block(".github/workflows/product-proof.yml", job)
+            steps = [step.strip() for step in block.split("\n      - ")[1:]]
+            for label, selector in CLI_REFERENCE_CHECKS:
+                with self.subTest(platform=platform, selector=selector):
+                    # Each step should propagate failure, without a condition
+                    # or a second command hiding a nonzero exit in PowerShell.
+                    expected = (
+                        f"name: Qualify {platform} {label}\n"
+                        f'        run: {python} scripts/run-required-test.py --label "{platform} {label}" '
+                        f"-- cargo test --locked -p adze-cli{target} {selector} -- --exact"
+                    )
+                    self.assertEqual([expected], [step for step in steps if selector in step])
 
     def test_cli_requires_complete_native_suites(self) -> None:
         for platform, job, python, target in [
