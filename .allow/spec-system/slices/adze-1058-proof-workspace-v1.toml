@@ -1,17 +1,17 @@
 schema_version = "2.0"
 id = "adze.slice.1058.proof-workspace.v1"
-generation = 1
+generation = 2
 source_issue = "issue:1058"
 design_reference = "ADZE-SPEC-0003#canonical-parse-product"
 change_class = "behavior_change"
-claim_boundary = "Run the default projection comparison and named proof commands from the invoking Cargo workspace. A cached xtask binary from another checkout must not select the source for a new receipt."
+claim_boundary = "Run the default projection comparison and named proof commands from the invoking Cargo workspace. Read each copy of a colocated receipt with its own raw log. Preserve the recorded location when the writer uses a separate ledger directory."
 # The consumer caller and its Git root checks belong to
 # adze.slice.1139.consumer-upgrade-isolation.v1. Recheck both together.
-non_goals = ["No change to parser behavior, test selection, legacy receipt validation, supported tiers or release authorization."]
-return_conditions = ["Recheck member paths, Git hook overrides, independent worktrees and missing or invalid manifests after changing the proof entry point or the Cargo workspace."]
+non_goals = ["No change to parser behavior, test selection, the execution protocol, supported tiers or release authorization."]
+return_conditions = ["Recheck member paths, Git hook overrides, independent worktrees and missing or invalid manifests after changing the proof entry point or the Cargo workspace. Recheck copied and split output, relative paths and historical receipts when the writer or reader changes."]
 owned_seams = ["xtask/src/proof.rs", "xtask/tests/proof_receipts.rs"]
 # Scope in executed_proof.rs is limited to repository discovery for child processes.
-shared_seams = ["xtask/src/executed_proof.rs", "docs/reference/verification.md", ".agents/skills/adze-rust-verification/SKILL.md"]
+shared_seams = ["xtask/src/executed_proof.rs", "xtask/src/main.rs", "docs/reference/verification.md", ".agents/skills/adze-rust-verification/SKILL.md"]
 forbidden_seams = ["runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "policy"]
 
 [[requirement_delta]]

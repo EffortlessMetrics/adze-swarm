@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use xshell::Shell;
+use xtask::proof;
 
 mod api_snapshot;
 mod badges;
@@ -16,8 +17,8 @@ mod corpus;
 mod dashboard;
 mod debug_blocks;
 mod doctor;
-/// Reused by `mod proof`; test-only helpers (e.g. `matches_identity`) are
-/// exercised through the lib/test targets, not the binary.
+/// Local release receipts use the result parser. The proof CLI shares
+/// the library implementation with its integration tests.
 #[allow(dead_code)]
 mod executed_proof;
 mod fixtures;
@@ -36,7 +37,6 @@ mod perf_receipt;
 mod policy;
 mod profile;
 mod promotion_packet;
-mod proof;
 mod publish_install;
 mod queue_admission;
 mod release_graph;

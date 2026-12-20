@@ -150,6 +150,37 @@ It cannot show that another checkout or a newer commit passed. If the
 workspace lookup fails, check your current directory and Cargo manifest
 before trying again.
 
+### Move a saved proof
+
+Copy the JSON and its log together. For example, continue the Bash session
+above to verify a second copy while the original still exists.
+
+```bash
+copy=$(mktemp -d)
+cp "$out/proof-receipt.json" "$out/raw-output.log" "$copy/"
+cargo xtask proof validate --require-ignore-intent --receipt "$copy/proof-receipt.json"
+```
+
+The JSON field `raw_output_layout` identifies which file the reader checks.
+
+- `adjacent` means the log must be a regular file named `raw-output.log` beside
+  the JSON. The default writer and a custom `--ledger` in the output directory
+  use this layout. A missing or damaged copy fails validation even when
+  the original is intact. A symlink to the original also fails.
+- `separate` means the writer put the ledger in a different directory.
+  Validation uses the absolute `raw_output_ref` recorded there. The log
+  path must be valid UTF-8. Keep that log in place. For portable results,
+  put both files in the same directory when running the command.
+- Older receipts have no layout field. The reader checks a sibling log
+  when present and otherwise uses the stored path. Keep a legacy split
+  ledger away from unrelated files named `raw-output.log`. An old receipt
+  alone can still refer to another directory. Rerun into a fresh output
+  directory for a self-contained pair.
+
+To reproduce the original mix-up, keep the first directory intact and
+truncate **only** the copied log. Validation of the copy must fail with a
+SHA-256 mismatch. The original must still pass.
+
 ### Check the CLI reference
 
 On Linux and Windows, Product Proof checks the
