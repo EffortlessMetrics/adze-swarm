@@ -148,12 +148,6 @@ fn generate_all_grammars(
             for item in items {
                 generate_all_grammars(item, out, root_file)?;
             }
-        } else if root_file.is_none() {
-            return Err(syn::Error::new(
-                m.mod_token.span,
-                format!("expected an expanded body for module `{}`", m.ident),
-            )
-            .into());
         }
 
         if m.attrs

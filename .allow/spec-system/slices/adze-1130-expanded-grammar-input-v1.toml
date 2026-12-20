@@ -8,7 +8,7 @@ claim_boundary = "Give the CLI a parser builder that uses the Rust module bodies
 non_goals = ["No change to file-backed building, Cargo discovery, grammar lowering, parser semantics or existing API stability."]
 return_conditions = ["Recheck the supplied source and file-backed entry points together if grammar discovery or pre-write validation changes."]
 owned_seams = ["tool/tests/expanded_file.rs"]
-shared_seams = ["tool/src/lib.rs", "tool/src/pure_rust_builder.rs", "docs/status/API_STABILITY.md"]
+shared_seams = ["tool/Cargo.toml", "tool/src/lib.rs", "tool/src/pure_rust_builder.rs", "docs/status/API_STABILITY.md"]
 forbidden_seams = ["tool/src/expansion.rs", "tool/src/pure_rust_builder/build_pipeline.rs", "cli/src", "runtime/src", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]

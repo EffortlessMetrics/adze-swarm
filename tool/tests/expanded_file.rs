@@ -28,7 +28,7 @@ fn options(output: &Path) -> BuildOptions {
 fn expanded_input_uses_only_the_supplied_bodies_and_the_regular_pipeline() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("lib.rs");
-    let source = format!("pub mod rules {{ {GRAMMAR} }}");
+    let source = format!("pub mod rules {{ {GRAMMAR} }} const TEXT: &str = \"mod missing;\";");
     fs::write(&root, &source)?;
     let regular = build_parser_for_crate(&root, options(&temp.path().join("regular")))?;
     assert_eq!(regular.len(), 1);
@@ -53,14 +53,23 @@ fn an_unresolved_child_cannot_silently_drop_a_grammar_or_overwrite_a_parser() ->
 {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("lib.rs");
-    let file = syn::parse_file(&format!("{GRAMMAR}\nmod parent {{ mod missing; }}"))?;
     let old = temp.path().join("grammar_choice/parser_choice.rs");
     fs::create_dir_all(temp.path().join("grammar_choice"))?;
-    fs::write(&old, "previous parser")?;
-    let error = build_parser_from_expanded_file(&root, &file, options(temp.path()))
-        .expect_err("every external module needs a body");
-    assert!(error.to_string().contains("missing"), "{error:#}");
-    assert_eq!(fs::read_to_string(old)?, "previous parser");
+    for declaration in [
+        "mod missing;",
+        "mod parent { mod missing; }",
+        "fn profile() { #[path=\"helper.rs\"] mod missing; }",
+        "const A: () = { #[path=\"helper.rs\"] mod missing; };",
+        "mod parent { fn helper() { #[path=\"helper.rs\"] mod missing; } }",
+    ] {
+        let file = syn::parse_file(&format!("{GRAMMAR}\n{declaration}"))?;
+        fs::write(&old, "previous parser")?;
+        let error = build_parser_from_expanded_file(&root, &file, options(temp.path()))
+            .expect_err("every external module needs a body");
+        assert!(error.to_string().contains("missing"), "{error:#}");
+        assert_eq!(fs::read_to_string(&old)?, "previous parser");
+        assert_eq!(fs::read_dir(temp.path().join("grammar_choice"))?.count(), 1);
+    }
     Ok(())
 }
 
