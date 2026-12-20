@@ -45,6 +45,9 @@ toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.
   trap 'rmdir "$build_dir"' EXIT
   cd "$build_dir"
   export RUSTUP_TOOLCHAIN="$toolchain" ADZE_CARGO_ALLOW_REVISION="$revision"
+  # --target-dir alone leaves intermediates under a configured build-dir.
+  # The adapter must link only artifacts from this pinned checkout.
+  CARGO_BUILD_BUILD_DIR="$tree/target" \
   CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_OPT_LEVEL=0 \
     cargo build --locked --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" \
       -p cargo-allow --bin cargo-allow --message-format=json-render-diagnostics |

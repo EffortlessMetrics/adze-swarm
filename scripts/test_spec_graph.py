@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -115,6 +116,21 @@ class PinnedGraph(unittest.TestCase):
         self.assertEqual(["ADZE-SPEC-0003"], [a["id"] for a in self.actual["artifacts"]])
         requirements = self.actual["spec_graph"]["requirements"]
         self.assertIn("ADZE-SPEC-0003#canonical-parse-product", [r["id"] for r in requirements])
+
+    def test_bootstrap_keeps_the_pinned_build_out_of_caller_directories(self):
+        target = self.root / "shared target"
+        build = self.root / "shared intermediates"
+        name = "ADZE-SPEC-0003#canonical-parse-product"
+        result = subprocess.run(
+            ["bash", "scripts/spec-system.sh", "explain", name],
+            cwd=ROOT, stdout=subprocess.PIPE, check=True,
+            env={**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_BUILD_BUILD_DIR": str(build)},
+        )
+        view = json.loads(result.stdout)
+        self.assertEqual([name], [r["id"] for r in view["requirements"]])
+        self.assertEqual(self.revision, view["cargo_allow_revision"])
+        self.assertFalse(target.exists())
+        self.assertFalse(build.exists())
 
     def test_real_pilots_share_a_requirement_without_promoting_it(self):
         name = "ADZE-SPEC-0003#canonical-parse-product"

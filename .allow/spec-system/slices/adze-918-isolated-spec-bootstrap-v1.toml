@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.918.isolated-spec-bootstrap.v1"
+generation = 1
+source_issue = "issue:918"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Keep the documented explanation of the shared canonical parse requirement reproducible when a contributor redirects Cargo intermediates. This covers only the pinned graph build."
+non_goals = ["No change to product behavior, pilot obligations, adapter validation, pin, ledger, support tiers, CI or release policy."]
+return_conditions = ["Check the clean pinned build, artifact provenance and explanation with separate target and build directories when the pin or build layout changes."]
+owned_seams = ["scripts/spec-system.sh", "scripts/test_spec_graph.py"]
+shared_seams = ["scripts/build_spec_graph.py", "scripts/spec_graph.py"]
+forbidden_seams = [".github/workflows", "runtime", "scripts/spec_system_ledger.py", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
