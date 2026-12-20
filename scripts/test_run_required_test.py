@@ -310,6 +310,40 @@ class NamedSuiteControls(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stdout)
                 self.assertIn(raw, result.stdout)
 
+    def test_rust_identifiers_are_not_libtest_summary_lines(self) -> None:
+        suite = "doctor-report"
+        extra = ["result", "result_includes_selected_package", "result::summary_keeps_status",
+                 "r#type", "r#mod::r#match", "métadonnées"]
+        data = self.output([*self.suites[suite], *extra])
+        result = synthetic(data, suite=suite)
+        self.assertEqual(0, result.returncode, result.stdout)
+        for line in [b"test result", b"test result: truncated", b"test result: ... ok",
+                     b"test r# ... ok", b"test name:: ... ok"]:
+            result = synthetic(data.replace(b"test result ... ok", line), suite=suite)
+            self.assertEqual(1, result.returncode, result.stdout)
+
+    def test_duplicate_object_keys_cannot_drop_a_required_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = Path(tmp) / WRAPPER.name
+            shutil.copyfile(WRAPPER, wrapper)
+            inventory = wrapper.with_name("required-test-suites.json")
+            inventory.write_text(
+                '{"doctor-report":["result::original", "r#type"], "doctor-report":["r#type"]}',
+                "utf-8",
+            )
+            command = [sys.executable, str(wrapper), "--label", "inventory", "--required-suite",
+                       "doctor-report", "--", sys.executable, "-c", "print('child ran')"]
+            result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+            self.assertEqual(2, result.returncode, result.stdout)
+            self.assertIn(b"duplicate", result.stderr)
+            self.assertNotIn(b"\nchild ran", result.stdout)
+
+            names = ["result::original", "r#type"]
+            inventory.write_text(json.dumps({"doctor-report": names}), "utf-8")
+            command[-1] = f"import sys; sys.stdout.buffer.write({self.output(names)!r})"
+            result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+            self.assertEqual(0, result.returncode, result.stdout)
+
     def test_renaming_a_test_at_the_same_count_reports_both_names(self) -> None:
         for suite, names in self.suites.items():
             with self.subTest(suite=suite):

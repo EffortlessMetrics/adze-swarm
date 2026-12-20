@@ -42,15 +42,29 @@ SUITES = {
 STARTER = "local_registry::starter::tests::"
 
 
+def unique_groups(pairs: list[tuple[str, object]]) -> dict:
+    groups = {}
+    for key, value in pairs:
+        if key in groups:
+            raise ValueError(f"duplicate test group: {key}")
+        groups[key] = value
+    return groups
+
+
+def valid_test_name(name: str) -> bool:
+    return all(part.removeprefix("r#").isidentifier() for part in name.split("::"))
+
+
 def required_names(suite: str) -> set[str]:
-    inventory = json.loads(Path(__file__).with_name("required-test-suites.json").read_bytes())
+    path = Path(__file__).with_name("required-test-suites.json")
+    inventory = json.loads(path.read_bytes(), object_pairs_hook=unique_groups)
     names: set[str] = set()
     for group in SUITES[suite]:
         entries = inventory[group]
         if not isinstance(entries, list) or not entries:
             raise ValueError(f"missing or empty group {group}")
         for name in entries:
-            if not isinstance(name, str) or not re.fullmatch(r"[\w:]+", name) or name in names:
+            if not isinstance(name, str) or not valid_test_name(name) or name in names:
                 raise ValueError(f"invalid or duplicate test name in {group}: {name!r}")
             if suite == "windows-starter" and not name.startswith(STARTER):
                 raise ValueError(f"expected a starter test, got {name!r}")
@@ -81,29 +95,31 @@ class TestEvidence:
         if self.error is None:
             self.error = reason
 
-    def named_line(self, text: str, terminated: bool) -> None:
-        if match := re.fullmatch(r"running ([0-9]+) tests?", text):
-            if self.running is not None or self.summaries:
-                self.reject("named suite requires one test harness")
-            self.running = match[1]
-        elif text.startswith("test ") and not text.startswith("test result:"):
-            match = re.fullmatch(r"test ([\w:]+) \.\.\. ok", text)
-            if not match or not terminated or self.running is None or self.summaries:
-                self.reject(f"unexpected named test result: {text}")
-                return
-            name = match[1]
-            if self.suite == "windows-starter" and not name.startswith(STARTER):
-                self.reject(f"test outside the starter selection: {name}")
-            if name in self.observed:
-                self.reject(f"duplicate test result: {name}")
-            self.observed.add(name)
+    def record_pass(self, name: str, terminated: bool) -> None:
+        if not valid_test_name(name) or not terminated or self.running is None or self.summaries:
+            self.reject(f"unexpected named test result: {name}")
+        if self.suite == "windows-starter" and not name.startswith(STARTER):
+            self.reject(f"test outside the starter selection: {name}")
+        if name in self.observed:
+            self.reject(f"duplicate test result: {name}")
+        self.observed.add(name)
 
     def line(self, raw: bytes, *, terminated: bool) -> None:
         text = raw.removesuffix(b"\r").decode("utf-8", errors="replace")
+        if self.suite:
+            # Match complete passes first. Rust paths like result::case
+            # begin with the same bytes as a libtest summary.
+            if match := re.fullmatch(r"test (\S+) \.\.\. ok", text):
+                self.record_pass(match[1], terminated)
+                return
+            if match := re.fullmatch(r"running ([0-9]+) tests?", text):
+                if self.running is not None or self.summaries:
+                    self.reject("named suite requires one test harness")
+                self.running = match[1]
+            elif text.startswith("test ") and not text.startswith("test result:"):
+                self.reject(f"unexpected named test result: {text}")
         if re.search(r"\bFAILED\b", text):
             self.reject("output contains a FAILED result")
-        if self.suite:
-            self.named_line(text, terminated)
         if not text.startswith("test result") and "test result:" not in text:
             return
         match = SUMMARY.fullmatch(text)
