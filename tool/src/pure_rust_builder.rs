@@ -268,6 +268,23 @@ pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result
     build_crate_grammars(root_file, grammars, options)
 }
 
+/// Build parsers from an already expanded Rust source file.
+///
+/// Callers resolve external modules and retain the source paths for diagnostics.
+/// This uses the same grammar checks as [`build_parser_for_crate`] without
+/// reopening the source tree. The root path labels generation errors.
+/// Every module in the item tree must have a body. An unresolved
+/// `mod child;` returns an error before the builder writes any parsers.
+/// This function does not evaluate Cargo features or expand macros.
+pub fn build_parser_from_expanded_file(
+    root_file: &Path,
+    file: &syn::File,
+    options: BuildOptions,
+) -> Result<Vec<BuildResult>> {
+    let grammars = crate::grammar_values(&file.items, None)?;
+    build_crate_grammars(root_file, grammars, options)
+}
+
 #[cfg(feature = "build_parsers")]
 pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
