@@ -152,7 +152,8 @@ outputs updated. The CLI refuses to replace loaded source files, their hard
 links, symbolic links and read-only files.
 
 After the initial build succeeds, `--watch` watches for Rust file changes
-and retries when you save a repair.
+and retries when you save a repair. It ignores its own temporary parser
+files even if your temporary directory is inside the project.
 
 ### `parse`
 

@@ -322,6 +322,7 @@ class WorkflowWiring(unittest.TestCase):
             "cli/tests/doctor_cli.rs",
             "cli/tests/doctor_report.rs",
             "cli/tests/first_hour_journey.rs",
+            "cli/tests/build_watch.rs",
             "cli/tests/grammar_diagnostics.rs",
             "cli/tests/grammar_docs.rs",
             "cli/tests/leaf_diagnostics.rs",
@@ -902,7 +903,7 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(21, len(commands))
+        self.assertEqual(22, len(commands))
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
             "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
@@ -1005,6 +1006,7 @@ if mode == "extra_summary": print(summary)
             for suite, required in [
                 ("doctor_cli", platform.lower() + "-doctor-cli"),
                 ("doctor_report", "doctor-report"),
+                ("build_watch", "build-watch"),
                 ("grammar_diagnostics", "grammar-diagnostics"),
                 ("leaf_diagnostics", "leaf-diagnostics"),
                 ("grammar_docs", platform.lower() + "-grammar-docs"),
@@ -1024,7 +1026,7 @@ if mode == "extra_summary": print(summary)
         self.assertIn("test_doc_preserves_symlinked_sources", unix)
         self.assertEqual(shared, required("windows-grammar-docs"))
         self.assertEqual(shared | unix, required("linux-grammar-docs"))
-        for suite in ("grammar-diagnostics", "leaf-diagnostics"):
+        for suite in ("build-watch", "grammar-diagnostics", "leaf-diagnostics"):
             self.assertEqual(set(inventory[suite]), required(suite))
 
     def test_windows_guard_requires_all_registry_server_outcomes_and_keeps_the_log(self) -> None:

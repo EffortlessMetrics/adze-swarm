@@ -93,7 +93,8 @@
     "nested_conditional_does_not_mask_a_required_module",
     "nested_path_loads_the_actual_source_even_if_there_is_a_shadow_file",
     "parse_explains_how_to_select_a_starter_grammar",
-    "raw_attribute_names_protect_the_real_file_instead_of_a_shadow"
+    "raw_attribute_names_protect_the_real_file_instead_of_a_shadow",
+    "repeated_file_in_a_different_module_directory_can_terminate"
   ],
   "grammar-docs": [
     "test_doc_from_starter_entry_matches_the_grammar_and_creates_parent_directories",
@@ -116,5 +117,11 @@
     "test_ambiguous_inlined_declarations_never_guess_a_filename",
     "test_malformed_operator_leaf_cannot_become_an_ordinary_field",
     "test_missing_leaf_comma_reports_the_starter_declaration_and_preserves_the_parser"
+  ],
+  "build-watch": [
+    "test_watch_explicit_crate_root_sees_sibling_grammar",
+    "test_watch_file_with_default_output",
+    "test_watch_project_with_output_beside_source",
+    "test_watch_staging_inside_project_does_not_trigger_rebuilds"
   ]
 }

@@ -45,6 +45,20 @@ fn direct_syntax_errors_keep_the_cause_and_one_based_location() {
             .stderr(predicate::str::contains("expected identifier"))
             .stderr(predicate::str::contains("panicked").not());
     }
+    for source in [
+        "pub struct",
+        "\u{feff}pub struct\n",
+        "\u{feff}pub struct\r\n",
+    ] {
+        fs::write(path.join("grammar.rs"), source).unwrap();
+        for name in ["check", "stats", "build", "doc", "parse"] {
+            grammar_command(path, name, "grammar.rs")
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("grammar.rs:1:11:"))
+                .stderr(predicate::str::contains("expected identifier"));
+        }
+    }
     assert!(!path.join("generated").exists());
     assert!(!path.join("report.md").exists());
 }
@@ -359,6 +373,36 @@ fn ambiguity_and_circular_imports_are_errors_but_siblings_may_share_a_file() {
 }
 
 #[test]
+fn repeated_file_in_a_different_module_directory_can_terminate() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::create_dir_all(path.join("nested/nested")).unwrap();
+    fs::write(path.join("lib.rs"), format!("mod first;\n{GOOD}")).unwrap();
+    fs::write(
+        path.join("first.rs"),
+        r#"#[path="nested/next.rs"] mod next;"#,
+    )
+    .unwrap();
+    fs::hard_link(path.join("first.rs"), path.join("nested/next.rs")).unwrap();
+    fs::write(path.join("nested/nested/next.rs"), "").unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs").assert().success();
+    }
+
+    // Reaching the same file from the same directory via a lexical alias
+    // must still stop at the circular import.
+    fs::write(
+        path.join("first.rs"),
+        r#"#[path="nested/../first.rs"] mod next;"#,
+    )
+    .unwrap();
+    grammar_command(path, "check", "lib.rs")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("circular module"));
+}
+
+#[test]
 fn enclosing_conditions_and_conditional_paths_have_explicit_boundaries() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path();
@@ -550,6 +594,7 @@ fn conditional_blocks_warn_only_for_their_own_missing_imports() {
         r#"struct S; impl S { #[cfg(test)] const C: () = { #[path="absent.rs"] mod helper; }; }"#,
         r#"#[cfg(test)] type X = [u8; { #[path="absent.rs"] mod helper; 1 }];"#,
         r#"#[cfg(test)] struct Example([u8; { #[path="absent.rs"] mod helper; 1 }]);"#,
+        r#"#[cfg(test)] type F = unsafe extern "C" fn(...) -> [u8; { #[path="absent.rs"] mod helper; 1 }];"#,
         "#[r#cfg(test)] mod absent;",
         "#[cfg_attr(all(), cfg(test))] mod absent;",
     ] {
@@ -571,6 +616,8 @@ fn conditional_blocks_warn_only_for_their_own_missing_imports() {
         "#[cfg(all(),)] mod required;",
         "#[cfg(true,)] mod required;",
         r#"#[cfg(any(feature = "x", all()))] mod required;"#,
+        r#"unsafe extern "C" fn f(#[cfg(any())] ...) { #[path="required.rs"] mod helper; }"#,
+        r#"type F = unsafe extern "C" fn(#[cfg(any())] ...) -> [u8; { #[path="required.rs"] mod helper; 1 }];"#,
         r#"fn f(#[cfg(test)] x: u8) { #[path="required.rs"] mod helper; }"#,
         r#"fn f() { #[cfg(test)] let x = 0; #[path="required.rs"] mod helper; }"#,
     ] {

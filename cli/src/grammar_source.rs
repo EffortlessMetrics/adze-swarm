@@ -18,7 +18,7 @@ pub(super) fn syntax_error(path: &Path, text: &str, error: &syn::Error) -> anyho
     let (line, column) = if error.span().source_text().is_none()
         && error.to_string().contains("unexpected end of input")
     {
-        let end = text.trim_end();
+        let end = text.strip_prefix('\u{feff}').unwrap_or(text).trim_end();
         (
             end.bytes().filter(|b| *b == b'\n').count() + 1,
             end.rsplit('\n').next().unwrap_or_default().chars().count() + 1,
@@ -103,10 +103,19 @@ fn directory(path: &Path) -> &Path {
     path.parent().unwrap_or_else(|| Path::new(""))
 }
 
+// Both #[path] and ordinary modules resolve relative to the import site.
+// A hard link in a different directory can have a different finite subtree.
+#[derive(PartialEq, Eq)]
+struct ActiveModule {
+    file: same_file::Handle,
+    parent: PathBuf,
+    child_suffix: PathBuf,
+}
+
 struct Loader {
     require_all: bool,
     inputs: Vec<Input>,
-    active: Vec<same_file::Handle>,
+    active: Vec<ActiveModule>,
 }
 
 impl Loader {
@@ -116,11 +125,17 @@ impl Loader {
             "Grammar path is not a file: {}",
             path.display()
         );
-        let handle = same_file::Handle::from_path(path)
-            .with_context(|| format!("Could not open grammar file: {}", path.display()))?;
-        // Siblings can share a file. Only a repeated ancestor is circular.
+        let parent = directory(path);
+        let active = ActiveModule {
+            file: same_file::Handle::from_path(path)
+                .with_context(|| format!("Could not open grammar file: {}", path.display()))?,
+            // The parent exists even when the implicit foo/ for foo.rs
+            // does not. Resolve aliases before comparing ancestors.
+            parent: parent.join(".").canonicalize()?,
+            child_suffix: children.strip_prefix(parent)?.to_owned(),
+        };
         ensure!(
-            !self.active.contains(&handle),
+            !self.active.contains(&active),
             "circular module import: {}",
             path.display()
         );
@@ -131,7 +146,7 @@ impl Loader {
             path: path.to_owned(),
             span: file.span(),
         });
-        self.active.push(handle);
+        self.active.push(active);
         let mut modules = Modules {
             loader: self,
             source: path,
@@ -310,6 +325,8 @@ impl VisitMut for Modules<'_> {
         visit_variant_mut: Variant,
         visit_fn_arg_mut: FnArg,
         visit_bare_fn_arg_mut: BareFnArg,
+        visit_variadic_mut: Variadic,
+        visit_bare_variadic_mut: BareVariadic,
         visit_generic_param_mut: GenericParam,
         visit_pat_mut: Pat,
     }

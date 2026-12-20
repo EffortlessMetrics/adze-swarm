@@ -251,7 +251,7 @@ fn run_cli() -> Result<()> {
             if watch {
                 watch_and_build(&path, output)?;
             } else {
-                build_grammar(&path, output.as_deref())?;
+                build_grammar(&path, output.as_deref(), None)?;
             }
         }
         Commands::Parse {
@@ -883,7 +883,11 @@ fn build_one_grammar(
     built.with_context(|| format!("Failed to build grammar from {}", root_file.display()))
 }
 
-fn build_grammar(path: &Path, output: Option<&Path>) -> Result<PathBuf> {
+fn build_grammar(
+    path: &Path,
+    output: Option<&Path>,
+    staging_base: Option<&Path>,
+) -> Result<PathBuf> {
     let (roots, project_dir) = resolve_build_roots(path)?;
     let output_dir = match output {
         Some(output) => absolute_path(output)?,
@@ -906,7 +910,7 @@ fn build_grammar(path: &Path, output: Option<&Path>) -> Result<PathBuf> {
     println!("  {} {}", "Output".bright_black(), output_dir.display());
     // Later roots can fail during grammar lowering even after syntax checks.
     // Finish generation in a private directory before replacing any parser.
-    let staging = tempfile::tempdir()?;
+    let staging = staging_base.map_or_else(tempfile::tempdir, tempfile::tempdir_in)?;
     let mut parsers = Vec::new();
     let mut staged = std::collections::HashSet::new();
     let mut destinations = std::collections::HashSet::new();
@@ -1001,6 +1005,11 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
     } else {
         &target
     };
+    // TMPDIR can be inside the watched tree. Exclude just this session's
+    // private directory, including events delivered after a build cleans up.
+    let staging = tempfile::tempdir()?;
+    let private_dir = staging.path().canonicalize()?;
+    let build = || build_grammar(path, output.as_deref(), Some(staging.path()));
     let (tx, rx) = channel();
     let mut watcher = notify::recommended_watcher(move |mut result: notify::Result<Event>| {
         if let Ok(event) = &mut result
@@ -1012,9 +1021,9 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
                     event.kind,
                     EventKind::Access(AccessKind::Close(AccessMode::Write))
                 );
-            event
-                .paths
-                .retain(|p| p.extension().is_some_and(|ext| ext == "rs"));
+            event.paths.retain(|p| {
+                !p.starts_with(&private_dir) && p.extension().is_some_and(|ext| ext == "rs")
+            });
             if !change || event.paths.is_empty() {
                 return;
             }
@@ -1023,7 +1032,7 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
     })?;
     watcher.watch(directory, RecursiveMode::Recursive)?;
 
-    let output_dir = build_grammar(path, output.as_deref())?.canonicalize()?;
+    let output_dir = build()?.canonicalize()?;
     loop {
         let event = rx.recv().context("Grammar watcher disconnected")??;
         if !event.need_rescan() && event.paths.iter().all(|p| emitted_parser(p, &output_dir)) {
@@ -1039,7 +1048,7 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
             pending?;
         }
         println!("{} Change detected, rebuilding...", "🔄".yellow());
-        if let Err(error) = build_grammar(path, output.as_deref()) {
+        if let Err(error) = build() {
             eprintln!("{} Build failed: {error:#}", "❌".red());
         }
     }

@@ -17,10 +17,12 @@ owned_seams = [
     "cli/tests/grammar_docs.rs",
 ]
 shared_seams = [
+    "Cargo.toml",
     "Cargo.lock",
     "cli/Cargo.toml",
     "cli/src/main.rs",
     "cli/src/static_grammar.rs",
+    "cli/tests/build_watch.rs",
     "cli/tests/cli_test.rs",
     "cli/tests/leaf_diagnostics.rs",
     "cli/README.md",

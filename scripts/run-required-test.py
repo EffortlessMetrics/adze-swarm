@@ -38,6 +38,7 @@ SUITES = {
     "windows-doctor-cli": ("doctor-cli", "windows-doctor-extra"),
     "doctor-report": ("doctor-report",),
     "windows-starter": ("windows-starter",),
+    "build-watch": ("build-watch",),
     "grammar-diagnostics": ("grammar-diagnostics",),
     "leaf-diagnostics": ("leaf-diagnostics",),
     "windows-grammar-docs": ("grammar-docs",),

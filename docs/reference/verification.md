@@ -96,8 +96,8 @@ cargo test --locked -p adze-cli --test runner_cache_process_contract -- \
 
 ### Check a required test suite
 
-For doctor, grammar diagnostics, grammar documentation and the Windows
-starter, Product Proof checks the names in
+For doctor, grammar diagnostics, watch mode, grammar documentation and the
+Windows starter, Product Proof checks the names in
 [`scripts/required-test-suites.json`](../../scripts/required-test-suites.json).
 Run a whole doctor target with captured output. For example, on Linux run
 

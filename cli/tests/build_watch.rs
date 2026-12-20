@@ -47,7 +47,7 @@ impl Watching {
     }
 }
 
-fn exercise_watch(target: &str, extra: &[&str], out: &str) {
+fn exercise_watch(target: &str, extra: &[&str], out: &str, local_temp: bool) {
     let temp = tempfile::tempdir().unwrap();
     cargo_bin_cmd!("adze")
         .current_dir(temp.path())
@@ -73,9 +73,16 @@ fn exercise_watch(target: &str, extra: &[&str], out: &str) {
     };
     let log = temp.path().join("watch.log");
     let stdout = fs::File::create(&log).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_adze"));
+    if local_temp {
+        // Use the source directory itself. The real user module below it
+        // still has to trigger rebuilds between quiet periods.
+        for key in ["TMPDIR", "TEMP", "TMP"] {
+            cmd.env(key, project.join("src"));
+        }
+    }
     let mut watch = Watching(
-        Command::new(env!("CARGO_BIN_EXE_adze"))
-            .current_dir(&project)
+        cmd.current_dir(&project)
             .args(["build", target, "--watch"])
             .args(extra)
             .stderr(stdout.try_clone().unwrap())
@@ -133,15 +140,20 @@ fn exercise_watch(target: &str, extra: &[&str], out: &str) {
 
 #[test]
 fn test_watch_project_with_output_beside_source() {
-    exercise_watch(".", &["--output", "src"], "src");
+    exercise_watch(".", &["--output", "src"], "src", false);
 }
 
 #[test]
 fn test_watch_file_with_default_output() {
-    exercise_watch("src/grammar.rs", &[], "target/adze-build");
+    exercise_watch("src/grammar.rs", &[], "target/adze-build", false);
 }
 
 #[test]
 fn test_watch_explicit_crate_root_sees_sibling_grammar() {
-    exercise_watch("src/lib.rs", &[], "target/adze-build");
+    exercise_watch("src/lib.rs", &[], "target/adze-build", false);
+}
+
+#[test]
+fn test_watch_staging_inside_project_does_not_trigger_rebuilds() {
+    exercise_watch(".", &["--output", "src"], "src", true);
 }

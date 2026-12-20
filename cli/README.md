@@ -126,7 +126,8 @@ or a read-only file.
 `adze build --watch` watches Rust files under the selected directory or
 the parent of a selected file. It detects edits to sibling modules and
 atomic saves. After a successful initial build it keeps watching through
-later errors. Writing generated parsers does not trigger a rebuild.
+later errors. Writing generated parsers does not trigger a rebuild, even
+when the system temporary directory is inside the watched tree.
 
 ### Documenting a grammar
 
