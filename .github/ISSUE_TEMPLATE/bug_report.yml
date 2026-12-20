@@ -5,8 +5,11 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug! Please fill out the sections below
-        so we can reproduce and fix the issue.
+        **This issue will be public.** If you suspect a security vulnerability,
+        email [git@effortlesssteven.com](mailto:git@effortlesssteven.com) privately
+        and close this form without submitting it.
+
+        For other bugs, please fill out the sections below so we can reproduce the issue.
 
   - type: textarea
     id: description

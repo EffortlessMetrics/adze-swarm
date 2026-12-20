@@ -3,6 +3,6 @@ contact_links:
   - name: Search public Adze issues
     url: https://github.com/EffortlessMetrics/adze/issues
     about: Check for existing answers before opening a new question.
-  - name: Security Vulnerability
-    url: https://github.com/EffortlessMetrics/adze/security/advisories/new
-    about: Report security vulnerabilities privately via GitHub Security Advisories.
+  - name: Report a security vulnerability privately
+    url: https://github.com/EffortlessMetrics/adze/blob/main/SECURITY.md#reporting-a-vulnerability
+    about: Email git@effortlesssteven.com directly. Keep the details out of public issues.
