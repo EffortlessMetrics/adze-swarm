@@ -68,6 +68,26 @@ and rerun the workflow tests. A test that only counts commands could miss
 a duplicated step. Check the hosted run for the intended test names and
 outcomes. Local workflow tests alone cannot establish native execution.
 
+### Isolate Git fixtures
+
+If a path test fails only in a hook, check which index Git selected. A hook
+can pass `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` to subprocesses even
+after a directory change. Use `init_git_fixture` for the commits and pass
+its environment to the script that reads them. Keep signing, templates
+and ignore settings local to the developer's own checkout.
+
+In a container where PID 1 leaves exited children behind, detached Git
+maintenance can consume process slots on every run. The fixture disables
+automatic maintenance for its short-lived repositories. Run these checks
+to verify the caller's staged changes survive and inspect a real commit
+through Git Trace2.
+
+```sh
+python3 scripts/test_evaluate_required_result.py \
+  WorkflowWiring.test_git_fixture_leaves_the_callers_index_alone \
+  WorkflowWiring.test_git_fixture_commits_without_automatic_maintenance
+```
+
 ## Check the selected tests
 
 A test binary can compile and exit successfully with zero tests. For example,
