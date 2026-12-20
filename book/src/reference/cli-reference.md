@@ -311,10 +311,15 @@ depends on `#[cfg]`, the first three commands warn and inspect the available
 grammars. Documentation requires every input. Syntax errors in files that are
 present stop all four commands.
 
-The CLI recognizes the unconditional `all()` and `any()` predicates in
-module attributes. If `cfg_attr` could redirect a module to a different
-file, select the grammar directly and run your project's tests with the
-intended Cargo configuration.
+As in Rust, `mod r#type;` looks for `type.rs` or `type/mod.rs`. Module
+identifiers use Unicode NFC normalization. An explicit `#[path = "..."]`
+uses the filename as written.
+
+The CLI recognizes constant conditions such as `true`, `any()` and
+`not(any())`. For example, `#[cfg(all())] mod rules;` requires the file.
+If a `cfg_attr` path depends on your target or features, select the
+grammar file directly and run your project's tests with the intended
+Cargo configuration.
 
 ### `stats`
 

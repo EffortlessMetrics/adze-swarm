@@ -908,6 +908,7 @@ fn build_grammar(path: &Path, output: Option<&Path>) -> Result<PathBuf> {
     // Finish generation in a private directory before replacing any parser.
     let staging = tempfile::tempdir()?;
     let mut parsers = Vec::new();
+    let mut staged = std::collections::HashSet::new();
     let mut destinations = std::collections::HashSet::new();
     for source in &sources {
         println!("  {} {}", "Building".bright_black(), source.path.display());
@@ -923,13 +924,15 @@ fn build_grammar(path: &Path, output: Option<&Path>) -> Result<PathBuf> {
             );
             let destination = output_dir.join(relative);
             anyhow::ensure!(
-                destinations.insert(destination.clone()),
+                staged.insert(same_file::Handle::from_path(&parser)?)
+                    && destinations.insert(grammar_output::destination_key(&destination)?),
                 "Multiple grammars would write {}. Use a unique name for each grammar.",
                 destination.display()
             );
             parsers.push((result.grammar_name, parser, destination));
         }
     }
+    drop(staged);
     if parsers.is_empty() {
         anyhow::bail!("No adze grammar definitions found in {}", path.display());
     }

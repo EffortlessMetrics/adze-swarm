@@ -501,3 +501,149 @@ fn duplicate_output_names_require_a_decision_before_replacing_a_parser() {
         .stderr(predicate::str::contains("unique name"));
     assert!(!path.join("generated").exists());
 }
+
+#[test]
+fn raw_attribute_names_protect_the_real_file_instead_of_a_shadow() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    let real = path.join("custom.rs");
+    fs::write(path.join("rules.rs"), "").unwrap();
+    for attribute in [
+        r#"#[r#path = "custom.rs"]"#,
+        r#"#[r#cfg_attr(all(), path = "custom.rs")]"#,
+        r#"#[cfg_attr(not(any()), r#path = "custom.rs")]"#,
+        r#"#[cfg_attr(true, path = "custom.rs")]"#,
+    ] {
+        fs::write(
+            path.join("lib.rs"),
+            format!("{attribute}\nmod rules;\n{GOOD}"),
+        )
+        .unwrap();
+        fs::write(&real, "pub fn helper() {}").unwrap();
+        grammar_command(path, "check", "lib.rs").assert().success();
+        cargo_bin_cmd!("adze")
+            .current_dir(path)
+            .args(["doc", "lib.rs", "-o", "custom.rs"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("grammar source file"));
+        assert_eq!(fs::read_to_string(&real).unwrap(), "pub fn helper() {}");
+        fs::write(&real, "pub enum { Invalid }").unwrap();
+        for name in ["check", "stats", "build", "doc"] {
+            grammar_command(path, name, "lib.rs")
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("custom.rs:1:10"));
+        }
+        assert!(!path.join("generated").exists());
+        assert!(!path.join("report.md").exists());
+    }
+}
+
+#[test]
+fn conditional_blocks_warn_only_for_their_own_missing_imports() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    for source in [
+        r#"fn f() { #[cfg(test)] { #[path="absent.rs"] mod helper; } }"#,
+        r#"fn f() { #[cfg(test)] let _ = { #[path="absent.rs"] mod helper; }; }"#,
+        r#"struct S; impl S { #[cfg(test)] const C: () = { #[path="absent.rs"] mod helper; }; }"#,
+        r#"#[cfg(test)] type X = [u8; { #[path="absent.rs"] mod helper; 1 }];"#,
+        r#"#[cfg(test)] struct Example([u8; { #[path="absent.rs"] mod helper; 1 }]);"#,
+        "#[r#cfg(test)] mod absent;",
+        "#[cfg_attr(all(), cfg(test))] mod absent;",
+    ] {
+        let root = path.join("lib.rs");
+        fs::write(&root, format!("{source}\n{GOOD}")).unwrap();
+        grammar_command(path, "check", "lib.rs")
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("conditional"));
+        fs::write(&root, format!("{source}\n{GOOD}\nmod required;")).unwrap();
+        grammar_command(path, "check", "lib.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("required.rs"));
+    }
+    for source in [
+        "#[cfg(not(any()))] mod required;",
+        "#[cfg(true)] mod required;",
+        "#[cfg(all(),)] mod required;",
+        "#[cfg(true,)] mod required;",
+        r#"#[cfg(any(feature = "x", all()))] mod required;"#,
+        r#"fn f(#[cfg(test)] x: u8) { #[path="required.rs"] mod helper; }"#,
+        r#"fn f() { #[cfg(test)] let x = 0; #[path="required.rs"] mod helper; }"#,
+    ] {
+        fs::write(path.join("lib.rs"), format!("{source}\n{GOOD}")).unwrap();
+        grammar_command(path, "check", "lib.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("required.rs"));
+    }
+}
+
+#[test]
+fn different_spellings_of_the_same_destination_cannot_overwrite_each_other() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("a_grammar.rs"), GOOD).unwrap();
+    fs::write(path.join("z_grammar.rs"), GOOD.replace("choice", "Choice")).unwrap();
+    let dir = path.join("generated/grammar_choice");
+    fs::create_dir_all(&dir).unwrap();
+    let parser = dir.join("parser_choice.rs");
+    fs::write(&parser, "previous parser").unwrap();
+    #[cfg(unix)]
+    if !path.join("generated/grammar_Choice").exists() {
+        std::os::unix::fs::symlink(&dir, path.join("generated/grammar_Choice")).unwrap();
+    }
+    grammar_command(path, "build", ".")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unique name"));
+    assert_eq!(fs::read_to_string(parser).unwrap(), "previous parser");
+}
+
+#[test]
+fn module_identifiers_are_normalized_but_explicit_paths_remain_literal() {
+    for (declaration, target, alternate) in [
+        ("mod \u{212a};", "K.rs", "\u{212a}.rs"),
+        (
+            "mod cafe\u{301} { mod child; }",
+            "café/child.rs",
+            "cafe\u{301}/child.rs",
+        ),
+        (
+            "#[path=\"cafe\u{301}.rs\"] mod rules;",
+            "cafe\u{301}.rs",
+            "café.rs",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let real = root.join(target);
+        let alternate = root.join(alternate);
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::create_dir_all(alternate.parent().unwrap()).unwrap();
+        fs::write(root.join("lib.rs"), format!("{declaration}\n{GOOD}")).unwrap();
+        fs::write(&real, "pub fn helper() {}").unwrap();
+        // Some filesystems resolve both Unicode spellings to the same file.
+        if !alternate.exists() {
+            fs::write(alternate, "").unwrap();
+        }
+        grammar_command(root, "check", "lib.rs").assert().success();
+        cargo_bin_cmd!("adze")
+            .current_dir(root)
+            .args(["doc", "lib.rs", "-o", target])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("grammar source file"));
+        assert_eq!(fs::read_to_string(&real).unwrap(), "pub fn helper() {}");
+        fs::write(real, "pub enum { Invalid }").unwrap();
+        for name in ["check", "stats", "build", "doc"] {
+            grammar_command(root, name, "lib.rs")
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("expected identifier"));
+        }
+    }
+}

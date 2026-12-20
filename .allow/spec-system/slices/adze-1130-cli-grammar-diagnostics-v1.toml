@@ -9,6 +9,7 @@ non_goals = ["No change to Cargo build scripts, macro expansion, feature selecti
 return_conditions = ["Recheck source locations, conditional imports and output preservation when the starter layout or module resolver changes."]
 owned_seams = [
     "cli/src/grammar_source.rs",
+    "cli/src/grammar_source/attributes.rs",
     "cli/src/grammar_output.rs",
     "cli/src/grammar_analysis.rs",
     "cli/src/grammar_docs.rs",

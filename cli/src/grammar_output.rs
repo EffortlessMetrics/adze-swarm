@@ -1,7 +1,28 @@
 //! Preserve source files and replace one complete CLI output at a time.
 use crate::grammar_source::Source;
 use anyhow::{Context, Result, ensure};
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+// Resolve directory aliases before replacing any parser. Follow the parent
+// only: a link at the file itself must always be rejected by the writer.
+pub(super) fn destination_key(path: &Path) -> Result<PathBuf> {
+    let parent = path.parent().context("Missing parser directory")?;
+    let key = match parent.canonicalize() {
+        Ok(dir) => dir.join(path.file_name().context("Missing parser filename")?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Cannot resolve {}", parent.display()));
+        }
+    };
+    // Grammar names differing only in case also collide on Windows when
+    // a first build hasn't created either output directory yet.
+    #[cfg(windows)]
+    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+    Ok(key)
+}
 
 pub(super) fn write(path: &Path, sources: &[Source], mut content: impl io::Read) -> Result<()> {
     let parent = path

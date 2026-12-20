@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
-use syn::{Attribute, Item, ItemMod, Meta};
+use syn::{Attribute, Item, ItemMod};
+use unicode_normalization::UnicodeNormalization;
+
+mod attributes;
 
 pub(super) fn syntax_error(path: &Path, text: &str, error: &syn::Error) -> anyhow::Error {
     let start = error.span().start();
@@ -134,7 +137,7 @@ impl Loader {
             source: path,
             children: children.to_owned(),
             explicit: directory(path).to_owned(),
-            conditional: conditional || has_condition(&file.attrs),
+            conditional,
             error: None,
         };
         modules.visit_file_mut(&mut file);
@@ -147,60 +150,8 @@ impl Loader {
     }
 }
 
-// The two empty predicates are independent of Cargo features and targets.
-fn constant(condition: &Meta) -> Option<bool> {
-    if let Meta::List(list) = condition
-        && list.tokens.is_empty()
-    {
-        if list.path.is_ident("all") {
-            return Some(true);
-        }
-        if list.path.is_ident("any") {
-            return Some(false);
-        }
-    }
-    None
-}
-
 fn has_condition(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path().is_ident("cfg")
-            && attr.parse_args::<Meta>().ok().as_ref().and_then(constant) != Some(true)
-    })
-}
-
-fn select_path(meta: &Meta, known: bool, selected: &mut Option<PathBuf>) -> Result<()> {
-    if meta.path().is_ident("path") {
-        ensure!(
-            known,
-            "cannot resolve a cfg_attr module path without the active Cargo configuration. Select the grammar file directly."
-        );
-        ensure!(
-            selected.is_none(),
-            "multiple path attributes on this module"
-        );
-        if let Meta::NameValue(value) = meta
-            && let syn::Expr::Lit(value) = &value.value
-            && let syn::Lit::Str(path) = &value.lit
-        {
-            *selected = Some(path.value().into());
-        } else {
-            bail!("expected #[path = \"file.rs\"]");
-        }
-    } else if let Meta::List(list) = meta
-        && list.path.is_ident("cfg_attr")
-    {
-        let args = list.parse_args_with(
-            syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated,
-        )?;
-        let active = args.first().and_then(constant);
-        if active != Some(false) {
-            for attr in args.iter().skip(1) {
-                select_path(attr, known && active == Some(true), selected)?;
-            }
-        }
-    }
-    Ok(())
+    attrs.iter().any(|attr| attributes::conditional(&attr.meta))
 }
 
 struct Modules<'a> {
@@ -216,11 +167,9 @@ struct Modules<'a> {
 
 impl Modules<'_> {
     fn expand(&mut self, item: &mut ItemMod) -> Result<()> {
-        let mut path = None;
-        for attr in &item.attrs {
-            select_path(&attr.meta, true, &mut path)?;
-        }
-        let name = item.ident.unraw().to_string();
+        let path = attributes::module_path(&item.attrs)?;
+        // Rust normalizes identifiers to NFC, but a path string is literal.
+        let name: String = item.ident.unraw().to_string().nfc().collect();
         let explicit = path.map(|p| self.explicit.join(p));
         let subdir = self.children.join(name);
         let conditional = self.conditional || has_condition(&item.attrs);
@@ -291,20 +240,24 @@ impl Modules<'_> {
     }
 }
 
+// syn visits attributes before a node's children. Restore the enclosing
+// condition before visiting siblings, including arguments and statements.
+macro_rules! scoped_visit {
+    ($($visit:ident: $ty:ident),* $(,)?) => {$(
+        fn $visit(&mut self, node: &mut syn::$ty) {
+            let outer = self.conditional;
+            visit_mut::$visit(self, node);
+            self.conditional = outer;
+        }
+    )*};
+}
+
 impl VisitMut for Modules<'_> {
     fn visit_item_mut(&mut self, item: &mut Item) {
         if self.error.is_some() {
             return;
         }
         let outer = self.conditional;
-        self.conditional |= match item {
-            Item::Fn(i) => has_condition(&i.attrs),
-            Item::Impl(i) => has_condition(&i.attrs),
-            Item::Trait(i) => has_condition(&i.attrs),
-            Item::Const(i) => has_condition(&i.attrs),
-            Item::Static(i) => has_condition(&i.attrs),
-            _ => false,
-        };
         visit_mut::visit_item_mut(self, item);
         self.conditional = outer;
         // A missing conditional file is the only successful expansion
@@ -314,18 +267,25 @@ impl VisitMut for Modules<'_> {
         }
     }
 
-    fn visit_impl_item_fn_mut(&mut self, method: &mut syn::ImplItemFn) {
-        let outer = self.conditional;
-        self.conditional |= has_condition(&method.attrs);
-        visit_mut::visit_impl_item_fn_mut(self, method);
-        self.conditional = outer;
+    fn visit_attributes_mut(&mut self, attrs: &mut Vec<Attribute>) {
+        self.conditional |= has_condition(attrs);
     }
 
-    fn visit_trait_item_fn_mut(&mut self, method: &mut syn::TraitItemFn) {
-        let outer = self.conditional;
-        self.conditional |= has_condition(&method.attrs);
-        visit_mut::visit_trait_item_fn_mut(self, method);
-        self.conditional = outer;
+    scoped_visit! {
+        visit_impl_item_mut: ImplItem,
+        visit_trait_item_mut: TraitItem,
+        visit_foreign_item_mut: ForeignItem,
+        visit_stmt_mut: Stmt,
+        visit_expr_mut: Expr,
+        visit_arm_mut: Arm,
+        visit_field_mut: Field,
+        visit_field_value_mut: FieldValue,
+        visit_field_pat_mut: FieldPat,
+        visit_variant_mut: Variant,
+        visit_fn_arg_mut: FnArg,
+        visit_bare_fn_arg_mut: BareFnArg,
+        visit_generic_param_mut: GenericParam,
+        visit_pat_mut: Pat,
     }
 
     fn visit_item_mod_mut(&mut self, item: &mut ItemMod) {

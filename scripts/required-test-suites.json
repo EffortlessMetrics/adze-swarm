@@ -75,8 +75,10 @@
     "an_invalid_token_in_a_later_root_keeps_the_previous_parser",
     "build_checks_all_discovered_roots_before_replacing_a_parser",
     "build_must_not_replace_a_module_or_an_alias_of_it",
+    "conditional_blocks_warn_only_for_their_own_missing_imports",
     "conditional_imports_do_not_silently_invalidate_a_standalone_grammar",
     "declaration_locations_skip_attributes_and_truncated_files_point_to_the_end",
+    "different_spellings_of_the_same_destination_cannot_overwrite_each_other",
     "direct_syntax_errors_keep_the_cause_and_one_based_location",
     "duplicate_output_names_require_a_decision_before_replacing_a_parser",
     "enclosing_conditions_and_conditional_paths_have_explicit_boundaries",
@@ -84,9 +86,11 @@
     "literal_module_paths_and_unicode_use_the_edited_source_location",
     "malformed_import_names_the_broken_file_and_its_declaration",
     "missing_import_lists_both_standard_paths_but_only_the_explicit_path",
+    "module_identifiers_are_normalized_but_explicit_paths_remain_literal",
     "nested_conditional_does_not_mask_a_required_module",
     "nested_path_loads_the_actual_source_even_if_there_is_a_shadow_file",
-    "parse_explains_how_to_select_a_starter_grammar"
+    "parse_explains_how_to_select_a_starter_grammar",
+    "raw_attribute_names_protect_the_real_file_instead_of_a_shadow"
   ],
   "grammar-docs": [
     "test_doc_from_starter_entry_matches_the_grammar_and_creates_parent_directories",
