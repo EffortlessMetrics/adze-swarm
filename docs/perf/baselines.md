@@ -68,13 +68,32 @@ dedicated fixtures and support-tier proof.
 
 ## Measured Receipt (`--run`, #869)
 
+### Measure twice
+
+Run this Bash example from the root of a clean checkout. It creates a
+fresh directory for the results, the Cargo target and intermediate builds.
+The second run uses the same build directories. The parentheses keep the
+environment changes local to these commands.
+
 ```bash
-cargo run --locked -q -p xtask -- perf-receipt --profile product-smoke --run \
-  --output docs/perf/receipts/<name>.json --runner-class developer-workstation
-# Repeat run with advisory comparison (10% noise threshold, never blocking):
-cargo run --locked -q -p xtask -- perf-receipt --profile product-smoke --run \
-  --output <new>.json --runner-class developer-workstation --compare docs/perf/receipts/<name>.json
+(
+  set -e
+  results=$(mktemp -d)
+  printf 'Results in %s\n' "$results"
+  export CARGO_TARGET_DIR="$results/target"
+  export CARGO_BUILD_BUILD_DIR="$results/target"
+  cargo run --locked -q -p xtask -- perf-receipt --profile product-smoke --run \
+    --output "$results/first.json" --runner-class developer-workstation
+  cargo run --locked -q -p xtask -- perf-receipt --profile product-smoke --run \
+    --output "$results/replay.json" --runner-class developer-workstation \
+    --compare "$results/first.json"
+)
 ```
+
+Require both commands to succeed. Keep both files. A repeat at the same
+commit shows how much the measurements vary. The 10% comparison threshold
+is advisory. See [what the four parser measurements include](../how-to/optimize-performance.md#benchmarking)
+before comparing different revisions.
 
 Before timing, `--run` requires exactly one passing release-profile
 `verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar` test.
