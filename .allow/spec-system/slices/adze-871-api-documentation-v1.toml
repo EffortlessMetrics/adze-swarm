@@ -8,6 +8,7 @@ claim_boundary = "Build the runtime and CLI pages separately, exercise the publi
 non_goals = ["No change to package selection, CLI binary name, supported feature profiles, generated parser semantics or API stability tiers."]
 return_conditions = ["Recheck the separate documentation outputs, downstream trace expansion and examples when the CLI target, trace features or example APIs change."]
 owned_seams = [
+    "glr-core/tests/trace_macro.rs",
     "glr-core/src/automaton/mod.rs",
     "glr-core/src/conflict_inspection.rs",
     "glr-core/src/lexical_commitment.rs",

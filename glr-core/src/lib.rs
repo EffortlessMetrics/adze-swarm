@@ -113,7 +113,7 @@ pub mod serialization;
 #[cfg(any(feature = "glr_trace", feature = "debug_glr"))]
 #[macro_export]
 macro_rules! debug_trace {
-    ($($t:tt)*) => { eprintln!("[GLR] {}", format!($($t)*)); }
+    ($($t:tt)*) => { ::std::eprintln!("[GLR] {}", ::std::format!($($t)*)); }
 }
 /// Discard a trace line without evaluating its arguments when neither
 /// `glr_trace` nor `debug_glr` is enabled.
