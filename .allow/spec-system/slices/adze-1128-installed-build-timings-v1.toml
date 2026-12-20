@@ -1,12 +1,12 @@
 schema_version = "2.0"
 id = "adze.slice.1128.installed-build-timings.v1"
-generation = 1
+generation = 2
 source_issue = "issue:1128"
 design_reference = "ADZE-SPEC-0012#installed-first-use"
 change_class = "spec_or_policy_change"
-claim_boundary = "Record advisory cold-target, unchanged and single-edit build times and repeated typed parses for the same checked installed starter."
-non_goals = ["No change to package qualification, support tiers, CI selection or performance thresholds. No measure of incremental parsing or a cold machine."]
-return_conditions = ["Recheck artifact freshness, version-only resolution, typed values and diagnostic checks when the starter, build settings, fixtures or receipt change."]
+claim_boundary = "Record advisory cold-target, unchanged and single-edit build times and repeated typed parses for the same checked installed starter locally and in optional native rehearsals."
+non_goals = ["No change to package qualification, support tiers, required checks or performance thresholds. No measure of incremental parsing or a cold machine."]
+return_conditions = ["Recheck artifact freshness, version-only resolution, typed values and diagnostic checks when the starter, build settings, fixtures, manual workflow or receipt change."]
 owned_seams = [
     "scripts/fixtures/package-starter/timing.py",
     "scripts/fixtures/package-starter/timing.rs",
@@ -16,10 +16,13 @@ shared_seams = [
     "scripts/check-installed-starter.py",
     "scripts/fixtures/package-starter/README.md",
     "scripts/test_installed_config.py",
+    "scripts/test_evaluate_required_result.py",
     "docs/perf/baselines.md",
+    "docs/release/candidate-receipt-plan-0.10.0.md",
+    ".github/workflows/local-release-receipt.yml",
 ]
 forbidden_seams = [
-    ".github/workflows",
+    ".github/workflows/product-proof.yml",
     "cli/src",
     "runtime/src",
     "xtask/src",

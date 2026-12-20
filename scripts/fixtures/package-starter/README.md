@@ -156,7 +156,15 @@ Use a fresh output path for each repeat. Run at least three trials and keep
 the directories, including failed attempts. A successful run adds `timing` to
 `rehearsal.json` alongside the source commit, package hashes and exact Rust
 and Cargo versions. Inspect each `timing-*/command.json` and the captured
-streams to reproduce a result. The hosted starter check leaves timing off.
+streams to reproduce a result.
+
+On GitHub, select **Local Release Receipt** and check `measure_starter`.
+This runs the starter and configuration checks too. Timing is off by default
+and dry runs skip the rehearsal. Use a dispatch ref and candidate that both
+contain the timing support. Open the `starter-rehearsal-` artifact and
+look under `check/` for the receipt, command logs and the edited project
+in `timing/calc/`. The runner label identifies the hosted image family and
+architecture. The physical machine may change between trials.
 
 After the functional checks, the script copies the generated files and
 lockfile as they were before the edits. It builds the `parse` example three

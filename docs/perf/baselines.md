@@ -148,6 +148,11 @@ Check the reported artifact reuse and the actual parse results before
 comparing times. Each trial also records 30 in-process parses of the edited
 grammar after three warmups.
 
+For a native rehearsal, the [manual workflow](../release/candidate-receipt-plan-0.10.0.md)
+accepts `measure_starter` on Linux and Windows. Read the raw samples under
+`timing.repeated_parse` in `check/rehearsal.json`. The hosted runner label
+alone cannot establish repeatability on fixed hardware.
+
 Repeat at least three times with fresh output directories and the same
 source, packages, runner class, resource limits and toolchain. Report each
 build series with its range and median. Keep the parse samples and dispersion

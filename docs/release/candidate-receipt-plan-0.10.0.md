@@ -144,6 +144,15 @@ in `check/rehearsal.json` under `config_dsl`. Compare the typed overflow
 failure with the complete syntax document, then verify the four edit phases.
 An unchanged parser cannot pass the final `delay` case.
 
+For an advisory timing trial, select `measure_starter` on the same form.
+This includes the extended starter and configuration checks even when
+`exercise_starter` is unchecked. Dry runs skip both. The selected commit
+must contain the [timing helper](../../scripts/fixtures/package-starter/README.md#measure-the-starter-edit-loop).
+In the starter artifact, check `timing` in `check/rehearsal.json` against
+the command logs under `check/timing-*/` and the edited sources under
+`check/timing/calc/`. Hosted machines can vary between runs. Keep this
+trial separate from fixed-runner evidence and package qualification.
+
 Before installation, check the CLI resolution under
 `install-lock/commands/00000001/`. The journal records the real native
 request, original output bytes and completion for

@@ -402,6 +402,73 @@ class WorkflowWiring(unittest.TestCase):
                         self.assertEqual("true", result["run_stable"])
                         self.assertEqual(f"stable_surface:{path}", result["reason"])
 
+    def test_manual_starter_timing_is_opt_in(self) -> None:
+        path = ".github/workflows/local-release-receipt.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        inputs = workflow.split("      measure_starter:\n", 1)[1].split("      dry_run:", 1)[0]
+        self.assertIn("        type: boolean", inputs)
+        self.assertIn("        default: false", inputs)
+        job = self._job_block(path, "local-release-receipt")
+        step, upload = job.split("      - name: Upload starter observations", 1)
+        selected = "(inputs.exercise_starter || inputs.measure_starter) && !inputs.dry_run"
+        self.assertIn("if: ${{ " + selected + " }}\n        id: starter", job)
+        self.assertIn("always() && " + selected + " && steps.starter.outputs.parent != ''", upload)
+        self.assertIn("inputs.measure_starter && 'yes' || 'no'", step)
+        self.assertNotIn("**", upload)
+        for pattern in ("*/command.json", "*/stdout.bin", "*/stderr.bin", "rehearsal.json",
+                        "timing/calc/Cargo.lock", "timing/calc/Cargo.toml", "timing/calc/build.rs",
+                        "timing/calc/src/*.rs", "timing/calc/examples/*.rs"):
+            self.assertIn("steps.starter.outputs.parent }}/check/" + pattern + "\n", upload)
+
+    def test_starter_workflow_uses_the_selected_host_and_receipt(self) -> None:
+        import contextlib
+        import io
+        import tempfile
+        import textwrap
+        from unittest import mock
+
+        # Run the checked-in Python step with stand-ins for the package commands.
+        path = ".github/workflows/local-release-receipt.yml"
+        job = self._job_block(path, "local-release-receipt")
+        step = job.split("        id: starter\n", 1)[1].split("      - name: Upload starter observations", 1)[0]
+        script = compile(textwrap.dedent(step.split("        run: |\n", 1)[1]), path, "exec")
+        for host, image in [("Linux", "ubuntu-latest"), ("Windows", "windows-2022")]:
+            label = f"github-hosted-{image}-x64"
+            for measure, observed in [("no", None), ("yes", label), ("yes", "wrong-host")]:
+                with self.subTest(host=host, measure=measure, observed=observed), tempfile.TemporaryDirectory() as tmp:
+                    parent = Path(tmp)
+                    check = parent / "check"
+                    if observed:
+                        check.mkdir()
+                        report = {"schema": "adze.starter-timing.v1", "advisory": True, "runner_class": observed,
+                                  "builds": {k: {"wall_ns": 1_000_000} for k in ("cold", "warm", "edited")},
+                                  "repeated_parse": {"median_ns": 7500}}
+                        (check / "rehearsal.json").write_text(json.dumps({"timing": report}), encoding="utf-8")
+                    env = {"RUNNER_OS": host, "RUNNER_ARCH": "X64", "MEASURE_STARTER": measure,
+                           "EVIDENCE_PARENT": "original receipt", "GITHUB_OUTPUT": str(parent / "output"),
+                           "CANDIDATE_SHA": "a" * 40, "RUNNER_TEMP": tmp}
+                    with (
+                        mock.patch.dict(os.environ, env, clear=True),
+                        mock.patch("tempfile.mkdtemp", return_value=tmp),
+                        mock.patch("subprocess.run") as run,
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        if observed == "wrong-host":
+                            with self.assertRaisesRegex(SystemExit, "mismatched advisory"):
+                                exec(script, {})
+                        else:
+                            exec(script, {})
+                    python = [sys.executable, "-B"]
+                    timing = ["--measure-starter", label] if measure == "yes" else []
+                    run.assert_called_with(
+                        [*python, "scripts/check-installed-starter.py", "--from-local-receipt", "original receipt",
+                         "--with-config-dsl", *timing, "--candidate", "a" * 40,
+                         "--vendor", parent / "packages/vendor", "--output", check],
+                        check=True,
+                    )
+                    controls = mock.call([*python, "scripts/test_installed_timing.py", "-v"], check=True)
+                    self.assertEqual(int(measure == "yes"), run.call_args_list.count(controls))
+
     def test_local_release_provenance_inputs_select_product_qualification(self) -> None:
         paths = (
             "scripts/check_local_release_predicates.py",
