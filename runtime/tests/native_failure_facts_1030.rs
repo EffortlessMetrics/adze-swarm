@@ -269,7 +269,33 @@ fn native_failure_facts_1030_syntax_failure_keeps_native_authority() {
         let ast_errors = document
             .ast::<Expr>()
             .expect_err("recovered syntax must not extract a typed AST");
-        assert!(!ast_errors.is_empty(), "{}", case.label);
+        let [original] = errors.as_slice() else {
+            panic!("expected one typed error for {}", case.label)
+        };
+        let [projected] = ast_errors.as_slice() else {
+            panic!("expected one projected error for {}", case.label)
+        };
+        assert_eq!(
+            projected.reason.to_string(),
+            original.reason.to_string(),
+            "{}",
+            case.label
+        );
+        assert_eq!(
+            projected.to_string(),
+            original.to_string(),
+            "{}",
+            case.label
+        );
+        if case.unexpected_eof {
+            // Recovery stores the terse message. Display includes the structured expectation.
+            assert_eq!(diagnostic.message, "unexpected end of input");
+            assert!(matches!(projected.reason, ParseErrorReason::UnexpectedEof));
+            assert_eq!(
+                diagnostic.to_string(),
+                "unexpected end of input, expected one of: number at 1:5 (bytes 4..4)"
+            );
+        }
         assert_eq!(
             calls(),
             0,

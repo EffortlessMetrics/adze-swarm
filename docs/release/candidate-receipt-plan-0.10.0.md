@@ -134,6 +134,16 @@ job log and any files the harness wrote. A failure before export leaves the
 Linux export artifact absent. A dry run prints the plan and produces no receipt
 artifact.
 
+Optionally select `exercise_starter` for both hosts to run the
+[extended starter rehearsal](../../scripts/fixtures/package-starter/README.md#exercise-the-exact-cli-from-a-local-registry-run)
+on the same installed CLI and original package archives. This requires a
+qualified local receipt. It writes a separate `starter-rehearsal-<OS>-<run-id>-<attempt>`
+artifact and leaves the registry predicates unchanged. Dry runs skip it.
+The artifact also contains the [configuration example](../../scripts/fixtures/package-starter/README.md#try-the-configuration-example)
+in `check/rehearsal.json` under `config_dsl`. Compare the typed overflow
+failure with the complete syntax document, then verify the four edit phases.
+An unchanged parser cannot pass the final `delay` case.
+
 Before installation, check the CLI resolution under
 `install-lock/commands/00000001/`. The journal records the real native
 request, original output bytes and completion for
@@ -191,7 +201,7 @@ cases and still exit successfully. Retain the oracle output including SHA-256.
 
 ```bash
 filter='^arithmetic_parsing/parse/(small|medium|large)$'
-cargo test --locked -p adze-benchmarks --bench glr_performance_real -- --test "$filter"
+cargo test --locked --release -p adze-benchmarks --bench glr_performance_real -- --test "$filter"
 ```
 
 Only for an authorized measurement on one named fixed machine, in the same

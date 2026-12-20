@@ -633,13 +633,14 @@ pub(crate) struct ProcIdentity {
 #[cfg(target_os = "linux")]
 fn parse_proc_stat(pid: i32, stat: &str) -> Option<ProcIdentity> {
     let (_, rest) = stat.rsplit_once(") ")?;
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    // fields[0]=state(3), [1]=ppid(4), [2]=pgrp(5), [19]=starttime(22).
+    // Process scans only need fields 4, 5 and 22. Skip the state (3)
+    // and fields 6 through 21 without allocating every process's tail.
+    let mut fields = rest.split_ascii_whitespace();
     Some(ProcIdentity {
         pid,
-        ppid: fields.get(1)?.parse().ok()?,
-        pgrp: fields.get(2)?.parse().ok()?,
-        start_time: fields.get(19)?.parse().ok()?,
+        ppid: fields.nth(1)?.parse().ok()?,
+        pgrp: fields.next()?.parse().ok()?,
+        start_time: fields.nth(16)?.parse().ok()?,
     })
 }
 
@@ -1142,15 +1143,23 @@ fn warden_entry(request_fd: i32, terminal_fd: i32, live: bool) -> Result<i32, Wa
             kind = TerminalKind::Deadline;
         }
         if leader_raw.is_some() || kind != TerminalKind::Natural {
+            let childless = leader_raw.is_some() && reap_echild;
+            // If the drain budget is shorter than cleanup, give the parent
+            // one poll to acknowledge EOF before a potentially slow /proc scan.
+            // Only defer on ECHILD. A live child needs immediate cleanup.
+            let defer_scan = cleanup_deadline.is_none()
+                && childless
+                && kind == TerminalKind::Natural
+                && control.as_ref().is_some_and(|c| !c.drained)
+                && codec
+                    .drain_timeout
+                    .is_some_and(|d| d < codec.cleanup_timeout);
             if cleanup_deadline.is_none() {
                 cleanup_deadline = now.checked_add(codec.cleanup_timeout);
             }
-            if !kill_custody_targets(warden_pid, leader_identity) {
-                custody_degraded = true;
-            }
-            if leader_raw.is_some()
+            if childless
+                && !defer_scan
                 && !custody_degraded
-                && reap_echild
                 && adopted_children(warden_pid).is_empty()
             {
                 let since = empty_since.get_or_insert(now);
@@ -1161,6 +1170,9 @@ fn warden_entry(request_fd: i32, terminal_fd: i32, live: bool) -> Result<i32, Wa
                     }
                 }
             } else {
+                if !defer_scan && !kill_custody_targets(warden_pid, leader_identity) {
+                    custody_degraded = true;
+                }
                 exhausted = false;
                 empty_since = None;
             }

@@ -81,6 +81,41 @@ These are intentionally excluded for now because they are prototypes, platform-s
   `cargo run -q -p xtask -- check-package-boundary --release-gate`, which
   fails if a temporary owner-module migration target returns.
 
+### Manual feature matrix (#1485)
+
+**Manual evidence only.** Run `just matrix` from the repository root with
+Bash and Python 3.10+ when checking feature combinations or preparing a
+release. It calls [`scripts/test-matrix.sh`](../../scripts/test-matrix.sh).
+No workflow invokes this matrix. The feature jobs in `ci.yml` have different
+selections. Green required checks and `just ci-supported` leave the extended
+`parse_tree_snapshots` selection unproven.
+
+The matrix lists and runs package-wide suites, builds GLR twice and checks
+several runtime profiles. `--tests` includes library tests, so row counts
+overlap. Running every row on each PR would repeat expensive builds and test
+execution. Keeping it manual saves that cost but allows drift between runs.
+
+For a focused check of both GLR associations, run the same snapshot row alone.
+
+```bash
+python3 scripts/check-matrix-row.py --require snapshot_glr_forest_ambiguous_alternatives \
+  "runtime (extended grammar snapshots)" \
+  -p adze --features pure-rust,query,with-grammars,serialization,ts-compat \
+  --test parse_tree_snapshots
+```
+
+Each selected command must complete its listed harnesses with matching names,
+zero filtered tests and at least one pass. Ignored tests remain visible.
+`TS_BRIDGE_TESTS=1` adds the standalone `tools/ts-bridge/Cargo.toml` suite with
+`ts-ffi-raw` in a separate target directory to avoid reusing the runtime’s
+bridge library. Its grammar-dependent tests also need `with-grammars` and stay
+outside that row. `RUNTIME_E2E=1` adds the `runtime-e2e` profile.
+
+On Linux, run `python3 scripts/test_matrix.py` to check the guard itself.
+A future promotion could select just the snapshot row on merge groups that
+change its inputs, after measuring hosted cost and demonstrating failure
+on a broken selection. The other rows would still need their own evidence.
+
 ### Not in the supported lane (workflows)
 These may run as optional signal (nightly/manual/canary), but are not required for merge:
 

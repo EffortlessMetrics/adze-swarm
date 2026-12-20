@@ -4,6 +4,7 @@
 use adze_ir::Grammar;
 use anyhow::{Context, Result};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub mod codegen;
@@ -167,7 +168,11 @@ impl LspBuilder {
         // Generate LSP server
         generator.generate(&self.output_dir)?;
 
-        println!("✓ Generated LSP server at: {}", self.output_dir.display());
+        writeln!(
+            std::io::stdout().lock(),
+            "Wrote LSP prototype files to {}. These templates have known build issues. See docs/how-to/generate-lsp.md.",
+            self.output_dir.display()
+        )?;
         Ok(())
     }
 }
@@ -176,7 +181,12 @@ fn load_grammar(path: &Path) -> Result<Grammar> {
     let contents = fs::read_to_string(path)
         .with_context(|| format!("failed to read grammar file {}", path.display()))?;
     let grammar = serde_json::from_str(&contents)
-        .with_context(|| format!("failed to parse grammar from {}", path.display()))?;
+        .with_context(|| {
+            format!(
+                "failed to parse grammar from {}. Supply grammar.ir.json from a build with ADZE_EMIT_ARTIFACTS=true",
+                path.display()
+            )
+        })?;
     Ok(grammar)
 }
 

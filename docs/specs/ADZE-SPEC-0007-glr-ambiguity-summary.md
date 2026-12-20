@@ -78,6 +78,19 @@ included). Unifying them is an open spec question, not current behavior;
 consumers must not assume one convention across engines. The selected tree
 is byte-identical under either convention.
 
+## Normative Requirements
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "canonical-ambiguity-summary"
+generation = 1
+status = "accepted"
+statement = "Order and deduplicate retained alternatives by the structural and summary rules in B6. Preserve the selected alternative when assigning new indices and omit a summary with fewer than two distinct alternatives."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No stable full SPPF/forest schema yet.

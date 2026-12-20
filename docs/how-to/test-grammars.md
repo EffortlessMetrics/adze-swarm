@@ -1,109 +1,176 @@
-# Adze Testing Framework
+# Test a generated grammar
 
-Adze leverages the standard Rust testing ecosystem, augmented with specific tools for parser validation.
+Start with the `calc` arithmetic project from [Build your first parser](../tutorials/quickstart-10-minutes.md).
+Run this command from the Adze checkout root.
 
-## Overview
-
-- **Unit Tests**: Standard `#[test]` functions for grammar verification.
-- **Snapshot Testing**: Use `insta` to track AST changes over time.
-- **Corpus Tests**: Validate against large sets of real-world input files (common in Tree-sitter ecosystems).
-- **Property Testing**: Optional integration with `proptest` or `quickcheck`.
-
-## Quick Start
-
-Since Adze generates Rust code, you test it like any other Rust project:
-
-```bash
-cargo test
+```sh
+cargo run --locked -p adze-cli -- test calc
 ```
 
-The CLI provides a convenience wrapper that also manages snapshot updates:
+If `adze` is already on your path, `adze test calc` and
+`adze test calc/Cargo.toml` select the same project. The CLI runs Cargo
+from that directory so the project's Cargo settings apply. Look for the
+three starter tests in `tests/parse.rs`. A separate report of zero doc
+tests says nothing about the parser.
 
-```bash
-# Run tests
-adze test
+For the remaining examples, work inside the generated project.
 
-# Run tests and update snapshots
-adze test --update
+```sh
+cd calc
 ```
 
-## Snapshot Testing (Recommended)
+If you chose another name, use the library name from your generated
+`tests/parse.rs` in the imports below.
 
-We recommend using [insta](https://crates.io/crates/insta) to snapshot your parse trees. This makes it easy to see how grammar changes affect parsing output.
+## Test what the application receives
 
-### Setup
-
-Add `insta` to your `dev-dependencies`:
-
-```toml
-[dev-dependencies]
-insta = "1.40"
-```
-
-### Writing a Test
+Create `tests/limits.rs`. A number can be valid syntax and still be too
+large for the application's type. This test checks the largest valid value
+and makes sure a conversion error points to the whole operand.
 
 ```rust
-use my_grammar::grammar;
-use insta::assert_debug_snapshot;
+use adze::document::ParseOutcome;
+use adze::errors::ParseErrorReason;
+use calc::grammar::{self, Expr};
 
 #[test]
-fn test_parser_snapshot() {
-    let input = "1 + 2";
-    let tree = grammar::parse(input).unwrap();
-    assert_debug_snapshot!(tree);
-}
-```
+fn operand_bounds() {
+    assert_eq!(
+        grammar::parse("2147483647").expect("largest i32"),
+        Expr::Number(i32::MAX)
+    );
 
-### Reviewing Changes
+    let source = "2 * 2147483648";
+    let document = grammar::parse_document(source).expect("valid syntax");
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    assert!(document.diagnostics().is_empty());
 
-When you change your grammar, tests will fail with a diff. Review and accept them:
-
-```bash
-cargo insta review
-```
-
-## Corpus Testing
-
-For larger languages, it is common to have a `corpus/` directory with text files. You can write a custom test runner to iterate these files.
-
-```rust
-#[test]
-fn test_corpus() {
-    let corpus_dir = std::path::Path::new("tests/corpus");
-    for entry in std::fs::read_dir(corpus_dir).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if path.extension().unwrap() == "txt" {
-            let input = std::fs::read_to_string(&path).unwrap();
-            let result = grammar::parse(&input);
-            assert!(result.is_ok(), "Failed to parse {}", path.display());
-        }
+    for result in [grammar::parse(source), document.ast::<Expr>()] {
+        let errors = result.expect_err("operand exceeds i32::MAX");
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(errors[0].byte_span(), 4..14);
     }
 }
 ```
 
-## Integration with CI
-
-Since standard `cargo test` works, no special CI setup is required.
-
-```yaml
-# .github/workflows/test.yml
-steps:
-  - uses: actions/checkout@v4
-  - uses: dtolnay/rust-toolchain@stable
-  - run: cargo test
+```sh
+cargo test --test limits
 ```
 
-## Debugging Parse Errors
+Expect one passing test. Change the expected range to `4..13` and rerun it
+to see the failing assertion. Restore `4..14` and check that it passes.
 
-If a test fails, you can enable debug logging to see the parser's internal state (shifts, reductions, etc.):
+## Run a corpus of valid inputs
 
-```bash
-RUST_LOG=adze=debug cargo test test_name -- --nocapture
+Keep small, real inputs under `tests/corpus/`. Start with
+`tests/corpus/precedence.txt` containing `1 + 2 * 3`. In a POSIX shell
+you can create it with these commands.
+
+```sh
+mkdir -p tests/corpus
+printf '%s\n' '1 + 2 * 3' > tests/corpus/precedence.txt
 ```
 
-For GLR debugging (ambiguities):
+Save the following test as `tests/corpus.rs`. It reads regular `.txt`
+files directly inside the directory. An empty selection fails, so a
+misspelled extension cannot silently skip the entire corpus.
 
-```bash
-ADZE_LOG_PERFORMANCE=true cargo test
+```rust
+use calc::grammar;
+use std::{fs, io};
+
+#[test]
+fn accepts_corpus() -> io::Result<()> {
+    let mut checked = 0;
+    for entry in fs::read_dir("tests/corpus")? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "txt") {
+            continue;
+        }
+
+        let source = fs::read_to_string(&path)?;
+        if let Err(errors) = grammar::parse(&source) {
+            panic!("{}: {errors:?}", path.display());
+        }
+        checked += 1;
+    }
+    assert!(checked > 0, "add a .txt input to tests/corpus");
+    Ok(())
+}
 ```
+
+```sh
+cargo test --test corpus
+```
+
+One test checks every selected input. Try replacing the expression with
+`1 + @`. The failure names the file. Restore the valid expression and
+rerun. Keep intentional failures in their own tests with assertions on
+the diagnostic, like `test_bad_input_reports_diagnostics` in the starter.
+
+## Review optional snapshots
+
+An `insta` snapshot records the printed shape of a tree. Keep the value and
+error checks above so a formatting change cannot hide a parsing mistake.
+If your project does not already have `insta` as a development dependency,
+add it. Install the separate review tool once.
+
+```sh
+cargo add --dev insta@1
+cargo install cargo-insta --locked
+```
+
+Create `tests/tree.rs`.
+
+```rust
+use calc::grammar;
+
+#[test]
+fn tree_shape() {
+    let tree = grammar::parse("1 + 2 * 3").expect("valid arithmetic");
+    insta::assert_debug_snapshot!(tree);
+}
+```
+
+Generate a proposed snapshot and review it locally. The first command is
+expected to fail the first time and leave a `.snap.new` file in
+`tests/snapshots/`.
+
+```sh
+INSTA_UPDATE=new cargo test --test tree
+```
+
+```sh
+cargo insta review
+```
+
+In the diff, check that the right child of `Add` is `Mul`. Accept the
+snapshot if that is the intended tree. Review the resulting `.snap` file
+with your test. Then run all tests without writing updates.
+
+```sh
+INSTA_UPDATE=no cargo test --locked
+```
+
+## Choose the snapshot policy
+
+| Goal | Command from the project directory |
+| --- | --- |
+| Run Cargo tests with the project's usual snapshot settings | `adze test .` |
+| Review changes individually | `INSTA_UPDATE=new cargo test`, then `cargo insta review` |
+| Accept all snapshot changes produced by this run | `adze test --update` |
+| Check a locked project in CI without updating snapshots | `INSTA_UPDATE=no cargo test --locked` |
+
+The CLI removes an inherited `INSTA_UPDATE` before a normal test run.
+`--update` sets it to `always` for the Cargo child and can overwrite accepted
+snapshots without a review prompt. Use Cargo directly when selecting a
+policy through the environment. The inline environment syntax here assumes
+a POSIX shell.
+
+For more cases, see [document outcomes](../reference/parser-cookbook.md#clean-versus-recovered-documents)
+and [diagnostics](../reference/diagnostics-and-recovery.md).

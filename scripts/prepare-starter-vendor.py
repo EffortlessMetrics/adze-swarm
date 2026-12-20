@@ -22,7 +22,7 @@ fingerprint = driver["fingerprint"]
 extract = runpy.run_path(str(REPO / "xtask/src/local_release_archive.py"))["process_archive"]
 
 
-def prepare(out, fetch):
+def prepare(out, fetch, from_local_receipt=None):
     require(not out.is_relative_to(REPO), "prepare outside the checkout")
 
     def git(*args):
@@ -38,11 +38,16 @@ def prepare(out, fetch):
     target = out / "target"
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), RUSTUP_TOOLCHAIN=channel)
     mode = [] if fetch else ["--offline"]
-    packages = [arg for name in names for arg in ("-p", name)]
-    subprocess.run(["cargo", "package", "--locked", *mode, "--no-verify", "--exclude-lockfile",
-                    "--registry", "crates-io", *packages], env=env, cwd=REPO, check=True)
-    require({p.stem for p in (target / "package").glob("*.crate")} ==
-            {f"{name}-{version}" for name in names}, "wrong archive set")
+    originals = None
+    if from_local_receipt:
+        originals = driver["original_packages"](from_local_receipt, candidate, git("rev-parse", "HEAD^{tree}"),
+                                               version, names)
+    else:
+        packages = [arg for name in names for arg in ("-p", name)]
+        subprocess.run(["cargo", "package", "--locked", *mode, "--no-verify", "--exclude-lockfile",
+                        "--registry", "crates-io", *packages], env=env, cwd=REPO, check=True)
+        require({p.stem for p in (target / "package").glob("*.crate")} ==
+                {f"{name}-{version}" for name in names}, "wrong archive set")
 
     staged = out / "archives"
     temporary = out / "extract"
@@ -50,28 +55,35 @@ def prepare(out, fetch):
     temporary.mkdir()
     for name in names:
         key = f"{name}-{version}"
-        archive = target / "package" / f"{key}.crate"
+        archive = originals[name][0] if originals else target / "package" / f"{key}.crate"
         extract(archive, temporary, package=True, expected_root=key)
         folder = (temporary / key).rename(staged / key)
         files = {f.relative_to(folder).as_posix(): fingerprint(f)
                  for f in sorted(folder.rglob("*")) if f.is_file()}
-        require("Cargo.lock" not in files and ".cargo-checksum.json" not in files,
+        require((originals is not None or "Cargo.lock" not in files) and ".cargo-checksum.json" not in files,
                 f"unexpected packaged lock or checksum in {key}")
         checksums = {"package": fingerprint(archive), "files": files}
         (folder / ".cargo-checksum.json").write_text(json.dumps(checksums), encoding="utf-8")
-    release = driver["check_packages"](staged, candidate, version)
+    release = driver["check_packages"](staged, candidate, version, originals)
 
     # Cargo vendor ignores path packages. Only this disposable resolution uses
     # paths to the normalized archives. Copy those packages separately below.
     seed = out / "seed"
     (seed / "src").mkdir(parents=True)
     (seed / "src/lib.rs").touch()
-    pins = "".join(f'{name} = "={version}"\n' for name in ("adze", "adze-tool", "adze-cli"))
+    # The temporary parser built by the installed CLI uses additional
+    # features. Match parse_runner_cargo_toml without changing the starter.
+    pins = (
+        f'adze = {{ version = "={version}", features = ["serialization", "glr"] }}\n'
+        f'adze-tool = "={version}"\n'
+        f'adze-cli = "={version}"\n'
+        'serde_json = { version = "1", features = ["raw_value"] }\n'
+    )
     patches = "".join(f'{name} = {{ path = "../archives/{name}-{version}" }}\n' for name in names)
     (seed / "Cargo.toml").write_text(
         '[package]\nname = "starter-vendor-seed"\nversion = "0.0.0"\nedition = "2024"\n'
         'publish = false\n[workspace]\n[dependencies]\n' + pins +
-        'insta = "1.40"\n[patch.crates-io]\n' + patches, encoding="utf-8")
+        '[patch.crates-io]\n' + patches, encoding="utf-8")
     subprocess.run(["cargo", "generate-lockfile", *mode], env=env, cwd=seed, check=True)
     lock = seed / "Cargo.lock"
     rows = tomllib.loads(lock.read_text("utf-8"))["package"]
@@ -95,10 +107,12 @@ def prepare(out, fetch):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--from-local-receipt", type=Path,
+                        help="trusted directory from this local release run (original .crate files)")
     parser.add_argument("--output", type=Path, required=True, help="fresh directory outside the checkout")
     parser.add_argument("--fetch", action="store_true", help="allow Cargo to fetch missing dependencies")
     try:
         args = parser.parse_args()
-        prepare(args.output.resolve(), args.fetch)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        prepare(args.output.resolve(), args.fetch, args.from_local_receipt)
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Vendor preparation failed: {error}")

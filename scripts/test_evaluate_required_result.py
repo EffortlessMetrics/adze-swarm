@@ -8,7 +8,10 @@ Run: python3 scripts/test_evaluate_required_result.py
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import runpy
 import subprocess
 import sys
 import unittest
@@ -319,6 +322,10 @@ class WorkflowWiring(unittest.TestCase):
             "cli/tests/doctor_cli.rs",
             "cli/tests/doctor_report.rs",
             "cli/tests/first_hour_journey.rs",
+            "cli/tests/build_watch.rs",
+            "cli/tests/grammar_diagnostics.rs",
+            "cli/tests/grammar_docs.rs",
+            "cli/tests/leaf_diagnostics.rs",
             "cli/tests/fixtures/doctor_probe.rs",
             "cli/tests/runner_output_contract.rs",
             "cli/tests/runner_process_contract.rs",
@@ -344,6 +351,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_portable_guard_and_evaluator_changes_select_product_qualification(self) -> None:
         paths = (
             "scripts/run-required-test.py",
+            "scripts/required-test-suites.json",
             "scripts/test_run_required_test.py",
             "scripts/check-linux-signal-regression.py",
             "scripts/test_linux_signal_regression.py",
@@ -383,6 +391,7 @@ class WorkflowWiring(unittest.TestCase):
 
     def test_local_release_provenance_inputs_select_product_qualification(self) -> None:
         paths = (
+            "scripts/check_local_release_predicates.py",
             "scripts/test_local_release_archive.py",
             "xtask/Cargo.toml",
             "xtask/src/main.rs",
@@ -400,6 +409,8 @@ class WorkflowWiring(unittest.TestCase):
             "xtask/src/local_registry_starter_resolution.rs",
             "xtask/src/local_release_archive.py",
             "xtask/src/local_release_install.rs",
+            "xtask/src/local_release_predicates.rs",
+            "xtask/src/local_release_predicates_tests.rs",
             "xtask/src/local_release_receipt.rs",
             "xtask/src/local_release_capture.rs",
             "xtask/src/local_release_command.rs",
@@ -436,6 +447,43 @@ class WorkflowWiring(unittest.TestCase):
         self.assertNotIn("verify-local-release-install", block)
         self.assertNotIn("continue-on-error", block)
 
+    def test_release_predicates_require_every_named_pass_and_exact_count(self) -> None:
+        source = ROOT / "xtask/src/local_release_predicates_tests.rs"
+        names = re.findall(r"^fn (test_[a-z0-9_]+)\(", source.read_text(encoding="utf-8"), re.M)
+        self.assertEqual(26, len(names))
+        lines = [f"test local_release_predicates::tests::{name} ... ok" for name in names]
+        summary = ("test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; "
+                   "287 filtered out; finished in 3.25s")
+        checker = ROOT / "scripts/check_local_release_predicates.py"
+
+        def accepted(output: list[str]) -> bool:
+            return subprocess.run(
+                [sys.executable, str(checker)], input="\r\n".join(output) + "\r\n",
+                text=True, capture_output=True, check=False,
+            ).returncode == 0
+
+        self.assertTrue(accepted([*lines, summary]))
+        for index, name in enumerate(names):
+            with self.subTest(missing=name):
+                changed = lines.copy()
+                changed[index] = lines[(index + 1) % len(lines)]
+                self.assertFalse(accepted([*changed, summary]))
+        self.assertFalse(accepted([*lines, "test unrelated ... ok", summary]))
+        self.assertFalse(accepted([*lines, summary, summary]))
+        self.assertFalse(accepted(lines))
+        self.assertFalse(accepted([*lines, summary.replace("26 passed", "25 passed")]))
+        self.assertFalse(accepted([*lines, summary.replace("0 ignored", "1 ignored")]))
+
+    def test_linux_requires_every_release_predicate(self) -> None:
+        linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
+        self.assertIn(
+            "run_release_contract 'package-first qualification predicates' "
+            "cargo test --locked -p xtask --bin xtask local_release_predicates::tests:: "
+            "-- --format pretty --test-threads=1\n"
+            '          python3 scripts/check_local_release_predicates.py <<< "$release_output"',
+            linux,
+        )
+
     def test_linux_requires_every_native_capture_boundary_once(self) -> None:
         linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
         self.assertEqual(1, linux.count('require_linux_capture "$release_output"'))
@@ -450,6 +498,10 @@ class WorkflowWiring(unittest.TestCase):
             "test_capture_records_cancellation_before_relay",
         )
         passes = [f"test local_registry::starter::tests::bounds::{name} ... ok" for name in names]
+        passes.append("test local_registry::starter::tests::"
+                      "test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok")
+        passes.append("test local_registry::tests::"
+                      "test_starter_rejects_an_unrelated_registry_before_journaling ... ok")
         passes.extend(f"test {name} ... ok" for name in STAGED_INSTALL_CASES)
 
         def accepted(lines: list[str]) -> bool:
@@ -464,20 +516,27 @@ class WorkflowWiring(unittest.TestCase):
                 self.assertFalse(accepted([line for line in passes if line != case]))
                 self.assertFalse(accepted([*passes, case]))
 
-    def test_windows_runs_each_native_journal_capture_boundary(self) -> None:
-        block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
+    def test_windows_starter_inventory_keeps_capture_and_receipt_controls(self) -> None:
+        inventory = json.loads((ROOT / "scripts/required-test-suites.json").read_bytes())
         names = (
-            "test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
-            "test_capture_limits_each_pipe_before_the_writer_finishes",
-            "test_capture_deadline_interrupts_a_silent_writer",
-            "test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
-            "test_capture_keeps_both_the_limit_and_recording_failure",
+            "bounds::test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
+            "bounds::test_capture_limits_each_pipe_before_the_writer_finishes",
+            "bounds::test_capture_deadline_interrupts_a_silent_writer",
+            "bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
+            "bounds::test_capture_keeps_both_the_limit_and_recording_failure",
+            "test_windows_high_bit_status_is_retained_not_a_parser_refusal",
+            "test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations",
+            "test_whole_run_receipt_rejects_tamper_and_duplicate",
+            "test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt",
+            "receipt::starter_evidence_accepts_lf_and_crlf",
+            "receipt::starter_evidence_requires_the_complete_ordered_plan",
+            "receipt::starter_evidence_requires_the_three_generated_tests_in_one_successful_run",
+            "receipt::starter_evidence_rejects_wrong_values_and_extra_parse_results",
+            "receipt::starter_evidence_rejects_unrelated_failures_and_prefix_success",
         )
-        self.assertIn("local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput", block)
         for name in names:
-            self.assertEqual(1, block.count(f"'test local_registry::starter::tests::bounds::{name} ... ok'"))
-        self.assertIn("if (@($starterOutput | Where-Object { $_ -ceq $expected }).Count -ne 1)", block)
-        self.assertIn('throw "Expected exactly one Windows capture pass for $expected"', block)
+            full_name = f"local_registry::starter::tests::{name}"
+            self.assertEqual(1, inventory["windows-starter"].count(full_name), full_name)
 
     def test_release_command_journal_has_independent_native_target_selection(self) -> None:
         path = ".github/workflows/product-proof.yml"
@@ -844,12 +903,25 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(17, len(commands))
+        self.assertEqual(22, len(commands))
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
             "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
             "--test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade --format pretty --nocapture",
             commands[14],
+        )
+        self.assertEqual(
+            'python scripts/run-required-test.py --label "Windows package-first qualification predicates" '
+            "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
+            "local_release_predicates::tests:: -- --format pretty --test-threads=1 "
+            "| Tee-Object -Variable predicateOutput",
+            commands[17],
+        )
+        self.assertIn(
+            commands[17] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+            "          $predicateOutput | python scripts/check_local_release_predicates.py\n"
+            "          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            block,
         )
         targets = [
             "--test runner_windows_process_contract -- --nocapture",
@@ -874,36 +946,12 @@ if mode == "extra_summary": print(summary)
         )
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows starter journal and input retention" '
-            "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
-            "local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput",
+            "--required-suite windows-starter -- cargo test --locked -p xtask "
+            "--target x86_64-pc-windows-msvc --bin xtask "
+            "local_registry::starter::tests:: -- --format pretty --test-threads=1",
             commands[9],
         )
         self.assertIn(commands[9] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
-        self.assertIn("$passed.Count -ne 19 -or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' "
-                      "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
-                      "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
-        self.assertIn("$evidence = @($starterOutput | Where-Object { $_ -cmatch "
-                      "'^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \\.\\.\\. ok$' })", block)
-        expected_receipts = [
-            "starter_evidence_accepts_lf_and_crlf",
-            "starter_evidence_requires_the_complete_ordered_plan",
-            "starter_evidence_requires_the_three_generated_tests_in_one_successful_run",
-            "starter_evidence_rejects_wrong_values_and_extra_parse_results",
-            "starter_evidence_rejects_unrelated_failures_and_prefix_success",
-        ]
-        expected_lines = [
-            f"'test local_registry::starter::tests::receipt::{name} ... ok'"
-            for name in expected_receipts
-        ]
-        self.assertIn("$expectedReceipts = @(\n" + "".join(
-            f"            {line}\n" for line in expected_lines
-        ) + "          )", block)
-        self.assertIn("if ($evidence.Count -ne $expectedReceipts.Count) {", block)
-        self.assertIn("foreach ($expected in $expectedReceipts) {\n"
-                      "            if ($evidence -cnotcontains $expected) {", block)
         self.assertEqual(
             'run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
@@ -949,19 +997,37 @@ if mode == "extra_summary": print(summary)
         )
         self.assertIn(clippy, block)
 
-    def test_doctor_requires_complete_native_suites(self) -> None:
-        for platform, job, python, target, count in [
-            ("Linux", "ci-product-stable", "python3", "", 16),
-            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 20),
+    def test_cli_requires_complete_native_suites(self) -> None:
+        for platform, job, python, target in [
+            ("Linux", "ci-product-stable", "python3", ""),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc"),
         ]:
             block = self._job_block(".github/workflows/product-proof.yml", job)
-            for suite, expected in [("doctor_cli", count), ("doctor_report", 12)]:
+            for suite, required in [
+                ("doctor_cli", platform.lower() + "-doctor-cli"),
+                ("doctor_report", "doctor-report"),
+                ("build_watch", "build-watch"),
+                ("grammar_diagnostics", "grammar-diagnostics"),
+                ("leaf_diagnostics", "leaf-diagnostics"),
+                ("grammar_docs", platform.lower() + "-grammar-docs"),
+            ]:
                 invocation = (
                     f'{python} scripts/run-required-test.py --label "{platform} {suite}" '
-                    f'--expected-tests {expected} -- cargo test --locked -p adze-cli{target} '
+                    f'--required-suite {required} -- cargo test --locked -p adze-cli{target} '
                     f'--test {suite} -- --format pretty --test-threads=1'
                 )
                 self.assertEqual(1, block.count(invocation), invocation)
+
+    def test_native_grammar_guards_select_shared_and_unix_cases(self) -> None:
+        required = runpy.run_path(str(ROOT / "scripts/run-required-test.py"))["required_names"]
+        inventory = json.loads((ROOT / "scripts/required-test-suites.json").read_bytes())
+        shared = set(inventory["grammar-docs"])
+        unix = set(inventory["unix-grammar-docs-extra"])
+        self.assertIn("test_doc_preserves_symlinked_sources", unix)
+        self.assertEqual(shared, required("windows-grammar-docs"))
+        self.assertEqual(shared | unix, required("linux-grammar-docs"))
+        for suite in ("build-watch", "grammar-diagnostics", "leaf-diagnostics"):
+            self.assertEqual(set(inventory[suite]), required(suite))
 
     def test_windows_guard_requires_all_registry_server_outcomes_and_keeps_the_log(self) -> None:
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")

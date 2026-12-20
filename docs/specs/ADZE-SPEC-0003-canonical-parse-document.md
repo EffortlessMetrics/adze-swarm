@@ -114,6 +114,13 @@ generation = 1
 status = "accepted"
 statement = "NodeId, token IDs, diagnostic IDs, and ambiguity IDs are local to a document and are not stable across reparses unless an explicit incremental mapping says otherwise."
 claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "selected-tree-storage"
+generation = 1
+status = "accepted"
+statement = "The document owns the source snapshot, selected tree, diagnostics and parse metadata. It preserves edge order, field IDs on edges, parent relationships, node flags, ranges and separate visible and grammar identities."
+claim_class = "runtime_behavior"
 ```
 
 ## Non-Goals

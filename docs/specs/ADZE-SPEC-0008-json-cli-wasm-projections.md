@@ -60,6 +60,19 @@ object API.
 Adze tracks Rust semver, document schema versions, grammar fingerprints, and
 Tree-sitter ABI compatibility separately.
 
+## Normative Requirements
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "versioned-projections"
+generation = 1
+status = "accepted"
+statement = "Document JSON identifies its schema family and version. CLI and WASM projections in that family must preserve the selected document facts without introducing their own parse semantics."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No stable WASM object API before JSON schema proof.

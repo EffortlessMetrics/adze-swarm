@@ -35,8 +35,7 @@ fn main() {
     adze_tool::build_parsers(&PathBuf::from("src/lib.rs"));
 
     if env::var("CARGO_FEATURE_PURE_RUST").is_ok() {
-        let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-        generate_optimized_repeat_fixture(&out_dir);
+        generate_optimized_repeat_fixture();
     }
 }
 
@@ -47,7 +46,7 @@ fn main() {
 /// retargets the retained origin. External consumers may optimize before
 /// generating, so the generated transport must be able to name both identities
 /// instead of assuming the owner slot is the loop helper.
-fn generate_optimized_repeat_fixture(out_dir: &PathBuf) {
+fn generate_optimized_repeat_fixture() {
     use adze_ir::{FieldId, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 
     // `source_file -> "[" items:letter* note:(bang mark)? "]"`
@@ -102,14 +101,9 @@ fn generate_optimized_repeat_fixture(out_dir: &PathBuf) {
     });
     grammar.normalize();
     adze_ir::GrammarOptimizer::new().optimize(&mut grammar);
-    let generated = adze_tool::pure_rust_builder::build_parser(
+    adze_tool::pure_rust_builder::build_parser(
         grammar,
         adze_tool::pure_rust_builder::BuildOptions::default(),
     )
     .expect("generate the optimized repeat-carrier fixture");
-    fs::write(
-        out_dir.join("fielded_repeat_left_recursion.rs"),
-        generated.parser_code,
-    )
-    .expect("write the optimized repeat-carrier fixture");
 }

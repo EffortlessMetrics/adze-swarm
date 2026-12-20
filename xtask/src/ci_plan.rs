@@ -1,4 +1,4 @@
-//! `xtask ci plan` — testable, policy-driven CI planner.
+//! `cargo xtask ci-plan` — static, policy-driven CI planner.
 //!
 //! Reads:
 //! - `policy/ci-lane-whitelist.toml` (lane registry, base_lem, runner_multipliers)
@@ -8,9 +8,8 @@
 //! `target/ci/ci-plan.json` and (if `$GITHUB_STEP_SUMMARY` is set or
 //! `--github-summary <PATH>` is passed) a Markdown summary.
 //!
-//! Intentionally dependency-light: no network, no cargo metadata invocation
-//! today. Cargo-graph closure is a follow-up extension once we have actuals
-//! to validate the simpler model.
+//! Uses committed paths and labels. Neither planner computes transitive
+//! crate impact from Cargo metadata.
 
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSetBuilder};
@@ -132,10 +131,6 @@ const FRONTDOOR_DEFAULTS: &[&str] = &[
 /// canonical Rust planner emits `changed.areas` with the same vocabulary.
 const AREAS: &[(&str, &[&str])] = &[
     (
-        "docs",
-        &["docs/", "book/", ".adze/goals/", "README", "CHANGELOG"],
-    ),
-    (
         "workflow",
         &[
             ".github/workflows/",
@@ -192,20 +187,47 @@ const AREAS: &[(&str, &[&str])] = &[
     ),
 ];
 
+fn is_documentation(path: &str) -> bool {
+    path.ends_with(".md")
+        || matches!(
+            path,
+            "README"
+                | "README.txt"
+                | "README.rst"
+                | "CHANGELOG"
+                | "CHANGELOG.txt"
+                | "CHANGELOG.rst"
+        )
+        || ((path.starts_with("docs/") || path.starts_with("book/"))
+            && [".txt", ".rst", ".html"]
+                .iter()
+                .any(|ext| path.ends_with(ext)))
+        || (path.starts_with(".adze/goals/") && path.ends_with(".toml"))
+}
+
 fn classify_areas(files: &[String]) -> Vec<String> {
     let mut hits: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for f in files {
-        // Suffix-based docs match (any *.md or README/CHANGELOG anywhere).
-        if f.ends_with(".md") || f.contains("README") || f.contains("CHANGELOG") {
+        let mut matched = is_documentation(f);
+        if matched {
             hits.insert("docs".to_string());
         }
+        // Match the fallback's PERFORMANCE marker for docs_only. Risk
+        // packs are selected independently from the policy file.
+        if f.contains("PERFORMANCE") {
+            hits.insert("performance".to_string());
+            matched = true;
+        }
         for (area, patterns) in AREAS {
-            for p in *patterns {
-                if f.starts_with(p) || f == *p {
-                    hits.insert((*area).to_string());
-                    break;
-                }
+            if patterns.iter().any(|p| f.starts_with(p)) {
+                hits.insert((*area).to_string());
+                matched = true;
             }
+        }
+        // The workflow selects docs_only from the union. Every path must
+        // contribute, even when no risk area describes it.
+        if !matched {
+            hits.insert("other".to_string());
         }
     }
     hits.into_iter().collect()
@@ -235,9 +257,7 @@ pub fn run(args: PlanArgs) -> Result<()> {
     let lane_by_id: BTreeMap<&str, &Lane> =
         whitelist.lanes.iter().map(|l| (l.id.as_str(), l)).collect();
 
-    let base = resolve_base(&args)?;
-    let head = args.head.clone().unwrap_or_else(|| "HEAD".to_string());
-    let files = changed_files(&args.workspace_root, &base, &head);
+    let (base, head, files) = changed_files(&args)?;
 
     let mut warnings: Vec<String> = Vec::new();
 
@@ -296,7 +316,7 @@ pub fn run(args: PlanArgs) -> Result<()> {
         },
         warnings,
         notes: vec![
-            "Static plan. Routing PRs (10–14) are not yet wired in.".to_string(),
+            "Static forecast from committed paths and labels.".to_string(),
             "Lane LEM values come from policy/ci-lane-whitelist.toml.".to_string(),
         ],
     };
@@ -334,38 +354,63 @@ pub fn run(args: PlanArgs) -> Result<()> {
     Ok(())
 }
 
-fn resolve_base(args: &PlanArgs) -> Result<String> {
-    if let Some(b) = &args.base
-        && !b.is_empty()
-    {
-        return Ok(b.clone());
-    }
+fn git(root: &Path, command: &str, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
-        .args(["merge-base", "origin/main", "HEAD"])
-        .current_dir(&args.workspace_root)
-        .output();
-    match out {
-        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
-        _ => Ok(String::new()),
-    }
+        .arg(command)
+        .args(args)
+        .current_dir(root)
+        .output()
+        .with_context(|| format!("running git {command}"))?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git {command} failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    String::from_utf8(out.stdout).with_context(|| format!("git {command} returned non-UTF-8 data"))
 }
 
-fn changed_files(root: &Path, base: &str, head: &str) -> Vec<String> {
-    if base.is_empty() || head.is_empty() {
-        return Vec::new();
-    }
-    let out = Command::new("git")
-        .args(["diff", "--name-only", &format!("{base}...{head}")])
-        .current_dir(root)
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    }
+fn commit(root: &Path, role: &str, reference: &str) -> Result<String> {
+    let revision = format!("{reference}^{{commit}}");
+    let id = git(
+        root,
+        "rev-parse",
+        &["--verify", "--end-of-options", &revision],
+    )
+    .with_context(|| format!("resolving {role} {reference:?} to a commit"))?;
+    Ok(id.trim().to_owned())
+}
+
+fn changed_files(args: &PlanArgs) -> Result<(String, String, Vec<String>)> {
+    let root = &args.workspace_root;
+    let head = commit(root, "head", args.head.as_deref().unwrap_or("HEAD"))?;
+    let base = commit(root, "base", args.base.as_deref().unwrap_or("origin/main"))?;
+    // Preserve base...head semantics even when HEAD is a different checkout.
+    let ancestor = git(root, "merge-base", &[&base, &head])
+        .with_context(|| format!("finding a common ancestor of {base} and {head}"))?;
+    let ancestor = ancestor.trim();
+    // A rename affects both areas. Keep the deletion and addition, and
+    // delimit paths with NUL so whitespace and Unicode survive unchanged.
+    let paths = git(
+        root,
+        "diff",
+        &[
+            "--name-only",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            ancestor,
+            &head,
+            "--",
+        ],
+    )?;
+    let files = paths.split_terminator('\0').map(str::to_owned).collect();
+    let base = if args.base.is_some() {
+        base
+    } else {
+        ancestor.to_owned()
+    };
+    Ok((base, head, files))
 }
 
 fn select_packs(

@@ -45,6 +45,40 @@ Typed CST casts, field accessors, `ts_compat::Language`, node-types JSON, query
 compatibility, and document JSON should all read language metadata from the same
 source.
 
+## Normative Requirements
+
+The analysis start symbol determines which productions are recognized.
+A separately declared document root determines the exposed root. Neither
+role can be recovered reliably from the iteration order of a rule map.
+See the [identity examples](../../ir/tests/compiler_identity_v1.rs),
+[document role cases](../../ir/tests/document_start_identity_862.rs)
+and [import cases](../../tool/tests/compiler_identity_import_v1.rs).
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "declared-start-identity"
+generation = 1
+status = "accepted"
+statement = "Preserve an explicit analysis start symbol across normalization, remapping and serialization regardless of rule order. Resolve an explicitly declared document root separately and reject a stale declaration."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "lexical-wrapper-identity"
+generation = 1
+status = "accepted"
+statement = "Preserve the relation between a pattern token and its wrapper across grammar import and generation. Equal pattern text alone must never merge distinct declared symbols."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "shared-language-schema"
+generation = 1
+status = "accepted"
+statement = "Typed casts, field accessors, compatibility, query matching and serialized node types derive symbol, field and alias identity from the generated language metadata."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No full query engine in this spec.

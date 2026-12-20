@@ -21,9 +21,10 @@ starter to build a parser and see the Rust value it returns.
 - [**Handling Precedence**](./how-to/handle-precedence.md) - How to resolve operator ambiguity and associativity.
 - [**External Scanners**](./how-to/external-scanners.md) - Integrating custom Rust/C logic for indentation and complex tokens.
 - [**Testing Grammars**](./how-to/test-grammars.md) - Using unit tests, snapshots, and golden tests.
+- [**Troubleshoot a project**](../book/src/guide/troubleshooting.md) with `adze doctor`, then narrow down build and parser errors.
 - [**Incremental Parsing**](./how-to/incremental-parsing.md): Experimental API and full-reparse fallback.
 - [**Optimizing Performance**](./how-to/optimize-performance.md) - SIMD, GLR tuning, and profiling your parser.
-- [**LSP Generation**](./how-to/generate-lsp.md) - Generating a Language Server for your grammar.
+- [**LSP generator prototype**](./how-to/generate-lsp.md) - Inspect the files produced from a serialized Adze grammar.
 - [**Using the Playground**](./how-to/use-playground.md) - Inspect a generated arithmetic parser in your browser or terminal.
 - [**Visualizing GLR**](./how-to/visualize-glr.md) - Inspecting conflict reports and DOT automaton graphs.
 - [**Querying with Metadata**](./how-to/query-with-metadata.md) - Using symbol metadata in Tree-sitter queries.

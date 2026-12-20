@@ -72,14 +72,12 @@ pub mod csv {
     }
 }
 
-// Recipe 3: object-like grammar with named fields, repeated syntax,
-// keywords versus identifiers, and whitespace extras. Prerequisites:
-// Recipes 1-2. Support boundary: typed extraction (Stable). Expected output:
-// exact Config values; identifiers containing keyword text stay whole.
-// Limitations:
-// fixed key order, all clauses required, non-empty tag lists; optional
-// clauses and `#` comments are tracked follow-ups (see cookbook index).
-// Proof: cargo test --manifest-path examples/cookbook/Cargo.toml config -- --nocapture
+// Recipe 3: fixed-order settings with an optional flag, tags and line comments.
+// Prerequisites: Recipes 1–2. The example uses typed parsing (Stable).
+// Expected: an omitted debug flag stays None, and [] yields an empty Vec.
+// Limits: unquoted identifiers, fixed key order, and no trailing commas.
+// Run: cargo run --locked --manifest-path examples/cookbook/Cargo.toml --example config
+// Test: cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib config_tests
 #[adze::grammar("cookbook_config")]
 pub mod config {
     #[adze::language]
@@ -93,7 +91,8 @@ pub mod config {
         pub port: PortField,
         #[adze::leaf(text = ",")]
         _comma2: (),
-        pub debug: DebugFlag,
+        // The optional clause owns its trailing comma. `tags` is always required.
+        pub debug: Option<DebugFlag>,
         pub tags: TagsClause,
         #[adze::leaf(text = "}")]
         _close: (),
@@ -134,6 +133,7 @@ pub mod config {
         _comma: (),
     }
 
+    // ANCHOR: config_tags
     #[derive(Debug, PartialEq)]
     pub struct TagsClause {
         #[adze::leaf(text = "tags")]
@@ -142,7 +142,7 @@ pub mod config {
         _colon: (),
         #[adze::leaf(text = "[")]
         _open: (),
-        #[adze::repeat(non_empty = true)]
+        #[adze::repeat(non_empty = false)]
         #[adze::delimited(
             #[adze::leaf(text = ",")]
             ()
@@ -151,6 +151,7 @@ pub mod config {
         #[adze::leaf(text = "]")]
         _close: (),
     }
+    // ANCHOR_END: config_tags
 
     #[derive(Debug, PartialEq)]
     pub enum Bool {
@@ -183,8 +184,13 @@ pub mod config {
         #[adze::leaf(pattern = r"\s+")]
         _ws: (),
     }
-    // This recipe skips whitespace only. See the cookbook index for the
-    // supported line-comment pattern.
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Comment {
+        #[adze::leaf(pattern = r"#[^\r\n]*")]
+        _text: (),
+    }
 }
 
 // Recipe 4: fallible numeric conversion with structured failure (no unwrap
@@ -325,7 +331,18 @@ mod csv_tests {
 
 #[cfg(test)]
 mod config_tests {
-    use super::config::{self, Bool, DebugFlag};
+    use super::config::{self, Bool, Config, DebugFlag};
+    use adze::document::ParseOutcome;
+
+    fn clean_config(source: &str) -> Config {
+        let parsed = config::parse(source).expect("valid settings");
+        let document = config::parse_document(source).expect("settings document");
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.source_text(), source);
+        assert_eq!(document.ast::<Config>().expect("document AST"), parsed);
+        parsed
+    }
 
     #[test]
     fn cookbook_config_full_object_is_exact() {
@@ -338,15 +355,58 @@ mod config_tests {
         assert!(
             matches!(
                 parsed.debug,
-                DebugFlag {
+                Some(DebugFlag {
                     enabled: Bool::True(_),
                     ..
-                }
+                })
             ),
             "debug flag should be present and true"
         );
         let tags: Vec<&str> = parsed.tags.tags.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(tags, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn cookbook_config_optional_flag_preserves_the_following_list() {
+        let source = "{ host: web, port: 8080, tags: [green, blue, green] }";
+        let parsed = clean_config(source);
+        assert!(parsed.debug.is_none());
+        assert_eq!(parsed.host.name.name, "web");
+        assert_eq!(parsed.port.value.value, 8080);
+        let tags: Vec<_> = parsed
+            .tags
+            .tags
+            .iter()
+            .map(|tag| tag.name.as_str())
+            .collect();
+        assert_eq!(tags, ["green", "blue", "green"]);
+    }
+
+    #[test]
+    fn cookbook_config_empty_tag_list_is_empty() {
+        let source = "{ host: api, port: 80, debug: false, tags: [] }";
+        let parsed = clean_config(source);
+        assert!(matches!(
+            parsed.debug.map(|flag| flag.enabled),
+            Some(Bool::False(_))
+        ));
+        assert!(parsed.tags.tags.is_empty());
+
+        let minimal = clean_config("{ host: api, port: 80, tags: [] }");
+        assert!(minimal.debug.is_none());
+        assert!(minimal.tags.tags.is_empty());
+    }
+
+    #[test]
+    fn cookbook_config_comments_are_ignored_at_token_boundaries() {
+        let plain = "{ host: api, port: 443, debug: true, tags: [v1, v2] }";
+        let source = "# service\r\n{ host: api, port: 443, # port\n\
+                      debug: true, tags: [v1, # café\nv2] } # end";
+        let parsed = clean_config(source);
+        assert_eq!(parsed, config::parse(plain).expect("uncommented input"));
+        let empty = clean_config("{ host: api, port: 443, tags: [# no tags\r\n] }");
+        assert!(empty.debug.is_none());
+        assert!(empty.tags.tags.is_empty());
     }
 
     #[test]
@@ -387,7 +447,37 @@ mod config_tests {
 
     #[test]
     fn cookbook_config_bad_value_fails() {
-        assert!(config::parse("{ host: web, port: eighty, tags: [] }").is_err());
+        let source = "{ host: web, port: eighty, tags: [] }";
+        let errors = config::parse(source).expect_err("a port must be numeric");
+        assert_eq!(errors[0].byte_span(), 19..20);
+        assert_eq!(errors[0].expected, ["number"]);
+    }
+
+    #[test]
+    fn cookbook_config_omission_cannot_hide_a_missing_value() {
+        for (source, span, expected) in [
+            ("{ host: web, port: 80, debug: , tags: [] }", 30..31, "true"),
+            ("{ host: web, port: 80, debug: true tags: [] }", 35..36, ","),
+            ("{ host: web, port: 80, tags: [,x] }", 30..31, "identifier"),
+            (
+                "{ host: web, port: 80, tags: [x,,y] }",
+                32..33,
+                "identifier",
+            ),
+            ("{ host: web, port: 80, tags: [x,] }", 32..33, "identifier"),
+        ] {
+            let errors = config::parse(source).expect_err(source);
+            assert_eq!(errors[0].byte_span(), span, "{source}");
+            assert!(
+                errors[0].expected.iter().any(|token| token == expected),
+                "{source}"
+            );
+
+            let document = config::parse_document(source).expect("diagnostic document");
+            let first = &document.diagnostics()[0];
+            assert_eq!(first.start_byte..first.end_byte, span, "{source}");
+            assert!(document.ast::<Config>().is_err(), "{source}");
+        }
     }
 
     #[test]
@@ -396,10 +486,10 @@ mod config_tests {
             config::parse("{ host: web, port: 1, debug: false, tags: [a] }").expect("should parse");
         assert!(matches!(
             parsed.debug,
-            DebugFlag {
+            Some(DebugFlag {
                 enabled: Bool::False(_),
                 ..
-            }
+            })
         ));
     }
 }

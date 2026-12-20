@@ -1,9 +1,10 @@
 //! Panic-safe grammar analysis helpers for CLI commands.
 
-use adze_tool::pure_rust_builder::{BuildOptions, BuildResult, build_parser_for_crate};
-use anyhow::{Context, Result};
+use crate::grammar_source::Source;
+use adze_tool::pure_rust_builder::{BuildOptions, BuildResult};
+use anyhow::Result;
 use std::panic::AssertUnwindSafe;
-use std::{fs, path::Path};
+use std::path::Path;
 
 /// Analyze an adze grammar file and return parser-build metadata.
 ///
@@ -13,17 +14,15 @@ pub(crate) fn analyze_grammar_file(
     grammar: &Path,
     compress_tables: bool,
 ) -> Result<Vec<BuildResult>> {
-    if !grammar.exists() {
-        anyhow::bail!("Grammar file does not exist: {}", grammar.display());
-    }
-    if !grammar.is_file() {
-        anyhow::bail!("Grammar path is not a file: {}", grammar.display());
-    }
-    let content = fs::read_to_string(grammar)
-        .with_context(|| format!("Could not read grammar file: {}", grammar.display()))?;
-    syn::parse_file(&content)
-        .with_context(|| format!("Grammar syntax is invalid: {}", grammar.display()))?;
+    let source = Source::read(grammar)?;
+    analyze_checked_file(&source, compress_tables)
+}
 
+/// Run after source validation, including the stricter documentation check.
+pub(super) fn analyze_checked_file(
+    source: &Source,
+    compress_tables: bool,
+) -> Result<Vec<BuildResult>> {
     let temp_dir = tempfile::tempdir()?;
     let options = BuildOptions {
         out_dir: temp_dir.path().to_string_lossy().to_string(),
@@ -31,15 +30,15 @@ pub(crate) fn analyze_grammar_file(
         compress_tables,
     };
 
-    let grammar_path = grammar.to_owned();
-    let build_result = std::panic::catch_unwind(AssertUnwindSafe(move || {
-        build_parser_for_crate(&grammar_path, options)
-    }))
-    .map_err(|_| anyhow::anyhow!("Grammar analysis panicked"))?;
+    let build_result = std::panic::catch_unwind(AssertUnwindSafe(move || source.build(options)))
+        .map_err(|_| anyhow::anyhow!("Grammar analysis panicked"))?;
 
     let results = build_result?;
     if results.is_empty() {
-        anyhow::bail!("No adze grammar definitions found in {}", grammar.display());
+        anyhow::bail!(
+            "No adze grammar definitions found in {}",
+            source.path.display()
+        );
     }
 
     Ok(results)

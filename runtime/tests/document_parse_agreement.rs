@@ -457,3 +457,50 @@ fn document_display_preserves_custom_messages_and_other_ranges() {
         r#"unexpected token "at bytes 4..5", expected one of: number at 1:5 (bytes 4..5)"#
     );
 }
+
+#[cfg(feature = "glr")]
+#[test]
+fn generated_failure_projects_the_token_instead_of_the_rendered_diagnostic() {
+    use adze::errors::ParseErrorReason;
+    use adze_example::native_failure_facts_1030::grammar::{self, Expr};
+
+    for (input, found, bytes) in [
+        ("7 + @", "@", 4..5),
+        ("7 + é", "é", 4..6),
+        ("7 + \0", "\0", 4..5),
+    ] {
+        let direct = grammar::parse(input).expect_err("invalid operand");
+        let document = grammar::parse_document(input).unwrap();
+        let [original] = direct.as_slice() else {
+            panic!("{direct:?}")
+        };
+        let [diagnostic] = document.diagnostics() else {
+            panic!("{:?}", document.diagnostics())
+        };
+        assert_eq!(diagnostic.found.as_deref(), Some(found));
+        assert_eq!(diagnostic.message, original.to_string());
+        let expected = format!("{found}; expected one of: number");
+        for errors in [
+            document.ast::<Expr>().unwrap_err(),
+            document.ast_with_provenance::<Expr>().unwrap_err(),
+            document
+                .ast_from_node::<Expr>(document.tree().root().node_id())
+                .unwrap_err(),
+        ] {
+            let [projected] = errors.as_slice() else {
+                panic!("{errors:?}")
+            };
+            assert_eq!(projected.byte_span(), bytes);
+            assert_eq!(projected.expected, ["number"]);
+            assert!(
+                matches!(&projected.reason, ParseErrorReason::UnexpectedToken(token) if token == &expected),
+                "{projected:?}"
+            );
+            assert_eq!(projected.to_string(), original.to_string());
+            assert_eq!(
+                projected.display_with_source(input).to_string(),
+                original.display_with_source(input).to_string()
+            );
+        }
+    }
+}

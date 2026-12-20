@@ -28,6 +28,11 @@ claim boundary, and include proof commands or the next evidence needed.
 2. Check the support tiers and proof commands in [`docs/status/SUPPORT_TIERS.md`](docs/status/SUPPORT_TIERS.md).
 3. Try to create a minimal reproduction or a concrete research question.
 
+For setup problems, run `adze doctor --path <package> --format json` if the
+CLI is available. See [Troubleshooting](book/src/guide/troubleshooting.md)
+for the next step. Include the exit code and relevant check after removing
+private package names and paths. Omit credentials and environment dumps.
+
 ## Release And Install Claims
 
 `adze-swarm` does not authorize release, publish, signing, Cargo-token use, or

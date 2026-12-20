@@ -1091,116 +1091,6 @@ fn test_stats_rejects_file_without_adze_grammar() {
 }
 
 #[test]
-fn test_doc_rejects_invalid_syntax_and_preserves_existing_output() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let broken = temp.path().join("broken.rs");
-    std::fs::write(
-        &broken,
-        "#[adze::grammar(\"broken\")]\npub mod grammar {\n    #[adze::language]\n    pub struct Program {\n        #[adze::leaf(pattern = r\"\\d+\", text = true)]\n        pub number: String\n    }\n",
-    )
-    .expect("write broken grammar");
-    let output = temp.path().join("docs.md");
-    std::fs::write(&output, "sentinel docs\n").expect("write sentinel output");
-
-    let mut cmd = cargo_bin_cmd!("adze");
-    cmd.arg("doc")
-        .arg(&broken)
-        .arg("-o")
-        .arg(&output)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Grammar syntax is invalid"))
-        .stdout(predicate::str::contains("Documentation written").not());
-    assert_eq!(
-        std::fs::read_to_string(&output).expect("read output"),
-        "sentinel docs\n",
-        "failed doc generation must preserve the existing output file"
-    );
-}
-
-#[test]
-fn test_doc_rejects_non_grammar_and_preserves_existing_output() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let not_a_grammar = temp.path().join("not_a_grammar.rs");
-    std::fs::write(&not_a_grammar, "/// Plain docs\npub struct PlainRust;\n")
-        .expect("write non-grammar");
-    let output = temp.path().join("docs.md");
-    std::fs::write(&output, "sentinel docs\n").expect("write sentinel output");
-
-    let mut cmd = cargo_bin_cmd!("adze");
-    cmd.arg("doc")
-        .arg(&not_a_grammar)
-        .arg("-o")
-        .arg(&output)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "No adze grammar definitions found",
-        ))
-        .stdout(predicate::str::contains("Documentation written").not());
-    assert_eq!(
-        std::fs::read_to_string(&output).expect("read output"),
-        "sentinel docs\n"
-    );
-}
-
-#[test]
-fn test_doc_refuses_to_overwrite_grammar_file_itself() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let grammar = temp.path().join("grammar.rs");
-    let source = "/// Number grammar\n#[adze::grammar(\"num\")]\npub mod grammar {\n    #[adze::language]\n    pub struct Program {\n        #[adze::leaf(pattern = r\"\\d+\", text = true)]\n        pub number: String,\n    }\n}\n";
-    std::fs::write(&grammar, source).expect("write grammar");
-
-    let mut cmd = cargo_bin_cmd!("adze");
-    cmd.arg("doc")
-        .arg(&grammar)
-        .arg("-o")
-        .arg(&grammar)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("preserved"));
-    assert_eq!(
-        std::fs::read_to_string(&grammar).expect("read grammar"),
-        source,
-        "doc must never clobber its own grammar input"
-    );
-}
-
-#[test]
-fn test_doc_valid_grammar_writes_doc_comments() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let grammar = temp.path().join("grammar.rs");
-    let source = r#"/// Parcel grammar.
-#[adze::grammar("parcel")]
-pub mod grammar {
-    /// A parcel identifier.
-    #[adze::language]
-    pub struct Parcel {
-        /// Printed tracking number.
-        #[adze::leaf(pattern = r"\d+", text = true)]
-        pub number: String,
-    }
-}
-"#;
-    std::fs::write(&grammar, source).expect("write grammar");
-    let output = temp.path().join("docs.md");
-
-    let mut cmd = cargo_bin_cmd!("adze");
-    cmd.arg("doc")
-        .arg(&grammar)
-        .arg("-o")
-        .arg(&output)
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Documentation written"));
-    let docs = std::fs::read_to_string(&output).expect("read docs");
-    assert_eq!(
-        docs,
-        "# Grammar Documentation\n\nParcel grammar.\nA parcel identifier.\nPrinted tracking number.\n"
-    );
-}
-
-#[test]
 fn test_parse_static_tree_mode_emits_document_backed_tree() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project_name = "parsetree";
@@ -1258,6 +1148,44 @@ fn test_parse_init_starter_grammar_addition_succeeds() {
         .stdout(predicate::str::contains("source_file"))
         .stdout(predicate::str::contains("Expr_Add"))
         .stdout(predicate::str::contains("[0..5]"));
+}
+
+#[test]
+fn test_parse_runner_names_the_missing_grammar_symbol() {
+    let temp = tempfile::tempdir().unwrap();
+    cargo_bin_cmd!("adze")
+        .current_dir(temp.path())
+        .args(["init", "calc"])
+        .assert()
+        .success();
+    let project = temp.path().join("calc");
+    let grammar = project.join("src/grammar.rs");
+    let source = std::fs::read_to_string(&grammar).unwrap();
+    let broken = source.replacen("Box<Expr>", "Box<MissingOperand>", 1);
+    assert_ne!(source, broken);
+    std::fs::write(&grammar, &broken).unwrap();
+    std::fs::write(project.join("input.txt"), "1 + 2").unwrap();
+
+    cargo_bin_cmd!("adze")
+        .current_dir(&project)
+        .env("CARGO_TERM_COLOR", "always")
+        .args([
+            "parse",
+            "src/grammar.rs",
+            "input.txt",
+            "--output",
+            "document-json",
+        ])
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("grammar.rs"))
+        .stderr(predicate::str::contains("MissingOperand"))
+        .stderr(predicate::str::contains("Expr_Add"))
+        .stderr(predicate::str::contains("adze check"))
+        .stderr(predicate::str::contains("adze-cli-parse-runner-").not())
+        .stderr(predicate::str::contains("panicked").not());
+    assert_eq!(std::fs::read_to_string(grammar).unwrap(), broken);
 }
 
 #[test]

@@ -35,7 +35,7 @@ impl StaticGrammar {
 
 fn single_top_level_grammar_module(grammar: &Path, content: &str) -> Result<String> {
     let file = syn::parse_file(content)
-        .map_err(|e| anyhow::anyhow!("Grammar syntax is invalid: {}: {}", grammar.display(), e))?;
+        .map_err(|e| crate::grammar_source::syntax_error(grammar, content, &e))?;
 
     let modules = file
         .items
@@ -51,7 +51,7 @@ fn single_top_level_grammar_module(grammar: &Path, content: &str) -> Result<Stri
     match modules.as_slice() {
         [module] => Ok(module.clone()),
         [] => anyhow::bail!(
-            "No top-level adze grammar module found in {}",
+            "No top-level adze grammar module found in {}. Pass the file that declares #[adze::grammar(...)], such as src/grammar.rs in a starter.",
             grammar.display()
         ),
         _ => anyhow::bail!(

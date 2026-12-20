@@ -304,7 +304,7 @@ fn main() {
     );
     let (mut inputs, generated) = StarterInputs::create(root.path(), source(), &project).unwrap();
     inputs.expect_effective(generated.as_bytes()).unwrap();
-    let results = run(&mut inputs, cargo.as_os_str(), &home, &target).unwrap();
+    let results = run(&mut inputs, cargo.as_os_str(), &home, &target, &[]).unwrap();
     assert_eq!(results.len(), 3);
     assert_eq!(
         results.iter().map(|r| r.exit_code).collect::<Vec<_>>(),
@@ -360,6 +360,7 @@ fn test_real_cargo_outside_checkout_builds_and_runs_fixture() {
         &cargo,
         &root.path().join("home"),
         &root.path().join("target"),
+        &[],
     )
     .unwrap_err();
     assert!(
@@ -454,6 +455,7 @@ fn failed_cargo_fixture(collision: bool) {
         &cargo,
         &root.path().join("home"),
         &root.path().join("target"),
+        &[],
     )
     .unwrap_err();
     assert!(
@@ -520,6 +522,7 @@ fn test_starter_inputs_on_spawn_failure_record_absence_without_overwrite() {
         cargo.as_os_str(),
         &root.path().join("home"),
         &root.path().join("target"),
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -615,6 +618,7 @@ fn test_starter_inputs_with_changed_preflight_manifest_refuse_launch_without_col
         OsStr::new("unused"),
         &root.path().join("home"),
         &root.path().join("target"),
+        &[],
     )
     .unwrap_err();
     assert!(
@@ -657,6 +661,7 @@ fn test_starter_inputs_with_failed_checkpoint_preserve_original_attempt_error() 
         root.path().join("missing-program").as_os_str(),
         &root.path().join("home"),
         &root.path().join("target"),
+        &[],
     )
     .unwrap_err();
     assert_eq!(
@@ -682,7 +687,14 @@ fn test_starter_with_existing_lock_drift_before_first_slot_skips_all_commands() 
     let (mut inputs, generated) = StarterInputs::create(root.path(), source(), &project).unwrap();
     inputs.expect_effective(generated.as_bytes()).unwrap();
     fs::write(&lock, "version=4\n[[package]]\nname='f'\nversion='0.1.0'\n").unwrap();
-    let err = run(&mut inputs, OsStr::new("unused"), root.path(), root.path()).unwrap_err();
+    let err = run(
+        &mut inputs,
+        OsStr::new("unused"),
+        root.path(),
+        root.path(),
+        &[],
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("before the first command"));
     let dir = root.path().join("starter-inputs");
     assert!(
@@ -740,6 +752,7 @@ fn drift_after_first_slot(filename: &str) {
         &cargo,
         &root.path().join("home"),
         &root.path().join("target"),
+        &[],
     )
     .unwrap_err();
     assert!(format!("{err:#}").contains("starter inputs changed after starter-cargo-test"));
@@ -786,6 +799,7 @@ fn test_starter_with_unexpected_preflight_lock_rejects_new_baseline() {
         OsStr::new("unneeded-program"),
         root.path(),
         root.path(),
+        &[],
     )
     .unwrap_err();
     assert!(
@@ -1085,6 +1099,101 @@ fn test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations() 
     assert_eq!(receipt["operations"][1]["exit_code"], 0);
     assert_eq!(receipt["whole_run_sha256"].as_str().unwrap().len(), 64);
     verify_whole_run_receipt(root.path(), "starter", &["op-binary", "op-text"], &obs).unwrap();
+}
+
+#[test]
+fn test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt() {
+    use crate::local_release_command::JournalSlice;
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("multi-journal");
+    fs::create_dir_all(project.join("examples")).unwrap();
+    fs::create_dir(project.join("src")).unwrap();
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname='proof-fixture'\nversion='0.0.0'\nedition='2024'\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("src/lib.rs"),
+        "#[test] fn test_bad_input_reports_diagnostics() {}\n#[test] fn test_generated_parser_respects_precedence() {}\n#[test] fn test_parse_document_exposes_recovered_document() {}",
+    )
+    .unwrap();
+    fs::write(
+        project.join("examples/parse.rs"),
+        r#"fn main() {
+        match std::env::args().nth(1).as_deref() {
+            Some("1 + 2 * 3") => println!("Add(Number(1), (), Mul(Number(2), (), Number(3)))"),
+            Some("1 + @") => {eprintln!("unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^"); std::process::exit(1);}
+            _ => panic!("wrong argument"),
+        }
+    }"#,
+    )
+    .unwrap();
+    // Prior install/init journals under the same provenance (starter) root,
+    // each with a non-UTF8 channel, as #1300's registry journey produces.
+    let install_root = root.path().join("install");
+    let init_root = root.path().join("init");
+    let mut prior_obs = Vec::new();
+    for (root_path, name) in [
+        (&install_root, "cargo-install-cli"),
+        (&init_root, "installed-cli-init"),
+    ] {
+        fs::create_dir_all(root_path).unwrap();
+        let mut journal = CommandJournal::create(root_path, source(), limits()).unwrap();
+        let base = child(
+            root_path,
+            "import sys; sys.stdout.buffer.write(bytes([255,0,97])); sys.exit(0)",
+            &[],
+        );
+        prior_obs.push(vec![
+            capture(&mut journal, named(root_path, &base, name)).unwrap(),
+        ]);
+    }
+    let install_names = ["cargo-install-cli"];
+    let init_names = ["installed-cli-init"];
+    let journals = [
+        JournalSlice {
+            name: "install",
+            root: &install_root,
+            ordered_names: &install_names,
+            observations: &prior_obs[0],
+        },
+        JournalSlice {
+            name: "init",
+            root: &init_root,
+            ordered_names: &init_names,
+            observations: &prior_obs[1],
+        },
+    ];
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let (mut inputs, generated) = StarterInputs::create(root.path(), source(), &project).unwrap();
+    inputs.expect_effective(generated.as_bytes()).unwrap();
+    let commands = run(
+        &mut inputs,
+        &cargo,
+        &root.path().join("home"),
+        &root.path().join("target"),
+        &journals,
+    )
+    .unwrap();
+    assert_eq!(commands.len(), 3);
+    // Exactly one receipt, at the provenance/starter root, binding all five
+    // operations in journey order; no per-journal receipts.
+    assert!(!install_root.join("whole-run-receipt.json").exists());
+    assert!(!init_root.join("whole-run-receipt.json").exists());
+    let receipt = json(&root.path().join("whole-run-receipt.json"));
+    assert_eq!(receipt["operation_count"], 5);
+    assert_eq!(receipt["package_first_qualified"], false);
+    let labels: Vec<&str> = receipt["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["journal"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["install", "init", "starter", "starter", "starter"]);
+    assert_eq!(receipt["operations"][0]["name"], "cargo-install-cli");
+    assert_eq!(receipt["operations"][0]["stdout"]["utf8"], false);
+    assert_eq!(receipt["operations"][1]["name"], "installed-cli-init");
 }
 
 #[test]
