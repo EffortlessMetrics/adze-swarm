@@ -43,6 +43,12 @@ PRODUCT_PASS = {
     "DETECT_RESULT": "success",
     "RUN_STABLE": "true",
     "RUN_UPGRADE": "false",
+    "PRODUCT_LANE": "stable",
+    "LINUX_UPGRADE": "skipped",
+    "WINDOWS_UPGRADE": "skipped",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "LINUX_UPGRADE_ATTEMPT": "",
+    "WINDOWS_UPGRADE_ATTEMPT": "",
     "DETECT_REASON": "stable_surface:runtime/lib.rs",
     "STABLE_RESULT": "success",
     "WINDOWS_RESULT": "success",
@@ -176,6 +182,35 @@ class FailRows(unittest.TestCase):
         self.assertEqual(1, product(RUN_UPGRADE="true", WINDOWS_RESULT="skipped"))
         self.assertEqual(1, product(RUN_UPGRADE="true", STABLE_RESULT="failure"))
 
+    def test_requested_upgrade_requires_both_native_steps_and_jobs(self) -> None:
+        requested = {
+            "EVENT_NAME": "workflow_dispatch", "PRODUCT_LANE": "stable-with-upgrade",
+            "RUN_UPGRADE": "true", "LINUX_UPGRADE": "success", "WINDOWS_UPGRADE": "success",
+            "GITHUB_RUN_ATTEMPT": "2", "LINUX_UPGRADE_ATTEMPT": "2", "WINDOWS_UPGRADE_ATTEMPT": "2",
+        }
+        self.assertEqual(0, product(**requested))
+        unsuccessful = ("skipped", "failure", "cancelled", "")
+        for key, values in (
+            ("PRODUCT_LANE", ("stable", "all", "", "unknown")),
+            ("EVENT_NAME", ("pull_request", "schedule")),
+            ("RUN_STABLE", ("false", "")),
+            ("RUN_UPGRADE", ("false", "")),
+            ("LINUX_UPGRADE", unsuccessful),
+            ("WINDOWS_UPGRADE", unsuccessful),
+            ("GITHUB_RUN_ATTEMPT", ("", "1")),
+            ("LINUX_UPGRADE_ATTEMPT", ("", "1")),
+            ("WINDOWS_UPGRADE_ATTEMPT", ("", "1")),
+            ("STABLE_RESULT", unsuccessful),
+            ("WINDOWS_RESULT", unsuccessful),
+        ):
+            for value in values:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(1, product(**{**requested, key: value}))
+        for lane in ("stable", "all"):
+            self.assertEqual(0, product(EVENT_NAME="workflow_dispatch", PRODUCT_LANE=lane))
+        for lane in ("", "unknown"):
+            self.assertEqual(1, product(EVENT_NAME="workflow_dispatch", PRODUCT_LANE=lane))
+
     def test_selected_windows_proof_missing_skipped_cancelled_failed_or_malformed(self) -> None:
         for event in ("merge_group", "workflow_dispatch", "schedule"):
             for bad in ("", "skipped", "cancelled", "failure", "succ", "Success", "success ", "success\n"):
@@ -295,7 +330,7 @@ class WorkflowWiring(unittest.TestCase):
         return rest if match is None else rest[: match.start() + 5]
 
     def _product_path_selection(
-        self, path: str, *, event: str = "merge_group", change: str = "modify"
+        self, path: str, *, event: str = "merge_group", change: str = "modify", lane: str = ""
     ) -> dict[str, str]:
         """Execute the workflow's actual detector over one real Git change."""
         import tempfile
@@ -331,7 +366,7 @@ class WorkflowWiring(unittest.TestCase):
             output = Path(directory) / "outputs"
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", detector], cwd=repo,
-                env={**env, "EVENT_NAME": event,
+                env={**env, "EVENT_NAME": event, "PRODUCT_LANE": lane,
                      "MERGE_GROUP_BASE_SHA": base if event == "merge_group" else "unused-base",
                      "MERGE_GROUP_HEAD_SHA": head if event == "merge_group" else "unused-head",
                      "PR_BASE_SHA": base if event == "pull_request" else "unused-base",
@@ -369,6 +404,36 @@ class WorkflowWiring(unittest.TestCase):
         for event in ("workflow_dispatch", "schedule", "merge_group"):
             other = self._product_path_selection("docs/unrelated.md", event=event)
             self.assertEqual("false", other["run_upgrade"])
+
+    def test_manual_upgrade_selects_the_existing_native_steps_only_on_request(self) -> None:
+        selection = "stable-with-upgrade"
+        for event, lane, expected in (
+            ("workflow_dispatch", selection, "true"),
+            ("workflow_dispatch", "stable", "false"),
+            ("workflow_dispatch", "all", "false"),
+            ("schedule", selection, "false"),
+            ("merge_group", selection, "false"),
+            ("pull_request", selection, "false"),
+        ):
+            with self.subTest(event=event, lane=lane):
+                result = self._product_path_selection("docs/unrelated.md", event=event, lane=lane)
+                self.assertEqual(expected, result["run_upgrade"])
+                if event in ("workflow_dispatch", "schedule"):
+                    self.assertEqual("true", result["run_stable"])
+
+        path = ".github/workflows/product-proof.yml"
+        dispatch = (ROOT / path).read_text(encoding="utf-8").split("  schedule:", 1)[0]
+        self.assertIn("default: stable\n", dispatch)
+        self.assertIn("          - stable-with-upgrade\n", dispatch)
+        aggregate = self._job_block(path, "product-proof-result")
+        for block in (self._job_block(path, "detect-stable-product-paths"), aggregate):
+            self.assertIn("PRODUCT_LANE: ${{ inputs.lane }}", block)
+        for os_name, job in (("LINUX", "ci-product-stable"), ("WINDOWS", "ci-product-windows")):
+            native = self._job_block(path, job)
+            self.assertIn("upgrade_result: ${{ steps.upgrade.outcome }}", native)
+            self.assertIn("upgrade_attempt: ${{ github.run_attempt }}", native)
+            self.assertIn(os_name + "_UPGRADE_ATTEMPT: ${{ needs." + job + ".outputs.upgrade_attempt }}", aggregate)
+            self.assertIn(os_name + "_UPGRADE: ${{ needs." + job + ".outputs.upgrade_result }}", aggregate)
 
     def test_preserved_upgrade_runs_same_fixture_on_both_hosts(self) -> None:
         import re
