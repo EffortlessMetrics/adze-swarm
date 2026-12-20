@@ -112,6 +112,7 @@ fn long_numeric_token_does_not_panic_or_default() {
         ])
         .current_dir(project)
         .env("CARGO_TARGET_DIR", project.join("target"))
+        .env("CARGO_BUILD_BUILD_DIR", project.join("target"))
         .output()
         .expect("run downstream conversion tests");
     assert!(
