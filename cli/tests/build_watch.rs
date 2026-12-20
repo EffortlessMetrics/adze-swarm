@@ -47,7 +47,16 @@ impl Watching {
     }
 }
 
-fn exercise_watch(target: &str, extra: &[&str], out: &str, local_temp: bool) {
+enum Layout {
+    Default,
+    TempInSource,
+    #[cfg(unix)]
+    LinkedTemp,
+    #[cfg(unix)]
+    LinkedOutput,
+}
+
+fn exercise_watch(target: &str, extra: &[&str], out: &str, layout: Layout) {
     let temp = tempfile::tempdir().unwrap();
     cargo_bin_cmd!("adze")
         .current_dir(temp.path())
@@ -74,11 +83,35 @@ fn exercise_watch(target: &str, extra: &[&str], out: &str, local_temp: bool) {
     let log = temp.path().join("watch.log");
     let stdout = fs::File::create(&log).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_adze"));
-    if local_temp {
-        // Use the source directory itself. The real user module below it
-        // still has to trigger rebuilds between quiet periods.
+    let scratch = match layout {
+        Layout::Default => None,
+        // Edits in the same directory as the private build must still work.
+        Layout::TempInSource => Some(project.join("src")),
+        #[cfg(unix)]
+        Layout::LinkedTemp => {
+            let link = project.join("tmp-local");
+            fs::create_dir(temp.path().join("external-temp")).unwrap();
+            std::os::unix::fs::symlink("../external-temp", &link).unwrap();
+            Some(link)
+        }
+        #[cfg(unix)]
+        Layout::LinkedOutput => {
+            // An output outside the tree can install a parser inside it.
+            // Cover the partial write and repair as well as the initial build.
+            let output = project.join(out);
+            fs::create_dir_all(&output).unwrap();
+            let actual = project.join("saved-parsers");
+            fs::create_dir(&actual).unwrap();
+            for grammar in ["calc", "partial", "repaired"] {
+                std::os::unix::fs::symlink(&actual, output.join(format!("grammar_{grammar}")))
+                    .unwrap();
+            }
+            None
+        }
+    };
+    if let Some(scratch) = scratch {
         for key in ["TMPDIR", "TEMP", "TMP"] {
-            cmd.env(key, project.join("src"));
+            cmd.env(key, &scratch);
         }
     }
     let mut watch = Watching(
@@ -140,20 +173,24 @@ fn exercise_watch(target: &str, extra: &[&str], out: &str, local_temp: bool) {
 
 #[test]
 fn test_watch_project_with_output_beside_source() {
-    exercise_watch(".", &["--output", "src"], "src", false);
+    exercise_watch(".", &["--output", "src"], "src", Layout::Default);
+    #[cfg(unix)]
+    exercise_watch(".", &["--output", "../out"], "../out", Layout::LinkedOutput);
 }
 
 #[test]
 fn test_watch_file_with_default_output() {
-    exercise_watch("src/grammar.rs", &[], "target/adze-build", false);
+    exercise_watch("src/grammar.rs", &[], "target/adze-build", Layout::Default);
 }
 
 #[test]
 fn test_watch_explicit_crate_root_sees_sibling_grammar() {
-    exercise_watch("src/lib.rs", &[], "target/adze-build", false);
+    exercise_watch("src/lib.rs", &[], "target/adze-build", Layout::Default);
 }
 
 #[test]
 fn test_watch_staging_inside_project_does_not_trigger_rebuilds() {
-    exercise_watch(".", &["--output", "src"], "src", true);
+    exercise_watch(".", &["--output", "src"], "src", Layout::TempInSource);
+    #[cfg(unix)]
+    exercise_watch(".", &["--output", "src"], "src", Layout::LinkedTemp);
 }
