@@ -181,6 +181,30 @@ To reproduce the original mix-up, keep the first directory intact and
 truncate **only** the copied log. Validation of the copy must fail with a
 SHA-256 mismatch. The original must still pass.
 
+### List package-wide tests with less disk space
+
+A normal enumeration keeps Cargo's cached builds. If those builds fill
+your disk, give the test an existing directory on a volume with room for
+one group. It compiles each [group](#run-package-wide-support-checks) in
+its own temporary subdirectory and removes it before starting the next.
+You trade a warm cache for lower peak storage. The outer Cargo invocation
+still uses its usual target and build directories.
+
+```bash
+(
+  set -eu
+  ADZE_ENUMERATION_BUILD_ROOT=$(mktemp -d)
+  export ADZE_ENUMERATION_BUILD_ROOT
+  cargo test --locked -p xtask --test package_wide_enumeration -- \
+    --exact test_package_wide_rows_enumerate_at_least_one_test --nocapture
+  rmdir "$ADZE_ENUMERATION_BUILD_ROOT"
+)
+```
+
+Expect one passing harness test and 30 `ENUMERATED` lines with nonzero
+counts. This only lists tests. Use the workflow or the commands below to
+run them and check the saved results.
+
 ### Run package-wide support checks
 
 For the package-wide commands in [Support tiers](../status/SUPPORT_TIERS.md),

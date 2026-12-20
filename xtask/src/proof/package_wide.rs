@@ -17,7 +17,8 @@ use crate::executed_proof::{ProofReceipt, fnv_digest, proof_process, tokenize};
 mod ledger;
 use ledger::PACKAGE_WIDE_LEDGER_ROWS as ROWS;
 
-const GROUPS: &[(&str, &[usize])] = &[
+/// Shared by executed proof and the optional grouped listing in xtask tests.
+pub const GROUPS: &[(&str, &[usize])] = &[
     ("basics", &[0, 1, 2, 3]),
     (
         "cli",
