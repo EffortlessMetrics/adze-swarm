@@ -94,9 +94,22 @@ endings. For a new required pair, add its stem to `LANGUAGES`
 in [the checker](references.py) so removing both files will also be detected.
 This checks file consistency. Run the Rust tests to compare parser output.
 
-The [manual workflow](../.github/workflows/golden-tests.yml) checks the saved
-pairs for Python and JavaScript, then runs each language with update mode
-unset. Missing expectations need review and repair in the checkout.
+### Run both languages on GitHub
+
+With Actions write access, open [Golden-Master Tests](https://github.com/EffortlessMetrics/adze-swarm/actions/workflows/golden-tests.yml),
+choose **Run workflow** and select the branch to check. Verify the commit on
+the run page. The [workflow](../.github/workflows/golden-tests.yml) checks
+the saved pairs for Python and JavaScript on separate Ubuntu runners, then
+runs each language with update mode unset. A failure on one host leaves
+the other job running. On a mismatch, download the failing job’s
+`golden-test-failures-*` artifact to compare the actual tree or node-type
+JSON with its expectation. Repair missing expectations in a checkout.
+
+Read the fixture inventory for each successful job. **Parsed with a saved
+digest** means that the parser accepted the input and a digest file exists.
+The individual golden tests check the output. A passing job can still list
+parse failures. Search for `GOLDEN DISPOSITION` in the log for the affected
+filenames. These checks do not establish equivalence with an upstream parser.
 
 ### Inspect upstream output separately
 
