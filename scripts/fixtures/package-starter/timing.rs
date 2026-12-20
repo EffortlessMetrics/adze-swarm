@@ -7,6 +7,7 @@ use std::time::Instant;
 fn main() {
     let input = "9 - 2";
     let expected = Expr::Sub(Box::new(Expr::Number(9)), (), Box::new(Expr::Number(2)));
+    assert!(grammar::parse("9 ~ 2").is_err(), "unexpected alias");
     for _ in 0..3 {
         assert_eq!(grammar::parse(input).expect("warmup failed"), expected);
     }

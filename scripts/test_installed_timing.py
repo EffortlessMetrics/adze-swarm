@@ -23,9 +23,10 @@ class TimingTests(unittest.TestCase):
         self.binary = self.target / "examples" / ("parse.exe" if os.name == "nt" else "parse")
         self.binary.parent.mkdir(parents=True)
         self.binary.write_bytes(b"original")
-        self.library = self.target / "deps/libcalc.rlib"
+        self.library = self.target / "deps/libcalc-a52.rlib"
         self.library.parent.mkdir()
         self.library.write_bytes(b"initial")
+        (self.target / "deps/libdep.rlib").write_bytes(b"dependency")
         self.log = [
             self.artifact("dep", "lib", self.target / "deps/libdep.rlib"),
             self.artifact("calc", "lib", self.library),
@@ -34,11 +35,13 @@ class TimingTests(unittest.TestCase):
         ]
 
     def artifact(self, name, kind, product):
+        source = self.project / ("src/lib.rs" if kind == "lib" else f"examples/{name}.rs")
         return {"reason": "compiler-artifact", "fresh": False,
                 "manifest_path": str(self.project / ("other" if name == "dep" else ".") / "Cargo.toml"),
                 "features": ["default", "pure-rust"],
-                "target": {"name": name, "kind": [kind]},
-                "profile": {"opt_level": "0", "debug_assertions": True, "test": False},
+                "target": {"name": name, "kind": [kind], "src_path": str(source)},
+                "profile": {"opt_level": "0", "debuginfo": 0, "debug_assertions": True,
+                            "overflow_checks": True, "test": False},
                 "filenames": [str(product)], "executable": str(product) if kind == "example" else None}
 
     def report(self, log, phase="cold", previous=None):
@@ -71,8 +74,34 @@ class TimingTests(unittest.TestCase):
         edited = copy.deepcopy(self.log)
         edited[0]["fresh"] = True
         self.binary.write_bytes(b"extended")
+        self.library.write_bytes(b"extended library")
         third = self.report(edited, "edited", second)
         self.assertEqual((3, 1), (third["artifacts"], third["fresh"]))
+
+    def test_probe_must_build_the_right_example_with_the_edited_library(self):
+        previous = self.report(self.log)
+        probe = copy.deepcopy(self.log)
+        probe[0]["fresh"] = probe[1]["fresh"] = True
+        binary = self.binary.with_name("timing" + self.binary.suffix)
+        binary.write_bytes(b"timed")
+        probe[2] = self.artifact("timing", "example", binary)
+
+        def check(log):
+            stdout = b"\n".join(json.dumps(obj).encode() for obj in log)
+            actual, _ = proof["build_report"](stdout, self.project, "probe", previous)
+            self.assertEqual(binary, actual)
+
+        check(probe)
+        with self.assertRaises(ValueError):
+            check(probe[1:])
+        for index in (1, 2):
+            changed = copy.deepcopy(probe)
+            changed[index]["target"]["src_path"] = str(self.project / "examples/parse.rs")
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                check(changed)
+        self.library.write_bytes(b"other lib")
+        with self.assertRaises(ValueError):
+            check(probe)
 
     def test_no_partial_or_malformed_builds(self):
         for log in ([], self.log[:-1], self.log[1:3] + self.log[-1:] * 2, self.log[::-1],
@@ -91,6 +120,35 @@ class TimingTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.report(log)
 
+    def test_reject_profile_overrides_in_any_artifact(self):
+        for key, value in (("debuginfo", 2), ("debuginfo", False), ("opt_level", "3"),
+                           ("debug_assertions", False), ("overflow_checks", False), ("test", True)):
+            for index in range(3):
+                log = copy.deepcopy(self.log)
+                log[index]["profile"][key] = value
+                with self.subTest(index=index, key=key, value=value), self.assertRaisesRegex(ValueError, "profile"):
+                    self.report(log)
+
+    def test_bind_library_to_target_and_require_real_products(self):
+        cold = self.report(self.log)
+        warm = copy.deepcopy(self.log)
+        for item in warm[:-1]:
+            item["fresh"] = True
+        wrong = copy.deepcopy(warm)
+        wrong[0]["filenames"], wrong[1]["filenames"] = warm[1]["filenames"], warm[0]["filenames"]
+        with self.assertRaises(ValueError):
+            self.report(wrong, "warm", cold)
+        changed = copy.deepcopy(warm)
+        changed[0]["target"]["name"] = "unrelated"
+        with self.assertRaises(ValueError):
+            self.report(changed, "warm", cold)
+        self.library.write_bytes(b"replacement")
+        with self.assertRaises(ValueError):
+            self.report(warm, "warm", cold)
+        self.library.unlink()
+        with self.assertRaises(ValueError):
+            self.report(warm, "warm", cold)
+
     def test_changed_or_stale_output_fails(self):
         cold = self.report(self.log)
         warm = copy.deepcopy(self.log)
@@ -106,6 +164,9 @@ class TimingTests(unittest.TestCase):
         self.binary.write_bytes(b"changed")
         with self.assertRaises(ValueError):
             self.report(warm, "warm", cold)
+        with self.assertRaises(ValueError):
+            self.report(self.log, "edited", cold)
+        self.library.write_bytes(b"new library")
         for index in (1, 2):
             edited = copy.deepcopy(self.log)
             edited[index]["fresh"] = True

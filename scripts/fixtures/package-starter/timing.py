@@ -23,7 +23,7 @@ def digest(data):
 
 
 def build_report(stdout, project, phase, previous):
-    """Bind Cargo's freshness observations to the executable we actually run."""
+    """Bind each freshness observation to the sources and outputs of that build."""
     messages = [json.loads(line) for line in stdout.splitlines()]
     require(messages and messages[-1]["reason"] == "build-finished" and messages[-1]["success"] is True
             and all(m["reason"] != "build-finished" for m in messages[:-1]), f"{phase}: incomplete build")
@@ -32,46 +32,63 @@ def build_report(stdout, project, phase, previous):
     target = project / "target"
     binary = target / "debug/examples" / (example + (".exe" if os.name == "nt" else ""))
     products = set()
+    inventory = []
     selected = {}
     for item in artifacts:
         paths = [Path(name) for name in item["filenames"]]
         require(type(item["fresh"]) is bool and paths and len(set(paths)) == len(paths)
-                and all(p.is_relative_to(target) and ".." not in p.parts for p in paths)
-                and products.isdisjoint(paths), f"{phase}: malformed or repeated artifact")
+                and products.isdisjoint(paths) and all(
+                    p.is_relative_to(target) and p.is_file() and p.resolve() == p for p in paths),
+                f"{phase}: missing, redirected or repeated artifact")
         products.update(paths)
-        if Path(item["manifest_path"]) != project / "Cargo.toml":
-            continue
+        # Package-specific profile settings in an ancestor can override Cargo's environment.
+        profile = item["profile"]
+        require(profile["opt_level"] == "0" and type(profile["debuginfo"]) is int
+                and profile["debuginfo"] == 0 and profile["debug_assertions"] is True
+                and profile["overflow_checks"] is True and profile["test"] is False,
+                f"{phase}: unexpected dev profile for {item['target']['name']}")
         kind = item["target"]["kind"]
-        if kind == ["custom-build"]:
+        if kind != ["example"]:
+            # Cargo may reorder messages. Keep every source, package, setting and product
+            # together, including for the extra example that reuses the edited library.
+            stable = {k: v for k, v in item.items() if k != "fresh"}
+            inventory.append(json.dumps(stable, sort_keys=True))
+        if Path(item["manifest_path"]) != project / "Cargo.toml" or kind == ["custom-build"]:
+            require(kind != ["example"], f"{phase}: foreign example")
             continue
         name = item["target"]["name"]
-        profile = item["profile"]
-        require(name not in selected and (name, kind) in (("calc", ["lib"]), (example, ["example"]))
-                and item["features"] == ["default", "pure-rust"] and profile["opt_level"] == "0"
-                and profile["debug_assertions"] is True and profile["test"] is False,
-                f"{phase}: unexpected starter target or profile")
-        if name == example:
-            require(item["executable"] and Path(item["executable"]) == binary and binary in paths
-                    and binary.is_file() and binary.resolve() == binary,
+        source = Path(item["target"]["src_path"])
+        require(name not in selected and item["features"] == ["default", "pure-rust"],
+                f"{phase}: unexpected starter features or repeated target")
+        if kind == ["lib"]:
+            libs = [p for p in paths if p.parent == target / "debug/deps"
+                    and re.fullmatch(r"libcalc-[0-9a-f]+\.rlib", p.name)]
+            require(name == "calc" and source == project / "src/lib.rs" and len(libs) == 1,
+                    f"{phase}: expected the generated calc library")
+            library = digest(libs[0].read_bytes())
+        else:
+            require(kind == ["example"] and name == example and source == project / f"examples/{example}.rs"
+                    and item["executable"] and Path(item["executable"]) == binary and binary in paths,
                     f"{phase}: expected the built {example} example")
         selected[name] = item["fresh"]
 
     require(selected == {"calc": phase in ("warm", "probe"), example: phase == "warm"},
             f"{phase}: wrong starter artifacts or freshness")
     fresh = sum(item["fresh"] for item in artifacts)
-    inventory = digest(json.dumps(sorted(p.relative_to(target).as_posix() for p in products)).encode())
+    inventory_hash = digest(json.dumps(sorted(inventory)).encode())
     image = digest(binary.read_bytes())
     if phase == "cold":
         require(fresh == 0, "cold: reused a previous build")
-    if phase in ("warm", "edited"):
-        require(inventory == previous["inventory_sha256"] and len(artifacts) == previous["artifacts"],
-                f"{phase}: build inventory changed")
+    else:
+        require(inventory_hash == previous["inventory_sha256"], f"{phase}: build inventory changed")
+        require((library != previous["library_sha256"]) == (phase == "edited"),
+                f"{phase}: unexpected library reuse or replacement")
+        require((image == previous["binary_sha256"]) == (phase == "warm"),
+                f"{phase}: unexpected executable reuse or replacement")
         if phase == "warm":
-            require(fresh == len(artifacts) and image == previous["binary_sha256"],
-                    "warm: expected a complete cache hit and identical example")
-        else:
-            require(image != previous["binary_sha256"], "edited: still running the original example")
-    return binary, dict(artifacts=len(artifacts), fresh=fresh, inventory_sha256=inventory, binary_sha256=image)
+            require(fresh == len(artifacts), "warm: expected a complete cache hit")
+    return binary, dict(artifacts=len(artifacts), fresh=fresh, inventory_sha256=inventory_hash,
+                        binary_sha256=image, library_sha256=library)
 
 
 def parse_samples(stdout, stderr):
@@ -142,6 +159,10 @@ def exercise(out, starter, extension, files, run, expected_parse, precedence, su
                 output, errors = command(f"{label}-{case}", [str(binary), source],
                                          status=1 if result is None else 0, cwd=project)
                 expected_parse(source, output, errors, result)
+            if phase == "edited":
+                # The later repair in the functional rehearsal accepts this alias.
+                output, errors = command(f"{label}-alias", [str(binary), "9 ~ 2"], status=1, cwd=project)
+                expected_parse("9 ~ 2", output, errors, None)
         require(digest(binary.read_bytes()) == report["binary_sha256"], f"{phase}: executable changed")
     return dict(commands=journal, environment=environment(), profile="dev", features=["default", "pure-rust"],
                 jobs=1, incremental=False, debug=0, starter={k.as_posix(): digest(v) for k, v in starter.items()},

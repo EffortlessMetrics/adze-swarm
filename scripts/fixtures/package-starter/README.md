@@ -152,8 +152,8 @@ python3 scripts/check-installed-starter.py \
     --measure-starter developer-workstation --output "$base/trial-1"
 ```
 
-Use a fresh output path for each repeat. Keep the three or more trial
-directories, including failed attempts. A successful run adds `timing` to
+Use a fresh output path for each repeat. Run at least three trials and keep
+the directories, including failed attempts. A successful run adds `timing` to
 `rehearsal.json` alongside the source commit, package hashes and exact Rust
 and Cargo versions. Inspect each `timing-*/command.json` and the captured
 streams to reproduce a result. The hosted starter check leaves timing off.
@@ -161,7 +161,9 @@ streams to reproduce a result. The hosted starter check leaves timing off.
 After the functional checks, the script copies the generated files and
 lockfile as they were before the edits. It builds the `parse` example three
 times with one job, the dev profile, default features, debug info disabled
-and incremental compilation off. Each `timing.builds` entry records one
+and incremental compilation off. The check rejects profile overrides in
+any package and compares the library, dependency records and executable
+across builds. Each `timing.builds` entry records one
 wall-clock duration in nanoseconds, measured from launching Cargo through
 its exit. The install, lockfile resolution, test runs, hashing and parser
 checks are outside that interval.
@@ -172,9 +174,10 @@ checks are outside that interval.
 | `warm` | Reuse every artifact and run the identical executable. Both builds must reject `9 - 2` with the original diagnostics. |
 | `edited` | Change only `src/grammar.rs` to add subtraction. Rebuild the library and example in place. The new executable must return `Sub(Number(9), (), Number(2))`. |
 
-Every executable must still parse `1 + 2 * 3` with multiplication first.
-After the builds, a separate [Rust example](timing.rs) checks the exact
-subtraction tree on three warmups and 30 timed parses in one process.
+Every build of the example must still parse `1 + 2 * 3` with multiplication first.
+Both the edited example and the [timing helper](timing.rs) must reject
+`9 ~ 2` to distinguish this edit from the later repair. The helper checks
+the exact subtraction tree on three warmups and 30 timed parses in one process.
 `timing.repeated_parse` records the raw samples, median and sample standard
 deviation in nanoseconds. Timing covers the typed parse and construction
 of its result. It excludes program startup, checking the value, dropping
