@@ -30,11 +30,14 @@ to select Rust files changed since the merge base. These options only narrow
 the debug-block scan. A failed Git query for either scope stops the check.
 With neither option, if `git ls-files` exits unsuccessfully, the checks warn
 and scan the working tree for bare `no_mangle` attributes and `runtime/src`
-for debug blocks. A non-UTF-8 filename in a Git listing stops either scan.
+for debug blocks. Both scans select Rust files even if Git normally treats
+wildcards literally. A non-UTF-8 Rust filename stops the scan.
 
-With `--fix`, Cargo formats the workspace and the scan repairs the working
-copies of the selected files. Review and stage your changes, then recheck
-the index without `--fix`.
+With `--fix`, the debug-block check repairs the working copies of the
+selected files, then Cargo formats the workspace. Resolve index conflicts
+before using `--changed-only`. The repair refuses symbolic links and files
+under linked directories. Review and stage your changes, then recheck the
+index without `--fix`.
 
 Run `just check-dev-tools` to test the helper and these instructions.
 On POSIX, `make lint-fast` runs `cargo xtask lint --fast --changed-only`.

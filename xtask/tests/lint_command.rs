@@ -233,3 +233,112 @@ fn explicit_git_scope_cannot_fall_back_to_other_files() {
         }
     }
 }
+
+#[test]
+fn nested_changes_and_repairs_keep_the_requested_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("empty-config"), "").unwrap();
+    let git = |args: &[&str]| {
+        let output = isolated("git", root)
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+            .args(["-c", "user.name=Lint"])
+            .args(["-c", "user.email=lint@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let check = |args: &[&str], mode: &str| {
+        isolated(env!("CARGO_BIN_EXE_xtask"), root)
+            .env(mode, "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    git(&["init", "--quiet", "--template="]);
+    fs::create_dir(root.join("src")).unwrap();
+    let file = "src/nested.rs";
+    let path = root.join(file);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("original", &path).unwrap();
+    #[cfg(not(unix))]
+    fs::write(&path, "// before\n").unwrap();
+    git(&["add", "-f", "--", file]);
+    git(&["commit", "-qm", "baseline"]);
+
+    fs::remove_file(&path).unwrap();
+    let bad = concat!("#[", "no_mangle]\n// eprintln!(\n// incomplete\n");
+    fs::write(&path, bad).unwrap();
+    git(&["add", "-f", "--", file]);
+    #[cfg(unix)]
+    {
+        let changed = git(&["diff", "--cached", "--name-only", "--diff-filter=T"]);
+        assert_eq!(changed.trim(), file);
+    }
+
+    let modes = [
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+    ];
+    let expect_violation = |args: &[&str]| {
+        for mode in modes {
+            let out = check(args, mode);
+            assert!(!out.status.success(), "{mode}: {out:?}");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("nested.rs:"));
+        }
+    };
+    expect_violation(&["check-debug-blocks", "--changed-only"]);
+    expect_violation(&["check-no-mangle"]);
+    git(&["commit", "-qm", "replace file"]);
+    expect_violation(&["check-debug-blocks", "--since", "HEAD^"]);
+
+    // Create an unmerged entry with no stage zero. Neither reading nor
+    // repairing the working copy can answer this staged query.
+    let hash = git(&["rev-parse", "HEAD:src/nested.rs"]);
+    let info = root.join("index-info");
+    fs::write(&info, format!("100644 {} 2\tconflict.rs\n", hash.trim())).unwrap();
+    let staged = isolated("git", root)
+        .args(["update-index", "--index-info"])
+        .stdin(fs::File::open(info).unwrap())
+        .output()
+        .unwrap();
+    assert!(staged.status.success(), "{staged:?}");
+    fs::write(root.join("conflict.rs"), "// fine\n").unwrap();
+    for fix in [false, true] {
+        let mut args = vec!["check-debug-blocks", "--changed-only"];
+        if fix {
+            args.push("--fix");
+        }
+        let out = check(&args, modes[0]);
+        assert!(!out.status.success(), "{out:?}");
+        let reason = String::from_utf8_lossy(&out.stderr);
+        assert!(reason.contains("read staged conflict.rs"), "{reason}");
+    }
+
+    let bytes = b"\xff\n// eprintln!(\n";
+    fs::write(root.join("bytes.rs"), bytes).unwrap();
+    let out = check(&["check-debug-blocks", "--fix", "bytes.rs"], modes[0]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(fs::read(root.join("bytes.rs")).unwrap(), bytes.as_slice());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("external.rs");
+        fs::write(&target, bad).unwrap();
+        symlink(&target, root.join("link.rs")).unwrap();
+        symlink(outside.path(), root.join("alias")).unwrap();
+        for name in ["link.rs", "alias/external.rs"] {
+            let out = check(&["check-debug-blocks", "--fix", name], modes[0]);
+            assert!(!out.status.success(), "{out:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("symlink"));
+            assert_eq!(fs::read_to_string(&target).unwrap(), bad);
+        }
+    }
+}

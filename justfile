@@ -38,7 +38,7 @@ check-fast:
 check-dev-tools:
     python3 scripts/test_review_guidance.py -v
     python3 scripts/run-required-test.py --label "xtask package preview" --expected-tests 1 -- cargo test --locked -p xtask --test cli_entrypoint_1098
-    python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 2 -- cargo test --locked -p xtask --test lint_command
+    python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 3 -- cargo test --locked -p xtask --test lint_command
 
 # Run pre-commit checks
 pre:

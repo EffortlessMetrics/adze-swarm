@@ -24,6 +24,24 @@ pub fn run(options: DebugBlockOptions) -> Result<()> {
     let files = discover_files(&options)?;
 
     if options.fix {
+        // A repair writes the working copy. Validate the entire selection
+        // first, including stage zero for unresolved or explicitly named paths.
+        for path in &files {
+            if options.changed_only {
+                read_index(path).with_context(|| format!("read staged {}", path.display()))?;
+            }
+            if let Some(link) = path.ancestors().find(|part| part.is_symlink()) {
+                bail!("refusing to repair through symlink {}", link.display());
+            }
+            if !path.try_exists()? {
+                if options.changed_only {
+                    bail!("no working copy to repair for {}", path.display());
+                }
+            } else if !path.is_file() {
+                bail!("expected a regular file for {}", path.display());
+            }
+        }
+
         let mut changed_any = false;
         for path in &files {
             if path.exists() && fix_file(path)? {
@@ -77,9 +95,8 @@ fn discover_files(options: &DebugBlockOptions) -> Result<Vec<PathBuf>> {
             "-z",
             "--relative",
             "--cached",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRTU",
             "--",
-            "*.rs",
         ])
     } else if let Some(since) = &options.since {
         if since.is_empty() || since.starts_with('-') {
@@ -90,19 +107,16 @@ fn discover_files(options: &DebugBlockOptions) -> Result<Vec<PathBuf>> {
             "--name-only",
             "-z",
             "--relative",
+            "--diff-filter=ACMRTU",
             &format!("{since}...HEAD"),
             "--",
-            "*.rs",
         ])
     } else {
-        git_output(&["ls-files", "-z", "--", "*.rs"])
+        git_output(&["ls-files", "-z", "--"])
     };
 
     match output {
-        Ok(bytes) => {
-            let paths = String::from_utf8(bytes).context("non-UTF-8 Git filename")?;
-            Ok(paths.split_terminator('\0').map(PathBuf::from).collect())
-        }
+        Ok(bytes) => crate::lint::rust_paths(&bytes),
         // A failed scoped query cannot be answered by scanning runtime/src.
         Err(error) if options.changed_only || options.since.is_some() => Err(error),
         Err(error) => {
@@ -122,7 +136,7 @@ fn collect_runtime_rs(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        if entry.file_type()?.is_dir() {
             collect_runtime_rs(&path, files)?;
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             files.push(path);
@@ -207,7 +221,7 @@ fn find_violations_in_text(path: &Path, text: &str) -> Vec<Violation> {
 }
 
 pub fn fix_file(path: &Path) -> Result<bool> {
-    let text = read_worktree_lossy(path)?;
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut i = 0;
