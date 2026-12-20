@@ -4,6 +4,9 @@
 `adze` pipeline. It converts parser IR and GLR artifacts into runtime-ready
 parse tables and related generated outputs.
 
+If you used `compress(&table)`, follow the [compression migration guide](MIGRATING.md)
+to supply token columns and check the result against the original table.
+
 ## Native alias table limits
 
 An alias row has one cell per position, including positions without an

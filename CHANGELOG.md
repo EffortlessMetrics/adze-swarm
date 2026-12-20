@@ -13,7 +13,31 @@ This changelog is not a release announcement or a crates.io install receipt.
 See [the release tracker](https://github.com/EffortlessMetrics/adze-swarm/issues/325)
 for publication and install verification.
 
+### Upgrading a parser
+
+- Save your manifests and lockfile. Update `adze` and `adze-tool` together
+  and regenerate the parser. Use separate Cargo build and target directories
+  for each revision to avoid linking against a stale runtime.
+  The [upgrade guide](./docs/how-to/upgrade-a-parser.md) shows how to compare
+  results using a preserved 0.9.0 application (#1526, #1582).
+- **Breaking change for direct users of generated metadata.** Between 0.10.0
+  development revisions, `rhs` and `fields` moved from
+  `GeneratedOwnerProjection` to `GeneratedOwnerAlternative`. Supply one
+  alternative per prepared rule in producer order.
+  Set `GeneratedFieldOccurrence.transparent` to `None` for direct fields.
+  See the [migration guide](./docs/how-to/upgrade-a-parser.md#generated-projection-structs)
+  for helper fields and projection revisions (#1498, #1586).
+- If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
+  [compression example](./tablegen/MIGRATING.md) to supply token columns
+  and the nullable start flag.
+
 ### Added
+- `GrammarLexer::try_next_token` distinguishes end of input from a byte that
+  matches no token. Use `LexError.position` to locate the error (#1511).
+- The [configuration sample](./samples/config-dsl/README.md) walks through a
+  grammar edit, a failed build and a repair. The [parser cookbook](./docs/reference/parser-cookbook.md)
+  shows when to use a typed value or a syntax document. Run the recipes with
+  `just cookbook` from the checkout (#1581, #1588).
 - **Streaming GLR runtime**: generated internal lexers and external scanners adapted to the streaming driver, conflicted parses routed through it, and the fixed pretokenization bridge removed from the supported path (#889–#892, #921, #922, #932, #954–#962)
 - **Explicit document outcome**: generated `parse_document` reports Complete/Recovered/Failed, with direct flat-record traversal, sibling access, and construction validation (#1036, #1094)
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
@@ -23,6 +47,10 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- [`cargo xtask lint --fast`](./QUICK_REFERENCE.md#while-editing) runs
+  Clippy on the seven core crates. The default command still checks the
+  workspace with all features. Both modes return an error if Clippy fails
+  or cannot start (#1594).
 - Generated typed extraction now accepts up to 256 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing
@@ -33,6 +61,21 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- `adze init` accounts for `--output` in its next steps and handles
+  mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
+  explains what to do when a new project has no lockfile (#1532, #1544).
+- [`adze build --watch`](./cli/README.md#generating-parsers) picks up edits to
+  sibling modules. After the first successful build, a grammar error leaves
+  the previous parser in place and the watcher running. `adze doc` follows
+  Rust modules from the crate root (#1535, #1580).
+- `adze parse` shows the cause of grammar and offline dependency errors
+  when Cargo reports them. The
+  [`--verbose` flag](./cli/README.md#command-reference) sends debug logs to
+  standard error, keeping logs out of JSON output. An explicit `RUST_LOG`
+  filter takes precedence (#1570, #1589).
+- `adze_glr_core::glr_trace!` now resolves its own `debug_trace!` helper.
+  Remove the `debug_trace` import if you needed it only for this macro
+  (#1576).
 - Long native lists preserve element order and spans without recursively
   traversing repetition helpers (#1474).
 - **Ambiguity retention**: reduce/reduce and shift/reduce ambiguity retained in the streaming driver with deterministic document-JSON summaries (#954, #955, #959, #1021, #1037)
