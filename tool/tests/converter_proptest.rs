@@ -15,6 +15,8 @@
 //!   - `source_file` rule references the root type
 //!   - Conversion preserves field names
 
+mod support;
+
 use proptest::prelude::*;
 use serde_json::Value;
 use std::fs;
@@ -46,64 +48,11 @@ fn grammar_name_strategy() -> impl Strategy<Value = String> {
 }
 
 fn type_name_strategy() -> impl Strategy<Value = String> {
-    "[A-Z][a-z]{1,8}".prop_filter("non-empty", |s| !s.is_empty())
+    support::rust_ident("[A-Z][a-z]{1,8}")
 }
 
 fn field_name_strategy() -> impl Strategy<Value = String> {
-    "[a-z][a-z0-9_]{0,8}".prop_filter("avoid keywords", |s| {
-        !matches!(
-            s.as_str(),
-            "type"
-                | "fn"
-                | "let"
-                | "mut"
-                | "ref"
-                | "pub"
-                | "mod"
-                | "use"
-                | "self"
-                | "super"
-                | "crate"
-                | "struct"
-                | "enum"
-                | "impl"
-                | "trait"
-                | "where"
-                | "for"
-                | "loop"
-                | "while"
-                | "if"
-                | "else"
-                | "match"
-                | "return"
-                | "break"
-                | "continue"
-                | "as"
-                | "in"
-                | "move"
-                | "box"
-                | "dyn"
-                | "async"
-                | "await"
-                | "try"
-                | "yield"
-                | "macro"
-                | "const"
-                | "static"
-                | "unsafe"
-                | "extern"
-                | "gen"
-                | "do"
-                | "abstract"
-                | "become"
-                | "final"
-                | "override"
-                | "priv"
-                | "typeof"
-                | "unsized"
-                | "virtual"
-        )
-    })
+    support::rust_ident("[a-z][a-z0-9_]{0,8}")
 }
 
 fn safe_pattern_strategy() -> impl Strategy<Value = String> {

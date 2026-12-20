@@ -9,6 +9,8 @@
 //! Tree-sitter grammar rule nodes: SEQ, CHOICE, REPEAT, FIELD, OPTIONAL,
 //! STRING, PATTERN, PREC, SYMBOL — with determinism and naming conventions.
 
+mod support;
+
 use proptest::prelude::*;
 use serde_json::Value;
 use std::fs;
@@ -99,59 +101,7 @@ fn type_name_strategy() -> impl Strategy<Value = String> {
 }
 
 fn field_name_strategy() -> impl Strategy<Value = String> {
-    "[a-z][a-z0-9_]{0,8}".prop_filter("avoid keywords", |s| {
-        !matches!(
-            s.as_str(),
-            "type"
-                | "fn"
-                | "let"
-                | "mut"
-                | "ref"
-                | "pub"
-                | "mod"
-                | "use"
-                | "self"
-                | "super"
-                | "crate"
-                | "struct"
-                | "enum"
-                | "impl"
-                | "trait"
-                | "where"
-                | "for"
-                | "loop"
-                | "while"
-                | "if"
-                | "else"
-                | "match"
-                | "return"
-                | "break"
-                | "continue"
-                | "as"
-                | "in"
-                | "move"
-                | "box"
-                | "dyn"
-                | "async"
-                | "await"
-                | "try"
-                | "yield"
-                | "macro"
-                | "const"
-                | "static"
-                | "unsafe"
-                | "extern"
-                | "do"
-                | "abstract"
-                | "become"
-                | "final"
-                | "override"
-                | "priv"
-                | "typeof"
-                | "unsized"
-                | "virtual"
-        )
-    })
+    support::rust_ident("[a-z][a-z0-9_]{0,8}")
 }
 
 fn safe_pattern_strategy() -> impl Strategy<Value = String> {

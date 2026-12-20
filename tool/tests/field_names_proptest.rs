@@ -15,6 +15,8 @@
 //!   - Field name generation is deterministic
 //!   - Grammars with no fields produce no FIELD nodes
 
+mod support;
+
 use adze_ir::{FieldId, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 use adze_tablegen::NodeTypesGenerator;
 use proptest::prelude::*;
@@ -270,64 +272,12 @@ fn grammar_name_strategy() -> impl Strategy<Value = String> {
 
 /// A valid Rust type name (PascalCase).
 fn type_name_strategy() -> impl Strategy<Value = String> {
-    "[A-Z][a-z]{1,8}".prop_filter("must not be empty", |s| !s.is_empty())
+    support::rust_ident("[A-Z][a-z]{1,8}")
 }
 
 /// A valid Rust field name (snake_case, not a keyword).
 fn field_name_strategy() -> impl Strategy<Value = String> {
-    "[a-z][a-z0-9_]{0,8}".prop_filter("avoid keywords", |s| {
-        !matches!(
-            s.as_str(),
-            "type"
-                | "fn"
-                | "let"
-                | "mut"
-                | "ref"
-                | "pub"
-                | "mod"
-                | "use"
-                | "self"
-                | "super"
-                | "crate"
-                | "struct"
-                | "enum"
-                | "impl"
-                | "trait"
-                | "where"
-                | "for"
-                | "loop"
-                | "while"
-                | "if"
-                | "else"
-                | "match"
-                | "return"
-                | "break"
-                | "continue"
-                | "as"
-                | "in"
-                | "move"
-                | "box"
-                | "dyn"
-                | "async"
-                | "await"
-                | "try"
-                | "yield"
-                | "macro"
-                | "const"
-                | "static"
-                | "unsafe"
-                | "extern"
-                | "do"
-                | "abstract"
-                | "become"
-                | "final"
-                | "override"
-                | "priv"
-                | "typeof"
-                | "unsized"
-                | "virtual"
-        )
-    })
+    support::rust_ident("[a-z][a-z0-9_]{0,8}")
 }
 
 /// A safe regex pattern for embedding in source.
