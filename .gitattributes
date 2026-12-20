@@ -4,3 +4,8 @@ justfile text eol=lf
 scripts/check-msrv.sh text eol=lf
 docs/release/promotion-packet-*.json text eol=lf
 docs/release/promotion-packet-*.md text eol=lf
+
+# Byte ranges and newline tokens in the native fixture tests require LF.
+golden-tests/javascript/fixtures/canary_expression.js text eol=lf
+golden-tests/go/fixtures/canary_declaration.go text eol=lf
+golden-tests/python/fixtures/*.py text eol=lf

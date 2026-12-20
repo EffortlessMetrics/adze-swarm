@@ -359,7 +359,7 @@ mod tests {
     #[test]
     #[cfg(feature = "python-grammar")]
     fn python_simple_golden() -> Result<()> {
-        run_golden_test(GoldenTest {
+        run_golden_test_strict(GoldenTest {
             language: "python",
             fixture_name: "simple_program.py",
         })
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     #[cfg(feature = "python-grammar")]
     fn python_empty_golden() -> Result<()> {
-        run_golden_test(GoldenTest {
+        run_golden_test_strict(GoldenTest {
             language: "python",
             fixture_name: "empty.py",
         })
@@ -377,10 +377,60 @@ mod tests {
     #[test]
     #[cfg(feature = "python-grammar")]
     fn python_unicode_golden() -> Result<()> {
-        run_golden_test(GoldenTest {
+        run_golden_test_strict(GoldenTest {
             language: "python",
             fixture_name: "unicode_identifiers.py",
         })
+    }
+
+    /// Validate token boundaries separately from the range-free projection.
+    #[test]
+    #[cfg(feature = "python-grammar")]
+    fn python_unicode_native_ranges() {
+        let source = include_str!("../python/fixtures/unicode_identifiers.py");
+        adze_python::register_scanner();
+        let root = adze_python::parse(source).expect("five complete Python assignments");
+        assert_eq!(root.kind(), "Module");
+        assert_eq!(root.start_byte()..root.end_byte(), 0..92);
+        assert_eq!(root.utf8_text(source.as_bytes()), Ok(source));
+
+        let mut pending = vec![&root];
+        let mut assignments = Vec::new();
+        let mut tokens = Vec::new();
+        while let Some(node) = pending.pop() {
+            assert!(!node.is_error() && !node.is_missing());
+            let bytes = node.start_byte()..node.end_byte();
+            match node.kind() {
+                "Assignment" => assignments.push(bytes),
+                "Identifier" | "DoubleQuotedString" | "NumberLiteral" | "TrueLiteral" | "AddOp" => {
+                    tokens.push((
+                        node.kind(),
+                        bytes,
+                        node.utf8_text(source.as_bytes()).unwrap(),
+                    ));
+                }
+                _ => {}
+            }
+            pending.extend(node.children().iter().rev());
+        }
+        assert_eq!(assignments, [0..15, 16..29, 30..44, 45..63, 64..91]);
+        assert_eq!(
+            tokens,
+            [
+                ("Identifier", 0..5, "café"),
+                ("DoubleQuotedString", 8..15, "\"hello\""),
+                ("Identifier", 16..22, "naïve"),
+                ("TrueLiteral", 25..29, "True"),
+                ("Identifier", 30..39, "日本語"),
+                ("NumberLiteral", 42..44, "42"),
+                ("Identifier", 45..54, "emoji_var"),
+                ("DoubleQuotedString", 57..63, "\"🎉\""),
+                ("Identifier", 64..72, "résumé"),
+                ("Identifier", 75..80, "café"),
+                ("AddOp", 81..82, "+"),
+                ("DoubleQuotedString", 83..91, "\" world\""),
+            ]
+        );
     }
 
     #[test]
@@ -456,18 +506,31 @@ mod tests {
         parser
             .set_language(adze_javascript::grammar::language())
             .unwrap();
-        let parsed = parser.parse_string(";\n");
+        let source = include_str!("../javascript/fixtures/canary_expression.js");
+        assert_eq!(source, ";\n");
+        let parsed = parser.parse_string(source);
         assert!(parsed.errors.is_empty());
         let root = parsed.root.unwrap();
-        type NodeFact = (String, bool, bool, usize, usize, (u32, u32), (u32, u32));
-        let mut flat: Vec<NodeFact> = Vec::new();
-        fn walk(node: &adze::pure_parser::ParsedNode, out: &mut Vec<NodeFact>) {
+
+        // Preorder plus child counts pins parentage. The extra belongs to
+        // Program, beside the statements, outside the semantic ranges.
+        type NodeFact<'a> = (
+            &'a str,
+            usize,
+            bool,
+            bool,
+            std::ops::Range<usize>,
+            (u32, u32),
+            (u32, u32),
+        );
+        fn walk<'a>(node: &'a adze::pure_parser::ParsedNode, out: &mut Vec<NodeFact<'a>>) {
+            assert!(!node.is_error() && !node.is_missing());
             out.push((
-                node.kind().to_string(),
+                node.kind(),
+                node.child_count(),
                 node.is_named(),
                 node.is_extra(),
-                node.start_byte(),
-                node.end_byte(),
+                node.start_byte()..node.end_byte(),
                 (node.start_point().row, node.start_point().column),
                 (node.end_point().row, node.end_point().column),
             ));
@@ -475,43 +538,30 @@ mod tests {
                 walk(child, out);
             }
         }
+        let mut flat = Vec::new();
         walk(&root, &mut flat);
-        type ExpectedFact<'a> = (&'a str, bool, bool, usize, usize, (u32, u32), (u32, u32));
-        let expected: Vec<ExpectedFact<'_>> = vec![
-            ("Program", true, false, 0, 2, (0, 0), (1, 0)),
-            (
-                "Program_statements_vec_contents",
-                true,
-                false,
-                0,
-                2,
-                (0, 0),
-                (1, 0),
-            ),
-            ("Statement", true, false, 0, 2, (0, 0), (1, 0)),
-            ("Statement_Empty", true, false, 0, 2, (0, 0), (1, 0)),
-            ("EmptyStatement", true, false, 0, 2, (0, 0), (1, 0)),
-            (";", false, false, 0, 1, (0, 0), (0, 1)),
-            ("_/\\s/", false, true, 1, 2, (0, 1), (1, 0)),
-        ];
-        assert_eq!(flat.len(), expected.len(), "node count: {flat:?}");
-        for (actual, want) in flat.iter().zip(expected.iter()) {
-            assert_eq!(
+        assert_eq!(
+            flat,
+            [
+                ("Program", 2, true, false, 0..2, (0, 0), (1, 0)),
                 (
-                    actual.0.as_str(),
-                    actual.1,
-                    actual.2,
-                    actual.3,
-                    actual.4,
-                    actual.5,
-                    actual.6
+                    "Program_statements_vec_contents",
+                    1,
+                    true,
+                    false,
+                    0..1,
+                    (0, 0),
+                    (0, 1)
                 ),
-                *want
-            );
-        }
-        // Root range exactly covers the fixture including the extra.
-        assert_eq!(root.start_byte(), 0);
-        assert_eq!(root.end_byte(), 2);
+                ("Statement", 1, true, false, 0..1, (0, 0), (0, 1)),
+                ("Statement_Empty", 1, true, false, 0..1, (0, 0), (0, 1)),
+                ("EmptyStatement", 1, true, false, 0..1, (0, 0), (0, 1)),
+                (";", 0, false, false, 0..1, (0, 0), (0, 1)),
+                ("_/\\s/", 0, false, true, 1..2, (0, 1), (1, 0)),
+            ]
+        );
+        assert_eq!(root.children()[0].utf8_text(source.as_bytes()), Ok(";"));
+        assert_eq!(root.children()[1].utf8_text(source.as_bytes()), Ok("\n"));
     }
 
     // ===== Go golden tests =====
