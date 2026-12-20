@@ -109,6 +109,39 @@ class BookSources(unittest.TestCase):
         self.check("See [more\nhere](lost.md)", "intro.md:2: lost.md")
         self.check("[![badge](missing.png)](absent.md)", "missing.png", "absent.md")
 
+    def test_summary_rejects_malformed_entries_even_without_incoming_links(self):
+        for entry in ("- [API](api.md", "- [API]()", "- [API]", "[API](api.md) trailing",
+                      "1. [API](api.md) [Again](intro.md)", "- [API](api.md) `note`", "- API"):
+            with self.subTest(entry=entry):
+                self.summary.write_text(f"[Start](intro.md)\n{entry}\n", encoding="utf-8")
+                self.check("", "book/src/SUMMARY.md:2:", "expected a chapter link")
+        self.summary.write_text(
+            "# Part\n\n[Start](intro.md)\n---\n  1. [Use `#[adze::language]`](api.md) <!-- ok -->\n",
+            encoding="utf-8",
+        )
+        self.check("")
+
+    def test_checkout_names_ignore_case_but_paths_and_branches_do_not(self):
+        base = "https://GitHub.com/effortlessmetrics/ADZE-SWARM/"
+        out = self.check(f"[demo]({base}blob/main/demo.rs) [folder]({base}tree/main/book)\n"
+                         f"[other]({base}blob/Main/gone.rs) [elsewhere](https://elsewhere.org/x)")
+        self.assertIn("2 checkout links", out)
+        self.check(f"[gone]({base}blob/main/gone.rs)", "missing checkout blob")
+        self.check("[port](https://github.com:443/effortlessmetrics/adze-swarm/blob/main/gone.rs)",
+                   "missing checkout blob")
+        self.check(f"[tree]({base}tree/main/demo.rs)", "missing checkout tree")
+        self.check(f"[gone]({check_book.SOURCE.lower()}blob/main/gone.rs)", "missing checkout blob")
+        self.check(f"[gone](//github.com/EffortlessMetrics/adze-swarm/blob/main/gone.rs)",
+                   "missing checkout blob")
+
+    def test_optional_closing_hashes_in_headings(self):
+        self.check("# First Title ###\n[here](#first-title)\n## First Title  #  \n[next](#first-title-1)")
+        self.check("## ### Prefix\n[here](#prefix)")
+        self.check("# Separator\t#\n[tab](#separator-)\n## C#\n[hash](#c)")
+        self.check("# First Title ###\n[missing](#first-title-)", "missing heading #first-title-")
+        (self.src / "api.md").write_text("# Call `parse` ##\n", encoding="utf-8")
+        self.check(f"[API]({check_book.SOURCE}blob/main/book/src/api.md#call-parse)")
+
     def test_chapter_entries_are_links_not_images(self):
         self.summary.write_text("[Start](intro.md)\n- ![API](api.md)", encoding="utf-8")
         self.check("[api](api.md)", "expected a chapter link", "chapter missing from book/src/SUMMARY.md")

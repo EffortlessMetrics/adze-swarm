@@ -8,6 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 
 SOURCE = "https://github.com/EffortlessMetrics/adze-swarm/"
+REPOSITORY = urlsplit(SOURCE)
 INCLUDE = re.compile(
     r"(?:\{\{\s+|(?<!\\)\{\{)#(include|rustdoc_include|playground|playpen)\s+([^\s}]+)[^}]*\}\}"
 )
@@ -59,7 +60,7 @@ def links(text):
     for number, line in prose(text):
         line = CODE.sub("", line)
         for match in LINK.finditer(line):
-            yield number, match["bracketed"] or match["plain"], line[:match.start()]
+            yield number, match["bracketed"] or match["plain"]
 
 
 def headings(text, *, checkout):
@@ -68,10 +69,13 @@ def headings(text, *, checkout):
     for _, line in prose(text):
         result.update(re.findall(r'<[^>]*\s(?:id|name)="([^"]+)"', CODE.sub("", line)))
         if match := re.match(r" {0,3}#{1,6}\s+(.+)", line):
-            title = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", match[1])
+            # mdBook 0.4 recognizes closing hashes after spaces, not tabs.
+            closing = r"(?:^|[ \t]+)#+[ \t]*$" if checkout else r"(?:^| +)#+ *$"
+            title = re.sub(closing, "", match[1])
+            title = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", title)
             title = re.sub(r"<[^>]+>", "", title).strip()
             # mdBook 0.4 normalizes only ASCII case, unlike GitHub.
-            title = title.lower() if checkout else title.translate(ASCII_LOWER)
+            title = title.lower() if checkout else title.lstrip("#").strip().translate(ASCII_LOWER)
             slug = re.sub(r"[^\w\s-]", "", title)
             slug = re.sub(r"\s", "-", slug)
             name = slug
@@ -144,11 +148,18 @@ class Book:
 
     def check_link(self, page, href):
         parts = urlsplit(href)
-        source = href.removeprefix(SOURCE)
-        checkout = href.startswith(SOURCE) and source.startswith(("blob/main/", "tree/main/"))
+        # GitHub ignores case in the owner and repository, not the ref or path.
+        source = parts.path[len(REPOSITORY.path):]
+        checkout = (
+            parts.scheme in ("", "http", "https")
+            and parts.hostname == REPOSITORY.hostname
+            and parts.port in (None, 80 if parts.scheme == "http" else 443)
+            and parts.path.lower().startswith(REPOSITORY.path.lower())
+            and source.startswith(("blob/main/", "tree/main/"))
+        )
         if checkout:
             kind, _, name = source.split("/", 2)
-            target = self.target(self.root / unquote(urlsplit(name).path))
+            target = self.target(self.root / unquote(name))
             if kind == "blob" and not target.is_file():
                 raise ValueError("missing checkout blob")
             if kind == "tree" and not target.is_dir():
@@ -172,10 +183,24 @@ class Book:
     def check(self):
         summary = self.target(self.src / "SUMMARY.md")
         contents = summary.read_text(encoding="utf-8")
-        for number, href, prefix in links(contents):
+        # Inspect the whole entry. A missing closing parenthesis must not
+        # silently remove a chapter from the list of pages we check.
+        for number, line in prose(contents):
+            line = line.strip()
+            if not line or re.fullmatch(r"#{1,6}(?:\s.*)?|-{3,}", line):
+                continue
+            # A Rust attribute in a code span can contain a closing bracket.
+            # Keep offsets intact so we still validate the original destination.
+            masked = CODE.sub(lambda m: "x" * len(m[0]), line)
+            label = CHAPTER.match(masked)
+            link = LINK.fullmatch(line, label.end()) if label else None
+            if not link:
+                self.errors.append(
+                    f"book/src/SUMMARY.md:{number}: expected a chapter link on its own line"
+                )
+                continue
+            href = link["bracketed"] or link["plain"]
             try:
-                if not CHAPTER.fullmatch(prefix):
-                    raise ValueError("expected a chapter link on its own line")
                 parts = urlsplit(href)
                 if parts.scheme or parts.netloc or parts.path != href:
                     raise ValueError("expected a plain chapter path")
@@ -198,7 +223,7 @@ class Book:
         if not self.pages:
             self.errors.append("book/src/SUMMARY.md: no chapters found")
         for page, text in [(summary, contents), *self.pages.items()]:
-            for number, href, _ in links(text):
+            for number, href in links(text):
                 try:
                     self.check_link(page, href)
                 except (OSError, ValueError, RuntimeError) as error:
