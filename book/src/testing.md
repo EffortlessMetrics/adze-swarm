@@ -1,183 +1,147 @@
 # Testing
 
-This page gives a practical overview of running and writing tests in the Adze
-workspace. For support-tiered product proof, see
-`docs/status/SUPPORT_TIERS.md`. For the full testing strategy see the
-[Development Testing Guide](development/testing.md).
+From the checkout root, start with a test that would fail if the behavior you
+care about changed. For example, changing precedence can leave a parser that
+accepts every input and builds the wrong tree.
+
+```sh
+cargo test --locked -p downstream-demo --lib tests::downstream_demo_parses_typed_ast_with_precedence -- --exact
+```
+
+Look for one test named `tests::downstream_demo_parses_typed_ast_with_precedence`
+and one pass. In [the sample](https://github.com/EffortlessMetrics/adze-swarm/blob/main/samples/downstream-demo/src/lib.rs)
+the input `1 + 2 * 3` must produce the whole value below. A root `Mul` or a
+different order of operands would fail this test.
+
+```text
+Add(Number(1), (), Mul(Number(2), (), Number(3)))
+```
 
 ## Running the test suite
 
-```bash
-# Required local supported gate for the core parser pipeline
-just ci-supported
+Before running workspace tests or aliases, start a shell for comparisons.
+The workspace includes golden files and Insta snapshots. A previous
+update setting can replace an accepted file or make a mismatch pass.
 
-# Core library tests for fast iteration
-just test
+In Bash, run these lines once in that shell.
 
-# All workspace tests when you explicitly need broad local coverage
-cargo test --workspace
-
-# Concurrency-capped variants (more stable on CI or constrained machines)
-cargo t2                  # 2 test threads
-cargo test-safe           # safe defaults
-cargo test-ultra-safe     # single-threaded
-./scripts/test-capped.sh  # auto-detect caps
+```sh
+unset UPDATE_GOLDEN INSTA_FORCE_UPDATE INSTA_FORCE_UPDATE_SNAPSHOTS
+export INSTA_UPDATE=no INSTA_FORCE_PASS=0
 ```
 
-### Per-crate tests
+In PowerShell, use the same comparison settings.
 
-```bash
-cargo test -p adze            # runtime
-cargo test -p adze-macro       # proc-macro
-cargo test -p adze-ir          # grammar IR
-cargo test -p adze-glr-core    # GLR analysis (use --features test-api for internal helpers)
-cargo test -p adze-tablegen    # table compression
-cargo test -p adze-tool        # build tool
+```powershell
+$env:UPDATE_GOLDEN = $null
+$env:INSTA_FORCE_UPDATE = $null
+$env:INSTA_FORCE_UPDATE_SNAPSHOTS = $null
+$env:INSTA_UPDATE = 'no'
+$env:INSTA_FORCE_PASS = '0'
 ```
 
-### Feature combinations
+Choose a command to match the change. You can stop after the focused test
+while editing. Use the broader checks when you need their coverage.
 
-Some product canaries exercise feature-specific runtime paths. Prefer explicit
-feature sets over broad feature aliases so the command describes the surface
-being proven:
+| Command | What runs |
+| --- | --- |
+| `just test` | Library tests for the runtime, IR, GLR core and table generator |
+| `just cookbook` | Executable examples, including feature-specific recipes |
+| `just ci-supported` | Formatting, strict Clippy, tests for the seven core crates and contributor tool checks |
+| `cargo test --locked -p adze-tool` | The build tool's default test targets |
+| `cargo test --locked --workspace` | The wider workspace, including development crates |
 
-```bash
-cargo test -p adze --features glr
-cargo test -p adze --features "pure-rust,glr"
-cargo test -p adze --features incremental_glr
+The [support tiers](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/status/SUPPORT_TIERS.md)
+give the exact feature sets and limits of individual product claims.
+[Choosing a test](development/testing.md) covers grammar changes, performance
+and narrowing a failure.
+
+### Concurrency tips
+
+`cargo t2` and `cargo test-safe` limit a test binary to two test threads.
+`cargo test-ultra-safe` selects one. Cargo build jobs are a separate setting.
+For a constrained machine, limit both in one invocation.
+
+```sh
+cargo test --locked -j 2 -p adze-ir --lib -- --test-threads=1
 ```
-
-When a feature-specific result becomes a public claim, it should have a row in
-`docs/status/SUPPORT_TIERS.md` with the exact proof command and known limits.
-
-## Golden tests
-
-Golden tests are advisory Tree-sitter parity receipts. They are useful for
-language and projection work, but they are not the default merge gate.
-
-```bash
-cd golden-tests
-
-# Generate reference S-expressions and SHA256 hashes (one-time)
-./generate_references.sh
-
-# Run a focused package-level canary
-cargo test -p adze-golden-tests javascript_canary_expression_golden --features javascript-grammar -- --nocapture
-
-# Update references after intentional parser changes
-UPDATE_GOLDEN=1 cargo test --features python-grammar
-```
-
-See [Golden Tests Maintenance](guide/golden-tests-maintenance.md) for the full workflow.
-
-## Snapshot tests (insta)
-
-Example and generated-output tests may use [insta](https://insta.rs) for
-snapshot testing:
-
-```bash
-cargo test -p adze --features "pure-rust,serialization" --test adze_document_json -- --nocapture
-cargo insta review  # interactive diff review
-```
-
-When grammar output changes intentionally, review and accept the new snapshots.
 
 ## Writing a grammar test
 
-The simplest pattern is to parse a string and assert against the typed AST:
+Check a nearby boundary as well as a successful example. The
+[downstream tests](https://github.com/EffortlessMetrics/adze-swarm/blob/main/samples/downstream-demo/src/lib.rs)
+accept `2147483647` and reject an integer above that limit when converting
+the syntax into a typed value.
 
-```rust
-#[cfg(test)]
-mod tests {
-    use super::grammar;
-
-    #[test]
-    fn addition() {
-        let ast = grammar::parse("1 + 2").unwrap();
-        assert_eq!(
-            ast,
-            grammar::Expression::Add(
-                Box::new(grammar::Expression::Number(1)),
-                (),
-                Box::new(grammar::Expression::Number(2)),
-            )
-        );
-    }
-
-    #[test]
-    fn precedence() {
-        // Multiplication binds tighter than addition
-        let ast = grammar::parse("1 + 2 * 3").unwrap();
-        match ast {
-            grammar::Expression::Add(_, _, rhs) => {
-                assert!(matches!(*rhs, grammar::Expression::Mul(..)));
-            }
-            other => panic!("unexpected: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn rejects_invalid_input() {
-        assert!(grammar::parse("1 + + 2").is_err());
-    }
-}
+```sh
+cargo test --locked -p downstream-demo --lib tests::test_downstream_demo_overflow_preserves_the_token_range -- --exact
 ```
+
+Expect one pass. In `1 + 2147483648` the digits are valid syntax. The document
+has no syntax diagnostics. Both typed parse and later extraction must report
+`ConversionFailed` on bytes `4..14`. A test for "some error" would miss a
+change that accidentally rejected the syntax earlier.
+
+## Golden tests
+
+First **unset `UPDATE_GOLDEN`**, even if its value is `0`. See the
+[setup](development/golden-tests.md#start-with-the-json-example) for Bash
+and PowerShell. Run a [checked-in example](development/golden-tests.md) before generating
+anything. The JavaScript test checks Adze's syntax projection and inspects
+the original punctuation and whitespace ranges.
+
+```sh
+cargo test --locked -p adze-golden-tests --lib --features javascript-grammar tests::javascript_canary_expression_golden -- --exact --nocapture
+```
+
+Set `UPDATE_GOLDEN` only for an intentional,
+narrowly scoped [reference update](guide/golden-tests-maintenance.md).
+Upstream Tree-sitter output uses a different representation.
+
+## Snapshot tests (insta)
+
+The [document JSON tests](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/tests/adze_document_json.rs)
+use snapshots alongside direct assertions. With the comparison settings
+above, run the following command. A mismatch should fail and leave the
+accepted file alone.
+
+```sh
+cargo test --locked -p adze --features pure-rust,serialization --test adze_document_json
+```
+
+To propose a change in Bash, run the same command with
+`INSTA_UPDATE=new` before `cargo` for that invocation only. A mismatch
+should still fail, this time leaving a `.snap.new` file for review.
+Use [cargo-insta](https://insta.rs/) to inspect the pending diff.
+
+```sh
+cargo insta review
+```
+
+Compare field names, spans and diagnostics against the input. Accept a
+change only if you can explain its effect on a consumer. Repeat the
+comparison without the override.
 
 ## Governance BDD Matrix
 
-The post-collapse BDD/governance support crate is
-`adze-bdd-governance-core`. It owns governance matrix primitives and parser
-feature policy receipts; it is not a separate product runtime.
+The [governance grid](https://github.com/EffortlessMetrics/adze-swarm/blob/main/crates/bdd-governance-core/src/grid/mod.rs)
+records scenario status. Its progress test checks the counts reported by
+`bdd_progress` for the core phase. It doesn't exercise a generated parser.
 
-```rust
-use adze_bdd_governance_core::{
-    bdd_progress,
-    BddPhase,
-    GLR_CONFLICT_PRESERVATION_GRID,
-};
-
-let (implemented, total) =
-    bdd_progress(BddPhase::Core, GLR_CONFLICT_PRESERVATION_GRID);
-assert!(implemented <= total);
-```
-
-Run the focused governance proof when touching the BDD matrix or feature policy
-surface:
-
-```bash
-cargo test -p adze-bdd-governance-core
-cargo test -p adze-bdd-governance-core --lib grid::tests::progress_summary_reports_counts -- --exact --nocapture
-cargo test -p glr-test-support grammar_
-```
-
-The package boundary ledger documents the current durable support crates. If a
-test change adds, removes, or reclassifies a package, also run:
-
-```bash
-cargo run -q -p xtask -- check-package-boundary
+```sh
+cargo test --locked -p adze-bdd-governance-core --lib grid::tests::progress_summary_reports_counts -- --exact
 ```
 
 ## Test connectivity safeguards
 
-Several layers prevent tests from being silently disconnected:
-
-1. **CI job** — blocks `.rs.disabled` files and enforces non-zero test counts per crate.
-2. **Pre-commit hook** — warns about disabled test files.
-3. **Local check** — `./scripts/check-test-connectivity.sh` reports per-crate counts and orphans.
-
-## Concurrency tips
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `RUST_TEST_THREADS` | 2 | Rust test parallelism |
-| `RAYON_NUM_THREADS` | 4 | Rayon pool size |
-| `TOKIO_WORKER_THREADS` | 2 | Tokio async workers |
-| `CARGO_BUILD_JOBS` | 4 | Cargo compile jobs |
-
-Lower these if tests fail with "Too many open files" or thread-creation errors. The `./scripts/preflight.sh` script auto-detects safe values.
+`bash scripts/check-test-connectivity.sh` looks for disabled files and
+potentially orphaned modules. Its build inventory cannot establish how many
+tests executed. Follow up by running the intended test and
+reading the result. A passing command with zero tests can mean the filter
+missed or the feature was disabled.
 
 ## Further reading
 
-- [Development Testing Guide](development/testing.md) — exhaustive testing strategy
-- [Golden Tests Guide](development/golden-tests.md) — golden test internals
-- [Performance Optimization](guide/performance.md) — benchmarking and profiling
+- [Development testing guide](development/testing.md)
+- [Golden test maintenance](guide/golden-tests-maintenance.md)
+- [Performance measurements](guide/performance.md)
