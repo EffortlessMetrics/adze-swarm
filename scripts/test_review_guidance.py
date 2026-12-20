@@ -22,6 +22,8 @@ ENTRYPOINTS = [
     ROOT / "docs/reference/PUBLISH_CHECKLIST.md",
     ROOT / "CLAUDE.md",
     ROOT / "CONTRIBUTING.md",
+    ROOT / "QUICK_REFERENCE.md",
+    ROOT / "docs/DEVELOPER_GUIDE.md",
     ROOT / "docs/reference/adze-swarm-operating-model.md",
     ROOT / ".github/copilot-instructions.md",
     ROOT / ".factory/rules/droid-review.md",
@@ -99,6 +101,29 @@ class ReviewGuidance(unittest.TestCase):
         self.assertEqual(documented, [expected])
         self.assertIn("--all-targets", expected)
 
+    def test_quick_reference_previews_the_current_release(self):
+        # Check the copyable example and its recipe without running release commands.
+        manifest = (ROOT / "cli/Cargo.toml").read_text(encoding="utf-8")
+        version = re.search(r'(?m)^version = "([^"]+)"$', manifest)
+        self.assertIsNotNone(version)
+        guide = (ROOT / "QUICK_REFERENCE.md").read_text(encoding="utf-8")
+        section = guide.split("## Inspect a release candidate\n", 1)[1].split("\n## ", 1)[0]
+        examples = re.findall(r"(?ms)^```(?:sh|bash)\n(.*?)^```[ \t]*$", section)
+        self.assertEqual([[
+            "just check-release-graph",
+            "just print-release-graph",
+            f"just verify-local-release-install {version[1]}",
+        ]], [block.splitlines() for block in examples])
+        recipes = (ROOT / "justfile").read_text(encoding="utf-8")
+        preview = re.search(
+            r"(?m)^verify-local-release-install version:\n((?:[ \t]+[^\n]+\n)+)", recipes,
+        )
+        self.assertIsNotNone(preview)
+        self.assertEqual(preview[1].split(), [
+            "cargo", "run", "-q", "-p", "xtask", "--", "verify-local-release-install",
+            "--version", "{{version}}", "--dry-run",
+        ])
+
     def test_local_links(self):
         for path in ENTRYPOINTS:
             for url in re.findall(r"\]\(([^)\s]+)\)", path.read_text(encoding="utf-8")):
@@ -111,7 +136,7 @@ class ReviewGuidance(unittest.TestCase):
         # take a reviewer to the actual recipe even after a heading edit.
         guide = VERIFY.read_text(encoding="utf-8")
         anchors = {"-".join(title.lower().split())
-                   for title in re.findall(r"(?m)^## (.+)$", guide)}
+                   for title in re.findall(r"(?m)^#{2,3} (.+)$", guide)}
         for path in ENTRYPOINTS:
             links = re.findall(r"\]\(([^)\s]*verification\.md#([^)\s]+))\)",
                                path.read_text(encoding="utf-8"))
