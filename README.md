@@ -69,6 +69,9 @@ returns a conversion error for that token.
 
 ## Use Adze in an existing crate
 
+Already using Adze? [Upgrade your parser](./docs/how-to/upgrade-a-parser.md)
+to check the new runtime and build tool against your existing grammar and tests.
+
 Use Rust 1.95.0 or newer in your crate; it does not inherit the checkout's
 toolchain. This example assumes your crate is next to a checkout named
 `adze-swarm`. Adjust the paths if the checkout is elsewhere.
