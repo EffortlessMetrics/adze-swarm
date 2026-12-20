@@ -84,7 +84,8 @@ change that accidentally rejected the syntax earlier.
 
 ## Golden tests
 
-First **unset `UPDATE_GOLDEN`**, even if its value is `0`. See the
+First **unset `UPDATE_GOLDEN`**. Older revisions treated any value as a
+request to update the saved files. See the
 [setup](development/golden-tests.md#start-with-the-json-example) for Bash
 and PowerShell. Run a [checked-in example](development/golden-tests.md) before generating
 anything. The JavaScript test checks Adze's syntax projection and inspects
