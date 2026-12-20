@@ -47,6 +47,11 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
+  only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
+  in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project
+  or a grammar log in the system temp directory need to use the new path.
+  `RUST_LOG=debug` still controls console diagnostics.
 - [`cargo xtask lint --fast`](./QUICK_REFERENCE.md#while-editing) runs
   Clippy on the seven core crates. The default command still checks the
   workspace with all features. Both modes return an error if Clippy fails
@@ -92,7 +97,8 @@ for publication and install verification.
 ### Known limitations
 - Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).
 - Unit leaf variants (for example a keyword-only enum variant) still have no token-root extraction; variant-level leaves with fields are supported (#1107).
-- Package-first release receipts are pending: the local-registry receipt lane exists, but a qualified 0.10.0 package-first receipt has not been recorded yet.
+- Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
+  for the exact candidate. A local registry rehearsal only covers the tested revision.
 - Installation of the 0.10.0 packages from crates.io is not verified.
 
 ---

@@ -24,9 +24,39 @@ macro_rules! debug_trace {
     };
 }
 
-#[cfg(debug_assertions)]
-fn open_builder_debug_file(grammar_name: &str) -> Option<fs::File> {
-    fs::File::create(std::env::temp_dir().join(format!("adze_debug_{}.log", grammar_name))).ok()
+/// File diagnostics are best effort. Never use a grammar name as a path,
+/// overwrite another build's trace, or fall back to a shared temporary file.
+#[cfg(any(debug_assertions, feature = "build_parsers"))]
+pub(crate) fn open_builder_debug_file(out_dir: &str) -> Option<fs::File> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    if !matches!(
+        std::env::var("ADZE_DEBUG_FILE").as_deref(),
+        Ok("1" | "true")
+    ) {
+        return None;
+    }
+    let dir = Path::new(out_dir);
+    fs::create_dir_all(dir).ok()?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    // Process IDs can be reused across builds in the same output directory.
+    for _ in 0..32 {
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("adze-debug-{}-{index}.log", std::process::id()));
+        match options.open(path) {
+            Ok(file) => return Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => break,
+        }
+    }
+    None
 }
 
 #[cfg(debug_assertions)]
