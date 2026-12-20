@@ -68,6 +68,19 @@ the repository root.
 To fix one such file, run `rustfmt --edition 2024 path/to/fixture.rs` and
 recheck with `just fmt`. For other repository tools, run `cargo xtask --help`.
 
+### Read a policy report
+
+Use `just policy` to inspect the no-panic, file and lint checks together.
+Open `target/policy/policy-report.md` and check the command's exit status.
+A completed advisory scan can report findings and exit successfully.
+If a check fails to run, the command exits nonzero and marks its section
+as failed. Inspect the error output, repair the input or output path and
+rerun. An older component file can still exist on disk.
+
+Copy any blocking reports you need to keep before running `just policy`.
+The advisory checks reuse those file paths. Run `just check-dev-tools`
+to exercise the report's success and failure cases in temporary workspaces.
+
 ## Implementation and proof
 
 Use focused red/green/refactor cycles. Assert useful independently expected
