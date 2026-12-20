@@ -67,7 +67,12 @@ fn run_fixture(out_name: &str, tail: &str) -> Result<PathBuf, String> {
 fn isolated(program: &str, cwd: &std::path::Path) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
+        // Windows environment keys can preserve mixed-case spellings.
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
             cmd.env_remove(name);
         }
     }
