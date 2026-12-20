@@ -302,7 +302,10 @@ file instead.
 For a nested declaration in `src/rules.rs`, `mod child;` normally uses
 `src/rules/child.rs` or `src/rules/child/mod.rs`. An explicit
 `#[path = "custom.rs"] mod child;` in the same file uses `src/custom.rs`.
-Keep only one candidate for a declaration and remove any circular imports.
+Inside a function or other block, a file module needs an explicit path.
+For example, `fn f() { #[path = "helper.rs"] mod helper; }` in
+`src/rules.rs` reads `src/helper.rs`. Keep only one candidate for a
+declaration and remove any circular imports.
 
 The CLI checks the same Rust module bodies it passes to the generator.
 It does not expand macros or determine your Cargo features. A missing

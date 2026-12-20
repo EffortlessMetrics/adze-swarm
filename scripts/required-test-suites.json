@@ -70,6 +70,7 @@
     "local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal"
   ],
   "grammar-diagnostics": [
+    "a_file_module_in_a_block_needs_an_explicit_path",
     "a_valid_grammar_does_not_hide_a_missing_or_broken_sibling",
     "ambiguity_and_circular_imports_are_errors_but_siblings_may_share_a_file",
     "an_invalid_token_in_a_later_root_keeps_the_previous_parser",
@@ -83,6 +84,8 @@
     "duplicate_output_names_require_a_decision_before_replacing_a_parser",
     "enclosing_conditions_and_conditional_paths_have_explicit_boundaries",
     "explicit_parent_inline_and_raw_names_resolve_like_rust",
+    "first_build_refuses_output_aliases_before_creating_any_parser",
+    "inline_module_inside_a_block_starts_at_the_containing_file",
     "literal_module_paths_and_unicode_use_the_edited_source_location",
     "malformed_import_names_the_broken_file_and_its_declaration",
     "missing_import_lists_both_standard_paths_but_only_the_explicit_path",

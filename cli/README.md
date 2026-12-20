@@ -114,6 +114,9 @@ absent. You can run this outside Cargo without setting `OUT_DIR`.
 
 The default output is `<project>/target/adze-build/grammar_<name>/parser_<name>.rs`.
 Use `--output` to select another directory. Give each grammar a unique name.
+If two outputs resolve to the same path, or a parser directory is a broken
+symbolic link, fix the names or links and rerun the build.
+
 The CLI finishes generating all parsers before replacing any of them. A
 grammar error leaves existing parsers intact. Each output is installed
 separately, so a filesystem error can leave earlier files updated. The writer

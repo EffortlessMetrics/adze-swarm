@@ -647,3 +647,97 @@ fn module_identifiers_are_normalized_but_explicit_paths_remain_literal() {
         }
     }
 }
+
+#[test]
+fn first_build_refuses_output_aliases_before_creating_any_parser() {
+    for names in [["choice", "Choice"], ["Choice", "choice"]] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        for (index, name) in names.iter().enumerate() {
+            fs::write(
+                path.join(format!("grammar{index}.rs")),
+                GOOD.replace("choice", name),
+            )
+            .unwrap();
+        }
+        fs::create_dir(path.join("generated")).unwrap();
+        // On a case-sensitive filesystem this link only starts resolving
+        // once the first grammar creates its directory. On Windows the
+        // directories already collide without any link.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("grammar_choice", path.join("generated/grammar_Choice"))
+            .unwrap();
+        grammar_command(path, "build", ".")
+            .assert()
+            .failure()
+            .stderr(
+                predicate::str::contains("Cannot resolve parser directory")
+                    .or(predicate::str::contains("unique name")),
+            );
+        assert!(
+            !path
+                .join("generated/grammar_choice/parser_choice.rs")
+                .exists()
+        );
+        #[cfg(unix)]
+        assert!(path.join("generated/grammar_Choice").is_symlink());
+    }
+}
+
+#[test]
+fn inline_module_inside_a_block_starts_at_the_containing_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    for dir in ["inline", "rules/inline"] {
+        fs::create_dir_all(path.join(dir)).unwrap();
+    }
+    fs::write(path.join("lib.rs"), format!("mod rules;\n{GOOD}")).unwrap();
+    fs::write(path.join("rules/inline/real.rs"), "").unwrap();
+    fs::write(path.join("rules/sibling.rs"), "").unwrap();
+    let real = path.join("inline/real.rs");
+    for declaration in [
+        r#"fn f() { mod inline { #[path="real.rs"] mod child; } }"#,
+        r#"const C: () = { mod inline { #[path="real.rs"] mod child; } };"#,
+        r#"fn f() { #[path="inline"] mod inline { mod real; } }"#,
+    ] {
+        fs::write(
+            path.join("rules.rs"),
+            format!("{declaration}\nmod sibling;"),
+        )
+        .unwrap();
+        fs::write(&real, "pub fn keep() {}").unwrap();
+        grammar_command(path, "check", "lib.rs").assert().success();
+        cargo_bin_cmd!("adze")
+            .current_dir(path)
+            .args(["doc", "lib.rs", "-o", "inline/real.rs"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("grammar source file"));
+        assert_eq!(fs::read_to_string(&real).unwrap(), "pub fn keep() {}");
+        fs::write(&real, "pub enum { Bad }").unwrap();
+        for name in ["check", "stats", "build", "doc"] {
+            grammar_command(path, name, "lib.rs")
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("real.rs:1:10"));
+        }
+    }
+}
+
+#[test]
+fn a_file_module_in_a_block_needs_an_explicit_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(
+        path.join("lib.rs"),
+        format!("fn f() {{ mod helper; }}\n{GOOD}"),
+    )
+    .unwrap();
+    fs::write(path.join("helper.rs"), "").unwrap();
+    grammar_command(path, "check", "lib.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("#[path"))
+        .stderr(predicate::str::contains("Could not find module file").not())
+        .stderr(predicate::str::contains("lib.rs:1:10"));
+}

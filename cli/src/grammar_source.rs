@@ -135,7 +135,7 @@ impl Loader {
         let mut modules = Modules {
             loader: self,
             source: path,
-            children: children.to_owned(),
+            children: Some(children.to_owned()),
             explicit: directory(path).to_owned(),
             conditional,
             error: None,
@@ -159,7 +159,9 @@ struct Modules<'a> {
     source: &'a Path,
     // For an implicit foo.rs, ordinary children live in foo/, while
     // #[path] is relative to the directory containing foo.rs.
-    children: PathBuf,
+    // Blocks have no implicit search directory until an explicit path
+    // establishes one. Their inline modules still extend the path base.
+    children: Option<PathBuf>,
     explicit: PathBuf,
     conditional: bool,
     error: Option<anyhow::Error>,
@@ -171,15 +173,16 @@ impl Modules<'_> {
         // Rust normalizes identifiers to NFC, but a path string is literal.
         let name: String = item.ident.unraw().to_string().nfc().collect();
         let explicit = path.map(|p| self.explicit.join(p));
-        let subdir = self.children.join(name);
+        let subdir = self.children.as_ref().unwrap_or(&self.explicit).join(&name);
         let conditional = self.conditional || has_condition(&item.attrs);
 
         if let Some((_, items)) = &mut item.content {
+            let has_directory = explicit.is_some() || self.children.is_some();
             let dir = explicit.unwrap_or(subdir);
             let mut nested = Modules {
                 loader: self.loader,
                 source: self.source,
-                children: dir.clone(),
+                children: has_directory.then(|| dir.clone()),
                 explicit: dir,
                 conditional,
                 error: None,
@@ -193,11 +196,24 @@ impl Modules<'_> {
 
         let (file, children) = if let Some(file) = explicit {
             if !file.try_exists()? {
-                return self.missing(item, conditional, format!("Expected {}.", file.display()));
+                return self.unavailable(
+                    item,
+                    conditional,
+                    format!("Could not find module file. Expected {}.", file.display()),
+                );
             }
             let children = directory(&file).to_owned();
             (file, children)
         } else {
+            if self.children.is_none() {
+                return self.unavailable(
+                    item,
+                    conditional,
+                    format!(
+                        "A file module in a block requires an explicit #[path = \"{name}.rs\"]."
+                    ),
+                );
+            }
             let flat = subdir.with_extension("rs");
             let index = subdir.join("mod.rs");
             match (flat.try_exists()?, index.try_exists()?) {
@@ -207,10 +223,14 @@ impl Modules<'_> {
                     index.display()
                 ),
                 (false, false) => {
-                    return self.missing(
+                    return self.unavailable(
                         item,
                         conditional,
-                        format!("Expected {} or {}.", flat.display(), index.display()),
+                        format!(
+                            "Could not find module file. Expected {} or {}.",
+                            flat.display(),
+                            index.display()
+                        ),
                     );
                 }
                 (true, false) => (flat, subdir),
@@ -224,13 +244,13 @@ impl Modules<'_> {
         Ok(())
     }
 
-    fn missing(&self, item: &ItemMod, conditional: bool, paths: String) -> Result<()> {
+    fn unavailable(&self, item: &ItemMod, conditional: bool, reason: String) -> Result<()> {
         if !conditional || self.loader.require_all {
-            bail!("Could not find module file. {paths}");
+            bail!("{reason}");
         }
         let start = item.mod_token.span.start();
         eprintln!(
-            "warning: conditional module '{}' at {}:{}:{} was not checked. {paths} Use Cargo to verify the active configuration.",
+            "warning: conditional module '{}' at {}:{}:{} was not checked. {reason} Use Cargo to verify the active configuration.",
             item.ident,
             self.source.display(),
             start.line,
@@ -265,6 +285,12 @@ impl VisitMut for Modules<'_> {
         if self.error.is_none() && matches!(item, Item::Mod(m) if m.content.is_none()) {
             *item = Item::Verbatim(Default::default());
         }
+    }
+
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        let outer = self.children.take();
+        visit_mut::visit_block_mut(self, block);
+        self.children = outer;
     }
 
     fn visit_attributes_mut(&mut self, attrs: &mut Vec<Attribute>) {

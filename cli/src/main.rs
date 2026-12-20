@@ -926,7 +926,7 @@ fn build_grammar(path: &Path, output: Option<&Path>) -> Result<PathBuf> {
             anyhow::ensure!(
                 staged.insert(same_file::Handle::from_path(&parser)?)
                     && destinations.insert(grammar_output::destination_key(&destination)?),
-                "Multiple grammars would write {}. Use a unique name for each grammar.",
+                "Multiple grammars would write {}. Use a unique name for each grammar and check for directory links.",
                 destination.display()
             );
             parsers.push((result.grammar_name, parser, destination));

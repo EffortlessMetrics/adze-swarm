@@ -10,11 +10,22 @@ use std::{
 // only: a link at the file itself must always be rejected by the writer.
 pub(super) fn destination_key(path: &Path) -> Result<PathBuf> {
     let parent = path.parent().context("Missing parser directory")?;
-    let key = match parent.canonicalize() {
-        Ok(dir) => dir.join(path.file_name().context("Missing parser filename")?),
+    // A missing directory can be created. An unresolved directory link
+    // might start pointing at an earlier grammar during this very build.
+    let key = match parent.symlink_metadata() {
+        Ok(_) => parent
+            .canonicalize()
+            .with_context(|| {
+                format!(
+                    "Cannot resolve parser directory {}. Check its link target.",
+                    parent.display()
+                )
+            })?
+            .join(path.file_name().context("Missing parser filename")?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
         Err(error) => {
-            return Err(error).with_context(|| format!("Cannot resolve {}", parent.display()));
+            return Err(error)
+                .with_context(|| format!("Cannot inspect parser directory {}", parent.display()));
         }
     };
     // Grammar names differing only in case also collide on Windows when
