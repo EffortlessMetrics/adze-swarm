@@ -39,10 +39,9 @@ if [[ -n "${CLIPPY_TESTS:-}" ]]; then
   cargo clippy -p adze -p adze-glr-core -p adze-ir -p adze-tablegen --tests -- -D warnings
 fi
 
-# (opt-in) Enforce strict docs across the workspace: STRICT_DOCS=1 .githooks/pre-commit
+# Opt in with STRICT_DOCS=1 just matrix, or run just pre-docs separately.
 if [[ -n "${STRICT_DOCS:-}" ]]; then
-  echo "${BLD}Strict docs (workspace)…${RST}"
-  cargo clippy --workspace --all-targets -D warnings --features strict_docs
+  bash "$(dirname "$0")/check-docs.sh"
 fi
 
 echo "${BLD}Running test matrix…${RST}"

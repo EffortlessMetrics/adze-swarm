@@ -147,18 +147,13 @@ fn readme_bad_input_reports_useful_diagnostic() {
     )
     .expect("write quickstart test");
 
-    let output = Command::new("cargo")
-        .arg("test")
-        .arg("--quiet")
-        .current_dir(&project_dir)
-        .output()
-        .expect("run cargo test in README quickstart crate");
-
-    assert!(
-        output.status.success(),
-        "README quickstart crate should build and parse into the documented typed AST\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    run_quickstart_tests(
+        &project_dir,
+        "README",
+        &[
+            "readme_expression_respects_precedence",
+            "readme_bad_input_reports_useful_diagnostic",
+        ],
     );
 }
 
@@ -264,42 +259,18 @@ fn getting_started_bad_input_reports_useful_diagnostic() {
     )
     .expect("write Getting Started quickstart tests");
 
-    let output = Command::new("cargo")
-        .args([
-            "test",
-            "--",
-            "--color",
-            "never",
-            "--format",
-            "pretty",
-            "--test-threads=1",
-        ])
-        .current_dir(&project_dir)
-        .output()
-        .expect("run cargo test in Getting Started quickstart crate");
-
-    assert!(
-        output.status.success(),
-        "Getting Started quickstart crate should build, parse, and report diagnostics through the documented public API\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    run_quickstart_tests(
+        &project_dir,
+        "Getting Started",
+        &[
+            "tests::test_parse",
+            "service_tests::parses_services",
+            "service_tests::rejects_missing_separators",
+            "service_tests::reports_port_overflow",
+            "getting_started_expression_parses_into_typed_value",
+            "getting_started_bad_input_reports_useful_diagnostic",
+        ],
     );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for name in [
-        "tests::test_parse",
-        "service_tests::parses_services",
-        "service_tests::rejects_missing_separators",
-        "service_tests::reports_port_overflow",
-        "getting_started_expression_parses_into_typed_value",
-        "getting_started_bad_input_reports_useful_diagnostic",
-    ] {
-        let success = format!("test {name} ... ok");
-        assert!(
-            stdout.lines().any(|line| line == success),
-            "missing a passing test for {name} in the tutorial crate:\n{stdout}"
-        );
-    }
 }
 
 #[test]
@@ -409,18 +380,15 @@ fn book_bad_input_reports_useful_diagnostic() {
     )
     .expect("write book quickstart tests");
 
-    let output = Command::new("cargo")
-        .arg("test")
-        .arg("--quiet")
-        .current_dir(&project_dir)
-        .output()
-        .expect("run cargo test in Book quickstart crate");
-
-    assert!(
-        output.status.success(),
-        "Book quickstart crate should build, parse, and report diagnostics through the documented public API\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    run_quickstart_tests(
+        &project_dir,
+        "Book",
+        &[
+            "tests::parses_typed_ast_with_precedence",
+            "reports_expected_tokens_for_bad_input",
+            "book_expression_respects_precedence",
+            "book_bad_input_reports_useful_diagnostic",
+        ],
     );
 }
 
@@ -491,9 +459,8 @@ pure-rust = ["adze/pure-rust"]
     fs::write(project_dir.join("src/grammar.rs"), grammar_rs).expect("write grammar.rs");
     fs::write(project_dir.join("examples/parse.rs"), example_rs).expect("write parse example");
 
-    let ok_output = Command::new("cargo")
+    let ok_output = quickstart_cargo(&project_dir)
         .args(["run", "--quiet", "--example", "parse", "--", "1 + 2 * 3"])
-        .current_dir(&project_dir)
         .output()
         .expect("run QUICK_START parse example on valid input");
     assert!(
@@ -509,9 +476,8 @@ pure-rust = ["adze/pure-rust"]
         String::from_utf8_lossy(&ok_output.stdout)
     );
 
-    let err_output = Command::new("cargo")
+    let err_output = quickstart_cargo(&project_dir)
         .args(["run", "--quiet", "--example", "parse", "--", "1 + @"])
-        .current_dir(&project_dir)
         .output()
         .expect("run QUICK_START parse example on invalid input");
     assert!(
@@ -1161,6 +1127,49 @@ fn fenced_blocks<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
     }
 
     blocks
+}
+
+// Keep each generated project independent of the checkout, including when
+// the caller has directed Cargo builds to one shared cache.
+fn quickstart_cargo(project_dir: &Path) -> Command {
+    let mut cargo = Command::new("cargo");
+    cargo
+        .current_dir(project_dir)
+        .env("CARGO_TARGET_DIR", "target")
+        .env("CARGO_BUILD_BUILD_DIR", "target");
+    cargo
+}
+
+fn run_quickstart_tests(project_dir: &Path, guide: &str, required: &[&str]) {
+    let output = quickstart_cargo(project_dir)
+        .args([
+            "test",
+            "--",
+            "--color",
+            "never",
+            "--format",
+            "pretty",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("run cargo test in the quickstart crate");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{guide} quickstart failed\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Cargo can succeed with a missing or ignored example. Require each
+    // documented case and each independent assertion to have passed once.
+    for name in required {
+        let success = format!("test {name} ... ok");
+        assert_eq!(
+            stdout.lines().filter(|line| *line == success).count(),
+            1,
+            "{guide} quickstart expected one passing test for {name}:\n{stdout}"
+        );
+    }
 }
 
 fn repo_root() -> PathBuf {

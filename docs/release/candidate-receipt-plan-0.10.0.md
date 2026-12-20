@@ -66,7 +66,7 @@ relabeled as gate proof.
 | C2 | Linux/Windows package-first receipts + fixed-runner perf | §4 + §5 | Linux+Win+fixed |
 | C3 | Honest CLI protocol/cache, bounded dynamic-loading claim | `cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test runner_windows_process_contract --test runner_windows_output_contract --test runner_windows_protocol_contract -- --nocapture` (Win); Linux equivalents in product-proof.yml stable lane | Linux+Win |
 | C4 | Current-v2 requirements/slice graph, retire obsolete after parity | `cargo run -q -p xtask -- policy-report` + governance owner checks from #915–#920 (named in receipt; not inferred) | Linux |
-| C5 | Docs/support/known-gap reconciliation, read-only public handoff | `just pre-docs` (`STRICT_DOCS=1 .githooks/pre-commit`); diff `docs/status/KNOWN_RED.md`,`SUPPORT_TIERS.md` vs A7 output | Linux |
+| C5 | Docs/support/known-gap reconciliation, read-only public handoff | Run [`just pre-docs`](../../CONTRIBUTING.md#check-api-documentation) and retain the strict Rustdoc output and all three executed test rows. Reconcile `docs/status/KNOWN_RED.md` and `docs/status/SUPPORT_TIERS.md` against A7. | Linux |
 | C6 | Separate maintainer release decision | No command. Record #325 decision link; absent = packet stays evidence-only | — |
 
 ### Install journey (A5/C1/C2, both OS)

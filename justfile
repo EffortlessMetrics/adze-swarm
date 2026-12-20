@@ -42,9 +42,9 @@ pre:
 pre-tests:
     CLIPPY_TESTS=1 .githooks/pre-commit
 
-# Run pre-commit with strict docs enabled
+# Check Rustdoc and run API, README and book examples without staging changes
 pre-docs:
-    STRICT_DOCS=1 .githooks/pre-commit
+    bash scripts/check-docs.sh
 
 # Run pre-commit with warnings as errors
 pre-warn:
