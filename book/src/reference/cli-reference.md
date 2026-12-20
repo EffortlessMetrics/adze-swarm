@@ -39,8 +39,9 @@ tracks the separate release and post-publish install receipt.
 
 ### `--verbose, -v`
 
-Send debug logs to standard error for the requested command. The first
-record shows the CLI version, architecture and operating system. Static
+Send debug logs to standard error when running an application command.
+Help requests and the `--version` flag return before logging starts.
+The first record shows the CLI version, architecture and operating system. Static
 parsing reports the requested format. For a temporary runner, the Cargo
 duration includes building and running it. An explicit
 [`RUST_LOG` filter](#rust_log) takes precedence. Standard output stays

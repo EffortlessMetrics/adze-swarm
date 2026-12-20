@@ -72,6 +72,12 @@ fn test_cli_unknown_command() {
 
 #[test]
 fn test_cli_help_for_every_command() {
+    // Clap includes the invoked file name in Usage, including .exe on Windows.
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_adze"))
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
     for name in [
         "init", "build", "parse", "test", "doc", "check", "stats", "version", "doctor",
     ] {
@@ -80,7 +86,7 @@ fn test_cli_help_for_every_command() {
                 .args(args)
                 .assert()
                 .success()
-                .stdout(predicate::str::contains(format!("Usage: adze {name}")))
+                .stdout(predicate::str::contains(format!("Usage: {binary} {name}")))
                 .stderr("");
         }
     }
@@ -93,6 +99,7 @@ fn test_cli_usage_errors_exit_two_before_running_commands() {
         &["parse", "grammar.rs", "input.txt", "--output", "unknown"],
         &["doctor", "--format", "tree"],
         &["version", "--version"],
+        &["help", "-v"],
     ] {
         cargo_bin_cmd!("adze")
             .args(args)
@@ -106,6 +113,14 @@ fn test_cli_usage_errors_exit_two_before_running_commands() {
 #[test]
 fn test_cli_verbose_respects_rust_log_and_keeps_stdout_clean() {
     let version = format!("adze {}", env!("CARGO_PKG_VERSION"));
+    for early_exit in ["help", "--help", "--version"] {
+        cargo_bin_cmd!("adze")
+            .env_remove("RUST_LOG")
+            .args(["--verbose", early_exit])
+            .assert()
+            .success()
+            .stderr("");
+    }
     for (args, filter, debug) in [
         (&["version"][..], None, false),
         (&["--verbose", "version"], None, true),

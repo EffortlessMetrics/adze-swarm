@@ -269,33 +269,57 @@ fn parse_defaults_and_projection_names() {
     }
 }
 
+fn option(arg: &clap::Arg) -> String {
+    let mut display = match arg.get_short() {
+        Some(short) => format!("`-{short}, {arg}`"),
+        None => format!("`{arg}`"),
+    };
+    for alias in arg.get_visible_short_aliases().unwrap_or_default() {
+        display.push_str(&format!(" (alias `-{alias}`)"));
+    }
+    for alias in arg.get_visible_aliases().unwrap_or_default() {
+        display.push_str(&format!(" (alias `--{alias}`)"));
+    }
+    display
+}
+
 #[test]
 fn packaged_command_table_matches_clap() {
     let mut cli = Cli::command();
     cli.build();
     let mut rows = Vec::new();
     for cmd in std::iter::once(&cli).chain(cli.get_subcommands()) {
+        let root = cmd.get_name() == cli.get_name();
+        assert!(
+            (root || cmd.get_name() == "help" || !cmd.has_subcommands())
+                && cmd.get_short_flag().is_none()
+                && cmd.get_long_flag().is_none()
+                && cmd.get_visible_short_flag_aliases().next().is_none()
+                && cmd.get_visible_long_flag_aliases().next().is_none(),
+            "extend the reference for nested commands or flag-style subcommands"
+        );
         let usage = cmd.clone().render_usage().to_string();
-        let usage = usage.strip_prefix("Usage: ").unwrap();
+        let mut invocation = format!("`{}`", usage.strip_prefix("Usage: ").unwrap());
+        for alias in cmd.get_visible_aliases() {
+            invocation.push_str(&format!(" (alias `{alias}`)"));
+        }
         let mut options = Vec::new();
         for arg in cmd.get_arguments().filter(|arg| !arg.is_positional()) {
-            // The root row lists common flags once.
-            if cmd.get_name() != cli.get_name() && (arg.is_global_set() || arg.get_id() == "help") {
+            // Only omit flags the root row already describes.
+            if !root
+                && (arg.is_global_set() || arg.get_id() == "help")
+                && cli
+                    .get_arguments()
+                    .any(|a| a.get_id() == arg.get_id() && option(a) == option(arg))
+            {
                 continue;
             }
-            let mut display = match arg.get_short() {
-                Some(short) => format!("`-{short}, {arg}`"),
-                None => format!("`{arg}`"),
-            };
-            for alias in arg.get_visible_aliases().unwrap_or_default() {
-                display.push_str(&format!(" (alias `--{alias}`)"));
-            }
-            options.push(display);
+            options.push(option(arg));
         }
         if options.is_empty() {
             options.push("—".to_string());
         }
-        rows.push(format!("| `{usage}` | {} |", options.join(", ")));
+        rows.push(format!("| {invocation} | {} |", options.join(", ")));
     }
     let table = include_str!("../README.md")
         .lines()

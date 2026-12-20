@@ -57,11 +57,12 @@ adze build . --output path/to/artifacts
 ## Command reference
 
 Use `adze --help` to list commands and `adze help parse` for a specific
-command. Angle brackets mark required values. Square brackets mark optional
-arguments. The first row lists common flags. Use `-v` or `--verbose` before
-or after a command to send debug logs to standard error. An explicit
-`RUST_LOG` filter takes precedence. Use `-V` or `--version` at the top
-level, or run `adze version`.
+command. Use `adze -V`, `adze --version` or `adze version` to check which
+version you have. Angle brackets mark required values. Square brackets
+mark optional arguments.
+
+This table covers the CLI built from this checkout. See the separate
+[crates.io install check](https://github.com/EffortlessMetrics/adze-swarm/issues/325).
 
 | Invocation | Options |
 | --- | --- |
@@ -76,6 +77,11 @@ level, or run `adze version`.
 | `adze version [OPTIONS]` | — |
 | `adze doctor [OPTIONS]` | `--path <PATH>`, `--format <FORMAT>` |
 | `adze help [COMMAND]` | — |
+
+For the nine application commands (`init` through `doctor`), use `-v`
+or `--verbose` before or after the command to send debug logs to standard
+error. An explicit `RUST_LOG` filter takes precedence. The `help` command
+and the help and version flags return before logging starts.
 
 `build`, `test` and `doctor` default to the current directory. `test --update`
 sets `INSTA_UPDATE=always` and can rewrite snapshots. Review the diff.
