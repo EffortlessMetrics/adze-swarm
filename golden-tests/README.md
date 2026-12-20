@@ -162,41 +162,28 @@ fn python_my_new_test() -> Result<()> {
 4. **Detailed Diff**: On mismatch, saves actual output for debugging
 5. **CI Integration**: Tests run in CI to catch regressions
 
-## Parity scope and non-claims (2026-11 readback)
+## Coverage and limits
 
-Compared at runtime (`GOLDEN SUMMARY`): 2 of 7 fixtures —
-`python/empty.py` and `javascript/canary_expression.js`. The other five
-Python fixtures (`simple_program.py`, `deeply_nested.py`,
-`long_expression.py`, `unicode_identifiers.py`, `syntax_error.py`)
-currently fail to parse (`parse failed: pos 4/6/8 ... found 0`) and are
-soft-skipped by `run_golden_test`, so they compare nothing.
+The strict comparisons use the native Adze syntax projection. Enable the
+corresponding language feature to run them.
 
-- **Tree shape**: compared only via the Adze S-expression projection for
-  the two fixtures above. Adze kind names (`Program`,
-  `EmptyStatement`, ...) are generated names, not upstream Tree-sitter
-  kind names (`program`, `expression_statement`); kind-name parity with
-  upstream is not claimed.
-- **Ranges**: the S-expression/hash emits no byte or point ranges.
-  `javascript_canary_shape_and_ranges_witness` separately asserts
-  literal byte/point ranges for the `;\n` canary (root `0..2`
-  `(0,0)..(1,0)`, `;` `0..1` `(0,0)..(0,1)`, whitespace extra `1..2`
-  `(0,1)..(1,0)`). No range parity is claimed for any other fixture.
-- **Fields**: not compared anywhere in this crate. `ParsedNode` exposes
-  no `field_name_for_child`, so field-label parity with Tree-sitter is
-  an exact non-claim until that API exists on the golden path.
-- **Independent oracle**: no Tree-sitter CLI was available in the
-  readback environment; checked-in `.sexp`/`.sha256` files and
-  `UPDATE_GOLDEN=1` (Adze's own projection) are not independent
-  Tree-sitter references.
+| Feature | Strict inputs | Separate range checks |
+|---|---|---|
+| `javascript-grammar` | `canary_expression.js` | The statements end at byte 1. The newline is a sibling extra under `Program` at bytes `1..2`. |
+| `go-grammar` | `canary_declaration.go` | Full root range and declaration kinds |
+| `python-grammar` | `empty.py`, `simple_program.py`, `unicode_identifiers.py` | Five assignments, UTF-8 names and strings, `True`, `42` and the final addition |
 
-## Current Harness Gap
+Use `python_unicode_native_ranges` and
+`javascript_canary_shape_and_ranges_witness` for the checks that go beyond
+a saved hash. The projection omits byte and point ranges. These tests do
+not compare upstream field names or prove Tree-sitter parity.
 
-The language S-expression path in `src/lib.rs` currently soft-skips parse failures (`run_golden_test` prints `Skipping ...` and returns `Ok(())`). The default JSON canary exists so `cargo test -p adze-golden-tests` still proves one user-visible parser artifact is stable while the runtime grammar harness is being completed.
+`GOLDEN SUMMARY` inventories parse outcomes and hash-file presence. Only
+the individual comparisons check the digests. The Python cases
+`deeply_nested.py`, `long_expression.py` and `syntax_error.py` can still
+return success after `GOLDEN SKIP [parse-failed]`. Count those as skips.
 
-## Benefits
-
-- **Byte-for-byte compatibility**: Ensures adze matches Tree-sitter exactly
-- **Real-world code**: Tests against actual Python/JS code, not just synthetic examples
-- **Fast comparison**: SHA256 hashes avoid storing large S-expression files in git
-- **Easy debugging**: On failure, both expected and actual outputs are available
-- **Regression prevention**: CI catches any deviation from expected behavior
+For native reference changes, follow
+[the reference contract](../docs/specs/ADZE-SPEC-0018-golden-test-reference-contract.md).
+Keep `UPDATE_GOLDEN` unset during comparisons. Upstream CLI output is
+incompatible with the Adze references.
