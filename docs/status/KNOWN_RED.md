@@ -1,8 +1,8 @@
 # Known red
 
 **Last updated:** 2026-12-20
-**Update scope:** Added the contributor command checks to the supported lane below.
-The existing exclusions and product canary results keep their original scope.
+**Update scope:** Contributor checks and product test selection. The
+existing exclusions and historical results keep their original scope.
 
 **2026-11-29:** Exclusion audit against actual `.github/workflows/`, `Cargo.toml`, `runtime/fuzz/Cargo.toml`, and `scripts/ci-supported.sh` at `d2791474`; stale fuzz, deployment, and manifest-warning rows corrected below. Primitive CFG conformance exclusion and regenerated 13-case receipt at `8b724ce4` (#973–#977, #873) also reconciled. Product canary rows were not requalified by this update.
 
@@ -156,36 +156,18 @@ These may run as optional signal (nightly/manual/canary), but are not required f
 
 ## Product proof lanes
 
-A broad-surface advisory lane now exists as `.github/workflows/product-proof.yml` and runs `scripts/ci-product.sh` on schedule or manual dispatch with `lane=all`.
+`Product Proof Result` is a required aggregate check. A ready pull request
+runs path detection and a dry run of the canary plan. On the merge queue,
+a change to a listed product input selects the Linux and Windows jobs.
+Check the [event table and two real examples](PRODUCT_PROOF_MAP.md#read-a-product-proof-result)
+to see which tests actually ran.
 
-The broad `ci-product advisory canaries` lane is **not** part of required merge
-gates. It provides bounded canary proof across product surfaces that are outside
-`ci-supported`.
-
-`Product Proof Result` is now a required merge gate. It is an always-present
-aggregate context: a narrower `ci-product stable canaries` implementation job
-runs `just ci-product-stable` on selected stable-claim and claim-boundary PR
-surfaces, schedule, and stable-only manual dispatch. For unrelated PRs,
-`Product Proof Result` passes after path detection records the explicit skip
-reason. When Stable canaries are selected, the aggregate result fails if they do
-not pass.
-
-Current referenced hosted stable-product receipt:
-[`Product Proof` run 27025600278](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27025600278)
-passed on 2026-06-05 from `adze-swarm` PR #741 head `d8d24b34`. The
-path-selected `ci-product stable canaries` job `79764814421` passed in 3m44s,
-the broad advisory canaries skipped under the stable-only default, and the
-aggregate `Product Proof Result` job `79767362834` passed. Treat this as
-stable-product proof evidence for the current release-facing README
-claim-boundary state, not a support-tier promotion, release authorization,
-branch protection change, public promotion, or crates.io install receipt.
-Post-merge main
-[`CI Policy` run 27026436572](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27026436572)
-passed on commit `95c41dc9`. Branch protection requires the aggregate
-`Product Proof Result` context rather than the path-selected implementation
-job. Status-only PRs can produce newer Product Proof runs; update this
-reference when selecting a new release-readable stable-product proof receipt,
-not merely to chase each subsequent docs/status run.
+The [workflow](../../.github/workflows/product-proof.yml) runs the broader
+advisory checks on the weekly schedule and on manual dispatch with
+`lane=all`. Those checks cover additional surfaces outside `ci-supported`
+and remain advisory. The [manual package-wide job](../../.github/workflows/package-wide-proof.yml)
+also runs separately. A passing aggregate does not imply that either
+advisory run took place.
 
 Current canaries:
 
