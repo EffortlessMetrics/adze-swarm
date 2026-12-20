@@ -6,6 +6,9 @@ name: Golden-Master Tests
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
@@ -19,14 +22,14 @@ jobs:
       github.event.label.name == 'ci:golden' ||
       github.event.label.name == 'full-ci' ||
       github.event.label.name == 'skip-golden'
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
       grammar_changed: ${{ steps.detect.outputs.grammar_changed }}
     steps:
       - uses: actions/checkout@v6.0.2
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - id: detect
         run: |
           set -euo pipefail
@@ -55,37 +58,46 @@ jobs:
         needs.paths.outputs.grammar_changed == 'true' &&
         !contains(github.event.pull_request.labels.*.name, 'skip-golden')
       )
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         language: [python, javascript]
 
     steps:
     - uses: actions/checkout@v6.0.2
+      with:
+        persist-credentials: false
 
     - name: Install Rust
       uses: dtolnay/rust-toolchain@stable
-    
+
     - name: Check saved Adze references
       run: python3 -B golden-tests/references.py --check ${{ matrix.language }}
 
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
-    
+
     - name: Run golden tests
+      shell: bash
       run: |
+        set -euo pipefail
         unset UPDATE_GOLDEN
-        cargo test --locked -p adze-golden-tests --features ${{ matrix.language }}-grammar -- --nocapture
+        log="$RUNNER_TEMP/golden-${{ matrix.language }}.log"
+        # Keep libtest output from interleaving with the fixture summary on stderr.
+        cargo test --locked -p adze-golden-tests --features ${{ matrix.language }}-grammar -- --nocapture --test-threads=1 2>&1 | tee "$log"
+        python3 -B golden-tests/fixture_summary.py ${{ matrix.language }} < "$log" >> "$GITHUB_STEP_SUMMARY"
       env:
         RUST_BACKTRACE: 1
-    
+
     - name: Upload test artifacts on failure
       if: failure()
       uses: actions/upload-artifact@v7.0.0
       with:
         name: golden-test-failures-${{ matrix.language }}
         path: |
+          golden-tests/expected/minimal_json_grammar.node_types*.json
           golden-tests/${{ matrix.language }}/expected/*.actual.sexp
           golden-tests/${{ matrix.language }}/expected/*.sexp
           golden-tests/${{ matrix.language }}/expected/*.sha256

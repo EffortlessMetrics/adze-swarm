@@ -529,6 +529,69 @@ class WorkflowWiring(unittest.TestCase):
                         self.assertEqual("true", result["run_stable"])
                         self.assertEqual(f"stable_surface:{path}", result["reason"])
 
+    def test_manual_golden_checks_use_declared_hosts_and_both_languages(self) -> None:
+        import tomllib
+
+        path = ".github/workflows/golden-tests.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        policy = tomllib.loads((ROOT / "policy/ci-lane-whitelist.toml").read_text(encoding="utf-8"))
+        lanes = {row["job"]: row for row in policy["lane"] if row["workflow"] == path}
+        self.assertEqual({"paths", "golden-tests"}, set(lanes))
+        self.assertEqual("  workflow_dispatch:", workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0])
+        for job, row in lanes.items():
+            self.assertEqual(["workflow_dispatch"], row["allowed_triggers"])
+            self.assertEqual("ubuntu_latest", row["runner"])
+            self.assertIn("runs-on: ubuntu-latest", self._job_block(path, job))
+        self.assertIn("permissions:\n  contents: read\n", workflow)
+        matrix = self._job_block(path, "golden-tests")
+        self.assertIn("fail-fast: false", matrix)
+        self.assertIn("language: [python, javascript]", matrix)
+        self.assertIn("golden-tests/references.py --check ${{ matrix.language }}", matrix)
+        self.assertIn("golden-tests/expected/minimal_json_grammar.node_types*.json", matrix)
+
+    def test_manual_golden_summary_preserves_failures_and_exposes_skips(self) -> None:
+        import tempfile
+        import textwrap
+
+        job = self._job_block(".github/workflows/golden-tests.yml", "golden-tests")
+        step = job.split("    - name: Run golden tests\n", 1)[1].split("      env:", 1)[0]
+        script = textwrap.dedent(step.split("      run: |\n", 1)[1])
+        script = script.replace("${{ matrix.language }}", "python")
+        # Exercise the actual pipeline, including a failed Cargo process with
+        # a complete-looking summary. Do not compile grammars in this test.
+        stub = """
+        cargo() {
+            [[ ! -v UPDATE_GOLDEN ]] || return 97
+            [[ "$*" == "test --locked -p adze-golden-tests --features python-grammar -- --nocapture --test-threads=1" ]] || return 98
+            printf '%s\\n' "$FAKE_LOG" >&2
+            return "$CARGO_STATUS"
+        }
+        """
+        good = "GOLDEN SUMMARY compared=3 parse_failed=2 missing_expected=1"
+        with tempfile.TemporaryDirectory(prefix="golden report ") as tmp:
+            for status, log, ok in (
+                (0, good, True), (0, "test disposition_summary ... " + good, True),
+                (42, good, False), (0, "", False),
+                (0, good + "\n" + good, False), (0, good + " " + good, False),
+                (0, good.replace("=3", "=0"), False), (0, good.replace("=2", "=?"), False),
+            ):
+                with self.subTest(status=status, log=log):
+                    summary = Path(tmp) / "job summary"
+                    summary.write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        ["bash", "-c", stub + script], cwd=ROOT, capture_output=True, text=True,
+                        env={**os.environ, "RUNNER_TEMP": tmp, "GITHUB_STEP_SUMMARY": str(summary),
+                             "UPDATE_GOLDEN": "1", "FAKE_LOG": log, "CARGO_STATUS": str(status)},
+                    )
+                    self.assertEqual(ok, result.returncode == 0, result.stderr)
+                    report = summary.read_text(encoding="utf-8")
+                    if ok:
+                        self.assertIn("3 parsed with a saved digest", report)
+                        self.assertIn("2 failed to parse", report)
+                        self.assertIn("1 parsed without a digest", report)
+                    else:
+                        self.assertEqual("", report)
+
     def test_manual_package_proof_rechecks_before_upload(self) -> None:
         import tempfile
         import textwrap
