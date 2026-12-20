@@ -235,6 +235,27 @@ or prove a different commit. Some filters overlap. Count the commands
 and each row's results separately. Passing these checks leaves the
 static quarantine and support tiers unchanged.
 
+### Download package-wide results
+
+To collect all 30 results on Linux, go to **Actions** in the swarm
+repository. Select [Package-wide support proof](../../.github/workflows/package-wide-proof.yml)
+and **Run workflow**. Choose the reviewed branch or tag. This manual job
+records the commit and tree it checks out. Compare both to your candidate
+before using the results.
+
+Open a successful run and download the `package-wide-success-…` artifact.
+Extract it outside the checkout. In a clean checkout of the recorded commit,
+using the recorded Rust toolchain, run
+
+```bash
+cargo xtask proof package-wide --group all --out /path/to/extracted-artifact --check
+```
+
+The extracted directory must contain `SHA256SUMS` and the numbered row
+directories. A failed run may upload partial logs for diagnosis. A
+successful manual run applies only to its commit. Merge queue checks and
+package installation checks have separate evidence.
+
 ### Check the CLI reference
 
 On Linux and Windows, Product Proof checks the

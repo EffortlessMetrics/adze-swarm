@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.1058.package-evidence.v1"
+generation = 1
+source_issue = "issue:1058"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Provide a manual Linux run of the package-wide support commands at the dispatch commit. Retain receipts and raw logs for independent checking."
+non_goals = ["No change to proof semantics, support tiers, required checks, PR routing or release authorization."]
+return_conditions = ["Recheck the dispatch subject, offline inputs, command count, outcome and download layout when the runner, ledger, toolchain, workflow or artifact format changes."]
+owned_seams = [".github/workflows/package-wide-proof.yml"]
+shared_seams = [
+    "policy/ci-lane-whitelist.toml",
+    "docs/reference/verification.md",
+    "scripts/test_evaluate_required_result.py",
+]
+forbidden_seams = [
+    ".github/workflows/product-proof.yml",
+    ".github/workflows/local-release-receipt.yml",
+    "xtask/src",
+    "xtask/tests",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
