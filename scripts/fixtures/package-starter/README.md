@@ -1,8 +1,9 @@
 # Exercise a packaged starter before release
 
 This local rehearsal for [#880](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
-tests a new user's arithmetic project outside the checkout. It installs the CLI
-by package name and exact version, then uses its generated manifest unchanged.
+tests a new user's arithmetic project outside the checkout. By default, it
+installs the CLI by package name and exact version, then uses its generated
+manifest unchanged.
 It does not upload crates or qualify a release.
 
 ## Run from a clean commit
@@ -66,9 +67,53 @@ step under `check/` retains its command, exit code and both output channels.
 `check/rehearsal.json` appears after the final checks pass. For a failure,
 start with the last step's `stderr.bin` and `stdout.bin`.
 
+## Exercise the exact CLI from a local registry run
+
+Use a trusted, fresh run of [the local release harness](../../../docs/release/candidate-receipt-plan-0.10.0.md).
+The receipt and the checkout must identify the same reviewed candidate. The
+rehearsal copies and **executes the retained binary**. Only use evidence you
+just produced locally. Never point it at downloaded or untrusted artifacts.
+
+In the **Local Release Receipt** workflow, opt in with `exercise_starter` on
+both native platforms for the same `candidate_sha`. Select a dispatch ref and
+candidate that include these scripts. Dry runs skip this step. After a full
+local run, you can also use the same steps in a POSIX shell. Set `receipt` to
+the new directory containing `receipt.json` and `adze-release-evidence/`.
+
+```sh
+base="$(mktemp -d)"
+python3 -B scripts/prepare-starter-vendor.py \
+    --from-local-receipt "$receipt" --output "$base/packages"
+python3 -B scripts/check-installed-starter.py \
+    --from-local-receipt "$receipt" --vendor "$base/packages/vendor" \
+    --candidate "$(git rev-parse HEAD)" --output "$base/check"
+```
+
+This path requires all seven release checks to pass. The receipt, archive
+inventory and `qualification.json` must agree. Before executing the CLI, the
+rehearsal checks its host, image and compiled package hashes against the
+installation lock and the served archives. A disagreement calls for a fresh
+registry run from the selected checkout.
+
+Preparation extracts the original
+`.crate` files with their lockfiles and compares package and member checksums to
+the archive inventory. As above, add `--fetch` to preparation if Cargo needs
+third-party dependencies. The CLI comes from the same run's installation after
+the private registry rewrites its manifests. The consumer uses the original
+packages so its version-only manifest works without that registry. The CLI
+version and `adze doctor` must pass before testing the generated starter.
+
+For a hosted run, download `starter-rehearsal-<Linux|Windows>-<run-id>-<attempt>`
+alongside the registry artifacts. Compare the source, tree, original package
+hashes, document values and expected failures across hosts. Compare executable
+and stream hashes against each platform's own evidence. A failed step can
+leave partial logs. Require the final `check/rehearsal.json` and a successful
+job. Its `local_install` field identifies the native receipt and verified build.
+The rehearsal never changes the registry qualification.
+
 ## Release boundary
 
-This quick check uses a Cargo directory source and a debug CLI. Preparation
+The default check uses a directory source and a debug CLI. Preparation
 omits per-archive lockfiles so Cargo can package the workspace together
 despite development dependency cycles. It skips Cargo's per-crate package
 verification. The starter creates a real lockfile before its first build

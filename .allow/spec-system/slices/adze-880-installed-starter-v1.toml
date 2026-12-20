@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.880.installed-starter.v1"
+generation = 1
+source_issue = "issue:880"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Exercise a trusted local registry installation with its original package archives and a separate offline starter. Preserve the registry receipt."
+non_goals = ["No public installation, support promotion or independent rederivation of the registry qualification."]
+return_conditions = ["Recheck the installation lock, compiler image and starter cases when the receipt schema or first-use contract changes."]
+owned_seams = [
+    "scripts/check-installed-starter.py",
+    "scripts/prepare-starter-vendor.py",
+    "scripts/test_installed_starter.py",
+    "scripts/fixtures/package-starter/README.md",
+]
+shared_seams = [".github/workflows/local-release-receipt.yml", "docs/release/candidate-receipt-plan-0.10.0.md"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", "xtask/src/local_release_predicates.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

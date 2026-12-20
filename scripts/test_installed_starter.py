@@ -1,5 +1,6 @@
 """Fast refusal controls for the local starter rehearsal. No build or install."""
 
+import hashlib
 import json
 import runpy
 import tempfile
@@ -193,6 +194,186 @@ class StarterTests(unittest.TestCase):
             selected["adze"] = (runtime, "changed")
             with self.assertRaises(ValueError):
                 check(root, metadata, vendor, selected)
+
+    def test_original_archives_must_match_the_selected_release_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            evidence = base / "adze-release-evidence"
+            candidate, tree = "a" * 40, "b" * 40
+            version, name = "0.10.0", "adze-cli"
+            key = f"{name}-{version}"
+
+            def file(path, data):
+                target = evidence / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                return {"path": path, "bytes": len(data), "sha256": proof["fingerprint"](target)}
+
+            archive = file(f"original/{key}.crate", b"mock .crate")
+            members = file(f"metadata/{key}/original-files.json", b'{"lib.rs": {"sha256": "abc"}}')
+            row = {"name": name, "version": version, "original": archive, "original_members": members}
+            data = {"selected_version": version, "ordered_crates": [name], "archives": [row],
+                    "stage": "qualification", "harness_status": "completed_qualified",
+                    "archive_preparation_complete": True, "error": None,
+                    "source": {"commit": candidate, "tree": tree}, "package_first_qualified": True}
+
+            def select():
+                file("archive-provenance.json", json.dumps(data).encode())
+                return proof["original_packages"](base, candidate, tree, version, [name])
+
+            expected = {"package": archive["sha256"], "files": {"lib.rs": "abc"}}
+            self.assertEqual(expected, select()[name][1])
+            for obj, field, wrong in [
+                (data["source"], "tree", candidate), (data, "selected_version", "other"),
+                (data, "archives", [row, row]), (data, "ordered_crates", []),
+                (data, "harness_status", "completed_unqualified"),
+                (data, "package_first_qualified", 1), (row, "version", "9.0.0"),
+                (members, "path", "metadata/other.json"), (members, "sha256", "f" * 64),
+                (archive, "bytes", 1), (archive, "sha256", "f" * 64),
+            ]:
+                previous, obj[field] = obj[field], wrong
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    select()
+                obj[field] = previous
+            (evidence / archive["path"]).write_bytes(b"swap .crate")
+            with self.assertRaises(ValueError):
+                select()
+
+    def test_only_the_matching_local_registry_image_is_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            evidence = base / "adze-release-evidence"
+            install = evidence / "install"
+            install.mkdir(parents=True)
+            (evidence / "install-lock").mkdir()
+            candidate, tree = "a" * 40, "b" * 40
+            target, version = "x86_64-unknown-linux-gnu", "0.10.0"
+            data = b"fixture only, never executed"
+            digest = hashlib.sha256(data).hexdigest()
+            image = install / "compiler-image.bin"
+            served = {"adze-tool": "c" * 64, "adze-cli": "d" * 64, "adze": "e" * 64}
+            source = {"source_commit": candidate, "source_tree": tree, "selected_version": version}
+            checks = [{"id": name, "derived": True} for name in (
+                "clean_source_and_release_graph", "original_and_served_archives",
+                "locked_dependency_resolution", "journaled_cargo_install",
+                "compiler_image_matches_installed", "installed_cli_and_starter_execution",
+                "aggregate_receipt_derived",
+            )]
+            qualification = {"kind": "local-release-qualification", "selected_version": version,
+                             "package_first_qualified": True, "predicates": checks}
+            report = {"source_commit": candidate, "version": version, "target": target,
+                      "crates": [{"name": k, "version": version, "checksum": v} for k, v in served.items()],
+                      "package_first_qualified": True, "qualification": qualification}
+            registry = "sparse+http://127.0.0.1:1234/verified/index/"
+            lock = {"source": source, "root": "adze-cli", "version": version, "registry": registry,
+                    "external_root_archive_sha256": served["adze-cli"],
+                    "dependency_checksums": {"adze-tool": served["adze-tool"]},
+                    "locked_metadata_sha256": "f" * 64}
+            build = {
+                "source": source, "tracking": {"target": target},
+                "installed_package": f"adze-cli {version} ({registry})",
+                "verified_package_archives": {k: served[k] for k in ("adze-cli", "adze-tool")},
+                "locked_metadata_sha256": lock["locked_metadata_sha256"],
+                "installed": {"size_bytes": len(data), "sha256": digest},
+                "retained": {"bytes": len(data), "sha256": digest, "path": "install/compiler-image.bin"},
+            }
+            observation = {"observed_image": build["installed"], "matched_after_init_exit_zero": True,
+                           "requested_package": "adze-cli", "requested_version": version}
+            inventory = {
+                "archives": [{"name": k, "version": version, "served": {"sha256": v}}
+                             for k, v in served.items()],
+                "installed_image_observation": observation, "qualification": qualification,
+                "source": {"commit": candidate, "tree": tree, "clean_tracked_and_untracked": True},
+                "verified_install_index": registry,
+                "package_first_qualified": True, "harness_status": "completed_qualified",
+                "stage": "qualification", "archive_preparation_complete": True, "error": None,
+            }
+
+            def read():
+                return proof["retained_cli"](base, candidate, tree, version, target)
+
+            def write_record(name, value):
+                raw = json.dumps(value).encode()
+                (evidence / name).write_bytes(raw)
+                return {"path": name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+            def write():
+                image.write_bytes(data)
+                raw = json.dumps(report).encode()
+                (base / "receipt.json").write_bytes(raw)
+                (evidence / "journey-observations.json").write_bytes(raw)
+                (evidence / "qualification.json").write_text(json.dumps(qualification), "utf-8")
+                inventory["install_lock_artifacts"] = [write_record("install-lock/verified.json", lock)]
+                inventory["install_build_artifacts"] = [
+                    build["retained"], write_record("install/verified-build.json", build),
+                ]
+                write_record("archive-provenance.json", inventory)
+
+            write()
+            self.assertEqual(data, read()[0])
+            # Update adjacent checksums too, so mismatches reach the cross-file checks.
+            for obj, key, wrong in [
+                (report, "source_commit", "c" * 40), (report, "target", "x86_64-pc-windows-msvc"),
+                (report["crates"][0], "checksum", "f" * 64),
+                (report, "version", "9.0.0"), (report, "package_first_qualified", False),
+                (report, "qualification", {**qualification, "package_first_qualified": False}),
+                (inventory, "harness_status", "completed_unqualified"), (inventory, "error", "failed"),
+                (inventory, "qualification", {}), (qualification, "package_first_qualified", False),
+                (qualification, "predicates", checks[:-1]), (qualification, "predicates", checks + checks[:1]),
+                (checks[0], "derived", False), (checks[-1], "id", "unknown"),
+                (observation, "matched_after_init_exit_zero", False),
+                (build["tracking"], "target", "x86_64-pc-windows-msvc"),
+                (build["verified_package_archives"], "adze-cli", "f" * 64),
+                (build, "verified_package_archives", {"adze-cli": served["adze-cli"]}),
+                (inventory["source"], "clean_tracked_and_untracked", False),
+                (inventory["source"], "commit", "f" * 40), (inventory["source"], "tree", "e" * 40),
+                (inventory, "verified_install_index", "another-index"),
+                (build, "installed_package", f"adze-cli 0.9.0 ({registry})"),
+                (build, "installed_package", f"adze-cli {version} (another-index)"),
+                (lock, "registry", "another-index"),
+                (lock, "locked_metadata_sha256", "0" * 64),
+                (lock, "dependency_checksums", {}), (lock, "root", "adze-tool"),
+                (build["source"], "source_tree", "c" * 40), (build["installed"], "sha256", "f" * 64),
+                (build["retained"], "bytes", 1), (build["retained"], "path", "other.bin"),
+            ]:
+                previous, obj[key] = obj[key], wrong
+                write()
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    read()
+                obj[key] = previous
+            for file in [base / "receipt.json", evidence / "qualification.json"]:
+                write()
+                file.write_bytes(b"{}")
+                with self.subTest(file=file), self.assertRaises(ValueError):
+                    read()
+            for path in ("install-lock/verified.json", "install/verified-build.json"):
+                write()
+                with (evidence / path).open("ab") as record:
+                    record.write(b" ")
+                with self.subTest(changed=path), self.assertRaises(ValueError):
+                    read()
+            for copies in (0, 2):
+                write()
+                inventory["install_lock_artifacts"] *= copies
+                write_record("archive-provenance.json", inventory)
+                with self.subTest(copies=copies), self.assertRaises(ValueError):
+                    read()
+            # Even matching empty lists cannot describe this CLI installation.
+            previous = lock["dependency_checksums"], build["verified_package_archives"]
+            lock["dependency_checksums"] = {}
+            build["verified_package_archives"] = {"adze-cli": served["adze-cli"]}
+            write()
+            with self.subTest(omitted_dependencies=True), self.assertRaises(ValueError):
+                read()
+            lock["dependency_checksums"], build["verified_package_archives"] = previous
+            write()
+            image.write_bytes(b"X" + data[1:])
+            altered = {**build, "retained": {**build["retained"], "sha256": proof["fingerprint"](image)}}
+            (install / "verified-build.json").write_text(json.dumps(altered), "utf-8")
+            with self.assertRaises(ValueError):
+                read()
+            write()
+            self.assertEqual(data, read()[0])
 
 
 if __name__ == "__main__":

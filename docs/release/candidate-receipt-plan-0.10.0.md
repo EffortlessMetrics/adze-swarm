@@ -134,6 +134,12 @@ job log and any files the harness wrote. A failure before export leaves the
 Linux export artifact absent. A dry run prints the plan and produces no receipt
 artifact.
 
+Optionally select `exercise_starter` for both hosts to run the
+[extended starter rehearsal](../../scripts/fixtures/package-starter/README.md#exercise-the-exact-cli-from-a-local-registry-run)
+on the same installed CLI and original package archives. This requires a
+qualified local receipt. It writes a separate `starter-rehearsal-<OS>-<run-id>-<attempt>`
+artifact and leaves the registry predicates unchanged. Dry runs skip it.
+
 Before installation, check the CLI resolution under
 `install-lock/commands/00000001/`. The journal records the real native
 request, original output bytes and completion for
