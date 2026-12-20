@@ -62,6 +62,110 @@ fn run_fixture(out_name: &str, tail: &str) -> Result<PathBuf, String> {
     run_command(fixture(), &command(tail), &out_dir(out_name), None).map_err(|e| e.to_string())
 }
 
+// One xtask binary can be shared by several worktrees. Never let a
+// caller's Git hook redirect this fixture's commits into their checkout.
+fn isolated(program: &str, cwd: &std::path::Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.current_dir(cwd)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", cwd.join("unused-config"));
+    cmd
+}
+
+#[test]
+fn cli_proves_the_invoking_workspace_from_a_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("other checkout");
+    let src = root.join("member/src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['member']\nresolver = '2'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join(".gitignore"), "/Cargo.lock\n").unwrap();
+    std::fs::write(
+        root.join("member/Cargo.toml"),
+        "[package]\nname = 'invoking-member'\nversion = '0.1.0'\nedition = '2021'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("lib.rs"),
+        "#[test]\nfn only_in_this_checkout() {}\n",
+    )
+    .unwrap();
+
+    let git = |args: &[&str]| {
+        let result = isolated("git", &root)
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+            .args([
+                "-c",
+                "user.name=Proof",
+                "-c",
+                "user.email=proof@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "git {args:?}: {result:?}");
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "fixture"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let out = tmp.path().join("proof");
+    let build = tmp.path().join("build");
+    let run = isolated(env!("CARGO_BIN_EXE_xtask"), &src)
+        .env("CARGO_TARGET_DIR", &build)
+        .env("CARGO_BUILD_BUILD_DIR", &build)
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["proof", "run", "--command"])
+        .arg("cargo test --manifest-path member/Cargo.toml --lib only_in_this_checkout -- --exact")
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let path = out.join(RECEIPT_FILE_NAME);
+    let receipt = xtask::proof::read_receipt(&path).unwrap();
+    assert_eq!(receipt.source_tree, format!("{head} (clean)"));
+    assert_eq!(receipt.selected_test_ids, ["only_in_this_checkout"]);
+    assert_eq!(receipt.counts.passed, 1);
+    xtask::proof::validate_receipt_with_mode(&path, true).unwrap();
+}
+
+#[test]
+fn cli_workspace_error_cannot_fall_back_to_the_build_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Prevent Cargo from finding an ancestor, even with a checkout-local TMPDIR.
+    std::fs::write(tmp.path().join("Cargo.toml"), "[workspace\n").unwrap();
+    let out = tmp.path().join("unused");
+    let run = isolated(env!("CARGO_BIN_EXE_xtask"), tmp.path())
+        .args([
+            "proof",
+            "run",
+            "--command",
+            "cargo test -p missing-member --lib",
+            "--out",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!run.status.success(), "{run:?}");
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("locate"),
+        "{run:?}"
+    );
+    assert!(!out.exists(), "no workspace was selected");
+}
+
 #[test]
 fn writer_retains_rereadable_receipt_for_fixture_canary() {
     let out = out_dir("positive");

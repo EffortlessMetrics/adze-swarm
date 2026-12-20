@@ -268,7 +268,7 @@ fn incompatible_default(root: &Path, out: &Path) -> Result<()> {
 #[test]
 #[ignore = "opt-in source upgrade builds two historical dependency graphs and a negative control"]
 fn preserved_consumer_upgrade() -> Result<()> {
-    let repo = proof::workspace_root();
+    let repo = proof::workspace_root()?;
     git(&repo, &["cat-file", "-e", &format!("{PRIOR}^{{commit}}")])
         .context("missing 0.9.0 checkout, see docs/how-to/upgrade-a-parser.md")?;
     let head = git(&repo, &["rev-parse", "HEAD"])?;

@@ -31,12 +31,31 @@ pub const RAW_FILE_NAME: &str = "raw-output.log";
 // Reserve an unused directory even when the attempt fails before a child starts.
 const ATTEMPT_FILE_NAME: &str = ".proof-attempt";
 
-/// Workspace root (xtask lives directly under it).
-pub fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+/// Use the workspace from which the proof is invoked, even when a
+/// shared build directory supplied an xtask built in another checkout.
+pub fn workspace_root() -> Result<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Project {
+        root: PathBuf,
+    }
+
+    let output = std::process::Command::new("cargo")
+        .args(["locate-project", "--workspace"])
+        .output()
+        .context("running cargo locate-project --workspace")?;
+    if !output.status.success() {
+        bail!(
+            "cannot locate the invoking Cargo workspace: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let project: Project = serde_json::from_slice(&output.stdout)
+        .context("reading the workspace manifest from cargo locate-project")?;
+    Ok(project
+        .root
         .parent()
-        .expect("xtask lives directly under the workspace root")
-        .to_path_buf()
+        .context("workspace manifest has no parent directory")?
+        .to_path_buf())
 }
 
 fn occupied_destination(path: &Path, option: &str) -> anyhow::Error {
@@ -157,7 +176,7 @@ pub fn run_stable_canary(
     command: Option<&str>,
 ) -> Result<PathBuf> {
     run_command(
-        &workspace_root(),
+        &workspace_root()?,
         command.unwrap_or(STABLE_CANARY_COMMAND),
         out_dir,
         ledger,
