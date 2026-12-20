@@ -162,6 +162,10 @@ else
 fi
 echo -e "${BLUE}→${NC} Using robust pre-commit hook from .githooks/"
 
+# Fail before formatting or compiling.
+echo -e "${YELLOW}→${NC} Checking for disabled Rust test files..."
+bash scripts/check-test-connectivity.sh
+
 # Check system pressure before starting heavy operations
 check_system_pressure
 
@@ -472,32 +476,7 @@ if rg -q 'SymbolId\(0\)' runtime/tests glr-core/tests 2>/dev/null | \
        rg -v 'eof_symbol|normalize_eof_to_zero|table\.eof_symbol|SymbolAllocator' | head -3
 fi
 
-# Step 7: Run test connectivity check with full output
-echo -e "${YELLOW}→${NC} Checking test connectivity..."
-if [ -f scripts/check-test-connectivity.sh ]; then
-    if ! scripts/check-test-connectivity.sh; then
-        echo -e "${RED}✖ Test connectivity check failed${NC}"
-        echo ""
-        exit 1
-    fi
-else
-    # Inline basic connectivity check if script is missing
-    DISABLED_FILES=$(find . -name "*.rs.disabled" -type f 2>/dev/null | grep -v target/ | head -5 || true)
-    if [ -n "$DISABLED_FILES" ]; then
-        echo -e "${RED}✖ Disabled test files detected:${NC}"
-        echo "$DISABLED_FILES" | sed 's/^/  /'
-        echo ""
-        echo "Disabled test files are not allowed. Either:"
-        echo "  1. Re-enable by removing .disabled suffix and fixing issues"
-        echo "  2. Use #[ignore] attribute if tests need to remain disabled temporarily"
-        echo "  3. Remove files if they are no longer relevant"
-        echo ""
-        exit 1
-    fi
-fi
-echo -e "${GREEN}✓${NC} Test connectivity verified"
-
-# Step 8: Quick test of critical invariants (optional, crate-aware)
+# Step 7: Quick test of critical invariants (optional, crate-aware)
 if [ "${RUN_QUICK_TESTS:-0}" = "1" ]; then
     echo -e "${YELLOW}→${NC} Quick tests (affected crates)..."
     if command -v jq >/dev/null 2>&1 && [ -f scripts/affected-crates.sh ]; then

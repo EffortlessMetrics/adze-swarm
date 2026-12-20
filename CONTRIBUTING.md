@@ -51,6 +51,19 @@ changing them. This guide does not disable an enforced hook or authorize bypass.
 If a hook conflicts with the selected CI-efficiency contract, record that concrete
 migration dependency rather than silently skipping it.
 
+Both hooks run `bash scripts/check-test-connectivity.sh` before formatting
+or compiling. It checks for `*.rs.disabled` in the selected Git index and
+in the working tree, including ignored and untracked files. The pre-push
+scan covers the current checkout even on a branch without an upstream.
+It is separate from checks on outgoing commits.
+
+If only the index lists a file, use `git diff --cached --name-status` and
+stage the intended rename or removal. If the path is on disk, restore the
+`.rs` name. Keep an intentional temporary exclusion visible with
+`#[ignore = "reason"]`. The checker returns 1 for a disabled file and 2
+for an index or directory scan failure. It never builds or counts tests.
+Run the focused tests below to verify that a particular case executes.
+
 ### Local checks
 
 Run `just --list` to find the available shortcuts. These commands work from

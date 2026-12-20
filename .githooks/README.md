@@ -22,23 +22,25 @@ This will create symlinks from `.git/hooks/` to the hooks in this directory.
 - ✅ **Partial staging detection**: Fails if files have both staged and unstaged changes (prevents formatting conflicts)
 - ✅ **Targeted formatting**: Only formats staged Rust files, not the entire codebase
 - ✅ **Full diagnostic output**: Shows complete output from all validation scripts
-- ✅ **Comprehensive checks**: Runs clippy, GOTO indexing validation, and test connectivity checks
+- ✅ **Comprehensive checks**: Runs clippy, GOTO indexing validation, and a disabled-file scan
 - ✅ **Colored output**: Easy-to-read status indicators
 - ✅ **Locale fixes**: Properly configured to avoid locale warnings
 
 **Checks performed**:
-1. Partial staging detection (fails if detected)
-2. Targeted formatting of staged Rust files only
-3. Clippy analysis with full error reporting
-4. GOTO indexing pattern validation
-5. SymbolId(0) misuse detection
-6. Test connectivity verification (no `.rs.disabled` files)
+1. Disabled files in the Git index and working tree
+2. Partial staging detection (fails if detected)
+3. Targeted formatting of staged Rust files only
+4. Clippy analysis with full error reporting
+5. GOTO indexing pattern validation
+6. SymbolId(0) misuse detection
 7. Optional quick invariant tests (if `RUN_QUICK_TESTS=1`)
 
 **Example output**:
 ```
 [pre-commit] Running formatting and validation checks...
 → Using robust pre-commit hook from .githooks/
+→ Checking for disabled Rust test files...
+No disabled test files in the Git index or working tree. No tests were run.
 → Checking for partially staged files...
 ✓ No partially staged files found
 → Identifying staged Rust files...
@@ -53,10 +55,6 @@ This will create symlinks from `.git/hooks/` to the hooks in this directory.
 ✅ All goto_indexing checks passed!
 ✓ GOTO indexing patterns verified
 → Checking for SymbolId(0) misuse...
-→ Checking test connectivity...
-=== Test Connectivity Check ===
-✓ No disabled test files found
-✓ Test connectivity verified
 
 ✅ All pre-commit checks passed
 → Commit proceeding with staged changes
@@ -68,25 +66,31 @@ This will create symlinks from `.git/hooks/` to the hooks in this directory.
 
 **Key Features**:
 - ✅ **Comprehensive validation**: Full formatting, clippy, and test suite
-- ✅ **Commit validation**: Checks all commits being pushed for disabled files and message quality
+- ✅ **Commit validation**: Checks the current branch's `@{u}..` range when it has an upstream
 - ✅ **Breaking change detection**: Warns about potential API breaking changes
 - ✅ **Full diagnostic output**: Complete error reporting for all failures
 
 **Checks performed**:
-1. Disabled test file detection in commits being pushed
-2. Complete code formatting verification
-3. Comprehensive clippy analysis
-4. GOTO indexing pattern validation
-5. Test connectivity verification
+1. Disabled files in the Git index and working tree, even without an upstream
+2. Paths ending in `.rs.disabled` in the current branch's `@{u}..` log
+3. Complete code formatting verification
+4. Comprehensive clippy analysis
+5. GOTO indexing pattern validation
 6. Core test suite execution
 7. Optional full test suite (if `RUN_FULL_TESTS=1`)
 8. Breaking change detection
 9. Commit message validation
 
+The initial scan checks the active index and working tree. History checks
+use the current branch's upstream. They do not inspect arbitrary refs passed
+to `git push`. If the branch has no upstream, the hook skips those checks.
+
 **Example output**:
 ```
 [pre-push] Running comprehensive checks before push...
 → Using robust pre-push hook from .githooks/
+→ Checking for disabled Rust test files...
+No disabled test files in the Git index or working tree. No tests were run.
 → Pushing to: origin (https://github.com/user/adze.git)
 → Found 2 commit(s) to push
 → Checking commits for disabled test files...
@@ -97,8 +101,6 @@ This will create symlinks from `.git/hooks/` to the hooks in this directory.
 ✓ Clippy analysis passed
 → Checking GOTO indexing patterns...
 ✓ GOTO indexing patterns verified
-→ Verifying test connectivity...
-✓ Test connectivity verified
 → Running core test suite...
 ✓ Core tests passed
 → Validating commit messages...
@@ -206,8 +208,8 @@ cargo clippy --fix --allow-dirty
 
 ### Disabled Test Files
 ```bash
-# Find all disabled test files
-find . -name "*.rs.disabled"
+# Check both the Git index and files on disk, including ignored sources
+bash scripts/check-test-connectivity.sh
 
 # Re-enable a test file
 git mv tests/my_test.rs.disabled tests/my_test.rs

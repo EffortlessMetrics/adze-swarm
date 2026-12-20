@@ -46,6 +46,7 @@ check-dev-tools: check-book
     python3 scripts/run-required-test.py --label "xtask package preview" --expected-tests 1 -- cargo test --locked -p xtask --test cli_entrypoint_1098
     python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 3 -- cargo test --locked -p xtask --test lint_command
     python3 scripts/run-required-test.py --label "xtask policy report" --expected-tests 6 -- cargo test --locked -p xtask --test policy_report
+    python3 -B scripts/test_disabled_tests.py -v
 
 # Run pre-commit checks
 pre:
