@@ -21,13 +21,18 @@ grammar corpus parity.
 
 ### What languages are supported?
 
-Adze can parse any language you define a grammar for. Example grammars are provided for JavaScript, Python, Go, and more. See the [Language Support](../reference/language-support.md) page for details.
+Start with [language support](../reference/language-support.md).
+The repository includes examples in Python, JavaScript and Go. Check
+that the grammar covers your inputs and that it produces the values
+and diagnostics your application needs.
 
 ## Technical Questions
 
 ### What is GLR parsing?
 
-GLR (Generalized LR) parsing is an extension of LR parsing that can handle ambiguous grammars by maintaining multiple parse stacks. When the parser encounters ambiguity, it forks and explores all possibilities, merging when paths converge.
+A Generalized LR parser can follow more than one possible action at a
+conflict. Adze exposes the selected interpretation and can report
+[ambiguity summaries](../advanced/glr-parsing.md) on a document.
 
 ### Which parser path should I use?
 
@@ -37,9 +42,9 @@ Use the generated pure-Rust parser path by default:
 - `grammar::parse_document(source)` for diagnostics, syntax/document facts,
   ambiguity summaries, JSON, and compatibility projections.
 
-Use the Tree-sitter-compatible adapter only when an ecosystem tool expects
-Tree-sitter-shaped traversal. It is an advisory selected-tree subset, not the
-native parse truth.
+The [Tree-sitter adapter](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/tree-sitter-compatibility.md)
+is Stabilizing for the documented selected-tree operations. Use Adze's
+document API for ambiguity summaries.
 
 ### How do I handle whitespace?
 
@@ -55,17 +60,16 @@ struct Whitespace {
 
 ### Can I use external scanners?
 
-Yes, but treat them as an advanced and experimental surface. Existing examples
-exercise scanner-style integration, but the full Tree-sitter external scanner
-API is not a Stable product contract.
+Yes. The [experimental scanner guide](../advanced/external-scanners.md)
+shows how to check the symbols allowed in each parser state.
 
 ## Performance Questions
 
 ### How fast is Adze?
 
-Performance depends on the grammar, conflict shape, generated tables,
-diagnostics, and projections used. Benchmarks are advisory evidence until they
-are tied to fixture-backed performance receipts and support-tier rows.
+It depends on the grammar and input. Try the
+[performance walkthrough](../guide/performance.md) to separate parsing
+from building the grammar, extracting a value and launching a process.
 
 ### Does it support incremental parsing?
 
@@ -76,24 +80,18 @@ Stable claim about subtree reuse or edit-time speedups.
 
 ### What optimizations are available?
 
-Use the default generated pure-Rust path first. Performance work should be
-measured against the benchmark and fixture matrix instead of enabled through
-undocumented feature flags.
+If you already keep a syntax document, try extracting the typed value
+from it with `document.ast::<Expr>()` using your own root type. Compare
+that with a second parse. Verify error handling as well as timing.
 
 ## Troubleshooting
 
 ### "Multiple applicable items in scope" error
 
-This usually means two generated helper traits or parser surfaces are both in
-scope. Narrow the imports and use the generated module's intended public API:
-
-```rust
-let ast = grammar::parse(source)?;
-let report = grammar::parse_document(source);
-```
-
-Avoid mixing low-level runtime, compatibility, and generated parser imports in
-the same module unless you are writing a test or adapter.
+Read the candidates in the compiler diagnostic. If several traits provide
+the same method, qualify the call with the trait you intended. For a
+generated parser, start with a module-qualified call such as
+`grammar::parse(source)`. See the [API reference](../reference/api.md).
 
 ### Build fails with macro errors
 
@@ -105,61 +103,24 @@ must select Rust 1.95.0 or newer itself.
 
 ### Grammar has conflicts
 
-This is normal for ambiguous grammars. Options:
-1. Add precedence annotations
-2. Refactor to remove ambiguity
-3. Use GLR parsing (automatic in 0.8+)
+First decide how the language should group the input. Set precedence or
+refactor a rule if only one interpretation is correct. If the ambiguity
+is intentional, check the [GLR example](../advanced/visualization.md).
+The default pure-Rust feature alone does not enable `glr`.
 
 ### How do I fix precedence errors?
 
-Common precedence errors and solutions:
-
-**Multiple precedence attributes:**
-```rust
-// ❌ Error
-#[adze::prec(1)]
-#[adze::prec_left(2)]
-struct Bad { }
-
-// ✅ Fix: Use only one
-#[adze::prec_left(2)]
-struct Good { }
-```
-
-**Invalid precedence value:**
-```rust
-// ❌ Error: String instead of integer
-#[adze::prec("high")]
-
-// ✅ Fix: Use integer literal
-#[adze::prec(10)]
-```
-
-**Variable instead of literal:**
-```rust
-// ❌ Error: Cannot use variables
-const HIGH: u32 = 10;
-#[adze::prec(HIGH)]
-
-// ✅ Fix: Use literal value directly
-#[adze::prec(10)]
-```
+Use one precedence attribute per operator variant and give it an integer
+literal. For example, use `#[adze::prec_left(1)]` for addition. If a
+grammar builds but produces an unexpected tree, write down the grouping
+you want and test the **exact** tree for both mixed and repeated operators.
 
 ### What precedence values should I use?
 
-**Guidelines:**
-- Range: `0` to `4294967295` (u32)
-- Zero is valid (lowest precedence)
-- Use meaningful gaps (10, 20, 30) for future expansion
-- Higher numbers bind tighter
-
-**Common patterns:**
-```rust
-#[adze::prec_left(10)]  // Addition, subtraction
-#[adze::prec_left(20)]  // Multiplication, division
-#[adze::prec_right(30)] // Exponentiation
-#[adze::prec(40)]       // Comparison operators
-```
+Higher numbers bind more tightly. In the
+[arithmetic example](../guide/glr-precedence-resolution.md), multiplication
+binds more tightly than addition. Associativity breaks ties, so `1 + 2 + 3`
+groups as `(1 + 2) + 3` with a left-associative addition rule.
 
 ### WASM build fails
 
@@ -172,32 +133,27 @@ builds natively with the [Quick Start setup](../getting-started/quickstart.md#in
 
 ### How do I migrate from Tree-sitter?
 
-See the comprehensive [Migration Guide](../getting-started/migration.md).
+Start with the [migration guide](../getting-started/migration.md) and
+the [supported compatibility operations](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/tree-sitter-compatibility.md).
+Test the queries and source ranges your integration uses.
 
-### What changed in v0.8?
+### How do I upgrade an Adze parser?
 
-Major changes include:
-- GLR parsing support
-- Enhanced error recovery
-- Pure-Rust parser generation as the main path
-- Early document, compatibility, and incremental lifecycle foundations
+Keep the previous parser and its tests as a baseline. Update the runtime
+and build dependency together. Use separate Cargo output directories for
+each version. Follow the [upgrade guide](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/upgrade-a-parser.md)
+for commands and changes that affect direct users of generated metadata.
 
-See the [Changelog](changelog.md) for details.
-
-### Is 0.8 stable?
-
-Use the support-tier ledger as the source of truth. Some surfaces are Stable,
-while document, Tree-sitter-compatible, incremental, query, CLI, and WASM
-surfaces may still be Stabilizing, Experimental, or Advisory.
+The [changelog](changelog.md) points to the current development notes.
+See [known limitations](../reference/known-limitations.md) for the
+support level of each API.
 
 ## Contributing
 
 ### How can I contribute?
 
-We welcome contributions! See our [Contributing Guide](https://github.com/EffortlessMetrics/adze/blob/main/CONTRIBUTING.md) for:
-- Code style guidelines
-- Testing requirements
-- PR process
+See [Contributing](../development/contributing.md) for where to open a
+change, how to reproduce an error and which checks to run.
 
 ### Where do I report bugs?
 

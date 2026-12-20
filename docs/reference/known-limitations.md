@@ -87,7 +87,7 @@ contracts by themselves.
 | Arithmetic | Advisory example | Demonstrates the stable typed parser and precedence quickstart shape. |
 | JSON | Advisory example | Reference grammar and fixture surface, not a separate stable language package. |
 | Go | Advisory example | Grammar crate smoke coverage exists; not a published support contract. |
-| JavaScript | Advisory / stabilizing fixture | Large grammar and GLR/golden-test signal; not full ecosystem parity. |
+| JavaScript | Advisory fixture | [Declarators and right-associative assignments](../../grammars/javascript/README.md#tested-syntax) require semicolons. Assignment targets are identifiers. |
 | Python | Advisory / experimental scanner fixture | Exercises indentation scanning; external scanner API is still experimental. |
 | Rust | Future | Complex grammar with many edge cases. |
 
