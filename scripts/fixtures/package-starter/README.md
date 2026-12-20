@@ -138,6 +138,56 @@ file hashes. Compare the manifests, locks, inputs and per-phase tests under
 command list for the arithmetic starter remains separate. On failure, retain
 the last command directory and fix the first error before starting a new run.
 
+## Measure the starter edit loop
+
+To collect advisory timings, add `--measure-starter RUNNER_CLASS` to either
+local check above. Use the same clean commit, prepared packages, machine and
+toolchain for each trial. Give the runner a descriptive label. For example,
+after preparing the directory source in the first section, run
+
+```sh
+python3 scripts/test_installed_timing.py -v
+python3 scripts/check-installed-starter.py \
+    --vendor "$base/packages/vendor" --candidate "$(git rev-parse HEAD)" \
+    --measure-starter developer-workstation --output "$base/trial-1"
+```
+
+Use a fresh output path for each repeat. Run at least three trials and keep
+the directories, including failed attempts. A successful run adds `timing` to
+`rehearsal.json` alongside the source commit, package hashes and exact Rust
+and Cargo versions. Inspect each `timing-*/command.json` and the captured
+streams to reproduce a result. The hosted starter check leaves timing off.
+
+After the functional checks, the script copies the generated files and
+lockfile as they were before the edits. It builds the `parse` example three
+times with one job, the dev profile, default features, debug info disabled
+and incremental compilation off. For each artifact it checks the optimization
+level, debug info, debug assertions, overflow checks and test mode reported
+by Cargo. It compares the library, dependency records and executable across
+builds. Use a trusted build environment. Cargo's records omit settings such
+as custom compiler flags.
+
+Each `timing.builds` entry records one wall-clock duration in nanoseconds,
+measured from launching Cargo through its exit. The install, initial lockfile
+creation, test runs, evidence hashing and parser checks are outside that
+interval.
+
+| Build | What must happen |
+| --- | --- |
+| `cold` | Start with an empty target. Cargo must build every artifact. The operating system and package caches may already be warm. |
+| `warm` | Reuse every artifact and run the identical executable. Both builds must reject `9 - 2` with the original diagnostics. |
+| `edited` | Change only `src/grammar.rs` to add subtraction. Rebuild the library and example in place. The new executable must return `Sub(Number(9), (), Number(2))`. |
+
+Every build of the example must still parse `1 + 2 * 3` with multiplication first.
+Both the edited example and the [timing helper](timing.rs) must reject
+`9 ~ 2` to distinguish this edit from the later repair. The helper checks
+the exact subtraction tree on three warmups and 30 timed parses in one process.
+`timing.repeated_parse` records the raw samples, median and sample standard
+deviation in nanoseconds. Timing covers the typed parse and construction
+of its result. It excludes program startup, checking the value, dropping
+it and writing output. This measures full parses of a small expression.
+It gives no incremental parsing, cold-machine or release-speed guarantee.
+
 ## Release boundary
 
 The default check uses a directory source and a debug CLI. Preparation

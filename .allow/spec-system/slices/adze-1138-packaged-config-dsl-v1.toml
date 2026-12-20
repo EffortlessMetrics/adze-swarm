@@ -10,9 +10,9 @@ return_conditions = ["Recheck sample inputs, command selection, version-only dep
 owned_seams = [
     "scripts/fixtures/package-starter/config.py",
     "scripts/fixtures/package-starter/config-edit.rs",
-    "scripts/test_installed_config.py",
 ]
 shared_seams = [
+    "scripts/test_installed_config.py",
     "scripts/check-installed-starter.py",
     "scripts/fixtures/package-starter/README.md",
     ".github/workflows/local-release-receipt.yml",

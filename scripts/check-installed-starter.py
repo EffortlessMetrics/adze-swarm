@@ -17,6 +17,8 @@ import runpy
 import stat
 import subprocess
 import sys
+import threading
+import time
 import tomllib
 
 REPO = Path(__file__).resolve().parent.parent
@@ -407,21 +409,22 @@ def expected_cli_document(source, stdout, *, before_alias=False):
         raise ValueError(f"incomplete CLI document for {source!r}: {error}") from error
 
 
-# The sample and shared Rust edit oracle live outside the release archives.
-CONFIG_INPUTS = ("samples/config-dsl", "scripts/fixtures/package-starter", "scripts/check-installed-starter.py")
+# Optional drivers and assertions live outside the release archives.
+STARTER_INPUTS = ("scripts/fixtures/package-starter", "scripts/check-installed-starter.py")
+CONFIG_INPUTS = ("samples/config-dsl", *STARTER_INPUTS)
 
 
-def check_config_source(candidate):
+def check_fixture_source(candidate, inputs):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-    changed = subprocess.check_output(["git", "status", "--porcelain", "--", *CONFIG_INPUTS], cwd=REPO)
-    require(head == candidate and not changed, "use the clean candidate for the config example")
+    changed = subprocess.check_output(["git", "status", "--porcelain", "--", *inputs], cwd=REPO)
+    require(head == candidate and not changed, "use the clean candidate for the selected fixtures")
 
 
-def snapshot_config(candidate, root, files):
+def snapshot_fixtures(candidate, root, files, inputs):
     # Load the exact committed bytes, even on checkouts with automatic newline
     # conversion. Monitor both the snapshot and working files during the run.
     entries = subprocess.check_output(
-        ["git", "ls-tree", "-r", "-z", "--name-only", candidate, "--", *CONFIG_INPUTS], cwd=REPO)
+        ["git", "ls-tree", "-r", "-z", "--name-only", candidate, "--", *inputs], cwd=REPO)
     for entry in entries.split(b"\0"):
         if not entry:
             continue
@@ -442,8 +445,13 @@ def run(args):
     require(not out.is_relative_to(vendor), "output must be separate from vendor")
     require(re.fullmatch("[0-9a-f]{40}", args.candidate), "supply the complete packaged commit")
     version = tomllib.loads((REPO / "cli/Cargo.toml").read_text("utf-8"))["package"]["version"]
-    if args.with_config_dsl:
-        check_config_source(args.candidate)
+    if args.measure_starter is not None:
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", args.measure_starter),
+                "give --measure-starter a short runner class, e.g. developer-workstation")
+    fixtures = args.with_config_dsl or args.measure_starter
+    inputs = CONFIG_INPUTS if args.with_config_dsl else STARTER_INPUTS
+    if fixtures:
+        check_fixture_source(args.candidate, inputs)
     originals = None
     if args.from_local_receipt:
         head, tree = subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"],
@@ -474,21 +482,36 @@ def run(args):
                "commands": [], "consumer_fixture": fingerprint(FIXTURE),
                "driver": fingerprint(Path(__file__)), "platform": sys.platform}
     files = {}
-    if args.with_config_dsl:
-        snapshot = out / "config-source"
-        snapshot_config(args.candidate, snapshot, files)
+    if fixtures:
+        snapshot = out / ("config-source" if args.with_config_dsl else "timing-source")
+        snapshot_fixtures(args.candidate, snapshot, files, inputs)
 
-    def command(label, argv, status=0, cwd=project, *, journal=receipt["commands"]):
+    def command(label, argv, status=0, cwd=project, *, journal=receipt["commands"], timed=False):
         print(f"[{label}] {subprocess.list2cmdline(argv)}", flush=True)
         folder = out / label
         folder.mkdir()
         stdout = folder / "stdout.bin"
         stderr = folder / "stderr.bin"
         with stdout.open("xb") as output, stderr.open("xb") as errors:
-            result = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
-                                    stdout=output, stderr=errors, timeout=900, check=False)
+            options = dict(env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output, stderr=errors)
+            if timed:
+                # A timeout passed to wait() polls on Unix. Its sleep can dominate a cache hit.
+                start = time.perf_counter_ns()
+                with subprocess.Popen(argv, **options) as result:
+                    deadline = threading.Timer(900, result.kill)
+                    deadline.start()
+                    try:
+                        result.wait()
+                        elapsed = time.perf_counter_ns() - start
+                    finally:
+                        deadline.cancel()
+            else:
+                result = subprocess.run(argv, **options, timeout=900, check=False)
         journal.append(dict(label=label, argv=argv, cwd=str(cwd), status=result.returncode,
                             stdout=fingerprint(stdout), stderr=fingerprint(stderr)))
+        if timed:
+            require(elapsed > 0, f"{label}: expected a positive duration")
+            journal[-1]["wall_ns"] = elapsed
         (folder / "command.json").write_text(json.dumps(journal[-1], indent=2), "utf-8")
         require(result.returncode == status, f"{label}: exit {result.returncode}, expected {status}. See {folder}")
         require(max(stdout.stat().st_size, stderr.stat().st_size) <= 16 * 1024 * 1024,
@@ -557,6 +580,8 @@ def run(args):
     lock = project / "Cargo.lock"
     files[lock] = lock.read_bytes()
     receipt["starter_lock"] = fingerprint(lock)
+    if args.measure_starter:
+        starter = {p.relative_to(project): data for p, data in files.items() if p.is_relative_to(project)}
     metadata, _ = cargo("dependencies", "metadata", "--format-version", "1")
     check_lock(project, json.loads(metadata), vendor, packages)
     if args.from_local_receipt:
@@ -600,7 +625,7 @@ def run(args):
     tests("regression", "parse", GENERATED)
     tests("public-api-after", "consumer", CONSUMER)
     if args.with_config_dsl:
-        check_config_source(args.candidate)
+        check_fixture_source(args.candidate, inputs)
         fixture = snapshot / "scripts/fixtures/package-starter/config.py"
         config = {"commands": [], "driver": fingerprint(fixture),
                   "helper": fingerprint(fixture.with_name("config-edit.rs")),
@@ -609,12 +634,20 @@ def run(args):
             out, binary, version, partial(command, journal=config["commands"]), files,
             partial(check_lock, vendor=vendor, packages=packages))
         receipt["config_dsl"] = config
+    if args.measure_starter:
+        check_fixture_source(args.candidate, inputs)
+        fixture = snapshot / "scripts/fixtures/package-starter/timing.py"
+        timing = {"schema": "adze.starter-timing.v1", "runner_class": args.measure_starter,
+                  "advisory": True, "driver": fingerprint(fixture)}
+        timing.update(runpy.run_path(str(fixture))["exercise"](
+            out, starter, extension, files, command, expected_parse, PRECEDENCE, SUBTRACTION))
+        receipt["timing"] = timing
     require(not readme.stat().st_mode & stat.S_IWRITE, "read-only README changed")
     require(fingerprint(binary) == receipt["installed_cli"], "installed image changed")
     receipt["grammar"] = {phase: fingerprint(out / f"{phase}.rs")
                           for phase in ("original", "extend", "break", "repair")}
-    if args.with_config_dsl:
-        check_config_source(args.candidate)
+    if fixtures:
+        check_fixture_source(args.candidate, inputs)
     (out / "rehearsal.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(f"Offline starter rehearsal passed. See {out / 'rehearsal.json'}")
 
@@ -627,6 +660,8 @@ if __name__ == "__main__":
                         help="trusted directory from this local release run (executes its installed CLI)")
     parser.add_argument("--with-config-dsl", action="store_true",
                         help="also exercise the policy sample and its shared grammar edit contract")
+    parser.add_argument("--measure-starter", metavar="RUNNER_CLASS",
+                        help="also time cold, unchanged and edited builds and repeated parses (advisory)")
     parser.add_argument("--output", required=True, type=Path, help="new directory outside the repository")
     try:
         run(parser.parse_args())
