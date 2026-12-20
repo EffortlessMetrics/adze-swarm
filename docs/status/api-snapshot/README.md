@@ -64,7 +64,8 @@ with the pinned toolchain installed. Use the actual build output path for
 `xtask` if Cargo places it elsewhere.
 
 ```bash
-cargo test --locked -p xtask --lib --test api_snapshot api_snapshot
+cargo test --locked -p xtask --lib api_snapshot
+cargo test --locked -p xtask --test api_snapshot
 cargo build --locked -p xtask
 python3 scripts/check-api-snapshot.py target/debug/xtask
 ```
@@ -88,15 +89,25 @@ An all-features run is not a substitute for these per-profile snapshots.
 
 ## Compare the six profiles
 
-Use the same pinned compiler and extractor for both revisions. For all six
-checks from the repository root in Bash, run
+Install the [pinned nightly](#check-a-profile) and run `just check-api`
+from the repository root. The same command is available without Just
+in Bash or PowerShell.
 
-```bash
-for profile in default native-glr serialization ts-compat tree-sitter-c2rust tree-sitter-standard
-do
-  cargo run --locked -q -p xtask -- api-snapshot --profile "$profile" --check || exit 1
-done
+```sh
+cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
 ```
+
+This runs rustdoc separately for each profile. It prints the item count
+for each match and continues after a difference or an extraction error.
+The command exits unsuccessfully if any profile fails. Review the listed
+profiles and the individual errors above the summary.
+
+`--all-profiles` requires `--check` and rejects `--profile` and `--output`.
+It never rewrites a baseline. To investigate a difference, compare one
+profile with `--profile NAME --check`. After reviewing an intentional
+change, regenerate that profile alone without `--check`, inspect its JSON
+diff and rerun all six checks. Use the same compiler and extractor for
+both revisions.
 
 The previous files used an earlier extractor. The table separates its line
 counts from a comparison with the current [extractor](../../../xtask/src/api_snapshot.rs)
