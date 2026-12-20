@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -54,13 +55,37 @@ class CookbookTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
 
     def test_workspace_overrides_stay_separate(self):
-        keys = ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR")
-        with mock.patch.dict(os.environ, dict.fromkeys(keys, "shared path")):
-            for key in keys:
-                paths = {CB["environment"](s.workspace)[key] for s in CB["SUITES"]}
-                self.assertEqual(len(paths), 3)
-                self.assertTrue(all(Path(p).parent == Path("shared path/adze-cookbook") for p in paths))
-                self.assertEqual(os.environ[key], "shared path")
+        names = {"runtime": ".", "standalone": "examples/cookbook", "policy": "samples/config-dsl"}
+        shutil.copyfile(ROOT / "rust-toolchain.toml", self.root / "rust-toolchain.toml")
+        for name, folder in names.items():
+            crate = self.root / folder
+            (crate / "src").mkdir(parents=True)
+            (crate / "src/lib.rs").touch()
+            (crate / "Cargo.toml").write_text(
+                f'[workspace]\n[package]\nname="{name}"\nversion="0.0.0"\nedition="2024"\n'
+            )
+        config = self.root / ".cargo/config.toml"
+        config.parent.mkdir()
+        keys = ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR")
+        env = {k: v for k, v in os.environ.items() if k not in keys}
+        resolve = CB["environment"]
+        for override, settings in [
+            ({}, ""),
+            ({"CARGO_BUILD_TARGET_DIR": "shared target"}, ""),
+            ({"CARGO_TARGET_DIR": "target", "CARGO_BUILD_BUILD_DIR": "shared build"}, ""),
+            ({}, '[build]\ntarget-dir="shared target"\nbuild-dir="shared build"\n'),
+            ({"CARGO_TARGET_DIR": "target"}, '[build]\nbuild-dir="shared build"\n'),
+        ]:
+            config.write_text(settings)
+            with self.subTest(override=override, settings=settings), \
+                    mock.patch.dict(os.environ, {**env, **override}, clear=True), \
+                    mock.patch.dict(resolve.__globals__, ROOT=self.root):
+                outputs = {name: resolve(name) for name in names}
+                for key in keys[:2]:
+                    paths = {Path(item[key]) for item in outputs.values()}
+                    self.assertEqual(len(paths), 3)
+                    self.assertEqual({p.name for p in paths}, set(names))
+                    self.assertTrue(all(p.parent.name == "adze-cookbook" for p in paths))
 
     def test_edited_instructions_stop_before_running_anything(self):
         main = CB["main"]
@@ -70,6 +95,10 @@ class CookbookTests(unittest.TestCase):
             ("GUIDE", "2 matches\n", "0 matches\n"),
             ("GUIDE", "cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config\n", ""),
             ("GUIDE", "cargo run", "cargo run ; echo unchecked\ncargo run"),
+            ("GUIDE", '"'+CB["INVALID"]+'"', CB["INVALID"].replace(" ", r"\ ")),
+            ("GUIDE", "## Proof", "~~~bash\ncargo test --no-run\n~~~\n## Proof"),
+            ("GUIDE", "## Proof", "```sh\ncargo test --no-run\n```\n## Proof"),
+            ("GUIDE", "## Proof", "```bash \ncargo test --no-run\n```\n## Proof"),
             ("BOOK", "--lib\n", "--lib --no-run\n"),
             ("BOOK", "host=api port=8080", "host=api port=8081"),
         ]:
@@ -94,7 +123,7 @@ class CookbookTests(unittest.TestCase):
         result = subprocess.CompletedProcess([], status, out, err)
         with mock.patch.object(subprocess, "run", return_value=result) as child, \
                 contextlib.redirect_stdout(io.StringIO()):
-            CB["run_example"](example)
+            CB["run_example"](example, {})
             self.assertEqual(child.call_args.args[0], ["cargo", "run", "--locked", *example.args])
 
     def test_rejected_inputs_need_the_exact_exit_stream_and_caret(self):
@@ -109,10 +138,30 @@ class CookbookTests(unittest.TestCase):
     def test_output_drift_and_incomplete_runtime_examples_fail(self):
         for key in ("DEFAULTS", "EXPLICIT", "REPAIRED", "QUERY", "NO_MATCH", "DIAGNOSTICS", "AMBIGUITY"):
             case = CB[key]
-            good = case.stdout or "\n".join(case.facts)
+            good = case.stdout.replace("SymbolId(N)", "SymbolId(17)")
             self.verify(case, 0, good, "")
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.verify(case, 0, good[:-1], "")
+            with self.subTest(key=key, stderr=True), self.assertRaises(ValueError):
+                self.verify(case, 0, good, "unexpected failure\n")
+
+    def test_invalid_diagnostics_and_inconsistent_ambiguity_are_refused(self):
+        for key, before, after in [
+            ("DIAGNOSTICS", "generated bad input:\n", ""),
+            ("DIAGNOSTICS", "λ; expected", "x; expected"),
+            ("DIAGNOSTICS", "1:5 (bytes 4..6)", "1:4 (bytes 4..5)"),
+            ("AMBIGUITY", '"source_file"', '"other"'),
+            ("AMBIGUITY", "Number(1)", "Number(999)"),
+            ("AMBIGUITY", "selected=Some(0)", "selected=Some(9)"),
+            ("AMBIGUITY", "error=false", "error=true"),
+            ("AMBIGUITY", "SymbolId(6)", "SymbolId(7)"),
+            ("AMBIGUITY", "^^^^^^^^^^", ""),
+        ]:
+            case = CB[key]
+            original = case.stdout.replace("SymbolId(N)", "SymbolId(6)")
+            self.assertIn(before, original)
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                self.verify(case, 0, original.replace(before, after, 1), "")
 
 
 if __name__ == "__main__":

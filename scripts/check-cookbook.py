@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check the cookbook's Cargo commands, named tests and example output."""
 
+import json
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 from typing import NamedTuple
@@ -107,9 +107,8 @@ SUITES = [
 class Example(NamedTuple):
     workspace: str
     args: list[str]
-    stdout: str | None = None
+    stdout: str
     error: str | None = None
-    facts: tuple[str, ...] = ()
 
 
 CONFIG = ["--quiet", *STANDALONE, "--example", "config"]
@@ -127,51 +126,105 @@ QUERY = Example("standalone", ["--quiet", *STANDALONE, "--features", "query", "-
 NO_MATCH = Example("standalone", [*QUERY.args, "--", "blueberry, red"], "0 matches\n")
 BAD_ROW = Example("standalone", [*QUERY.args, "--", "blue, @"], "",
                   "@; expected one of: identifier at 1:7 (bytes 6..7)\nblue, @\n      ^\n")
-# The runtime examples assert semantics internally. Check the visible facts
-# without freezing every line of Debug output or internal symbol IDs.
-DIAGNOSTICS = Example("runtime", [*RUNTIME, "--features", "pure-rust,glr,serialization",
-                                  "--example", "diagnostics_recovery"], facts=(
-    "json diagnostic bytes: 3..3\n", "bytes 4..6)\n1 + λ\n    ^", "GLR bad input:\n", "bytes 4..5)\n1 + @\n    ^",
-))
-AMBIGUITY = Example("runtime", [*RUNTIME, "--features", "pure-rust,glr", "--example", "glr_ambiguity"], facts=(
-    "selected typed AST: Binary(", "selected document root:", "ambiguity summary: span=0..9 alternatives=2 ",
-    "alternative #0: root=", "alternative #1: root=", "bytes 4..14)\n2 * 2147483648 + 3", "bytes 4..5)\n1 + @",
-))
+DIAGNOSTICS = Example("runtime", ["--quiet", *RUNTIME, "--features", "pure-rust,glr,serialization",
+                                  "--example", "diagnostics_recovery"], """\
+generated bad input:
+end of input; expected one of: number at 1:4 (bytes 3..3)
+1 +
+   ^
+  json diagnostic bytes: 3..3
+multibyte bad input:
+λ; expected one of: number at 1:5 (bytes 4..6)
+1 + λ
+    ^
+GLR bad input:
+unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
+1 + @
+    ^
+""")
+AMBIGUITY = Example("runtime", ["--quiet", *RUNTIME, "--features", "pure-rust,glr",
+                                "--example", "glr_ambiguity"], """\
+source: 1 + 2 + 3
+selected typed AST: Binary(Number(1), "+", Binary(Number(2), "+", Number(3)))
+selected document root: kind=Some("source_file") bytes=0..9
+ambiguity summary: span=0..9 alternatives=2 selected=Some(0) reason=StableStructuralTieBreak
+  alternative #0: root=SymbolId(N) span=0..9 nodes=10 cost=0 error=false
+  alternative #1: root=SymbolId(N) span=0..9 nodes=10 cost=0 error=false
+valid syntax, integer out of range:
+leaf conversion failed: number too large to fit in target type at 1:5 (bytes 4..14)
+2 * 2147483648 + 3
+    ^^^^^^^^^^
+syntax error:
+unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
+1 + @
+    ^
+The Tree-sitter adapter exposes the selected tree. AdzeDocument retains the ambiguity summary.
+""")
 EXAMPLES = [DEFAULTS, EXPLICIT, REJECTED, REPAIRED, QUERY, NO_MATCH, BAD_ROW, DIAGNOSTICS, AMBIGUITY]
 
 
 def environment(workspace):
-    # A shared deps/libadze.rlib can belong to a different feature set.
-    env = os.environ.copy()
-    for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"):
-        if env.get(key):
-            env[key] = str(Path(env[key]) / "adze-cookbook" / workspace)
+    # Resolve Cargo's config files and environment aliases before separating
+    # workspaces. Both final and intermediate artifacts can include libadze.
+    manifests = {"runtime": [], "standalone": STANDALONE, "policy": POLICY}
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version=1", *manifests[workspace]],
+        cwd=ROOT,
+    ))
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    for key, field in [("CARGO_TARGET_DIR", "target_directory"), ("CARGO_BUILD_BUILD_DIR", "build_directory")]:
+        env[key] = str(Path(metadata[field]) / "adze-cookbook" / workspace)
     return env
 
 
-def check_guide(path, suites, examples):
-    # Compare the copyable lines as arguments, but never execute Markdown.
-    expected = {("cargo", "test", "--locked", *s.args): None for s in suites}
-    for example in examples:
-        expected[("cargo", "run", "--locked", *example.args)] = example.error or example.stdout
+def blocks(path):
+    # Keep the two cookbooks to a small, explicit set of fence types.
+    kind = None
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = line.strip()
+            if kind is None and fence in ("```bash", "```text", "```rust"):
+                kind = fence[3:]
+            elif kind and fence == "```":
+                yield kind, "".join(lines)
+                kind, lines = None, []
+            else:
+                raise ValueError(f"{path.name}: unsupported fence {fence!r}")
+        elif kind != "bash" and line.lstrip().startswith("cargo "):
+            raise ValueError(f"{path.name}: put Cargo commands in a bash fence")
+        elif kind:
+            lines.append(line)
+    if kind:
+        raise ValueError(f"{path.name}: unclosed {kind} fence")
 
-    guide = path.read_text(encoding="utf-8")
-    blocks = re.findall(r"^```([^\n]*)\n(.*?)^```[ \t]*$", guide, re.M | re.S)
-    for index, (kind, block) in enumerate(blocks):
-        if kind != "bash":
-            continue
-        output = ""
-        for line in block.splitlines():
-            if not line.strip() or line.startswith("#"):
-                continue
-            argv = tuple(shlex.split(line))
-            if argv not in expected:
-                raise ValueError(f"{path.name}: unchecked or changed command: {line}")
-            output += expected.pop(argv) or ""
-        if output and blocks[index + 1:index + 2] != [("text", output)]:
-            raise ValueError(f"{path.name}: expected the following output after {block.strip()}:\n{output}")
+
+def command(argv):
+    # Only these fixed arguments are run. Match the whole copyable command,
+    # including the quotes that protect the settings record from Bash.
+    return " ".join(f'"{arg}"' if " " in arg else arg for arg in argv)
+
+
+def check_guide(path, suites, examples):
+    expected = {command(["cargo", "test", "--locked", *s.args]): "" for s in suites}
+    for example in examples:
+        output = example.error or example.stdout
+        expected[command(["cargo", "run", "--locked", *example.args])] = output if example != AMBIGUITY else ""
+
+    pending = ""
+    for kind, block in blocks(path):
+        if pending and (kind, block) != ("text", pending):
+            raise ValueError(f"{path.name}: expected the following output:\n{pending}")
+        pending = ""
+        if kind == "bash":
+            for line in block.splitlines():
+                if line not in expected:
+                    raise ValueError(f"{path.name}: unchecked or changed command: {line}")
+                pending += expected.pop(line)
+    if pending:
+        raise ValueError(f"{path.name}: missing output:\n{pending}")
     if expected:
-        raise ValueError(f"{path.name}: missing command: {shlex.join(next(iter(expected)))}")
+        raise ValueError(f"{path.name}: missing command: {next(iter(expected))}")
 
 
 def suite_command(suite):
@@ -180,23 +233,24 @@ def suite_command(suite):
             suite.label, "--locked", *suite.args]
 
 
-def run_example(example):
+def run_example(example, env):
     argv = ["cargo", "run", "--locked", *example.args]
-    print("+", shlex.join(argv), flush=True)
-    run = subprocess.run(argv, cwd=ROOT, env=environment(example.workspace),
-                         capture_output=True, encoding="utf-8")
+    print("+", command(argv), flush=True)
+    run = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, encoding="utf-8")
     status = 1 if example.error is not None else 0
     if run.returncode != status:
         raise ValueError(f"expected exit {status}, got {run.returncode}\n{run.stdout}{run.stderr}")
-    if example.error is None:
-        print(run.stderr, file=sys.stderr, end="")
-    elif run.stderr != example.error:
-        raise ValueError(f"expected stderr {example.error!r}, got {run.stderr!r}")
-    if example.stdout is not None and run.stdout != example.stdout:
+    if run.stderr != (example.error or ""):
+        raise ValueError(f"expected stderr {example.error or ''!r}, got {run.stderr!r}")
+    stdout = run.stdout
+    if example == AMBIGUITY:
+        # Internal symbol IDs may change. Both alternatives need the same root.
+        roots = re.findall(r"SymbolId\([0-9]+\)", stdout)
+        if len(roots) != 2 or roots[0] != roots[1]:
+            raise ValueError(f"expected two alternatives with the same root:\n{stdout}")
+        stdout = stdout.replace(roots[0], "SymbolId(N)")
+    if stdout != example.stdout:
         raise ValueError(f"expected stdout {example.stdout!r}, got {run.stdout!r}")
-    for fact in example.facts:
-        if fact not in run.stdout:
-            raise ValueError(f"missing {fact!r} in example output:\n{run.stdout}")
     if example.error:
         print("[cookbook] Expected rejection (exit 1)")
         print(run.stderr, end="")
@@ -207,14 +261,18 @@ def run_example(example):
 def main():
     check_guide(GUIDE, SUITES, EXAMPLES)
     check_guide(BOOK, [s for s in SUITES if s.workspace == "standalone"], [DEFAULTS, EXPLICIT])
+    envs = {name: environment(name) for name in ("standalone", "runtime", "policy")}
     for suite in SUITES:
-        subprocess.run(suite_command(suite), cwd=ROOT, env=environment(suite.workspace), check=True)
+        subprocess.run(suite_command(suite), cwd=ROOT, env=envs[suite.workspace], check=True)
     for example in EXAMPLES:
-        run_example(example)
+        run_example(example, envs[example.workspace])
     print("[cookbook] All named suites and runnable examples passed.")
 
 
 if __name__ == "__main__":
+    # Redirected Windows streams may otherwise be unable to render λ.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     try:
         main()
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

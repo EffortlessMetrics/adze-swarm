@@ -290,7 +290,26 @@ For a runnable example that prints source excerpts, multibyte spans, GLR bad
 input diagnostics, and document JSON diagnostic bytes:
 
 ```bash
-cargo run --locked -p adze --features "pure-rust,glr,serialization" --example diagnostics_recovery
+cargo run --locked --quiet -p adze --features pure-rust,glr,serialization --example diagnostics_recovery
+```
+
+Notice the byte ranges. End of input points just past the last byte.
+The character `λ` occupies two bytes but takes one caret in the display.
+
+```text
+generated bad input:
+end of input; expected one of: number at 1:4 (bytes 3..3)
+1 +
+   ^
+  json diagnostic bytes: 3..3
+multibyte bad input:
+λ; expected one of: number at 1:5 (bytes 4..6)
+1 + λ
+    ^
+GLR bad input:
+unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
+1 + @
+    ^
 ```
 
 ## GLR Ambiguity
@@ -315,8 +334,12 @@ For a runnable example that prints the selected typed AST, document root,
 ambiguity summary, retained alternatives, and bad-input diagnostics:
 
 ```bash
-cargo run --locked -p adze --features "pure-rust,glr" --example glr_ambiguity
+cargo run --locked --quiet -p adze --features pure-rust,glr --example glr_ambiguity
 ```
+
+Look for two alternatives spanning bytes `0..9`. The selected value groups
+the expression as `1 + (2 + 3)`. The example also distinguishes an integer
+conversion error at bytes `4..14` from a syntax error at bytes `4..5`.
 
 ## Tree-Sitter-Compatible Selected Tree
 
@@ -433,9 +456,11 @@ tests are welcome. Ignored tests, changed example output and missing
 diagnostics fail the check. When a recipe changes, update its commands,
 expected results and required names together.
 
-The checker separates build artifacts even with `CARGO_TARGET_DIR` or
-`CARGO_BUILD_BUILD_DIR` set. When running individual commands, use Cargo's
-defaults or separate both directories by workspace.
+The checker asks Cargo for each workspace's target and build directories.
+It uses a separate `adze-cookbook/<workspace>` subdirectory in each one,
+including when you override the defaults in the environment or Cargo
+configuration. When running individual commands, use Cargo's defaults or
+separate both directories by workspace.
 
 Start with the [cookbook library](../../examples/cookbook/src/lib.rs),
 with and without JSON projection, and the settings and query examples.
