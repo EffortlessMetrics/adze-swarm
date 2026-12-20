@@ -1,24 +1,15 @@
 #!/bin/sh
-# Pre-push hook for Adze
-# 
-# This hook runs the fast lint suite before pushing to ensure code quality.
-# To enable this hook, copy it to your git hooks directory:
-#   cp hooks/pre-push.sample .git/hooks/pre-push
-#   chmod +x .git/hooks/pre-push
+# Optional pre-push hook for Adze. From a regular checkout with no
+# existing pre-push hook, copy this file to .git/hooks/pre-push and
+# make it executable. Adjust the base ref if you use a different remote.
 
-# Run fast lint comparing against origin/main
-echo "Running pre-push lint checks..."
-env cargo xtask lint --fast --since origin/main || {
-    echo ""
-    echo "❌ Lint checks failed. Push aborted."
-    echo ""
-    echo "To fix issues automatically:"
-    echo "  cargo xtask lint --fix --since origin/main"
-    echo ""
-    echo "To bypass this check (not recommended):"
-    echo "  git push --no-verify"
-    echo ""
+echo "Checking core crates and debug blocks changed since origin/main..."
+if cargo xtask lint --fast --since origin/main; then
+    echo "Fast lint passed."
+else
+    echo "Fast lint failed. Push aborted." >&2
+    echo "Check the diagnostics above. For formatting or debug-block repairs, run" >&2
+    echo "  cargo xtask lint --fast --fix --since origin/main" >&2
+    echo "This formats the workspace. Review git diff before staging changes." >&2
     exit 1
-}
-
-echo "✅ All lint checks passed!"
+fi

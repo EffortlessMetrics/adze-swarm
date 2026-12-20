@@ -1,7 +1,10 @@
 # Known red
 
-**Last updated:** 2026-11-29
-**Update scope:** Exclusion audit against actual `.github/workflows/`, `Cargo.toml`, `runtime/fuzz/Cargo.toml`, and `scripts/ci-supported.sh` at `d2791474`; stale fuzz, deployment, and manifest-warning rows corrected below. Primitive CFG conformance exclusion and regenerated 13-case receipt at `8b724ce4` (#973–#977, #873) also reconciled. Product canary rows were not requalified by this update.
+**Last updated:** 2026-12-20
+**Update scope:** Added the contributor command checks to the supported lane below.
+The existing exclusions and product canary results keep their original scope.
+
+**2026-11-29:** Exclusion audit against actual `.github/workflows/`, `Cargo.toml`, `runtime/fuzz/Cargo.toml`, and `scripts/ci-supported.sh` at `d2791474`; stale fuzz, deployment, and manifest-warning rows corrected below. Primitive CFG conformance exclusion and regenerated 13-case receipt at `8b724ce4` (#973–#977, #873) also reconciled. Product canary rows were not requalified by this update.
 
 This file tracks intentional exclusions from the supported lane:
 
@@ -44,6 +47,12 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
   receipts may not be stale or expired. Test-only and dev-only debt stay advisory.
   This is a scoped static debt policy, not a panic-freedom claim; see
   [`docs/NO_PANIC_POLICY.md`](../NO_PANIC_POLICY.md).
+- `just check-dev-tools` checks the contributor guidance and runs the xtask
+  package preview and lint regressions. These use a dry run, stand-ins for
+  Cargo and Git, and a disposable Git repository. On POSIX with Make, the
+  guidance checks also exercise the Make recipes and sample pre-push hook
+  with stand-ins for Cargo and just. The seven core crates still run the
+  real Clippy command above. The preview installs no packages.
 - On merge groups that change the receipt implementation, its test targets, or their shared build and routing inputs, Supported Proof enumerates and executes the complete `executed_proof` and `proof_receipts` targets once each. It also runs both if the checkout cannot establish a distinct ancestor for the merge-group base.
 
 This lane is intentionally bounded so it stays reliable and fast enough for day-to-day work.
