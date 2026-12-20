@@ -7,11 +7,11 @@ change_class = "spec_or_policy_change"
 claim_boundary = "Keep required starter and doctor checks visible by name in Product Proof as the test suites grow."
 non_goals = ["No change to the starter, doctor behavior, branch protections, required result producers or release qualification predicates."]
 return_conditions = ["Review the named cases when a required test changes identity, selection or native platform."]
-owned_seams = ["scripts/required-test-suites.json"]
+owned_seams = ["scripts/test_run_required_test.py"]
 shared_seams = [
+    "scripts/required-test-suites.json",
     ".github/workflows/product-proof.yml",
     "scripts/run-required-test.py",
-    "scripts/test_run_required_test.py",
     "scripts/test_evaluate_required_result.py",
     "docs/reference/verification.md",
 ]

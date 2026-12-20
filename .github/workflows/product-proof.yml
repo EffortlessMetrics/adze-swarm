@@ -59,6 +59,9 @@ env:
     cli/tests/doctor_cli.rs
     cli/tests/doctor_report.rs
     cli/tests/first_hour_journey.rs
+    cli/tests/grammar_diagnostics.rs
+    cli/tests/grammar_docs.rs
+    cli/tests/leaf_diagnostics.rs
     cli/tests/fixtures/doctor_probe.rs
     cli/tests/runner_output_contract.rs
     cli/tests/runner_process_contract.rs
@@ -394,6 +397,14 @@ jobs:
           cargo clippy --locked -p adze-cli --test doctor_cli --test doctor_report -- -D warnings
           python3 scripts/run-required-test.py --label "Linux doctor_cli" --required-suite linux-doctor-cli -- cargo test --locked -p adze-cli --test doctor_cli -- --format pretty --test-threads=1
           python3 scripts/run-required-test.py --label "Linux doctor_report" --required-suite doctor-report -- cargo test --locked -p adze-cli --test doctor_report -- --format pretty --test-threads=1
+
+      - name: Qualify Linux grammar diagnostics and documentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/run-required-test.py --label "Linux grammar_diagnostics" --required-suite grammar-diagnostics -- cargo test --locked -p adze-cli --test grammar_diagnostics -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux leaf_diagnostics" --required-suite leaf-diagnostics -- cargo test --locked -p adze-cli --test leaf_diagnostics -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux grammar_docs" --required-suite linux-grammar-docs -- cargo test --locked -p adze-cli --test grammar_docs -- --format pretty --test-threads=1
 
       # #1065 exercises small archive/metadata controls, not a full release install.
       - id: linux_lock_assumption
@@ -760,6 +771,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $predicateOutput | python scripts/check_local_release_predicates.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Qualify Windows grammar diagnostics
+        run: python scripts/run-required-test.py --label "Windows grammar_diagnostics" --required-suite grammar-diagnostics -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test grammar_diagnostics -- --format pretty --test-threads=1
+
+      - name: Qualify Windows leaf diagnostics
+        run: python scripts/run-required-test.py --label "Windows leaf_diagnostics" --required-suite leaf-diagnostics -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test leaf_diagnostics -- --format pretty --test-threads=1
+
+      - name: Qualify Windows grammar documentation
+        run: python scripts/run-required-test.py --label "Windows grammar_docs" --required-suite windows-grammar-docs -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test grammar_docs -- --format pretty --test-threads=1
 
   product-proof-result:
     timeout-minutes: 5

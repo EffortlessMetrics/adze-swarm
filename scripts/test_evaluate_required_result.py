@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import unittest
@@ -321,6 +322,9 @@ class WorkflowWiring(unittest.TestCase):
             "cli/tests/doctor_cli.rs",
             "cli/tests/doctor_report.rs",
             "cli/tests/first_hour_journey.rs",
+            "cli/tests/grammar_diagnostics.rs",
+            "cli/tests/grammar_docs.rs",
+            "cli/tests/leaf_diagnostics.rs",
             "cli/tests/fixtures/doctor_probe.rs",
             "cli/tests/runner_output_contract.rs",
             "cli/tests/runner_process_contract.rs",
@@ -898,7 +902,7 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(18, len(commands))
+        self.assertEqual(21, len(commands))
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
             "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
@@ -992,20 +996,36 @@ if mode == "extra_summary": print(summary)
         )
         self.assertIn(clippy, block)
 
-    def test_doctor_requires_complete_native_suites(self) -> None:
+    def test_cli_requires_complete_native_suites(self) -> None:
         for platform, job, python, target in [
             ("Linux", "ci-product-stable", "python3", ""),
             ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc"),
         ]:
             block = self._job_block(".github/workflows/product-proof.yml", job)
-            for suite, required in [("doctor_cli", platform.lower() + "-doctor-cli"),
-                                    ("doctor_report", "doctor-report")]:
+            for suite, required in [
+                ("doctor_cli", platform.lower() + "-doctor-cli"),
+                ("doctor_report", "doctor-report"),
+                ("grammar_diagnostics", "grammar-diagnostics"),
+                ("leaf_diagnostics", "leaf-diagnostics"),
+                ("grammar_docs", platform.lower() + "-grammar-docs"),
+            ]:
                 invocation = (
                     f'{python} scripts/run-required-test.py --label "{platform} {suite}" '
                     f'--required-suite {required} -- cargo test --locked -p adze-cli{target} '
                     f'--test {suite} -- --format pretty --test-threads=1'
                 )
                 self.assertEqual(1, block.count(invocation), invocation)
+
+    def test_native_grammar_guards_select_shared_and_unix_cases(self) -> None:
+        required = runpy.run_path(str(ROOT / "scripts/run-required-test.py"))["required_names"]
+        inventory = json.loads((ROOT / "scripts/required-test-suites.json").read_bytes())
+        shared = set(inventory["grammar-docs"])
+        unix = set(inventory["unix-grammar-docs-extra"])
+        self.assertIn("test_doc_preserves_symlinked_sources", unix)
+        self.assertEqual(shared, required("windows-grammar-docs"))
+        self.assertEqual(shared | unix, required("linux-grammar-docs"))
+        for suite in ("grammar-diagnostics", "leaf-diagnostics"):
+            self.assertEqual(set(inventory[suite]), required(suite))
 
     def test_windows_guard_requires_all_registry_server_outcomes_and_keeps_the_log(self) -> None:
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")

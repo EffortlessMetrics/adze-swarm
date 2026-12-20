@@ -107,21 +107,23 @@ in the project directory and check any wrappers on your PATH.
 
 ### Generating parsers
 
-`adze build` works outside a Cargo build script and does not need
-`OUT_DIR`. A directory target builds from its `src/lib.rs` entrypoint
-(`src/main.rs`, then `src/grammar.rs`, are fallbacks); a file target builds
-that file. Generated pure-Rust parser modules are written as
-`grammar_<name>/parser_<name>.rs` under `<project>/target/adze-build` by
-default, or under the directory given with `--output`/`-o`. A relative
-target resolves against the caller's working directory, while the default
-output always belongs to the selected project. Missing or invalid input,
-a project with no grammar, and an unwritable output are reported as
-errors rather than panics. `adze build --watch` uses the same initial
-build and keeps watching after a later rebuild error. It watches Rust
-files under the selected directory or, for a file target, its parent
-directory and subdirectories. Saving a sibling module or replacing a
-source file triggers a rebuild. Reading source and writing generated
-parser modules leave the watcher idle.
+Run `adze build` in a starter or select a Rust file with
+`adze build src/grammar.rs`. A project directory uses `src/lib.rs`,
+then `src/main.rs` or `src/grammar.rs` if the earlier entry points are
+absent. You can run this outside Cargo without setting `OUT_DIR`.
+
+The default output is `<project>/target/adze-build/grammar_<name>/parser_<name>.rs`.
+Use `--output` to select another directory. Give each grammar a unique name.
+The CLI finishes generating all parsers before replacing any of them. A
+grammar error leaves existing parsers intact. Each output is installed
+separately, so a filesystem error can leave earlier files updated. The writer
+refuses to replace a loaded source file, a hard link to one, a symbolic link
+or a read-only file.
+
+`adze build --watch` watches Rust files under the selected directory or
+the parent of a selected file. It detects edits to sibling modules and
+atomic saves. After a successful initial build it keeps watching through
+later errors. Writing generated parsers does not trigger a rebuild.
 
 ### Documenting a grammar
 
@@ -138,7 +140,35 @@ modules in `src/lib.rs` and creates the `docs` directory if needed. Use a
 separate file for the output. Invalid or missing modules stop generation
 before the command replaces existing documentation.
 
+### Fixing a grammar error
+
+In a generated starter, run `adze check src/lib.rs` to check the grammar
+and its imports. If the message points into `src/grammar.rs`, edit that file.
+Line and column numbers start at one. For example, if `pub enum { ... }`
+produces `expected identifier`, restore the name in `pub enum Expr { ... }`
+and run the same check again. Use `adze stats src/lib.rs` for the resulting
+parser counts.
+
+For a missing `mod rules;` in `src/lib.rs`, restore either `src/rules.rs` or
+`src/rules/mod.rs`. If the declaration uses `#[path = "custom.rs"]`, check
+`src/custom.rs` or correct the attribute.
+
+A missing required module, two matching module files or a circular
+import stops `check`, `stats`, `build` and `doc`. Fix the declaration or
+the file at the reported location. If a missing file depends on a
+`#[cfg]` condition, the first three commands warn and inspect the
+available grammars. Documentation requires every input to protect source
+files. A syntax error in a file that was found still stops all four commands.
+
+The CLI does not evaluate Cargo features or expand macros. When a
+`cfg_attr` condition could change the module path, pass the grammar file
+directly and run `cargo test` with the features you intend to ship.
+
 ### Parsing input
+
+Pass the file that declares a single top-level `#[adze::grammar(...)]` module.
+For the starter this is `src/grammar.rs`. The crate entry point `src/lib.rs`
+imports that module and works for `check`, `stats`, `doc` and `build`.
 
 Static `adze parse` output is still advisory. The default `tree`, `json`,
 `sexp`, `dot`, and document projection modes compile a temporary

@@ -1,0 +1,503 @@
+//! Check source locations and refuse partial grammar results before writing output.
+use assert_cmd::cargo::cargo_bin_cmd;
+use predicates::prelude::*;
+use std::{fs, path::Path};
+
+const GOOD: &str = r#"#[adze::grammar("choice")]
+pub mod grammar {
+    #[adze::language]
+    pub struct Choice {
+        #[adze::leaf(text = "yes")]
+        pub yes: (),
+    }
+}
+"#;
+
+fn grammar_command(root: &Path, name: &str, source: &str) -> assert_cmd::Command {
+    let mut cmd = cargo_bin_cmd!("adze");
+    cmd.current_dir(root).arg(name).arg(source);
+    match name {
+        "doc" => {
+            cmd.args(["-o", "report.md"]);
+        }
+        "build" => {
+            cmd.args(["-o", "generated"]);
+        }
+        "parse" => {
+            cmd.arg("input.txt");
+        }
+        _ => {}
+    }
+    cmd
+}
+
+#[test]
+fn direct_syntax_errors_keep_the_cause_and_one_based_location() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("grammar.rs"), "// α\r\n\r\npub enum { A }\r\n").unwrap();
+    fs::write(path.join("input.txt"), "yes").unwrap();
+    for name in ["check", "stats", "build", "doc", "parse"] {
+        grammar_command(path, name, "grammar.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("grammar.rs:3:10"))
+            .stderr(predicate::str::contains("expected identifier"))
+            .stderr(predicate::str::contains("panicked").not());
+    }
+    assert!(!path.join("generated").exists());
+    assert!(!path.join("report.md").exists());
+}
+
+#[test]
+fn malformed_import_names_the_broken_file_and_its_declaration() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("lib.rs"), "// entry\nmod rules;\n").unwrap();
+    fs::write(path.join("rules.rs"), "\n\npub enum { Bad }").unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("rules.rs:3:10"))
+            .stderr(predicate::str::contains("expected identifier"))
+            .stderr(predicate::str::contains("lib.rs:2:1"))
+            .stderr(predicate::str::contains("No adze grammar definitions").not());
+    }
+    assert!(!path.join("generated").exists());
+    assert!(!path.join("report.md").exists());
+    fs::write(path.join("rules.rs"), GOOD).unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs").assert().success();
+    }
+    assert!(
+        path.join("generated/grammar_choice/parser_choice.rs")
+            .is_file()
+    );
+    assert!(path.join("report.md").is_file());
+}
+
+#[test]
+fn missing_import_lists_both_standard_paths_but_only_the_explicit_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::create_dir(path.join("src")).unwrap();
+    let lib = path.join("src/lib.rs");
+    fs::write(&lib, "// entry\nmod rules;\n").unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        let result = grammar_command(path, name, "src/lib.rs").assert().failure();
+        let error = String::from_utf8_lossy(&result.get_output().stderr).replace('\\', "/");
+        assert!(
+            error.contains("src/rules.rs") && error.contains("src/rules/mod.rs"),
+            "{error}"
+        );
+        assert!(error.contains("src/lib.rs:2:1"), "{error}");
+    }
+    fs::write(&lib, "#[path = \"custom/mod.rs\"]\nmod rules;\n").unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        let result = grammar_command(path, name, "src/lib.rs").assert().failure();
+        let error = String::from_utf8_lossy(&result.get_output().stderr).replace('\\', "/");
+        assert!(error.contains("src/custom/mod.rs"), "{error}");
+        assert!(
+            !error.contains("custom.rs") && !error.contains("rules.rs"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_valid_grammar_does_not_hide_a_missing_or_broken_sibling() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("lib.rs"), "mod grammar;\nmod other;\n").unwrap();
+    fs::write(path.join("grammar.rs"), GOOD).unwrap();
+    let output = path.join("generated/grammar_choice/parser_choice.rs");
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    fs::write(&output, "previous parser").unwrap();
+    fs::write(path.join("report.md"), "previous docs").unwrap();
+
+    for invalid in [None, Some("pub enum { Bad }")] {
+        if let Some(source) = invalid {
+            fs::write(path.join("other.rs"), source).unwrap();
+        }
+        for name in ["check", "stats", "build", "doc"] {
+            grammar_command(path, name, "lib.rs")
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("other"))
+                .stderr(predicate::str::contains("lib.rs:2:1"))
+                .stdout(predicate::str::contains("syntax is valid").not())
+                .stdout(predicate::str::contains("States:").not());
+            assert_eq!(fs::read_to_string(&output).unwrap(), "previous parser");
+            assert_eq!(
+                fs::read_to_string(path.join("report.md")).unwrap(),
+                "previous docs"
+            );
+        }
+    }
+    // The user can select just the grammar file, independent of the sibling.
+    grammar_command(path, "check", "grammar.rs")
+        .assert()
+        .success();
+}
+
+#[test]
+fn build_checks_all_discovered_roots_before_replacing_a_parser() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("a_grammar.rs"), GOOD).unwrap();
+    fs::write(path.join("z_grammar.rs"), "pub enum { Bad }").unwrap();
+    grammar_command(path, "build", ".")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("z_grammar.rs:1:10"));
+    assert!(!path.join("generated").exists());
+}
+
+#[test]
+fn conditional_imports_do_not_silently_invalidate_a_standalone_grammar() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(
+        path.join("lib.rs"),
+        format!("{GOOD}\n#[cfg(test)] mod test_helper;"),
+    )
+    .unwrap();
+    for name in ["check", "stats", "build"] {
+        grammar_command(path, name, "lib.rs")
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("test_helper"))
+            .stderr(predicate::str::contains("conditional"));
+    }
+    // The documentation writer needs the complete input set to protect aliases.
+    grammar_command(path, "doc", "lib.rs").assert().failure();
+    assert!(!path.join("report.md").exists());
+}
+
+#[test]
+fn nested_conditional_does_not_mask_a_required_module() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    let source = format!("#[cfg(test)] mod helpers {{ mod absent; }}\n{GOOD}");
+    fs::write(path.join("lib.rs"), &source).unwrap();
+    grammar_command(path, "check", "lib.rs")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("absent"));
+    fs::write(path.join("lib.rs"), format!("{source}\nmod required;")).unwrap();
+    grammar_command(path, "check", "lib.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("module 'required'"))
+        .stdout(predicate::str::contains("syntax is valid").not());
+
+    // A present but malformed module has a concrete parse error, even if
+    // conditionally included. It must never be treated like a missing file.
+    fs::write(
+        path.join("lib.rs"),
+        format!("#[cfg(test)] mod malformed;\n{GOOD}"),
+    )
+    .unwrap();
+    fs::write(path.join("malformed.rs"), "pub enum { Bad }").unwrap();
+    grammar_command(path, "check", "lib.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("malformed.rs:1:10"))
+        .stderr(predicate::str::contains("expected identifier"));
+}
+
+#[test]
+fn literal_module_paths_and_unicode_use_the_edited_source_location() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(
+        path.join("lib.rs"),
+        "#[path = \"rules π.rs\"]\nmod grammar;",
+    )
+    .unwrap();
+    fs::write(path.join("rules π.rs"), "/* π */ pub enum { A }").unwrap();
+    for name in ["check", "stats", "doc", "build"] {
+        grammar_command(path, name, "lib.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("rules π.rs:1:18"))
+            .stderr(predicate::str::contains("expected identifier"));
+    }
+    fs::write(path.join("rules π.rs"), GOOD).unwrap();
+    grammar_command(path, "check", "lib.rs").assert().success();
+}
+
+#[test]
+fn parse_explains_how_to_select_a_starter_grammar() {
+    let temp = tempfile::tempdir().unwrap();
+    cargo_bin_cmd!("adze")
+        .current_dir(temp.path())
+        .args(["init", "calc"])
+        .assert()
+        .success();
+    let project = temp.path().join("calc");
+    let path = project.as_path();
+    fs::write(path.join("input.txt"), "1 + 2").unwrap();
+    grammar_command(path, "check", "src/lib.rs")
+        .assert()
+        .success();
+    grammar_command(path, "parse", "src/lib.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No top-level adze grammar module"))
+        .stderr(predicate::str::contains("src/grammar.rs"))
+        .stderr(predicate::str::contains("#[adze::grammar"));
+}
+
+#[test]
+fn nested_path_loads_the_actual_source_even_if_there_is_a_shadow_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::create_dir(path.join("rules")).unwrap();
+    fs::write(path.join("lib.rs"), "mod rules;\n").unwrap();
+    fs::write(path.join("rules.rs"), "#[path = \"custom.rs\"]\nmod child;").unwrap();
+    let real = path.join("custom.rs");
+    let shadow = path.join("rules/custom.rs");
+    fs::write(&real, GOOD).unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs").assert().success();
+    }
+
+    // The path attribute in rules.rs starts at its containing directory.
+    fs::write(&shadow, GOOD).unwrap();
+    let alias = path.join("alias.md");
+    fs::hard_link(&real, &alias).unwrap();
+    for output in ["custom.rs", "alias.md"] {
+        cargo_bin_cmd!("adze")
+            .current_dir(path)
+            .args(["doc", "lib.rs", "-o", output])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("grammar source file"));
+        assert_eq!(fs::read_to_string(&real).unwrap(), GOOD);
+        assert_eq!(fs::read_to_string(&alias).unwrap(), GOOD);
+    }
+
+    fs::write(&real, "pub enum { Broken }").unwrap();
+    let parser = path.join("generated/grammar_choice/parser_choice.rs");
+    fs::write(&parser, "prior parser").unwrap();
+    let report = path.join("report.md");
+    fs::write(&report, "prior docs").unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("custom.rs:1:10"))
+            .stderr(predicate::str::contains("rules.rs:2:1"));
+        assert_eq!(fs::read_to_string(&parser).unwrap(), "prior parser");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "prior docs");
+    }
+}
+
+#[test]
+fn explicit_parent_inline_and_raw_names_resolve_like_rust() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::create_dir(path.join("folder")).unwrap();
+    fs::write(path.join("lib.rs"), "#[path=\"renamed.rs\"] mod rules;").unwrap();
+    fs::write(path.join("renamed.rs"), "mod r#type;").unwrap();
+    fs::write(
+        path.join("type.rs"),
+        "#[path=\"folder\"] mod inline { mod child; }",
+    )
+    .unwrap();
+    fs::write(path.join("folder/child.rs"), GOOD).unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs").assert().success();
+    }
+    assert!(
+        path.join("generated/grammar_choice/parser_choice.rs")
+            .is_file()
+    );
+    assert!(
+        fs::read_to_string(path.join("report.md"))
+            .unwrap()
+            .contains("choice")
+    );
+}
+
+#[test]
+fn ambiguity_and_circular_imports_are_errors_but_siblings_may_share_a_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::create_dir(path.join("rules")).unwrap();
+    fs::write(path.join("lib.rs"), format!("mod rules;\n{GOOD}")).unwrap();
+    fs::write(path.join("rules/mod.rs"), "").unwrap();
+    fs::write(path.join("rules.rs"), "").unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("both"))
+            .stderr(predicate::str::contains("rules.rs"))
+            .stderr(predicate::str::contains("mod.rs"));
+    }
+    fs::remove_file(path.join("rules.rs")).unwrap();
+    fs::write(path.join("rules/mod.rs"), "#[path=\"mod.rs\"]\nmod child;").unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs")
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("circular module"))
+            .stderr(predicate::str::contains("mod.rs:2:1"));
+    }
+    assert!(!path.join("generated").exists());
+    assert!(!path.join("report.md").exists());
+    fs::write(path.join("rules/mod.rs"), "").unwrap();
+    fs::write(
+        path.join("lib.rs"),
+        format!("mod rules;\n#[path=\"rules/mod.rs\"] mod again;\n{GOOD}"),
+    )
+    .unwrap();
+    grammar_command(path, "check", "lib.rs").assert().success();
+}
+
+#[test]
+fn enclosing_conditions_and_conditional_paths_have_explicit_boundaries() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    let root = path.join("lib.rs");
+    for condition in [
+        "#![cfg(test)]\nmod absent;",
+        "#[cfg(test)] fn helper() { #[path=\"absent.rs\"] mod absent; }",
+        "struct A; impl A { #[cfg(test)] fn helper() { #[path=\"absent.rs\"] mod absent; } }",
+        "trait B { #[cfg(test)] fn helper() { #[path=\"absent.rs\"] mod absent; } }",
+    ] {
+        fs::write(&root, format!("{condition}\n{GOOD}")).unwrap();
+        grammar_command(path, "check", "lib.rs")
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("conditional"));
+        grammar_command(path, "doc", "lib.rs").assert().failure();
+    }
+    fs::write(&root, format!("#[cfg(all())] mod required;\n{GOOD}")).unwrap();
+    grammar_command(path, "check", "lib.rs").assert().failure();
+
+    fs::write(path.join("custom.rs"), GOOD).unwrap();
+    fs::write(&root, "#[cfg_attr(all(), path=\"custom.rs\")] mod rules;").unwrap();
+    grammar_command(path, "check", "lib.rs").assert().success();
+    fs::write(path.join("rules.rs"), GOOD).unwrap();
+    fs::write(path.join("custom.rs"), "pub enum { Bad }").unwrap();
+    grammar_command(path, "check", "lib.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("custom.rs:1:10"));
+    fs::write(&root, "#[cfg_attr(any(), path=\"custom.rs\")] mod rules;").unwrap();
+    grammar_command(path, "check", "lib.rs").assert().success();
+    fs::write(
+        &root,
+        "#[cfg_attr(feature=\"special\", path=\"custom.rs\")] mod rules;",
+    )
+    .unwrap();
+    for name in ["check", "stats", "build", "doc"] {
+        grammar_command(path, name, "lib.rs")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("cfg_attr"))
+            .stderr(predicate::str::contains("Cargo"));
+    }
+    assert!(!path.join("generated").exists());
+    assert!(!path.join("report.md").exists());
+}
+
+#[test]
+fn declaration_locations_skip_attributes_and_truncated_files_point_to_the_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(
+        path.join("lib.rs"),
+        "/// description\n/// more\n#[allow(dead_code)]\n#[path=\"custom.rs\"]\npub mod rules;",
+    )
+    .unwrap();
+    fs::write(
+        path.join("custom.rs"),
+        "// incomplete\r\n\r\npub struct\r\n",
+    )
+    .unwrap();
+    grammar_command(path, "check", "lib.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("lib.rs:5:5"))
+        .stderr(predicate::str::contains("custom.rs:3:11"))
+        .stderr(predicate::str::contains("expected identifier"));
+}
+
+#[test]
+fn build_must_not_replace_a_module_or_an_alias_of_it() {
+    for linked in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let parser = path.join("out/grammar_choice/parser_choice.rs");
+        fs::create_dir_all(parser.parent().unwrap()).unwrap();
+        let input = if linked {
+            path.join("helper.rs")
+        } else {
+            parser.clone()
+        };
+        fs::write(&input, "pub const MESSAGE: &str = \"kept\";").unwrap();
+        if linked {
+            fs::hard_link(&input, &parser).unwrap();
+        }
+        let relative = if linked {
+            "helper.rs"
+        } else {
+            "out/grammar_choice/parser_choice.rs"
+        };
+        fs::write(
+            path.join("lib.rs"),
+            format!("#[path=\"{relative}\"] mod helper;\n{GOOD}"),
+        )
+        .unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(path)
+            .args(["build", "lib.rs", "-o", "out"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("grammar source file"));
+        assert_eq!(
+            fs::read_to_string(&input).unwrap(),
+            "pub const MESSAGE: &str = \"kept\";"
+        );
+        assert_eq!(fs::read(&parser).unwrap(), fs::read(&input).unwrap());
+    }
+}
+
+#[test]
+fn an_invalid_token_in_a_later_root_keeps_the_previous_parser() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("a_grammar.rs"), GOOD).unwrap();
+    let broken = GOOD
+        .replace("choice", "later")
+        .replace("text = \"yes\"", "pattern = \"[0-9a-f]+(-[0-9a-f]+)*\"");
+    fs::write(path.join("z_grammar.rs"), broken).unwrap();
+    let previous = path.join("generated/grammar_choice/parser_choice.rs");
+    fs::create_dir_all(previous.parent().unwrap()).unwrap();
+    fs::write(&previous, "previous parser").unwrap();
+    grammar_command(path, "build", ".")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("[0-9a-f]"));
+    assert_eq!(fs::read_to_string(&previous).unwrap(), "previous parser");
+    assert!(!path.join("generated/grammar_later").exists());
+}
+
+#[test]
+fn duplicate_output_names_require_a_decision_before_replacing_a_parser() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    fs::write(path.join("a_grammar.rs"), GOOD).unwrap();
+    fs::write(path.join("z_grammar.rs"), GOOD.replace("yes", "no")).unwrap();
+    grammar_command(path, "build", ".")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("parser_choice.rs"))
+        .stderr(predicate::str::contains("unique name"));
+    assert!(!path.join("generated").exists());
+}

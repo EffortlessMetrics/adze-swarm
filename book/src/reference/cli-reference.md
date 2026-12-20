@@ -145,12 +145,20 @@ adze build src/grammar.rs
 adze build --watch
 ```
 
-**Watch Mode:**
-Automatically rebuilds when `.rs` files change. Useful during grammar development.
+Use a unique name for each grammar. A failed grammar check or generation
+step leaves existing parsers in place. Each completed parser replaces its own
+output file, so an operating system error during replacement can leave some
+outputs updated. The CLI refuses to replace loaded source files, their hard
+links, symbolic links and read-only files.
+
+After the initial build succeeds, `--watch` watches for Rust file changes
+and retries when you save a repair.
 
 ### `parse`
 
-Parse input files using adze grammars.
+Choose the file with a single top-level `#[adze::grammar(...)]` module.
+For an initialized starter, run `adze parse src/grammar.rs input.txt`. The
+crate entry point imports the module and works for `check` and `build`.
 
 **Status:** `adze parse <grammar.rs> <input>` implements the following static
 representations through the generated grammar's document path:
@@ -271,55 +279,55 @@ The previous documentation stays in place.
 
 ### `check`
 
-Validate grammar syntax via parser construction.
+Run `adze check <GRAMMAR>` to parse the Rust source and construct the
+grammar's parser tables in a temporary directory. In a starter, use the
+entry point to follow module imports or select the grammar directly.
 
-**Usage:**
 ```bash
-adze check <GRAMMAR>
-```
-
-**Arguments:**
-- `<GRAMMAR>` - Path to grammar file
-
-**Example:**
-```bash
+adze check src/lib.rs
 adze check src/grammar.rs
 ```
 
-**Output:**
-```
-✅ Grammar syntax is valid (1 grammar definition(s))!
-```
+For a Rust syntax error, follow the first file, line and column to the source
+that needs fixing. The numbers start at one. When an imported file fails,
+the next line points to the module declaration. For instance, a missing
+enum name produces `expected identifier`. Restore the name in
+`pub enum Expr` and repeat the check.
 
-Fast validation for CI/CD pipelines and editors.
+If `src/lib.rs` declares `mod rules;` and neither candidate exists,
+the error lists `src/rules.rs` and `src/rules/mod.rs`. Restore the intended file
+or correct the declaration. With `#[path = "custom.rs"]`, check the named
+file instead.
+
+For a nested declaration in `src/rules.rs`, `mod child;` normally uses
+`src/rules/child.rs` or `src/rules/child/mod.rs`. An explicit
+`#[path = "custom.rs"] mod child;` in the same file uses `src/custom.rs`.
+Keep only one candidate for a declaration and remove any circular imports.
+
+The CLI checks the same Rust module bodies it passes to the generator.
+It does not expand macros or determine your Cargo features. A missing
+required import stops `check`, `stats`, `build` and `doc`. If a missing file
+depends on `#[cfg]`, the first three commands warn and inspect the available
+grammars. Documentation requires every input. Syntax errors in files that are
+present stop all four commands.
+
+The CLI recognizes the unconditional `all()` and `any()` predicates in
+module attributes. If `cfg_attr` could redirect a module to a different
+file, select the grammar directly and run your project's tests with the
+intended Cargo configuration.
 
 ### `stats`
 
-Show parser-construction statistics from the pure-Rust pipeline.
+Use `adze stats <GRAMMAR>` to see the state, symbol and conflict counts
+for each grammar that the parser builder constructs.
 
-**Usage:**
 ```bash
-adze stats <GRAMMAR>
+adze stats src/lib.rs
 ```
 
-**Arguments:**
-- `<GRAMMAR>` - Path to grammar file
-
-**Example:**
-```bash
-adze stats src/grammar.rs
-```
-
-**Output:**
-```
-📊 Grammar statistics:
-  Grammar: simple
-    States: 124
-    Symbols: 67
-    Conflicts: 3
-```
-
-Useful for tracking grammar complexity and growth.
+The counts depend on your grammar and the generator version. A conflict
+count alone does not tell you how an ambiguous input will parse. Test the
+expected tree for a specific expression.
 
 ## Dynamic Loading
 

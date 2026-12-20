@@ -1,0 +1,46 @@
+schema_version = "2.0"
+id = "adze.slice.1130.cli-grammar-diagnostics.v1"
+generation = 1
+source_issue = "issue:1130"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Help authors locate invalid Rust modules and protect grammar sources and prior output when CLI generation fails."
+non_goals = ["No change to Cargo build scripts, macro expansion, feature selection, runtime parse semantics or supported tiers."]
+return_conditions = ["Recheck source locations, conditional imports and output preservation when the starter layout or module resolver changes."]
+owned_seams = [
+    "cli/src/grammar_source.rs",
+    "cli/src/grammar_output.rs",
+    "cli/src/grammar_analysis.rs",
+    "cli/src/grammar_docs.rs",
+    "cli/tests/grammar_diagnostics.rs",
+    "cli/tests/grammar_docs.rs",
+]
+shared_seams = [
+    "Cargo.lock",
+    "cli/Cargo.toml",
+    "cli/src/main.rs",
+    "cli/src/static_grammar.rs",
+    "cli/tests/cli_test.rs",
+    "cli/tests/leaf_diagnostics.rs",
+    "cli/README.md",
+    "book/src/reference/cli-reference.md",
+    "docs/reference/verification.md",
+    ".github/workflows/product-proof.yml",
+    "scripts/required-test-suites.json",
+    "scripts/run-required-test.py",
+    "scripts/test_evaluate_required_result.py",
+]
+forbidden_seams = ["tool/src", "macro/src", "runtime/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

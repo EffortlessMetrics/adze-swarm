@@ -31,13 +31,17 @@ SUMMARY = re.compile(
 )
 
 
-# Doctor targets run in full. Only the starter selection is a namespace
+# CLI targets run in full. Only the starter selection is a namespace
 # within a larger xtask binary, so it can report unrelated filtered tests.
 SUITES = {
     "linux-doctor-cli": ("doctor-cli",),
     "windows-doctor-cli": ("doctor-cli", "windows-doctor-extra"),
     "doctor-report": ("doctor-report",),
     "windows-starter": ("windows-starter",),
+    "grammar-diagnostics": ("grammar-diagnostics",),
+    "leaf-diagnostics": ("leaf-diagnostics",),
+    "windows-grammar-docs": ("grammar-docs",),
+    "linux-grammar-docs": ("grammar-docs", "unix-grammar-docs-extra"),
 }
 STARTER = "local_registry::starter::tests::"
 
