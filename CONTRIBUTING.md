@@ -164,8 +164,20 @@ work. On Windows, use the corresponding `just` recipes or Git Bash as appropriat
 
 ## Check API documentation
 
-Build the workspace documentation from the repository root. The second
-command also checks feature-gated APIs and the crates' `strict_docs` lints.
+Run `just pre-docs` (or `bash scripts/check-docs.sh`) with the pinned Rust
+toolchain and Python 3.10 or newer. It builds workspace Rustdoc with warnings
+denied, first with `strict_docs` and then with all features. It runs the
+table generation and GLR examples and checks the README, tutorial and book
+quickstarts in temporary projects. The first run can take several minutes.
+
+Look for a selected, passed and ignored count for each row. If a required
+example is missing, check the reported name against the guide and its test.
+For a deliberate rename, update the selection in `scripts/check-docs.sh`
+and the nested test names in `cli/tests/readme_quickstart.rs` as applicable.
+This command uses the working tree and leaves the Git index alone.
+
+For a faster check while editing API pages, build the default workspace
+features from the repository root. The second command covers feature-gated APIs.
 
 ```sh
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps

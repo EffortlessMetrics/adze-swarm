@@ -1,0 +1,32 @@
+schema_version = "2.0"
+id = "adze.slice.873.executable-docs.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "spec_or_policy_change"
+claim_boundary = "Verify that checkout users can run the documented examples and that the C5 documentation command reports named, executed tests."
+non_goals = ["No package-first, support-tier or handoff claim. No change to the pre-commit hook, CI producers or release policy."]
+return_conditions = ["Recheck discovery, executed names, ignored cases and Rustdoc output when the guides, toolchain or test selection change."]
+owned_seams = ["scripts/check-docs.sh", "scripts/test_check_docs.py"]
+shared_seams = [
+    "justfile",
+    "scripts/check-matrix-row.py",
+    "scripts/test-matrix.sh",
+    "cli/tests/readme_quickstart.rs",
+    "CONTRIBUTING.md",
+    "docs/release/candidate-receipt-plan-0.10.0.md",
+]
+forbidden_seams = [".githooks", ".github/workflows", "cli/src", "runtime/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
