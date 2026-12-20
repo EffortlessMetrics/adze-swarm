@@ -25,7 +25,7 @@ Stable rows here identify API compatibility guarantees. They do not by themselve
 |-------|--------|----------|-------------|------------|----------|-------|
 | `adze` (runtime) | 8 | 18 | 12 | 5 | 5 | 48 |
 | `adze-macro` | 10 | 1 | 0 | 0 | 0 | 11 |
-| `adze-tool` | 3 | 5 | 2 | 0 | 0 | 10 |
+| `adze-tool` | 5 | 12 | 3 | 0 | 0 | 20 |
 | `adze-common` | 3 | 2 | 0 | 0 | 0 | 5 |
 | `adze-ir` | 14 | 7 | 1 | 0 | 0 | 22 |
 | `adze-glr-core` | 10 | 14 | 5 | 1 | 8 | 38 |
@@ -240,6 +240,7 @@ Build-time code generation. Called from `build.rs` to produce parsers.
 | `build_parsers(root_file)` | fn | **Stable** | `build_parsers` | ✅ | ✅ |
 | `build_parser(grammar)` | fn | Unstable | — | ✅ | ✅ |
 | `build_parser_for_crate(root, opts)` | fn | Unstable | — | ✅ | ✅ |
+| `pure_rust_builder::build_parser_from_expanded_file(root, file, opts)` | fn | Unstable | — | ✅ | [tests](../../tool/tests/expanded_file.rs) |
 | `build_parser_from_grammar_js(path)` | fn | Experimental | — | ✅ | — |
 | `parse_grammar_js(src)` | fn | Experimental | — | ✅ | — |
 
@@ -271,7 +272,10 @@ Build-time code generation. Called from `build.rs` to produce parsers.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `build_parsers` | ✅ | Enable `build_parsers()` entry point |
-| `serialization` | ✅ | Enable serialization support |
+| `no_opt` | — | Declared in the manifest. No tool code currently checks this flag. |
+| `optimize` | — | Forward `adze-ir/optimize` |
+| `strict_docs` | — | Deny missing documentation in the tool crate |
+| `serialization` | — | Forward `adze-tablegen/serialization` |
 
 ---
 

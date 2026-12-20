@@ -51,10 +51,12 @@ pub(crate) const GENERATED_SEMANTIC_VERSION: Option<(u8, u8, u8)> = Some((0, 25,
 /// grammar found in the given module and recursive submodules.
 pub fn generate_grammars(root_file: &Path) -> ToolResult<Vec<Value>> {
     let file = syn_inline_mod::parse_and_inline_modules(root_file);
-    grammar_values(&file.items, root_file)
+    grammar_values(&file.items, Some(root_file))
 }
 
-fn grammar_values(items: &[Item], root_file: &Path) -> ToolResult<Vec<Value>> {
+// A file-backed build keeps its existing best-effort import policy and
+// source lookup. A caller supplying an expanded file owns both operations.
+fn grammar_values(items: &[Item], root_file: Option<&Path>) -> ToolResult<Vec<Value>> {
     let mut out = vec![];
     for item in items {
         generate_all_grammars(item, &mut out, root_file)?;
@@ -122,7 +124,7 @@ pub(crate) fn generate_grammars_with_inputs(root_file: &Path) -> TracedGrammars 
     // caller emits them before admitting optional generation failure/C fallback.
     let grammars = normalized
         .and(inlined)
-        .and_then(|inlined| grammar_values(&inlined.output().items, root_file));
+        .and_then(|inlined| grammar_values(&inlined.output().items, Some(root_file)));
     TracedGrammars { grammars, inputs }
 }
 
@@ -136,7 +138,11 @@ fn add_existing_source_parent(
     }
 }
 
-fn generate_all_grammars(item: &Item, out: &mut Vec<Value>, root_file: &Path) -> ToolResult<()> {
+fn generate_all_grammars(
+    item: &Item,
+    out: &mut Vec<Value>,
+    root_file: Option<&Path>,
+) -> ToolResult<()> {
     if let Item::Mod(m) = item {
         if let Some((_, items)) = &m.content {
             for item in items {
@@ -148,7 +154,7 @@ fn generate_all_grammars(item: &Item, out: &mut Vec<Value>, root_file: &Path) ->
             .iter()
             .any(|a| a.path() == &parse_quote!(adze::grammar))
         {
-            out.push(generate_grammar_from(m, Some(root_file))?);
+            out.push(generate_grammar_from(m, root_file)?);
         }
     }
     Ok(())

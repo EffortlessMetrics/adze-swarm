@@ -268,6 +268,46 @@ pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result
     build_crate_grammars(root_file, grammars, options)
 }
 
+/// Build parsers from an already expanded Rust source file.
+///
+/// Callers resolve external modules and retain the source paths for diagnostics.
+/// This uses the same grammar checks as [`build_parser_for_crate`] without
+/// reopening the source tree. The root path labels generation errors.
+/// Every module in the item tree must have a body. An unresolved
+/// `mod child;` returns an error before the builder writes any parsers.
+/// This function does not evaluate Cargo features or expand macros.
+pub fn build_parser_from_expanded_file(
+    root_file: &Path,
+    file: &syn::File,
+    options: BuildOptions,
+) -> Result<Vec<BuildResult>> {
+    // Grammar collection follows module lists. An unresolved source can
+    // also be inside a function or const block, so check the whole syntax tree.
+    let mut missing = MissingModule(None);
+    syn::visit::Visit::visit_file(&mut missing, file);
+    if let Some(module) = missing.0 {
+        let error = syn::Error::new(
+            module.mod_token.span,
+            format!("expected an expanded body for module `{}`", module.ident),
+        );
+        return Err(crate::ToolError::from(error).into());
+    }
+    let grammars = crate::grammar_values(&file.items, None)?;
+    build_crate_grammars(root_file, grammars, options)
+}
+
+struct MissingModule<'a>(Option<&'a syn::ItemMod>);
+
+impl<'ast> syn::visit::Visit<'ast> for MissingModule<'ast> {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.content.is_none() {
+            self.0.get_or_insert(module);
+        } else if self.0.is_none() {
+            syn::visit::visit_item_mod(self, module);
+        }
+    }
+}
+
 #[cfg(feature = "build_parsers")]
 pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
