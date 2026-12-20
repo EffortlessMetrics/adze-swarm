@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Offline smoke checks for Adze's active review instructions (#1029)."""
+import os
 import re
 import shlex
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -144,6 +148,63 @@ class ReviewGuidance(unittest.TestCase):
                 if (path.parent / link.split("#")[0]).resolve() == VERIFY:
                     with self.subTest(path=path, link=link):
                         self.assertIn(anchor, anchors)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("make"), "needs POSIX sh and make")
+    def test_make_and_pre_push_lint_commands(self):
+        # Exercise the real recipes in a disposable checkout. Stand-ins avoid
+        # recursively starting just check-dev-tools or linting this workspace.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "temp files").mkdir()
+            for name in ("Makefile", "scripts/just-ensure-tmpdir.sh", "hooks/pre-push.sample"):
+                (root / name).parent.mkdir(exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+            for tool in ("just", "cargo"):
+                exe = root / tool
+                exe.write_text(
+                    '#!/bin/sh\n'
+                    'echo "$*" > call\n'
+                    'echo "$JUST_TEMPDIR" > directory\n'
+                    'exit "${RESULT:-0}"\n',
+                    encoding="utf-8",
+                )
+                exe.chmod(0o755)
+
+            def run(*args, **overrides):
+                env = {
+                    "PATH": os.pathsep.join((str(root), os.defpath)),
+                    "HOME": str(root),
+                    "XDG_RUNTIME_DIR": str(root / "missing"),
+                    "TMPDIR": str(root / "temp files"),
+                    **overrides,
+                }
+                (root / "call").unlink(missing_ok=True)
+                return subprocess.run(args, cwd=root, env=env, capture_output=True, text=True,
+                                      timeout=20, check=False)
+
+            make = [shutil.which("make"), "SHELL=/bin/sh"]
+            lint = run(*make, "lint-fast")
+            self.assertEqual(lint.returncode, 0, lint.stderr)
+            self.assertEqual((root / "call").read_text(), "xtask lint --fast --changed-only\n")
+            for path in (None, root / "explicit dir"):
+                options = {"JUST_TEMPDIR": str(path)} if path else {}
+                result = run(*make, "just-check-dev-tools", **options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / "call").read_text(), "check-dev-tools\n")
+                selected = path or root / "temp files"
+                self.assertTrue(selected.is_dir())
+                self.assertEqual((root / "directory").read_text(), f"{selected}\n")
+            self.assertNotEqual(run(*make, "just-check-dev-tools", RESULT="23").returncode, 0)
+            invalid = run(*make, "just-check-dev-tools", JUST_TEMPDIR=str(root / "Makefile"))
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertFalse((root / "call").exists())
+
+            hook = ["/bin/sh", "hooks/pre-push.sample"]
+            self.assertEqual(run(*hook).returncode, 0)
+            failure = run(*hook, RESULT="17")
+            self.assertEqual(failure.returncode, 1)
+            self.assertEqual((root / "call").read_text(), "xtask lint --fast --since origin/main\n")
+            self.assertIn("cargo xtask lint --fast --fix --since origin/main", failure.stderr)
 
     def test_active_guidance(self):
         for path in ENTRYPOINTS:

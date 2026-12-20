@@ -216,4 +216,20 @@ fn explicit_git_scope_cannot_fall_back_to_other_files() {
     assert!(!bare.status.success(), "{bare:?}");
     let stdout = String::from_utf8_lossy(&bare.stdout);
     assert!(stdout.contains(&format!("{file}:1:")), "{bare:?}");
+
+    // A valid NUL-separated listing can include a filename that is not UTF-8.
+    // It must never turn a full scan into a successful runtime/src-only scan.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = std::ffi::OsStr::from_bytes(b"bad-\xff.rs");
+        fs::write(root.join(raw), "// fine\n").unwrap();
+        git(&["add", "-f", "--", "*.rs"]);
+        for output in [check(&[]), check(&["--changed-only"])] {
+            assert!(!output.status.success(), "{output:?}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("non-UTF-8 Git filename"), "{error}");
+        }
+    }
 }

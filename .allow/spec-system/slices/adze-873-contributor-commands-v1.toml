@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:873"
 design_reference = "ADZE-SPEC-0012#installed-first-use"
 change_class = "behavior_change"
-claim_boundary = "Check the contributor commands documented alongside the installed starter preview. Run the packaged CLI dry-run plan through xtask. Fail local lint on unsuccessful Clippy, invalid explicit Git scopes and unreadable staged input."
+claim_boundary = "Check the contributor commands documented alongside the installed starter preview. Run the packaged CLI dry-run plan through xtask. Fail local lint on unsuccessful Clippy, invalid explicit Git scopes and unreadable staged input. Keep the Make and sample hook commands consistent with the documented scopes."
 non_goals = ["No actual install, starter acceptance, support-tier change, publication, new CI lane or replacement of the supported core proof."]
 return_conditions = ["Recheck the documented recipe, preview status, core package selection, staged files and error propagation when changing these commands or their callers."]
 owned_seams = [
@@ -17,6 +17,10 @@ shared_seams = [
     "xtask/src/main.rs",
     "justfile",
     "QUICK_REFERENCE.md",
+    "Makefile",
+    "hooks/pre-push.sample",
+    "scripts/just-ensure-tmpdir.sh",
+    "scripts/test_review_guidance.py",
     "docs/status/KNOWN_RED.md",
 ]
 forbidden_seams = [".github/workflows", "cli/src", "runtime/src", "scripts/ci-supported.sh", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]

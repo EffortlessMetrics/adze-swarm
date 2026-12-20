@@ -2,8 +2,8 @@
 # Adze development shortcuts
 #
 # If you see: error: I/O error in runtime dir ... Permission denied
-# Run: source scripts/just-ensure-tmpdir.sh
-# Or:  JUST_TEMPDIR=/tmp/just just <recipe>
+# Run . ./scripts/just-ensure-tmpdir.sh in this shell and retry.
+# Or set JUST_TEMPDIR to a writable directory.
 
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 # Git for Windows installs Bash here, but does not always put it on PATH for

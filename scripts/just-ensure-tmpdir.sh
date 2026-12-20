@@ -1,22 +1,17 @@
-#!/usr/bin/env bash
-# Workaround for just(1) runtime-dir permission error:
-#   error: I/O error in runtime dir `/run/user/1000/just`: Permission denied (os error 13)
+#!/usr/bin/env sh
+# Source this from the repository root so just inherits the setting.
+#   . ./scripts/just-ensure-tmpdir.sh && just ci-supported
 #
-# Occurs when XDG_RUNTIME_DIR points to a non-existent or unwritable directory
-# (common in containers, CI, and shared dev environments).
-#
-# Usage:
-#   source scripts/just-ensure-tmpdir.sh   # then run `just` normally
-#   # or:
-#   eval "$(scripts/just-ensure-tmpdir.sh)" && just ci-supported
-
-if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ ! -d "$XDG_RUNTIME_DIR" ]; then
-  fallback="/tmp/just-${USER:-$(id -u)}"
-  mkdir -p "$fallback"
-  export JUST_TEMPDIR="$fallback"
+# Keep an explicit choice. If the runtime directory is unavailable, use
+# the system temporary directory, including the caller's TMPDIR override.
+if [ -z "${JUST_TEMPDIR:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] &&
+   { [ ! -d "$XDG_RUNTIME_DIR" ] || [ ! -w "$XDG_RUNTIME_DIR" ] || [ ! -x "$XDG_RUNTIME_DIR" ]; }; then
+    JUST_TEMPDIR="${TMPDIR:-/tmp}"
 fi
 
-# If JUST_TEMPDIR is already set but dir doesn't exist, create it
-if [ -n "${JUST_TEMPDIR:-}" ] && [ ! -d "$JUST_TEMPDIR" ]; then
-  mkdir -p "$JUST_TEMPDIR"
+if [ -n "${JUST_TEMPDIR:-}" ]; then
+    export JUST_TEMPDIR
+    if [ ! -d "$JUST_TEMPDIR" ]; then
+        mkdir -p -- "$JUST_TEMPDIR"
+    fi
 fi

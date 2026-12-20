@@ -99,10 +99,14 @@ fn discover_files(options: &DebugBlockOptions) -> Result<Vec<PathBuf>> {
     };
 
     match output {
-        Ok(stdout) => Ok(stdout.split_terminator('\0').map(PathBuf::from).collect()),
+        Ok(bytes) => {
+            let paths = String::from_utf8(bytes).context("non-UTF-8 Git filename")?;
+            Ok(paths.split_terminator('\0').map(PathBuf::from).collect())
+        }
         // A failed scoped query cannot be answered by scanning runtime/src.
         Err(error) if options.changed_only || options.since.is_some() => Err(error),
-        Err(_) => {
+        Err(error) => {
+            eprintln!("warning: {error}. Checking debug blocks only under runtime/src.");
             let mut fallback = Vec::new();
             collect_runtime_rs(Path::new("runtime/src"), &mut fallback)?;
             Ok(fallback)
@@ -340,15 +344,19 @@ fn read_index(path: &Path) -> Result<String> {
     let rel = rel
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/");
-    git_output(&["show", &format!(":0:{rel}")])
+    git_text(&["show", &format!(":0:{rel}")])
 }
 
 fn repo_root() -> Result<PathBuf> {
-    let root = git_output(&["rev-parse", "--show-toplevel"])?;
+    let root = git_text(&["rev-parse", "--show-toplevel"])?;
     Ok(PathBuf::from(root.trim_end_matches(['\r', '\n'])))
 }
 
-fn git_output(args: &[&str]) -> Result<String> {
+fn git_text(args: &[&str]) -> Result<String> {
+    String::from_utf8(git_output(args)?).context("non-UTF-8 Git output")
+}
+
+fn git_output(args: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .args(args)
         .output()
@@ -360,7 +368,7 @@ fn git_output(args: &[&str]) -> Result<String> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    String::from_utf8(output.stdout).context("non-UTF-8 Git output")
+    Ok(output.stdout)
 }
 
 #[cfg(test)]

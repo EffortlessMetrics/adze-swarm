@@ -58,10 +58,11 @@ fn discover_rust_files() -> Result<Vec<PathBuf>> {
         .context("failed to run git ls-files")?;
 
     if output.status.success() {
-        let paths = String::from_utf8(output.stdout).context("non-UTF-8 Git output")?;
+        let paths = String::from_utf8(output.stdout).context("non-UTF-8 Git filename")?;
         return Ok(paths.split_terminator('\0').map(PathBuf::from).collect());
     }
 
+    eprintln!("warning: git ls-files failed. Checking no_mangle in the working tree.");
     let mut files = Vec::new();
     collect_rust_files(Path::new("."), &mut files)?;
     Ok(files)

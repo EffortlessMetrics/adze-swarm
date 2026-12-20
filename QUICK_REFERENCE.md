@@ -27,12 +27,19 @@ conflicts. For changes to tests, [lint all targets](docs/reference/verification.
 
 Use `--changed-only` to check staged debug blocks, or `--since origin/main`
 to select Rust files changed since the merge base. These options only narrow
-the debug-block scan. Git errors stop the check. With `--fix`, the scan
-repairs the working copies of the selected files and Cargo formats the
-workspace. Review and stage your changes, then recheck the index without
-`--fix`.
+the debug-block scan. A failed Git query for either scope stops the check.
+With neither option, if `git ls-files` exits unsuccessfully, the checks warn
+and scan the working tree for bare `no_mangle` attributes and `runtime/src`
+for debug blocks. A non-UTF-8 filename in a Git listing stops either scan.
+
+With `--fix`, Cargo formats the workspace and the scan repairs the working
+copies of the selected files. Review and stage your changes, then recheck
+the index without `--fix`.
 
 Run `just check-dev-tools` to test the helper and these instructions.
+On POSIX, `make lint-fast` runs `cargo xtask lint --fast --changed-only`.
+If just reports a runtime directory error, set `JUST_TEMPDIR` to a
+writable directory or use `make just-check-dev-tools`.
 It checks the package preview with the real `xtask` binary, exercises Clippy
 failure handling with stand-ins and tests staged changes in a disposable
 Git repository. `just ci-supported` includes these checks.
