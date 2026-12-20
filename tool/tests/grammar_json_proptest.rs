@@ -15,6 +15,8 @@
 //!   - Special characters in names are handled gracefully
 //!   - Various complexity levels produce well-formed output
 
+mod support;
+
 use proptest::prelude::*;
 use serde_json::Value;
 use std::fs;
@@ -74,65 +76,12 @@ fn grammar_name_strategy() -> impl Strategy<Value = String> {
 
 /// A valid Rust type-name (PascalCase).
 fn type_name_strategy() -> impl Strategy<Value = String> {
-    "[A-Z][a-z]{1,8}".prop_filter("must not be empty", |s| !s.is_empty())
+    support::rust_ident("[A-Z][a-z]{1,8}")
 }
 
 /// A valid Rust field name (snake_case, not a keyword).
 fn field_name_strategy() -> impl Strategy<Value = String> {
-    "[a-z][a-z0-9_]{0,8}".prop_filter("avoid keywords", |s| {
-        !matches!(
-            s.as_str(),
-            "type"
-                | "fn"
-                | "let"
-                | "mut"
-                | "ref"
-                | "pub"
-                | "mod"
-                | "use"
-                | "self"
-                | "super"
-                | "crate"
-                | "struct"
-                | "enum"
-                | "impl"
-                | "trait"
-                | "where"
-                | "for"
-                | "loop"
-                | "while"
-                | "if"
-                | "else"
-                | "match"
-                | "return"
-                | "break"
-                | "continue"
-                | "as"
-                | "in"
-                | "move"
-                | "box"
-                | "dyn"
-                | "async"
-                | "await"
-                | "try"
-                | "yield"
-                | "macro"
-                | "const"
-                | "static"
-                | "unsafe"
-                | "extern"
-                | "do"
-                | "gen"
-                | "abstract"
-                | "become"
-                | "final"
-                | "override"
-                | "priv"
-                | "typeof"
-                | "unsized"
-                | "virtual"
-        )
-    })
+    support::rust_ident("[a-z][a-z0-9_]{0,8}")
 }
 
 /// A regex pattern that is safe to embed in a Rust raw string.
@@ -193,6 +142,35 @@ fn enum_grammar_source(name: &str, type_name: &str, pattern: &str) -> String {
         }}
         "##,
     )
+}
+
+#[test]
+fn generated_source_names_distinguish_keywords_from_identifiers() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    let bad = enum_grammar_source("a", "Self", r"[a-z]+");
+    assert!(syn::parse_file(&bad).is_err());
+
+    // Use literal patterns to exercise the filter without waiting for a
+    // random name to hit a keyword. Bound retries only in this negative test.
+    for keyword in ["Self", "self", "do", "gen", "true", "false"] {
+        let mut runner = TestRunner::new(ProptestConfig {
+            max_local_rejects: 4,
+            ..ProptestConfig::default()
+        });
+        let strategy = support::rust_ident(keyword);
+        assert!(strategy.new_tree(&mut runner).is_err(), "{keyword}");
+    }
+
+    let mut runner = TestRunner::default();
+    for name in ["Selfish", "selfish", "done", "gen2", "Vec"] {
+        let tree = support::rust_ident(name).new_tree(&mut runner).unwrap();
+        assert_eq!(tree.current(), name);
+    }
+    let src = struct_grammar_source("demo", "Selfish", "gen2", r"[a-z]+");
+    let grammar = extract_one(&src);
+    assert_eq!(grammar["rules"]["source_file"]["name"], "Selfish");
 }
 
 // ===========================================================================
