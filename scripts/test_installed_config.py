@@ -37,13 +37,16 @@ class ConfigExampleTests(unittest.TestCase):
                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.git/hooks",
                 "commit", "-qm", "config fixture")
             head = git("rev-parse", "HEAD")
-            check = driver["check_config_source"]
+
+            def check(candidate):
+                driver["check_fixture_source"](candidate, driver["CONFIG_INPUTS"])
+
             check(head)
             with self.assertRaisesRegex(ValueError, "clean candidate"):
                 check("0" * 40)
             files = {}
             snapshot = Path(folder, "snapshot")
-            driver["snapshot_config"](head, snapshot, files)
+            driver["snapshot_fixtures"](head, snapshot, files, driver["CONFIG_INPUTS"])
             self.assertEqual(b"retries=3;\r\n", files[working])
             self.assertEqual(b"retries=3;\n", files[snapshot / relative])
             working.write_bytes(b"retries=4;\r\n")

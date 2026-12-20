@@ -138,6 +138,24 @@ receipt wall time at the default 30 iterations. This is recorded as a
 baseline fact only; no tuning is done here (correctness first, no
 optimization without its own oracle and owner).
 
+## Installed starter build and edit costs (#1128)
+
+Follow [Measure the starter edit loop](../../scripts/fixtures/package-starter/README.md#measure-the-starter-edit-loop)
+to add `--measure-starter RUNNER_CLASS` to the offline installed-package
+rehearsal. This is a separate advisory experiment from `product-smoke`.
+Compare the cold-target, no-change and single-grammar-edit builds separately.
+Check the reported artifact reuse and the actual parse results before
+comparing times. Each trial also records 30 in-process parses of the edited
+grammar after three warmups.
+
+Repeat at least three times with fresh output directories and the same
+source, packages, runner class, resource limits and toolchain. Report each
+build series with its range and median. Keep the parse samples and dispersion
+per trial. A single result cannot establish a threshold. The measurements
+exclude installation, dependency download, CLI process startup and
+incremental parsing. Keep the rehearsal and original installation receipts
+together when using a local registry installation.
+
 ## Receipt Fields
 
 A comparable performance receipt should include:
