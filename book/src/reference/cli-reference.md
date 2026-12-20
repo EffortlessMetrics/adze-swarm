@@ -1,9 +1,11 @@
 # CLI Reference
 
-Reference for the current adze command-line interface.
+Use the [command table](https://github.com/EffortlessMetrics/adze-swarm/blob/main/cli/README.md#command-reference)
+for a quick lookup of arguments, flags and aliases. The sections below
+show how to run each command and interpret its output.
 
 > **Current support note:** `adze init`, `adze check`, `adze stats`, `adze build`,
-> `adze test`, `adze doctor` and `adze doc` are implemented. Static `adze parse` emits
+> `adze test`, `adze doctor`, `adze version` and `adze doc` are implemented. Static `adze parse` emits
 > document-backed tree, S-expression, DOT, and JSON representations from a Rust
 > grammar file. The CLI remains **Stabilizing**, and public JSON projections
 > remain **Experimental**; see [Support Tiers](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/status/SUPPORT_TIERS.md).
@@ -12,21 +14,21 @@ Reference for the current adze command-line interface.
 
 ## Run From a Checkout
 
-From the repository root, use the checkout's pinned Rust toolchain to build
-and run the CLI:
+From the repository root, use the checkout's pinned Rust toolchain to
+build the CLI and list the available commands.
 
 ```bash
-cargo run -p adze-cli -- --help
+cargo run --locked -p adze-cli -- --help
 ```
 
-The examples below use `adze` as shorthand. When running them from a checkout,
-replace the leading `adze` with `cargo run -p adze-cli --`.
-
-`build` and `test` use the current directory if you omit the path. To test a
-grammar project in a sibling directory, run this from the checkout root:
+The examples below use `adze` as shorthand. From the checkout root,
+replace the leading `adze` with `cargo run --locked -p adze-cli --`
+and supply paths relative to that directory. `build`, `test` and `doctor`
+default to the current directory. To test a grammar project in a sibling
+directory, pass the path explicitly.
 
 ```bash
-cargo run -p adze-cli -- test ../my-grammar
+cargo run --locked -p adze-cli -- test ../my-grammar
 ```
 
 A crates.io install is not the verified path here. The
@@ -37,7 +39,12 @@ tracks the separate release and post-publish install receipt.
 
 ### `--verbose, -v`
 
-Enable verbose output showing detailed processing information.
+Send debug logs to standard error for the requested command. The first
+record shows the CLI version, architecture and operating system. Static
+parsing reports the requested format. For a temporary runner, the Cargo
+duration includes building and running it. An explicit
+[`RUST_LOG` filter](#rust_log) takes precedence. Standard output stays
+available for the requested result.
 
 ```bash
 adze --verbose parse grammar.rs input.txt
@@ -45,12 +52,19 @@ adze --verbose parse grammar.rs input.txt
 
 ### `--help, -h`
 
-Show help information for commands.
+Use `-h` for a summary and `--help` for the full description. For example,
+the long help for `parse` explains the output formats and JSON schemas.
 
 ```bash
 adze --help
 adze parse --help
+adze help parse
 ```
+
+### `--version, -V`
+
+Use `adze --version` or `adze -V` at the top level. The
+[`version` command](#version) prints the same version.
 
 ## Commands
 
@@ -194,7 +208,7 @@ adze parse <GRAMMAR> <INPUT> [OPTIONS]
 **Options:**
 - `--format, -f <FORMAT>` - Output format (alias `--output`): `tree` (default), `json`, `sexp`, `dot`, `document-json`, `tree-json`, `diagnostics-json`, `ambiguity-json`
 - `--dynamic` - Request dynamic parsing (currently rejected before library loading)
-- `--symbol <SYMBOL>` - Reserved dynamic symbol name (default: "language"); dynamic parsing remains unavailable
+- `--symbol <SYMBOL>` reserves a dynamic symbol name (default `language`). Static parsing ignores it.
 
 **Static Parsing Examples:**
 
@@ -344,6 +358,18 @@ The counts depend on your grammar and the generator version. A conflict
 count alone does not tell you how an ambiguous input will parse. Test the
 expected tree for a specific expression.
 
+### `version`
+
+Run this when reporting an issue or checking which binary is on your
+`PATH`.
+
+```bash
+adze version
+```
+
+For the 0.10.0 CLI the output is `adze 0.10.0`. Read the `schema` field
+of a JSON document separately to identify its format version.
+
 ## Dynamic Loading
 
 Dynamic parsing is unavailable. `--dynamic` rejects the request before loading
@@ -427,18 +453,23 @@ for an example with the arithmetic starter.
 
 ## Exit Status
 
-Zero indicates successful command completion. Usage errors, unavailable modes,
-build/runner failures and other operational errors produce nonzero exits.
-The CLI does not implement a stable numeric taxonomy that assigns distinct
-codes to missing features, invalid arguments and filesystem failures. Do not
-interpret particular nonzero values as those categories.
+The CLI has these ordinary exit statuses in 0.10.0.
 
-The [`doctor` report](#doctor) has its own setup-specific exit codes.
+| Status | Meaning |
+| --- | --- |
+| 0 | The command completed, including a request for help or the version. |
+| 1 | The command failed, for example because a grammar is missing or dynamic parsing is unavailable. |
+| 2 | Argument parsing failed, for example because a required input is missing or a format name is invalid. |
 
-For `parse`, successful command completion can still carry a recovered document
-or diagnostics. Inspect the canonical document metadata and diagnostics for
-parse quality. A child's failure status may appear in the CLI error message;
-it is not a promise that the parent returns that same numeric status.
+[`doctor`](#doctor) also uses 1 for a setup blocker and 2 for an
+incomplete check or internal error. Look for its report before interpreting
+the number. An interruption by a signal can have a different status.
+The CLI can report a child process's status in a diagnostic and return
+its own failure code.
+
+A successful `parse` can still carry a recovered document or diagnostics.
+Check `metadata.outcome` and `diagnostics` in `document-json` to decide
+whether the syntax was clean.
 
 ## Configuration Files
 
@@ -547,15 +578,21 @@ to Cargo.
 
 ### Editor Integration
 
+In a starter project with `adze` on `PATH`, add this task to
+`.vscode/tasks.json`. If the file already has a `tasks` array, append
+just the task object.
+
 ```json
-// VS Code task
 {
-    "label": "Check Current Grammar",
-    "type": "shell", 
-    "command": "adze",
-    "args": [
-        "check",
-        "src/grammar.rs"
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Check Adze grammar",
+            "type": "process",
+            "command": "adze",
+            "args": ["check", "src/grammar.rs"],
+            "problemMatcher": []
+        }
     ]
 }
 ```

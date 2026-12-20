@@ -1,4 +1,4 @@
-//! CLI argument parsing and end-to-end tests for adze.
+//! End-to-end command tests for adze.
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
@@ -32,11 +32,14 @@ fn test_cli_help_subcommand() {
 
 #[test]
 fn test_cli_version_flag() {
-    let mut cmd = cargo_bin_cmd!("adze");
-    cmd.arg("--version")
-        .assert()
-        .success()
-        .stdout(predicate::str::starts_with("adze"));
+    for flag in ["-V", "--version"] {
+        cargo_bin_cmd!("adze")
+            .arg(flag)
+            .assert()
+            .success()
+            .stdout(concat!("adze ", env!("CARGO_PKG_VERSION"), "\n"))
+            .stderr("");
+    }
 }
 
 #[test]
@@ -45,14 +48,15 @@ fn test_cli_version_subcommand() {
     cmd.arg("version")
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("adze"));
+        .stdout(concat!("adze ", env!("CARGO_PKG_VERSION"), "\n"));
 }
 
 #[test]
 fn test_cli_no_args_shows_help() {
     let mut cmd = cargo_bin_cmd!("adze");
     cmd.assert()
-        .failure()
+        .code(2)
+        .stdout("")
         .stderr(predicate::str::contains("Usage"));
 }
 
@@ -61,8 +65,68 @@ fn test_cli_unknown_command() {
     let mut cmd = cargo_bin_cmd!("adze");
     cmd.arg("nonexistent")
         .assert()
-        .failure()
+        .code(2)
+        .stdout("")
         .stderr(predicate::str::contains("unrecognized subcommand"));
+}
+
+#[test]
+fn test_cli_help_for_every_command() {
+    for name in [
+        "init", "build", "parse", "test", "doc", "check", "stats", "version", "doctor",
+    ] {
+        for args in [[name, "-h"], [name, "--help"], ["help", name]] {
+            cargo_bin_cmd!("adze")
+                .args(args)
+                .assert()
+                .success()
+                .stdout(predicate::str::contains(format!("Usage: adze {name}")))
+                .stderr("");
+        }
+    }
+}
+
+#[test]
+fn test_cli_usage_errors_exit_two_before_running_commands() {
+    for args in [
+        &["parse", "grammar.rs"][..],
+        &["parse", "grammar.rs", "input.txt", "--output", "unknown"],
+        &["doctor", "--format", "tree"],
+        &["version", "--version"],
+    ] {
+        cargo_bin_cmd!("adze")
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains("error:"));
+    }
+}
+
+#[test]
+fn test_cli_verbose_respects_rust_log_and_keeps_stdout_clean() {
+    let version = format!("adze {}", env!("CARGO_PKG_VERSION"));
+    for (args, filter, debug) in [
+        (&["version"][..], None, false),
+        (&["--verbose", "version"], None, true),
+        (&["version", "-v"], None, true),
+        (&["version", "-v"], Some("off"), false),
+        (&["version"], Some("adze=debug"), true),
+    ] {
+        let mut cmd = cargo_bin_cmd!("adze");
+        cmd.args(args)
+            .env_remove("RUST_LOG")
+            .env("RUST_LOG_STYLE", "never");
+        if let Some(filter) = filter {
+            cmd.env("RUST_LOG", filter);
+        }
+        let output = cmd.assert().success().stdout(format!("{version}\n"));
+        if debug {
+            output.stderr(predicate::str::contains(format!("{version} on ")));
+        } else {
+            output.stderr("");
+        }
+    }
 }
 
 #[test]
@@ -1237,14 +1301,21 @@ fn test_parse_static_json_mode_emits_document_json() {
     std::fs::write(&input, "123").expect("write input");
 
     let mut cmd = cargo_bin_cmd!("adze");
+    // Even a verbose run must leave a single JSON document on stdout.
     let output = cmd
+        .env_remove("RUST_LOG")
+        .env("RUST_LOG_STYLE", "never")
         .arg("parse")
+        .arg("--verbose")
         .arg(&grammar)
         .arg(&input)
         .arg("--output")
         .arg("json")
         .assert()
         .success()
+        .stderr(predicate::str::contains(
+            "requesting json output from the static parser",
+        ))
         .get_output()
         .stdout
         .clone();
@@ -1812,6 +1883,11 @@ fn test_parse_help_documents_available_modes() {
         .stdout(predicate::str::contains("tree-json"))
         .stdout(predicate::str::contains("diagnostics-json"))
         .stdout(predicate::str::contains("ambiguity-json"))
+        .stdout(predicate::str::contains("adze.document.v1"))
+        .stdout(predicate::str::contains("adze.tree.v1"))
+        .stdout(predicate::str::contains("adze.diagnostics.v1"))
+        .stdout(predicate::str::contains("adze.ambiguity.v1"))
+        .stdout(predicate::str::contains("Ignored during static parsing"))
         .stdout(predicate::str::contains("unavailable"))
         .stdout(predicate::str::contains("experimental load-check").not());
 }
@@ -1833,7 +1909,8 @@ fn test_parse_dynamic_rejected_before_loading_any_library() {
         .arg(&input)
         .arg("--dynamic")
         .assert()
-        .failure()
+        .code(1)
+        .stdout("")
         .stderr(predicate::str::contains(
             "Dynamic parse mode is unavailable",
         ))
@@ -1955,255 +2032,4 @@ fn test_cli_build_without_out_dir_errors_without_panic() {
         "blocker",
         "unwritable-output failure must leave the blocking file untouched"
     );
-}
-
-// ---------------------------------------------------------------------------
-// Unit tests for CLI argument parsing (no binary execution)
-// ---------------------------------------------------------------------------
-
-// Import the CLI types directly for parsing tests.
-// The types are pub(crate) so we use `try_parse_from` on the binary's types
-// via the clap trait. We re-derive a minimal mirror here to avoid exposing
-// internal types outside the crate.
-mod parsing {
-    use clap::Parser;
-
-    /// Minimal mirror of the real CLI struct for argument parsing tests.
-    #[derive(Parser, Debug)]
-    #[command(name = "adze")]
-    #[command(about = "Adze CLI - Tools for grammar development")]
-    #[command(author, version, long_about = None)]
-    struct Cli {
-        #[arg(short, long, global = true)]
-        verbose: bool,
-
-        #[command(subcommand)]
-        command: Commands,
-    }
-
-    #[derive(clap::Subcommand, Debug)]
-    enum Commands {
-        Init {
-            name: String,
-            #[arg(short, long)]
-            output: Option<std::path::PathBuf>,
-        },
-        Build {
-            #[arg(default_value = ".")]
-            path: std::path::PathBuf,
-            #[arg(short, long)]
-            watch: bool,
-        },
-        Parse {
-            grammar: std::path::PathBuf,
-            input: std::path::PathBuf,
-            #[arg(short, long, visible_alias = "output", default_value = "tree")]
-            format: OutputFormat,
-            #[arg(long)]
-            dynamic: bool,
-            #[arg(long, default_value = "language")]
-            symbol: String,
-        },
-        Test {
-            #[arg(default_value = ".")]
-            path: std::path::PathBuf,
-            #[arg(short, long)]
-            update: bool,
-        },
-        Doc {
-            grammar: std::path::PathBuf,
-            #[arg(short, long)]
-            output: Option<std::path::PathBuf>,
-        },
-        Check {
-            grammar: std::path::PathBuf,
-        },
-        Stats {
-            grammar: std::path::PathBuf,
-        },
-        Version,
-    }
-
-    #[derive(clap::ValueEnum, Clone, Debug)]
-    enum OutputFormat {
-        Tree,
-        Json,
-        Sexp,
-        Dot,
-        #[value(name = "document-json")]
-        DocumentJson,
-        #[value(name = "tree-json")]
-        TreeJson,
-        #[value(name = "diagnostics-json")]
-        DiagnosticsJson,
-        #[value(name = "ambiguity-json")]
-        AmbiguityJson,
-    }
-
-    // --- argument parsing unit tests ---
-
-    #[test]
-    fn parse_check_subcommand() {
-        let cli = Cli::try_parse_from(["adze", "check", "grammar.rs"]).unwrap();
-        assert!(!cli.verbose);
-        match cli.command {
-            Commands::Check { grammar } => {
-                assert_eq!(grammar.to_str().unwrap(), "grammar.rs");
-            }
-            _ => panic!("expected Check command"),
-        }
-    }
-
-    #[test]
-    fn parse_stats_subcommand() {
-        let cli = Cli::try_parse_from(["adze", "stats", "my_grammar.rs"]).unwrap();
-        match cli.command {
-            Commands::Stats { grammar } => {
-                assert_eq!(grammar.to_str().unwrap(), "my_grammar.rs");
-            }
-            _ => panic!("expected Stats command"),
-        }
-    }
-
-    #[test]
-    fn parse_version_subcommand() {
-        let cli = Cli::try_parse_from(["adze", "version"]).unwrap();
-        assert!(matches!(cli.command, Commands::Version));
-    }
-
-    #[test]
-    fn parse_verbose_flag_global() {
-        let cli = Cli::try_parse_from(["adze", "-v", "version"]).unwrap();
-        assert!(cli.verbose);
-    }
-
-    #[test]
-    fn parse_init_with_output() {
-        let cli = Cli::try_parse_from(["adze", "init", "my-lang", "-o", "/tmp/out"]).unwrap();
-        match cli.command {
-            Commands::Init { name, output } => {
-                assert_eq!(name, "my-lang");
-                assert_eq!(output.unwrap().to_str().unwrap(), "/tmp/out");
-            }
-            _ => panic!("expected Init command"),
-        }
-    }
-
-    #[test]
-    fn parse_build_defaults() {
-        let cli = Cli::try_parse_from(["adze", "build"]).unwrap();
-        match cli.command {
-            Commands::Build { path, watch } => {
-                assert_eq!(path.to_str().unwrap(), ".");
-                assert!(!watch);
-            }
-            _ => panic!("expected Build command"),
-        }
-    }
-
-    #[test]
-    fn parse_build_with_watch() {
-        let cli = Cli::try_parse_from(["adze", "build", "src/", "--watch"]).unwrap();
-        match cli.command {
-            Commands::Build { path, watch } => {
-                assert_eq!(path.to_str().unwrap(), "src/");
-                assert!(watch);
-            }
-            _ => panic!("expected Build command"),
-        }
-    }
-
-    #[test]
-    fn parse_parse_command_full() {
-        let cli = Cli::try_parse_from([
-            "adze",
-            "parse",
-            "gram.rs",
-            "input.txt",
-            "--format",
-            "json",
-            "--dynamic",
-            "--symbol",
-            "my_lang",
-        ])
-        .unwrap();
-        match cli.command {
-            Commands::Parse {
-                grammar,
-                input,
-                dynamic,
-                symbol,
-                ..
-            } => {
-                assert_eq!(grammar.to_str().unwrap(), "gram.rs");
-                assert_eq!(input.to_str().unwrap(), "input.txt");
-                assert!(dynamic);
-                assert_eq!(symbol, "my_lang");
-            }
-            _ => panic!("expected Parse command"),
-        }
-    }
-
-    #[test]
-    fn parse_parse_command_accepts_output_alias_and_document_json() {
-        let cli = Cli::try_parse_from([
-            "adze",
-            "parse",
-            "gram.rs",
-            "input.txt",
-            "--output",
-            "document-json",
-        ])
-        .unwrap();
-        match cli.command {
-            Commands::Parse { format, .. } => {
-                assert!(matches!(format, OutputFormat::DocumentJson));
-            }
-            _ => panic!("expected Parse command"),
-        }
-    }
-
-    #[test]
-    fn parse_test_with_update() {
-        let cli = Cli::try_parse_from(["adze", "test", "--update"]).unwrap();
-        match cli.command {
-            Commands::Test { path, update } => {
-                assert_eq!(path.to_str().unwrap(), ".");
-                assert!(update);
-            }
-            _ => panic!("expected Test command"),
-        }
-    }
-
-    #[test]
-    fn parse_doc_subcommand() {
-        let cli = Cli::try_parse_from(["adze", "doc", "grammar.rs", "-o", "docs.md"]).unwrap();
-        match cli.command {
-            Commands::Doc { grammar, output } => {
-                assert_eq!(grammar.to_str().unwrap(), "grammar.rs");
-                assert_eq!(output.unwrap().to_str().unwrap(), "docs.md");
-            }
-            _ => panic!("expected Doc command"),
-        }
-    }
-
-    #[test]
-    fn parse_check_missing_arg_fails() {
-        assert!(Cli::try_parse_from(["adze", "check"]).is_err());
-    }
-
-    #[test]
-    fn parse_stats_missing_arg_fails() {
-        assert!(Cli::try_parse_from(["adze", "stats"]).is_err());
-    }
-
-    #[test]
-    fn parse_unknown_subcommand_fails() {
-        assert!(Cli::try_parse_from(["adze", "foobar"]).is_err());
-    }
-
-    #[test]
-    fn parse_no_subcommand_fails() {
-        assert!(Cli::try_parse_from(["adze"]).is_err());
-    }
 }

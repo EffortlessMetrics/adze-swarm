@@ -54,6 +54,49 @@ adze build src/grammar.rs
 adze build . --output path/to/artifacts
 ```
 
+## Command reference
+
+Use `adze --help` to list commands and `adze help parse` for a specific
+command. Angle brackets mark required values. Square brackets mark optional
+arguments. The first row lists common flags. Use `-v` or `--verbose` before
+or after a command to send debug logs to standard error. An explicit
+`RUST_LOG` filter takes precedence. Use `-V` or `--version` at the top
+level, or run `adze version`.
+
+| Invocation | Options |
+| --- | --- |
+| `adze [OPTIONS] <COMMAND>` | `-v, --verbose`, `-h, --help`, `-V, --version` |
+| `adze init [OPTIONS] <NAME>` | `-o, --output <OUTPUT>` |
+| `adze build [OPTIONS] [PATH]` | `-o, --output <OUTPUT>`, `-w, --watch` |
+| `adze parse [OPTIONS] <GRAMMAR> <INPUT>` | `-f, --format <FORMAT>` (alias `--output`), `--dynamic`, `--symbol <SYMBOL>` |
+| `adze test [OPTIONS] [PATH]` | `-u, --update` |
+| `adze doc [OPTIONS] <GRAMMAR>` | `-o, --output <OUTPUT>` |
+| `adze check [OPTIONS] <GRAMMAR>` | — |
+| `adze stats [OPTIONS] <GRAMMAR>` | — |
+| `adze version [OPTIONS]` | — |
+| `adze doctor [OPTIONS]` | `--path <PATH>`, `--format <FORMAT>` |
+| `adze help [COMMAND]` | — |
+
+`build`, `test` and `doctor` default to the current directory. `test --update`
+sets `INSTA_UPDATE=always` and can rewrite snapshots. Review the diff.
+`parse --output` selects a [format](#parsing-input) and writes to standard
+output. It defaults to `tree`. Dynamic loading is unavailable. The CLI refuses
+`--dynamic` before loading a library and ignores `--symbol` in static mode.
+
+### Exit status
+
+| Result | Status |
+| --- | --- |
+| Successful command, help or version request | 0 |
+| Invalid command or arguments rejected by Clap | 2 |
+| Ordinary command failure, such as a missing grammar or a dynamic parse request | 1 |
+| [Doctor report](#inspecting-a-project) | 0 for pass, 1 for a blocker, 2 for an incomplete check or internal error |
+
+These are the ordinary outcomes for this version. A process interrupted
+by a signal can have a different status. For `parse`, a zero exit means
+the requested output was produced. Check `metadata.outcome` and
+`diagnostics` in `document-json` before accepting the input.
+
 ### Inspecting a project
 
 Run `adze doctor --path <directory-or-Cargo.toml>` to check local setup.
