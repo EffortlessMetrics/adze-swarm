@@ -240,6 +240,35 @@ mod tests {
         format!("{:x}", hasher.finalize())
     }
 
+    // Old scripts may export UPDATE_GOLDEN=0. Presence alone must never
+    // authorize a write, including in the JSON check.
+    fn update_requested(value: Option<&str>) -> bool {
+        value == Some("1")
+    }
+
+    #[test]
+    fn reference_update_requires_explicit_one() {
+        assert!(update_requested(Some("1")));
+        for value in [None, Some(""), Some("0"), Some("true"), Some("1 ")] {
+            assert!(!update_requested(value), "unexpected update for {value:?}");
+        }
+    }
+
+    // An old diagnostic file can be linked to a reference. Write a fresh
+    // sibling and replace the directory entry instead of truncating its target.
+    fn replace_output(path: &std::path::Path, content: &str) -> Result<()> {
+        use std::io::Write;
+
+        let parent = path.parent().context("Output needs a parent directory")?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)
+            .with_context(|| format!("Cannot create a temporary file in {}", parent.display()))?;
+        file.write_all(content.as_bytes())
+            .with_context(|| format!("Cannot write output for {}", path.display()))?;
+        file.persist(path)
+            .with_context(|| format!("Cannot replace {}", path.display()))?;
+        Ok(())
+    }
+
     /// Run a golden test.
     ///
     /// In legacy mode parse failures are treated as skips so this crate can run
@@ -273,13 +302,10 @@ mod tests {
             }
         };
 
-        // Check if we're in "update" mode
-        if std::env::var("UPDATE_GOLDEN").is_ok() {
-            // Update mode: generate new reference files
+        if update_requested(std::env::var("UPDATE_GOLDEN").ok().as_deref()) {
             println!("Updating golden reference for {}", test.fixture_name);
 
-            // Note: In real implementation, we'd run tree-sitter here
-            // For now, we just save what adze produces
+            // ADZE-SPEC-0018 requires the native projection, without upstream positions.
             let sexp_path = test.expected_sexp_path();
             let hash_path = test.expected_hash_path();
 
@@ -288,69 +314,110 @@ mod tests {
                 fs::create_dir_all(dir)?;
             }
 
-            fs::write(&sexp_path, &sexp)?;
+            replace_output(&sexp_path, &sexp)?;
 
             let hash = compute_hash(&sexp);
-            fs::write(&hash_path, &hash)?;
+            replace_output(&hash_path, &hash)?;
 
             return Ok(());
         }
 
-        // Normal mode: compare against reference
-        if test.expected_hash_path().exists() {
-            // Hash-based comparison (more efficient)
-            let expected_hash = fs::read_to_string(test.expected_hash_path())
-                .with_context(|| "Failed to read expected hash")?
-                .trim()
-                .to_string();
-
-            let actual_hash = compute_hash(&sexp);
-
-            if actual_hash != expected_hash {
-                // On hash mismatch, show more detailed error
-                if test.expected_sexp_path().exists() {
-                    let _expected_sexp = fs::read_to_string(test.expected_sexp_path())
-                        .with_context(|| "Failed to read expected S-expression")?;
-
-                    // Save actual output for debugging
-                    let debug_path = test.expected_sexp_path().with_extension("actual.sexp");
-                    fs::write(&debug_path, &sexp)?;
-
-                    anyhow::bail!(
-                        "Parse tree mismatch for {}:\n\
-                         Expected hash: {}\n\
-                         Actual hash:   {}\n\
-                         \n\
-                         Expected S-expression saved to: {}\n\
-                         Actual S-expression saved to: {}\n\
-                         \n\
-                         To update golden files, run with UPDATE_GOLDEN=1",
-                        test.fixture_name,
-                        expected_hash,
-                        actual_hash,
-                        test.expected_sexp_path().display(),
-                        debug_path.display()
-                    );
-                }
-
-                anyhow::bail!(
-                    "Parse tree hash mismatch for {}:\n\
-                     Expected: {}\n\
-                     Actual:   {}",
-                    test.fixture_name,
-                    expected_hash,
-                    actual_hash
-                );
-            }
-        } else {
-            // No reference file exists
-            anyhow::bail!(
-                "GOLDEN FAIL [missing-expected] No golden reference found for {}. \
-                 Run ./generate_references.sh to create reference files.",
+        let hash_path = test.expected_hash_path();
+        let expected_hash = fs::read_to_string(&hash_path).with_context(|| {
+            format!(
+                "GOLDEN FAIL [missing-expected] Cannot read {} for {}. \
+                 See golden-tests/README.md to review and update one Adze fixture.",
+                hash_path.display(),
                 test.fixture_name
+            )
+        })?;
+        compare_saved_projection(
+            test.fixture_name,
+            &test.expected_sexp_path(),
+            expected_hash.trim(),
+            &sexp,
+        )
+    }
+
+    fn compare_saved_projection(
+        fixture: &str,
+        expected_path: &std::path::Path,
+        expected_hash: &str,
+        sexp: &str,
+    ) -> Result<()> {
+        let expected = fs::read_to_string(expected_path).with_context(|| {
+            format!(
+                "GOLDEN FAIL [missing-expected] Cannot read {} for {fixture}. \
+                 See golden-tests/README.md to review and update one Adze fixture.",
+                expected_path.display()
+            )
+        })?;
+        let actual_hash = compute_hash(sexp);
+        if actual_hash != expected_hash {
+            let debug_path = expected_path.with_extension("actual.sexp");
+            replace_output(&debug_path, sexp)?;
+            anyhow::bail!(
+                "Parse tree mismatch for {fixture}:\n\
+                 Expected hash: {expected_hash}\n\
+                 Actual hash:   {actual_hash}\n\
+                 Expected S-expression: {}\n\
+                 Actual S-expression saved to: {}\n\
+                 Review the difference before updating. See golden-tests/README.md.",
+                expected_path.display(),
+                debug_path.display()
             );
         }
+        // A matching digest would otherwise hide a stale or truncated tree.
+        anyhow::ensure!(
+            expected == sexp,
+            "Saved S-expression {} disagrees with the matching digest for {fixture}. \
+             Check the saved pair before updating. See golden-tests/README.md.",
+            expected_path.display()
+        );
+        Ok(())
+    }
 
+    #[test]
+    fn comparison_requires_the_saved_tree_and_its_digest() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.sexp");
+        let actual = "(Program)";
+        let hash = compute_hash(actual);
+        let compare = |digest: &str| compare_saved_projection("example.js", &path, digest, actual);
+
+        let missing = compare(&hash).unwrap_err();
+        assert!(missing.to_string().contains("[missing-expected]"));
+        fs::write(&path, "(Program)\n")?;
+        let stale = compare(&hash).unwrap_err();
+        assert!(stale.to_string().contains("matching digest"));
+        assert_eq!(fs::read_to_string(&path)?, "(Program)\n");
+
+        fs::write(&path, actual)?;
+        compare(&hash)?;
+        let debug = path.with_extension("actual.sexp");
+        assert!(!debug.exists());
+        let mismatch = compare("old").unwrap_err();
+        assert!(mismatch.to_string().contains("Parse tree mismatch"));
+        assert_eq!(fs::read_to_string(debug)?, actual);
+        assert_eq!(fs::read_to_string(path)?, actual);
+        Ok(())
+    }
+
+    #[test]
+    fn mismatch_artifact_does_not_truncate_a_linked_reference() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.sexp");
+        let debug = path.with_extension("actual.sexp");
+        let expected = "(Program)";
+        let actual = "(Program \";\")";
+        fs::write(&path, expected)?;
+        fs::hard_link(&path, &debug)?;
+
+        let error = compare_saved_projection("example.js", &path, &compute_hash(expected), actual)
+            .unwrap_err();
+        assert!(error.to_string().contains("Parse tree mismatch"));
+        assert_eq!(fs::read_to_string(&path)?, expected);
+        assert_eq!(fs::read_to_string(&debug)?, actual);
         Ok(())
     }
 
@@ -1040,11 +1107,11 @@ mod tests {
 
         let actual_value = serde_json::from_str::<serde_json::Value>(&result.node_types_json)?;
         let actual_pretty = serde_json::to_string_pretty(&actual_value)?;
-        if std::env::var("UPDATE_GOLDEN").is_ok() {
+        if update_requested(std::env::var("UPDATE_GOLDEN").ok().as_deref()) {
             if let Some(parent) = expected_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(&expected_path, &actual_pretty)?;
+            replace_output(&expected_path, &actual_pretty)?;
             return Ok(());
         }
 
@@ -1058,7 +1125,7 @@ mod tests {
 
         if actual_value != expected_value {
             let actual_path = expected_path.with_extension("actual.json");
-            fs::write(&actual_path, actual_pretty)?;
+            replace_output(&actual_path, &actual_pretty)?;
             anyhow::bail!(
                 "node_types JSON mismatch for fixture {}. \
                  Expected: {}. Actual written to: {}",

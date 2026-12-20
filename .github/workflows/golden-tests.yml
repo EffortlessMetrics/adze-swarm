@@ -1,13 +1,7 @@
 name: Golden-Master Tests
 
-# Routed by grammar/golden risk pack: PR runs only when grammar surfaces are
-# touched, or when 'ci:golden' / 'full-ci' is set. See
-# docs/ci/adze-rollout-plan.md (PR 12) and policy/ci-risk-packs.toml.
-#
-# Note: a workflow-level `paths:` filter would be evaluated by GitHub *before*
-# the job-level `if:`, so a PR labeled `ci:golden` outside the listed paths
-# would never start the workflow at all. Path detection therefore lives in a
-# `paths` setup job and is consumed by the matrix job's `if:`.
+# This manual check compares the saved Adze references. Raw output from an
+# upstream grammar must never become an expected Adze tree.
 
 on:
   workflow_dispatch:
@@ -72,60 +66,17 @@ jobs:
     - name: Install Rust
       uses: dtolnay/rust-toolchain@stable
     
-    - name: Check whether references already exist
-      id: refs
-      run: |
-        ref_dir="golden-tests/${{ matrix.language }}/expected"
-        if [ -d "$ref_dir" ] && [ -n "$(ls -A "$ref_dir" 2>/dev/null)" ]; then
-          echo "missing=false" >> "$GITHUB_OUTPUT"
-          echo "References already present for ${{ matrix.language }}"
-        else
-          echo "missing=true" >> "$GITHUB_OUTPUT"
-          echo "References missing for ${{ matrix.language }}"
-        fi
+    - name: Check saved Adze references
+      run: python3 -B golden-tests/references.py --check ${{ matrix.language }}
 
-    - name: Install Node.js
-      if: steps.refs.outputs.missing == 'true'
-      uses: actions/setup-node@v4
-      with:
-        node-version: '18'
-
-    - name: Install Tree-sitter CLI
-      if: steps.refs.outputs.missing == 'true'
-      run: npm install -g tree-sitter-cli
-
-    - name: Clone and prepare Tree-sitter grammar
-      if: steps.refs.outputs.missing == 'true'
-      run: |
-        cd /tmp
-        if [ "${{ matrix.language }}" = "python" ]; then
-          git clone --depth 1 https://github.com/tree-sitter/tree-sitter-python
-          cd tree-sitter-python
-        else
-          git clone --depth 1 https://github.com/tree-sitter/tree-sitter-javascript
-          cd tree-sitter-javascript
-        fi
-        tree-sitter generate
-        tree-sitter build
-    
-    - name: Generate reference files if missing
-      if: steps.refs.outputs.missing == 'true'
-      run: |
-        cd golden-tests
-        if [ ! -d "${{ matrix.language }}/expected" ] || [ -z "$(ls -A ${{ matrix.language }}/expected)" ]; then
-          echo "Generating reference files for ${{ matrix.language }}..."
-          grammar_dir="/tmp/tree-sitter-${{ matrix.language }}"
-          TREE_SITTER_GRAMMAR_DIR="$grammar_dir" ./generate_references.sh "${{ matrix.language }}"
-        fi
-    
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
     
     - name: Run golden tests
       run: |
-        cd golden-tests
-        cargo test --features ${{ matrix.language }}-grammar -- --nocapture
+        unset UPDATE_GOLDEN
+        cargo test --locked -p adze-golden-tests --features ${{ matrix.language }}-grammar -- --nocapture
       env:
         RUST_BACKTRACE: 1
     

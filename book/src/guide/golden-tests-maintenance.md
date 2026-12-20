@@ -33,6 +33,18 @@ a difference as whitespace. Check positions separately.
 cargo test --locked -p adze-golden-tests --lib --features javascript-grammar tests::javascript_canary_shape_and_ranges_witness -- --exact
 ```
 
+If the saved tree and the actual output look identical, check the saved
+tree's digest. This command reads the fixture files without running a parser.
+
+```sh
+python3 -B golden-tests/references.py --check javascript
+```
+
+A missing pair, an empty projection or a digest mismatch fails the check.
+Review any line ending changes before touching the grammar. See the
+[fixture guide](https://github.com/EffortlessMetrics/adze-swarm/blob/main/golden-tests/README.md#check-saved-trees-without-building-a-parser)
+for other languages.
+
 ## Decide what to change
 
 - If the fixture changed accidentally, recover the intended bytes and

@@ -48,8 +48,10 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
   This is a scoped static debt policy, not a panic-freedom claim; see
   [`docs/NO_PANIC_POLICY.md`](../NO_PANIC_POLICY.md).
 - `just check-dev-tools` runs the [offline book check](../../CONTRIBUTING.md#check-the-book)
-  and its regression tests. It checks the contributor guidance and runs
-  the xtask package preview and lint regressions. These use a dry run, stand-ins for
+  and its regression tests. It checks the golden reference helper with
+  temporary files and a stand-in for the Tree-sitter CLI. The language
+  comparisons remain advisory. It also checks the contributor guidance
+  and runs the xtask package preview and lint regressions with a dry run, stand-ins for
   Cargo and Git, and a disposable Git repository. On POSIX with Make, the
   guidance checks also exercise the Make recipes and sample pre-push hook
   with stand-ins for Cargo and just. The seven core crates still run the

@@ -4,8 +4,8 @@ Run the checks below from the repository root. They compare generated data
 with checked-in expectations. You need Rust and the checkout. The Tree-sitter
 CLI is unnecessary for these comparisons.
 
-**Keep `UPDATE_GOLDEN` unset.** The harness checks whether the variable is
-present, so even `UPDATE_GOLDEN=0` can rewrite expectations. In Bash use
+**Keep `UPDATE_GOLDEN` unset.** Only `UPDATE_GOLDEN=1` requests a
+rewrite. Older checkouts also rewrote files with `UPDATE_GOLDEN=0`. In Bash use
 `unset UPDATE_GOLDEN`. In PowerShell use
 `Remove-Item Env:UPDATE_GOLDEN -ErrorAction SilentlyContinue`.
 
@@ -76,13 +76,52 @@ and `syntax_error.py`) can report `GOLDEN SKIP [parse-failed]` and still
 return success. Record those as skips. After a successful parse, a missing
 or different hash fails the comparison in either mode.
 
+## Check saved trees without building a parser
+
+From the checkout root, use Python 3.10 or newer.
+
+```sh
+python3 -B golden-tests/references.py --check javascript
+python3 -B golden-tests/references.py --check go
+python3 -B golden-tests/references.py --check python
+```
+
+The checker requires the reviewed pairs, includes additional pairs it finds,
+and ignores `.actual.sexp` debug output. Each pair needs a corresponding input,
+the expected Adze root (`Program`, `SourceFile` or `Module`) and a matching
+SHA-256 digest of the saved `.sexp`. File bytes matter, including line
+endings. For a new required pair, add its stem to `LANGUAGES`
+in [the checker](references.py) so removing both files will also be detected.
+This checks file consistency. Run the Rust tests to compare parser output.
+
+The [manual workflow](../.github/workflows/golden-tests.yml) checks the saved
+pairs for Python and JavaScript, then runs each language with update mode
+unset. Missing expectations need review and repair in the checkout.
+
+### Inspect upstream output separately
+
+With a configured Tree-sitter CLI, run this command to print one upstream
+result on standard output. You can set `TREE_SITTER_GRAMMAR_DIR` to choose
+the working directory for that CLI.
+
+```sh
+python3 -B golden-tests/references.py --upstream javascript canary_expression.js
+```
+
+The old `generate_references.sh` command accepts the same explicit options.
+A bare invocation or a language name alone now exits with usage guidance.
+The helper leaves the checked-in files alone. See the
+[reason for keeping the two formats separate](../docs/specs/ADZE-SPEC-0018-golden-test-reference-contract.md).
+
 ## Review a change
 
 1. Reproduce with update mode unset. Check the test name, how many tests
    ran and any skip messages. A filter that runs zero tests proves nothing.
 2. Compare the source with the expected tree. If the digest differs and
    the expected tree exists, inspect the `.actual.sexp` path from the error.
-   The comparison uses the stored digest. Review the saved tree as well.
+   Rust also requires the saved tree to match the projection byte for byte,
+   even if the digest matches. Check for changed line endings or a missing
+   file before accepting a new result.
 3. For an intentional change, follow the
    [one-fixture update](../book/src/guide/golden-tests-maintenance.md#update-one-fixture).
    Review the proposed syntax and digest together, then repeat the original
