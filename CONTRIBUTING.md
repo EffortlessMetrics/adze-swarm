@@ -162,10 +162,29 @@ registrations and state before removal:
 Run the cleanup helper only after validating ownership and preserving uncommitted
 work. On Windows, use the corresponding `just` recipes or Git Bash as appropriate.
 
+## Check the book
+
+Run `just check-book` or `python3 -B scripts/check_book.py` from the checkout
+root. This offline check needs Python 3.10 or newer. It starts at the
+[table of contents](book/src/SUMMARY.md), follows the listed chapters and
+checks source includes, single-line inline links and plain heading fragments.
+Use a distinct file path for each chapter. Local links resolve against
+expanded chapters. Links to files and directories on `adze-swarm`'s `main`
+use the raw files in your checkout. Other sites are skipped. Reference-style
+links, complex Markdown and the rendered site need a separate review.
+
+If a snippet is missing, check the path relative to the file that includes
+it and look for a matching `ANCHOR` and `ANCHOR_END` around the code. For
+a missing heading, follow the reported link in the source and update the
+fragment. Edit `book/src`. The check leaves generated HTML alone. It does
+not run mdBook or compile the snippets.
+
 ## Check API documentation
 
-Run `just pre-docs` (or `bash scripts/check-docs.sh`) with the pinned Rust
-toolchain and Python 3.10 or newer. It builds workspace Rustdoc with warnings
+`just pre-docs` checks the book and then runs `scripts/check-docs.sh`.
+Use `bash scripts/check-docs.sh` to run the Rust checks separately. This
+script needs the pinned toolchain and Python 3.10 or newer. It builds
+workspace Rustdoc with warnings
 denied, first with `strict_docs` and then with all features. It runs the
 table generation and GLR examples and checks the README, tutorial and book
 quickstarts in temporary projects. The first run can take several minutes.

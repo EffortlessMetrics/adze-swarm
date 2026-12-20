@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.873.book-sources.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "spec_or_policy_change"
+claim_boundary = "Check navigation from the book contents to first-use guides and examples. Verify the checkout files and excerpts they reference, including links inside included Markdown."
+non_goals = ["No HTML build, snippet compilation, external network validation, change to runtime behavior, new workflow, product tier or package acceptance."]
+return_conditions = ["Check the current chapters and both valid and broken source trees when changing the checker or its recipes."]
+owned_seams = ["scripts/check_book.py", "scripts/test_check_book.py"]
+shared_seams = ["justfile", "CONTRIBUTING.md", "docs/status/KNOWN_RED.md", "book/src/development/contributing.md"]
+forbidden_seams = [".github/workflows", "book/book", "cli/src", "runtime/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

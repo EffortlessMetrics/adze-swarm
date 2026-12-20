@@ -43,8 +43,13 @@ command, features and number of tests that actually ran.
 
 ## Before opening a change
 
-Run `just fmt` to check formatting. Use `just pre-docs` for the Rust API
-documentation checks. For changes to the core parser crates,
-`just ci-supported` runs the combined checks. Use `just --list` to see
-the other recipes. Describe any missing platform or feature coverage
-when you submit the change.
+For a book edit, run `just check-book` from the checkout root. It checks
+chapter links and included source snippets offline. For Rust API
+documentation, `just pre-docs` also builds Rustdoc and runs examples.
+See [the book check](https://github.com/EffortlessMetrics/adze-swarm/blob/main/CONTRIBUTING.md#check-the-book)
+for the types of links it checks.
+
+Use `just fmt` to check formatting. For changes to the core parser
+crates, `just ci-supported` runs the combined checks. Run `just --list`
+to see the other recipes. Describe any missing platform or feature
+coverage when you submit the change.

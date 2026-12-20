@@ -34,8 +34,13 @@ cookbook:
 check-fast:
     cargo check -p adze -p adze-ir -p adze-glr-core --profile dev-fast
 
-# Check local lint results and the documented package preview
-check-dev-tools:
+# Check book navigation and included source snippets offline
+check-book:
+    python3 -B scripts/check_book.py
+
+# Check contributor tools, book navigation, lint results and package preview
+check-dev-tools: check-book
+    python3 -B scripts/test_check_book.py -v
     python3 scripts/test_review_guidance.py -v
     python3 scripts/run-required-test.py --label "xtask package preview" --expected-tests 1 -- cargo test --locked -p xtask --test cli_entrypoint_1098
     python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 3 -- cargo test --locked -p xtask --test lint_command
@@ -48,8 +53,8 @@ pre:
 pre-tests:
     CLIPPY_TESTS=1 .githooks/pre-commit
 
-# Check Rustdoc and run API, README and book examples without staging changes
-pre-docs:
+# Check book sources, build Rustdoc and run examples without staging changes
+pre-docs: check-book
     bash scripts/check-docs.sh
 
 # Run pre-commit with warnings as errors
