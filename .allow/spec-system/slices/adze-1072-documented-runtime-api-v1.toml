@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.1072.documented-runtime-api.v1"
+generation = 1
+source_issue = "issue:1072"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "spec_or_policy_change"
+claim_boundary = "Compare the six documented runtime profiles with one pinned extractor and describe the source change for direct users of the generated field projection metadata."
+non_goals = ["No change to generated code, runtime, support tiers or public release status. No hidden-item inventory or new compatibility guarantee."]
+return_conditions = ["Recheck affected profiles and consumers when the compiler, extractor, selected features or reachable signatures change."]
+owned_seams = ["docs/status/api-snapshot"]
+shared_seams = ["docs/status/API_SURFACE_0.10.0.md", "docs/status/API_STABILITY.md", "docs/how-to/upgrade-a-parser.md"]
+forbidden_seams = ["runtime/src", "macro/src", "tool/src", "xtask/src", "policy/release-graph.toml", "docs/status/SUPPORT_TIERS.md", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

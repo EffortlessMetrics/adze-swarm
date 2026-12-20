@@ -1,15 +1,18 @@
 # Public API surface and compatibility inventory — 0.10.0
 
-Status: lane receipt for #1072 / #871 (public API denominator and downstream
-compatibility). Base source: `09569d90` (rebased from `955319ce`; the profile
-baseline still matches at the rebased head). This is a **0.10.0 pre-1.0 facade freeze**, not a
-1.0 permanence promise.
+The [six runtime profile snapshots](api-snapshot/README.md#compare-the-six-profiles)
+now use the v2 extractor. For direct users of generated field metadata,
+see [upgrading projection structs](../how-to/upgrade-a-parser.md#generated-projection-structs).
 
-This document records current reachability. It does not promote anything to
-Stable, and it does not replace `docs/status/API_STABILITY.md` (stability
-labels), `docs/status/SUPPORT_TIERS.md` (product claims) or
-`docs/status/ACCEPTANCE_LEDGER_0.10.0.md`. Where those disagree with this
-inventory, the disagreement is stated rather than resolved here.
+The package-wide inventory and the counts in sections 1–3 are historical
+measurements from [#1466](https://github.com/EffortlessMetrics/adze-swarm/pull/1466)
+at `09569d90`. They used an earlier extractor and a different scope. Section 4
+records later consumer checks at `520429a6`.
+
+This review covers the 0.10.0 pre-1.0 facade. No stability or product tiers
+change. See the [stability matrix](API_STABILITY.md), [support
+tiers](SUPPORT_TIERS.md) and [acceptance ledger](ACCEPTANCE_LEDGER_0.10.0.md)
+for the corresponding decisions.
 
 ## 1. Method
 
@@ -58,9 +61,9 @@ invisible to review. See finding F2.
 
 ## 2. `adze` profile snapshots
 
-### 2.1 New baseline: `tree-sitter-standard`
+### 2.1 First baseline for `tree-sitter-standard`
 
-The sixth and previously blocked profile now extracts. Receipt:
+The first successful extraction used the following commands.
 
 ```text
 $ cargo xtask api-snapshot --profile tree-sitter-standard
@@ -79,7 +82,7 @@ The snapshot records `features = ["tree-sitter-standard"]` (i.e.
 2026-11-11)`, `format_version` 61. The stale blocker note in
 `docs/status/api-snapshot/README.md` is replaced with this receipt.
 
-### 2.2 All committed profiles
+### 2.2 Profiles at the time of the inventory
 
 | Profile | Cargo selection | Items | Baseline |
 |---|---|---|---|
@@ -90,12 +93,11 @@ The snapshot records `features = ["tree-sitter-standard"]` (i.e.
 | `tree-sitter-standard` | `--no-default-features --features tree-sitter-standard` | **515** | `adze-tree-sitter-standard.json` |
 | `tree-sitter-c2rust` | `--no-default-features --features tree-sitter-c2rust` | 508 | `adze-tree-sitter-c2rust.json` |
 
-Six separated profiles now have a compiler-derived baseline. An all-features
-run is still not a substitute for any of them.
+These six measurements used separate Cargo feature selections.
 
 ### 2.3 `tree-sitter-standard` vs `tree-sitter-c2rust`
 
-The two non-`pure-rust` baselines differ in 47 (standard-only) and 40
+At `09569d90`, the non-`pure-rust` profiles differed in 47 (standard-only) and 40
 (c2rust-only) lines. Path-level comparison: 38 paths appear on both sides and
 differ only in canonicalized payload (cfg'd variant/field details), and the
 substantive path differences are the backend alias and external-scanner
@@ -110,8 +112,8 @@ c2rust only   : reexport adze::tree_sitter -> tree_sitter_runtime_c2rust
 ```
 
 `adze::document` is absent from both non-`pure-rust` profiles (as expected:
-the document substrate is `pure-rust`). This parity note is an observation,
-not a claim that either backend profile is supported.
+the document substrate is `pure-rust`). See the [v2 comparison](api-snapshot/README.md#compare-the-six-profiles) for
+updated signatures and re-exports. Neither comparison establishes backend support.
 
 ## 3. Release-package denominator
 
@@ -197,120 +199,63 @@ reclassification is reviewable:
 5. `adze-cli` gets a CLI-surface inventory (flags/subcommands) instead of a
    Rust item count.
 
-## 4. Downstream compatibility witnesses
+## 4. Downstream compatibility checks
 
-Two independent consumers are used. Neither is a new parallel starter.
+These commands ran at [`520429a6`](https://github.com/EffortlessMetrics/adze-swarm/commit/520429a6b02d396895697037f120a3b7e02edb44)
+on Linux x86_64 with Rust 1.95.0, using the locked checkout. Each selected
+test passed with zero ignored.
 
-### 4.1 `samples/downstream-demo` (existing isolated consumer)
-
-Generated grammar from a real downstream crate (`#[adze::grammar]` +
-`#[adze::language]` + `try_transform` leaf), `parse`, `parse_document`,
-document diagnostics/source slices, `ts_compat` parser/tree, and a
-hand-written open `Extract` implementation:
-
-```text
-$ cargo test -p downstream-demo
-running 33 tests
-test result: ok. 33 passed; 0 failed; 0 ignored                              exit 0
-$ cargo run -p downstream-demo     # typed AST over "1 + 2 * 3"
+```bash
+cargo test --locked -p downstream-demo --lib
+cargo run --locked -p downstream-demo --quiet
+cargo test --locked -p adze --test downstream_api_compat --test extract_open_contract --test api_profile_inventory
 ```
 
-### 4.2 `runtime/tests/w4_api_compat.rs` (new, 6 tests)
+- The [demo](../../samples/downstream-demo/src/lib.rs) ran 35 tests. The
+  application printed `Add(Number(1), (), Mul(Number(2), (), Number(3)))`
+  for `1 + 2 * 3`. The two prelude-shadowing tests check successful parsing
+  and conversion failure in a grammar with its own `Result` and `Vec` names.
+- The six [manual compatibility checks](../../runtime/tests/downstream_api_compat.rs)
+  cover `Extract::try_extract` overrides, inherited behavior, `ExtractDefault`,
+  `WithTryLeaf` and structured error accessors. The three
+  [open-trait checks](../../runtime/tests/extract_open_contract.rs) cover
+  a hand-written implementation, bounds and defaults.
+- The [profile inventory](../../runtime/tests/api_profile_inventory.rs)
+  ran four tests by default. In-package tests can unify features through
+  development dependencies. Check the two backend libraries separately
+  with the commands in section 7.
 
-Added because three downstream capabilities had no checked witness: a fallible
-`Extract::try_extract` override, a downstream `ExtractDefault` implementation,
-and `WithTryLeaf`'s fallible transform path.
-
-```text
-$ cargo test -p adze --test w4_api_compat
-running 6 tests
-test test_downstream_try_extract_override_returns_structured_conversion_failure ... ok
-test test_downstream_try_extract_override_leaves_infallible_extract_usable ... ok
-test test_downstream_extract_without_override_keeps_ok_default ... ok
-test test_downstream_extract_default_impl_is_usable ... ok
-test test_downstream_with_try_leaf_transform_success_and_failure ... ok
-test test_downstream_structured_error_accessors_are_public ... ok
-test result: ok. 6 passed; 0 failed; 0 ignored                              exit 0
-```
-
-What it proves, from outside the crate: the fallible override point is
-reachable and produces a structured `ParseErrorReason::ConversionFailed` with
-the failing token's byte range; implementations that only write `extract`
-inherit the `Ok` default (ADR-0008 evolution rule); `ExtractDefault` is
-implementable; `WithTryLeaf` failure is an error rather than a panic at the
-`try_extract` boundary; and `ParseError::byte_span` / `source_span` /
-`display_with_source` are usable downstream. The file is `pure-rust` only
-because constructing `ParsedNode` requires that backend; the standard-backend
-node signature is covered by `runtime/tests/api_profile_inventory.rs`.
-
-### 4.3 Caller-name shadowing — not satisfiable today
-
-A standalone consumer outside the workspace (`w4-shadow`, own `[workspace]`,
-own lockfile, path dependency on `adze`) was used to check whether macro
-expansion survives caller-scope shadowing. Control build of the same grammar
-with no shadowing compiles cleanly. Two realistic shadows fail. See F3.
+For a dependency-only upgrade and rollback, follow the
+[preserved consumer procedure](../how-to/upgrade-a-parser.md#3-reproduce-the-checked-example).
+That exercise pins an earlier downstream application. Its test selection
+differs from the current demo.
 
 ## 5. Findings
 
 ### F1 — `tree-sitter-standard` extracts (resolved)
 
-The profile pointed at by #1072 now builds and its compiler-derived baseline
-is committed (515 items, `--check` clean). The previous `E0432: unresolved
-import tree_sitter` blocker no longer reproduces at `955319ce`.
+The first working snapshot had 515 items. See the
+[current profile comparison](api-snapshot/README.md#compare-the-six-profiles)
+for the later source and extractor.
 
 ### F2 — the denominator omits `#[doc(hidden)]` macro glue (open, tooling)
 
 `cargo rustdoc --output-format json` needs `--document-hidden-items` to emit
-hidden items; the extractor does not pass it, so 24 `doc(hidden)` attributes
-across the release crates (21 in `adze-glr-core`) are invisible to snapshots
-and to this denominator. #1072's acceptance asks for "types named in public
+hidden items. The original inventory found 24 `doc(hidden)` attributes
+across release crates, including 21 in `adze-glr-core`. It excluded those
+items. #1072's acceptance asks for "types named in public
 signatures ... including doc-hidden macro dependencies".
 
-Owner: `xtask/src/api_snapshot.rs` + the six baselines. The fix is one added
-rustdoc flag, but it changes every committed baseline at once, so it belongs in
-a dedicated PR that also decides which hidden paths are acceptable churn.
-This lane corrects the misleading extractor doc comment and records the scope
-limit; it does not regenerate baselines.
+The [v2 extractor](../../xtask/src/api_snapshot.rs) rejects input that
+includes hidden items. Reviewing hidden macro dependencies needs a separate
+scope and checks for their intended visibility.
 
-### F3 — generated code is not caller-name-hygienic (open, macro/codegen)
+### F3 — Caller name shadowing in generated code
 
-Two unqualified names in generated code resolve in the caller's scope:
-
-1. `adze-macro` emits `-> Result<Self, ::adze::errors::ParseError>` for the
-   `try_extract` impl of any grammar that uses a fallible leaf
-   (`macro/src/expansion.rs`, the `(_, true)` match arms). With
-   `type Result<T> = std::result::Result<T, String>;` in the caller and the
-   usual `use super::*;` inside the grammar module:
-
-   ```text
-   error[E0107]: type alias takes 1 generic argument but 2 generic arguments were supplied
-     --> src/lib.rs:6:1        # the #[adze::grammar(...)] attribute
-   error[E0053]: method `try_extract` has an incompatible type for trait
-      = note: expected signature `... -> Result<_, adze::errors::ParseError>`
-            found signature    `... -> Result<_, std::string::String>`
-   ```
-
-2. `adze-macro` emits `-> core::result::Result<#root_type,
-   Vec<::adze::errors::ParseError>>` for `parse` (unqualified `Vec`), and the
-   `adze-tool` generated parser file also uses unqualified `Vec` (including
-   `Vec::new`, indexing, `len`, `is_empty`). With `struct Vec;` in the caller
-   and `use super::*;` in the grammar module the same crate produces 9 errors,
-   starting with:
-
-   ```text
-   error[E0107]: struct takes 0 generic arguments but 1 generic argument was supplied
-     --> .../out/grammar_w4_shadow_vec/parser_w4_shadow_vec.rs:319:5
-   319 |     Vec<::adze::errors::ParseError>,
-   ```
-
-   `use anyhow::Result;` is the common real-world form of the first case;
-   `Read`/`Write`-style trait imports do not help because the name is *used*,
-   not imported, by the expansion.
-
-Owner: `macro/src/expansion.rs` (emit `::core::result::Result`, `::std::vec::Vec`)
-and the `adze-tool` parser template (qualify prelude names). Both are outside
-this lane's file ownership; the reproducer lives in the task record and is
-deliberately not committed as a failing test.
+The earlier consumer failed when a local `Result` alias or `Vec` type
+shadowed the prelude. [#1489](https://github.com/EffortlessMetrics/adze-swarm/pull/1489)
+qualified the generated paths. Section 4 covers those two names.
+Other naming collisions still need their own tests.
 
 ### F4 — `adze-cli` has no library denominator (open, bookkeeping)
 
@@ -321,15 +266,14 @@ rather than a Rust item snapshot. Counted as an explicit gap, not as zero items.
 
 ### F5 — no regression witness existed for the fallible entry points
 
-Before this lane, `runtime/tests/extract_open_contract.rs` and the downstream
+Before #1466, `runtime/tests/extract_open_contract.rs` and the downstream
 starter only exercised the infallible `extract` method; nothing outside `adze`
 overrode `try_extract`, implemented `ExtractDefault`, or called
-`WithTryLeaf::try_extract`. §4.2 closes those three gaps.
+`WithTryLeaf::try_extract`. Section 4 covers those three cases.
 
 ## 6. Deliberately not removed
 
-No visibility was changed in this lane, and none of the following was
-internalized or hidden. Reasons are per group:
+The earlier inventory kept these groups visible for the reasons below.
 
 * **`adze` accidental groups (269 items)** — `concurrency_caps`,
   `__private`, `generated_schema`, `generated_identity`, `glr_*` engines,
@@ -362,18 +306,15 @@ internalized or hidden. Reasons are per group:
 
 ## 7. Reproduction
 
+Use the [pinned extractor and six profile commands](api-snapshot/README.md#compare-the-six-profiles)
+for the current snapshots. Section 4 lists the downstream checks. To
+compile each alternative backend without the default features, run
+
 ```bash
-# profile snapshot (this lane's new baseline)
-cargo xtask api-snapshot --profile tree-sitter-standard
-cargo xtask api-snapshot --profile tree-sitter-standard --check
-cargo check -p adze --no-default-features --features tree-sitter-standard
-
-# release-package denominator (per package, default features)
-cargo public-api -p <release-package> --simplified
-
-# downstream compatibility
-cargo test -p downstream-demo
-cargo run -p downstream-demo
-cargo test -p adze --test w4_api_compat
-cargo test -p adze --test api_profile_inventory            # per-profile inventory
+cargo check --locked -p adze --no-default-features --features tree-sitter-standard
+cargo check --locked -p adze --no-default-features --features tree-sitter-c2rust
 ```
+
+The original package inventory used `cargo public-api -p PACKAGE --simplified`
+on the library packages at the source named above. Reproducing those counts
+requires the historical source and tools in section 1.

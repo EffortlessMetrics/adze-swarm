@@ -86,6 +86,74 @@ re-export, changed signatures and the restored baseline.
 
 An all-features run is not a substitute for these per-profile snapshots.
 
+## Compare the six profiles
+
+Use the same pinned compiler and extractor for both revisions. For all six
+checks from the repository root in Bash, run
+
+```bash
+for profile in default native-glr serialization ts-compat tree-sitter-c2rust tree-sitter-standard
+do
+  cargo run --locked -q -p xtask -- api-snapshot --profile "$profile" --check || exit 1
+done
+```
+
+The previous files used an earlier extractor. The table separates its line
+counts from a comparison with the current [extractor](../../../xtask/src/api_snapshot.rs)
+at [`520429a6`](https://github.com/EffortlessMetrics/adze-swarm/commit/520429a6b02d396895697037f120a3b7e02edb44).
+Both v2 columns use Rustdoc format 61 on Linux x86_64 with
+`nightly-2026-11-12` (`3ef0c22cd`). The counts include paths through
+re-exports. One type can contribute several lines.
+
+| Profile | Previous file | Previous source with v2 | `520429a6` with v2 |
+| --- | ---: | ---: | ---: |
+| `default` | 818 | 2,089 | 2,103 |
+| `native-glr` | 859 | 2,137 | 2,151 |
+| `serialization` | 845 | 2,173 | 2,187 |
+| `ts-compat` | 830 | 2,195 | 2,209 |
+| `tree-sitter-c2rust` | 515 | 1,240 | 1,254 |
+| `tree-sitter-standard` | 516 | 1,240 | 1,254 |
+
+The previous source is [`76539755`](https://github.com/EffortlessMetrics/adze-swarm/commit/765397551747314221894b0bfcb1bd83188b7510)
+except for `tree-sitter-standard`, last written at
+[`26be475d`](https://github.com/EffortlessMetrics/adze-swarm/commit/26be475dc39d59f7482d670733672ab506a89ef1).
+The standard profile produced identical v2 files for both earlier revisions.
+
+The two backend profiles have the same line count at `520429a6` but
+differ in 20 lines on each side. Each re-exports a different backend as
+`adze::tree_sitter`. Nineteen function signatures also differ, including
+`Extract::extract` and `Extract::try_extract`.
+
+To reproduce the middle column, build the current `xtask` once, then run
+that binary from a checkout of the earlier source. Pass
+`api-snapshot --profile PROFILE --output PATH` with a new path outside the
+checkout. Give each checkout a separate Cargo target and build directory.
+Repeat with `--check` before comparing the two files.
+
+### Reviewed changes in this comparison
+
+Each profile gained 16 names, lost two and changed three existing definitions.
+Within each profile, all re-export lines stayed the same. The changes fall into three groups.
+
+- [Field projection](https://github.com/EffortlessMetrics/adze-swarm/pull/1498)
+  changed the layout of `GeneratedOwnerProjection` and
+  `GeneratedFieldOccurrence`. The removed `rhs` and `fields` members retain
+  their types on `GeneratedOwnerAlternative`. The new `alternatives` and
+  `transparent` fields and `GeneratedTransparentCarrier` describe the producer's
+  choices. [Upgrade instructions](../../how-to/upgrade-a-parser.md#generated-projection-structs)
+  cover direct consumers.
+- [Lexer errors](https://github.com/EffortlessMetrics/adze-swarm/pull/1511)
+  added `GrammarLexer::try_next_token`, `LexError` and its `position` field.
+- [Typed extraction](https://github.com/EffortlessMetrics/adze-swarm/pull/1518)
+  added `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` and the
+  `RecursionLimit { depth, limit }` variant to the non-exhaustive
+  `ParseErrorReason`.
+
+These files cover the documented runtime API. The
+[package inventory](../API_SURFACE_0.10.0.md) has a separate source and
+scope. The [stability matrix](../API_STABILITY.md) and
+[support tiers](../SUPPORT_TIERS.md) still govern the corresponding claims.
+
 ## Historical `tree-sitter-standard` baseline
 
 The profile previously failed closed (no snapshot written) at `29dd540f` with
