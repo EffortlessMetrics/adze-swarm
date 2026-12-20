@@ -125,9 +125,28 @@ fn cli_proves_the_invoking_workspace_from_a_member() {
     git(&["commit", "--quiet", "-m", "fixture"]);
     let head = git(&["rev-parse", "HEAD"]);
 
+    // Model an invocation from another checkout's Git hook. Even a
+    // successful test and strict readback could otherwise name its commit.
+    git(&["init", "--quiet", "../caller"]);
+    git(&[
+        "-C",
+        "../caller",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "caller",
+    ]);
+    let caller = tmp.path().join("caller");
+    let foreign = caller.join(".git");
     let out = tmp.path().join("proof");
     let build = tmp.path().join("build");
     let run = isolated(env!("CARGO_BIN_EXE_xtask"), &src)
+        .env("GIT_DIR", &foreign)
+        .env("GIT_WORK_TREE", &caller)
+        .env("GIT_COMMON_DIR", &foreign)
+        .env("GIT_INDEX_FILE", foreign.join("index"))
+        .env("GIT_OBJECT_DIRECTORY", foreign.join("objects"))
         .env("CARGO_TARGET_DIR", &build)
         .env("CARGO_BUILD_BUILD_DIR", &build)
         .env("CARGO_NET_OFFLINE", "true")

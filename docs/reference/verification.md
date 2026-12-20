@@ -119,8 +119,11 @@ cargo test --locked -p adze-cli --test runner_cache_process_contract -- \
 Run `cargo xtask proof run` inside the workspace you want to check. It
 uses `cargo locate-project --workspace` at run time. This matters when
 two worktrees share an xtask binary. Relative manifest paths in the test
-command start at that workspace root. Keep build and output directories
-separate between worktrees, and give every attempt a new output path.
+command start at that workspace root. Proof subprocesses discard Git
+repository and index overrides inherited from hooks, so the recorded
+commit and status come from the checkout being tested. Keep build and
+output directories separate between worktrees and use a fresh output
+path for each attempt.
 
 From a clean Adze checkout, run the [projection canary](../../xtask/src/proof.rs)
 and check the saved result. The following Bash example writes outside the
@@ -129,7 +132,12 @@ checkout.
 ```bash
 set -euo pipefail
 out=$(mktemp -d)
-git rev-parse HEAD
+# Compare against this checkout even when a hook exported another one.
+(
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+  unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+  git rev-parse HEAD
+)
 cargo xtask proof run --out "$out"
 cargo xtask proof validate --require-ignore-intent --receipt "$out/proof-receipt.json"
 ```

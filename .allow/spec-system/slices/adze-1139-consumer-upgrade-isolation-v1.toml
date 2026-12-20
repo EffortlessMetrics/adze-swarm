@@ -1,12 +1,12 @@
 schema_version = "2.0"
 id = "adze.slice.1139.consumer-upgrade-isolation.v1"
-generation = 1
+generation = 2
 source_issue = "issue:1139"
 design_reference = "ADZE-SPEC-0012#installed-first-use"
 change_class = "spec_or_policy_change"
-claim_boundary = "Check the existing consumer's typed values, diagnostics and manual extractor against its intended source revision, with private Cargo outputs for each copy."
+claim_boundary = "Check the existing consumer's typed values, diagnostics and manual extractor against its intended source revision, with a separate Git checkout and private Cargo outputs for each copy."
 non_goals = ["No change to runtime artifacts, generated code, shared proof semantics, package qualification, public API or supported tiers."]
-return_conditions = ["Recheck both Cargo output directories and the deliberate incompatible default if the workspace layout, Cargo configuration or preserved consumer changes."]
+return_conditions = ["Recheck inherited Git repository and index overrides, both Cargo output directories and the deliberate incompatible default if the workspace layout, Cargo configuration or preserved consumer changes."]
 owned_seams = ["xtask/tests/consumer_upgrade.rs"]
 shared_seams = ["README.md", "docs/how-to/upgrade-a-parser.md"]
 forbidden_seams = ["runtime", "macro", "tool", "xtask/src", "docs/status/SUPPORT_TIERS.md", ".github/workflows"]

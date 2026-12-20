@@ -39,7 +39,7 @@ pub fn workspace_root() -> Result<PathBuf> {
         root: PathBuf,
     }
 
-    let output = std::process::Command::new("cargo")
+    let output = crate::executed_proof::proof_process("cargo")
         .args(["locate-project", "--workspace"])
         .output()
         .context("running cargo locate-project --workspace")?;

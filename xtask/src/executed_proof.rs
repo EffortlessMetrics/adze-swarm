@@ -392,8 +392,31 @@ fn run_capture(
     Ok((out.status.code(), text))
 }
 
+/// Git hooks can export the caller's repository and index even when a
+/// command runs elsewhere. Let each child discover Git from its own cwd.
+/// Keep user configuration, credentials and the parent environment intact.
+pub fn proof_process(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut child = Command::new(program);
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE",
+    ] {
+        child.env_remove(key);
+    }
+    child
+}
+
 fn capture(program: &str, args: &[String], cwd: &Path) -> Result<std::process::Output, ProofError> {
-    Command::new(program)
+    proof_process(program)
         .args(args)
         .current_dir(cwd)
         .output()

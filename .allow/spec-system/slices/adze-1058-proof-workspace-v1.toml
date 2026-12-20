@@ -5,13 +5,14 @@ source_issue = "issue:1058"
 design_reference = "ADZE-SPEC-0003#canonical-parse-product"
 change_class = "behavior_change"
 claim_boundary = "Run the default projection comparison and named proof commands from the invoking Cargo workspace. A cached xtask binary from another checkout must not select the source for a new receipt."
-# The one-line consumer caller adaptation belongs to
+# The consumer caller and its Git root checks belong to
 # adze.slice.1139.consumer-upgrade-isolation.v1. Recheck both together.
 non_goals = ["No change to parser behavior, test selection, legacy receipt validation, supported tiers or release authorization."]
-return_conditions = ["Recheck member paths, independent worktrees and missing or invalid manifests after changing the proof entry point or the Cargo workspace."]
+return_conditions = ["Recheck member paths, Git hook overrides, independent worktrees and missing or invalid manifests after changing the proof entry point or the Cargo workspace."]
 owned_seams = ["xtask/src/proof.rs", "xtask/tests/proof_receipts.rs"]
-shared_seams = ["docs/reference/verification.md", ".agents/skills/adze-rust-verification/SKILL.md"]
-forbidden_seams = ["xtask/src/executed_proof.rs", "runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "policy"]
+# Scope in executed_proof.rs is limited to repository discovery for child processes.
+shared_seams = ["xtask/src/executed_proof.rs", "docs/reference/verification.md", ".agents/skills/adze-rust-verification/SKILL.md"]
+forbidden_seams = ["runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "policy"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
