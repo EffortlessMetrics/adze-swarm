@@ -3,6 +3,8 @@ args_parser=argparse.ArgumentParser(description="Real-Cargo optional Rust failur
 args_parser.add_argument('--target-dir', type=pathlib.Path, help="Explicitly owned reusable target; default is inside unique proof directory")
 args_parser.add_argument('--expect-stale', action='store_true', help="Qualify the original stale-artifact counterexample")
 args=args_parser.parse_args()
+if not __debug__:
+    args_parser.error("run without -O or PYTHONOPTIMIZE so the control checks execute")
 P=pathlib.Path(tempfile.mkdtemp(prefix='adze-optional-watch-proof-'))
 project=P/'project'; target=args.target_dir.resolve() if args.target_dir else P/'target'
 (project/'grammar').mkdir(parents=True);(project/'src').mkdir()
@@ -24,7 +26,10 @@ fn main() {
 '''
 block='let out=std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap()); let path=out.join("grammar_probe/parser_probe.rs"); if path.is_file() { fs::remove_file(&path).unwrap(); } fs::create_dir_all(path).unwrap();'
 (project/'build.rs').write_text(build.replace('BLOCKER',block))
-env=os.environ.copy(); env.update(CARGO_TARGET_DIR=str(target),CARGO_BUILD_JOBS='2',CARGO_INCREMENTAL='0',CARGO_PROFILE_DEV_DEBUG='0',CARGO_NET_OFFLINE='true',ADZE_PROBE_COUNTER=str(P/'counter'))
+env=os.environ.copy()
+env.update(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target),
+           CARGO_BUILD_JOBS='2', CARGO_INCREMENTAL='0', CARGO_PROFILE_DEV_DEBUG='0',
+           CARGO_NET_OFFLINE='true', ADZE_PROBE_COUNTER=str(P/'counter'))
 for key in ['ADZE_USE_PURE_RUST','ADZE_EMIT_ARTIFACTS','RUST_LOG','ADZE_DEBUG_FILE','ADZE_REQUIRE_TS_CLI']: env.pop(key,None)
 r=subprocess.run(['cargo','generate-lockfile','--offline'],cwd=project,env=env,capture_output=True,timeout=180)
 (P/'lock.stdout').write_bytes(r.stdout);(P/'lock.stderr').write_bytes(r.stderr)
@@ -39,7 +44,8 @@ def run(name):
  if r.returncode:
   receipt['steps'].append(step);(P/'receipt.json').write_text(json.dumps(receipt,indent=2));raise SystemExit(r.returncode)
  assert len(active)==1, active
- out=active[0]
+ out=active[0].resolve()
+ assert out.is_relative_to(target.resolve()), f"unexpected build path: {out}"
  for f in [out.parent/'output',out/'last_grammar.json',out/'libprobe.a']:
    data=f.read_bytes(); dest=P/name/f.relative_to(target);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
    step['files'][str(f.relative_to(target))]={'sha256':hashlib.sha256(data).hexdigest(),'snapshot':str(dest)}
@@ -51,7 +57,7 @@ child.write_text(child.read_text().replace('hello','goodbye'))
 run('child_only_changed')
 for f in [pathlib.Path(next(iter(receipt['steps'][-1]['files']))).parent/'out/grammar_probe/parser_probe.rs']:
  f=target/f
- if f.is_dir(): shutil.rmtree(f)
+ f.rmdir()  # Only remove the empty blocker created by this control.
 (project/'build.rs').write_text(build.replace('BLOCKER','// legitimate blocker removal'))
 run('blocker_removed_build_script_changed')
 
