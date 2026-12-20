@@ -1,11 +1,14 @@
 # API Stability Matrix
 
-**Last updated:** 2026-08-27
-**Workspace version:** 0.9.0
+**Historical scope** · Workspace 0.9.0 · August 27, 2026
 
-This document catalogs the stability status of every public API surface in the adze workspace.
-It is an API-semver inventory, not the product support-tier proof map.
-For feature support tiers and repeatable proof commands, use [`SUPPORT_TIERS.md`](./SUPPORT_TIERS.md).
+The classifications and counts below describe the 0.9.0 inventory.
+For 0.10.0, see the [API surface review](API_SURFACE_0.10.0.md) and
+[compare all six runtime profiles](api-snapshot/README.md#compare-the-six-profiles).
+Those snapshots cover documented runtime items. They exclude hidden
+items and the CLI. See [Support tiers](SUPPORT_TIERS.md) for supported
+behavior and [the upgrade guide](../how-to/upgrade-a-parser.md) for
+checking a downstream parser.
 
 ## Stability Levels
 

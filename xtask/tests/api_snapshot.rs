@@ -164,7 +164,7 @@ fn test_api_snapshot_profiles_have_distinct_cargo_args() {
     let std = Profile::TreeSitterStandard.cargo_args();
     assert_ne!(def, std);
     assert!(std.iter().any(|a| a == "--no-default-features"));
-    assert!(Profile::ALL.len() >= 4);
+    assert_eq!(Profile::ALL.len(), 6);
     for p in Profile::ALL {
         assert!(!p.name().is_empty());
         // profiles parse back
@@ -299,4 +299,94 @@ fn test_api_snapshot_type_resolution_tracks_targets_without_id_churn() {
             .iter()
             .any(|s| s.starts_with("struct_field adze::S::0 ") && s.contains("dep::second::Item"))
     );
+}
+
+#[test]
+fn advertised_profiles_cover_each_checked_in_baseline_once() {
+    use std::path::Path;
+
+    let path = Path::new("../docs/status/api-snapshot");
+    let mut files = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("adze-") && name.ends_with(".json"))
+        .collect::<Vec<_>>();
+    let mut advertised = Profile::ALL
+        .iter()
+        .map(|p| format!("adze-{}.json", p.name()))
+        .collect::<Vec<_>>();
+    files.sort();
+    advertised.sort();
+    assert_eq!(advertised, files);
+    for &profile in Profile::ALL {
+        let file = path.join(format!("adze-{}.json", profile.name()));
+        let baseline = parse_snapshot(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(baseline.profile, profile);
+    }
+}
+
+#[test]
+fn all_profiles_is_exclusively_a_read_only_check() {
+    let root = tempfile::tempdir().unwrap();
+    for (args, reason) in [
+        (vec!["--all-profiles"], "--check"),
+        (
+            vec!["--all-profiles", "--check", "--profile", "default"],
+            "--profile",
+        ),
+        (
+            vec!["--all-profiles", "--check", "--output", "new.json"],
+            "--output",
+        ),
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .current_dir(root.path())
+            .arg("api-snapshot")
+            .args(args)
+            .output()
+            .unwrap();
+        let message = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{message}");
+        assert!(
+            message.contains("--all-profiles") && message.contains(reason),
+            "{message}"
+        );
+        assert!(root.path().read_dir().unwrap().next().is_none());
+    }
+}
+
+#[test]
+fn missing_toolchain_cannot_pass_or_replace_a_profile() {
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+    let path = root.path().join("docs/status/api-snapshot");
+    fs::create_dir_all(&path).unwrap();
+    let sentinel = path.join("adze-default.json");
+    fs::write(&sentinel, "preserve me").unwrap();
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(root.path())
+        .env("PATH", root.path())
+        .env("RUSTUP_HOME", root.path().join("empty"))
+        .args(["api-snapshot", "--check", "--all-profiles"])
+        .output()
+        .unwrap();
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{message}");
+    assert_eq!(
+        message.matches("rustup toolchain install").count(),
+        1,
+        "{message}"
+    );
+    let names = Profile::ALL
+        .iter()
+        .map(|p| p.name())
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(message.contains(&names), "{message}");
+    assert!(String::from_utf8(out.stdout).unwrap().is_empty());
+    assert_eq!(fs::read(&sentinel).unwrap(), b"preserve me");
+    assert_eq!(path.read_dir().unwrap().count(), 1);
 }

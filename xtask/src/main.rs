@@ -470,12 +470,15 @@ enum Commands {
     },
     /// Generate or check a machine-readable `adze` public-API snapshot (#1072).
     ///
-    /// Without `--check`, writes the snapshot for `--profile`.
-    /// With `--check`, regenerates and fails on any diff vs the baseline.
+    /// Without `--check`, writes the selected profile. Use `--all-profiles --check`
+    /// for a read-only comparison against every checked-in runtime profile.
     ApiSnapshot {
         /// Feature profile: default|native-glr|serialization|ts-compat|tree-sitter-standard|tree-sitter-c2rust.
         #[arg(long, default_value = "default")]
         profile: String,
+        /// Check every profile separately. Requires --check. Uses the workspace baseline files.
+        #[arg(long, requires = "check", conflicts_with_all = ["profile", "output"])]
+        all_profiles: bool,
         /// Snapshot/baseline path (default: docs/status/api-snapshot/adze-<profile>.json).
         #[arg(long)]
         output: Option<std::path::PathBuf>,
@@ -1108,16 +1111,21 @@ fn run_cli() -> Result<()> {
         }
         Commands::ApiSnapshot {
             profile,
+            all_profiles,
             output,
             check,
         } => {
             let root = policy::workspace_root()?;
-            api_snapshot::run(
-                &root,
-                api_snapshot::Profile::parse(&profile)?,
-                output,
-                check,
-            )?;
+            if all_profiles {
+                api_snapshot::check_all(&root)?;
+            } else {
+                api_snapshot::run(
+                    &root,
+                    api_snapshot::Profile::parse(&profile)?,
+                    output,
+                    check,
+                )?;
+            }
         }
         Commands::CiPlan {
             base,

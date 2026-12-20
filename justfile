@@ -38,6 +38,10 @@ check-fast:
 check-book:
     python3 -B scripts/check_book.py
 
+# Compare all documented runtime APIs with the pinned nightly compiler
+check-api:
+    cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
+
 # Check contributor tools, book navigation, lint results and package preview
 check-dev-tools: check-book
     python3 -B scripts/test_check_book.py -v
@@ -47,6 +51,7 @@ check-dev-tools: check-book
     python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 3 -- cargo test --locked -p xtask --test lint_command
     python3 scripts/run-required-test.py --label "xtask policy report" --expected-tests 6 -- cargo test --locked -p xtask --test policy_report
     python3 -B scripts/test_disabled_tests.py -v
+    python3 scripts/run-required-test.py --label "xtask API snapshot controls" --expected-tests 18 -- cargo test --locked -p xtask --test api_snapshot
 
 # Run pre-commit checks
 pre:

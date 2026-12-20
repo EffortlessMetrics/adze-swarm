@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.1072.check-api-profiles.v1"
+generation = 1
+source_issue = "issue:1072"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Compare each documented runtime feature profile against its own baseline with a single read-only invocation. Run the offline API tool controls in the contributor checks."
+non_goals = ["No change to runtime or extractor behavior, snapshot content, support tiers, compatibility guarantees or release authorization."]
+return_conditions = ["Recheck the profile set, argument conflicts, write protection, independent compiler selections and failure summary when the profile inventory or CLI changes."]
+owned_seams = ["xtask/src/api_snapshot.rs", "xtask/tests/api_snapshot.rs"]
+shared_seams = [
+    "xtask/src/main.rs",
+    "justfile",
+    "CONTRIBUTING.md",
+    "docs/status/api-snapshot/README.md",
+    "docs/status/API_STABILITY.md",
+]
+forbidden_seams = [
+    "runtime/src",
+    "macro/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+    ".github/workflows",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

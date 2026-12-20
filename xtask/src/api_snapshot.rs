@@ -773,12 +773,13 @@ pub fn run(root: &Path, profile: Profile, output: Option<PathBuf>, check: bool) 
     if check {
         let baseline_text = std::fs::read_to_string(&out_path)
             .with_context(|| format!("reading baseline {}", out_path.display()))?;
-        let baseline = parse_snapshot(&baseline_text)?;
+        let baseline = parse_snapshot(&baseline_text)
+            .with_context(|| format!("validating baseline {}", out_path.display()))?;
         let diff = diff_snapshots(&baseline, &snapshot);
         if !diff.is_empty() {
             bail!(
                 "API snapshot differs for profile {} vs {}:\n{diff}\n\
-                 Review the changes and toolchain. To regenerate this file, repeat the command without --check.",
+                 Review the changes and toolchain. To regenerate, select this profile alone without --check and keep any --output path.",
                 profile.name(),
                 out_path.display(),
             );
@@ -802,6 +803,34 @@ pub fn run(root: &Path, profile: Profile, output: Option<PathBuf>, check: bool) 
         profile.name(),
         snapshot.items.len()
     );
+    Ok(())
+}
+
+/// Compare each profile separately, including the mutually exclusive backends.
+/// A difference in one profile should not hide a change in the next one.
+pub fn check_all(root: &Path) -> Result<()> {
+    let mut failures = Vec::new();
+    // A missing nightly or a workspace error may affect every profile.
+    // Print shared diagnostics once and keep every distinct diff.
+    let mut seen = std::collections::HashSet::new();
+    for &profile in Profile::ALL {
+        if let Err(error) = run(root, profile, None, true) {
+            let message = format!("{error:#}");
+            if seen.insert(message.clone()) {
+                eprintln!("api-snapshot: {}: {message}", profile.name());
+            }
+            failures.push(profile.name());
+        }
+    }
+    if !failures.is_empty() {
+        bail!(
+            "API snapshot checks failed for {} of {} profiles: {}",
+            failures.len(),
+            Profile::ALL.len(),
+            failures.join(", ")
+        );
+    }
+    println!("api-snapshot: all {} profiles matched", Profile::ALL.len());
     Ok(())
 }
 

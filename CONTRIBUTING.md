@@ -205,6 +205,16 @@ a missing heading, follow the reported link in the source and update the
 fragment. Edit `book/src`. The check leaves generated HTML alone. It does
 not run mdBook or compile the snippets.
 
+## Check the runtime API
+
+Run `just check-api` to compare all six runtime feature profiles without
+rewriting their snapshots. Install the [pinned nightly compiler](docs/status/api-snapshot/README.md#check-a-profile)
+first. For the Cargo command, individual profiles and how to inspect
+a difference, see [Compare the six profiles](docs/status/api-snapshot/README.md#compare-the-six-profiles).
+
+`just check-dev-tools` runs the offline snapshot tool tests. The full
+comparison needs the pinned compiler and runs separately.
+
 ## Check API documentation
 
 `just pre-docs` checks the book and then runs `scripts/check-docs.sh`.
