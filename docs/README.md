@@ -46,7 +46,7 @@ before changing dependencies.
 - [**Parser Cookbook**](./reference/parser-cookbook.md) - Tested recipes for typed parsers, documents, diagnostics, GLR ambiguity, Tree-sitter-compatible output, and query captures.
 - [**Usage examples**](./reference/usage-examples.md) show how to read settings, display errors and match text in a document.
 - [**Language Support**](./reference/language-support.md) - Status of built-in grammars (Python, JS, Go).
-- [**Known Limitations**](./reference/known-limitations.md) - Current status of experimental features.
+- Read [**Known limitations**](./reference/known-limitations.md) to see when typed conversion can fail and which editor APIs are Stabilizing.
 - [**Diagnostics And Recovery**](./reference/diagnostics-and-recovery.md) - Typed parser errors, `parse_document()` diagnostics, GLR bad input, JSON projection boundaries, and proof commands.
 - [**Tree-sitter Compatibility**](./reference/tree-sitter-compatibility.md) - Supported selected-tree adapter subset and table-format invariants.
 - [**Migrating From Tree-sitter**](./reference/migrating-from-tree-sitter.md) - Mapping from Tree-sitter trees, nodes, fields, node-types, queries, errors, and ambiguity to Adze's document-centered model.
