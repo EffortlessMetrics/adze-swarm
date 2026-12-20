@@ -66,7 +66,8 @@ The graph above is the complete 12-crate release surface for 0.10.0 work.
 
 From a clean source checkout, verify a crate against the local versions
 of its unpublished dependencies. For example, run these checks for the
-grammar IR and GLR core.
+grammar IR and GLR core. The helper passes `--allow-dirty`, so first
+check that `git status --short` prints nothing.
 
 ```bash
 ./scripts/package-local-release.sh adze-ir --locked
@@ -77,6 +78,13 @@ Look for Cargo to verify each packaged crate and finish successfully.
 `--list` only inventories files. `--no-verify` skips the archive build.
 Local patches cannot establish that the dependencies are available on
 crates.io.
+
+Check documentation links from the package root. For example, run
+`cargo package --locked --list -p adze-tablegen` and look for `README.md`,
+`MIGRATING.md`, `LICENSE-APACHE` and `LICENSE-MIT`. After packaging, open
+the README in the unpacked crate. A link to `../../LICENSE-MIT` can work
+in a checkout and point outside the archive. Link to the copy in the
+package instead.
 
 If Cargo reports a lockfile collision between an extracted package and
 the checkout, check the development dependencies. The IR integration
@@ -120,8 +128,8 @@ cargo run -q -p xtask -- check-release-graph
 ./scripts/check-release-consumers.sh
 PACKAGE_BOUNDARY_RELEASE_GATE=1 ./scripts/validate-release-surface.sh
 
-# Full packaging test once dependencies are on crates.io
-cargo package --locked -p <crate>
+# Repeat for each crate once its dependencies are on crates.io
+cargo package --locked -p adze-tablegen
 ```
 
 ## Per-crate checklist
@@ -131,10 +139,10 @@ For each crate, before running `cargo publish`:
 - [ ] Version matches the selected release
 - [ ] Path dependencies included in the published manifest have the correct versions
 - [ ] `cargo package -p <crate>` succeeds (no `--allow-dirty`)
-- [ ] README.md is present and accurate
+- [ ] The packaged README is accurate and its relative links work in the unpacked crate
 - [ ] LICENSE-MIT and LICENSE-APACHE are present
 - [ ] `description` is meaningful (not a placeholder)
-- [ ] `license = "Apache-2.0 OR MIT"` matches workspace
+- [ ] The SPDX expression offers the same choice as the workspace (`Apache-2.0 OR MIT`)
 - [ ] `repository` points to the correct GitHub URL
 - [ ] Explicit `publish = true` or a registry list that includes `"crates-io"`
 - [ ] `include` directive lists all needed files

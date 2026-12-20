@@ -1,3 +1,16 @@
+# Archived GLR review notes
+
+For a new change, use the [pull request template](../.github/PULL_REQUEST_TEMPLATE.md)
+and follow [Contributing](../CONTRIBUTING.md#pull-request-process).
+
+The text below records the claims and test counts from one earlier GLR
+change. For current guarantees and limitations, check the
+[support tiers](./status/SUPPORT_TIERS.md) and the
+[product proof map](./status/PRODUCT_PROOF_MAP.md).
+
+<details>
+<summary>Original change description</summary>
+
 # GLR Parser Production-Ready Hardening
 
 ## Summary
@@ -99,3 +112,5 @@ None. All changes are defensive:
 - Fuzzing harness for differential testing
 - Performance benchmarks for large grammars
 - Incremental parsing for GLR mode
+
+</details>
