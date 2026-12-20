@@ -43,6 +43,18 @@ cargo test --locked -p adze-golden-tests --lib --features javascript-grammar tes
   the intended tree and any affected ranges. Then prepare a candidate
   reference in a clean worktree.
 
+Before updating the files, review both tests in `golden-tests/src/lib.rs`
+against the intended syntax. For example, a new wrapper changes the node
+sequence even if every byte range stays the same.
+
+- Update only the affected facts in
+  `javascript_canary_shape_and_ranges_witness`. Derive the node order,
+  child counts, flags and positions from the reviewed grammar and input.
+  Keep independent expectations for facts the snapshot omits.
+- Check the fixed assertions in `javascript_canary_expression_golden`.
+  They run before the reference writer. If the intended change affects
+  punctuation or whitespace, update the relevant assertions first.
+
 ## Update one fixture
 
 **This command overwrites two files.** First check that there are no pending
@@ -64,10 +76,11 @@ git diff -- golden-tests/javascript/expected/canary_expression.sexp \
             golden-tests/javascript/expected/canary_expression.sha256
 ```
 
-Review both files against the expectation you wrote down. Re-run the two
-original tests with `UPDATE_GOLDEN` unset and verify a pass from each. Keep
-debug files out of the change. A successful update only shows that the
-harness could write its own output.
+Compare the two files and any changed assertions with your written
+expectation. With `UPDATE_GOLDEN` unset, rerun the two `cargo test`
+commands in **Reproduce a failure**. Verify one passing test per command.
+Keep debug files out of the change. An updated snapshot alone cannot
+verify the independent witness.
 
 ## Add a fixture
 
