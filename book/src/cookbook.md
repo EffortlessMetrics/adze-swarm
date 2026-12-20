@@ -70,10 +70,15 @@ Remove the trailing comma to get `tags=[x]`.
 
 ## Run the tests
 
-Run `just cookbook` with Bash and Python 3 to test the standalone recipes
-and the runtime cookbook. To try the standalone tests individually, use
-the commands below. The first two exercise the grammar library without
-and with JSON projection. The other two run the example tests.
+From the repository root, run `just cookbook` with Bash, Python 3.10
+or newer and the pinned Rust toolchain. It runs the examples, checks the
+expected error and repair above, and tests the cookbook, generated grammar
+matrix and retry policy. A successful run ends with
+`[cookbook] All named suites and runnable examples passed.`
+
+To run only the standalone tests, use the commands below. The first two
+exercise the grammar library without and with JSON projection. The other
+two run the settings and query example tests.
 
 ```bash
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib

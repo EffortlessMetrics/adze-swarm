@@ -95,9 +95,31 @@ own port range.
   from an omitted flag.
 - `#[adze::repeat(non_empty = false)]` inside the brackets allows `[]`.
   Nonempty lists preserve order and duplicate identifiers.
-- Append `-- "{ host: web, port: 80, tags: [x,] }"` to the first command.
-  The example exits with code 1 and points at `]` at bytes `32..33`.
-  A comma requires another identifier. Change `[x,]` to `[x]` to fix it.
+
+Try a trailing comma after a tag. The comma requires another identifier.
+
+```bash
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config -- "{ host: web, port: 80, tags: [x,] }"
+```
+
+The program exits with status 1. The caret points to the closing bracket
+at bytes `32..33`. This diagnostic goes to standard error.
+
+```text
+unexpected token "]", expected one of: identifier at 1:33 (bytes 32..33)
+{ host: web, port: 80, tags: [x,] }
+                                ^
+```
+
+Remove the comma and run the example again.
+
+```bash
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config -- "{ host: web, port: 80, tags: [x] }"
+```
+
+```text
+host=web port=80 debug=unset tags=[x]
+```
 
 For a larger example, [edit a retry policy](../../samples/config-dsl/README.md#extend-break-and-repair-the-grammar).
 Its [contract tests](../../samples/config-dsl/tests/contract.rs) cover
@@ -268,7 +290,26 @@ For a runnable example that prints source excerpts, multibyte spans, GLR bad
 input diagnostics, and document JSON diagnostic bytes:
 
 ```bash
-cargo run --locked -p adze --features "pure-rust,glr,serialization" --example diagnostics_recovery
+cargo run --locked --quiet -p adze --features pure-rust,glr,serialization --example diagnostics_recovery
+```
+
+Notice the byte ranges. End of input points just past the last byte.
+The character `λ` occupies two bytes but takes one caret in the display.
+
+```text
+generated bad input:
+end of input; expected one of: number at 1:4 (bytes 3..3)
+1 +
+   ^
+  json diagnostic bytes: 3..3
+multibyte bad input:
+λ; expected one of: number at 1:5 (bytes 4..6)
+1 + λ
+    ^
+GLR bad input:
+unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
+1 + @
+    ^
 ```
 
 ## GLR Ambiguity
@@ -293,8 +334,12 @@ For a runnable example that prints the selected typed AST, document root,
 ambiguity summary, retained alternatives, and bad-input diagnostics:
 
 ```bash
-cargo run --locked -p adze --features "pure-rust,glr" --example glr_ambiguity
+cargo run --locked --quiet -p adze --features pure-rust,glr --example glr_ambiguity
 ```
+
+Look for two alternatives spanning bytes `0..9`. The selected value groups
+the expression as `1 + (2 + 3)`. The example also distinguishes an integer
+conversion error at bytes `4..14` from a syntax error at bytes `4..5`.
 
 ## Tree-Sitter-Compatible Selected Tree
 
@@ -344,17 +389,35 @@ For `blue, green, blue` the output gives two half-open byte ranges.
    `document.tree().node(capture.node_id)` on that same parse. Pass the
    node's `byte_range()` to `document.source_slice` to read the text.
 
-Append `-- "blueberry, red"` to the command for a valid row with zero
-matches. Append `-- "blue, @"` to see a diagnostic at bytes `6..7` and exit
-code 1. A query compiled against a different schema can also return an error.
-See [Query with metadata](../how-to/query-with-metadata.md) for how to handle
-these cases and [Query compatibility](query-compatibility.md) for the limits.
-
-Run both checks with the same feature selected.
+A valid row with no matching cells still exits successfully. Matching
+compares the whole cell, so `blueberry` does not match `blue`.
 
 ```bash
-cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --features query --example query -- "blueberry, red"
 ```
+
+```text
+0 matches
+```
+
+An invalid row stops the example before matching. This command prints
+a diagnostic on standard error, exits with status 1 and leaves standard
+output empty.
+
+```bash
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --features query --example query -- "blue, @"
+```
+
+```text
+@; expected one of: identifier at 1:7 (bytes 6..7)
+blue, @
+      ^
+```
+
+The [query example tests](#proof) cover the byte ranges and malformed
+input. A query compiled against a different schema can also return an error.
+See [Query with metadata](../how-to/query-with-metadata.md) for how to handle
+these cases and [Query compatibility](query-compatibility.md) for the limits.
 
 ## External Scanners
 
@@ -380,19 +443,27 @@ proof command.
 
 ## Proof
 
-Run `just cookbook` from the repository root for an advisory check of
-the four standalone suites and both runtime suites. This
-[script](../../scripts/check-cookbook.sh) uses Bash and Python 3. It checks
-the number of tests that ran in each suite and keeps the two workspaces'
-build artifacts separate even if you set `CARGO_TARGET_DIR` or
-`CARGO_BUILD_BUILD_DIR`.
+From the repository root, run `just cookbook` or
+`bash scripts/check-cookbook.sh` with Bash, Python 3.10 or newer and
+the pinned Rust toolchain. This local advisory check runs all eight suites
+below and the nine example commands above. The first run builds three
+workspaces. The two examples that exit with status 1 are intentional.
 
-To run individual suites, use the Cargo commands below with separate build
-directories for each workspace. Cargo's defaults already do this.
+The [checker](../../scripts/check-cookbook.py) compares the commands in
+this guide and the [book](../../book/src/cookbook.md) with its own argument
+lists. It verifies that every required test runs and passes. New passing
+tests are welcome. Ignored tests, changed example output and missing
+diagnostics fail the check. When a recipe changes, update its commands,
+expected results and required names together.
 
-Start with the [cookbook library](../../examples/cookbook/src/lib.rs) and both
-runnable examples. The library has 19 tests by default and 20 with
-`serialization`. Each example has two tests.
+The checker asks Cargo for each workspace's target and build directories.
+It uses a separate `adze-cookbook/<workspace>` subdirectory in each one,
+including when you override the defaults in the environment or Cargo
+configuration. When running individual commands, use Cargo's defaults or
+separate both directories by workspace.
+
+Start with the [cookbook library](../../examples/cookbook/src/lib.rs),
+with and without JSON projection, and the settings and query examples.
 
 ```bash
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib
@@ -401,10 +472,9 @@ cargo test --locked --manifest-path examples/cookbook/Cargo.toml --example confi
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
 ```
 
-For the workspace and retry-policy checks, run the commands below.
-The runtime cookbook covers six cases plus one JSON projection when
-`serialization` is enabled. The matrix checks exact values and ranges.
-The retry-policy suite checks nine contracts.
+The runtime suites cover documents, ambiguity and optional JSON projection.
+The generated grammar matrix checks exact values and ranges. The retry
+policy checks application values, diagnostics and command-line behavior.
 
 ```bash
 cargo test --locked -p adze --features pure-rust,glr,ts-compat --test cookbook

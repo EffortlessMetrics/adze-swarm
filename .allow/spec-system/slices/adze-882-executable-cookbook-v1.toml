@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.882.executable-cookbook.v1"
+generation = 1
+source_issue = "issue:882"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "spec_or_policy_change"
+claim_boundary = "Check the named recipes, including keyword boundaries, and the documented example commands and outcomes from the source checkout."
+non_goals = ["No lexer, grammar, parser, installed package, support tier, CI or release change."]
+return_conditions = ["Recheck test discovery, example arguments, byte ranges, diagnostic streams and workspace isolation when the recipes or commands change."]
+owned_seams = ["scripts/check-cookbook.sh", "scripts/check-cookbook.py", "scripts/test_check_cookbook.py"]
+shared_seams = [
+    "scripts/check-matrix-row.py",
+    "docs/reference/parser-cookbook.md",
+    "book/src/cookbook.md",
+    "justfile",
+]
+forbidden_seams = ["runtime", "cli", "tool", "xtask/src", "book/book", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
