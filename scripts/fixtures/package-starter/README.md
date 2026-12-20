@@ -161,12 +161,16 @@ streams to reproduce a result. The hosted starter check leaves timing off.
 After the functional checks, the script copies the generated files and
 lockfile as they were before the edits. It builds the `parse` example three
 times with one job, the dev profile, default features, debug info disabled
-and incremental compilation off. The check rejects profile overrides in
-any package and compares the library, dependency records and executable
-across builds. Each `timing.builds` entry records one
-wall-clock duration in nanoseconds, measured from launching Cargo through
-its exit. The install, lockfile resolution, test runs, hashing and parser
-checks are outside that interval.
+and incremental compilation off. For each artifact it checks the optimization
+level, debug info, debug assertions, overflow checks and test mode reported
+by Cargo. It compares the library, dependency records and executable across
+builds. Use a trusted build environment. Cargo's records omit settings such
+as custom compiler flags.
+
+Each `timing.builds` entry records one wall-clock duration in nanoseconds,
+measured from launching Cargo through its exit. The install, initial lockfile
+creation, test runs, evidence hashing and parser checks are outside that
+interval.
 
 | Build | What must happen |
 | --- | --- |
