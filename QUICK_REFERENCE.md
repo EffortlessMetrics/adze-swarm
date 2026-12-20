@@ -18,9 +18,24 @@ Choose the check that covers your change. Run `just --list` for all recipes.
 | Check documentation | `just pre-docs` | Strict Rustdoc, API examples and quickstarts |
 | Try the [cookbook](docs/reference/parser-cookbook.md) | `just cookbook` | Standalone and runtime examples |
 
-Use `just clippy` for a failing exit status on library warnings. The older
-`cargo lint --fast` helper can print a passing summary after Clippy fails.
-For changes to tests, [lint all targets](docs/reference/verification.md#lint-and-test-the-code-that-changed).
+For formatting, bare `no_mangle` attributes, commented debug blocks and
+Clippy in one command, run `cargo xtask lint --fast`. This runs Clippy
+once on the seven supported crates with default features. Without `--fast`,
+Clippy checks the workspace with all features. Both modes show the original
+diagnostics and return an error on a failed Clippy run, including dependency
+conflicts. For changes to tests, [lint all targets](docs/reference/verification.md#lint-and-test-the-code-that-changed).
+
+Use `--changed-only` to check staged debug blocks, or `--since origin/main`
+to select Rust files changed since the merge base. These options only narrow
+the debug-block scan. Git errors stop the check. With `--fix`, the scan
+repairs the working copies of the selected files and Cargo formats the
+workspace. Review and stage your changes, then recheck the index without
+`--fix`.
+
+Run `just check-dev-tools` to test the helper and these instructions.
+It checks the package preview with the real `xtask` binary, exercises Clippy
+failure handling with stand-ins and tests staged changes in a disposable
+Git repository. `just ci-supported` includes these checks.
 
 For a CLI change, test the binary or integration target directly. This
 [help check](docs/reference/verification.md#check-the-cli-reference)

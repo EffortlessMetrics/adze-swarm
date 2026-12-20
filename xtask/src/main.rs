@@ -232,24 +232,22 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
-    /// Run all lint checks (fmt -> no-mangle -> debug-block validator -> clippy)
+    /// Check formatting, no-mangle attributes, debug blocks and Clippy
     ///
-    /// Examples:
-    ///   cargo xtask lint --fast               # 3-5s: fmt/validator/no-mangle + clippy on core crates
-    ///   cargo xtask lint --changed-only       # pre-commit mirror (staged .rs)
-    ///   cargo xtask lint --since origin/main  # PR-diff mirror
-    ///   cargo xtask lint --fix                # auto-fix formatting and debug blocks
+    /// By default Clippy checks the workspace with all features. Use
+    /// `cargo xtask lint --fast` for one Clippy run on the seven core crates.
+    /// Either mode returns an error if Clippy fails or cannot start.
     Lint {
-        /// Auto-fix debug blocks (adds `// );` where missing) and run `cargo fmt` write-mode
+        /// Apply cargo fmt and repair missing debug-block closers
         #[arg(long)]
         fix: bool,
-        /// Only scan staged .rs files (uses Git index)
-        #[arg(long)]
+        /// Limit the debug-block scan to staged Rust files
+        #[arg(long, conflicts_with = "since")]
         changed_only: bool,
-        /// Scan diff since a Git rev/range (e.g. `main`, `origin/main`, `abc123..HEAD`)
+        /// Limit the debug-block scan to Rust files changed from REV's merge base with HEAD
         #[arg(long, value_name = "REV")]
         since: Option<String>,
-        /// Fast mode: skip self-tests and limit clippy to core crates (3-5s checks)
+        /// Run Clippy on the seven core crates with default features
         #[arg(long)]
         fast: bool,
         /// Extra args passed to `cargo clippy` after `--`
@@ -283,12 +281,13 @@ enum Commands {
         #[arg(long)]
         fix: bool,
         /// Only check staged .rs files in the index.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "since")]
         changed_only: bool,
         /// Only check files changed since REV.
         #[arg(long, value_name = "REV")]
         since: Option<String>,
         /// Files to check (defaults to Git-tracked .rs files).
+        #[arg(conflicts_with = "since")]
         files: Vec<String>,
     },
     /// Check Rust source for bare #[no_mangle] attributes.

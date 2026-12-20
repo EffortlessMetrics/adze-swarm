@@ -53,17 +53,13 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
 
 fn discover_rust_files() -> Result<Vec<PathBuf>> {
     let output = Command::new("git")
-        .args(["ls-files", "*.rs"])
+        .args(["ls-files", "-z", "--", "*.rs"])
         .output()
         .context("failed to run git ls-files")?;
 
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(PathBuf::from)
-            .collect());
+        let paths = String::from_utf8(output.stdout).context("non-UTF-8 Git output")?;
+        return Ok(paths.split_terminator('\0').map(PathBuf::from).collect());
     }
 
     let mut files = Vec::new();

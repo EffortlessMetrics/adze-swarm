@@ -34,6 +34,12 @@ cookbook:
 check-fast:
     cargo check -p adze -p adze-ir -p adze-glr-core --profile dev-fast
 
+# Check local lint results and the documented package preview
+check-dev-tools:
+    python3 scripts/test_review_guidance.py -v
+    python3 scripts/run-required-test.py --label "xtask package preview" --expected-tests 1 -- cargo test --locked -p xtask --test cli_entrypoint_1098
+    python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 2 -- cargo test --locked -p xtask --test lint_command
+
 # Run pre-commit checks
 pre:
     .githooks/pre-commit
@@ -83,6 +89,7 @@ ci-supported:
     # production panic-family debt without spending the full proof budget.
     cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling
     ./scripts/ci-supported.sh
+    just check-dev-tools
     @if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then bash scripts/check-proof-receipt-targets.sh; fi
 
 # List the stable product checks without building or running them
