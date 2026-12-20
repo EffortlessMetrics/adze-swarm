@@ -215,7 +215,7 @@ impl Parsed {
     }
 }
 
-fn tokenize(command: &str) -> Vec<String> {
+pub(crate) fn tokenize(command: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -528,7 +528,7 @@ fn is_library_kind(kind: &str) -> bool {
     )
 }
 
-fn fnv_digest(path: &Path) -> Result<(String, u64), ProofError> {
+pub(crate) fn fnv_digest(path: &Path) -> Result<(String, u64), ProofError> {
     let bytes = std::fs::read(path).map_err(|e| ProofError::Io(e.to_string()))?;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in &bytes {

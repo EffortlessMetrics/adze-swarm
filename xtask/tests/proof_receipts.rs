@@ -9,6 +9,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use xtask::proof::{RAW_FILE_NAME, RECEIPT_FILE_NAME, STABLE_CANARY_COMMAND, run_command};
 
+#[path = "support/package_wide_receipts.rs"]
+mod package_wide;
+
 fn fixture() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {

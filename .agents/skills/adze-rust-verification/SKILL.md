@@ -31,6 +31,7 @@ at a time and use the answer to choose the next check. The
    preserve the first failure, command, actual counts, ignored cases, exit
    and repaired revision. If Cargo ran zero tests, inspect the executable's
    [feature and ignore conditions](../../../docs/reference/verification.md#check-the-selected-tests).
+   For a package-wide support command, [select its group and check its logs](../../../docs/reference/verification.md#run-package-wide-support-checks).
    If two suites have equal counts, check that they ran different tests.
    A noisy timing result needs its workload and repetition history. Do not
    convert repeated attempts into extra tests.
