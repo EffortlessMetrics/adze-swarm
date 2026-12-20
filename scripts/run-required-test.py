@@ -109,7 +109,8 @@ class TestEvidence:
         if self.suite:
             # Match complete passes first. Rust paths like result::case
             # begin with the same bytes as a libtest summary.
-            if match := re.fullmatch(r"test (\S+) \.\.\. ok", text):
+            # A should_panic annotation does not change the compiled name.
+            if match := re.fullmatch(r"test (\S+)(?: - should panic)? \.\.\. ok", text):
                 self.record_pass(match[1], terminated)
                 return
             if match := re.fullmatch(r"running ([0-9]+) tests?", text):

@@ -310,6 +310,20 @@ class NamedSuiteControls(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stdout)
                 self.assertIn(raw, result.stdout)
 
+    def test_should_panic_uses_the_bare_name_only_once_and_requires_success(self) -> None:
+        suite = "doctor-report"
+        names = self.suites[suite]
+        annotated = self.output([*names, "extra"]).replace(b" ... ok", b" - should panic ... ok")
+        self.assertEqual(0, synthetic(annotated, suite=suite).returncode)
+        for broken in (
+            annotated.replace(b" - should panic", b" - panic", 1),
+            annotated.replace(b" ... ok", b" ... FAILED", 1),
+            annotated.replace(b" ... ok", b" ... ignored", 1),
+            self.output([*names, names[0]]).replace(b" ... ok", b" - should panic ... ok", 1),
+        ):
+            result = synthetic(broken, suite=suite)
+            self.assertEqual(1, result.returncode, result.stdout)
+
     def test_rust_identifiers_are_not_libtest_summary_lines(self) -> None:
         suite = "doctor-report"
         extra = ["result", "result_includes_selected_package", "result::summary_keeps_status",
