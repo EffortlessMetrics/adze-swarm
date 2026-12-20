@@ -84,3 +84,36 @@ fn test_python_decimal_and_line_ending_forms() {
         );
     }
 }
+
+#[test]
+fn test_python_constant_keywords_and_longer_identifiers() {
+    adze_python::register_scanner();
+    for (word, kind) in [
+        ("True", "TrueLiteral"),
+        ("False", "FalseLiteral"),
+        ("None", "NoneLiteral"),
+        ("Trueish", "Identifier"),
+        ("False_2", "Identifier"),
+        ("None日本語", "Identifier"),
+        ("true", "Identifier"),
+    ] {
+        let source = format!("x = {word}\n");
+        let root = adze_python::parse(&source).unwrap_or_else(|e| panic!("{word}: {e}"));
+        let mut pending = vec![&root];
+        let mut kinds = Vec::new();
+        while let Some(node) = pending.pop() {
+            if matches!(
+                node.kind(),
+                "TrueLiteral" | "FalseLiteral" | "NoneLiteral" | "Identifier"
+            ) {
+                kinds.push((node.kind(), node.start_byte()..node.end_byte()));
+            }
+            pending.extend(node.children().iter().rev());
+        }
+        assert_eq!(
+            kinds,
+            [("Identifier", 0..1), (kind, 4..4 + word.len())],
+            "{source:?}"
+        );
+    }
+}
