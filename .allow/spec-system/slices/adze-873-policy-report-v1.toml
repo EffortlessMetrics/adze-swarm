@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.873.policy-report.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0001#production-dependency-closure"
+change_class = "behavior_change"
+claim_boundary = "Report failures while gathering the production ledger and related policy evidence. Keep findings advisory. An unsuccessful component cannot supply a section from an earlier run."
+non_goals = ["No change to production package selection, policy decisions, panic ceilings, CI routing, dependency closure or release qualification."]
+return_conditions = ["Recheck advisory findings, invalid or missing ledgers, partial reports and output failures if the report command or any component changes."]
+owned_seams = ["xtask/src/policy/report.rs", "xtask/tests/policy_report.rs"]
+shared_seams = ["justfile", "CONTRIBUTING.md", "docs/status/KNOWN_RED.md"]
+forbidden_seams = [".github/workflows", "policy", "xtask/src/policy/file_policy.rs", "xtask/src/policy/lint_policy.rs", "xtask/src/policy/no_panic.rs", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
