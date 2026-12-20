@@ -1,73 +1,57 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Shared by pre-commit and pre-push. Scan names only. Cargo's --no-run
+# output cannot tell us which tests are connected or executed.
 set -euo pipefail
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+# Preserve a root ending in a newline across command substitution.
+if ! root=$(git rev-parse --show-toplevel && printf x); then
+    echo "Cannot check disabled test files outside a Git working tree." >&2
+    exit 2
+fi
+root=${root%$'\nx'}
 
-echo "=== Test Connectivity Check ==="
-echo
+# Both producers use NUL delimiters. Quote each path before storing the
+# printable list in a shell variable, including names with newlines.
+print_paths() {
+    local path
+    while IFS= read -r -d '' path; do
+        printf '  %q\n' "${path#./}"
+    done
+}
 
-# Check for disabled test files
-echo "Checking for disabled test files..."
-DISABLED_FILES=$(find . -name "*.rs.disabled" -type f 2>/dev/null || true)
-if [ -n "$DISABLED_FILES" ]; then
-    echo -e "${RED}ERROR: Found disabled test files:${NC}"
-    echo "$DISABLED_FILES"
-    echo -e "${YELLOW}Action: Re-enable by removing .disabled suffix or use #[ignore] attribute${NC}"
-    echo
+# Respect the calling hook's index, including partial commits. A path can
+# still be staged after the author renames or deletes the working copy.
+# Keep Git in the caller's directory so relative GIT_INDEX_FILE paths
+# retain their meaning. Use a root-anchored glob even for literal callers.
+if ! staged=$(
+    unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+    git ls-files --cached --full-name -z -- ':(top,glob)**/*.rs.disabled' | print_paths
+); then
+    echo "Could not read the Git index. Check the repository and retry." >&2
+    exit 2
 fi
 
-# Count tests per crate and feature set
-echo "Test counts per crate:"
-echo
-
-for crate in runtime glr-core tablegen tools/ts-bridge ir common macro tool example; do
-    if [ -d "$crate" ]; then
-        crate_name=$(basename "$crate")
-        if [ "$crate" = "tools/ts-bridge" ]; then
-            crate_name="ts-bridge"
-        else
-            crate_name="adze-$crate_name"
-        fi
-        
-        echo "  $crate_name:"
-        
-        # Default features
-        count=$(cargo test -p "$crate_name" --no-run 2>&1 | grep -c "Running.*test" 2>/dev/null || echo "0")
-        count=$(printf "%s" "$count" | tr -d '\n\r' | sed 's/[[:space:]]*$//')
-        echo "    default features: $count tests"
-        
-        # With test-helpers if applicable
-        if cargo metadata --format-version 1 2>/dev/null | jq -r ".packages[] | select(.name == \"$crate_name\") | .features | keys[]" | grep -q "test-helpers"; then
-            count=$(cargo test -p "$crate_name" --features test-helpers --no-run 2>&1 | grep -c "Running.*test" 2>/dev/null || echo "0")
-            count=$(printf "%s" "$count" | tr -d '\n\r' | sed 's/[[:space:]]*$//')
-            echo "    with test-helpers: $count tests"
-        fi
-        
-        # Check for #[ignore] tests
-        ignored=$(rg "#\[ignore\]" "$crate" --glob "*.rs" 2>/dev/null | wc -l || echo "0")
-        ignored=$(printf "%s" "$ignored" | tr -d '\n\r' | sed 's/[[:space:]]*$//')
-        if [ "$ignored" -gt "0" ]; then
-            echo -e "    ${YELLOW}ignored tests: $ignored${NC}"
-        fi
-    fi
-done
-
-echo
-echo "Checking for potentially orphaned test modules..."
-ORPHANS=$(rg "^mod.*test.*;" --glob "*.rs" -n 2>/dev/null | grep -v "^tests/" | grep -v "#\[cfg\(test\)\]" || true)
-if [ -n "$ORPHANS" ]; then
-    echo -e "${YELLOW}Warning: Potential orphaned test modules:${NC}"
-    echo "$ORPHANS"
+# Include ignored and untracked sources. Skip Git metadata, and do not
+# follow links to other directories. A failed traversal is not a clean scan.
+if ! present=$(cd "$root" && find . -name .git -prune -o \
+    -name '*.rs.disabled' \( -type f -o -type l \) -print0 | print_paths); then
+    echo "Could not finish scanning the working tree. Check the paths above." >&2
+    exit 2
 fi
 
-echo
-echo "=== Summary ==="
-if [ -n "$DISABLED_FILES" ]; then
-    echo -e "${RED}✗ Found disabled test files that need attention${NC}"
+if [[ -n $staged || -n $present ]]; then
+    {
+        echo "Found disabled Rust test files:"
+        if [[ -n $staged ]]; then
+            printf 'Git index:\n%s\n' "$staged"
+        fi
+        if [[ -n $present ]]; then
+            printf 'Working tree:\n%s\n' "$present"
+        fi
+        echo 'Restore the .rs name and stage the rename. For a temporary exclusion,'
+        echo 'keep the test discoverable with #[ignore = "reason"] and document why.'
+    } >&2
     exit 1
-else
-    echo -e "${GREEN}✓ No disabled test files found${NC}"
 fi
+
+echo "No disabled test files in the Git index or working tree. No tests were run."

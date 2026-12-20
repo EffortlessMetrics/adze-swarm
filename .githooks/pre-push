@@ -48,6 +48,10 @@ has_c2rust_feature() {
 echo -e "${GREEN}[pre-push]${NC} Running comprehensive checks before push..."
 echo -e "${BLUE}→${NC} Using robust pre-push hook from .githooks/"
 
+# Fail before formatting or compiling, even on a first push with no upstream.
+echo -e "${YELLOW}→${NC} Checking for disabled Rust test files..."
+bash scripts/check-test-connectivity.sh
+
 # Check jq availability early
 check_jq
 
@@ -151,17 +155,7 @@ if ! "${goto_cmd[@]}"; then
 fi
 echo -e "${GREEN}✓${NC} GOTO indexing patterns verified"
 
-# Step 6: Run test connectivity check
-if [ -f scripts/check-test-connectivity.sh ]; then
-    echo -e "${YELLOW}→${NC} Verifying test connectivity..."
-    if ! scripts/check-test-connectivity.sh; then
-        echo -e "${RED}✖ Test connectivity check failed${NC}"
-        exit 1
-    fi
-    echo -e "${GREEN}✓${NC} Test connectivity verified"
-fi
-
-# Step 7: Run core tests to ensure basic functionality
+# Step 6: Run core tests to ensure basic functionality
 echo -e "${YELLOW}→${NC} Running core test suite..."
 if ! cargo test -p adze-glr-core -p adze-ir -p adze-tablegen --lib; then
     echo -e "${RED}✖ Core tests failed${NC}"
@@ -172,7 +166,7 @@ if ! cargo test -p adze-glr-core -p adze-ir -p adze-tablegen --lib; then
 fi
 echo -e "${GREEN}✓${NC} Core tests passed"
 
-# Step 8: Optional comprehensive test run (can be enabled with environment variable)
+# Step 7: Optional comprehensive test run (can be enabled with environment variable)
 if [ "${RUN_FULL_TESTS:-0}" = "1" ]; then
     echo -e "${YELLOW}→${NC} Running full test suite (RUN_FULL_TESTS=1)..."
     if ! cargo test --workspace; then
@@ -185,7 +179,7 @@ if [ "${RUN_FULL_TESTS:-0}" = "1" ]; then
     echo -e "${GREEN}✓${NC} Full test suite passed"
 fi
 
-# Step 9: Check for breaking changes in public API (if applicable)
+# Step 8: Check for breaking changes in public API (if applicable)
 if [ -f scripts/check-breaking-changes.sh ]; then
     echo -e "${YELLOW}→${NC} Checking for breaking changes..."
     if ! scripts/check-breaking-changes.sh; then
@@ -196,7 +190,7 @@ if [ -f scripts/check-breaking-changes.sh ]; then
     fi
 fi
 
-# Step 10: Validate commit messages for the commits being pushed
+# Step 9: Validate commit messages for the commits being pushed
 echo -e "${YELLOW}→${NC} Validating commit messages..."
 INVALID_COMMITS=0
 while IFS= read -r commit; do

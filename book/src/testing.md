@@ -135,11 +135,14 @@ cargo test --locked -p adze-bdd-governance-core --lib grid::tests::progress_summ
 
 ## Test connectivity safeguards
 
-`bash scripts/check-test-connectivity.sh` looks for disabled files and
-potentially orphaned modules. Its build inventory cannot establish how many
-tests executed. Follow up by running the intended test and
-reading the result. A passing command with zero tests can mean the filter
-missed or the feature was disabled.
+Run `bash scripts/check-test-connectivity.sh` to find files ending in
+`.rs.disabled` in the Git index and the working tree. If a renamed file
+still appears under `Git index`, check `git diff --cached --name-status`
+and stage the rename.
+
+This scan never runs Cargo. For example, a file named `tests/cases.rs`
+can still contain a disabled or ignored case. Run the intended target
+with its required features and check the named result and pass count.
 
 ## Further reading
 
