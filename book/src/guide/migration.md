@@ -21,7 +21,7 @@ with the [supported operations](https://github.com/EffortlessMetrics/adze-swarm/
 | --- | --- |
 | Runtime dependency `rust-sitter` | `adze` |
 | Build dependency `rust-sitter-tool` | `adze-tool` |
-| Rust paths beginning with `rust_sitter::` | Grammar attributes re-exported through `adze::` |
+| Grammar attributes and runtime imports under `rust_sitter::` | Corresponding exports under `adze::` |
 | Build tool path `rust_sitter_tool::` | `adze_tool::` |
 
 ## Step-by-step migration checklist
@@ -52,6 +52,10 @@ Search the source and tests for `rust_sitter`. Update the grammar module,
 the language root, leaf rules, extras and precedence attributes. Keep
 your own grammar name and Rust types. For example, change
 `#[rust_sitter::language]` to `#[adze::language]`.
+
+Update runtime imports too. If a field uses `Spanned<T>`, replace
+`use rust_sitter::Spanned;` with `use adze::Spanned;`. Check imports in
+tests and examples before removing the old dependency.
 
 Review numeric conversions while you edit. A token can match the grammar
 and still be too large for its target type. For an `i32` variant, use the
