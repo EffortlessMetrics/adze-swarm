@@ -182,8 +182,9 @@ def blocks(path):
     kind = None
     lines = []
     for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
-        if line.lstrip().startswith(("```", "~~~")):
-            fence = line.strip()
+        # A fence inside a quote or list is still copyable on GitHub.
+        if "```" in line or "~~~" in line:
+            fence = line.rstrip()
             if kind is None and fence in ("```bash", "```text", "```rust"):
                 kind = fence[3:]
             elif kind and fence == "```":
@@ -191,7 +192,7 @@ def blocks(path):
                 kind, lines = None, []
             else:
                 raise ValueError(f"{path.name}: unsupported fence {fence!r}")
-        elif kind != "bash" and line.lstrip().startswith("cargo "):
+        elif kind != "bash" and re.search(r"\bcargo\s+\S", line):
             raise ValueError(f"{path.name}: put Cargo commands in a bash fence")
         elif kind:
             lines.append(line)

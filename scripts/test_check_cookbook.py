@@ -95,7 +95,7 @@ class CookbookTests(unittest.TestCase):
             ("GUIDE", "2 matches\n", "0 matches\n"),
             ("GUIDE", "cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example config\n", ""),
             ("GUIDE", "cargo run", "cargo run ; echo unchecked\ncargo run"),
-            ("GUIDE", '"'+CB["INVALID"]+'"', CB["INVALID"].replace(" ", r"\ ")),
+            ("GUIDE", f'"{CB["INVALID"]}"', CB["INVALID"].replace(" ", r"\ ")),
             ("GUIDE", "## Proof", "~~~bash\ncargo test --no-run\n~~~\n## Proof"),
             ("GUIDE", "## Proof", "```sh\ncargo test --no-run\n```\n## Proof"),
             ("GUIDE", "## Proof", "```bash \ncargo test --no-run\n```\n## Proof"),
@@ -109,6 +109,19 @@ class CookbookTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, path.name):
                     main()
                 child.assert_not_called()
+
+    def test_cargo_examples_cannot_hide_in_callouts_or_indented_blocks(self):
+        path = self.root / "nested.md"
+        guide = CB["GUIDE"].read_text(encoding="utf-8")
+        for extra in (
+            "> [!TIP]\n> ```bash\n> cargo run --example unchecked\n> ```",
+            "- ```bash\n  cargo test --no-run\n  ```",
+            "    cargo\trun --example unchecked",
+            "    $ cargo test --no-run",
+        ):
+            path.write_text(f"{guide}\n{extra}\n", encoding="utf-8")
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, path.name):
+                CB["check_guide"](path, CB["SUITES"], CB["EXAMPLES"])
 
     def test_outputs_belong_to_their_own_commands(self):
         guide = CB["GUIDE"].read_text(encoding="utf-8")
