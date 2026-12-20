@@ -208,10 +208,16 @@ adze parse grammar.rs input.txt --output dot
 adze parse grammar.rs input.txt --output document-json
 ```
 
-On success, the command writes the requested representation to stdout and exits
-zero. That reports command completion, not an error-free parse: a document can
-contain recovery diagnostics or extraction errors. Inspect its canonical outcome
-and diagnostics rather than inferring clean parsing from the exit code alone.
+When `adze parse` exits zero, it has written the requested representation to
+stdout. Check `metadata.outcome` and `diagnostics` in `document-json` to
+distinguish complete syntax from recovered or failed syntax.
+
+**Typed conversion is a separate step.** For example, `65536` matches
+`[0-9]+`. A document can report `complete` with no diagnostics even though
+converting the digits to `u16` fails. To check typed values, call
+`grammar::parse(source)` or extract the root with `document.ast::<Root>()`
+using your grammar's root type. Handle the returned errors in either case.
+
 Use `adze check` to validate a grammar or `adze build` to generate parsers for a
 Rust application.
 
@@ -367,9 +373,9 @@ remain tracked in
 
 Completed successful runner output must be valid UTF-8 and one JSON payload
 with the requested existing schema and required serializer fields. A nonzero
-child exit remains an error even if stdout looks valid. These checks prevent
-malformed output from being rendered as a plausible result; they do not
-establish that a document is free of syntax or extraction diagnostics.
+child exit remains an error even if stdout looks valid. These checks validate
+the response format. Check the document's diagnostics for syntax problems
+and run typed extraction to validate the values.
 
 ## Environment Variables
 

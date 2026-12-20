@@ -1,0 +1,190 @@
+"""A real policy consumer and the shared grammar repair contract, entirely offline."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tomllib
+
+FIXTURES = Path(__file__).resolve().parent
+SAMPLE = FIXTURES.parents[2] / "samples/config-dsl"
+PHASES = ("config-edit-baseline", "config-edit-extension", "config-edit-break", "config-edit-repair")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def check_typed(case, stdout, stderr):
+    if case == "valid":
+        expected = b"retries=3\ntargets=api,worker\ntimeout_seconds=30\n"
+        require(stdout.replace(b"\r\n", b"\n") == expected and not stderr, "wrong policy values")
+    else:
+        diagnostic = (b"leaf conversion failed: number too large to fit in target type at 1:11 (bytes 10..15)\n"
+                      b"retries = 65536;\n          ^^^^^\n")
+        require(case == "overflow" and not stdout and stderr.replace(b"\r\n", b"\n") == diagnostic,
+                "expected only the u16 conversion diagnostic at bytes 10..15")
+
+
+def check_document(source, stdout):
+    """Validate the selected Policy and real numeric leaves, including overflow."""
+    doc = json.loads(stdout)
+    root = doc["tree"]["root"]
+    count = doc["metadata"]["error_count"]
+    length = doc["source"]["byte_len"]
+    require(doc["schema"] == "adze.document.v1" and doc["language"]["name"] == "retry_config"
+            and doc["metadata"]["outcome"] == "complete" and type(count) is int and count == 0
+            and doc["diagnostics"] == [] and type(length) is int and length == len(source),
+            "expected a clean, complete policy document")
+    number, name = "_/[0-9]+/", "_/[a-zA-Z_][a-zA-Z0-9_]*/"
+
+    def point(offset):
+        prefix = source[:offset]
+        return {"row": prefix.count(b"\n"), "column": len(prefix.rsplit(b"\n", 1)[-1])}
+
+    def visit(node, cursor):
+        kind, flags, span = node["kind"], node["flags"], node["range"]
+        start, end = span["start_byte"], span["end_byte"]
+        require(type(start) is int and type(end) is int and start == cursor <= end <= length
+                and span["start_point"] == point(start) and span["end_point"] == point(end),
+                "unexpected byte range or point in policy document")
+        require(kind == node["grammar_kind"] and all(flags[k] is False for k in
+                ("error", "missing", "has_error")), "unexpected error or grammar symbol")
+        children = node["children"]
+        if flags["terminal"] is True:
+            token = source[start:end].decode()
+            require(not children and token and node["text"] == token, "wrong policy token")
+            if token.isspace() or token.startswith("#"):
+                expected = r"_/[ \t\r\n]+/" if token.isspace() else r"_/#[^\r\n]*/"
+                require(flags["extra"] is True and kind == expected, "wrong comment or whitespace")
+                return [], end
+            if re.fullmatch("[0-9]+", token):
+                expected = number
+            elif token in ("api", "worker"):
+                expected = name
+            else:
+                expected = token
+            require(flags["extra"] is False and kind == expected, "wrong terminal in policy")
+            return [kind], end
+
+        require(flags["terminal"] is False and flags["extra"] is False, "wrong policy node flags")
+        content = []
+        for child in children:
+            parts, cursor = visit(child["node"], cursor)
+            content.extend(parts)
+        require(cursor == end, "children do not cover their parent")
+        # Auxiliary sequence/repeat names contain implementation-specific IDs.
+        if re.fullmatch(r"_(?:seq|repeat|choice)_aux_[0-9]+", kind):
+            return content, end
+        return [(kind, content)], end
+
+    shape, end = visit(root, 0)
+    targets = [name, ",", name] if b"worker" in source else [name]
+    fields = ["retries", "=", number, ";", "targets", "=", "[",
+              ("Policy_targets_vec_contents", targets), "]", ";"]
+    if b"timeout" in source:
+        fields.append(("Timeout", ["timeout", "=", number, ";"]))
+    require(shape == [("source_file", [("Policy", fields)])] and end == length,
+            "expected the selected retry policy with all fields and numeric tokens")
+
+
+def exercise(out, binary, version, command, files, check_lock):
+    """Keep the existing command recorder, offline source, target and sentinels."""
+    base = out / "config"
+    sample = base / "sample"
+    edit = base / "edit"
+    snapshots = {}
+
+    def remember(path):
+        data = path.read_bytes()
+        files[path] = data
+        snapshots[path.relative_to(base).as_posix()] = hashlib.sha256(data).hexdigest()
+
+    def save(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        files[path] = data
+        snapshots[path.relative_to(base).as_posix()] = hashlib.sha256(data).hexdigest()
+
+    def prepare(project, label):
+        command(label + "-lock", ["cargo", "generate-lockfile", "--offline"], cwd=project)
+        lock = project / "Cargo.lock"
+        remember(lock)
+        metadata, _ = command(label + "-metadata",
+                              ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
+                              cwd=project)
+        check_lock(project, json.loads(metadata))
+
+    # Keep the actual application, including its CLI and diagnostics. Only
+    # replace the two local Adze paths with exact package requirements.
+    manifest = (SAMPLE / "Cargo.toml").read_text("utf-8")
+    for path in ("../../runtime", "../../tool"):
+        anchor = f'path = "{path}"'
+        require(manifest.count(anchor) == 1, f"unexpected sample dependency: {path}")
+        manifest = manifest.replace(anchor, f'version = "={version}"')
+    parsed = tomllib.loads(manifest)
+    require(parsed["dependencies"]["adze"] == {"version": "=" + version, "default-features": False}
+            and parsed["build-dependencies"]["adze-tool"] == {"version": "=" + version},
+            "expected the version-only policy sample")
+    save(sample / "Cargo.toml", manifest.encode())
+    for relative in ("src/lib.rs", "src/main.rs", "src/diagnostics.rs", "build.rs",
+                     "fixtures/valid.policy", "fixtures/overflow.policy"):
+        save(sample / relative, files[SAMPLE / relative])
+    prepare(sample, "sample")
+    for case in ("valid", "overflow"):
+        policy = f"fixtures/{case}.policy"
+        stdout, stderr = command("config-" + case,
+                                 ["cargo", "run", "--locked", "--offline", "--quiet", "--", policy],
+                                 cwd=sample, status=1 if case == "overflow" else 0)
+        check_typed(case, stdout, stderr)
+        document, _ = command("config-document-" + case,
+                              [str(binary), "parse", "src/lib.rs", policy, "--output", "document-json"],
+                              cwd=sample)
+        check_document(files[sample / policy], document)
+
+    # The source test's package identity is part of its negative oracle.
+    # Use a second small project so no source or expected error needs rewriting.
+    save(edit / "Cargo.toml", f"""[package]
+name = "edit-debug-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+adze = {{ version = "={version}", default-features = false }}
+
+[build-dependencies]
+adze-tool = "={version}"
+
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
+""".encode())
+    save(edit / "src/lib.rs", files[sample / "src/lib.rs"])
+    save(edit / "build.rs", files[sample / "build.rs"])
+    save(edit / "preserve-me.txt", b"unrelated user file\n")
+    prepare(edit, "edit")
+
+    helper = out / ("config-fixture.exe" if os.name == "nt" else "config-fixture")
+    command("config-fixture-build", ["rustc", "--edition=2024", str(FIXTURES / "config-edit.rs"),
+                                     "-o", str(helper)], cwd=out)
+    plan, _ = command("config-fixture-prepare", [str(helper), "prepare"], cwd=out)
+    steps = [line.split("\t") for line in plan.decode().splitlines()]
+    require(tuple(step[0] for step in steps) == PHASES, "wrong edit sequence")
+    statuses = []
+    for label, *args in steps:
+        phase = base / "plan" / label
+        for filename, dest in [("grammar.rs", "src/lib.rs"), ("oracle.rs", "tests/journey_contract.rs")]:
+            source = phase / filename
+            remember(source)
+            save(edit / dest, files[source])
+        require(args[:5] == ["test", "--color", "never", "--locked", "--offline"],
+                "expected a locked offline grammar test")
+        command(label, ["cargo", *args], status=101 if label == "config-edit-break" else 0, cwd=edit)
+        statuses.append(str(json.loads((out / label / "command.json").read_bytes())["status"]))
+    command("config-fixture-audit", [str(helper), "audit", *statuses], cwd=out)
+    return snapshots
