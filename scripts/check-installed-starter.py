@@ -144,6 +144,14 @@ def check_qualification(base, report, archive, version):
             and all(p["derived"] is True for p in predicates), "missing or failed release predicate")
 
 
+def install_artifact(base, entries, name):
+    data = evidence_file(base, "adze-release-evidence/" + name).read_bytes()
+    entry = {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    require([item for item in entries if item["path"] == name] == [entry],
+            f"{name} differs from retained install provenance")
+    return data
+
+
 def check_install(base, report, archive, build, target, version):
     observation = archive["installed_image_observation"]
     require((observation["requested_package"], observation["requested_version"]) == ("adze-cli", version)
@@ -155,12 +163,16 @@ def check_install(base, report, archive, build, target, version):
             "registry receipt and archive inventory disagree")
     # The CLI and the starter have different dependency sets. The install
     # lock identifies exactly which archives must be in the compiler record.
-    lock = json.loads(evidence_file(base, "adze-release-evidence/install-lock/verified.json").read_bytes())
-    require((lock["root"], lock["version"]) == ("adze-cli", version)
+    lock = json.loads(install_artifact(base, archive["install_lock_artifacts"], "install-lock/verified.json"))
+    registry = archive["verified_install_index"]
+    require((lock["root"], lock["version"], lock["registry"]) == ("adze-cli", version, registry)
+            and build["installed_package"] == f"adze-cli {version} ({registry})"
             and lock["source"] == build["source"]
             and lock["locked_metadata_sha256"] == build["locked_metadata_sha256"],
             "CLI build differs from the selected installation lock")
-    expected = {**lock["dependency_checksums"], "adze-cli": lock["external_root_archive_sha256"]}
+    dependencies = lock["dependency_checksums"]
+    require(dependencies and "adze-cli" not in dependencies, "expected the CLI's locked dependencies")
+    expected = {**dependencies, "adze-cli": lock["external_root_archive_sha256"]}
     checksums = {name: checksum for name, selected, checksum in served if selected == version}
     require(len(checksums) == len(served) and build["verified_package_archives"] == expected
             and all(checksums.get(name) == sha for name, sha in expected.items()),
@@ -176,25 +188,25 @@ def retained_cli(base, candidate, tree, version, target):
     require(report["package_first_qualified"] is True and report["source_commit"] == candidate
             and report["version"] == version and report["target"] == target,
             "expected a qualified receipt for the selected commit, version and host")
-    record = evidence_file(base, "adze-release-evidence/install/verified-build.json").read_bytes()
+    provenance = evidence_file(base, "adze-release-evidence/archive-provenance.json").read_bytes()
+    archive = json.loads(provenance)
+    check_qualification(base, report, archive, version)
+    origin = archive["source"]
+    require((origin["commit"], origin["tree"]) == (candidate, tree)
+            and origin["clean_tracked_and_untracked"] is True, "expected the clean selected source")
+    artifacts = archive["install_build_artifacts"]
+    record = install_artifact(base, artifacts, "install/verified-build.json")
     build = json.loads(record)
     source = build["source"]
     require((source["source_commit"], source["source_tree"], source["selected_version"])
             == (candidate, tree, version), "installed CLI belongs to a different source")
-    image = evidence_file(base, "adze-release-evidence/install/compiler-image.bin").read_bytes()
+    image = install_artifact(base, artifacts, "install/compiler-image.bin")
     digest = hashlib.sha256(image).hexdigest()
     installed, retained = build["installed"], build["retained"]
     require(image and retained["path"] == "install/compiler-image.bin"
             and installed["size_bytes"] == retained["bytes"] == len(image)
             and installed["sha256"] == retained["sha256"] == digest, "installed CLI bytes differ")
-    provenance = evidence_file(base, "adze-release-evidence/archive-provenance.json").read_bytes()
-    archive = json.loads(provenance)
-    check_qualification(base, report, archive, version)
     check_install(base, report, archive, build, target, version)
-    for name, data in [("install/verified-build.json", record), ("install/compiler-image.bin", image)]:
-        entry = {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-        require([item for item in archive["install_build_artifacts"] if item["path"] == name] == [entry],
-                f"{name} differs from retained install provenance")
     return image, {"receipt_sha256": hashlib.sha256(raw).hexdigest(),
                    "archive_provenance_sha256": hashlib.sha256(provenance).hexdigest(),
                    "verified_build_sha256": hashlib.sha256(record).hexdigest(),

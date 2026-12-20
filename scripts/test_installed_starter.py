@@ -264,12 +264,14 @@ class StarterTests(unittest.TestCase):
             report = {"source_commit": candidate, "version": version, "target": target,
                       "crates": [{"name": k, "version": version, "checksum": v} for k, v in served.items()],
                       "package_first_qualified": True, "qualification": qualification}
-            lock = {"source": source, "root": "adze-cli", "version": version,
+            registry = "sparse+http://127.0.0.1:1234/verified/index/"
+            lock = {"source": source, "root": "adze-cli", "version": version, "registry": registry,
                     "external_root_archive_sha256": served["adze-cli"],
                     "dependency_checksums": {"adze-tool": served["adze-tool"]},
                     "locked_metadata_sha256": "f" * 64}
             build = {
                 "source": source, "tracking": {"target": target},
+                "installed_package": f"adze-cli {version} ({registry})",
                 "verified_package_archives": {k: served[k] for k in ("adze-cli", "adze-tool")},
                 "locked_metadata_sha256": lock["locked_metadata_sha256"],
                 "installed": {"size_bytes": len(data), "sha256": digest},
@@ -281,6 +283,8 @@ class StarterTests(unittest.TestCase):
                 "archives": [{"name": k, "version": version, "served": {"sha256": v}}
                              for k, v in served.items()],
                 "installed_image_observation": observation, "qualification": qualification,
+                "source": {"commit": candidate, "tree": tree, "clean_tracked_and_untracked": True},
+                "verified_install_index": registry,
                 "package_first_qualified": True, "harness_status": "completed_qualified",
                 "stage": "qualification", "archive_preparation_complete": True, "error": None,
             }
@@ -288,20 +292,22 @@ class StarterTests(unittest.TestCase):
             def read():
                 return proof["retained_cli"](base, candidate, tree, version, target)
 
+            def write_record(name, value):
+                raw = json.dumps(value).encode()
+                (evidence / name).write_bytes(raw)
+                return {"path": name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
             def write():
                 image.write_bytes(data)
                 raw = json.dumps(report).encode()
                 (base / "receipt.json").write_bytes(raw)
                 (evidence / "journey-observations.json").write_bytes(raw)
                 (evidence / "qualification.json").write_text(json.dumps(qualification), "utf-8")
-                (evidence / "install-lock/verified.json").write_text(json.dumps(lock), "utf-8")
-                record = json.dumps(build).encode()
-                (install / "verified-build.json").write_bytes(record)
-                inventory["install_build_artifacts"] = [build["retained"], {
-                    "path": "install/verified-build.json", "bytes": len(record),
-                    "sha256": hashlib.sha256(record).hexdigest(),
-                }]
-                (evidence / "archive-provenance.json").write_text(json.dumps(inventory), "utf-8")
+                inventory["install_lock_artifacts"] = [write_record("install-lock/verified.json", lock)]
+                inventory["install_build_artifacts"] = [
+                    build["retained"], write_record("install/verified-build.json", build),
+                ]
+                write_record("archive-provenance.json", inventory)
 
             write()
             self.assertEqual(data, read()[0])
@@ -319,6 +325,12 @@ class StarterTests(unittest.TestCase):
                 (build["tracking"], "target", "x86_64-pc-windows-msvc"),
                 (build["verified_package_archives"], "adze-cli", "f" * 64),
                 (build, "verified_package_archives", {"adze-cli": served["adze-cli"]}),
+                (inventory["source"], "clean_tracked_and_untracked", False),
+                (inventory["source"], "commit", "f" * 40), (inventory["source"], "tree", "e" * 40),
+                (inventory, "verified_install_index", "another-index"),
+                (build, "installed_package", f"adze-cli 0.9.0 ({registry})"),
+                (build, "installed_package", f"adze-cli {version} (another-index)"),
+                (lock, "registry", "another-index"),
                 (lock, "locked_metadata_sha256", "0" * 64),
                 (lock, "dependency_checksums", {}), (lock, "root", "adze-tool"),
                 (build["source"], "source_tree", "c" * 40), (build["installed"], "sha256", "f" * 64),
@@ -334,11 +346,26 @@ class StarterTests(unittest.TestCase):
                 file.write_bytes(b"{}")
                 with self.subTest(file=file), self.assertRaises(ValueError):
                     read()
+            for path in ("install-lock/verified.json", "install/verified-build.json"):
+                write()
+                with (evidence / path).open("ab") as record:
+                    record.write(b" ")
+                with self.subTest(changed=path), self.assertRaises(ValueError):
+                    read()
+            for copies in (0, 2):
+                write()
+                inventory["install_lock_artifacts"] *= copies
+                write_record("archive-provenance.json", inventory)
+                with self.subTest(copies=copies), self.assertRaises(ValueError):
+                    read()
+            # Even matching empty lists cannot describe this CLI installation.
+            previous = lock["dependency_checksums"], build["verified_package_archives"]
+            lock["dependency_checksums"] = {}
+            build["verified_package_archives"] = {"adze-cli": served["adze-cli"]}
             write()
-            with (install / "verified-build.json").open("ab") as record:
-                record.write(b" ")
-            with self.assertRaises(ValueError):
+            with self.subTest(omitted_dependencies=True), self.assertRaises(ValueError):
                 read()
+            lock["dependency_checksums"], build["verified_package_archives"] = previous
             write()
             image.write_bytes(b"X" + data[1:])
             altered = {**build, "retained": {**build["retained"], "sha256": proof["fingerprint"](image)}}
