@@ -36,10 +36,16 @@ WebAssembly. The server exposes only the demo directory on the loopback
 interface. Stop it with Ctrl+C.
 
 The script runs a locked release build and writes the web bindings to
-`wasm-demo/pkg/`. You can call it from another directory. The script sets
+`wasm-demo/pkg/`. You can call it from another directory using the checkout path.
+Run the script directly, without symlinking the script or its directory. The script sets
 `RUSTUP_AUTO_INSTALL=0` so recent rustup versions fail if the pinned compiler
 is missing. Install that compiler first. Cargo may fetch locked dependencies.
 Rebuild after changing Rust or the grammar, then reload the page.
+Each build clears only the generated `adze_wasm_demo.js` and
+`adze_wasm_demo_bg.wasm` files in `pkg/`. If a rebuild fails while a server is
+running, reload to see the setup instructions. An already open page keeps its
+loaded parser until you reload it.
+
 If the page says it cannot load WebAssembly, check the build finished and
 that the server can read both generated files in `pkg/`.
 

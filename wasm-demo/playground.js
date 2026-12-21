@@ -158,8 +158,13 @@ function replace(input) {
 
 async function start() {
   try {
-    const wasm = await import("./pkg/adze_wasm_demo.js");
-    await wasm.default();
+    // A local HTTP server can reuse cached bindings even after a failed rebuild.
+    // Request both generated files afresh on each page load.
+    const load = Date.now();
+    const wasm = await import(`./pkg/adze_wasm_demo.js?load=${load}`);
+    await wasm.default({
+      module_or_path: new URL(`./pkg/adze_wasm_demo_bg.wasm?load=${load}`, import.meta.url),
+    });
     parseDocument = wasm.parse_arithmetic_document;
     if (typeof parseDocument !== "function") throw new Error("Rebuild the demo.");
   } catch {
