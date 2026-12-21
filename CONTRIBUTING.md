@@ -22,20 +22,55 @@ writers use separate worktrees; shared interfaces need explicit coordination.
 
 ## Prerequisites and setup
 
-- The Rust toolchain selected by `rust-toolchain.toml`, including rustfmt/clippy.
-- Git and `just`; `jq` for scripts that require it, and optionally ripgrep.
-- Tree-sitter/Clang system dependencies only for the selected bridge/backend work.
-
-Verify tools are actually available. A pinned toolchain file is not an execution
-receipt. Use the selected repository/branch, not a different checkout's code.
-
-For an existing adze-swarm clone and a new owned slice:
+From the checkout root, start with Git and a Rust installation managed by
+[rustup](https://rustup.rs/). The [toolchain file](rust-toolchain.toml)
+selects Rust 1.95.0, rustfmt and Clippy. The first invocation can download
+the toolchain. Check what this checkout actually uses.
 
 ```bash
-git fetch origin
-gh pr list --repo EffortlessMetrics/adze-swarm --state open
-git worktree add -b swarm/<task> ../adze-wt-<task> origin/main
+git status --short --branch
+rustup show active-toolchain
+rustc --version
+cargo --version
+rustfmt --version
+cargo clippy --version
 ```
+
+### Choose tools for the task
+
+| Task | What you need |
+| --- | --- |
+| Run the [first focused test](#implementation-and-proof) | Cargo and the selected toolchain. The first build may fetch dependencies and needs a native linker. |
+| Run repository recipes | [just](https://just.systems/man/en/installation.html) and Bash. Run `just --list` at the root. On Windows the [justfile](justfile) uses the default Git for Windows Bash location. |
+| Check the book or contributor tools | Make `python3` available. Python 3.10 works for [the book check](#check-the-book). Use Python 3.11 or newer for the spec ledger, which imports `tomllib`. |
+| Use the [Git hooks](.githooks/README.md) | Use `jq` and a `diff` that supports `--strip-trailing-cr`. Install ripgrep for the conflict-marker scan. |
+| Review snapshot changes | Install `cargo-insta` before running `cargo insta review`. |
+| Check the [ripr+ README badge](badges/README.md) | Install `ripr` or select a local binary with `RIPR_BIN`. |
+
+Some backends need Clang or Tree-sitter dependencies. Check the feature
+profile before installing extra tools.
+
+### Create a worktree for swarm changes
+
+In an existing `adze-swarm` clone, confirm that `origin` points to
+the swarm repository before fetching. Review the [open pull requests](https://github.com/EffortlessMetrics/adze-swarm/pulls)
+for overlapping work. Choose a unique task name for the new branch and
+sibling directory.
+
+```bash
+task=linecol-contract
+git fetch origin
+git worktree add -b "swarm/$task" "../adze-wt-$task" origin/main
+cd "../adze-wt-$task"
+git status --short --branch
+```
+
+The [checkout rules](.gitattributes) keep the shell scripts and badge
+endpoint in LF form even when Git uses CRLF for other files. If a script
+reports a missing interpreter ending in `\r`, run
+`git ls-files --eol -- .githooks/pre-commit scripts/cleanup-worktrees.sh`.
+Look for `w/lf`. A new worktree picks up the current attributes without
+overwriting existing edits.
 
 ### Git hooks
 
@@ -74,6 +109,8 @@ here if it is staged itself.
 When pre-push runs the workspace formatting check, it shows the Cargo
 diagnostic and stops on failure. See [Git hooks](.githooks/README.md)
 for the scope of each check, prerequisites and ways to reproduce failures.
+Pre-commit compares Rust source bytes even when Git hides content changes.
+Its check for file mode changes covers the differences Git reports.
 
 ### Local checks
 
@@ -112,13 +149,24 @@ values, tree facts, spans and errors; agreement between two projections alone
 can preserve a shared bug. Do not accept a snapshot merely because it is the new
 output. Invalid input must not become a plausible default value.
 
-Typical focused commands (replace the selected package/target):
+For a first pass, check how Adze locates the start of a line after a
+Windows-style newline. The [contract test](crates/linecol-core/tests/contract_lock.rs)
+checks positions on both sides of the line feed. List the tests in this
+target, then request the full name of the one you want.
 
 ```bash
-cargo test -p <crate> --test <target> -- --list
-cargo test -p <crate> --test <target> -- --nocapture
-cargo clippy -p <crate> --all-targets -- -D warnings
-cargo fmt --all --check
+cargo test --locked -p adze-linecol-core --test contract_lock -- --list
+cargo test --locked -p adze-linecol-core --test contract_lock -- --exact contract_line_starts_remain_stable_across_crlf_boundaries
+```
+
+Look for the named test followed by `... ok` and a summary with
+`1 passed` and `0 failed`. Without a match Cargo can exit successfully
+after running zero tests. To check the entire target and lint this crate,
+use the following commands.
+
+```bash
+cargo test --locked -p adze-linecol-core --test contract_lock
+cargo clippy --locked -p adze-linecol-core --all-targets -- -D warnings
 ```
 
 Use the feature profile required by that behavior. Enumerate full test IDs before
@@ -188,16 +236,17 @@ because the batch or PR list is empty. A blocked lane states its exact blocker;
 independent useful work continues. No arbitrary session percentage establishes
 product readiness.
 
-Clean only owned worktrees/cache after changes and receipts are retained. Inspect
-registrations and state before removal:
+After preserving your changes and test results, inspect the registered
+worktrees and the current checkout.
 
 ```bash
-./scripts/cleanup-worktrees.sh list
-./scripts/cleanup-worktrees.sh status <owned-worktree-path>
+git worktree list --porcelain
+git status --short --branch --ignored
 ```
 
-Run the cleanup helper only after validating ownership and preserving uncommitted
-work. On Windows, use the corresponding `just` recipes or Git Bash as appropriate.
+Check each worktree you own from that directory before cleanup. Keep
+ignored files you need, including local settings and build results.
+Never remove a different contributor's checkout or the main clone.
 
 ## Check the book
 
