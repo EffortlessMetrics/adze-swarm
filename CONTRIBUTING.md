@@ -268,8 +268,9 @@ not run mdBook or compile the snippets.
 ## Check the runtime API
 
 Run `just check-api` to compare all six runtime feature profiles without
-rewriting their snapshots. Install the [pinned nightly compiler](docs/status/api-snapshot/README.md#check-a-profile)
-first. For the Cargo command, individual profiles and how to inspect
+rewriting their snapshots, then check that the runtime library compiles with
+all backend features off. Install the [pinned nightly compiler](docs/status/api-snapshot/README.md#check-a-profile)
+first. For the Cargo commands, individual profiles and how to inspect
 a difference, see [Compare the six profiles](docs/status/api-snapshot/README.md#compare-the-six-profiles).
 
 `just check-dev-tools` runs the offline snapshot tool tests. The full

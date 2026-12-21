@@ -266,6 +266,7 @@ claims and their required proof.
 | [ADZE-SPEC-0013#checked-query-matching](../specs/ADZE-SPEC-0013-query-compatibility.md#normative-requirements) | #861, #870, #878 |
 | [ADZE-SPEC-0017#arena-node-lifetime](../specs/ADZE-SPEC-0017-unsafe-invariant-contract.md#normative-requirements) | #879 |
 | [ADZE-SPEC-0017#bridge-tree-ownership](../specs/ADZE-SPEC-0017-unsafe-invariant-contract.md#normative-requirements) | #871, #1072 |
+| [ADZE-SPEC-0017#fallback-tree-borrows](../specs/ADZE-SPEC-0017-unsafe-invariant-contract.md#normative-requirements) | #1072, #871 |
 
 A user should be able to try the packaged parser before publication. Exercise
 the installed CLI and the generated project against the candidate registry

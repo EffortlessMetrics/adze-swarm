@@ -72,6 +72,13 @@ generation = 1
 status = "accepted"
 statement = "A tree converted from a forest owns its backing storage independently of the producer thread. Neither root nor handle lookup may return a node that outlives the tree borrow."
 claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "fallback-tree-borrows"
+generation = 1
+status = "accepted"
+statement = "With all backend features disabled, the runtime library builds without development dependencies. Compatibility nodes, cursors and iterated children borrow their tree. Walks start at the supplied node and visit children in source order. No returned handle may outlive the tree."
+claim_class = "runtime_behavior"
 ```
 
 For `parser_v4::Parser::parse`, the owned `ParseNode` tree supplies
@@ -107,6 +114,12 @@ command includes examples that the compiler must reject.
 | B1 (SAFETY comments) | `grep -rn 'unsafe' runtime/src --include='*.rs' \| grep -v '// SAFETY:' \| wc -l` approaches 0 (staged) |
 | B2 (TODO tracking) | All `TODO(safety)` markers have linked issues |
 | B3 (witnesses) | New unsafe paths have test coverage |
+
+Check the [library without backend features](../status/api-snapshot/README.md#compare-the-six-profiles)
+separately. Run `cargo test --locked -p adze --lib -- tree_sitter_compat::tests::`
+to exercise the same module with nested nodes, extras and two successive
+parses. In a consumer with default features disabled, returning a root,
+cursor or iterated child from a locally owned tree must fail to compile.
 
 ## Implementation mapping
 
