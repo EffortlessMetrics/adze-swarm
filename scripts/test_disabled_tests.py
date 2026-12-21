@@ -217,7 +217,9 @@ class FormattingTests(HookRepository):
         super().setUp()
         (self.repo / "scripts").mkdir()
         shutil.copy2(CHECK, self.repo / "scripts" / CHECK.name)
-        shutil.copy2(CHECK.parents[1] / "rustfmt.toml", self.repo / "rustfmt.toml")
+        # The temporary checkout is outside the repository's rustup override.
+        for config in ("rust-toolchain.toml", "rustfmt.toml"):
+            shutil.copy2(CHECK.parents[1] / config, self.repo / config)
         self.git("config", "user.name", "Hook Fixture")
         self.git("config", "user.email", "hook@example.invalid")
         self.env.update(RUN_QUICK_TESTS="0", RUN_FULL_TESTS="0", HOOK_ITERATION="0")
