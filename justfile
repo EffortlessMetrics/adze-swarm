@@ -38,9 +38,10 @@ check-fast:
 check-book:
     python3 -B scripts/check_book.py
 
-# Compare all documented runtime APIs with the pinned nightly compiler
+# Compare the six API snapshots and compile the runtime without backend features
 check-api:
     cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
+    cargo check --locked -p adze --lib --no-default-features
 
 # Check contributor tools, book navigation, lint results and package preview
 check-dev-tools: check-book

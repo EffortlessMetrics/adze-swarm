@@ -90,17 +90,24 @@ An all-features run is not a substitute for these per-profile snapshots.
 ## Compare the six profiles
 
 Install the [pinned nightly](#check-a-profile) and run `just check-api`
-from the repository root. The same command is available without Just
-in Bash or PowerShell.
+from the repository root. To run the checks without Just, run these
+commands in order and check both exit codes.
 
 ```sh
 cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
+cargo check --locked -p adze --lib --no-default-features
 ```
 
-This runs rustdoc separately for each profile. It prints the item count
+The first command runs rustdoc separately for each profile. It prints the item count
 for each match and continues after a difference or an extraction error.
 The command exits unsuccessfully if any profile fails. Review the listed
 profiles and the individual errors above the summary.
+
+The second command compiles the compatibility module used when the
+runtime has no backend features. Checking the library alone matters
+because test dependencies can enable `pure-rust`. This build check adds
+no snapshot or support tier. Applications that use generated grammars
+should keep the default `pure-rust` feature enabled.
 
 `--all-profiles` requires `--check` and rejects `--profile` and `--output`.
 It never rewrites a baseline. To investigate a difference, compare one
