@@ -1,265 +1,94 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>adze GLR Parser WASM Demo</title>
-    <style>
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 20px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-        }
-        
-        .container {
-            background: white;
-            border-radius: 12px;
-            padding: 30px;
-            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
-        }
-        
-        h1 {
-            color: #333;
-            text-align: center;
-            margin-bottom: 10px;
-        }
-        
-        .subtitle {
-            text-align: center;
-            color: #666;
-            margin-bottom: 30px;
-        }
-        
-        .demo-section {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-            margin-bottom: 20px;
-        }
-        
-        .input-section, .output-section {
-            display: flex;
-            flex-direction: column;
-        }
-        
-        label, .section-header {
-            font-weight: bold;
-            margin-bottom: 5px;
-            color: #444;
-        }
-
-        .section-header {
-            font-size: 1rem;
-            margin-top: 0;
-        }
-
-        .control-label {
-            margin-right: 10px;
-            margin-bottom: 0;
-        }
-        
-        textarea {
-            width: 100%;
-            min-height: 300px;
-            padding: 10px;
-            border: 2px solid #ddd;
-            border-radius: 6px;
-            font-family: 'Consolas', 'Monaco', monospace;
-            font-size: 14px;
-            resize: vertical;
-        }
-        
-        textarea:focus {
-            outline: none;
-            border-color: #667eea;
-        }
-        
-        .output {
-            background: #f8f9fa;
-            border: 2px solid #e9ecef;
-            border-radius: 6px;
-            padding: 10px;
-            min-height: 300px;
-            font-family: 'Consolas', 'Monaco', monospace;
-            font-size: 14px;
-            white-space: pre-wrap;
-            word-wrap: break-word;
-        }
-        
-        .controls {
-            display: flex;
-            gap: 10px;
-            margin-bottom: 20px;
-            justify-content: center;
-            align-items: center;
-        }
-        
-        button {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            border: none;
-            padding: 12px 24px;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 16px;
-            font-weight: bold;
-            transition: transform 0.2s;
-        }
-        
-        button:hover {
-            transform: translateY(-2px);
-        }
-        
-        button:active {
-            transform: translateY(0);
-        }
-        
-        .language-select {
-            padding: 10px;
-            border: 2px solid #ddd;
-            border-radius: 6px;
-            font-size: 16px;
-        }
-        
-        .stats {
-            background: #e8f5e9;
-            border: 2px solid #c8e6c9;
-            border-radius: 6px;
-            padding: 10px;
-            margin-top: 20px;
-            font-family: monospace;
-        }
-        
-        .error {
-            color: #d32f2f;
-            font-weight: bold;
-        }
-        
-        .success {
-            color: #388e3c;
-            font-weight: bold;
-        }
-        
-        .loading {
-            text-align: center;
-            padding: 50px;
-            font-size: 18px;
-            color: #666;
-        }
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arithmetic parser · Adze playground</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="playground.css">
+  <script type="module" src="playground.js"></script>
 </head>
 <body>
-    <div class="container">
-        <h1>adze GLR Parser WASM Demo</h1>
-        <p class="subtitle">Advisory compile-smoke demo for generated parser output</p>
-        
-        <div class="controls">
-            <label for="language" class="control-label">Language:</label>
-            <select id="language" class="language-select">
-                <option value="python">Python</option>
-                <option value="arithmetic">Arithmetic</option>
-            </select>
-            <button onclick="parseCode()">Parse</button>
-            <button onclick="loadExample()">Load Example</button>
-        </div>
-        
-        <div class="demo-section">
-            <div class="input-section">
-                <label for="input">Source Code:</label>
-                <textarea id="input" placeholder="Enter code here..."></textarea>
-            </div>
-            
-            <div class="output-section">
-                <h2 class="section-header">Parse Result:</h2>
-                <div id="output" class="output" aria-live="polite">
-                    <span class="loading">Loading WASM module...</span>
-                </div>
-            </div>
-        </div>
-        
-        <div id="stats" class="stats" style="display: none;"></div>
+  <header>
+    <div class="wrap bar">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+          <rect width="36" height="36" rx="10" fill="#153f37"/>
+          <path d="M8 26 17 9h3l8 17h-5l-5-11-5 11z" fill="#f9fbef"/>
+          <circle cx="18" cy="24" r="3" fill="#ff916b"/>
+        </svg>
+        adze
+      </div>
+      <span class="product">Playground</span>
+      <a href="https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/arithmetic.rs" class="link">
+        Rust grammar
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M4.5 4H12v7.5"/></svg>
+      </a>
     </div>
-    
-    <script type="module">
-        import init, { parse_python, parse_arithmetic, get_parser_stats } from './pkg/adze_wasm_demo.js';
-        
-        let wasmModule = null;
-        
-        async function loadWasm() {
-            try {
-                wasmModule = await init();
-                document.getElementById('output').innerHTML = '<span class="success">✓ WASM module loaded successfully</span>';
-                loadExample();
-            } catch (error) {
-                document.getElementById('output').innerHTML = `<span class="error">Failed to load WASM: ${error}</span>`;
-            }
-        }
-        
-        window.parseCode = function() {
-            if (!wasmModule) {
-                alert('WASM module not loaded yet');
-                return;
-            }
-            
-            const input = document.getElementById('input').value;
-            const language = document.getElementById('language').value;
-            const outputEl = document.getElementById('output');
-            const statsEl = document.getElementById('stats');
-            
-            try {
-                let result;
-                if (language === 'python') {
-                    result = parse_python(input);
-                } else {
-                    result = parse_arithmetic(input);
-                }
-                
-                outputEl.innerHTML = result.includes('successful') 
-                    ? `<span class="success">${result}</span>`
-                    : `<span class="error">${result}</span>`;
-                
-                // Get and display stats (when implemented)
-                const stats = get_parser_stats();
-                if (stats !== "Stats: To be implemented") {
-                    statsEl.style.display = 'block';
-                    statsEl.textContent = stats;
-                }
-            } catch (error) {
-                outputEl.innerHTML = `<span class="error">Error: ${error}</span>`;
-            }
-        };
-        
-        window.loadExample = function() {
-            const language = document.getElementById('language').value;
-            const inputEl = document.getElementById('input');
-            
-            if (language === 'python') {
-                inputEl.value = `def fibonacci(n):
-    if n <= 1:
-        return n
-    else:
-        return fibonacci(n-1) + fibonacci(n-2)
+  </header>
+  <main class="wrap">
+    <h1>Arithmetic parser</h1>
+    <p class="intro">Edit an expression to see how Adze groups subtraction <code>-</code> and multiplication <code>*</code>. Select a node to inspect its source.</p>
 
-class Calculator:
-    def __init__(self):
-        self.result = 0
-    
-    def add(self, x, y):
-        return x + y
+    <noscript>Enable JavaScript to run the WebAssembly parser.</noscript>
+    <div class="workspace">
+      <section class="editor" aria-labelledby="source-label">
+        <div class="bar">
+          <label id="source-label" for="source">Expression</label>
+          <button id="clear" type="button" disabled>Clear</button>
+        </div>
+        <textarea id="source" rows="3" spellcheck="false" autocorrect="off" autocapitalize="off"
+          autocomplete="off" translate="no" aria-describedby="limit" disabled>8 - 3 * 2</textarea>
+        <div class="bar meter">
+          <span id="engine">Loading WebAssembly…</span>
+          <span id="limit"></span>
+        </div>
+      </section>
 
-# Test the functions
-for i in range(10):
-    print(fibonacci(i))`;
-            } else {
-                inputEl.value = `1 + 2 * 3 + 4 * 5 + 6 * 7`;
-            }
-        };
-        
-        // Load WASM on page load
-        loadWasm();
-    </script>
+      <section class="result" aria-label="Parse result">
+        <div class="bar toolbar">
+          <div class="switch" role="group" aria-label="Result view">
+            <button id="diagram" type="button" aria-pressed="true" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <rect x="7.5" y="2" width="5" height="5" rx="1"/><path d="M10 7v3H4.5v3M10 10h5.5v3"/>
+                <rect x="2" y="13" width="5" height="5" rx="1"/><rect x="13" y="13" width="5" height="5" rx="1"/>
+              </svg>Tree
+            </button>
+            <button id="json" type="button" aria-pressed="false" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M8 3C3 3 8 10 3 10c5 0 0 7 5 7M12 3c5 0 0 7 5 7-5 0 0 7-5 7"/>
+              </svg>JSON
+            </button>
+          </div>
+          <span id="status" role="status"></span>
+        </div>
+        <div id="notice">
+          <h2 id="message">Loading the parser…</h2>
+          <pre id="detail">If this message stays here, run wasm-demo/build.sh and serve the wasm-demo directory over HTTP.</pre>
+        </div>
+        <div id="tree" hidden>
+          <div id="canvas"></div>
+          <div class="inspector" aria-live="polite">
+            <div class="bar"><code id="kind"></code><span id="range"></span></div>
+            <pre id="selection" translate="no" tabindex="0" role="region" aria-label="Selected source"></pre>
+          </div>
+        </div>
+        <div id="document" hidden>
+          <div class="bar"><code>adze.document.v1</code><button type="button" id="copy" aria-live="polite">Copy JSON</button></div>
+          <pre tabindex="0" role="region" aria-label="Document JSON" id="output" translate="no"></pre>
+        </div>
+      </section>
+
+      <section class="examples" aria-labelledby="examples-title">
+        <h2 id="examples-title">Try an example</h2>
+        <button type="button" disabled>Precedence <code>8 - 3 * 2</code></button>
+        <button type="button" disabled>Left associativity <code>8 - 3 - 1</code></button>
+        <button type="button" disabled>Unexpected token <code>8 + 3</code></button>
+        <button type="button" disabled>Integer overflow <code>2147483648</code></button>
+      </section>
+    </div>
+    <p class="hint">Use whole numbers from <code>0</code> to <code>2147483647</code>. Multiplication binds first. Equal operators group from the left.</p>
+    <footer>Parsing runs in your browser. WebAssembly support is advisory.</footer>
+  </main>
 </body>
 </html>
