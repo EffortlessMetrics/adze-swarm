@@ -1,5 +1,4 @@
-// Simple benchmarks for the pure-Rust Tree-sitter parser
-// Focuses on lexer performance which is working correctly
+//! Lex complete, valid inputs. The recovery workload lives in parser_bench.
 
 use adze::lexer::{self, GrammarLexer};
 use adze_ir::{SymbolId, TokenPattern};
@@ -15,76 +14,43 @@ fn configured_lexer(
     lexer
 }
 
-// Helper function to lex an entire input
 fn lex_all(lexer: &mut GrammarLexer, input: &str) -> Vec<lexer::Token> {
     let mut tokens = Vec::new();
     let mut position = 0;
-    let input_bytes = input.as_bytes();
-
     loop {
-        if let Some(token) = lexer.next_token(input_bytes, position) {
-            position = token.end;
-            let is_eof = token.symbol.0 == 0;
+        let token = lexer
+            .next_token(input.as_bytes(), position)
+            .expect("unrecognized byte in lexer fixture");
+        if token.symbol == SymbolId(0) {
+            assert_eq!(token.start..token.end, input.len()..input.len());
             tokens.push(token);
-            if is_eof {
-                break;
-            }
-        } else {
-            // Error - skip one byte
-            position += 1;
-            if position >= input_bytes.len() {
-                // Reached end of input via error recovery; emit the EOF token
-                // that the lexer would produce at this position.
-                if let Some(eof) = lexer.next_token(input_bytes, position) {
-                    tokens.push(eof);
-                }
-                break;
-            }
+            return tokens;
         }
+        assert!(token.end > position, "lexer stopped advancing");
+        position = token.end;
+        tokens.push(token);
     }
-
-    tokens
 }
 
-fn token_count_without_eof(tokens: &[lexer::Token]) -> usize {
-    tokens.iter().filter(|token| token.symbol.0 != 0).count()
-}
-
-fn assert_eof_terminated(tokens: &[lexer::Token], expected_non_eof: usize) {
-    assert!(!tokens.is_empty());
-    assert_eq!(
-        tokens
-            .last()
-            .expect("lexer produced an empty stream")
-            .symbol
-            .0,
-        0
-    );
-    assert_eq!(token_count_without_eof(tokens), expected_non_eof);
-}
-
-fn token_floor_from_whitespace(input: &str) -> usize {
-    input
-        .split_whitespace()
-        .filter(|segment| !segment.is_empty())
-        .count()
-}
-
-fn assert_min_non_eof_tokens(tokens: &[lexer::Token], min_non_eof: usize) {
-    assert!(!tokens.is_empty());
-    assert_eq!(
-        tokens
-            .last()
-            .expect("lexer produced an empty stream")
-            .symbol
-            .0,
-        0
-    );
-    assert!(
-        token_count_without_eof(tokens) >= min_non_eof,
-        "expected at least {min_non_eof} non-eof tokens, got {}",
-        token_count_without_eof(tokens)
-    );
+fn measure(
+    c: &mut Criterion,
+    name: &str,
+    patterns: &[(SymbolId, TokenPattern, i32)],
+    skip: &[SymbolId],
+    input: &str,
+    expected: usize,
+) {
+    let scan = |input| lex_all(&mut configured_lexer(patterns, skip), input);
+    let tokens = scan(input);
+    assert_eq!(tokens.len(), expected + 1, "{name} plus EOF");
+    let mut cursor = 0;
+    for token in &tokens {
+        // These fixtures contain whitespace but no comments.
+        assert!(input[cursor..token.start].trim().is_empty(), "{name}");
+        assert_eq!(token.text, &input.as_bytes()[token.start..token.end]);
+        cursor = token.end;
+    }
+    c.bench_function(name, |b| b.iter(|| scan(black_box(input))));
 }
 
 fn benchmark_lexer_simple(c: &mut Criterion) {
@@ -109,32 +75,35 @@ fn benchmark_lexer_simple(c: &mut Criterion) {
         (SymbolId(9), TokenPattern::String(")".to_string()), 0),
     ];
 
-    c.bench_function("lexer_arithmetic_expression", |b| {
-        b.iter(|| {
-            let mut lexer = configured_lexer(&token_patterns, &[SymbolId(7)]);
-            let input = "123 + 456 * 789 - x / y";
-            let tokens = lex_all(&mut lexer, black_box(input));
-            assert_eof_terminated(&tokens, 9);
-        });
-    });
+    let input = "123 + 456 * 789 - x / y";
+    measure(
+        c,
+        "lexer_arithmetic_expression",
+        &token_patterns,
+        &[SymbolId(7)],
+        input,
+        9,
+    );
 
-    c.bench_function("lexer_long_expression", |b| {
-        let expr = "a + b * c - d / e + f * g - h / i + j * k - l / m + n * o - p / q";
-        b.iter(|| {
-            let mut lexer = configured_lexer(&token_patterns, &[SymbolId(7)]);
-            let tokens = lex_all(&mut lexer, black_box(expr));
-            assert_eof_terminated(&tokens, 33);
-        });
-    });
+    let expr = "a + b * c - d / e + f * g - h / i + j * k - l / m + n * o - p / q";
+    measure(
+        c,
+        "lexer_long_expression",
+        &token_patterns,
+        &[SymbolId(7)],
+        expr,
+        33,
+    );
 
-    c.bench_function("lexer_nested_expression", |b| {
-        let expr = "((a + b) * (c - d)) / ((e + f) * (g - h))";
-        b.iter(|| {
-            let mut lexer = configured_lexer(&token_patterns, &[SymbolId(7)]);
-            let tokens = lex_all(&mut lexer, black_box(expr));
-            assert_eof_terminated(&tokens, 27);
-        });
-    });
+    let expr = "((a + b) * (c - d)) / ((e + f) * (g - h))";
+    measure(
+        c,
+        "lexer_nested_expression",
+        &token_patterns,
+        &[SymbolId(7)],
+        expr,
+        27,
+    );
 }
 
 fn benchmark_lexer_programming_language(c: &mut Criterion) {
@@ -215,8 +184,7 @@ fn benchmark_lexer_programming_language(c: &mut Criterion) {
         ),
     ];
 
-    c.bench_function("lexer_simple_program", |b| {
-        let program = r#"
+    let program = r#"
             function factorial(n) {
                 if (n <= 1) {
                     return 1;
@@ -224,19 +192,19 @@ fn benchmark_lexer_programming_language(c: &mut Criterion) {
                     return n * factorial(n - 1);
                 }
             }
-            
+
             const result = factorial(5);
         "#;
+    measure(
+        c,
+        "lexer_simple_program",
+        &token_patterns,
+        &[SymbolId(70), SymbolId(71)],
+        program,
+        39,
+    );
 
-        b.iter(|| {
-            let mut lexer = configured_lexer(&token_patterns, &[SymbolId(70), SymbolId(71)]);
-            let tokens = lex_all(&mut lexer, black_box(program));
-            assert_min_non_eof_tokens(&tokens, token_floor_from_whitespace(program));
-        });
-    });
-
-    c.bench_function("lexer_complex_program", |b| {
-        let program = r#"
+    let program = r#"
             function quickSort(arr, left, right) {
                 if (left < right) {
                     const pivotIndex = partition(arr, left, right);
@@ -244,11 +212,11 @@ fn benchmark_lexer_programming_language(c: &mut Criterion) {
                     quickSort(arr, pivotIndex + 1, right);
                 }
             }
-            
+
             function partition(arr, left, right) {
                 const pivot = arr[right];
                 var i = left - 1;
-                
+
                 for (var j = left; j < right; j = j + 1) {
                     if (arr[j] <= pivot) {
                         i = i + 1;
@@ -257,24 +225,25 @@ fn benchmark_lexer_programming_language(c: &mut Criterion) {
                         arr[j] = temp;
                     }
                 }
-                
+
                 const temp = arr[i + 1];
                 arr[i + 1] = arr[right];
                 arr[right] = temp;
-                
+
                 return i + 1;
             }
-            
+
             const numbers = [64, 34, 25, 12, 22, 11, 90];
             quickSort(numbers, 0, 6);
         "#;
-
-        b.iter(|| {
-            let mut lexer = configured_lexer(&token_patterns, &[SymbolId(70), SymbolId(71)]);
-            let tokens = lex_all(&mut lexer, black_box(program));
-            assert_min_non_eof_tokens(&tokens, token_floor_from_whitespace(program) + 10);
-        });
-    });
+    measure(
+        c,
+        "lexer_complex_program",
+        &token_patterns,
+        &[SymbolId(70), SymbolId(71)],
+        program,
+        202,
+    );
 }
 
 fn benchmark_lexer_edge_cases(c: &mut Criterion) {
@@ -292,23 +261,25 @@ fn benchmark_lexer_edge_cases(c: &mut Criterion) {
         ),
     ];
 
-    c.bench_function("lexer_long_identifier", |b| {
-        let ident = "a".repeat(100);
-        b.iter(|| {
-            let mut lexer = configured_lexer(&token_patterns, &[SymbolId(3)]);
-            let tokens = lex_all(&mut lexer, black_box(&ident));
-            assert_eof_terminated(&tokens, 1);
-        });
-    });
+    let ident = "a".repeat(100);
+    measure(
+        c,
+        "lexer_long_identifier",
+        &token_patterns,
+        &[SymbolId(3)],
+        &ident,
+        1,
+    );
 
-    c.bench_function("lexer_many_tokens", |b| {
-        let input = "a b c d e f g h i j k l m n o p q r s t u v w x y z ".repeat(10);
-        b.iter(|| {
-            let mut lexer = configured_lexer(&token_patterns, &[SymbolId(3)]);
-            let tokens = lex_all(&mut lexer, black_box(&input));
-            assert_min_non_eof_tokens(&tokens, token_floor_from_whitespace(&input));
-        });
-    });
+    let input = "a b c d e f g h i j k l m n o p q r s t u v w x y z ".repeat(10);
+    measure(
+        c,
+        "lexer_many_tokens",
+        &token_patterns,
+        &[SymbolId(3)],
+        &input,
+        260,
+    );
 }
 
 criterion_group!(

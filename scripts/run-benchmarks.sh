@@ -1,74 +1,103 @@
-#!/bin/bash
-# Script to run benchmarks locally and check for regressions
+#!/usr/bin/env bash
+# Run this from any directory. Cargo owns the reports in its target directory.
+set -euo pipefail
 
-set -e
+usage() {
+    cat <<'USAGE'
+Usage: scripts/run-benchmarks.sh [--test | --no-run | --workspace | --help]
 
-echo "=== Running adze benchmarks ==="
-
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-# Create results directory
-mkdir -p bench-results
-
-# Function to run a specific benchmark
-run_benchmark() {
-    local bench_name=$1
-    echo -e "${YELLOW}Running $bench_name benchmarks...${NC}"
-    
-    if cargo bench --bench "$bench_name" -- --output-format bencher > "bench-results/${bench_name}.txt" 2>&1; then
-        echo -e "${GREEN}✓ $bench_name completed${NC}"
-    else
-        echo -e "${RED}✗ $bench_name failed${NC}"
-        cat "bench-results/${bench_name}.txt"
-        return 1
-    fi
+No arguments   Measure all nine adze runtime Criterion targets.
+--test         Exercise each runtime case once and check the case names.
+--no-run       Compile the runtime benchmarks without executing them.
+--workspace    Run the whole workspace with its default features.
+USAGE
 }
 
-# Run all benchmarks
-benchmarks=(
-    "incremental_parsing"
-    "glr_parser_bench"
-    "pure_rust_bench"
-    "parser_benchmark"
-)
+# libtest can report success with zero benchmarks. Require every named
+# Criterion case once in its own target, including a matching success line.
+check_target() {
+    local target=$1
+    shift
+    "${runtime[@]}" --bench "$target" -- --test |
+        awk -v target="$target" -v names="$*" '
+            BEGIN {
+                expected = split(names, cases, " ")
+                for (i = 1; i <= expected; i++) required[cases[i]] = 1
+            }
+            { sub(/\r$/, ""); print }
+            /^Testing / {
+                name = substr($0, 9)
+                if (waiting || !(name in required) || seen[name]++) {
+                    printf "%s unexpected or repeated case %s\n", target, name > "/dev/stderr"
+                    bad = 1
+                }
+                waiting = 1
+            }
+            /^Success$/ {
+                if (!waiting) bad = 1
+                waiting = 0
+                passed++
+            }
+            END {
+                for (name in required) {
+                    if (!seen[name]) {
+                        printf "%s missing case %s\n", target, name > "/dev/stderr"
+                        bad = 1
+                    }
+                }
+                if (bad || waiting || passed != expected) {
+                    printf "%s expected %d named cases, saw %d successes\n", target, expected, passed > "/dev/stderr"
+                    exit 1
+                }
+            }'
+}
 
-failed=0
-for bench in "${benchmarks[@]}"; do
-    if ! run_benchmark "$bench"; then
-        failed=$((failed + 1))
-    fi
-done
-
-# Run workspace benchmarks
-echo -e "${YELLOW}Running all workspace benchmarks...${NC}"
-if cargo bench --workspace -- --output-format bencher > bench-results/all_benchmarks.txt 2>&1; then
-    echo -e "${GREEN}✓ All workspace benchmarks completed${NC}"
-else
-    echo -e "${RED}✗ Workspace benchmarks failed${NC}"
-    failed=$((failed + 1))
+if (( $# > 1 )); then
+    usage >&2
+    exit 2
 fi
 
-# Summary
-echo
-echo "=== Benchmark Summary ==="
-if [ $failed -eq 0 ]; then
-    echo -e "${GREEN}All benchmarks passed!${NC}"
-    echo
-    echo "Results saved to bench-results/"
-    echo "You can view detailed HTML reports in target/criterion/"
-else
-    echo -e "${RED}$failed benchmark(s) failed${NC}"
-    exit 1
+# Resolve a directory link before climbing to the checkout. Command
+# substitution would silently strip trailing newlines from its name.
+if [[ -L "${BASH_SOURCE[0]}" ]]; then
+    echo "Run scripts/run-benchmarks.sh directly from its checkout." >&2
+    exit 2
 fi
-
-# Optional: Compare with previous results if they exist
-if [ -f "bench-results/baseline.json" ]; then
-    echo
-    echo "=== Comparing with baseline ==="
-    # This would use the Python script from the CI workflow
-    # python3 scripts/compare_benchmarks.py bench-results/baseline.json bench-results/current.json
+unset CDPATH
+script_dir=.
+if [[ "${BASH_SOURCE[0]}" == */* ]]; then
+    script_dir="${BASH_SOURCE[0]%/*}"
 fi
+cd -P -- "$script_dir/.."
+runtime=(cargo bench --locked -p adze --features unstable-benches)
+case "${1-}" in
+    -h|--help) usage ;;
+    --no-run) exec "${runtime[@]}" --no-run ;;
+    --workspace) exec cargo bench --locked --workspace ;;
+    "") exec "${runtime[@]}" --bench '*' ;;
+    --test)
+        check_target simple_bench \
+            lexer_arithmetic_expression lexer_long_expression lexer_nested_expression \
+            lexer_simple_program lexer_complex_program lexer_long_identifier lexer_many_tokens
+        check_target glr_parser_bench \
+            parse_simple_expression parse_deeply_nested parse_five_alternatives \
+            parse_highly_ambiguous parse_mixed_forks
+        check_target pure_rust_bench runtime_v4/{parse_tree,parse_document}
+        check_target runtime_parse_serialize_bench \
+            rt_parse_{small,medium,large}_input rt_serialize_{json,sexpr} \
+            rt_visitor_traversal rt_tree_construction
+        check_target parser_benchmark \
+            runtime_expression/parse_{simple_expr,complex_expr,deeply_nested,large_expr}
+        check_target parser_bench \
+            lexer_simple lexer_complex lexer_with_errors parser_simple parser_expression
+        check_target incremental_simple \
+            runtime_letters/{initial,replace_reuse,delete_fallback}/{10,50,100}
+        check_target incremental_parsing \
+            runtime_spaced_letters/{initial_parse,delete_fallback}/{10,50,100,500} \
+            runtime_delete_location/delete_fallback/{start,middle,end}
+        check_target incremental_benchmark \
+            runtime_arithmetic/{initial_parse,widen_fallback}/{10,50,100} \
+            runtime_arithmetic_location/widen_fallback/{start,middle,end}
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
