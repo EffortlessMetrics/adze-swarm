@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.873.contributor-checkout.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Keep contributor scripts and the generated badge endpoint usable after checkout with Git line ending conversion enabled. Provide a runnable first contributor check."
+non_goals = ["No global Git configuration changes, new CI lanes, support or release claims, changes to golden data or public badge updates."]
+return_conditions = ["Recheck a CRLF checkout, the shell entry points, the badge comparison and the named test after changing these paths or setup instructions."]
+owned_seams = ["badges/README.md"]
+shared_seams = [".gitattributes", "scripts/test_review_guidance.py", "CONTRIBUTING.md"]
+forbidden_seams = [".github/workflows", "xtask/src", "runtime/src", "cli/src", "policy", "badges/ripr-plus.json"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
