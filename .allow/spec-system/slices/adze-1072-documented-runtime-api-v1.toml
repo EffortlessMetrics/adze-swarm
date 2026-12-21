@@ -8,14 +8,14 @@ claim_boundary = "Compare the six documented runtime profiles with one pinned ex
 non_goals = ["No change to generated code, runtime, support tiers or public release status. No hidden-item inventory or new compatibility guarantee."]
 return_conditions = ["Recheck affected profiles and consumers when the compiler, extractor, selected features or reachable signatures change."]
 owned_seams = [
+    "docs/status/api-snapshot/adze-tree-sitter-c2rust.json",
+    "docs/status/api-snapshot/adze-tree-sitter-standard.json",
+]
+shared_seams = [
     "docs/status/api-snapshot/adze-default.json",
     "docs/status/api-snapshot/adze-native-glr.json",
     "docs/status/api-snapshot/adze-serialization.json",
-    "docs/status/api-snapshot/adze-tree-sitter-c2rust.json",
-    "docs/status/api-snapshot/adze-tree-sitter-standard.json",
     "docs/status/api-snapshot/adze-ts-compat.json",
-]
-shared_seams = [
     "docs/status/api-snapshot/README.md",
     "docs/status/API_SURFACE_0.10.0.md",
     "docs/status/API_STABILITY.md",

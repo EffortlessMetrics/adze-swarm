@@ -65,6 +65,13 @@ generation = 1
 status = "accepted"
 statement = "For trees returned by parser_v4::Parser::parse, an arena node and its borrowed metadata refer to the same live parse. They expose the selected symbol, ordered children and half-open byte range. Reusing a slot must not expose metadata from an earlier tree."
 claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "bridge-tree-ownership"
+generation = 1
+status = "accepted"
+statement = "A tree converted from a forest owns its backing storage independently of the producer thread. Neither root nor handle lookup may return a node that outlives the tree borrow."
+claim_class = "runtime_behavior"
 ```
 
 For `parser_v4::Parser::parse`, the owned `ParseNode` tree supplies
@@ -76,6 +83,13 @@ Run `cargo test --locked -p adze --features pure-rust --test node_api_tests -- a
 for multibyte input and parser reuse. Run
 `cargo test --locked -p adze --features pure-rust --lib -- arena_copy`
 for deep trees and, on 64-bit targets, the offset boundary.
+
+The experimental forest bridge copies the symbol and ordered children of
+the first alternative at each node. Conversion retains no source spans.
+Exercise the ownership boundary with
+`cargo test --locked -p adze --test tree_bridge_comprehensive -- converted_tree_`
+and `cargo test --locked -p adze --doc -- forest_to_v4_tree`. The second
+command includes examples that the compiler must reject.
 
 ## Acceptance examples
 
