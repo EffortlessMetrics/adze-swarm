@@ -10,9 +10,10 @@ use crate::external_scanner::ExternalScannerRuntime;
 use crate::glr_forest::{ForestNode, GLRParserState, PackedNode};
 use crate::lexer::{GrammarLexer, Token as LexerToken};
 use crate::scanner_registry::DynExternalScanner;
+use crate::tree_node_data::TreeNodeData;
 use adze_glr_core::{Action, ParseRule, ParseTable, conflict_inspection::state_has_conflicts};
 use adze_ir::{Grammar, Rule, RuleId, StateId, SymbolId, TokenPattern};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Instant;
@@ -454,7 +455,7 @@ impl Parser {
     pub fn parse<'a>(&'a mut self, input: &str) -> Result<Tree<'a>> {
         let (root_node, error_count) = self.parse_internal(input, true)?;
         self.arena.reset();
-        let root = self.allocate_tree_nodes(&root_node);
+        let root = self.allocate_tree_nodes(&root_node)?;
         Ok(Tree {
             root,
             arena: &self.arena,
@@ -462,20 +463,33 @@ impl Parser {
         })
     }
 
-    /// Recursively allocate a `ParseNode` tree into the arena, returning the root handle.
-    fn allocate_tree_nodes(&mut self, node: &ParseNode) -> NodeHandle {
-        if node.children.is_empty() {
-            self.arena.alloc(TreeNode::leaf(node.symbol.0 as i32))
-        } else {
-            let child_handles: Vec<NodeHandle> = node
-                .children
-                .iter()
-                .map(|child| self.allocate_tree_nodes(child))
-                .collect();
-            self.arena.alloc(TreeNode::branch_with_symbol(
-                node.symbol.0 as i32,
-                child_handles,
+    /// Copy the selected tree in postorder. As in `ParseNode::clone`, use
+    /// explicit frames so a long left-associative chain fits on a small stack.
+    fn allocate_tree_nodes(&mut self, mut node: &ParseNode) -> Result<NodeHandle> {
+        fn metadata(node: &ParseNode) -> Result<TreeNodeData> {
+            Ok(TreeNodeData::new(
+                node.symbol.0,
+                u32::try_from(node.start_byte).context("arena node start byte exceeds u32::MAX")?,
+                u32::try_from(node.end_byte).context("arena node end byte exceeds u32::MAX")?,
             ))
+        }
+
+        let mut parents = Vec::new();
+        let mut data = metadata(node)?;
+        loop {
+            if let Some(child) = node.children.get(data.child_count()) {
+                parents.push((node, data));
+                node = child;
+                data = metadata(child)?;
+                continue;
+            }
+            let handle = self.arena.alloc(TreeNode::parsed(data));
+            let Some((parent, mut parent_data)) = parents.pop() else {
+                return Ok(handle);
+            };
+            parent_data.add_child(handle);
+            node = parent;
+            data = parent_data;
         }
     }
 
@@ -1703,6 +1717,41 @@ mod tests {
     use crate::scanners::IndentationScanner;
     use std::cell::RefCell;
     use std::ffi::c_void;
+
+    #[test]
+    fn arena_copy_preserves_deep_zero_width_nodes() {
+        let mut parser = Parser::new(Grammar::default(), ParseTable::default(), "deep".into());
+        let mut node = Parser::synthetic_missing_node(7);
+        for _ in 0..32_768 {
+            let mut parent = Parser::synthetic_missing_node(7);
+            parent.children.push(node);
+            node = parent;
+        }
+        let root = parser.allocate_tree_nodes(&node).unwrap();
+        let mut view = crate::node::Node::new(root, &parser.arena);
+        for _ in 0..32_768 {
+            assert_eq!(view.byte_range(), (7, 7));
+            view = view.child(0).unwrap();
+        }
+        assert_eq!(view.byte_range(), (7, 7));
+        assert_eq!(view.child_count(), 0);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn arena_copy_rejects_unrepresentable_byte_ranges() {
+        let mut parser = Parser::new(Grammar::default(), ParseTable::default(), "large".into());
+        let mut node = Parser::synthetic_missing_node(u32::MAX as usize);
+        let handle = parser.allocate_tree_nodes(&node).unwrap();
+        let view = crate::node::Node::new(handle, &parser.arena);
+        assert_eq!(view.byte_range(), (u32::MAX, u32::MAX));
+        node.end_byte += 1;
+        let error = parser.allocate_tree_nodes(&node).unwrap_err();
+        assert!(error.to_string().contains("end byte exceeds u32::MAX"));
+        node.start_byte += 1;
+        let error = parser.allocate_tree_nodes(&node).unwrap_err();
+        assert!(error.to_string().contains("start byte exceeds u32::MAX"));
+    }
 
     #[test]
     fn missing_goto_cannot_borrow_a_terminal_shift() {

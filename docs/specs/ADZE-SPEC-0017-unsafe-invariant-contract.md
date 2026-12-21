@@ -54,6 +54,29 @@ This spec does not:
 - Require Miri on every PR (Miri is a nightly/advisory witness, not a gate).
 - Change the `unsafe_op_in_unsafe_fn = "deny"` lint (that stays).
 
+## Normative Requirements
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "arena-node-lifetime"
+generation = 1
+status = "accepted"
+statement = "For trees returned by parser_v4::Parser::parse, an arena node and its borrowed metadata refer to the same live parse. They expose the selected symbol, ordered children and half-open byte range. Reusing a slot must not expose metadata from an earlier tree."
+claim_class = "runtime_behavior"
+```
+
+For `parser_v4::Parser::parse`, the owned `ParseNode` tree supplies
+these values. If an offset does not fit the view's `u32` representation, the
+conversion must fail. The view does not promise named-node flags, per-node
+recovery flags or field IDs. Handles are local to the current tree.
+
+Run `cargo test --locked -p adze --features pure-rust --test node_api_tests -- arena_`
+for multibyte input and parser reuse. Run
+`cargo test --locked -p adze --features pure-rust --lib -- arena_copy`
+for deep trees and, on 64-bit targets, the offset boundary.
+
 ## Acceptance examples
 
 | Scenario | Expected |

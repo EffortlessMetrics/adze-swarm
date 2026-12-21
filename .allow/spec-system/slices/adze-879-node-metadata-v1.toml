@@ -1,0 +1,43 @@
+schema_version = "2.0"
+id = "adze.slice.879.node-metadata.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0017#arena-node-lifetime"
+change_class = "behavior_change"
+claim_boundary = "Keep parser_v4 arena node data local to the current tree. Preserve symbol IDs, ordered children and representable byte ranges across the copy from ParseNode. Reuse retained chunks after reset."
+non_goals = ["No changes to engine selection, parse decisions, field projection, recovery flags, public signatures or support tiers."]
+return_conditions = ["Compare owned and arena nodes on multibyte and deep trees. Repeat the parse with the same slots and different symbols and spans when the arena layout or parser adapter changes."]
+owned_seams = [
+    "runtime/src/arena_allocator.rs",
+    "runtime/src/node.rs",
+    "runtime/src/tree_node_data.rs",
+    "runtime/tests/node_api_tests.rs",
+    "docs/specs/ADZE-SPEC-0017-unsafe-invariant-contract.md",
+]
+shared_seams = [
+    "runtime/src/parser_v4.rs",
+    "docs/reference/SPEC_SYSTEM.md",
+    "scripts/test_spec_system_ledger.py",
+]
+forbidden_seams = [
+    "runtime/src/document",
+    "runtime/src/document.rs",
+    "runtime/src/pure_parser",
+    "glr-core",
+    "macro/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0017#arena-node-lifetime"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

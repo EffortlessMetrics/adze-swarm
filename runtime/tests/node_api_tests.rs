@@ -759,6 +759,89 @@ fn test_parser_v4_byte_range_matches_source() {
 // Arena Node via parser_v4::Parser::parse()
 // ===========================================================================
 
+fn arena_parser(capacity: usize) -> Parser {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    let mut grammar = GrammarBuilder::new("pair")
+        .token("letter", "é")
+        .token("crab", "🦀")
+        .token("separator", ":")
+        .token("digits", "/[0-9]+/")
+        .rule(
+            "pair",
+            vec!["word", "separator", "digits", "separator", "word"],
+        )
+        .rule("word", vec!["letter"])
+        .rule("word", vec!["crab"])
+        .start("pair")
+        .build();
+    grammar.normalize();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    Parser::with_arena_capacity(grammar, table, "pair".into(), capacity)
+}
+
+#[test]
+fn arena_node_matches_owned_spans_symbols_and_edges() {
+    let mut parser = arena_parser(2);
+    for source in ["é:1:🦀", "🦀:234:é"] {
+        let owned = parser.parse_tree(source).unwrap();
+        let tree = parser.parse(source).unwrap();
+        assert_eq!(tree.error_count(), 0);
+        let root = tree.root_node();
+        assert_eq!(root.child_count(), 5);
+        let mut pending = vec![(root, &owned)];
+        let mut leaves = Vec::new();
+        while let Some((node, expected)) = pending.pop() {
+            let data = node.data();
+            assert_eq!(node.symbol(), expected.symbol.0);
+            assert_eq!(node.start_byte() as usize, expected.start_byte);
+            assert_eq!(node.end_byte() as usize, expected.end_byte);
+            assert_eq!(node.byte_range(), data.byte_range());
+            assert_eq!(node.symbol(), data.symbol());
+            assert_eq!(data.child_count(), expected.children.len());
+            assert_eq!(node.children().len(), expected.children.len());
+            if expected.children.is_empty() {
+                leaves.push(&source[expected.start_byte..expected.end_byte]);
+            }
+            for (i, child) in expected.children.iter().enumerate().rev() {
+                let actual = node.child(i).unwrap();
+                let from_handle = tree.get_node(data.child(i).unwrap());
+                assert!(std::ptr::eq(actual.data(), from_handle.data()));
+                pending.push((actual, child));
+            }
+        }
+        assert_eq!(leaves.join(""), source);
+    }
+}
+
+#[test]
+fn arena_node_metadata_is_fresh_after_reparse() {
+    let mut parser = arena_parser(16);
+    let mut previous = None;
+    for source in ["é:1:🦀", "🦀:234:é", "é:1:🦀"] {
+        let tree = parser.parse(source).unwrap();
+        assert_eq!(tree.error_count(), 0);
+        let token = tree.root_node().child(0).unwrap().child(0).unwrap();
+        assert_ne!(previous, Some(token.symbol()));
+        assert_eq!(token.data().symbol(), token.symbol());
+        previous = Some(token.symbol());
+    }
+}
+
+#[test]
+fn arena_reuses_chunks_after_reparse() {
+    let mut parser = arena_parser(2);
+    parser.parse("é:1:🦀").unwrap();
+    let first = parser.arena_metrics();
+    assert!(first.num_chunks() > 1);
+    for _ in 0..4 {
+        parser.parse("🦀:234:é").unwrap();
+        assert_eq!(parser.arena_metrics(), first);
+    }
+}
+
 #[test]
 fn test_arena_node_via_parse() {
     let (grammar, table) = number_grammar();
