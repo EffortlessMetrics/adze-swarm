@@ -49,10 +49,7 @@ const PRODUCT_PROOF_STABLE_SURFACES: &[&str] = &[
     ".github/workflows/product-proof.yml",
 ];
 
-#[test]
-fn readme_arithmetic_quickstart_builds_and_runs() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let project_dir = temp.path().join("adze_readme_quickstart");
+fn write_quickstart_project(project_dir: &Path, package: &str) {
     fs::create_dir_all(project_dir.join("src")).expect("create src");
     fs::create_dir_all(project_dir.join("tests")).expect("create tests");
 
@@ -64,22 +61,108 @@ fn readme_arithmetic_quickstart_builds_and_runs() {
         .expect("README should include a local TOML dependency block");
     let build_rs = fenced_block_after(readme, "Add a `build.rs`", "rust")
         .expect("README should include a build.rs block");
-    let grammar_snippet = fenced_block_starting_with(readme, "rust", "#[adze::grammar")
-        .expect("README should include the arithmetic grammar quickstart block");
-    let parser_call = fenced_block_after(readme, "Call the generated parser", "rust")
-        .expect("README should show how to call the generated parser");
     fs::write(
         project_dir.join("Cargo.toml"),
-        checkout_downstream_manifest(
-            "adze_readme_quickstart",
-            manifest_snippet,
-            &runtime_path,
-            &tool_path,
-        ),
+        checkout_downstream_manifest(package, manifest_snippet, &runtime_path, &tool_path),
     )
     .expect("write Cargo.toml");
 
     fs::write(project_dir.join("build.rs"), build_rs).expect("write build.rs");
+}
+
+#[test]
+fn macro_reference_grammars_build_and_parse() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_dir = temp.path().join("adze_attribute_examples");
+    write_quickstart_project(&project_dir, "adze_attribute_examples");
+
+    // Rustdoc cannot run the grammar generator. Compile the public examples
+    // with the same build script and dependencies as the README quickstart.
+    let docs = include_str!("../../macro/src/lib.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("///"))
+        .map(|line| line.strip_prefix(' ').unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let grammars = fenced_blocks(&docs, "rust,ignore");
+    assert_eq!(
+        grammars.len(),
+        3,
+        "expected the three macro reference grammars"
+    );
+    fs::write(project_dir.join("src/lib.rs"), grammars.join("\n\n")).expect("write examples");
+
+    fs::write(
+        project_dir.join("tests/attributes.rs"),
+        r#"use adze_attribute_examples::{condition, operators, readings};
+
+#[test]
+fn operators_group_operands_and_check_the_number() {
+    use operators::Expr::{Invert, Number, Pi, Pow, Sub};
+    let n = |value| Box::new(Number(value));
+    assert_eq!(
+        operators::parse("8 - 3 - 1").unwrap(),
+        Sub(Box::new(Sub(n(8), (), n(3))), (), n(1))
+    );
+    assert_eq!(
+        operators::parse("2^3^4").unwrap(),
+        Pow(n(2), (), Box::new(Pow(n(3), (), n(4))))
+    );
+    assert_eq!(
+        operators::parse("~pi^2 - 1").unwrap(),
+        Sub(
+            Box::new(Pow(Box::new(Invert((), Box::new(Pi))), (), n(2))),
+            (),
+            n(1)
+        )
+    );
+    assert_eq!(operators::parse("65535").unwrap(), Number(65535));
+    let errors = operators::parse("1 - 65536").unwrap_err();
+    let message = errors[0].display_with_source("1 - 65536").to_string();
+    assert!(message.contains("leaf conversion failed") && message.contains("bytes 4..9"));
+}
+
+#[test]
+fn list_requires_a_number_and_preserves_order() {
+    let series = readings::parse("9,0,42").unwrap();
+    assert_eq!(series.numbers, [9, 0, 42]);
+    assert!(!series.visited);
+    assert_eq!(readings::parse("7").unwrap().numbers, [7]);
+    assert!(readings::parse("").is_err());
+    assert!(readings::parse("1,").is_err());
+}
+
+#[test]
+fn keyword_requires_a_word_boundary() {
+    assert_eq!(condition::parse("if iffy").unwrap().name, "iffy");
+    assert!(condition::parse("ififfy").is_err());
+    assert!(condition::parse("if HELLO").is_err());
+}
+"#,
+    )
+    .expect("write macro reference tests");
+
+    run_quickstart_tests(
+        &project_dir,
+        "Macro reference",
+        &[
+            "operators_group_operands_and_check_the_number",
+            "list_requires_a_number_and_preserves_order",
+            "keyword_requires_a_word_boundary",
+        ],
+    );
+}
+
+#[test]
+fn readme_arithmetic_quickstart_builds_and_runs() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_dir = temp.path().join("adze_readme_quickstart");
+    write_quickstart_project(&project_dir, "adze_readme_quickstart");
+    let readme = include_str!("../../README.md");
+    let grammar_snippet = fenced_block_starting_with(readme, "rust", "#[adze::grammar")
+        .expect("README should include the arithmetic grammar quickstart block");
+    let parser_call = fenced_block_after(readme, "Call the generated parser", "rust")
+        .expect("README should show how to call the generated parser");
 
     fs::write(project_dir.join("src/lib.rs"), grammar_snippet).expect("write lib.rs");
 
