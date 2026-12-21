@@ -1,21 +1,20 @@
-//! Pure-Rust parser and AST types used by the runtime.
+//! Low-level pure-Rust parser and concrete syntax tree types.
 //!
-//! This module provides a self-contained LR parser that mirrors the
-//! Tree-sitter ABI. It is used as the default parsing backend when the
-//! `pure-rust` feature is enabled, and can handle any grammar that does not
-//! require GLR (ambiguity) support.
+//! For application code, start with the generated `grammar::parse` for
+//! typed values or `grammar::parse_document` for a tree and diagnostics.
+//! This module works directly with language tables.
 //!
 //! # Key types
 //!
-//! - [`Parser`](crate::pure_parser::Parser) — the main entry point; call
+//! - [`crate::pure_parser::Parser`] is the main entry point. Call
 //!   [`parse_string`](crate::pure_parser::Parser::parse_string) to parse
 //!   source code.
-//! - [`ParseResult`](crate::pure_parser::ParseResult) — returned by parse
-//!   methods, containing either a
-//!   [`ParsedNode`](crate::pure_parser::ParsedNode) tree or a list of
-//!   [`ParseError`](crate::pure_parser::ParseError)s.
-//! - [`ParsedNode`](crate::pure_parser::ParsedNode) — a node in the concrete
-//!   syntax tree with child accessors, byte ranges, and node-kind queries.
+//! - [`crate::pure_parser::ParseResult`] contains an optional
+//!   [`crate::pure_parser::ParsedNode`] root and a list of
+//!   [`crate::pure_parser::ParseError`] values. Check the errors even
+//!   when a root exists. Recovery can produce a tree with errors.
+//! - [`crate::pure_parser::ParsedNode`] is a concrete syntax tree node
+//!   with child accessors, byte ranges, and node-kind queries.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 // Pure-Rust Tree-sitter compatible parser runtime

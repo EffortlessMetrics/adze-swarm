@@ -251,6 +251,26 @@ and use a separate target directory.
 RUSTDOCFLAGS="-D warnings" cargo doc --locked -p adze-cli --bin adze --no-deps --target-dir target/cli-docs
 ```
 
+### Reproduce the strict Rustdoc check for tablegen, GLR and the runtime
+
+Use the pinned stable compiler with all features enabled. Run this from
+the workspace root in a POSIX shell. The subshell keeps your other
+Rustdoc settings intact.
+
+```sh
+(
+  unset CARGO_ENCODED_RUSTDOCFLAGS
+  RUSTDOCFLAGS="-D warnings" cargo doc --locked -p adze-tablegen -p adze-glr-core -p adze --all-features --no-deps
+)
+```
+
+If you see `E0554` at `feature(doc_cfg)`, check for `--cfg docsrs` in
+your documentation flags. [The docs.rs configuration](tablegen/Cargo.toml)
+uses that flag with nightly Rust to label feature-specific APIs.
+The matrix selects stable or beta explicitly for this step. To try either
+installed toolchain locally, set `RUSTUP_TOOLCHAIN=stable` or
+`RUSTUP_TOOLCHAIN=beta` alongside `RUSTDOCFLAGS` in the command above.
+
 ## Code and architecture conventions
 
 Follow nearby patterns. Public APIs need useful rustdoc, including errors/panics

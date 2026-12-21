@@ -8,7 +8,7 @@
 //! see `adze_ir::RepeatFieldOrigin::is_nested_composite`) are not admitted by
 //! revision 4 here, nor by the stacked revision-3 repeat carrier (PR #1300
 //! design, leaf items only). This program omits their owners.
-//! [`unadmitted_nested_repeat_owners`](crate::field_projection::unadmitted_nested_repeat_owners)
+//! [`crate::field_projection::unadmitted_nested_repeat_owners`]
 //! identifies them so the CompleteIR runtime can report
 //! `FieldProjectionError::Incomplete` instead of returning an empty field.
 //!
@@ -29,7 +29,7 @@
 //! one variant) is validated alternative by alternative instead of being
 //! refused wholesale. A field slot may also name one hidden single-alternative
 //! helper whose all-leaf rule carries the declared target; that transition is
-//! explicit ([`TransparentCarrier`](crate::field_projection::TransparentCarrier))
+//! explicit ([`crate::field_projection::TransparentCarrier`])
 //! and never guessed from a helper's shape.
 use adze_ir::{Grammar, RepeatFieldOrigin, RepeatKind, Symbol, SymbolId};
 
