@@ -24,17 +24,6 @@
 
 use crate::arena_allocator::{NodeHandle, TreeArena};
 use crate::tree_node_data::TreeNodeData;
-use std::cell::RefCell;
-use std::collections::HashMap;
-
-type NodeDataCacheKey = (usize, NodeHandle);
-
-thread_local! {
-    // Root per-thread fallback metadata so repeated sanitizer/Miri runs do not
-    // report intentional leaks from boxed placeholders.
-    static NODE_DATA_CACHE: RefCell<HashMap<NodeDataCacheKey, Box<TreeNodeData>>> =
-        RefCell::new(HashMap::new());
-}
 
 /// A node in the parse tree
 ///
@@ -63,7 +52,6 @@ thread_local! {
 /// This allows efficient passing and duplication without clone().
 #[derive(Copy, Clone, Debug)]
 pub struct Node<'arena> {
-    #[allow(dead_code)] // Will be used in Day 5 parse() integration
     handle: NodeHandle,
     arena: &'arena TreeArena,
 }
@@ -79,34 +67,13 @@ impl<'arena> Node<'arena> {
         Node { handle, arena }
     }
 
-    /// Get direct access to underlying TreeNodeData
+    /// Borrow the symbol, half-open byte range and ordered children from this
+    /// tree. The reference remains valid for the lifetime of the arena borrow.
     ///
-    /// For advanced use cases that need raw data access.
-    ///
-    /// # Performance
-    ///
-    /// O(1) - direct arena lookup by handle.
-    ///
-    /// # Note
-    ///
-    /// Temporary implementation returns fallback metadata derived from the node
-    /// symbol while full parse-tree data integration is completed.
+    /// This low-level adapter does not populate named, missing, extra or
+    /// error flags, named child counts or field IDs.
     pub fn data(&self) -> &'arena TreeNodeData {
-        let key: NodeDataCacheKey = (self.arena as *const _ as usize, self.handle);
-        let symbol = self.raw_node().value() as u16;
-
-        NODE_DATA_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            let data = cache
-                .entry(key)
-                .or_insert_with(|| Box::new(TreeNodeData::new(symbol, 0, 0)));
-            let ptr: *const TreeNodeData = data.as_ref();
-            unsafe { &*ptr }
-        })
-    }
-
-    fn raw_node(&self) -> &crate::arena_allocator::TreeNode {
-        self.arena.get(self.handle).get_ref()
+        self.arena.get(self.handle).get_ref().data()
     }
 
     /// Get the node's symbol/kind ID
@@ -115,18 +82,19 @@ impl<'arena> Node<'arena> {
     ///
     /// O(1) - delegates to TreeNodeData::symbol().
     pub fn symbol(&self) -> u16 {
-        self.raw_node().value() as u16
+        self.data().symbol()
     }
 
     /// Get the node's byte range in the source
     ///
-    /// Returns (start_byte, end_byte) tuple.
+    /// Returns `(start_byte, end_byte)` with an exclusive end. Offsets are
+    /// measured in bytes, including for multibyte UTF-8 text.
     ///
     /// # Performance
     ///
     /// O(1) - delegates to TreeNodeData::byte_range().
     pub fn byte_range(&self) -> (u32, u32) {
-        (0, 0)
+        self.data().byte_range()
     }
 
     /// Get start byte position
@@ -147,47 +115,23 @@ impl<'arena> Node<'arena> {
         self.byte_range().1
     }
 
-    /// Check if this is a named node
-    ///
-    /// Named nodes appear in the grammar explicitly.
-    /// Anonymous nodes are punctuation/keywords.
-    ///
-    /// # Performance
-    ///
-    /// O(1) - bit check in flags.
+    /// Named status is unavailable in the arena view. Returns `false`.
     pub fn is_named(&self) -> bool {
         false
     }
 
-    /// Check if this node is missing (error recovery)
-    ///
-    /// Missing nodes are inserted by the parser during error recovery.
-    ///
-    /// # Performance
-    ///
-    /// O(1) - bit check in flags.
+    /// Missing-node status is unavailable in the arena view. Returns `false`.
     pub fn is_missing(&self) -> bool {
         false
     }
 
-    /// Check if this node is extra (trivia)
-    ///
-    /// Extra nodes are comments, whitespace, etc.
-    ///
-    /// # Performance
-    ///
-    /// O(1) - bit check in flags.
+    /// Extra-node status is unavailable in the arena view. Returns `false`.
     pub fn is_extra(&self) -> bool {
         false
     }
 
-    /// Check if this node contains errors
-    ///
-    /// Returns true if this node or any descendant has an error.
-    ///
-    /// # Performance
-    ///
-    /// O(1) - bit check in flags.
+    /// The arena view has no per-node error flags. This returns `false` even
+    /// on recovered trees. Use the tree's `error_count()` for the whole parse.
     pub fn has_error(&self) -> bool {
         false
     }
@@ -201,18 +145,18 @@ impl<'arena> Node<'arena> {
     ///
     /// O(1) - delegates to TreeNodeData::child_count().
     pub fn child_count(&self) -> usize {
-        self.raw_node().children().len()
+        self.data().child_count()
     }
 
     /// Get named child count
     ///
-    /// Returns the number of named children only.
+    /// Returns zero because the arena view has no named-node metadata.
     ///
     /// # Performance
     ///
     /// O(1) - direct field access via data().
     pub fn named_child_count(&self) -> usize {
-        0
+        self.data().named_child_count()
     }
 
     /// Get child by index
@@ -223,17 +167,14 @@ impl<'arena> Node<'arena> {
     ///
     /// O(1) - array index + Node creation.
     pub fn child(&self, index: usize) -> Option<Node<'arena>> {
-        self.raw_node()
-            .children()
-            .get(index)
-            .copied()
+        self.data()
+            .child(index)
             .map(|handle| Node::new(handle, self.arena))
     }
 
     /// Get named child by index
     ///
-    /// Returns None in this stage because named-field metadata is not yet
-    /// populated from `TreeNode`.
+    /// Returns `None` because the arena view has no named-node metadata.
     ///
     /// # Performance
     ///
@@ -252,7 +193,7 @@ impl<'arena> Node<'arena> {
     ///
     /// O(1) - direct field access via data().
     pub fn field_id(&self) -> Option<u16> {
-        None
+        self.data().field_id()
     }
 
     /// Iterate over all children
@@ -262,13 +203,9 @@ impl<'arena> Node<'arena> {
     /// # Performance
     ///
     /// O(1) to create iterator, O(n) to consume.
-    ///
-    /// # Note
-    ///
-    /// Full implementation in Day 5 when TreeArena stores TreeNodeData.
     pub fn children(&self) -> NodeChildren<'arena> {
         NodeChildren {
-            handles: self.arena.get(self.handle).get_ref().children(),
+            handles: self.data().children(),
             arena: self.arena,
             index: 0,
         }
@@ -276,7 +213,7 @@ impl<'arena> Node<'arena> {
 
     /// Iterate over named children only
     ///
-    /// Returns an iterator that yields only named children.
+    /// This iterator is empty because the arena view has no named-node metadata.
     ///
     /// # Performance
     ///
@@ -363,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn test_node_data_returns_cached_fallback() {
+    fn test_node_data_borrows_one_arena_record() {
         let mut arena = TreeArena::new();
         let handle = arena.alloc(crate::arena_allocator::TreeNode::leaf(42));
         let node = Node::new(handle, &arena);

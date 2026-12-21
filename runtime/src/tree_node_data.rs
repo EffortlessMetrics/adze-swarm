@@ -35,8 +35,8 @@ use smallvec::SmallVec;
 /// This struct represents the data for a single node in the parse tree.
 /// It is designed to be allocated in the arena for efficient memory usage.
 ///
-/// Size: 56 bytes (with 8 bytes padding to 64-byte alignment)
-#[derive(Clone, Debug)]
+/// The slot size depends on the target and the SmallVec configuration.
+#[derive(Clone)]
 pub struct TreeNodeData {
     /// Symbol/kind ID from grammar
     symbol: u16,
@@ -54,11 +54,29 @@ pub struct TreeNodeData {
     named_child_count: u16,
 
     /// Field ID (if this node is a named field)
-    /// Uses niche optimization: None = 0xFFFF
-    field_id: Option<u16>,
+    /// Presence lives in the flags byte so every u16 remains valid.
+    field_id: u16,
 
     /// Packed boolean flags
     flags: NodeFlags,
+}
+
+// Expose the logical field ID in debug output. The presence bit is storage,
+// independent of the flags describing the syntax node.
+impl std::fmt::Debug for TreeNodeData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut flags = self.flags;
+        flags.set(NodeFlags::HAS_FIELD_ID, false);
+        f.debug_struct("TreeNodeData")
+            .field("symbol", &self.symbol)
+            .field("start_byte", &self.start_byte)
+            .field("end_byte", &self.end_byte)
+            .field("children", &self.children)
+            .field("named_child_count", &self.named_child_count)
+            .field("field_id", &self.field_id())
+            .field("flags", &flags)
+            .finish()
+    }
 }
 
 /// Packed node flags (8 flags in 1 byte)
@@ -74,7 +92,8 @@ impl NodeFlags {
     const IS_EXTRA: u8 = 1 << 3; // Is this an extra node?
     #[allow(dead_code)] // Reserved for incremental parsing
     const HAS_CHANGES: u8 = 1 << 4; // Has this node changed (incremental)?
-    // 3 bits reserved for future use
+    const HAS_FIELD_ID: u8 = 1 << 5;
+    // 2 bits reserved for future use
 
     fn new() -> Self {
         NodeFlags { bits: 0 }
@@ -128,7 +147,7 @@ impl TreeNodeData {
             end_byte,
             children: SmallVec::new(),
             named_child_count: 0,
-            field_id: None,
+            field_id: 0,
             flags: NodeFlags::new(),
         }
     }
@@ -176,6 +195,10 @@ impl TreeNodeData {
     // ========================================================================
     // Basic Accessors
     // ========================================================================
+
+    pub(crate) fn set_symbol(&mut self, symbol: u16) {
+        self.symbol = symbol;
+    }
 
     /// Get the symbol/kind ID
     pub fn symbol(&self) -> u16 {
@@ -286,12 +309,15 @@ impl TreeNodeData {
     ///
     /// Returns `None` if this node is not a named field.
     pub fn field_id(&self) -> Option<u16> {
-        self.field_id
+        self.flags
+            .get(NodeFlags::HAS_FIELD_ID)
+            .then_some(self.field_id)
     }
 
     /// Set field ID
     pub fn set_field_id(&mut self, id: Option<u16>) {
-        self.field_id = id;
+        self.flags.set(NodeFlags::HAS_FIELD_ID, id.is_some());
+        self.field_id = id.unwrap_or_default();
     }
 }
 
@@ -459,9 +485,19 @@ mod tests {
         let mut node = TreeNodeData::new(1, 0, 0);
 
         assert_eq!(node.field_id(), None);
-        node.set_field_id(Some(17));
-        assert_eq!(node.field_id(), Some(17));
-        node.set_field_id(None);
-        assert_eq!(node.field_id(), None);
+        for id in [0, 17, u16::MAX] {
+            node.set_field_id(Some(id));
+            assert_eq!(node.field_id(), Some(id));
+            node.set_named(true);
+            node.set_error(true);
+            assert_eq!(node.field_id(), Some(id));
+            assert!(format!("{node:?}").contains(&format!("field_id: Some({id})")));
+            node.set_field_id(None);
+            assert_eq!(node.field_id(), None);
+            assert!(node.is_named() && node.is_error());
+            assert!(format!("{node:?}").contains("field_id: None"));
+            node.set_named(false);
+            node.set_error(false);
+        }
     }
 }

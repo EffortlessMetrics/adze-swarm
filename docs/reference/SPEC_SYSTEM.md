@@ -263,6 +263,7 @@ claims and their required proof.
 | [ADZE-SPEC-0012#streaming-glr](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #898, #1030 |
 | [ADZE-SPEC-0012#installed-first-use](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #874, #880, #1128 |
 | [ADZE-SPEC-0013#checked-query-matching](../specs/ADZE-SPEC-0013-query-compatibility.md#normative-requirements) | #861, #870, #878 |
+| [ADZE-SPEC-0017#arena-node-lifetime](../specs/ADZE-SPEC-0017-unsafe-invariant-contract.md#normative-requirements) | #879 |
 
 A user should be able to try the packaged parser before publication. Exercise
 the installed CLI and the generated project against the candidate registry
