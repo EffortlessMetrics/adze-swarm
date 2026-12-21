@@ -241,7 +241,7 @@ class RequirementBlocks(unittest.TestCase):
                 "installed-first-use",
             },
             "ADZE-SPEC-0013": {"checked-query-matching"},
-            "ADZE-SPEC-0017": {"arena-node-lifetime"},
+            "ADZE-SPEC-0017": {"arena-node-lifetime", "bridge-tree-ownership"},
         }
         artifacts = tomllib.loads((ledger.ROOT / ledger.OUTPUT).read_text(encoding="utf-8"))
         specs = {r["id"]: r for r in artifacts["artifact"] if r["kind"] == "spec"}

@@ -12,9 +12,9 @@ owned_seams = [
     "runtime/src/node.rs",
     "runtime/src/tree_node_data.rs",
     "runtime/tests/node_api_tests.rs",
-    "docs/specs/ADZE-SPEC-0017-unsafe-invariant-contract.md",
 ]
 shared_seams = [
+    "docs/specs/ADZE-SPEC-0017-unsafe-invariant-contract.md",
     "runtime/src/parser_v4.rs",
     "docs/reference/SPEC_SYSTEM.md",
     "scripts/test_spec_system_ledger.py",

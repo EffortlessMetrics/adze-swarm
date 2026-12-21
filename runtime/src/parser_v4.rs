@@ -105,15 +105,37 @@ pub struct ParserState {
     pub position: usize,
 }
 
+/// Parser results borrow reusable storage. The forest adapter has no parser,
+/// so a converted tree must keep its own nodes alive.
+pub(crate) enum TreeStorage<'arena> {
+    Borrowed(&'arena TreeArena),
+    Owned(TreeArena),
+}
+
+impl std::ops::Deref for TreeStorage<'_> {
+    type Target = TreeArena;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(arena) => arena,
+            Self::Owned(arena) => arena,
+        }
+    }
+}
+
+impl std::fmt::Debug for TreeStorage<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        TreeArena::fmt(self, f)
+    }
+}
+
 /// Parse tree with arena-allocated nodes
-///
-/// Tree borrows the parser's arena, tying its lifetime to the parser.
-/// This prevents use-after-free while enabling efficient arena allocation.
 ///
 /// # Lifetime
 ///
-/// The `'arena` lifetime ties the tree to the parser's arena.
-/// Trees cannot outlive the parser that created them.
+/// [`Parser::parse`] borrows the parser's reusable arena. A tree from
+/// [`forest_to_v4_tree`](crate::tree_bridge::forest_to_v4_tree) owns its
+/// storage. In either case, keep the tree alive while using its nodes.
 ///
 /// # Example
 ///
@@ -125,8 +147,7 @@ pub struct ParserState {
 pub struct Tree<'arena> {
     /// Root node handle
     pub(crate) root: NodeHandle,
-    /// Reference to parser's arena
-    pub(crate) arena: &'arena TreeArena,
+    pub(crate) arena: TreeStorage<'arena>,
     /// Number of errors encountered during parsing
     pub error_count: usize,
 }
@@ -134,7 +155,7 @@ pub struct Tree<'arena> {
 impl<'arena> Tree<'arena> {
     /// Get the root node
     ///
-    /// Returns a Node<'arena> wrapping the root handle.
+    /// The node borrows this tree. Keep the tree in scope while using the node.
     ///
     /// # Example
     ///
@@ -142,16 +163,17 @@ impl<'arena> Tree<'arena> {
     /// let root = tree.root_node();
     /// println!("Root symbol: {}", root.symbol());
     /// ```
-    pub fn root_node(&self) -> crate::node::Node<'arena> {
-        crate::node::Node::new(self.root, self.arena)
+    pub fn root_node(&self) -> crate::node::Node<'_> {
+        crate::node::Node::new(self.root, &self.arena)
     }
 
-    /// Get node by handle
+    /// Borrow a node by a handle from this tree.
     ///
-    /// For advanced use cases that have a NodeHandle and need
-    /// to create a Node<'arena> wrapper.
-    pub fn get_node(&self, handle: NodeHandle) -> crate::node::Node<'arena> {
-        crate::node::Node::new(handle, self.arena)
+    /// This method wraps the handle without validating it. Reading the node's
+    /// data panics if the handle is out of bounds. A handle from another
+    /// tree may select a different node even if it is in bounds.
+    pub fn get_node(&self, handle: NodeHandle) -> crate::node::Node<'_> {
+        crate::node::Node::new(handle, &self.arena)
     }
 
     /// Get the number of errors in the tree
@@ -458,7 +480,7 @@ impl Parser {
         let root = self.allocate_tree_nodes(&root_node)?;
         Ok(Tree {
             root,
-            arena: &self.arena,
+            arena: TreeStorage::Borrowed(&self.arena),
             error_count,
         })
     }

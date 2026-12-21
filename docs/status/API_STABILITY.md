@@ -10,6 +10,29 @@ items and the CLI. See [Support tiers](SUPPORT_TIERS.md) for supported
 behavior and [the upgrade guide](../how-to/upgrade-a-parser.md) for
 checking a downstream parser.
 
+## 0.10.0 migration for arena nodes
+
+The experimental `parser_v4::Tree::root_node` and `Tree::get_node` methods
+return nodes that borrow the tree. A parser result borrows its parser's
+arena. A tree returned by `tree_bridge::forest_to_v4_tree` owns its arena
+and may outlive the thread that converted it.
+
+Keep the tree in a local variable while using its nodes. Code that previously
+returned a node from a temporary tree should return the tree or copy out
+the value it needs. For example, this helper borrows the tree from its caller.
+
+```rust
+use adze::{node::Node, parser_v4::Tree};
+
+fn root<'tree>(tree: &'tree Tree<'_>) -> Node<'tree> {
+    tree.root_node()
+}
+```
+
+The change also applies to the `parser` re-export. It affects the default,
+native GLR, serialization and TS compatibility profiles. Generated
+`grammar::parse` and `grammar::parse_document` callers need no changes.
+
 ## Stability Levels
 
 | Level | Meaning |
