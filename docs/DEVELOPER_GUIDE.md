@@ -117,12 +117,15 @@ or ignored files (including local `target/` builds), hidden index entries
 and active Git operations. Inspect `git ls-files -v` in the target for
 assume-unchanged or skip-worktree paths. The helper re-reads tracked files
 and refuses symlinks, custom content conversions, nested repositories,
-populated submodules and private worktree references. An empty directory
+populated submodules and private references such as `refs/worktree/keep`
+and `SAVE_HEAD`. Cleanup requires Git’s files ref storage because some
+private references are missing from Git’s ref listing. An empty directory
 for an uninitialized fixture submodule is fine.
 
-A branch, remote-tracking branch or tag must retain the commit. Git also
-enforces worktree locks. Preserve anything you need, then retry from
-outside that directory.
+A branch, remote-tracking branch or tag must retain the current commit.
+Git also enforces worktree locks. The worktree’s reflog, `ORIG_HEAD`,
+`FETCH_HEAD` and commit message are temporary. Save any commits you still
+need on a branch or tag before retrying from outside that directory.
 
 Cleanup never prunes other registrations. If a worktree directory is
 temporarily unavailable, check with its owner. Review

@@ -222,13 +222,47 @@ class WorktreeCleanup(unittest.TestCase):
         self.assert_preserved(nested / "lib.rs")
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=nested), before)
 
-    def test_private_worktree_ref(self):
+    def assert_private_ref_preserved(self, ref):
         self.git("commit", "--allow-empty", "-qm", "only private ref", cwd=self.child)
         before = self.git("rev-parse", "HEAD", cwd=self.child)
-        self.git("update-ref", "refs/worktree/keep", "HEAD", cwd=self.child)
+        self.git("update-ref", "--", ref, "HEAD", cwd=self.child)
         self.git("switch", "-q", "--detach", "HEAD^", cwd=self.child)
         self.assert_preserved(self.child / "tracked")
-        self.assertEqual(self.git("rev-parse", "refs/worktree/keep", cwd=self.child), before)
+        saved = self.git("rev-parse", "--verify", "--end-of-options", ref, cwd=self.child)
+        self.assertEqual(saved, before)
+
+    def test_private_worktree_ref(self):
+        self.assert_private_ref_preserved("refs/worktree/keep")
+
+    def test_private_root_ref(self):
+        self.assert_private_ref_preserved("SAVE_HEAD")
+
+    def test_private_root_ref_without_head_suffix(self):
+        self.assert_private_ref_preserved("SAVED")
+
+    def test_private_root_ref_starting_with_underscore(self):
+        self.assert_private_ref_preserved("_SAVED")
+
+    def test_private_root_ref_starting_with_hyphen(self):
+        self.assert_private_ref_preserved("-SAVED")
+
+    def test_reftable_cannot_enumerate_all_private_refs(self):
+        if "--ref-format" not in subprocess.run(
+            ["git", "init", "-h"], cwd=self.repo, env=self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20,
+        ).stdout:
+            self.skipTest("Git predates reftable support")
+        repo = self.base / "table"
+        child = self.base / "linked table"
+        self.git("init", "-q", "--template=", "--ref-format=reftable", repo)
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-qm", "base", cwd=repo)
+        self.git("worktree", "add", "-q", "--detach", child, cwd=repo)
+        self.git("update-ref", "SAVED", "HEAD", cwd=child)
+        shutil.copyfile(SCRIPT, repo / SCRIPT.name)
+        self.assertIn("ref storage", self.helper("cleanup", child, cwd=repo))
+        self.assertEqual(self.git("rev-parse", "SAVED", cwd=child),
+                         self.git("rev-parse", "HEAD", cwd=repo))
 
     def gitdir(self):
         return Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.child).strip())

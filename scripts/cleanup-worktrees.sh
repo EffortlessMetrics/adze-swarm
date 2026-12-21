@@ -269,9 +269,20 @@ cleanup_path() {
     fi
   done
 
-  local private_refs nested
+  # Some private root refs (e.g. SAVED) are readable by rev-parse but
+  # invisible even to for-each-ref --include-root-refs. Inspect the files
+  # directly. Older Git echoes the unknown flag and supports only files.
+  local ref_format private_root private_refs nested
+  ref_format=$(git -C "$path" rev-parse --show-ref-format)
+  if [[ "$ref_format" != files && "$ref_format" != --show-ref-format ]]; then
+    echo "Cannot verify private references with this Git ref storage format." >&2
+    exit 1
+  fi
+  # Worktree-local root names can also start with a hyphen or underscore.
+  private_root=$(LC_ALL=C find "$gitdir" -mindepth 1 -maxdepth 1 -name '[-A-Z_]*' \
+    ! -name HEAD ! -name ORIG_HEAD ! -name FETCH_HEAD ! -name COMMIT_EDITMSG -print -quit)
   private_refs=$(git -C "$path" for-each-ref --count=1 --format='%(refname)' refs/worktree refs/bisect refs/rewritten)
-  if [[ -n "$private_refs" ]]; then
+  if [[ -n "$private_root" || -n "$private_refs" ]]; then
     echo "Private Git references would be lost. Inspect the selected worktree's refs first." >&2
     exit 1
   fi
