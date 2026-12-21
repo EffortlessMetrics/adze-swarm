@@ -3,31 +3,36 @@
 //! This module provides the `Node<'arena>` type, a lightweight wrapper
 //! around arena-allocated `TreeNodeData`. Node provides a safe, ergonomic
 //! API for traversing parse trees without manual handle management.
-//!
-//! # Example
-//!
-//! With `pure-rust` enabled, use `parser_v4::Tree::root_node` to get a
-//! borrowed [`Node`](crate::node::Node). This example uses the single-letter grammar from
-//! `parser_v4::Parser::with_arena_capacity` and checks the child ranges.
-//!
-//! ```
-//! # use adze::parser_v4::Parser;
-//! # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
-//! # use adze_ir::builder::GrammarBuilder;
-//! # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
-//! # grammar.normalize();
-//! # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
-//! # let table = build_lr1_automaton(&grammar, &sets).unwrap();
-//! # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
-//! let tree = parser.parse("a").unwrap();
-//! let root = tree.root_node();
-//! assert_eq!(root.byte_range(), (0, 1));
-//! assert_eq!(root.child_count(), 1);
-//! for child in root.children() {
-//!     assert!(child.start_byte() >= root.start_byte());
-//!     assert!(child.end_byte() <= root.end_byte());
-//! }
-//! ```
+#![cfg_attr(
+    feature = "pure-rust",
+    doc = r#"
+
+# Example
+
+With `pure-rust` enabled, [`Tree::root_node`](crate::parser_v4::Tree::root_node)
+returns a borrowed [`Node`](crate::node::Node). This example checks child
+ranges using the grammar from [`Parser::with_arena_capacity`](crate::parser_v4::Parser::with_arena_capacity).
+
+```
+# use adze::parser_v4::Parser;
+# use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+# use adze_ir::builder::GrammarBuilder;
+# let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+# grammar.normalize();
+# let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+# let table = build_lr1_automaton(&grammar, &sets).unwrap();
+# let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+let tree = parser.parse("a").unwrap();
+let root = tree.root_node();
+assert_eq!(root.byte_range(), (0, 1));
+assert_eq!(root.child_count(), 1);
+for child in root.children() {
+    assert!(child.start_byte() >= root.start_byte());
+    assert!(child.end_byte() <= root.end_byte());
+}
+```
+"#
+)]
 
 use crate::arena_allocator::{NodeHandle, TreeArena};
 use crate::tree_node_data::TreeNodeData;
