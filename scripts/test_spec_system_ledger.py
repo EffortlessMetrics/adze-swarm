@@ -237,6 +237,7 @@ class RequirementBlocks(unittest.TestCase):
             "ADZE-SPEC-0012": {
                 "generated-lexer-selection",
                 "shared-operator-precedence",
+                "optional-parse-clock",
                 "single-engine-dispatch",
                 "streaming-glr",
                 "installed-first-use",

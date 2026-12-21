@@ -260,6 +260,7 @@ claims and their required proof.
 | [ADZE-SPEC-0010#shared-language-schema](../specs/ADZE-SPEC-0010-language-metadata-and-node-types.md#normative-requirements) | #861, #870, #1467 |
 | [ADZE-SPEC-0012#generated-lexer-selection](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #876, #1429 |
 | [ADZE-SPEC-0012#shared-operator-precedence](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #876, #1060 |
+| [ADZE-SPEC-0012#optional-parse-clock](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #879, #867 |
 | [ADZE-SPEC-0012#single-engine-dispatch](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #895, #896, #897 |
 | [ADZE-SPEC-0012#streaming-glr](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #898, #1030 |
 | [ADZE-SPEC-0012#installed-first-use](../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements) | #874, #880, #1128 |
