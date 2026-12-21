@@ -36,8 +36,9 @@ WebAssembly. The server exposes only the demo directory on the loopback
 interface. Stop it with Ctrl+C.
 
 The script runs a locked release build and writes the web bindings to
-`wasm-demo/pkg/`. You can call it from another directory using the checkout path.
-Run the script directly, without symlinking the script or its directory. The script sets
+`wasm-demo/pkg/`. From another directory, use the path to the script in
+your checkout. Run the build scripts directly and keep the scripts and
+their directories free of symlinks. The scripts set
 `RUSTUP_AUTO_INSTALL=0` so recent rustup versions fail if the pinned compiler
 is missing. Install that compiler first. Cargo may fetch locked dependencies.
 Rebuild after changing Rust or the grammar, then reload the page.
@@ -48,6 +49,21 @@ loaded parser until you reload it.
 
 If the page says it cannot load WebAssembly, check the build finished and
 that the server can read both generated files in `pkg/`.
+
+### Older runtime commands
+
+From the checkout root, `./runtime/build-wasm-demo.sh` delegates to this
+same build. Serve `wasm-demo/`, even when using the older command. The
+wrapper no longer cleans either `pkg/` directory or creates an npm package.
+
+For a runtime-only build, use `bash runtime/build-wasm.sh`. This compiles
+the `adze` library with its `wasm` feature. It does not install a Rust target
+or generate JavaScript bindings. The old page expected a `WasmParser`
+constructor that the runtime library does not export.
+
+On a POSIX host, run `python3 -B scripts/test_wasm_entry_points.py` to check
+command selection, failure handling and preservation of unrelated files
+without installing any tools or starting a build.
 
 ## What to try
 
