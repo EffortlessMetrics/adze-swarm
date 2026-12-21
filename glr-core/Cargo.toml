@@ -6,7 +6,6 @@ rust-version = "1.95.0"
 description = "GLR parser generation algorithms for pure-Rust Tree-sitter"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
-homepage = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze-glr-core"
 readme = "README.md"
 publish = true

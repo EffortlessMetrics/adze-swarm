@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.880.package-metadata.v1"
+generation = 1
+source_issue = "issue:880"
+design_reference = "ADZE-SPEC-0001#production-dependency-closure"
+change_class = "behavior_change"
+claim_boundary = "Remove unused workspace package fields, an unreferenced dependency and homepage entries that duplicate the release packages' repository URLs."
+non_goals = ["No version, resolved dependency, package selection, publish permission, license, support tier or lint policy change."]
+return_conditions = ["Recheck Cargo metadata, the release graph and packaged manifests if a member inherits new defaults or gains a distinct homepage."]
+owned_seams = [
+    "common/Cargo.toml",
+    "crates/bdd-governance-core/Cargo.toml",
+    "crates/common-type-ops-core/Cargo.toml",
+    "crates/linecol-core/Cargo.toml",
+    "crates/parsetable-metadata/Cargo.toml",
+    "glr-core/Cargo.toml",
+    "ir/Cargo.toml",
+    "macro/Cargo.toml",
+    "runtime/Cargo.toml",
+    "tablegen/Cargo.toml",
+]
+shared_seams = [
+    "Cargo.toml",
+    "cli/Cargo.toml",
+    "tool/Cargo.toml",
+]
+forbidden_seams = [
+    "Cargo.lock",
+    "policy/package-boundary.toml",
+    "policy/release-graph.toml",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
