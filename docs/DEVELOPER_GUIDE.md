@@ -89,19 +89,45 @@ place of subtraction.
 
 ## Temporary worktree cleanup
 
-After landing, save the evidence and check the path you own. Substitute
-your worktree path in the second command.
+After landing, keep your test results and inspect the worktree you own.
+From a different checkout of the same repository, replace the example
+path with your linked worktree's path.
 
 ```sh
 just worktree-list
-scripts/cleanup-worktrees.sh status ../adze-wt-example
+worktree="../adze-wt-example"
+scripts/cleanup-worktrees.sh status "$worktree"
+git -C "$worktree" status --short --branch --ignored
 ```
 
-Use Git Bash on Windows for direct shell scripts. For an owned, clean
-linked worktree, follow the [cleanup instructions](../CONTRIBUTING.md#close-a-slice-not-the-campaign).
-A standalone clone has its own Git history and needs a separate check.
-If a linked directory has already gone, inspect the stale registrations
-with `git worktree prune --dry-run` before using `just worktree-prune-stale`.
+Use Git Bash on Windows for direct shell scripts. The helper's `status`
+command classifies the directory and its registration. It does not check
+who owns the worktree or whether someone is still using it.
+
+Once you have confirmed ownership and saved any work and artifacts, the
+following command **removes that linked directory**.
+
+```sh
+scripts/cleanup-worktrees.sh cleanup "$worktree"
+```
+
+Cleanup refuses the current checkout, the main clone, a standalone
+repository and unregistered paths. It stops for tracked changes, untracked
+or ignored files (including local `target/` builds), hidden index entries
+and active Git operations. Inspect `git ls-files -v` in the target for
+assume-unchanged or skip-worktree paths. The helper re-reads tracked files
+and refuses symlinks, custom content conversions, nested repositories,
+populated submodules and private worktree references. An empty directory
+for an uninitialized fixture submodule is fine.
+
+A branch, remote-tracking branch or tag must retain the commit. Git also
+enforces worktree locks. Preserve anything you need, then retry from
+outside that directory.
+
+Cleanup never prunes other registrations. If a worktree directory is
+temporarily unavailable, check with its owner. Review
+`git worktree prune --dry-run --verbose` before using
+`just worktree-prune-stale`, which can affect the entire repository.
 
 ## Release process
 
