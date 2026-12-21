@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.873.hook-formatting.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Check formatting without rewriting work in progress, including unstaged child modules. Keep the index selected by Git and show the command to apply formatting deliberately."
+non_goals = ["No change to release qualification, commit range selection, Clippy policy, package scope or test selection. Hook checks cannot establish installed CLI behavior."]
+return_conditions = ["Recheck partial staging, module traversal, unusual paths, alternate indexes and error propagation if Git or rustfmt invocation changes."]
+owned_seams = [".githooks/install.sh"]
+shared_seams = [".githooks/pre-commit", ".githooks/pre-push", ".githooks/README.md", "scripts/test_disabled_tests.py", "CONTRIBUTING.md"]
+forbidden_seams = [".github/workflows", "xtask/src", "runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", "policy"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

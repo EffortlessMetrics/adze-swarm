@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the contributor hook's disabled-file check in isolated repositories."""
+"""Exercise disabled-file detection and hook formatting in isolated repositories."""
 
 import os
 import shutil
@@ -24,7 +24,7 @@ def bash(script):
     raise RuntimeError("Git Bash is required for the hook tests on Windows")
 
 
-class DisabledTests(unittest.TestCase):
+class HookRepository(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="adze hook ")
         self.addCleanup(tmp.cleanup)
@@ -53,6 +53,8 @@ class DisabledTests(unittest.TestCase):
             cwd=self.repo, env=self.env | env, check=True, capture_output=True, timeout=20,
         )
 
+
+class DisabledTests(HookRepository):
     def check(self, status, *, cwd=None, **env):
         result = subprocess.run(
             bash(CHECK), cwd=cwd or self.repo, env=self.env | env,
@@ -206,6 +208,139 @@ class DisabledTests(unittest.TestCase):
     def test_failed_walk_is_an_error_even_after_partial_output(self):
         self.stub("find", r"printf 'unreliable.rs.disabled\000'; exit 5")
         self.assertIn("working tree", self.check(2))
+
+
+class FormattingTests(HookRepository):
+    """Run the hooks with real Git and rustfmt. Record the subsequent Cargo call."""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "scripts").mkdir()
+        shutil.copy2(CHECK, self.repo / "scripts" / CHECK.name)
+        # The temporary checkout is outside the repository's rustup override.
+        for config in ("rust-toolchain.toml", "rustfmt.toml"):
+            shutil.copy2(CHECK.parents[1] / config, self.repo / config)
+        self.git("config", "user.name", "Hook Fixture")
+        self.git("config", "user.email", "hook@example.invalid")
+        self.env.update(RUN_QUICK_TESTS="0", RUN_FULL_TESTS="0", HOOK_ITERATION="0")
+        self.stub("cargo", 'printf "%s\\n" "$@" > cargo-invoked\n[ "$1" = run ]')
+        self.calls = self.repo / "cargo-invoked"
+
+    def stage(self, name, source):
+        path = self.repo / name
+        path.write_text(source, encoding="utf-8")
+        self.git("add", "--", name)
+        return path
+
+    def hook(self, hook="pre-commit", *, succeeds=False):
+        def snapshot():
+            index = subprocess.check_output(
+                ["git", "ls-files", "--stage", "-z"], cwd=self.repo, env=self.env, timeout=20,
+            )
+            files = {p.name: p.read_bytes() for p in self.repo.glob("*.rs")}
+            return index, files
+
+        before = snapshot()
+        result = subprocess.run(
+            bash(CHECK.parents[1] / ".githooks" / hook),
+            cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+            text=True, capture_output=True, timeout=45,
+        )
+        self.assertEqual(before, snapshot(), result)
+        self.assertEqual(result.returncode == 0, succeeds, result)
+        return result.stdout + result.stderr
+
+    def test_checking_parent_leaves_unstaged_child_alone(self):
+        self.stage("lib.rs", "mod child;\n")
+        (self.repo / "child.rs").write_text("pub  fn child(){}\n", encoding="utf-8")
+        self.hook(succeeds=True)
+        self.assertIn("check-goto-indexing", self.calls.read_text(encoding="utf-8"))
+
+    def test_explicitly_staged_child_is_checked_even_when_parent_is_staged(self):
+        self.stage("lib.rs", "mod child;\n")
+        self.stage("child.rs", "pub  fn child(){}\n")
+        output = self.hook()
+        self.assertIn("child.rs", output)
+        self.assertIn("rustfmt", output)
+        self.assertFalse(self.calls.exists())
+
+    def test_partial_change_is_refused_before_rustfmt(self):
+        path = self.stage("partial file.rs", "fn original() {}\n")
+        path.write_text("fn  later(){}\n", encoding="utf-8")
+        self.stub("rustfmt", "touch formatted; exit 1")
+        self.assertIn("artially staged", self.hook())
+        self.assertFalse((self.repo / "formatted").exists())
+        self.assertFalse(self.calls.exists())
+
+    def test_missing_staged_source_cannot_pass(self):
+        self.stage("missing.rs", "fn gone() {}\n").unlink()
+        self.assertIn("missing.rs", self.hook())
+        self.assertFalse(self.calls.exists())
+
+    def test_literal_staged_paths_and_alternate_index(self):
+        self.env["GIT_INDEX_FILE"] = str(self.base / "other index")
+        name = "-two [1].rs"
+        self.stage(name, "async fn example() {}\n")
+        (self.repo / "-two 1.rs").write_text("fn  untracked(){}\n", encoding="utf-8")
+        self.hook(succeeds=True)
+        self.assertEqual(self.calls.read_text(encoding="utf-8").splitlines()[-3:],
+                         ["check-goto-indexing", "--", name])
+
+    def test_goto_receives_the_unmodified_repository_path(self):
+        name = "glr-core/src/parse_table.rs"
+        (self.repo / name).parent.mkdir(parents=True)
+        self.stage(name, "fn valid() {}\n")
+        self.hook(succeeds=True)
+        self.assertEqual(self.calls.read_text(encoding="utf-8").splitlines()[-3:],
+                         ["check-goto-indexing", "--", name])
+
+    def check_hidden_edit(self, flag):
+        path = self.stage("hidden.rs", "fn  staged(){}\n")
+        self.git("update-index", flag, "--", path.name)
+        path.write_text("fn uncommitted() {}\n", encoding="utf-8")
+        self.assertIn("hidden.rs", self.hook())
+        self.assertFalse(self.calls.exists())
+
+    def test_assume_unchanged_cannot_hide_partial_edits(self):
+        self.check_hidden_edit("--assume-unchanged")
+
+    def test_skip_worktree_cannot_hide_partial_edits(self):
+        self.check_hidden_edit("--skip-worktree")
+
+    def test_index_symlink_is_not_rust_even_as_a_regular_file(self):
+        self.git("config", "core.symlinks", "false")
+        path = self.stage("link.rs", "fn example() {}\n")
+        blob = subprocess.check_output(
+            ["git", "rev-parse", ":link.rs"], cwd=self.repo, env=self.env, timeout=20, text=True,
+        ).strip()
+        self.git("update-index", "--cacheinfo", "120000", blob, path.name)
+        self.assertIn("link.rs", self.hook())
+        self.assertFalse(self.calls.exists())
+
+    def test_crlf_checkout_with_lf_index_is_supported(self):
+        self.git("config", "core.autocrlf", "true")
+        self.stage("line.rs", "fn example() {}\n").write_bytes(b"fn example() {}\r\n")
+        self.hook(succeeds=True)
+        self.assertTrue(self.calls.exists())
+
+    def test_unreadable_staged_list_stops_before_rustfmt(self):
+        self.stage("readable.rs", "fn okay() {}\n")
+        git = shutil.which("git")
+        self.env["FIXTURE_GIT"] = str(Path(git).resolve())
+        self.stub("git", 'if [ "$1" = diff ]; then exit 5; fi\nexec "$FIXTURE_GIT" "$@"')
+        self.assertIn("staged", self.hook())
+        self.assertFalse(self.calls.exists())
+
+    def test_push_preserves_formatter_failure_and_never_applies_fixes(self):
+        self.git("commit", "-qm", "base", "--allow-empty")
+        self.git("branch", "fixture-base")
+        self.git("branch", "--set-upstream-to=fixture-base")
+        self.stage("push.rs", "fn okay() {}\n")
+        self.git("commit", "-qm", "proposed")
+        self.stub("jq", "exit 0")
+        self.stub("cargo", 'echo "$*" >> cargo-invoked\necho "format diagnostic" >&2\nexit 42')
+        self.assertIn("format diagnostic", self.hook("pre-push"))
+        self.assertEqual(self.calls.read_text(encoding="utf-8").splitlines(), ["fmt --all -- --check"])
 
 
 if __name__ == "__main__":

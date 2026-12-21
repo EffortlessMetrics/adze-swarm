@@ -64,6 +64,17 @@ stage the intended rename or removal. If the path is on disk, restore the
 for an index or directory scan failure. It never builds or counts tests.
 Run the focused tests below to verify that a particular case executes.
 
+The hooks **check formatting without rewriting your files or staging changes**.
+Pre-commit checks the staged Rust paths. It stops if a staged Rust file
+also has unstaged changes. Review both `git diff` and `git diff --cached`.
+If rustfmt reports a difference, the hook prints a command for the selected
+files. Review its changes before staging. A child module is only checked
+here if it is staged itself.
+
+When pre-push runs the workspace formatting check, it shows the Cargo
+diagnostic and stops on failure. See [Git hooks](.githooks/README.md)
+for the scope of each check, prerequisites and ways to reproduce failures.
+
 ### Local checks
 
 Run `just --list` to find the available shortcuts. These commands work from

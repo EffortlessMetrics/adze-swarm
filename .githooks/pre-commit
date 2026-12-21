@@ -151,16 +151,7 @@ has_c2rust_feature() {
     echo "$c2rust_packages" | grep -q "^${pkg}$"
 }
 
-# Add iteration tracking for better UX
-HOOK_ITERATION=${HOOK_ITERATION:-0}
-export HOOK_ITERATION=$((HOOK_ITERATION + 1))
-
-if [ "$HOOK_ITERATION" -gt 1 ]; then
-    echo -e "${GREEN}[pre-commit]${NC} Stabilizing formatting (iteration $HOOK_ITERATION)..."
-else
-    echo -e "${GREEN}[pre-commit]${NC} Running formatting and validation checks..."
-fi
-echo -e "${BLUE}→${NC} Using robust pre-commit hook from .githooks/"
+echo -e "${GREEN}[pre-commit]${NC} Running formatting and validation checks..."
 
 # Fail before formatting or compiling.
 echo -e "${YELLOW}→${NC} Checking for disabled Rust test files..."
@@ -168,12 +159,6 @@ bash scripts/check-test-connectivity.sh
 
 # Check system pressure before starting heavy operations
 check_system_pressure
-
-# Safety guard against infinite loops
-if [ "$HOOK_ITERATION" -gt 5 ]; then
-    echo -e "${RED}✖ Too many formatting iterations. Check for conflicting formatting rules.${NC}"
-    exit 1
-fi
 
 # Step 0: Fast fail if conflict markers are present
 # Look for actual git conflict markers (7 characters for <<<<<<< and >>>>>>> exactly)
@@ -185,94 +170,65 @@ if command -v rg >/dev/null 2>&1; then
     fi
 fi
 
-# Function to check if a file is partially staged
-check_partial_staging() {
-    local file="$1"
-    
-    # Get the staged content hash and working directory content hash
-    staged_hash=$(git hash-object --stdin < <(git show ":$file" 2>/dev/null || echo ""))
-    working_hash=$(git hash-object "$file" 2>/dev/null || echo "")
-    
-    # If hashes differ and file is staged, it's partially staged
-    if [ "$staged_hash" != "$working_hash" ] && git diff --cached --name-only | grep -q "^$file$"; then
-        return 0  # Is partially staged
-    fi
-    return 1  # Not partially staged
-}
-
-# Step 1: Detect partially staged Rust files (exclude deletions and non-Rust files)
-echo -e "${YELLOW}→${NC} Checking for partially staged files..."
-
-# Collect staged & unstaged Rust files (exclude deletions with --diff-filter)
-mapfile -t staged_rs < <(git diff --name-only --cached --diff-filter=ACMRT -- '*.rs' 2>/dev/null || true)
-mapfile -t unstaged_rs < <(git diff --name-only --diff-filter=ACMRT -- '*.rs' 2>/dev/null || true)
-
-if ((${#staged_rs[@]})) && ((${#unstaged_rs[@]})); then
-    # Find intersection
-    declare -A set=()
-    for f in "${unstaged_rs[@]}"; do set["$f"]=1; done
-    partial=()
-    for f in "${staged_rs[@]}"; do
-        [[ -n "${set[$f]:-}" ]] && partial+=("$f")
-    done
-    if ((${#partial[@]})); then
-        echo -e "${RED}✖ Partially-staged Rust files detected${NC}"
-        echo "The following Rust files have both staged and unstaged changes:"
-        printf "  • %s\n" "${partial[@]}"
-        echo ""
-        echo "This can lead to formatting issues where staged content differs from working content."
-        echo "Please either:"
-        echo "  1. Stage all changes: git add <file>"
-        echo "  2. Unstage partial changes: git reset <file>"
-        echo "  3. Stash unstaged changes: git stash --keep-index"
-        echo ""
+# Read the destination modes and blob IDs from Git's selected index, including
+# temporary indexes. With renames disabled, --raw -z emits one header and one
+# path per record. Keep the paths as-is for xtask's repository-relative rules.
+STAGED_RUST_FILES=()
+exec {paths_fd}< <(git diff --cached --raw --no-color --no-abbrev --no-renames --no-ext-diff --diff-filter=ACMT -z)
+paths_pid=$!
+while IFS= read -r -d '' header; do
+    if ! IFS= read -r -d '' file; then
+        echo "Incomplete staged path from Git." >&2
         exit 1
     fi
+    [[ "$file" == *.rs ]] || continue
+    read -r _ mode _ blob _ <<< "$header"
+    if [[ ! "$mode" =~ ^100(644|755)$ || ! -f "$file" || -L "$file" ]]; then
+        printf 'Expected a regular staged Rust file at %q. Review git status.\n' "$file" >&2
+        exit 1
+    fi
+    # A plain git diff can miss edits under assume-unchanged, skip-worktree
+    # or a clean filter. Compare the actual bytes, allowing LF/CRLF checkout
+    # differences. Neither formatting nor GOTO checks use the staged blob.
+    if ! git cat-file blob "$blob" | diff -q --strip-trailing-cr -- - "$file"; then
+        printf 'Partially staged Rust file or unreadable changes at %q.\n' "$file" >&2
+        echo "Review git diff and git diff --cached. If the change is hidden, inspect git ls-files -v." >&2
+        exit 1
+    fi
+    STAGED_RUST_FILES+=("$file")
+done <&"$paths_fd"
+exec {paths_fd}<&-
+if ! wait "$paths_pid"; then
+    echo "Could not list staged files. Check the Git index and retry." >&2
+    exit 1
 fi
-echo -e "${GREEN}✓${NC} No partially staged files found"
 
-# Step 2: Get list of staged Rust files for targeted formatting
-echo -e "${YELLOW}→${NC} Identifying staged Rust files..."
-STAGED_RUST_FILES=()
-while IFS= read -r -d '' file; do
-    if [[ "$file" == *.rs ]]; then
-        STAGED_RUST_FILES+=("$file")
-    fi
-done < <(git diff --cached --name-only --diff-filter=ACMRT -z 2>/dev/null || true)
-
-if [ ${#STAGED_RUST_FILES[@]} -eq 0 ]; then
-    echo -e "${BLUE}→${NC} No staged Rust files found, skipping formatting"
+if (( ${#STAGED_RUST_FILES[@]} == 0 )); then
+    echo "No staged Rust files to format."
 else
-    echo -e "${BLUE}→${NC} Found ${#STAGED_RUST_FILES[@]} staged Rust files"
-    
-    # Step 3: Format only staged Rust files
-    echo -e "${YELLOW}→${NC} Formatting staged Rust files..."
-    
-    # Format the specific files (batch processing for speed)
-    if [ ${#STAGED_RUST_FILES[@]} -gt 0 ]; then
-        echo -e "${BLUE}  →${NC} Formatting ${#STAGED_RUST_FILES[@]} files in batch"
-        # Use rustfmt in batch mode - much faster than per-file processing
-        run_with_timeout 30 "rustfmt (batch)" rustfmt "${STAGED_RUST_FILES[@]}" || {
-            echo -e "${RED}✖ Failed to format staged files${NC}"
-            exit 1
-        }
-        
-        # Check if formatting made any changes to staged files
-        FORMATTING_CHANGES=false
-        for file in "${STAGED_RUST_FILES[@]}"; do
-            if [ -f "$file" ] && ! git diff --quiet "$file"; then
-                FORMATTING_CHANGES=true
-                echo -e "${BLUE}  →${NC} Staging formatting changes for $file"
-                git add "$file"
-            fi
-        done
-        
-        if [ "$FORMATTING_CHANGES" = true ]; then
-            echo -e "${GREEN}✓${NC} Formatting changes staged"
-        else
-            echo -e "${GREEN}✓${NC} No formatting changes needed"
-        fi
+    # Keep rejecting partial mode changes, even when file contents match.
+    if ! (
+        unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+        git --literal-pathspecs diff --no-ext-diff --no-renames --name-only --exit-code -- "${STAGED_RUST_FILES[@]}"
+    ); then
+        echo "Partially staged Rust files or unreadable changes. Check git diff --summary." >&2
+        exit 1
     fi
+
+    # rustfmt follows mod declarations by default. Check only the explicit
+    # paths, even when an unstaged module lives next to a staged crate root.
+    fmt=(rustfmt --check --config skip_children=true -- "${STAGED_RUST_FILES[@]}")
+    if command -v timeout >/dev/null 2>&1; then
+        fmt=(timeout 30 "${fmt[@]}")
+    fi
+    if ! "${fmt[@]}"; then
+        echo "rustfmt could not verify the staged files. Check the diagnostics above." >&2
+        printf 'To format only these paths, run\n  rustfmt --config skip_children=true --' >&2
+        printf ' %q' "${STAGED_RUST_FILES[@]}" >&2
+        printf '\nReview the diff and stage the intended changes before retrying.\n' >&2
+        exit 1
+    fi
+    echo "Staged Rust formatting verified."
 fi
 
 # Step 4: Run clippy (crate-aware for speed, feature-matrix safe)
@@ -439,12 +395,8 @@ fi
 # Canonical check lives in xtask (xtask/src/goto_indexing.rs); the standalone
 # scripts/check-goto-indexing.sh was retired during the xtask migration. Pass
 # only staged Rust files so the fast path stays scoped to the commit.
-# STAGED_RUST_FILES is filtered with --diff-filter=ACMRT (Step 2), so staged
-# deletions are excluded and every path passed here is present in the commit's
-# post-state — a path staged for deletion but recreated in the working tree is
-# not checked against its uncommitted contents. xtask reads the working tree,
-# and Step 1 rejects partially staged Rust files, so for every path passed here
-# the working-tree contents match the staged index. Invoked as
+# Deletions are excluded even if the user recreates the file locally.
+# The formatting check above rejects partially staged Rust files. Invoked as
 # `cargo run -q --offline` under run_with_timeout, matching every other cargo
 # call in this hook: `--offline` avoids a mid-commit registry fetch, and
 # run_with_timeout bounds the (first-run) xtask compile whenever timeout(1) is
@@ -452,7 +404,7 @@ fi
 if [ ${#STAGED_RUST_FILES[@]} -gt 0 ]; then
     echo -e "${YELLOW}→${NC} Checking GOTO indexing patterns..."
     if ! run_with_timeout 300 "goto-indexing check" \
-         cargo run -q --offline --package xtask -- check-goto-indexing "${STAGED_RUST_FILES[@]}"; then
+         cargo run -q --offline --package xtask -- check-goto-indexing -- "${STAGED_RUST_FILES[@]}"; then
         echo -e "${RED}✖ GOTO indexing check failed${NC}"
         echo ""
         echo "Either a direct GOTO enum flip was found (use the remap helpers"
