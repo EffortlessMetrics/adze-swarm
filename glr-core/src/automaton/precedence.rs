@@ -888,4 +888,55 @@ mod tests {
         assert!(actions.contains(&Action::Reduce(RuleId(3))));
         assert!(actions.iter().any(|a| matches!(a, Action::Shift(_))));
     }
+
+    // S -> A d x | B d y | C d z [| E d w]. A and B have equal
+    // precedence. Only C can accept the suffix d z. An unranked shift
+    // on d gives no further information about which alternative to take.
+    fn check_unresolved_suffix(with_shift: bool) {
+        let [n, d, x, y, z, w, s, e, a, b, c] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(SymbolId);
+        let mut g = Grammar::new("suffix".into());
+        for (id, text) in [(n, "n"), (d, "d"), (x, "x"), (y, "y"), (z, "z"), (w, "w")] {
+            g.tokens.insert(id, make_token(text));
+        }
+        let mut starts = vec![
+            make_rule(s, vec![Nt(a), T(d), T(x)], None, None, 0),
+            make_rule(s, vec![Nt(b), T(d), T(y)], None, None, 1),
+            make_rule(s, vec![Nt(c), T(d), T(z)], None, None, 2),
+        ];
+        if with_shift {
+            starts.push(make_rule(s, vec![Nt(e), T(d), T(w)], None, None, 3));
+        }
+        g.rules.insert(s, starts);
+        g.rules
+            .insert(e, vec![make_rule(e, vec![T(n)], None, None, 4)]);
+        let rank = Some(PrecedenceKind::Static(2));
+        for (lhs, level, pid) in [(a, rank, 5), (b, rank, 6), (c, None, 7)] {
+            g.rules
+                .insert(lhs, vec![make_rule(lhs, vec![Nt(e)], level, None, pid)]);
+        }
+
+        let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+        let state = table.goto(table.initial_state, e).unwrap();
+        let actions = table.actions(state, d);
+        assert_eq!(actions.len(), 3 + usize::from(with_shift), "{actions:?}");
+        for (id, rule) in g.all_rules_with_ids() {
+            if [a, b, c].contains(&rule.lhs) {
+                assert!(actions.contains(&Action::Reduce(id)), "{actions:?}");
+            }
+        }
+        assert_eq!(
+            actions.iter().any(|a| matches!(a, Action::Shift(_))),
+            with_shift
+        );
+    }
+
+    #[test]
+    fn tied_reductions_keep_a_later_suffix_without_a_shift() {
+        check_unresolved_suffix(false);
+    }
+
+    #[test]
+    fn tied_reductions_keep_a_later_suffix_with_an_unranked_shift() {
+        check_unresolved_suffix(true);
+    }
 }

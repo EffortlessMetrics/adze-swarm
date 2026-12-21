@@ -323,25 +323,24 @@ pub fn build_lr1_automaton(
                 None
             }
         });
-        // Use one representative to find the highest level, then retain
-        // every tied reduction. A later token may distinguish their rules.
-        let strongest = cell
-            .iter()
-            .filter_map(|a| match a {
-                Action::Reduce(id) => Some(id.0),
-                _ => None,
-            })
-            .reduce(|a, b| decide_reduce_reduce(a, b, &prec_tables).unwrap_or(a));
-        let Some(strongest) = strongest else {
+        // Preserve the existing reduce/reduce decision. A tie leaves the
+        // whole set unresolved. A lower or unranked alternative may be
+        // the only one that accepts the following input.
+        let mut reductions = cell.iter().filter_map(|action| match action {
+            Action::Reduce(id) => Some(id.0),
+            _ => None,
+        });
+        let Some(first) = reductions.next() else {
             continue;
         };
-        cell.retain(|action| match action {
-            Action::Reduce(id) => decide_reduce_reduce(strongest, id.0, &prec_tables).is_none(),
-            _ => true,
-        });
+        if let Some(winner) =
+            reductions.try_fold(first, |a, b| decide_reduce_reduce(a, b, &prec_tables))
+        {
+            cell.retain(|action| !matches!(action, Action::Reduce(id) if id.0 != winner));
+        }
 
-        // Only discard an alternative if all top reductions agree. In
-        // particular, a tie in level need not imply a tie in associativity.
+        // Only resolve a shift if all remaining reductions agree. A tie
+        // in level need not imply a tie in associativity.
         if let Some(s) = first_shift {
             let shifted = collection.sets.get(usize::from(s.0));
             let mut decisions = cell.iter().filter_map(|a| match a {
