@@ -165,7 +165,7 @@ async function start() {
   } catch {
     byId("engine").textContent = "Parser unavailable";
     notice("Could not load WebAssembly",
-      "From the repository root, build the demo and serve it over HTTP.\n\n./wasm-demo/build.sh\npython3 -m http.server 8000 --bind 127.0.0.1 --directory wasm-demo\n\nThen open http://127.0.0.1:8000/ in your browser.",
+      "From the repository root, build the demo and serve it over HTTP.\n\n./wasm-demo/build.sh &&\n  python3 -m http.server 8000 --bind 127.0.0.1 --directory wasm-demo\n\nThen open http://127.0.0.1:8000/ in your browser.",
       "Load failed", "error");
     return;
   }

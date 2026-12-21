@@ -2,6 +2,7 @@
 # Build only the local demo. Never install or update tools on the caller's behalf.
 set -euo pipefail
 unset CDPATH
+export RUSTUP_AUTO_INSTALL=0
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 if ! command -v cargo >/dev/null; then

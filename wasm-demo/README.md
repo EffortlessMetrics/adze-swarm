@@ -20,8 +20,14 @@ required installation command if your CLI is missing or out of date.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version '=0.2.121' --locked
-./wasm-demo/build.sh
-python3 -m http.server 8000 --bind 127.0.0.1 --directory wasm-demo
+```
+
+After setup, build and serve in one command. The `&&` keeps the server
+from starting with an older parser if the build fails.
+
+```bash
+./wasm-demo/build.sh &&
+  python3 -m http.server 8000 --bind 127.0.0.1 --directory wasm-demo
 ```
 
 Visit [the playground](http://127.0.0.1:8000/) while the server is running.
@@ -30,8 +36,10 @@ WebAssembly. The server exposes only the demo directory on the loopback
 interface. Stop it with Ctrl+C.
 
 The script runs a locked release build and writes the web bindings to
-`wasm-demo/pkg/`. You can call it from another directory. It never installs
-tools. Rebuild after changing Rust or the grammar, then reload the page.
+`wasm-demo/pkg/`. You can call it from another directory. The script sets
+`RUSTUP_AUTO_INSTALL=0` so recent rustup versions fail if the pinned compiler
+is missing. Install that compiler first. Cargo may fetch locked dependencies.
+Rebuild after changing Rust or the grammar, then reload the page.
 If the page says it cannot load WebAssembly, check the build finished and
 that the server can read both generated files in `pkg/`.
 
