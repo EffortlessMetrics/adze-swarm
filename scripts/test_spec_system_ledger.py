@@ -228,6 +228,7 @@ class RequirementBlocks(unittest.TestCase):
             "ADZE-SPEC-0006": {"selected-tree-adapter"},
             "ADZE-SPEC-0007": {"canonical-ambiguity-summary"},
             "ADZE-SPEC-0008": {"versioned-projections"},
+            "ADZE-SPEC-0009": {"current-attempt-edit-status"},
             "ADZE-SPEC-0010": {
                 "declared-start-identity",
                 "lexical-wrapper-identity",
