@@ -139,9 +139,22 @@ impl std::fmt::Debug for TreeStorage<'_> {
 ///
 /// # Example
 ///
-/// ```ignore
-/// let mut parser = Parser::new(grammar, parse_table, "example".to_string());
-/// let root = parser.parse_tree("1 + 2")?;
+/// A tree returned by [`Parser::parse`] borrows its parser. This example
+/// uses the single-letter grammar from [`Parser::with_arena_capacity`].
+/// Finish using the tree before parsing again.
+///
+/// ```
+/// # use adze::parser_v4::Parser;
+/// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+/// # use adze_ir::builder::GrammarBuilder;
+/// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+/// # grammar.normalize();
+/// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+/// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+/// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+/// let tree = parser.parse("a").unwrap();
+/// assert_eq!(tree.error_count, 0);
+/// assert_eq!(tree.root_node().byte_range(), (0, 1));
 /// ```
 #[derive(Debug)]
 pub struct Tree<'arena> {
@@ -159,9 +172,22 @@ impl<'arena> Tree<'arena> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// With the parser from [`Parser::with_arena_capacity`], inspect the root
+    /// without cloning any nodes.
+    ///
+    /// ```
+    /// # use adze::parser_v4::Parser;
+    /// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// # use adze_ir::builder::GrammarBuilder;
+    /// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+    /// # grammar.normalize();
+    /// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    /// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// let tree = parser.parse("a").unwrap();
     /// let root = tree.root_node();
-    /// println!("Root symbol: {}", root.symbol());
+    /// assert_eq!(root.children().count(), root.child_count());
+    /// assert_eq!(root.end_byte(), 1);
     /// ```
     pub fn root_node(&self) -> crate::node::Node<'_> {
         crate::node::Node::new(self.root, &self.arena)
@@ -306,8 +332,26 @@ impl Parser {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let parser = Parser::with_arena_capacity(grammar, parse_table, "rust".to_string(), 2048);
+    /// Build a parser for the single letter `a` with room for at least 2,048
+    /// nodes. This low-level example also uses `adze-ir` and `adze-glr-core`.
+    ///
+    /// ```
+    /// use adze::parser_v4::Parser;
+    /// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// use adze_ir::builder::GrammarBuilder;
+    ///
+    /// let mut grammar = GrammarBuilder::new("letter")
+    ///     .token("a", "a")
+    ///     .rule("start", vec!["a"])
+    ///     .start("start")
+    ///     .build();
+    /// grammar.normalize();
+    /// let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    ///
+    /// let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// assert!(parser.arena_metrics().capacity() >= 2048);
+    /// assert_eq!(parser.parse("a").unwrap().error_count, 0);
     /// ```
     pub fn with_arena_capacity(
         grammar: Grammar,
@@ -352,10 +396,24 @@ impl Parser {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let parser = Parser::new(grammar, parse_table, "rust".to_string());
+    /// For the parser in [`Parser::with_arena_capacity`], compare the arena
+    /// before and after building a tree.
+    ///
+    /// ```
+    /// # use adze::parser_v4::Parser;
+    /// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// # use adze_ir::builder::GrammarBuilder;
+    /// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+    /// # grammar.normalize();
+    /// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    /// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// assert!(parser.arena_metrics().is_empty());
+    /// let tree = parser.parse("a").unwrap();
+    /// assert_eq!(tree.error_count, 0);
     /// let metrics = parser.arena_metrics();
-    /// println!("Arena has {} nodes using {} bytes", metrics.len(), metrics.memory_usage());
+    /// assert!(metrics.len() > 0);
+    /// assert!(metrics.memory_usage() > 0);
     /// ```
     pub fn arena_metrics(&self) -> ArenaMetrics {
         self.arena.metrics()
@@ -458,21 +516,34 @@ impl Parser {
         ))
     }
 
-    /// Parse the input string and return minimal tree metadata
+    /// Parse the input into an arena-allocated tree.
     ///
-    /// Parse input and return arena-allocated tree
-    ///
-    /// # Lifetime
-    ///
-    /// The returned tree borrows the parser's arena. The tree is valid
-    /// until the next `parse()` call or parser drop.
+    /// The tree borrows the parser, so the borrow must end before the next
+    /// call that needs mutable access to the parser. Byte ranges use `u32`
+    /// offsets. The conversion returns an error if an offset does not fit.
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let mut parser = Parser::new(grammar, parse_table, "example".to_string());
-    /// let tree = parser.parse("1 + 2")?;
-    /// let root_node = parser.parse_tree("1 + 2")?;
+    /// Use the borrowed root while the tree is in scope. If you need to keep
+    /// a result across calls, [`Parser::parse_tree`] returns an owned [`ParseNode`].
+    /// Both calls below use the grammar from [`Parser::with_arena_capacity`].
+    ///
+    /// ```
+    /// # use adze::parser_v4::Parser;
+    /// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// # use adze_ir::builder::GrammarBuilder;
+    /// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+    /// # grammar.normalize();
+    /// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    /// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// let range = {
+    ///     let tree = parser.parse("a").unwrap();
+    ///     tree.root_node().byte_range()
+    /// };
+    /// let owned = parser.parse_tree("a").unwrap();
+    /// assert_eq!(range, (0, 1));
+    /// assert_eq!(owned.start_byte..owned.end_byte, 0..1);
     /// ```
     pub fn parse<'a>(&'a mut self, input: &str) -> Result<Tree<'a>> {
         let (root_node, error_count) = self.parse_internal(input, true)?;

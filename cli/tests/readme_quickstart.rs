@@ -489,6 +489,34 @@ pure-rust = ["adze/pure-rust"]
         stderr.contains("bytes 4..5") && stderr.contains("expected one of:"),
         "QUICK_START error arm should render the Vec<ParseError> with source context, got: {stderr}"
     );
+
+    // The runtime README calls the generated API. Build both examples here,
+    // where Cargo runs calc's build script and supplies its parser tables.
+    let runtime = include_str!("../../runtime/README.md");
+    let examples = fenced_blocks(runtime, "rust");
+    assert_eq!(
+        examples.len(),
+        2,
+        "expected the two runtime README programs"
+    );
+    for (source, (name, expected)) in examples
+        .into_iter()
+        .zip([("inspect", "Number(42)"), ("language", "calc")])
+    {
+        fs::write(project_dir.join(format!("examples/{name}.rs")), source)
+            .expect("write runtime README example");
+        let output = quickstart_cargo(&project_dir)
+            .args(["run", "--quiet", "--locked", "--example", name])
+            .output()
+            .expect("run runtime README example");
+        assert!(
+            output.status.success(),
+            "runtime README example {name} failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    }
 }
 
 #[test]

@@ -9,11 +9,11 @@ non_goals = ["No changes to engine selection, parse decisions, field projection,
 return_conditions = ["Compare owned and arena nodes on multibyte and deep trees. Repeat the parse with the same slots and different symbols and spans when the arena layout or parser adapter changes."]
 owned_seams = [
     "runtime/src/arena_allocator.rs",
-    "runtime/src/node.rs",
     "runtime/src/tree_node_data.rs",
     "runtime/tests/node_api_tests.rs",
 ]
 shared_seams = [
+    "runtime/src/node.rs",
     "docs/specs/ADZE-SPEC-0017-unsafe-invariant-contract.md",
     "runtime/src/parser_v4.rs",
     "docs/reference/SPEC_SYSTEM.md",
