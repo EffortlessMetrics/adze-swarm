@@ -254,6 +254,7 @@ claims and their required proof.
 | [ADZE-SPEC-0006#selected-tree-adapter](../specs/ADZE-SPEC-0006-tree-sitter-compatibility-adapter.md#normative-requirements) | #870, #878 |
 | [ADZE-SPEC-0007#canonical-ambiguity-summary](../specs/ADZE-SPEC-0007-glr-ambiguity-summary.md#normative-requirements) | #877, #1017 |
 | [ADZE-SPEC-0008#versioned-projections](../specs/ADZE-SPEC-0008-json-cli-wasm-projections.md#normative-requirements) | #870, #1128 |
+| [ADZE-SPEC-0009#current-attempt-edit-status](../specs/ADZE-SPEC-0009-incremental-document-lifecycle.md#normative-requirements) | #879 |
 | [ADZE-SPEC-0010#declared-start-identity](../specs/ADZE-SPEC-0010-language-metadata-and-node-types.md#normative-requirements) | #862, #1426 |
 | [ADZE-SPEC-0010#lexical-wrapper-identity](../specs/ADZE-SPEC-0010-language-metadata-and-node-types.md#normative-requirements) | #862, #876 |
 | [ADZE-SPEC-0010#shared-language-schema](../specs/ADZE-SPEC-0010-language-metadata-and-node-types.md#normative-requirements) | #861, #870, #1467 |

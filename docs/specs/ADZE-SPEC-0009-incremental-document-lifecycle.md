@@ -46,6 +46,26 @@ or provenance metadata.
 
 If incremental parsing falls back to a full reparse, metadata must say so.
 
+## Normative Requirements
+
+`pure_incremental::IncrementalParser::last_parse_status()` describes one
+attempt, including an attempt that returned errors. After `parse_with_edits`,
+`invalidated_ranges` contains each supplied edit's `start_byte..old_end_byte`
+in the old source. After `parse` there are no edit ranges, even if an old
+tree was supplied. The pure parser counts candidates for reuse. A nonzero
+count can accompany a full reparse.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "current-attempt-edit-status"
+generation = 1
+status = "accepted"
+statement = "Incremental parse status reports fallback for the latest attempt and only the edit ranges supplied for that attempt."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No stable incremental performance guarantee.
@@ -85,6 +105,7 @@ Primary implementation surfaces:
 ## CI Proof
 
 ```bash
+cargo test --locked -p adze --lib -- --exact pure_incremental::tests::test_edit_ranges_belong_to_the_latest_parse_attempt
 cargo test -p adze --features incremental_glr --test glr_incremental_comprehensive -- --nocapture
 git diff --check
 ```
