@@ -1,28 +1,82 @@
-# adze-wasm-demo
+# Explore the generated arithmetic parser
 
-Advisory WASM compile smoke for Adze parser-facing code.
+Edit an expression, select a tree node to highlight its source, or copy the
+complete [versioned document](../docs/specs/ADZE-SPEC-0008-json-cli-wasm-projections.md)
+as JSON. The [arithmetic grammar](../example/src/arithmetic.rs) runs in your
+browser. No application server or JavaScript package manager is needed.
 
-> **Support status:** this demo is outside the stable parser product contract.
-> Current proof is compile-oriented: the WASM target builds and the parser-facing
-> exported arithmetic function reaches the generated `grammar::parse(...)` path.
-> Browser behavior, package publishing, JS API shape, and stable WASM schemas
-> are not certified unless support tiers promote a narrower slice with receipts.
+**Support is [Advisory](../docs/status/SUPPORT_TIERS.md).** Product checks
+cover compilation. This unpublished example provides a local browser exercise.
+It makes no stable browser, package or JavaScript API promise. For an application,
+start with the [Rust quickstart](../QUICK_START.md).
 
-## Local Proof
+## Build and run
 
-From the repository root:
+Start at the repository root with Rust, Bash and Python 3.11 or later.
+Install the Rust target and a `wasm-bindgen` CLI matching the version in
+[Cargo.lock](../Cargo.lock). The build script checks the version and prints the
+required installation command if your CLI is missing or out of date.
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo check --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown
-cargo test --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown --no-run
+cargo install wasm-bindgen-cli --version '=0.2.121' --locked
+./wasm-demo/build.sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory wasm-demo
 ```
 
-These commands match the advisory WASM support-tier row. They are useful build
-health receipts, not a stable browser/runtime guarantee.
+Visit [the playground](http://127.0.0.1:8000/) while the server is running.
+Use HTTP because opening the HTML from disk can block JavaScript modules and
+WebAssembly. The server exposes only the demo directory on the loopback
+interface. Stop it with Ctrl+C.
 
-## Demo Build
+The script runs a locked release build and writes the web bindings to
+`wasm-demo/pkg/`. You can call it from another directory. It never installs
+tools. Rebuild after changing Rust or the grammar, then reload the page.
+If the page says it cannot load WebAssembly, check the build finished and
+that the server can read both generated files in `pkg/`.
 
-`build.sh` uses `wasm-pack` to build a browser demo bundle. Treat that as a
-manual experiment. The stable Adze user path remains generated Rust parsers that
-return typed AST values through `grammar::parse(...)`.
+## What to try
+
+| Input | Expected result |
+| --- | --- |
+| `8 - 3 * 2` | Subtract at the root. Selecting Multiply highlights `3 * 2` at bytes `4..9`. |
+| `8 - 3 - 1` | The first subtraction is the left child of the second. |
+| `8 + 3` | The unsupported `+` is reported at bytes `2..3`. |
+| `2147483648` | A digit token was recognized, but conversion to `i32` failed. |
+
+This grammar accepts whole numbers from 0 through 2147483647, whitespace,
+`-` and `*`. It has no unary minus, parentheses or addition. The example
+limits input to 128 UTF-8 bytes to bound synchronous work. Ranges are
+zero-based byte offsets and exclude the end. A character can span multiple
+bytes.
+
+JavaScript handles empty and over-limit input. For each other edit it calls
+`parse_arithmetic_document` once. Rust requires `ParseOutcome::Complete` and
+checks `document.ast::<Expression>()` on that document. Success returns the
+existing `adze.document.v1` JSON. The diagram hides grammar wrappers, whitespace
+and punctuation, and uses a vertical outline for longer expressions. JSON
+includes the original concrete tree. An error clears the previous result
+and shows the Rust diagnostic.
+
+The separate `parse_arithmetic` text preview remains available. The demo
+no longer exports the `parse_python` and `get_parser_stats` placeholders.
+The optional `console_error_panic_hook` feature enables the startup hook.
+
+## Verify a change
+
+Run the native assertions and the advisory target checks from the root.
+
+```bash
+cargo test --locked -p adze-wasm-demo
+cargo check --locked --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown
+cargo test --locked --manifest-path wasm-demo/Cargo.toml --target wasm32-unknown-unknown --no-run
+```
+
+With the freshly built demo served as above, open
+[the browser checks](http://127.0.0.1:8000/check.html).
+Look for ten checks and **All checks passed.** They exercise the real module,
+including both precedence trees, source selection, JSON, UTF-8 diagnostics,
+overflow, size limits and recovery. The compile checks alone cannot detect
+a browser trap. For keyboard testing, Tab to a node and press Enter or Space
+to select it. Copy JSON uses the clipboard when available and otherwise
+selects the text for manual copying.

@@ -657,7 +657,7 @@ owner = "core/playground"
 surface = "demo"
 classification = "production"
 reason = "WebAssembly demo with HTML/JS/CSS assets."
-covered_by = ["wasm-pack build", "manual review"]
+covered_by = ["wasm-demo/build.sh", "wasm-demo/check.html", "manual review"]
 
 [[allow]]
 glob = "playground/**"

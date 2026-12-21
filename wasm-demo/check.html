@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adze playground checks</title>
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <h1>Adze playground checks</h1>
+  <p id="result" role="status">Waiting for the WebAssembly parser…</p>
+  <ol id="checks"></ol>
+  <iframe src="./index.html" title="Playground under test" style="width: 100%; box-sizing: border-box" height="650"></iframe>
+  <script type="module">
+    const frame = document.querySelector("iframe");
+    const status = document.getElementById("result");
+    const get = id => frame.contentDocument.getElementById(id);
+
+    function check(ok, name) {
+      if (!ok) throw new Error(name);
+      const item = document.createElement("li");
+      item.textContent = name;
+      document.getElementById("checks").append(item);
+    }
+
+    function input(value) {
+      get("source").value = value;
+      get("source").dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    try {
+      // Wait for initialization, including the asynchronous WebAssembly fetch.
+      const end = performance.now() + 15000;
+      while (!get("status")?.textContent && performance.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      check(get("status")?.textContent === "Parsed", "The generated parser loaded and parsed the initial example.");
+      const buttons = () => get("canvas").querySelectorAll("button");
+      const symbols = () => [...buttons()].map(node => node.querySelector("strong").textContent).join(" ");
+      check(symbols() === "− 8 × 3 2", "Multiplication binds before subtraction.");
+      buttons()[2].click();
+      check(get("selection").querySelector("mark").textContent === "3 * 2" &&
+        get("range").textContent === "Bytes 4..9", "The product selects its source span.");
+      get("json").click();
+      const documentValue = JSON.parse(get("output").textContent);
+      check(documentValue.schema === "adze.document.v1" && documentValue.tree.root.kind === "source_file" &&
+        documentValue.source.byte_len === 9, "JSON includes the full versioned document.");
+      input("2 💡 2");
+      check(get("detail").textContent.includes("bytes 2..6") && !get("output").textContent &&
+        !buttons().length, "An invalid Unicode token clears the old result and reports its UTF-8 bytes.");
+      input("2147483648");
+      check(get("detail").textContent.includes("number too large"), "Overflow fails typed extraction.");
+      input("1*".repeat(63) + "12");
+      check(get("status").textContent === "Parsed", "The parser handles a full 128-byte expression.");
+      input("1*".repeat(63) + "123");
+      check(get("status").textContent === "Invalid input", "The demo refuses overlong input.");
+      get("clear").click();
+      check(!get("source").value && !get("notice").hidden, "Clear returns to the empty editor.");
+      frame.contentDocument.querySelectorAll(".examples button")[1].click();
+      get("diagram").click();
+      check(symbols() === "− − 8 3 1", "A new example restores the tree and groups subtraction from the left.");
+      status.textContent = "All checks passed.";
+    } catch (error) {
+      status.textContent = `Check failed. ${error.message}`;
+      console.error(error);
+    }
+  </script>
+</body>
+</html>
