@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.1029.worktree-cleanup.v1"
+generation = 1
+source_issue = "issue:1029"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Preserve local work and unrelated Git registrations during contributor checkout cleanup. Leave ownership verification with the user."
+non_goals = ["No removal of standalone clones, forced deletion, automatic pruning, changes to CI policy, release qualification or installed support claims."]
+return_conditions = ["Retest from the primary and linked checkouts, with tracked, untracked, ignored and hidden changes, detached work and a missing sibling before changing the cleanup helper."]
+owned_seams = ["scripts/cleanup-worktrees.sh", "scripts/test_cleanup_worktrees.py"]
+shared_seams = ["docs/DEVELOPER_GUIDE.md", "justfile"]
+forbidden_seams = [".github/workflows", "xtask/src", "runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", "policy"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
