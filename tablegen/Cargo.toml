@@ -6,7 +6,6 @@ rust-version = "1.95.0"
 description = "Table generation and compression for pure-Rust Tree-sitter"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
-homepage = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze-tablegen"
 readme = "README.md"
 publish = true
