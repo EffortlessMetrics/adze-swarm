@@ -6,21 +6,28 @@
 //!
 //! # Example
 //!
-//! ```ignore
-//! use adze::parser_v4::Parser;
+//! With `pure-rust` enabled, use `parser_v4::Tree::root_node` to get a
+//! borrowed [`Node`](crate::node::Node). This example uses the single-letter grammar from
+//! `parser_v4::Parser::with_arena_capacity` and checks the child ranges.
 //!
-//! let mut parser = Parser::new(grammar, parse_table, "example".to_string());
-//! let root = parser.parse_tree("1 + 2")?;
-//!
-//! // `root` is a ParseNode value that can be traversed without `Node` APIs.
-//!
-//! // Traverse children
+//! ```
+//! # use adze::parser_v4::Parser;
+//! # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+//! # use adze_ir::builder::GrammarBuilder;
+//! # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+//! # grammar.normalize();
+//! # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+//! # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+//! # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+//! let tree = parser.parse("a").unwrap();
+//! let root = tree.root_node();
+//! assert_eq!(root.byte_range(), (0, 1));
+//! assert_eq!(root.child_count(), 1);
 //! for child in root.children() {
-//!     println!("Child symbol: {}", child.symbol());
+//!     assert!(child.start_byte() >= root.start_byte());
+//!     assert!(child.end_byte() <= root.end_byte());
 //! }
 //! ```
-//!
-//! Related: docs/specs/NODE_ARENA_SPEC.md
 
 use crate::arena_allocator::{NodeHandle, TreeArena};
 use crate::tree_node_data::TreeNodeData;
