@@ -22,6 +22,7 @@ row --require compress::TableCompressor::compress \
 row --require glr_trace --require conflict_inspection --require conflict_inspection::count_conflicts \
     "GLR examples" --locked -p adze-glr-core --doc --features strict_docs
 row --require readme_arithmetic_quickstart_builds_and_runs \
+    --require macro_reference_grammars_build_and_parse \
     --require getting_started_quickstart_builds_parses_and_reports_diagnostics \
     --require book_quickstart_builds_parses_and_reports_diagnostics \
     --require quick_start_md_builds_runs_and_reports_errors \
