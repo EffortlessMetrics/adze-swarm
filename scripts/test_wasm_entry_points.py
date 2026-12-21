@@ -191,6 +191,8 @@ class WasmEntryPoints(unittest.TestCase):
     def test_symlinked_demo_directory_cannot_remove_sibling_outputs(self):
         other = self.caller / "alternate-demo"
         (self.repo / "wasm-demo").rename(other)
+        # A linked destination may have none of our own build safeguards.
+        (other / "build.sh").write_text("exit 0\n", encoding="utf-8")
         (self.repo / "wasm-demo").symlink_to(other, target_is_directory=True)
         for name in BINDINGS:
             (self.caller / name).write_bytes(b"unrelated")
@@ -200,6 +202,18 @@ class WasmEntryPoints(unittest.TestCase):
         self.assertEqual(self.cleanups, 0)
         self.assertEqual(self.calls, [])
         self.assertFalse(self.log.exists())
+
+    def test_linked_child_build_cannot_report_success(self):
+        other = self.caller / "build.sh"
+        other.write_text("exit 0\n", encoding="utf-8")
+        build = self.repo / "wasm-demo/build.sh"
+        build.unlink()
+        build.symlink_to(other)
+        self.before = self.snapshot()
+        result = self.invoke("runtime/build-wasm-demo.sh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.log.exists())
+        self.assertEqual([p.read_bytes() for p in self.bindings], [b"previous"] * 2)
 
     def test_renamed_demo_directory_cannot_remove_sibling_outputs(self):
         other = self.repo / "alternate-demo"
@@ -233,6 +247,23 @@ class WasmEntryPoints(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.cleanups, 0)
         self.assertEqual(self.calls, [])
+
+    def test_linked_runtime_build_cannot_build_the_callers_crate(self):
+        link = self.caller / "runtime/build-wasm.sh"
+        link.parent.mkdir()
+        link.symlink_to(self.repo / "runtime/build-wasm.sh")
+        self.before = self.snapshot()
+        result = self.invoke(link)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.log.exists())
+
+    def test_linked_runtime_directory_cannot_redirect_cargo(self):
+        link = self.caller / "runtime"
+        link.symlink_to(self.repo / "runtime", target_is_directory=True)
+        self.before = self.snapshot()
+        result = self.invoke(link / "build-wasm.sh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.log.exists())
 
     def test_runtime_build_selects_only_the_runtime(self):
         result = self.invoke("runtime/build-wasm.sh")

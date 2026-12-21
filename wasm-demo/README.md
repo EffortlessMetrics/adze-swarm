@@ -36,7 +36,9 @@ WebAssembly. The server exposes only the demo directory on the loopback
 interface. Stop it with Ctrl+C.
 
 The script runs a locked release build and writes the web bindings to
-`wasm-demo/pkg/`. You can call it from another directory. The scripts set
+`wasm-demo/pkg/`. From another directory, use the path to the script in
+your checkout. Run the build scripts directly and keep the scripts and
+their directories free of symlinks. The scripts set
 `RUSTUP_AUTO_INSTALL=0` so recent rustup versions fail if the pinned compiler
 is missing. Install that compiler first. Cargo may fetch locked dependencies.
 Rebuild after changing Rust or the grammar, then reload the page.

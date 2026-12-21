@@ -18,4 +18,9 @@ if [[ "${PWD##*/}" != runtime || "${BASH_SOURCE[0]##*/}" != build-wasm-demo.sh ]
     exit 1
 fi
 cd -P -- ..
+# A linked child may not run the checkout's own build checks.
+if [[ -L wasm-demo || -L wasm-demo/build.sh ]]; then
+    echo "Run the demo with the checkout's own wasm-demo/build.sh." >&2
+    exit 1
+fi
 exec bash wasm-demo/build.sh "$@"
