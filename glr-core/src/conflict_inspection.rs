@@ -74,7 +74,7 @@
 //!
 //! ## Validation Contract
 //!
-//! See [`count_conflicts`](crate::conflict_inspection::count_conflicts) for
+//! See [`crate::conflict_inspection::count_conflicts`] for
 //! the subset of structural invariants checked in debug builds.
 //!
 //! # Examples

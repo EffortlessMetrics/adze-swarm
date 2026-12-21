@@ -10,7 +10,6 @@ return_conditions = ["Recheck the separate documentation outputs, downstream tra
 owned_seams = [
     "glr-core/tests/trace_macro.rs",
     "glr-core/src/automaton/mod.rs",
-    "glr-core/src/conflict_inspection.rs",
     "glr-core/src/lexical_commitment.rs",
     "tablegen/src/compress.rs",
     "tablegen/src/helpers.rs",
@@ -27,6 +26,7 @@ shared_seams = [
     "cli/Cargo.toml",
     "cli/README.md",
     "cli/src/main.rs",
+    "glr-core/src/conflict_inspection.rs",
     "glr-core/src/lib.rs",
     "ir/src/lib.rs",
     "tablegen/src/field_projection.rs",
