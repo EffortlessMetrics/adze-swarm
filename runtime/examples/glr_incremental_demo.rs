@@ -1,172 +1,77 @@
-//! Demonstrates incremental parsing with adze GLR parser
+//! Edit a fixed-token GLR input twice and inspect the status of each attempt.
+//! `cargo run -p adze --example glr_incremental_demo --features experimental_examples,incremental_glr`
 
 use adze::{
-    glr_incremental::{ForestNode, GLREdit, GLRToken, IncrementalGLRParser},
-    glr_parser::GLRParser,
+    glr_incremental::{GLREdit, GLRToken, IncrementalGLRParser},
+    glr_lexer::GLRLexer,
 };
-use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
-use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId};
-use std::ops::Range;
-use std::sync::Arc;
+use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+use adze_ir::{Grammar, builder::GrammarBuilder};
 
-fn main() {
-    println!("=== GLR Incremental Parsing Demo ===\n");
+fn tokenize(grammar: &Grammar, input: &str) -> Result<Vec<GLRToken>, String> {
+    let mut lexer = GLRLexer::new(grammar, input.to_owned())?;
+    let tokens = lexer.tokenize_all();
+    if let Some((start, end)) = lexer.invalid_span() {
+        return Err(format!("Unexpected input at bytes {start}..{end}"));
+    }
+    Ok(tokens
+        .into_iter()
+        .map(|token| GLRToken {
+            symbol: token.symbol_id,
+            text: token.text.into_bytes(),
+            start_byte: token.byte_offset,
+            end_byte: token.byte_offset + token.byte_length,
+        })
+        .collect())
+}
 
-    // Create a simple grammar for demonstration
-    let grammar = create_simple_grammar();
-    let grammar = Arc::new(grammar);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let grammar = GrammarBuilder::new("letters")
+        .token("LETTER", "/[a-z]/")
+        .rule("source_file", vec!["source_file", "LETTER"])
+        .rule("source_file", vec!["LETTER"])
+        .start("source_file")
+        .try_build()?;
+    let table = build_lr1_automaton(&grammar, &FirstFollowSets::compute(&grammar)?)?;
+    let mut parser = IncrementalGLRParser::new(grammar.clone(), table);
 
-    // Build parse table
-    let ff_sets = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = match build_lr1_automaton(&grammar, &ff_sets) {
-        Ok(table) => table,
-        Err(e) => {
-            println!("Failed to build parse table: {:?}", e);
-            return;
-        }
+    let initial = tokenize(&grammar, "a b c")?;
+    let before = parser.parse_incremental(&initial, &[])?;
+    println!("a b c  {:?}", parser.last_parse_status());
+
+    // The middle letter changes, but each token keeps its kind and byte span.
+    let replaced = tokenize(&grammar, "a x c")?;
+    let replace = GLREdit {
+        old_range: 2..3,
+        new_text: b"x".to_vec(),
+        old_token_range: 1..2,
+        new_tokens: vec![replaced[1].clone()],
+        old_tokens: initial,
+        old_forest: Some(before),
     };
+    let middle = parser.parse_incremental(&replaced, &[replace])?;
+    let status = parser.last_parse_status();
+    assert!(!status.full_reparse_fallback);
+    assert!(status.reused_node_count > 0);
+    println!("a x c  {status:?}");
 
-    // Create incremental parser directly with grammar and table
-    let mut incremental_parser = IncrementalGLRParser::new((*grammar).clone(), parse_table);
-
-    // Test 1: Initial parse
-    println!("Test 1: Initial parse");
-    let input1 = "a b c";
-    let tokens1 = tokenize(input1);
-    println!("Input: '{}'", input1);
-
-    let result1 = incremental_parser.parse_incremental(&tokens1, &[]);
-    match result1 {
-        Ok(tree) => {
-            println!("✓ Parse successful!");
-            // Store the tree for reuse
-            // incremental_parser.previous_forest = Some(tree.clone()); // TODO: Fix private field access
-
-            // Test 2: Small edit in the middle
-            println!("\n\nTest 2: Edit in the middle");
-            let input2 = "a x c";
-            let tokens2 = tokenize(input2);
-            println!("Input: '{}' (changed 'b' to 'x' at position 2)", input2);
-
-            // Create edit for changing 'b' to 'x' at position 2
-            let edit = GLREdit {
-                old_range: Range { start: 2, end: 3 },
-                new_text: b"x".to_vec(),
-                old_forest: None, // TODO: Fix missing field
-                old_token_range: Range { start: 1, end: 2 }, // Second token
-                new_tokens: vec![GLRToken {
-                    symbol: SymbolId(1),
-                    text: b"x".to_vec(),
-                    start_byte: 2,
-                    end_byte: 3,
-                }],
-                old_tokens: tokens1.clone(),
-            };
-
-            let result2 = incremental_parser.parse_incremental(&tokens2, &[edit]);
-            match result2 {
-                Ok(tree2) => {
-                    println!("✓ Incremental parse successful!");
-                    println!("Note: Some subtrees were reused from the previous parse!");
-                    // Update for next parse
-                    // incremental_parser.previous_forest = Some(tree2); // TODO: Fix private field access
-                }
-                Err(e) => println!("✗ Incremental parse failed: {}", e),
-            }
-
-            // Test 3: Append at the end
-            println!("\n\nTest 3: Append at the end");
-            let input3 = "a b c d";
-            let tokens3 = tokenize(input3);
-            println!("Input: '{}' (appended ' d')", input3);
-
-            // Create edit for appending ' d' at the end
-            let edit = GLREdit {
-                old_range: Range { start: 5, end: 5 },
-                new_text: b" d".to_vec(),
-                old_forest: None, // TODO: Fix missing field
-                old_token_range: Range { start: 3, end: 3 }, // After last token
-                new_tokens: vec![GLRToken {
-                    symbol: SymbolId(1),
-                    text: b"d".to_vec(),
-                    start_byte: 6,
-                    end_byte: 7,
-                }],
-                old_tokens: tokens2.clone(),
-            };
-
-            let result3 = incremental_parser.parse_incremental(&tokens3, &[edit]);
-            match result3 {
-                Ok(_tree3) => {
-                    println!("✓ Incremental parse successful!");
-                    println!("Note: The beginning of the tree was reused!");
-                }
-                Err(e) => println!("✗ Incremental parse failed: {}", e),
-            }
-        }
-        Err(e) => println!("✗ Initial parse failed: {}", e),
-    }
-
-    println!("\n=== Key Benefits of Incremental Parsing ===");
-    println!("1. Small edits reuse most of the parse tree");
-    println!("2. Performance scales with edit size, not document size");
-    println!("3. Essential for real-time IDE features");
-    println!("4. Enables efficient parsing of large files");
-}
-
-/// Create a simple grammar: S -> A+
-fn create_simple_grammar() -> Grammar {
-    let mut grammar = Grammar::new("simple".to_string());
-
-    // Define symbol IDs
-    let s_sym = SymbolId(0); // Start symbol
-    let a_sym = SymbolId(1); // Terminal 'a', 'b', 'c', etc.
-
-    // Add rule: S -> A
-    grammar.add_rule(Rule {
-        lhs: s_sym,
-        rhs: vec![Symbol::Terminal(a_sym)],
-        precedence: None,
-        associativity: None,
-        production_id: ProductionId(0),
-        fields: Default::default(),
-    });
-
-    // Add rule: S -> S A (for repetition)
-    grammar.add_rule(Rule {
-        lhs: s_sym,
-        rhs: vec![Symbol::NonTerminal(s_sym), Symbol::Terminal(a_sym)],
-        precedence: None,
-        associativity: None,
-        production_id: ProductionId(1),
-        fields: Default::default(),
-    });
-
-    // Set start symbol
-    // The grammar uses the first rule as the start rule by convention
-    grammar
-}
-
-/// Simple tokenizer for demo
-fn tokenize(input: &str) -> Vec<GLRToken> {
-    let mut tokens = Vec::new();
-    let mut pos = 0;
-
-    for ch in input.chars() {
-        if ch.is_alphabetic() {
-            let text = ch.to_string();
-            let len = text.len();
-            tokens.push(GLRToken {
-                symbol: SymbolId(1), // All letters map to terminal A
-                text: ch.to_string().into_bytes(),
-                start_byte: pos,
-                end_byte: pos + len,
-            });
-            pos += len;
-        } else if ch == ' ' {
-            pos += 1; // Skip spaces
-        }
-    }
-
-    tokens
+    // The second edit starts from the revised input.
+    // Adding a token changes the layout, so plan for a full parse.
+    let appended = tokenize(&grammar, "a x c d")?;
+    let append = GLREdit {
+        old_range: 5..5,
+        new_text: b" d".to_vec(),
+        old_token_range: 3..3,
+        new_tokens: vec![appended[3].clone()],
+        old_tokens: replaced,
+        old_forest: Some(middle),
+    };
+    let after = parser.parse_incremental(&appended, &[append])?;
+    let status = parser.last_parse_status();
+    assert_eq!(after.token_range, 0..4);
+    assert_eq!(after.byte_range, 0..7);
+    assert!(status.full_reparse_fallback);
+    assert_eq!(status.reused_node_count, 0);
+    println!("a x c d  {status:?}");
+    Ok(())
 }
