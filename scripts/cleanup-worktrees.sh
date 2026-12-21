@@ -29,7 +29,7 @@ fi
 repo_root=${repo_root%$'\n.'}
 
 resolve_path() {
-  local candidate="$1"
+  local candidate="$1" operation="$2"
   if [[ -z "$candidate" || "$repo_root$candidate" == *$'\n'* || "$repo_root$candidate" == *$'\r'* ]]; then
     echo "Expected a nonempty worktree path without line breaks." >&2
     return 1
@@ -45,6 +45,24 @@ resolve_path() {
     logical=$(CDPATH= cd -L -- "$candidate" && pwd -L) || return 1
     [[ "$logical" -ef "$candidate" ]] || return 1
     candidate=$logical
+  elif [[ "$operation" == cleanup ]]; then
+    echo "Refusing to remove a missing directory." >&2
+    return 1
+  elif ! command -v cygpath >/dev/null 2>&1; then
+    # Status can still look up a missing registration. Normalize the
+    # spelling without following symlinks. Never use this for removal.
+    local component
+    local -a components
+    IFS=/ read -r -a components <<< "$candidate"
+    candidate=""
+    for component in "${components[@]}"; do
+      case "$component" in
+        ""|.) ;;
+        ..) candidate=${candidate%/*} ;;
+        *) candidate="$candidate/$component" ;;
+      esac
+    done
+    candidate=${candidate:-/}
   fi
   if command -v cygpath >/dev/null 2>&1; then
     cygpath -am "$candidate"
@@ -338,7 +356,7 @@ case "$cmd" in
     if [[ $# -eq 0 ]]; then
       status_all
     else
-      target=$(resolve_path "$1")
+      target=$(resolve_path "$1" status)
       status_path "$target"
     fi
     ;;
@@ -351,7 +369,7 @@ case "$cmd" in
       usage
       exit 1
     fi
-    target=$(resolve_path "$1")
+    target=$(resolve_path "$1" cleanup)
     cleanup_path "$target"
     ;;
   prune-stale)

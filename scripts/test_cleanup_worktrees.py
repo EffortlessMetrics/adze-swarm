@@ -324,6 +324,20 @@ class WorktreeCleanup(unittest.TestCase):
         self.helper("cleanup", alias)
         self.assertTrue((self.child / "tracked").is_file())
 
+    def test_status_recognizes_relative_path_to_missing_worktree(self):
+        moved = self.base / "unmounted"
+        self.child.rename(moved)
+        relative = ".././" + self.child.name
+        status = self.helper("status", relative, success=True)
+        self.assertIn("worktree state: registered in current git metadata", status)
+        self.helper("cleanup", relative)
+        self.assertIn(self.child.name, self.git("worktree", "list", "--porcelain", "-z"))
+        self.assertTrue((moved / "tracked").is_file())
+
+    def test_missing_component_does_not_select_registered_worktree(self):
+        self.helper("cleanup", "../missing/../" + self.child.name)
+        self.assertTrue((self.child / "tracked").is_file())
+
     def test_only_selected_clean_linked_worktree_is_removed(self):
         # A different entry is prunable immediately, but this operation must
         # leave its registration for the owner to inspect or repair.
