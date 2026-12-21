@@ -96,19 +96,12 @@ if git log --name-only --pretty=format: "@{u}.." | grep -q '\.rs\.disabled$'; th
 fi
 echo -e "${GREEN}✓${NC} No disabled test files in push"
 
-# Step 2: Check and apply code formatting
-echo -e "${YELLOW}→${NC} Checking and applying code formatting..."
-if ! cargo fmt --all -- --check >/dev/null 2>&1; then
-    echo "   Applying formatting fixes..."
-    cargo fmt --all
-    if ! git diff --quiet; then
-        echo -e "${YELLOW}⚠${NC} Formatting changes applied - please commit these changes"
-        echo "The following files were reformatted:"
-        git diff --name-only | sed 's/^/  /'
-        echo ""
-        echo "Run: git add -A && git commit -m 'fix: apply rustfmt formatting'"
-        exit 1
-    fi
+# Check the workspace without editing work in progress on a failed push.
+echo -e "${YELLOW}→${NC} Checking code formatting..."
+if ! cargo fmt --all -- --check; then
+    echo "Cargo could not verify formatting. Review the diagnostics above." >&2
+    echo "For formatting differences, run just fmt-fix and inspect git diff before committing." >&2
+    exit 1
 fi
 echo -e "${GREEN}✓${NC} Code formatting verified"
 
