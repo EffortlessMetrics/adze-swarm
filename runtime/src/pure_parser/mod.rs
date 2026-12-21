@@ -22,19 +22,20 @@
 
 mod helpers;
 mod progress;
+pub(crate) mod timeout;
 mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
 use helpers::{advance_point, append_sentinel, subtree_to_node};
 use progress::ProgressBudget;
+use timeout::ParseTimeout;
 pub(crate) use types::Subtree;
 use types::{Lexer, StackEntry};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 // Import ABI types from tablegen
 pub type TSSymbol = u16;
@@ -306,7 +307,9 @@ impl Parser {
 
     /// Sets the maximum time (in microseconds) the parser may run.
     ///
-    /// A value of `0` (the default) means no timeout.
+    /// A value of `0` (the default) disables the clock. On bare WebAssembly
+    /// (`wasm32-unknown-unknown`), a nonzero timeout stops the parse at its
+    /// first timeout check because the standard library has no clock there.
     pub fn set_timeout_micros(&mut self, timeout: u64) {
         self.timeout_micros = timeout;
     }
@@ -442,7 +445,7 @@ impl Parser {
         let mut errors = Vec::new();
         let mut position = 0;
         let mut point = Point { row: 0, column: 0 };
-        let start_time = Instant::now();
+        let timeout = ParseTimeout::start(self.timeout_micros);
         // Prefix non-RHS attachments retain their actual encounter order.
         let mut prefix_nodes: Vec<Subtree> = Vec::new();
 
@@ -468,18 +471,15 @@ impl Parser {
             }
 
             // Check timeout
-            if self.timeout_micros > 0 {
-                let elapsed = start_time.elapsed().as_micros() as u64;
-                if elapsed > self.timeout_micros {
-                    errors.push(ParseError {
-                        work_limit: None,
-                        position,
-                        point,
-                        expected: vec![],
-                        found: 0,
-                    });
-                    break;
-                }
+            if timeout.expired() {
+                errors.push(ParseError {
+                    work_limit: None,
+                    position,
+                    point,
+                    expected: vec![],
+                    found: 0,
+                });
+                break;
             }
 
             // Check cancellation

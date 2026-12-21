@@ -263,6 +263,13 @@ statement = "When a terminal carries different static precedence levels, compare
 claim_class = "runtime_behavior"
 
 [[requirement]]
+id = "optional-parse-clock"
+generation = 1
+status = "accepted"
+statement = "With a zero timeout, pure_parser and parser_v4 do not read the clock. With a nonzero timeout, use the existing monotonic timeout checks or stop the parse if the target cannot supply the clock. Independent parser work limits remain active."
+claim_class = "runtime_behavior"
+
+[[requirement]]
 id = "single-engine-dispatch"
 generation = 1
 status = "accepted"
@@ -354,6 +361,11 @@ query subset spec, differential corpus, and support-tier proof establish that
 claim.
 
 ## Test Mapping
+
+The tests in `runtime/src/pure_parser/timeout.rs` exercise the disabled,
+unavailable and native clocks. On `wasm32-unknown-unknown`, check a valid
+untimed expression and verify that an explicit timeout stops the parse.
+The WebAssembly demo remains advisory.
 
 For shared operators, the [grammar matrix](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
 checks typed and document trees. The tests in `glr-core/src/automaton/precedence.rs`

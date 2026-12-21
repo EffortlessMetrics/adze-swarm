@@ -9,6 +9,7 @@ use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};
 use crate::external_scanner::ExternalScannerRuntime;
 use crate::glr_forest::{ForestNode, GLRParserState, PackedNode};
 use crate::lexer::{GrammarLexer, Token as LexerToken};
+use crate::pure_parser::timeout::ParseTimeout;
 use crate::scanner_registry::DynExternalScanner;
 use crate::tree_node_data::TreeNodeData;
 use adze_glr_core::{Action, ParseRule, ParseTable, conflict_inspection::state_has_conflicts};
@@ -16,7 +17,6 @@ use adze_ir::{Grammar, Rule, RuleId, StateId, SymbolId, TokenPattern};
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::Instant;
 
 use crate::parser_v4_action_utils::action_priority as rank_action_priority;
 use crate::parser_v4_external_setup::build_external_scanner;
@@ -378,6 +378,10 @@ impl Parser {
     }
 
     /// Sets the maximum time the parser may run in microseconds.
+    ///
+    /// Zero disables the clock. A nonzero limit on bare WebAssembly
+    /// (`wasm32-unknown-unknown`) returns an error before the parse loop
+    /// because the standard library has no clock there.
     pub fn set_timeout_micros(&mut self, timeout: u64) {
         self.timeout_micros = timeout;
     }
@@ -738,14 +742,14 @@ impl Parser {
         let mut loop_iterations = 0usize;
         const MAX_LOOP_ITERATIONS: usize = 1_000_000; // Prevent infinite loops
         const TIMEOUT_CHECK_INTERVAL: usize = 32; // Amortize time checks in hot loops
-        let start_time = Instant::now();
+        let timeout = ParseTimeout::start(self.timeout_micros);
+        if matches!(timeout, ParseTimeout::Unavailable) {
+            bail!("A parser timeout requires a clock, which is unavailable on this target");
+        }
 
         loop {
             // Periodically enforce time-based parse limits to avoid per-iteration overhead.
-            if self.timeout_micros > 0
-                && loop_iterations.is_multiple_of(TIMEOUT_CHECK_INTERVAL)
-                && start_time.elapsed().as_micros() as u64 > self.timeout_micros
-            {
+            if loop_iterations.is_multiple_of(TIMEOUT_CHECK_INTERVAL) && timeout.expired() {
                 bail!(
                     "Parser timed out after {} microseconds",
                     self.timeout_micros
