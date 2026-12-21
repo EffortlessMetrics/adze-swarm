@@ -323,51 +323,46 @@ pub fn build_lr1_automaton(
                 None
             }
         });
-        let mut reduces: Vec<u16> = cell
+        // Use one representative to find the highest level, then retain
+        // every tied reduction. A later token may distinguish their rules.
+        let strongest = cell
             .iter()
-            .filter_map(|a| {
-                if let Action::Reduce(pid) = a {
-                    Some(pid.0)
-                } else {
-                    None
-                }
+            .filter_map(|a| match a {
+                Action::Reduce(id) => Some(id.0),
+                _ => None,
             })
-            .collect();
+            .reduce(|a, b| decide_reduce_reduce(a, b, &prec_tables).unwrap_or(a));
+        let Some(strongest) = strongest else {
+            continue;
+        };
+        cell.retain(|action| match action {
+            Action::Reduce(id) => decide_reduce_reduce(strongest, id.0, &prec_tables).is_none(),
+            _ => true,
+        });
 
-        // If there are multiple reduces, resolve them first (rule precedence)
-        if reduces.len() > 1 {
-            let winner = reduces[1..].iter().try_fold(reduces[0], |acc, &r| {
-                decide_reduce_reduce(acc, r, &prec_tables)
+        // Only discard an alternative if all top reductions agree. In
+        // particular, a tie in level need not imply a tie in associativity.
+        if let Some(s) = first_shift {
+            let shifted = collection.sets.get(usize::from(s.0));
+            let mut decisions = cell.iter().filter_map(|a| match a {
+                Action::Reduce(r) => Some(decide_with_precedence(
+                    symbol_idx,
+                    r.0,
+                    &prec_tables,
+                    shifted,
+                )),
+                _ => None,
             });
-
-            if let Some(winner) = winner {
-                reduces.clear();
-                reduces.push(winner);
-                // keep the non-reduce actions (shift/accept) as-is for now
-                cell.retain(|a| {
-                    matches!(a, Action::Shift(_))
-                        || matches!(a, Action::Reduce(pid) if pid.0 == winner)
-                });
+            let Some(first) = decisions.next() else {
+                continue;
+            };
+            if decisions.any(|d| d != first) {
+                continue;
             }
-        }
-
-        // Now we have at most one reduce and at most one shift
-        if let (Some(s), Some(r)) = (first_shift, reduces.first().copied()) {
-            match decide_with_precedence(symbol_idx, r, &prec_tables) {
+            match first {
                 PrecDecision::PreferShift => *cell = vec![Action::Shift(s)],
-                PrecDecision::PreferReduce => *cell = vec![Action::Reduce(RuleId(r))],
-                PrecDecision::Error => {
-                    // Non-associative at equal precedence: forbid combination at this lookahead.
-                    // For GLR you can either force a parse error here or keep both and let runtime err.
-                    // Common Yacc behavior is to make it a syntax error:
-                    // *cell = vec![Action::Error];  // Uncomment if you want to make it a hard error
-                    // For now, keep both for GLR
-                }
-                PrecDecision::NoInfo => {
-                    // For GLR: when no precedence information is available, keep both actions
-                    // This preserves conflicts for GLR runtime to handle via forking
-                    // Don't resolve the conflict - let GLR handle it at runtime
-                }
+                PrecDecision::PreferReduce => cell.retain(|a| matches!(a, Action::Reduce(_))),
+                PrecDecision::Error | PrecDecision::NoInfo => {}
             }
         }
     }

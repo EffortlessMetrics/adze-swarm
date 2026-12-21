@@ -256,6 +256,13 @@ statement = "Evaluate eligible generated token candidates at the same input posi
 claim_class = "runtime_behavior"
 
 [[requirement]]
+id = "shared-operator-precedence"
+generation = 1
+status = "accepted"
+statement = "When a terminal carries different static precedence levels, compare a reduction with the highest level among the operator rules that can shift that terminal at this position. Use dense syntax rule IDs and signed levels, including zero. Keep a conflict when no such shift level applies. Preserve equally ranked reductions that take precedence over the shift."
+claim_class = "runtime_behavior"
+
+[[requirement]]
 id = "single-engine-dispatch"
 generation = 1
 status = "accepted"
@@ -347,6 +354,10 @@ query subset spec, differential corpus, and support-tier proof establish that
 claim.
 
 ## Test Mapping
+
+For shared operators, the [grammar matrix](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
+checks typed and document trees. The tests in `glr-core/src/automaton/precedence.rs`
+check the shift and reduce actions, including rules that share a production ID.
 
 Planned test and fixture surfaces:
 
