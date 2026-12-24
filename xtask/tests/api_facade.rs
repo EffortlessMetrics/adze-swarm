@@ -1,7 +1,7 @@
 //! Tests for the checked `adze` facade classification (#871, #1072).
 use std::path::Path;
 use xtask::api_facade::{
-    Class, Desired, classify_snapshots, item_path, manifest_path, parse_manifest,
+    Class, Desired, classify_snapshots, item_path, manifest_path, parse_manifest, signature_paths,
 };
 use xtask::api_snapshot::{Profile, Snapshot, baseline_path, parse_snapshot};
 
@@ -285,4 +285,181 @@ fn checked_in_manifest_rejects_a_seeded_root_module() {
     let report = classify_snapshots(&manifest, &[snapshot]).unwrap();
     let found: Vec<_> = report.unclassified.keys().map(String::as_str).collect();
     assert_eq!(found, ["adze::seeded_internal_engine"]);
+}
+
+fn exception(item: &str, names: &str, owner: &str, note: &str) -> String {
+    format!(
+        "\n[[signature_exception]]\nitem = \"{item}\"\nnames = \"{names}\"\n\
+         owner = \"{owner}\"\nnote = \"{note}\"\n"
+    )
+}
+
+const LEAKING: &str = "function adze::errors::collect {\"sig\":{\"inputs\":[[\"node\",\
+    {\"resolved_path\":{\"path\":\"adze::document::storage::Arena\",\"args\":null}}],\
+    [\"doc\",{\"resolved_path\":{\"path\":\"adze::document::Document\",\"args\":null}}],\
+    [\"s\",{\"resolved_path\":{\"path\":\"alloc::string::String\",\"args\":null}}],\
+    [\"e\",{\"resolved_path\":{\"path\":\"adze::errors::ParseError\",\"args\":null}}]]}}";
+
+#[test]
+fn signature_paths_lists_crate_local_definitions_once() {
+    assert_eq!(
+        signature_paths("adze", LEAKING),
+        [
+            "adze::document::Document",
+            "adze::document::storage::Arena",
+            "adze::errors::ParseError"
+        ]
+    );
+    // A re-export target is a source spelling and carries no signature.
+    assert!(signature_paths("adze", "reexport adze::Edit -> glr_incremental::Edit").is_empty());
+    assert!(signature_paths("adze", "module adze::errors").is_empty());
+    // Another crate with the same prefix is not this crate.
+    assert!(
+        signature_paths(
+            "adze",
+            "struct_field adze::errors::E::ir {\"path\":\"adze_ir::SymbolId\"}"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn intended_item_naming_a_type_outside_the_facade_is_reported() {
+    let manifest = parse_manifest(&small_manifest()).unwrap();
+    let mut items = CLASSIFIED.to_vec();
+    items.push(LEAKING);
+    // The same signature on an item that is not intended makes no promise.
+    let quiet = LEAKING.replace("adze::errors::collect", "adze::document::collect");
+    items.push(&quiet);
+    let report = classify_snapshots(&manifest, &[snap(Profile::NativeGlr, &items)]).unwrap();
+    assert!(!report.is_clean());
+    let leaks: Vec<_> = report.leaks.keys().map(String::as_str).collect();
+    assert_eq!(
+        leaks,
+        [
+            "adze::errors::collect -> adze::document::Document (experimental)",
+            "adze::errors::collect -> adze::document::storage::Arena (accidental)",
+        ]
+    );
+    assert!(report.to_string().contains("(profiles: native-glr)"));
+}
+
+#[test]
+fn intended_item_naming_an_unclassified_definition_is_reported() {
+    let manifest = parse_manifest(&small_manifest()).unwrap();
+    let mut items = CLASSIFIED.to_vec();
+    let line = "function adze::errors::peek {\"path\":\"adze::hidden_impl::Thing\"}";
+    items.push(line);
+    let report = classify_snapshots(&manifest, &[snap(Profile::Default, &items)]).unwrap();
+    let leaks: Vec<_> = report.leaks.keys().map(String::as_str).collect();
+    assert_eq!(
+        leaks,
+        ["adze::errors::peek -> adze::hidden_impl::Thing (unclassified)"]
+    );
+}
+
+#[test]
+fn signature_exception_excuses_its_pair_and_nothing_else() {
+    let mut text = small_manifest();
+    text += &exception(
+        "adze::errors::collect",
+        "adze::document::storage",
+        "#901",
+        "storage type in an error helper",
+    );
+    let manifest = parse_manifest(&text).unwrap();
+    let mut items = CLASSIFIED.to_vec();
+    items.push(LEAKING);
+    let report = classify_snapshots(&manifest, &[snap(Profile::Default, &items)]).unwrap();
+    let leaks: Vec<_> = report.leaks.keys().map(String::as_str).collect();
+    assert_eq!(
+        leaks,
+        ["adze::errors::collect -> adze::document::Document (experimental)"]
+    );
+    assert_eq!(report.exceptions_used, 1);
+    assert!(report.unused_exceptions.is_empty());
+}
+
+#[test]
+fn signature_exception_that_excuses_nothing_is_reported() {
+    let mut text = small_manifest();
+    text += &exception("adze::errors", "adze::document", "#859", "document types");
+    text += &exception("adze::errors::gone", "adze::document", "#859", "stale");
+    let manifest = parse_manifest(&text).unwrap();
+    let mut items = CLASSIFIED.to_vec();
+    items.push(LEAKING);
+    let report = classify_snapshots(&manifest, &[snap(Profile::Default, &items)]).unwrap();
+    // The first exception covers both named paths through its prefix.
+    assert!(report.leaks.is_empty(), "{report}");
+    assert_eq!(
+        report.unused_exceptions,
+        ["adze::errors::gone -> adze::document"]
+    );
+    assert!(!report.is_clean());
+    assert!(report.to_string().contains("excuses nothing"));
+}
+
+#[test]
+fn manifest_rejects_signature_exceptions_that_cannot_be_reviewed() {
+    let base = small_manifest();
+    let good = exception("adze::errors", "adze::document", "#859", "reason");
+    parse_manifest(&(base.clone() + &good)).unwrap();
+    assert!(rejected(&(base.clone() + &good + &good)).contains("more than once"));
+    assert!(
+        rejected(&(base.clone() + &exception("adze::errors", "adze::document", "859", "r")))
+            .contains("name the owning issue")
+    );
+    assert!(
+        rejected(&(base.clone() + &exception("adze::errors", "adze::document", "#859", " ")))
+            .contains("needs a note")
+    );
+    // The crate root would excuse everything.
+    assert!(
+        rejected(&(base.clone() + &exception("adze", "adze::document", "#859", "r")))
+            .contains("below the crate root")
+    );
+    assert!(
+        rejected(&(base.clone() + &exception("adze::errors", "std::string", "#859", "r")))
+            .contains("below the crate root")
+    );
+}
+
+/// Removing a checked-in exception exposes the signature it excuses.
+#[test]
+fn checked_in_exceptions_are_each_load_bearing() {
+    let root = workspace_root();
+    let manifest = parse_manifest(&std::fs::read_to_string(manifest_path(root)).unwrap()).unwrap();
+    let snapshots: Vec<Snapshot> = Profile::ALL
+        .iter()
+        .map(|&p| {
+            parse_snapshot(&std::fs::read_to_string(baseline_path(root, p)).unwrap()).unwrap()
+        })
+        .collect();
+    assert!(!manifest.signature_exception.is_empty());
+    for index in 0..manifest.signature_exception.len() {
+        let mut without = manifest.clone();
+        let removed = without.signature_exception.remove(index);
+        let report = classify_snapshots(&without, &snapshots).unwrap();
+        assert!(
+            report
+                .leaks
+                .keys()
+                .any(|leak| leak.starts_with(&removed.item) && leak.contains(&removed.names)),
+            "{} -> {} excuses nothing",
+            removed.item,
+            removed.names
+        );
+    }
+    // The open Extract trait names the engine node type in the pure-Rust profiles.
+    let mut without = manifest.clone();
+    without
+        .signature_exception
+        .retain(|e| e.item != "adze::Extract");
+    let report = classify_snapshots(&without, &snapshots).unwrap();
+    let leak = "adze::Extract::extract -> adze::pure_parser::types::ParsedNode (macro-only)";
+    let profiles: Vec<_> = report.leaks[leak].iter().map(String::as_str).collect();
+    assert_eq!(
+        profiles,
+        ["default", "native-glr", "serialization", "ts-compat"]
+    );
 }

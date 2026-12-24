@@ -528,3 +528,56 @@ class = "accidental"
 desired = "not-public"
 owner = "#871"
 note = "Governance reporting and the glob re-export of `adze-bdd-governance-core`."
+
+# An intended item must not name a type outside the intended facade in its
+# signature, because a user who names the item then has to name that type.
+# Each entry below records one such case that exists today. The check fails
+# for a new case and for an entry that no longer excuses anything.
+
+[[signature_exception]]
+item = "adze::Extract"
+names = "adze::pure_parser::types::ParsedNode"
+owner = "#871"
+note = "The open `Extract` trait takes this node type, so a handwritten implementation has to name it. Give it a facade path before `pure_parser` is hidden."
+
+[[signature_exception]]
+item = "adze::visitor"
+names = "adze::pure_parser::types::ParsedNode"
+owner = "#871"
+note = "Visitors and walkers traverse the engine node type. They need the same facade node path as `Extract`."
+
+[[signature_exception]]
+item = "adze::errors::collect_parsing_errors"
+names = "adze::pure_parser::types::ParsedNode"
+owner = "#871"
+note = "Walks the engine node type to collect errors."
+
+[[signature_exception]]
+item = "adze::errors::ParseErrorReason::InvalidLanguageIdentity"
+names = "adze::generated_identity::NativeIdentityError"
+owner = "#871"
+note = "A public error payload defined in a module that generated code alone should name. Re-export the payload from `errors` or make it opaque."
+
+[[signature_exception]]
+item = "adze::SymbolId"
+names = "adze::ffi::TSSymbol"
+owner = "#871"
+note = "The intended alias resolves to the C-shaped symbol type."
+
+[[signature_exception]]
+item = "adze::scanner_registry"
+names = "adze::external_scanner_ffi::TSExternalScannerData"
+owner = "#871"
+note = "C scanner registration takes the ABI data layout."
+
+[[signature_exception]]
+item = "adze::error_reporting"
+names = "adze::glr_parser::GLRParser"
+owner = "#897"
+note = "`ErrorReporter` reads positions from the GLR engine type. Settle this with the engine convergence."
+
+[[signature_exception]]
+item = "adze::error_reporting"
+names = "adze::subtree::Subtree"
+owner = "#901"
+note = "`ErrorReportingExt::parse_with_errors` returns the storage subtree."

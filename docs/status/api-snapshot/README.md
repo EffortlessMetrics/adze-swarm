@@ -205,6 +205,16 @@ An entry changes no visibility, promotes no support tier and makes no
 item Stable. The owning issue decides each move. Entries with a class
 other than `intended` carry a note with the reason.
 
+An intended item must not name a type outside the intended facade in
+its signature. A user who names the item would then have to name that
+type too. The check reads the crate-local definition paths in each
+intended line. It fails for a named type of another class unless a
+`[[signature_exception]]` entry covers the pair with an owning issue and
+a note. An exception that excuses nothing also fails. The current entries
+record existing cases, such as the open `Extract` trait taking the
+`pure_parser` node type. Types from other crates and re-export targets
+stay outside this check.
+
 The manifest separates `macro-only` from `accidental`. The
 [package inventory](../API_SURFACE_0.10.0.md#31-class-definitions-applied-identically-to-every-package)
 counted both as accidental, and it counted names once where these files

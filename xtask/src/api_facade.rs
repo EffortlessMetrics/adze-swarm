@@ -100,6 +100,21 @@ pub struct Surface {
     pub note: String,
 }
 
+/// A reviewed case of an intended item that names a type outside the
+/// intended facade in its signature.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignatureException {
+    /// The intended item, or a path above it.
+    pub item: String,
+    /// The named definition path, or a path above it.
+    pub names: String,
+    /// Owning GitHub issue, written `#123`.
+    pub owner: String,
+    /// What has to change before the exception can go.
+    pub note: String,
+}
+
 /// The parsed `policy/api-facade.toml`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +126,9 @@ pub struct Manifest {
     /// The rules, in any order.
     #[serde(default)]
     pub surface: Vec<Surface>,
+    /// Intended signatures that still name a type outside the facade.
+    #[serde(default)]
+    pub signature_exception: Vec<SignatureException>,
 }
 
 /// Default manifest location.
@@ -149,13 +167,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest> {
         if !seen.insert(path) {
             bail!("surface `{path}` is classified more than once");
         }
-        let issue = entry.owner.strip_prefix('#').unwrap_or("");
-        if issue.is_empty() || !issue.bytes().all(|b| b.is_ascii_digit()) {
-            bail!(
-                "surface `{path}` has owner `{}`; name the owning issue as `#123`",
-                entry.owner
-            );
-        }
+        check_owner("surface", path, &entry.owner)?;
         let allowed: &[Desired] = match entry.class {
             Class::Intended => &[Desired::Intended],
             Class::Experimental => &[Desired::Intended, Desired::Experimental, Desired::NotPublic],
@@ -185,7 +197,62 @@ pub fn parse_manifest(text: &str) -> Result<Manifest> {
             bail!("surface `{path}` needs a note that explains its class");
         }
     }
+    let mut seen = BTreeSet::new();
+    for exception in &manifest.signature_exception {
+        let label = format!("{} -> {}", exception.item, exception.names);
+        for path in [&exception.item, &exception.names] {
+            if !path.starts_with(&root_prefix) {
+                bail!("signature exception `{label}` needs two paths below the crate root");
+            }
+        }
+        if !seen.insert((exception.item.as_str(), exception.names.as_str())) {
+            bail!("signature exception `{label}` is listed more than once");
+        }
+        check_owner("signature exception", &label, &exception.owner)?;
+        if exception.note.trim().is_empty() {
+            bail!("signature exception `{label}` needs a note");
+        }
+    }
     Ok(manifest)
+}
+
+fn check_owner(kind: &str, label: &str, owner: &str) -> Result<()> {
+    let issue = owner.strip_prefix('#').unwrap_or("");
+    if issue.is_empty() || !issue.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("{kind} `{label}` has owner `{owner}`; name the owning issue as `#123`");
+    }
+    Ok(())
+}
+
+/// True when `path` is `prefix` or lies below it.
+fn covers(prefix: &str, path: &str) -> bool {
+    path == prefix
+        || (path.len() > prefix.len()
+            && path.starts_with(prefix)
+            && path[prefix.len()..].starts_with("::"))
+}
+
+/// Crate-local definition paths that a snapshot line names in its signature.
+/// Re-export lines name a target and carry no signature.
+pub fn signature_paths<'a>(krate: &str, line: &'a str) -> Vec<&'a str> {
+    let mut words = line.splitn(3, ' ');
+    if words.next() == Some("reexport") {
+        return Vec::new();
+    }
+    let Some(signature) = words.nth(1) else {
+        return Vec::new();
+    };
+    let marker = format!("\"path\":\"{krate}::");
+    let mut found = BTreeSet::new();
+    let mut rest = signature;
+    while let Some(at) = rest.find(&marker) {
+        let start = at + "\"path\":\"".len();
+        let tail = &rest[start..];
+        let end = tail.find('"').unwrap_or(tail.len());
+        found.insert(&tail[..end]);
+        rest = &tail[end..];
+    }
+    found.into_iter().collect()
 }
 
 /// Canonical path of a snapshot item line.
@@ -207,11 +274,7 @@ impl Manifest {
             .iter()
             .filter(|entry| {
                 let rule = entry.path.as_str();
-                path == rule
-                    || (rule != self.krate
-                        && path.len() > rule.len()
-                        && path.starts_with(rule)
-                        && path[rule.len()..].starts_with("::"))
+                path == rule || (rule != self.krate && covers(rule, path))
             })
             .max_by_key(|entry| entry.path.len())
     }
@@ -226,12 +289,22 @@ pub struct Report {
     pub unclassified: BTreeMap<String, BTreeSet<String>>,
     /// Rules that decide no item in any profile.
     pub unused: Vec<String>,
+    /// Intended items that name a type outside the intended facade with no
+    /// exception, as `item -> named path (class)`, with the profiles.
+    pub leaks: BTreeMap<String, BTreeSet<String>>,
+    /// Signature exceptions that excuse nothing in any profile.
+    pub unused_exceptions: Vec<String>,
+    /// Signature exceptions in use.
+    pub exceptions_used: usize,
 }
 
 impl Report {
     /// True when every item has a rule and every rule decides an item.
     pub fn is_clean(&self) -> bool {
-        self.unclassified.is_empty() && self.unused.is_empty()
+        self.unclassified.is_empty()
+            && self.unused.is_empty()
+            && self.leaks.is_empty()
+            && self.unused_exceptions.is_empty()
     }
 }
 
@@ -256,6 +329,19 @@ impl fmt::Display for Report {
         for path in &self.unused {
             writeln!(f, "api-facade: rule `{path}` decides no public item")?;
         }
+        for (leak, profiles) in &self.leaks {
+            writeln!(
+                f,
+                "api-facade: intended `{leak}` (profiles: {})",
+                profiles.iter().cloned().collect::<Vec<_>>().join(", ")
+            )?;
+        }
+        for exception in &self.unused_exceptions {
+            writeln!(
+                f,
+                "api-facade: signature exception `{exception}` excuses nothing"
+            )?;
+        }
         Ok(())
     }
 }
@@ -264,6 +350,7 @@ impl fmt::Display for Report {
 pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result<Report> {
     let mut report = Report::default();
     let mut used = BTreeSet::new();
+    let mut used_exceptions = BTreeSet::new();
     for snapshot in snapshots {
         if snapshot.krate != manifest.krate {
             bail!(
@@ -282,6 +369,34 @@ pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result
                 Some(entry) => {
                     *counts.entry(entry.class).or_default() += 1;
                     used.insert(entry.path.as_str());
+                    if entry.class != Class::Intended {
+                        continue;
+                    }
+                    // A user who names this item must also be able to name
+                    // every type in its signature.
+                    for named in signature_paths(&manifest.krate, line) {
+                        let class = manifest.classify(named).map(|target| target.class);
+                        if class == Some(Class::Intended) {
+                            continue;
+                        }
+                        let excused = manifest
+                            .signature_exception
+                            .iter()
+                            .position(|e| covers(&e.item, path) && covers(&e.names, named));
+                        match excused {
+                            Some(index) => {
+                                used_exceptions.insert(index);
+                            }
+                            None => {
+                                let class = class.map_or("unclassified", Class::name);
+                                report
+                                    .leaks
+                                    .entry(format!("{path} -> {named} ({class})"))
+                                    .or_default()
+                                    .insert(snapshot.profile.name().to_owned());
+                            }
+                        }
+                    }
                 }
                 None => {
                     // Report the root-level owner of the path once, so a new
@@ -303,6 +418,14 @@ pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result
         .filter(|path| !used.contains(path))
         .map(str::to_owned)
         .collect();
+    report.exceptions_used = used_exceptions.len();
+    report.unused_exceptions = manifest
+        .signature_exception
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !used_exceptions.contains(index))
+        .map(|(_, e)| format!("{} -> {}", e.item, e.names))
+        .collect();
     Ok(report)
 }
 
@@ -323,16 +446,21 @@ pub fn check(root: &Path) -> Result<()> {
     print!("{report}");
     if !report.is_clean() {
         bail!(
-            "API facade classification failed: {} unclassified path(s), {} unused rule(s); edit {}",
+            "API facade classification failed: {} unclassified path(s), {} unused rule(s), \
+             {} intended signature(s) naming a type outside the facade, \
+             {} unused signature exception(s); edit {}",
             report.unclassified.len(),
             report.unused.len(),
+            report.leaks.len(),
+            report.unused_exceptions.len(),
             path.display()
         );
     }
     println!(
-        "api-facade: {} rules classify all {} profiles",
+        "api-facade: {} rules classify all {} profiles; {} reviewed signature exception(s)",
         manifest.surface.len(),
-        snapshots.len()
+        snapshots.len(),
+        report.exceptions_used
     );
     Ok(())
 }
