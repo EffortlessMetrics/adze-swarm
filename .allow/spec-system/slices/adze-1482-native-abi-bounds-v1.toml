@@ -17,6 +17,7 @@ owned_seams = [
     "tablegen/src/generate.rs",
     "tablegen/src/lib.rs",
     "tablegen/tests/alias_handling_comprehensive.rs",
+    "tablegen/tests/language_gen_proptest.rs",
     "tablegen/tests/language_struct_comprehensive.rs",
     "tablegen/tests/primary_state_comprehensive.rs",
     "tablegen/tests/public_symbol_map_comprehensive.rs",
