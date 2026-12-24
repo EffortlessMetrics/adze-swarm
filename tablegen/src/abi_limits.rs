@@ -27,12 +27,24 @@ pub(crate) fn check_native_indices(grammar: &Grammar, table: &ParseTable) -> Res
             )));
         }
     }
-    for (&symbol, &index) in table
-        .symbol_to_index
-        .iter()
-        .chain(&table.nonterminal_to_index)
-    {
-        checked_column(grammar, symbol, index)?;
+    for (&symbol, &index) in &table.symbol_to_index {
+        checked_column(grammar, table, symbol, index)?;
+    }
+    // In mapped native tables a nonterminal must refer to its actual symbol.
+    // DirectSymbolId rows have a different storage layout and do not consult
+    // this map at all.
+    if table.goto_indexing == adze_glr_core::GotoIndexing::NonterminalMap {
+        for (&symbol, &index) in &table.nonterminal_to_index {
+            checked_column(grammar, table, symbol, index)?;
+            if let Some(&native) = table.symbol_to_index.get(&symbol)
+                && native != index
+            {
+                return Err(TableGenError::InvalidTable(format!(
+                    "grammar '{}' symbol {} has GOTO column {index} but native symbol column {native}",
+                    grammar.name, symbol.0,
+                )));
+            }
+        }
     }
     for (state, row) in table.goto_table.iter().enumerate() {
         if row.len() > usize::from(u16::MAX) + 1 {
@@ -46,11 +58,23 @@ pub(crate) fn check_native_indices(grammar: &Grammar, table: &ParseTable) -> Res
     Ok(())
 }
 
-pub(crate) fn checked_column(grammar: &Grammar, symbol: SymbolId, index: usize) -> Result<u16> {
-    u16::try_from(index).map_err(|_| {
+pub(crate) fn checked_column(
+    grammar: &Grammar,
+    table: &ParseTable,
+    symbol: SymbolId,
+    index: usize,
+) -> Result<u16> {
+    let column = u16::try_from(index).map_err(|_| {
         TableGenError::InvalidTable(format!(
             "grammar '{}' symbol {} has table column {index}, which exceeds the generated ABI symbol domain",
             grammar.name, symbol.0,
         ))
-    })
+    })?;
+    if index >= table.symbol_count {
+        return Err(TableGenError::InvalidTable(format!(
+            "grammar '{}' symbol {} has table column {index} outside the native table ({} columns)",
+            grammar.name, symbol.0, table.symbol_count,
+        )));
+    }
+    Ok(column)
 }

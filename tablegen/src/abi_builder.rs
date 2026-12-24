@@ -197,7 +197,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         let (symbol_names, symbol_name_ptrs) = self.generate_symbol_names();
         let (field_names, field_name_ptrs) = self.generate_field_names();
         let symbol_metadata = self.generate_symbol_metadata();
-        let (parse_table_data, small_parse_table_map) = self.generate_parse_tables();
+        let (parse_table_data, small_parse_table_map) = self.generate_parse_tables()?;
         let parse_actions = self.generate_parse_actions()?;
         let lex_modes = self.generate_lex_modes();
         let (field_map_slices, field_map_entries) = self.generate_field_maps()?;
@@ -413,6 +413,187 @@ mod tests {
             );
             assert_eq!(generated, direct);
             assert!(generated.contains("column_bounds") && generated.contains("symbol 9"));
+        }
+    }
+
+    fn native_external_table() -> (Grammar, ParseTable) {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("external_columns")
+            .token("t", "t")
+            .rule("root", vec!["t"])
+            .start("root")
+            .build();
+        grammar.externals.push(ExternalToken {
+            name: "INDENT".into(),
+            symbol_id: SymbolId(200),
+        });
+        grammar.validate().unwrap();
+        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        assert_eq!(
+            (
+                table.symbol_count,
+                table.token_count,
+                table.external_token_count
+            ),
+            (4, 2, 1)
+        );
+        (grammar, table)
+    }
+
+    #[test]
+    fn abi_bounds_refuse_representable_columns_past_actual_table() {
+        let (grammar, mut table) = native_external_table();
+        let token = *grammar.tokens.keys().next().unwrap();
+        for column in [table.symbol_count, usize::from(u16::MAX)] {
+            table.symbol_to_index.insert(token, column);
+            let expected = format!("column {column}");
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                &expected,
+            );
+            let direct = assert_invalid(
+                crate::LanguageBuilder::new(grammar.clone(), table.clone()).generate_language(),
+                &expected,
+            );
+            assert_eq!(generated, direct);
+            assert!(generated.contains("4 columns"), "{generated}");
+        }
+    }
+
+    #[test]
+    fn abi_bounds_refuse_external_token_as_rule_lhs() {
+        let (grammar, mut table) = native_external_table();
+        let root = table.start_symbol;
+        let external = table.symbol_to_index[&SymbolId(200)];
+        assert_eq!(external, 2);
+        let original = table.symbol_to_index[&root];
+        assert_eq!(original, 3);
+        AbiLanguageBuilder::new(&grammar, &table)
+            .try_generate_for_module()
+            .unwrap();
+        crate::LanguageBuilder::new(grammar.clone(), table.clone())
+            .generate_language()
+            .unwrap();
+        table.nonterminal_to_index.insert(root, external);
+        for primary in [original, external] {
+            table.symbol_to_index.insert(root, primary);
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                "column 2",
+            );
+            assert!(
+                generated.contains(&format!("symbol {}", root.0)),
+                "{generated}"
+            );
+        }
+    }
+
+    #[test]
+    fn abi_bounds_refuse_incomplete_or_invalid_compressed_rows() {
+        let (grammar, table) = native_external_table();
+        let compressed = || {
+            crate::compress::TableCompressor::new()
+                .compress(
+                    &table,
+                    &crate::collect_token_indices(&grammar, &table),
+                    crate::eof_accepts_or_reduces(&table),
+                )
+                .unwrap()
+        };
+        let generate = |tables: &crate::compress::CompressedTables| {
+            AbiLanguageBuilder::new(&grammar, &table)
+                .with_compressed_tables(tables)
+                .try_generate_for_module()
+        };
+        generate(&compressed()).unwrap();
+        for bounds in [vec![], vec![1, 0], vec![0, u16::MAX]] {
+            let mut invalid = compressed();
+            invalid.action_table.row_offsets = bounds;
+            assert_invalid(generate(&invalid), "compressed action offsets");
+        }
+        let mut invalid = compressed();
+        invalid.action_table.row_offsets[1] = u16::MAX;
+        assert_invalid(
+            generate(&invalid),
+            "state 0 has invalid compressed action offsets",
+        );
+        // A monotone set of in-range offsets must still cover every entry.
+        for first in [true, false] {
+            let mut invalid = compressed();
+            let bounds = &mut invalid.action_table.row_offsets;
+            if first {
+                bounds[0] = bounds[1];
+            } else {
+                *bounds.last_mut().unwrap() -= 1;
+            }
+            assert_invalid(generate(&invalid), "compressed action offsets");
+        }
+        let mut invalid = compressed();
+        invalid.action_table.data[0].symbol = table.symbol_count.try_into().unwrap();
+        assert_invalid(generate(&invalid), "action column 4 outside");
+    }
+
+    #[test]
+    fn abi_bounds_native_columns_are_independent_of_direct_goto_layout() {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("goto_layout")
+            .token("t", "t")
+            .rule("root", vec!["item"])
+            .rule("item", vec!["t"])
+            .start("root")
+            .build();
+        grammar.externals.push(ExternalToken {
+            name: "INDENT".into(),
+            symbol_id: SymbolId(200),
+        });
+        grammar.validate().unwrap();
+        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let normal = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        let direct = normal.clone().remap_goto_to_direct_symbol_id();
+        assert_ne!(
+            normal.symbol_to_index[&normal.start_symbol],
+            usize::from(normal.start_symbol.0)
+        );
+        let tables = |table: &ParseTable, compress: bool| {
+            let compressed = crate::compress::TableCompressor::new()
+                .compress(
+                    table,
+                    &crate::collect_token_indices(&grammar, table),
+                    crate::eof_accepts_or_reduces(table),
+                )
+                .unwrap();
+            let builder = AbiLanguageBuilder::new(&grammar, table);
+            let builder = if compress {
+                builder.with_compressed_tables(&compressed)
+            } else {
+                builder
+            };
+            let (data, index) = builder.generate_parse_tables().unwrap();
+            let values = data.iter().map(token_stream_u16).collect::<Vec<_>>();
+            let rows = builder.generate_ts_rules().unwrap();
+            let lhs = builder.generate_production_lhs_index().unwrap();
+            let variant = builder.generate_variant_symbol_map().unwrap();
+            (
+                values,
+                quote! { #(#index)* #(#rows)* #(#lhs)* #variant }.to_string(),
+            )
+        };
+        for compress in [false, true] {
+            let mapped = tables(&normal, compress);
+            let remapped = tables(&direct, compress);
+            assert_eq!(remapped, mapped, "compressed = {compress}");
+            for (&symbol, &column) in &normal.nonterminal_to_index {
+                let target = normal.goto(normal.initial_state, symbol).unwrap();
+                assert!(
+                    mapped
+                        .0
+                        .chunks_exact(2)
+                        .any(|pair| pair == [column as u16, target.0])
+                );
+            }
+            assert!(
+                !mapped.0.chunks_exact(2).any(|pair| pair[0] == 2),
+                "external token has no transitions"
+            );
         }
     }
 
@@ -1081,7 +1262,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables();
+        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
         let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
         let offsets: Vec<u32> = table_map
             .iter()
@@ -1137,7 +1318,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables();
+        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
         let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
         let offsets: Vec<u32> = table_map
             .iter()
@@ -1190,7 +1371,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables();
+        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
         let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
         let offsets: Vec<u32> = table_map
             .iter()

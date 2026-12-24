@@ -49,7 +49,20 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         // For each production, get its LHS symbol in table index space
         for rule in &rules {
-            let lhs_idx = self
+            let lhs_index = self.checked_lhs_column(rule)?;
+
+            let production_index = rule.production_id.0 as usize;
+            if production_index < lhs_indices.len() {
+                lhs_indices[production_index] = quote! { #lhs_index };
+            }
+        }
+
+        Ok(lhs_indices)
+    }
+    // Both rule tables contain native symbol columns. A GOTO storage offset
+    // or a raw SymbolId may instead denote a terminal in that space.
+    fn checked_lhs_column(&self, rule: &adze_ir::Rule) -> crate::Result<u16> {
+        let lhs = self
                 .parse_table
                 .symbol_to_index
                 .get(&rule.lhs)
@@ -61,17 +74,6 @@ impl<'a> AbiLanguageBuilder<'a> {
                     ))
                 })?;
 
-            let lhs_index = self.checked_lhs_column(rule, lhs_idx)?;
-
-            let production_index = rule.production_id.0 as usize;
-            if production_index < lhs_indices.len() {
-                lhs_indices[production_index] = quote! { #lhs_index };
-            }
-        }
-
-        Ok(lhs_indices)
-    }
-    fn checked_lhs_column(&self, rule: &adze_ir::Rule, lhs: usize) -> crate::Result<u16> {
         let column = u16::try_from(lhs).map_err(|_| {
             crate::TableGenError::InvalidTable(format!(
                 "grammar '{}' rule LHS symbol {} (production {}) has table column {}, which exceeds the generated ABI symbol domain",
@@ -85,6 +87,17 @@ impl<'a> AbiLanguageBuilder<'a> {
                 self.grammar.name, rule.lhs.0, rule.production_id.0, lhs, allowed,
             )));
         }
+        if rule.lhs == self.parse_table.eof_symbol
+            || self.grammar.tokens.contains_key(&rule.lhs)
+            || self.grammar.externals.iter().any(|external| {
+                self.parse_table.symbol_to_index.get(&external.symbol_id) == Some(&lhs)
+            })
+        {
+            return Err(crate::TableGenError::InvalidTable(format!(
+                "grammar '{}' rule LHS symbol {} (production {}) has table column {} reserved for a terminal or EOF",
+                self.grammar.name, rule.lhs.0, rule.production_id.0, lhs,
+            )));
+        }
         Ok(column)
     }
 
@@ -93,23 +106,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         // rules sharing fields/aliases may have different LHS or RHS length.
         let mut ts_rules = Vec::with_capacity(self.grammar.all_rules().count());
         for rule in self.grammar.all_rules() {
-            let symbol_id = rule.lhs;
-            // `TSRule.lhs` is a parse-table symbol column, not a SymbolId.
-            // Emitting the raw id as a column would silently alias whatever
-            // symbol owns that column in the table being generated.
-            let lhs = self
-                .parse_table
-                .nonterminal_to_index
-                .get(&symbol_id)
-                .or_else(|| self.parse_table.symbol_to_index.get(&symbol_id))
-                .copied()
-                .ok_or_else(|| {
-                    crate::TableGenError::InvalidTable(format!(
-                        "grammar '{}' rule LHS symbol {} (production {}) has no column in the parse-table symbol index: regenerate the table from the same grammar",
-                        self.grammar.name, symbol_id.0, rule.production_id.0
-                    ))
-                })?;
-            let lhs = self.checked_lhs_column(rule, lhs)?;
+            let lhs = self.checked_lhs_column(rule)?;
             let rhs_len = self.checked_rhs_len(rule)?;
             ts_rules.push(quote! {
                 TSRule {

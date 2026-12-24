@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:1482"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
-claim_boundary = "Keep the checked alias row encoding in both language builders. Reject native table dimensions and columns outside their reader domains. Check generated field row start, length, child and declaration before narrowing."
+claim_boundary = "Keep the checked alias row encoding in both language builders. Reject native table dimensions and columns outside their reader domains. Keep native symbol columns independent of GOTO storage in compressed and ordinary emission. Check generated field row start, length, child and declaration before narrowing."
 non_goals = ["No changes to the native layout, support tier, deployed artifacts or production ID allocation."]
 return_conditions = ["Recheck both language builders, last representable rows and generated parser consumers when column domains, field packing or reader widths change."]
 owned_seams = [
@@ -16,6 +16,10 @@ owned_seams = [
     "tablegen/src/abi_limits.rs",
     "tablegen/src/generate.rs",
     "tablegen/src/lib.rs",
+    "tablegen/tests/alias_handling_comprehensive.rs",
+    "tablegen/tests/language_struct_comprehensive.rs",
+    "tablegen/tests/primary_state_comprehensive.rs",
+    "tablegen/tests/public_symbol_map_comprehensive.rs",
 ]
 shared_seams = []
 forbidden_seams = ["runtime/src", "glr-core", "ir", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]

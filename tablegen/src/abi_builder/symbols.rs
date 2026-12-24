@@ -103,15 +103,17 @@ impl<'a> AbiLanguageBuilder<'a> {
         for (symbol_id, &index) in &self.parse_table.symbol_to_index {
             index_to_symbol.push((index, *symbol_id));
         }
-        for (symbol_id, &index) in &self.parse_table.nonterminal_to_index {
-            index_to_symbol.push((index, *symbol_id));
-        }
         index_to_symbol.sort_by_key(|(idx, _)| *idx);
 
         // Generate entries for the mapping
         for (index, symbol_id) in &index_to_symbol {
             let symbol_id_val = symbol_id.0 as u32;
-            let index_val = crate::abi_limits::checked_column(self.grammar, *symbol_id, *index)?;
+            let index_val = crate::abi_limits::checked_column(
+                self.grammar,
+                self.parse_table,
+                *symbol_id,
+                *index,
+            )?;
 
             // Also include the symbol name for debugging
             let _symbol_name = if *symbol_id == self.parse_table.eof_symbol {

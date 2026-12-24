@@ -192,16 +192,12 @@ fn parse_primary_state_values(code: &str) -> Vec<u16> {
     };
     body.split(',')
         .filter_map(|entry| {
-            // Entries look like "0 as u16", "1 as u16", "TSStateId (0 as u16)", etc.
-            let s = entry.trim();
-            // Extract the number before "as" (if present), otherwise leading digits
-            let num_part = if let Some(pos) = s.find("as") {
-                s[..pos].trim()
-            } else {
-                s
-            };
-            // Strip non-digit wrappers like "TSStateId(" or trailing ")"
-            let digits: String = num_part.chars().filter(|c| c.is_ascii_digit()).collect();
+            // Parse just the value, never the trailing width in a typed literal such as 3u16.
+            let digits: String = entry
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             digits.parse::<u16>().ok()
         })
         .collect()
