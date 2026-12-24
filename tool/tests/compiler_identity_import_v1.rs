@@ -872,6 +872,46 @@ fn test_compound_token_retains_priority_and_adjacency_in_both_parsers() {
 }
 
 #[test]
+fn test_keyword_choice_keeps_literal_flags_and_field_position_with_a_word_rule() {
+    for (wrapper, immediate, priority) in [
+        ("token.immediate", true, 0),
+        ("token", false, adze_ir::TOKEN_WRAPPER_PRIORITY),
+    ] {
+        let source = format!(
+            "module.exports = grammar({{name:'keyword',word:$=>$.id,rules:{{root:$=>seq(field('kw',{wrapper}(choice('i','if','if'))),$.id),id:$=>/[a-z]+/}}}});"
+        );
+        for parsed in [
+            GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+        ] {
+            let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+            let root = grammar.explicit_start_symbol().unwrap();
+            let entry = &grammar.rules[&root][0];
+            let [Symbol::NonTerminal(keywords), Symbol::Terminal(_)] = entry.rhs.as_slice() else {
+                panic!("expected a keyword choice followed by the identifier: {entry:?}");
+            };
+            assert_eq!(entry.fields.len(), 1);
+            assert_eq!(entry.fields[0].1, 0);
+            assert_eq!(grammar.fields[&entry.fields[0].0], "kw");
+            let arms = &grammar.rules[keywords];
+            assert_eq!(arms.len(), 2);
+            for (arm, literal) in arms.iter().zip(["i", "if"]) {
+                let [Symbol::Terminal(token)] = arm.rhs.as_slice() else {
+                    panic!("expected one literal");
+                };
+                let metadata = grammar.lexical_metadata_for(*token);
+                assert_eq!(metadata.immediate, immediate);
+                assert_eq!(metadata.lexical_priority, priority);
+                assert_eq!(
+                    grammar.tokens[token].pattern,
+                    TokenPattern::String(literal.to_owned())
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn test_wrapped_literal_sequence_keeps_utf8_and_regex_characters_literal() {
     let value = json!({
         "name":"literal_run",

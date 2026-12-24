@@ -29,6 +29,34 @@ fn main() {
         "{refusal:#}"
     );
     assert_eq!(std::fs::read(&marked.parser_path).unwrap(), old);
+    for (name, token) in [
+        ("one_kw", "token(choice('if'))"),
+        ("many_kw", "token(choice('i','if','for'))"),
+        ("seq_kw", "token(seq('i','f'))"),
+        ("regex_kw", "token(/if|for/)"),
+        ("named_kw", "$.keyword"),
+    ] {
+        let extra = if token == "$.keyword" {
+            ",keyword:$=>token(choice('if','for'))"
+        } else {
+            ""
+        };
+        let js = format!(
+            r#"module.exports = grammar({{
+            name:'{name}', word:$=>$.id, extras:$=>[/\s+/],
+            rules:{{entry:$=>seq({token}, $.id),id:$=>/[a-z]+/{extra}}}
+        }});"#
+        );
+        std::fs::write(&file, js).unwrap();
+        adze_tool::pure_rust_builder::build_parser_from_grammar_js(
+            &file,
+            adze_tool::BuildOptions {
+                out_dir: out.to_str().unwrap().to_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
     for (kind, leaf, text) in [
         (
             "pattern",

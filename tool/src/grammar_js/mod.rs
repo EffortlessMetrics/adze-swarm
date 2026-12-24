@@ -82,8 +82,10 @@ pub struct GrammarJs {
 /// The variants describe the author's intent. The converter preserves
 /// `token` priority and `token.immediate` metadata on strings, patterns,
 /// `repeat1` of a single ASCII character, flat string or pattern
-/// sequences and literal choices. A compound token must fit one supported
-/// native matcher. For example, `token(seq(/[0-9]+/, '.', /[0-9]+/))`
+/// sequences and literal choices. Each alternative must fit one supported
+/// native matcher. With a declared word, the lexer checks each literal in
+/// a keyword choice against the full word. An explicit regex retains its
+/// own match boundaries. For example, `token(seq(/[0-9]+/, '.', /[0-9]+/))`
 /// consumes `12.5` as one token. The literal dot cannot match `x`, and
 /// grammar extras cannot split the token. More complex wrappers fail
 /// conversion if the lexer cannot match the whole expression.

@@ -18,6 +18,11 @@ imported!(marked, "grammar_marked/parser_marked.rs");
 imported!(decimal, "decimal.rs");
 imported!(boolean, "boolean.rs");
 imported!(prefixed, "prefixed.rs");
+imported!(one_kw, "grammar_one_kw/parser_one_kw.rs");
+imported!(many_kw, "grammar_many_kw/parser_many_kw.rs");
+imported!(named_kw, "grammar_named_kw/parser_named_kw.rs");
+imported!(seq_kw, "grammar_seq_kw/parser_seq_kw.rs");
+imported!(regex_kw, "grammar_regex_kw/parser_regex_kw.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +71,38 @@ mod tests {
         assert_ne!(child.grammar_id().0, binding);
         assert_ne!(child.grammar_id().0, wrapper);
     }
+    #[test]
+    fn test_keyword_boundaries_follow_wrapped_literals_only() {
+        type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+        for (parse, words) in [
+            (one_kw::parse_document as Parse, &["if"][..]),
+            (seq_kw::parse_document, &["if"]),
+            (many_kw::parse_document, &["if", "for", "i"]),
+            (named_kw::parse_document, &["if", "for"]),
+        ] {
+            for word in words {
+                let doc = parse(&format!("{word} hello")).unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete, "{word}: {doc:?}");
+                assert!(doc.diagnostics().is_empty());
+                let mut leaves = (0..doc.tree().node_count())
+                    .map(NodeId::new)
+                    .map(|id| doc.tree().node(id).unwrap())
+                    .filter(|node| node.flags().is_terminal());
+                let selected = leaves.find(|node| node.byte_range().start == 0).unwrap();
+                assert_eq!(selected.byte_range(), 0..word.len());
+                assert_eq!(selected.utf8_text().unwrap(), *word);
+                let bad = parse(&format!("{word}hello")).unwrap();
+                assert_ne!(bad.outcome(), ParseOutcome::Complete, "{word}hello");
+                assert_eq!(bad.diagnostics()[0].byte_span(), 0..1);
+            }
+        }
+        for input in ["ifhello", "forhello"] {
+            let doc = regex_kw::parse_document(input).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete, "{input}: {doc:?}");
+            assert!(doc.diagnostics().is_empty());
+        }
+    }
+
     #[test]
     fn test_wrapped_sequences_and_choices_are_one_full_token() {
         type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;

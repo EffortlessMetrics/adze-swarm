@@ -17,8 +17,9 @@ impl GrammarJsConverter {
             | JsRule::ImmediateToken { .. } => {
                 // A lower-level leaf is local to this alternative. Its helper
                 // LHS is never a cache key for another alternative.
-                let token = self.lower_lexical_leaf(grammar, rule)?;
-                self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None);
+                for token in self.lower_lexical_leaf(grammar, rule)? {
+                    self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None);
+                }
                 Ok(())
             }
             JsRule::Symbol { name } => self.convert_symbol_rule(grammar, lhs, name),

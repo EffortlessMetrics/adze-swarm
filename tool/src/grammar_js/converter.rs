@@ -49,6 +49,13 @@ mod rule_body;
 /// RHS symbols plus `(field, position)` pairs produced from a SEQ body.
 type RhsAndFields = (Vec<Symbol>, Vec<(FieldId, usize)>);
 
+enum LexicalLeaf {
+    Single(TokenPattern),
+    // Only a literal terminal competes with an ineligible word token.
+    // A regex with the same spelling has different lexer semantics.
+    Keywords(Vec<String>),
+}
+
 /// Converts a Grammar.js structure to Adze IR
 pub struct GrammarJsConverter {
     grammar_js: GrammarJs,
@@ -669,7 +676,17 @@ impl GrammarJsConverter {
             | JsRule::PrecLeft { content, .. }
             | JsRule::PrecRight { content, .. } => self.rule_to_symbol(grammar, content),
             JsRule::Token { .. } | JsRule::ImmediateToken { .. } => {
-                Ok(Symbol::Terminal(self.lower_lexical_leaf(grammar, rule)?))
+                let tokens = self.lower_lexical_leaf(grammar, rule)?;
+                if let [id] = tokens.as_slice() {
+                    return Ok(Symbol::Terminal(*id));
+                }
+                // Keep the enclosing sequence's field and RHS positions
+                // stable. Each alternative consumes one whole literal.
+                let aux = self.aux_symbol(grammar, "choice");
+                for id in tokens {
+                    self.add_rule(grammar, aux, vec![Symbol::Terminal(id)], None, None);
+                }
+                Ok(Symbol::NonTerminal(aux))
             }
             JsRule::Choice { members } => {
                 let aux_id = self.aux_symbol(grammar, "choice");
@@ -792,8 +809,15 @@ impl GrammarJsConverter {
         if let Some(&token_id) = self.token_symbols.get(&id) {
             return Ok(Some(token_id));
         }
-        let Some((pattern, metadata)) =
-            self.grammar_js.rules.get(name).and_then(Self::leaf_pattern)
+        let guard_keywords = grammar.word_token.is_some_and(|word| word != id)
+            && !self.grammar_js.extras.iter().any(
+                |extra| matches!(extra, JsRule::Symbol {name: extra_name} if extra_name == name),
+            );
+        let Some((LexicalLeaf::Single(pattern), metadata)) = self
+            .grammar_js
+            .rules
+            .get(name)
+            .and_then(|rule| Self::leaf_pattern(rule, guard_keywords))
         else {
             return Ok(None);
         };
@@ -802,16 +826,33 @@ impl GrammarJsConverter {
         Ok(Some(token_id))
     }
 
-    fn lower_lexical_leaf(&mut self, grammar: &mut Grammar, rule: &JsRule) -> Result<SymbolId> {
+    fn lower_lexical_leaf(
+        &mut self,
+        grammar: &mut Grammar,
+        rule: &JsRule,
+    ) -> Result<Vec<SymbolId>> {
         // Removing the wrapper would admit extras between its children
         // and lose the priority or adjacency of the token as a whole.
-        let (pattern, metadata) = Self::leaf_pattern(rule).context(
+        let (leaf, metadata) = Self::leaf_pattern(rule, grammar.word_token.is_some()).context(
             "unsupported lexical wrapper: use a nonempty literal, an emittable pattern, a flat lexical sequence, a literal choice, or repeat1 of one ASCII character",
         )?;
-        self.make_leaf_token(grammar, pattern, metadata)
+        match leaf {
+            LexicalLeaf::Single(pattern) => {
+                Ok(vec![self.make_leaf_token(grammar, pattern, metadata)?])
+            }
+            LexicalLeaf::Keywords(words) => words
+                .into_iter()
+                .map(|word| {
+                    self.make_leaf_token(grammar, TokenPattern::String(word), metadata.clone())
+                })
+                .collect(),
+        }
     }
 
-    fn leaf_pattern(mut rule: &JsRule) -> Option<(TokenPattern, LexicalMetadata)> {
+    fn leaf_pattern(
+        mut rule: &JsRule,
+        guard_keywords: bool,
+    ) -> Option<(LexicalLeaf, LexicalMetadata)> {
         let mut metadata = LexicalMetadata::default();
         loop {
             match rule {
@@ -824,27 +865,34 @@ impl GrammarJsConverter {
                     rule = content;
                 }
                 JsRule::String { value } => {
-                    return Some((TokenPattern::String(value.clone()), metadata));
+                    return Some((
+                        LexicalLeaf::Single(TokenPattern::String(value.clone())),
+                        metadata,
+                    ));
                 }
                 JsRule::Pattern { value } => {
-                    return Some((TokenPattern::Regex(value.clone()), metadata));
+                    return Some((
+                        LexicalLeaf::Single(TokenPattern::Regex(value.clone())),
+                        metadata,
+                    ));
                 }
                 JsRule::Seq { members } | JsRule::Choice { members }
                     if metadata != LexicalMetadata::default() && !members.is_empty() =>
                 {
-                    let pattern = if matches!(rule, JsRule::Choice { .. }) {
-                        Self::literal_choice(members)?
+                    let leaf = if matches!(rule, JsRule::Choice { .. }) {
+                        Self::literal_choice(members, guard_keywords)?
                     } else {
-                        Self::lexical_sequence(members)?
+                        LexicalLeaf::Single(Self::lexical_sequence(members)?)
                     };
                     // Admit the complete expression through the actual native
                     // matcher. Never substitute syntax rules or drop a member.
-                    if adze_tablegen::lexer_gen::unsupported_pattern_reason(&pattern, false)
-                        .is_some()
+                    if let LexicalLeaf::Single(pattern) = &leaf
+                        && adze_tablegen::lexer_gen::unsupported_pattern_reason(pattern, false)
+                            .is_some()
                     {
                         return None;
                     }
-                    return Some((pattern, metadata));
+                    return Some((leaf, metadata));
                 }
                 // Only a lexical repeat is one greedy token. An unwrapped
                 // repeat must still lower to the syntax list and its fields.
@@ -856,14 +904,14 @@ impl GrammarJsConverter {
                         return None;
                     }
                     let pattern = format!("[{}]+", regex::escape(value));
-                    return Some((TokenPattern::Regex(pattern), metadata));
+                    return Some((LexicalLeaf::Single(TokenPattern::Regex(pattern)), metadata));
                 }
                 _ => return None,
             }
         }
     }
 
-    fn literal_choice(members: &[JsRule]) -> Option<TokenPattern> {
+    fn literal_choice(members: &[JsRule], guard_keywords: bool) -> Option<LexicalLeaf> {
         let mut values = members
             .iter()
             .map(|member| match member {
@@ -871,16 +919,28 @@ impl GrammarJsConverter {
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
+        let mut unique = indexmap::IndexSet::new();
+        values.retain(|word| unique.insert(*word));
+        if let [value] = values.as_slice() {
+            return Some(LexicalLeaf::Single(TokenPattern::String(
+                (*value).to_owned(),
+            )));
+        }
+        if guard_keywords {
+            return Some(LexicalLeaf::Keywords(
+                values.into_iter().map(str::to_owned).collect(),
+            ));
+        }
         // The native regex matcher tries alternatives from left to right.
         // Literal choices are one token and must consume the longest prefix.
         values.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        Some(TokenPattern::Regex(
+        Some(LexicalLeaf::Single(TokenPattern::Regex(
             values
                 .into_iter()
                 .map(regex::escape)
                 .collect::<Vec<_>>()
                 .join("|"),
-        ))
+        )))
     }
 
     fn lexical_sequence(members: &[JsRule]) -> Option<TokenPattern> {
