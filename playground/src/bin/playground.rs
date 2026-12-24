@@ -1,155 +1,103 @@
-// CLI entry point for the experimental Adze playground.
-
+//! Entry point for the local, generated arithmetic playground.
 use adze_playground::{PlaygroundBuilder, PlaygroundFeature};
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+use anyhow::{Result, bail};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "adze-playground")]
 #[command(
-    about = "Experimental grammar playground for Adze",
-    long_about = None
+    name = "adze-playground",
+    version,
+    about = "Explore Adze's bundled arithmetic parser locally"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
 
+#[derive(Args)]
+struct SessionOptions {
+    /// Earlier prototypes advertised this option without loading the file.
+    #[arg(short, long, hide = true)]
+    grammar: Option<PathBuf>,
+    /// Load a JSON test array or an exported session
+    #[arg(short, long)]
+    tests: Option<PathBuf>,
+}
+
+impl SessionOptions {
+    fn builder(self) -> PlaygroundBuilder {
+        let mut builder = PlaygroundBuilder::new();
+        if let Some(grammar) = self.grammar {
+            builder = builder.grammar(grammar.to_string_lossy());
+        }
+        if let Some(tests) = self.tests {
+            builder = builder.tests(tests);
+        }
+        builder
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+}
+
 #[derive(Subcommand)]
 enum Commands {
-    /// Launch interactive CLI playground
-    Cli {
-        /// Path to grammar file
-        #[arg(short, long)]
-        grammar: PathBuf,
-
-        /// Path to test file
-        #[arg(short, long)]
-        tests: Option<PathBuf>,
-    },
-
-    /// Launch web playground server
+    /// Parse arithmetic expressions in an interactive terminal
+    Cli(SessionOptions),
+    /// Open a local server for inspecting expressions and their syntax trees
     Web {
-        /// Path to grammar file
-        #[arg(short, long)]
-        grammar: PathBuf,
-
-        /// Server port
-        #[arg(short, long, default_value = "8080")]
+        #[command(flatten)]
+        session: SessionOptions,
+        /// Loopback port (use 0 to select an available port)
+        #[arg(short, long, default_value_t = 8080)]
         port: u16,
-
-        /// Path to test file
-        #[arg(short, long)]
-        tests: Option<PathBuf>,
     },
-
-    /// Run tests without interactive mode
+    /// Check saved arithmetic tests. Unmet expectations return a nonzero status.
     Test {
-        /// Path to grammar file
-        #[arg(short, long)]
-        grammar: PathBuf,
-
-        /// Path to test file
+        #[arg(short, long, hide = true)]
+        grammar: Option<PathBuf>,
+        /// A JSON test array or an exported session
         #[arg(short, long)]
         tests: PathBuf,
-
-        /// Output format (text, json)
-        #[arg(short, long, default_value = "text")]
-        format: String,
+        #[arg(short, long, value_enum, default_value = "text")]
+        format: Format,
     },
-
-    /// Analyze grammar
+    #[command(hide = true)]
     Analyze {
-        /// Path to grammar file
         #[arg(short, long)]
-        grammar: PathBuf,
-
-        /// Output format (text, json)
-        #[arg(short, long, default_value = "text")]
-        format: String,
+        grammar: Option<PathBuf>,
+        #[arg(short, long)]
+        format: Option<String>,
     },
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-
-    match cli.command {
-        Commands::Cli { grammar, tests } => {
-            println!("Launching prototype CLI playground...");
-
-            let mut builder = PlaygroundBuilder::new()
-                .grammar(grammar.to_string_lossy())
-                .feature(PlaygroundFeature::CliInterface);
-
-            if let Some(test_file) = tests {
-                builder = builder.tests(test_file.to_string_lossy());
-            }
-
-            builder.build()?;
-        }
-
-        Commands::Web {
-            grammar,
-            port,
-            tests,
-        } => {
-            println!("Launching prototype web playground on port {port}...");
-
-            let mut builder = PlaygroundBuilder::new()
-                .grammar(grammar.to_string_lossy())
-                .feature(PlaygroundFeature::WebInterface(port));
-
-            if let Some(test_file) = tests {
-                builder = builder.tests(test_file.to_string_lossy());
-            }
-
-            builder.build()?;
-        }
-
+    match Cli::parse().command {
+        Commands::Cli(session) => session
+            .builder()
+            .feature(PlaygroundFeature::CliInterface)
+            .build(),
+        Commands::Web { session, port } => session
+            .builder()
+            .feature(PlaygroundFeature::WebInterface(port))
+            .build(),
         Commands::Test {
             grammar,
             tests,
             format,
-        } => {
-            println!("Running playground test prototype...");
-
-            PlaygroundBuilder::new()
-                .grammar(grammar.to_string_lossy())
-                .tests(tests.to_string_lossy())
-                .feature(PlaygroundFeature::TestRunner)
-                .build()?;
-
-            // Format output based on requested format
-            match format.as_str() {
-                "json" => {
-                    // JSON output would be implemented here
-                }
-                _ => {
-                    // Text output is default
-                }
-            }
+        } => SessionOptions {
+            grammar,
+            tests: Some(tests),
         }
-
-        Commands::Analyze { grammar, format } => {
-            println!("Analyzing grammar with playground prototype...");
-
-            PlaygroundBuilder::new()
-                .grammar(grammar.to_string_lossy())
-                .feature(PlaygroundFeature::Analysis)
-                .build()?;
-
-            // Format output based on requested format
-            match format.as_str() {
-                "json" => {
-                    // JSON output would be implemented here
-                }
-                _ => {
-                    // Text output is default
-                }
-            }
-        }
+        .builder()
+        .session()?
+        .check_tests(matches!(format, Format::Json)),
+        Commands::Analyze { .. } => bail!(
+            "Grammar analysis is unavailable here. Use `adze check <grammar.rs>` to check your grammar."
+        ),
     }
-
-    Ok(())
 }

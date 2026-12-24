@@ -154,10 +154,16 @@ jobs:
       - name: Run doctests
         run: cargo test --doc --workspace ${{ matrix.features }}
       
-      - name: Tablegen rustdoc (strict, all features)
+      - name: Strict Rustdoc for tablegen, GLR and the runtime (all features)
         env:
-          RUSTDOCFLAGS: --cfg docsrs -D warnings
-        run: cargo doc -p adze-tablegen --all-features --no-deps --features strict_docs
+          # The workspace pin otherwise takes precedence over rustup default.
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          # The docs.rs build uses doc_cfg on nightly. This matrix runs stable and beta.
+          unset CARGO_ENCODED_RUSTDOCFLAGS
+          rustdoc --version
+          cargo doc --locked -p adze-tablegen -p adze-glr-core -p adze --all-features --no-deps
       
       - name: Tablegen doctests (strict)
         run: cargo test -p adze-tablegen --doc --features strict_docs
@@ -708,17 +714,32 @@ jobs:
       - name: Build docs (deny warnings)
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --all-features
+        run: |
+          unset CARGO_ENCODED_RUSTDOCFLAGS
+          cargo doc --locked --workspace --no-deps --all-features
       
       - name: Doc build per-crate (default features)
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
-          cargo doc -p adze --no-deps
-          cargo doc -p adze-ir --no-deps
-          cargo doc -p adze-glr-core --no-deps
-          cargo doc -p adze-runtime --no-deps
-          cargo doc -p adze-tablegen --no-deps
+          set -euo pipefail
+          unset CARGO_ENCODED_RUSTDOCFLAGS
+          cargo doc --locked -p adze --no-deps
+          cargo doc --locked -p adze-ir --no-deps
+          cargo doc --locked -p adze-glr-core --no-deps
+          cargo doc --locked -p adze-runtime --no-deps
+          cargo doc --locked -p adze-tablegen --no-deps
+
+      - name: Document the CLI binary separately from the runtime
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          set -euo pipefail
+          unset CARGO_ENCODED_RUSTDOCFLAGS
+          # Both targets produce doc/adze/index.html. Require a fresh binary page.
+          cli_docs=$(mktemp -d "$RUNNER_TEMP/adze-cli-docs.XXXXXXXX")
+          cargo doc --locked -p adze-cli --bin adze --no-deps --target-dir "$cli_docs"
+          test -s "$cli_docs/doc/adze/index.html"
 
   # Dedicated adze-python job to prevent timeouts
   adze-python:
@@ -850,7 +871,7 @@ jobs:
       
       - name: Upload to codecov
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v5
         with:
           files: lcov.info
           fail_ci_if_error: false

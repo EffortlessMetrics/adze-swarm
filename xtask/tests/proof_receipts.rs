@@ -9,6 +9,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use xtask::proof::{RAW_FILE_NAME, RECEIPT_FILE_NAME, STABLE_CANARY_COMMAND, run_command};
 
+#[path = "support/package_wide_receipts.rs"]
+mod package_wide;
+
 fn fixture() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -17,7 +20,7 @@ fn fixture() -> &'static PathBuf {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
-            "[package]\nname = \"proof-receipt-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "[package]\nname = \"proof-receipt-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nfirst = []\nsecond = []\n",
         )
         .unwrap();
         std::fs::write(
@@ -62,6 +65,134 @@ fn run_fixture(out_name: &str, tail: &str) -> Result<PathBuf, String> {
     run_command(fixture(), &command(tail), &out_dir(out_name), None).map_err(|e| e.to_string())
 }
 
+// One xtask binary can be shared by several worktrees. Never let a
+// caller's Git hook redirect this fixture's commits into their checkout.
+fn isolated(program: &str, cwd: &std::path::Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        // Windows environment keys can preserve mixed-case spellings.
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.current_dir(cwd)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", cwd.join("unused-config"));
+    cmd
+}
+
+#[test]
+fn cli_proves_the_invoking_workspace_from_a_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("other checkout");
+    let src = root.join("member/src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['member']\nresolver = '2'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join(".gitignore"), "/Cargo.lock\n").unwrap();
+    std::fs::write(
+        root.join("member/Cargo.toml"),
+        "[package]\nname = 'invoking-member'\nversion = '0.1.0'\nedition = '2021'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("lib.rs"),
+        "#[test]\nfn only_in_this_checkout() {}\n",
+    )
+    .unwrap();
+
+    let git = |args: &[&str]| {
+        let result = isolated("git", &root)
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+            .args([
+                "-c",
+                "user.name=Proof",
+                "-c",
+                "user.email=proof@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "git {args:?}: {result:?}");
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "fixture"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    // Model an invocation from another checkout's Git hook. Even a
+    // successful test and strict readback could otherwise name its commit.
+    git(&["init", "--quiet", "../caller"]);
+    git(&[
+        "-C",
+        "../caller",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "caller",
+    ]);
+    let caller = tmp.path().join("caller");
+    let foreign = caller.join(".git");
+    let out = tmp.path().join("proof");
+    let build = tmp.path().join("build");
+    let run = isolated(env!("CARGO_BIN_EXE_xtask"), &src)
+        .env("GIT_DIR", &foreign)
+        .env("GIT_WORK_TREE", &caller)
+        .env("GIT_COMMON_DIR", &foreign)
+        .env("GIT_INDEX_FILE", foreign.join("index"))
+        .env("GIT_OBJECT_DIRECTORY", foreign.join("objects"))
+        .env("CARGO_TARGET_DIR", &build)
+        .env("CARGO_BUILD_BUILD_DIR", &build)
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["proof", "run", "--command"])
+        .arg("cargo test --manifest-path member/Cargo.toml --lib only_in_this_checkout -- --exact")
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let path = out.join(RECEIPT_FILE_NAME);
+    let receipt = xtask::proof::read_receipt(&path).unwrap();
+    assert_eq!(receipt.source_tree, format!("{head} (clean)"));
+    assert_eq!(receipt.selected_test_ids, ["only_in_this_checkout"]);
+    assert_eq!(receipt.counts.passed, 1);
+    xtask::proof::validate_receipt_with_mode(&path, true).unwrap();
+}
+
+#[test]
+fn cli_workspace_error_cannot_fall_back_to_the_build_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Prevent Cargo from finding an ancestor, even with a checkout-local TMPDIR.
+    std::fs::write(tmp.path().join("Cargo.toml"), "[workspace\n").unwrap();
+    let out = tmp.path().join("unused");
+    let run = isolated(env!("CARGO_BIN_EXE_xtask"), tmp.path())
+        .args([
+            "proof",
+            "run",
+            "--command",
+            "cargo test -p missing-member --lib",
+            "--out",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!run.status.success(), "{run:?}");
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("locate"),
+        "{run:?}"
+    );
+    assert!(!out.exists(), "no workspace was selected");
+}
+
 #[test]
 fn writer_retains_rereadable_receipt_for_fixture_canary() {
     let out = out_dir("positive");
@@ -81,6 +212,250 @@ fn writer_retains_rereadable_receipt_for_fixture_canary() {
     xtask::proof::validate_receipt_file(&receipt_path).expect("disk receipt must validate");
     let legacy = without_run_inventory(&receipt_path);
     xtask::proof::validate_receipt_file(&legacy).expect("one executable owns the full selection");
+}
+
+#[test]
+fn proof_validate_checks_features_and_profile_against_recorded_argv() {
+    let path = run_fixture(
+        "selectors",
+        "--features first --features=second --profile=test alpha::real_canary -- --exact",
+    )
+    .expect("fixture run");
+    let original = xtask::proof::read_receipt(&path).unwrap();
+    assert_eq!(original.features, ["first", "second"]);
+    assert_eq!(original.profile.as_deref(), Some("test"));
+
+    // Keep the original raw log, selected tests and exit status unchanged.
+    // A single edited field on either side must invalidate the receipt.
+    let mut cleared = original.clone();
+    cleared.features.clear();
+    let mut reordered = original.clone();
+    reordered.features.reverse();
+    let mut omitted = original.clone();
+    omitted.profile = None;
+    let mut features_arg = original.clone();
+    let mut profile_arg = original.clone();
+    for (receipt, before, after) in [
+        (&mut features_arg, "--features=second", "--features=first"),
+        (&mut profile_arg, "--profile=test", "--profile=release"),
+    ] {
+        *receipt
+            .command_argv
+            .iter_mut()
+            .find(|arg| *arg == before)
+            .unwrap() = after.into();
+    }
+    for strict in [false, true] {
+        let validate = |file: &std::path::Path| {
+            let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"));
+            cli.args(["proof", "validate", "--receipt"]).arg(file);
+            if strict {
+                cli.arg("--require-ignore-intent");
+            }
+            cli.output().unwrap()
+        };
+        assert!(validate(&path).status.success(), "strict={strict}");
+        for (label, field, receipt) in [
+            ("cleared", "features", &cleared),
+            ("reordered", "features", &reordered),
+            ("omitted", "profile", &omitted),
+            ("features-argv", "features", &features_arg),
+            ("profile-argv", "profile", &profile_arg),
+        ] {
+            let edited = path.with_file_name(format!("{label}.json"));
+            std::fs::write(&edited, serde_json::to_vec(receipt).unwrap()).unwrap();
+            let result = validate(&edited);
+            assert!(
+                !result.status.success(),
+                "{label} passed with strict={strict}"
+            );
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                error.contains(field) && error.contains("command_argv"),
+                "{label}: {error}"
+            );
+        }
+    }
+}
+
+fn validate_copy(path: &std::path::Path, failure: Option<&str>) {
+    for strict in [false, true] {
+        let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"));
+        cli.args(["proof", "validate", "--receipt"]).arg(path);
+        if strict {
+            cli.arg("--require-ignore-intent");
+        }
+        let output = cli.output().unwrap();
+        assert_eq!(
+            output.status.success(),
+            failure.is_none(),
+            "strict={strict} path={path:?} result={output:?}"
+        );
+        if let Some(message) = failure {
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains(message), "strict={strict} error={error}");
+        }
+    }
+}
+
+#[test]
+fn copied_proof_checks_its_own_log_while_the_original_is_available() {
+    let original = run_fixture("copied", "alpha::real_canary -- --exact").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join(RECEIPT_FILE_NAME);
+    let raw = dir.path().join(RAW_FILE_NAME);
+    let original_log = original.with_file_name(RAW_FILE_NAME);
+    std::fs::copy(&original, &copy).unwrap();
+    std::fs::copy(&original_log, &raw).unwrap();
+    validate_copy(&copy, None);
+
+    std::fs::write(&raw, "truncated\n").unwrap();
+    validate_copy(&copy, Some("raw output SHA-256 mismatch"));
+    validate_copy(&original, None);
+
+    // Nor should damage to the first copy invalidate a complete second copy.
+    std::fs::copy(&original_log, &raw).unwrap();
+    std::fs::write(&original_log, "truncated\n").unwrap();
+    validate_copy(&copy, None);
+    validate_copy(&original, Some("raw output SHA-256 mismatch"));
+}
+
+#[test]
+fn copied_proof_requires_its_log_even_with_a_custom_name() {
+    let out = out_dir("copied-name");
+    let path = run_command(
+        fixture(),
+        &command("alpha::real_canary -- --exact"),
+        &out,
+        Some(&out.join(".").join("named.json")),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("renamed.json");
+    std::fs::copy(&path, &copy).unwrap();
+    validate_copy(&copy, Some("raw-output.log"));
+    std::fs::copy(out.join(RAW_FILE_NAME), dir.path().join(RAW_FILE_NAME)).unwrap();
+    validate_copy(&copy, None);
+}
+
+#[test]
+fn copied_proof_distinguishes_a_separate_ledger_from_a_sibling_log() {
+    let out = out_dir("other-ledger-dir");
+    let ledger = out.join("ledgers").join(RECEIPT_FILE_NAME);
+    std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    std::fs::write(ledger.with_file_name(RAW_FILE_NAME), "unrelated\n").unwrap();
+    run_command(
+        fixture(),
+        &command("alpha::real_canary -- --exact"),
+        &out,
+        Some(&ledger),
+    )
+    .unwrap();
+    validate_copy(&ledger, None);
+    std::fs::write(out.join(RAW_FILE_NAME), "truncated\n").unwrap();
+    validate_copy(&ledger, Some("raw output SHA-256 mismatch"));
+}
+
+#[test]
+fn copied_proof_split_ledger_resolves_relative_output_from_the_writer() {
+    let tmp = tempfile::tempdir_in(fixture()).unwrap();
+    let result = isolated(env!("CARGO_BIN_EXE_xtask"), tmp.path())
+        .args([
+            "proof",
+            "run",
+            "--out",
+            "logs",
+            "--ledger",
+            "index/record.json",
+            "--command",
+            &command("alpha::real_canary -- --exact"),
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let ledger = tmp.path().join("index/record.json");
+    validate_copy(&ledger, None);
+    let raw = tmp.path().join("logs").join(RAW_FILE_NAME);
+    std::fs::copy(&raw, ledger.with_file_name(RAW_FILE_NAME)).unwrap();
+    std::fs::remove_file(raw).unwrap();
+    validate_copy(&ledger, Some("raw-output.log"));
+}
+
+#[cfg(unix)]
+#[test]
+fn copied_proof_rejects_a_link_back_to_the_original_log() {
+    let path = run_fixture("copy-link", "alpha::real_canary -- --exact").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join(RECEIPT_FILE_NAME);
+    std::fs::copy(&path, &copy).unwrap();
+    std::os::unix::fs::symlink(
+        path.with_file_name(RAW_FILE_NAME),
+        dir.path().join(RAW_FILE_NAME),
+    )
+    .unwrap();
+    validate_copy(&copy, Some("regular raw output file"));
+}
+
+#[test]
+fn copied_proof_prefers_a_local_log_for_an_older_receipt() {
+    let path = run_fixture("copied-legacy", "alpha::real_canary -- --exact").unwrap();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("raw_output_layout");
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join(RECEIPT_FILE_NAME);
+    std::fs::write(&old, serde_json::to_vec(&json).unwrap()).unwrap();
+    // A legacy ledger may keep only the stored reference. It can even
+    // have the same name as a log in a different directory.
+    validate_copy(&old, None);
+    let raw = dir.path().join(RAW_FILE_NAME);
+    std::fs::copy(&old, &raw).unwrap();
+    validate_copy(&raw, None);
+    std::fs::write(&raw, "truncated\n").unwrap();
+    validate_copy(&old, Some("raw output SHA-256 mismatch"));
+    std::fs::copy(path.with_file_name(RAW_FILE_NAME), &raw).unwrap();
+    validate_copy(&old, None);
+}
+
+#[test]
+fn copied_proof_rejects_a_separate_log_relative_to_the_reader() {
+    let receipt = run_fixture("split-cwd", "alpha::real_canary -- --exact").unwrap();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    json["raw_output_layout"] = "separate".into();
+    json["raw_output_ref"] = RAW_FILE_NAME.into();
+    let tmp = tempfile::tempdir().unwrap();
+    let ledger = tmp.path().join("record.json");
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    // The current directory contains a valid log for exactly this selection.
+    let result = isolated(env!("CARGO_BIN_EXE_xtask"), receipt.parent().unwrap())
+        .args(["proof", "validate", "--receipt"])
+        .arg(&ledger)
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("absolute"));
+}
+
+#[cfg(unix)]
+#[test]
+fn copied_proof_refuses_lossy_split_paths_before_running() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join(std::ffi::OsString::from_vec(vec![0xff]));
+    let ledger = tmp.path().join("index.json");
+    let err = run_command(
+        fixture(),
+        &command("alpha::real_canary -- --exact"),
+        &out,
+        Some(&ledger),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("UTF-8"), "{err:#}");
+    assert!(!out.join(".proof-attempt").exists());
+    assert!(!out.join(RAW_FILE_NAME).exists());
+    assert!(!ledger.exists());
 }
 
 #[test]

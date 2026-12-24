@@ -359,18 +359,23 @@ impl TableCompressor {
     ///
     /// Returns compressed tables suitable for embedding.
     ///
-    /// ```ignore
-    /// # use adze_ir::builder::GrammarBuilder;
-    /// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
-    /// # use adze_tablegen::{TableCompressor, helpers::{collect_token_indices, eof_accepts_or_reduces}};
-    /// # let g = GrammarBuilder::new("demo").start("module").build();
-    /// # let ff = FirstFollowSets::compute(&g);
-    /// # let pt = build_lr1_automaton(&g, &ff).unwrap();
-    /// # let token_ix = collect_token_indices(&g, &pt);
-    /// let compressed = TableCompressor::new()
-    ///     .compress(&pt, &token_ix, eof_accepts_or_reduces(&pt))
-    ///     .unwrap();
-    /// # let _ = compressed;
+    /// ```
+    /// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// use adze_ir::builder::GrammarBuilder;
+    /// use adze_tablegen::{TableCompressor, collect_token_indices, eof_accepts_or_reduces};
+    ///
+    /// let grammar = GrammarBuilder::new("demo")
+    ///     .token("name", "[a-z]+")
+    ///     .rule("module", vec!["name"])
+    ///     .start("module")
+    ///     .build();
+    /// let sets = FirstFollowSets::compute(&grammar)?;
+    /// let table = build_lr1_automaton(&grammar, &sets)?;
+    /// let columns = collect_token_indices(&grammar, &table);
+    /// let nullable = eof_accepts_or_reduces(&table);
+    /// let compressed = TableCompressor::new().compress(&table, &columns, nullable)?;
+    /// compressed.validate(&table)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Breaking Change Note

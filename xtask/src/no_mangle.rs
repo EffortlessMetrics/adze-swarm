@@ -53,19 +53,15 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
 
 fn discover_rust_files() -> Result<Vec<PathBuf>> {
     let output = Command::new("git")
-        .args(["ls-files", "*.rs"])
+        .args(["ls-files", "-z", "--"])
         .output()
         .context("failed to run git ls-files")?;
 
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(PathBuf::from)
-            .collect());
+        return crate::lint::rust_paths(&output.stdout);
     }
 
+    eprintln!("warning: git ls-files failed. Checking no_mangle in the working tree.");
     let mut files = Vec::new();
     collect_rust_files(Path::new("."), &mut files)?;
     Ok(files)
@@ -79,7 +75,7 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        if entry.file_type()?.is_dir() {
             collect_rust_files(&path, files)?;
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             files.push(path);

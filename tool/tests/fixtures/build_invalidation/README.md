@@ -1,94 +1,48 @@
-# Tiny generated-parser build invalidation control
+# Check when Cargo rebuilds a grammar
 
-This is a manually selected real-Cargo control for build-script invalidation
-under #869/CI economics. It is separate from #1067/#1160 executable-cache
-identity and makes no parser throughput or named-runner performance claim.
+Run these manual checks on Linux to distinguish a real parser rebuild from
+a stale executable. They use Rust 1.95.0, a C toolchain and locally cached
+dependencies. From the checkout root, fetch the fixture's dependencies once.
 
-Run from a configured Rust 1.95.0 environment with the locked dependencies
-already available offline:
+```sh
+cargo fetch --locked --manifest-path tool/tests/fixtures/build_invalidation/Cargo.toml
+```
+
+Each successful script prints a receipt path. Keep the receipt and adjacent logs
+together. A passing run describes the tested project and machine. It does
+not establish Windows behavior, parser throughput or direct runner reuse.
+Run Python with assertions enabled. The input and fallback checks refuse
+`-O` and `PYTHONOPTIMIZE` when assertions are disabled.
+
+By default each check owns a fresh directory. It sets both
+`CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` there so a shared cache
+cannot redirect intermediate files. For the two exercises that accept
+`--target-dir`, choose a directory dedicated to that exercise and checkout.
+They change generated files in the selected directory. The input check
+can run a package-scoped `cargo clean` there.
+
+To check interruption and timeout handling without compiling a project, run
+`python3 -B tool/tests/fixtures/build_invalidation/test_controls.py`.
+The first two drivers stop and reap their Cargo child on Ctrl-C and
+mark incomplete runs as `not_qualified`.
+
+## Check an unchanged build
 
 ```sh
 python3 tool/tests/fixtures/build_invalidation/check.py
 ```
 
-The driver creates an owned external target/counter/receipt directory. It runs
-exactly two offline, locked Cargo commands with unchanged fixture inputs, jobs
-2, incremental compilation disabled, debug information disabled and a 180-second
-limit per command. On timeout it kills only the owned POSIX process group and
-reaps the direct Cargo child. Logs and a JSON receipt survive failure. This
-initial control has not established Windows behavior.
+This runs `cargo run --offline --locked` twice. The only change between runs
+is the state left by Cargo. Both binaries must parse `hello` as
+`Word { value: () }` using the grammar in `src/authored.rs`. A counter
+outside the project records each call to the fixture's build script.
+The driver gives each run 180 seconds and saves its logs on failure.
 
-The root source loads the grammar from `src/authored.rs`, so the fixture can
-later discriminate a root-file-only invalidation repair. The binary independently
-asserts `parse("hello") == Word { value: () }` on both runs. The build script
-increments a counter outside all source paths before invoking the existing
-`adze_tool::build_parsers`. It adds no input or output watch of its own.
+Expect both runs to print `tiny-fixture-ok` in their saved stdout and the
+build script invocation count to remain at one. A second invocation on
+unchanged inputs can mean the generator is watching its own output.
 
-The expected count is one after the unchanged second Cargo run. At the
-unmodified `ab1bcde` tool source, both binaries establish correct parsing, but
-actual build-script invocations increase from one to two. Cargo's fingerprint
-log names the generated OUT_DIR parser as newer than its own build-script
-output reference. The separate original receipt is retained in the coordination
-handoff; the checked-in driver creates a fresh target for each reproduction.
-
-The fixture/control files do not change default test admission or CLI behavior.
-The private watch-graph implementation is described separately below.
-
-## Proposed implementation boundary
-
-Keep the public `generate_grammars` and `build_parser_for_crate` return APIs
-unchanged. A private traced-loading helper can reuse
-`syn_inline_mod::InlinerBuilder::inline_with_callback` and return grammar JSON
-plus actual loaded paths and unresolved input information. A private builder
-wrapper propagates that information to the build-script adapter. Only the
-build-script adapter emits Cargo directives; the public CLI must not receive
-`cargo:` lines.
-
-Do not watch generated parser outputs as generator inputs. Root-only watching
-is insufficient for this fixture. Loaded-file callbacks also do not prove an
-arbitrary Rust include/environment/dependency closure: failed or alternative
-module resolution candidates, material environment choices and deletion/recovery
-behavior need explicit treatment. The existing best-effort inlining error policy
-must not be silently changed as a performance fix. Standard Cargo invalidation
-is not the complete content identity required for direct executable reuse.
-
-The first repair can leave parser writing and debug-artifact cleanup unchanged.
-Content-preserving writes are a possible later optimization; `emit_artifacts`
-currently removes/recreates its grammar directory, so changing writes also needs
-an explicit obsolete-artifact policy.
-
-Before production edits, coordinate with #1169's `tool/src/expansion.rs`
-diagnostic repair and #1184's `tool/src/build_parsers/mod.rs` named failure
-boundary. Prefer leaving both files untouched, preserving their diagnostics.
-
-Required follow-up controls include root and nested-module edits, relevant
-configuration/backend changes, unresolved/missing module behavior, output
-removal, and a public CLI stdout check. Those controls are not claimed by this
-initial two-run red.
-
-## Implemented private watch graph (#1195)
-
-The repair keeps one shared post-load grammar expansion function and preserves
-public signatures/error boundaries. Only the Cargo adapter uses the private
-traced loader/builder result. It registers actual loaded source files and their
-containing directories, plus nearest existing parents for failed resolution.
-Directory tracking observes the existing inliner's candidate additions/removals
-without independently reproducing its resolution rules.
-
-The adapter declares the consulted `ADZE_USE_PURE_RUST`,
-`ADZE_EMIT_ARTIFACTS`, `ADZE_DEBUG_FILE`, `RUST_LOG`, and
-`ADZE_REQUIRE_TS_CLI` inputs. Cargo continues to own feature, target, package and
-OUT_DIR identity; the C compiler helper owns its compiler environment tracking.
-This is standard Cargo invalidation, not arbitrary include/environment closure
-or a direct-executable content key.
-
-A source-directory watch that would recursively include OUT_DIR is deliberately
-not treated as fresh reuse. An exclusively owned temporary trigger is removed
-and registered as a missing dependency, forcing conservative regeneration with
-an explicit diagnostic. This avoids recursively scanning Cargo's target tree
-and preserves correctness for overlapping layouts at the existing rerun cost.
-
-Run the controlled source/environment/removal cases with:
+## Exercise edits and recovery
 
 ```sh
 python3 tool/tests/fixtures/build_invalidation/exercise_inputs.py
@@ -98,61 +52,57 @@ This copies the fixture into an owned temporary project and keeps its target
 and invocation counter external. It checks initial/no-change builds, root and
 child edits, missing and added modules, alternative candidate ambiguity and
 recovery, module relocation, an external `#[path]` child edit, debug artifacts,
-backend environment selection and unchanged values, and explicit conservative
-source/output overlap. It records every case's input hashes and actual build
-counter. The total budget is 600 seconds, with at most 180 seconds per Cargo
-command; a timeout is a non-qualification result.
+backend selection and source/output overlap. Each case records input hashes
+and the actual build counter. The total budget is 600 seconds, with at most
+180 seconds per Cargo command. A timeout fails the check.
 
-For a removed generated Rust module, the current bounded policy is explicit
-compiler refusal: no stale binary executes, and a package-scoped `cargo clean`
-in the owned target followed by rebuild restores parsing. Automatic regeneration
-on manual output deletion is not claimed. Parser writing and debug-artifact
-cleanup remain unchanged. A legacy C-backend selection is checked for correct
-environment invalidation; unchanged C-backend performance is not claimed here.
+Changing [file logging](../../../README.md#inspect-a-build) should rerun the
+build script. Enabling it must add a summary under the active `OUT_DIR`.
+Rebuilding with the same setting must reuse the parser. Disabling logging
+must leave the previously saved logs untouched.
 
-Directory watches are deliberately conservative: unrelated files inside a
-watched source directory can cause regeneration, as can configured outputs
-placed there. This is not a promise of perfect no-change caching for all source
-layouts, and it is not a complete arbitrary Rust include/environment closure.
+The removal case accepts regeneration or an explicit compiler error about the
+missing parser. After a compiler error the check cleans its fixture package
+and rebuilds. Running a stale binary is a failure.
 
-Two independently retained profile failures remain outside this repair:
+A project can use a pure Rust runtime without declaring a local
+`pure-rust` feature. With `ADZE_USE_PURE_RUST` unset and
+`ADZE_EMIT_ARTIFACTS=true`, that project exercises both generators. The
+check moves aside earlier generated parser files. Both the Rust parser and
+`parser.c` must be recreated. It checks Cargo's reported link libraries
+before and after each backend switch and verifies the parsed value.
 
-- `adze-tool --no-default-features` fails because the unchanged public
-  `scanner_build` module references the optional `cc` dependency. The new private
-  tracking code is gated by `build_parsers`; it does not qualify that existing
-  minimal profile.
-- A caller with no local `pure-rust` feature, an Adze runtime dependency with
-  pure Rust enabled, `ADZE_USE_PURE_RUST` absent and
-  `ADZE_EMIT_ARTIFACTS=true` selects legacy C generation after opportunistic Rust
-  generation. Existing C debug-artifact cleanup removes that Rust module and
-  compilation refuses the missing include. The matrix qualifies the ordinary
-  backend switch with artifacts disabled; the failing combination remains a
-  separate executed product defect, not a successful parsing case.
+For a separate check of the tool library without the build-script feature,
+run `cargo check --locked --offline -p adze-tool --lib --no-default-features`
+after caching the workspace dependencies.
 
 ## Optional generation failure and C fallback
 
 Run `python3 tool/tests/fixtures/build_invalidation/exercise_optional_failure.py`
 in the same offline Rust environment. Its unique proof directory contains the
 standalone project, Cargo logs, build-script directives, grammar JSON, actual
-compiled C archive snapshots and a JSON receipt. `--target-dir` permits explicit
-reuse of a caller-owned target; otherwise the target belongs to that proof.
+compiled C archive snapshots and a JSON receipt.
 
 The empty Rust consumer loads grammar-only root/child files outside rustc's
 module graph. Its build script makes the owned Rust parser output path a
-directory, producing an actual write failure after source loading; optional
-Rust generation warns while ordinary C compilation succeeds. An unchanged build
-must stay fresh. Editing only the child token must rerun the build script and
+directory. Rust generation then warns about a write failure after loading
+the source. C compilation must still succeed. An unchanged build must reuse
+the previous results. Editing only the child token must rerun the build script and
 refresh both grammar JSON and the C archive despite that optional failure.
 Removing the blocker and legitimately editing build.rs proves recovery.
-The expected invocation counts are 1, 1, 2, 3. `--expect-stale` instead asserts
-the original 1, 1, 1, 2 counterexample with unchanged stale C artifacts after the
-source-only edit, when this driver is run against the original tool source.
+Expect invocation counts of 1, 1, 2 and 3. Reserve `--expect-stale` for
+reproducing the historical 1, 1, 1, 2 failure against an older tool. It
+requires the C archive to stay stale after the source-only edit.
 
-Source watches are now emitted from discovered inputs even if later expansion
-or parser generation fails. Fatal loading/normalization or an unrepresentable
-watch cannot establish a complete graph and retains conservative revalidation;
-root-only knowledge is not presented as a complete dependency closure. Actual
-loaded external paths and resolution-parent watches remain in the same graph.
-The public library and CLI generation APIs emit no Cargo directives. This does
-not cover arbitrary Rust includes/env dependencies, output-removal recovery,
-Windows qualification, or executable-cache admission.
+## What Cargo watches
+
+The build script tracks the root, loaded modules, their parent directories
+and potential locations of missing modules. A change to a sibling file can
+therefore trigger regeneration. It also tracks `ADZE_USE_PURE_RUST`,
+`ADZE_EMIT_ARTIFACTS`, `ADZE_DEBUG_FILE`, `RUST_LOG` and `ADZE_REQUIRE_TS_CLI`.
+Cargo owns its package, feature, target and output settings.
+
+When the input list may be incomplete or a watched source directory would
+include `OUT_DIR`, the build script asks Cargo to rebuild conservatively.
+This avoids recursively watching generated files. These checks do not cover
+every possible Rust include or environment dependency.

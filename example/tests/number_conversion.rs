@@ -3,7 +3,7 @@
 
 use adze::errors::{ParseError, ParseErrorReason};
 use adze_example::{
-    external_word_example::grammar as external,
+    ambiguous_expr::grammar as operators, external_word_example::grammar as external,
     fielded_ambiguous_schema_contract::grammar as ambiguous,
     fielded_precedence_typed_cst_contract::grammar as precedence,
     fielded_typed_cst_contract::grammar as fields, object_like_contract::grammar as object,
@@ -28,6 +28,7 @@ fn overflow<T>(source: &str, result: Result<T, Vec<ParseError>>) -> ParseError {
 macro_rules! check_overflow {
     ($grammar:ident, $ty:ident, $source:literal) => {{
         let doc = $grammar::parse_document($source).unwrap();
+        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
         assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
         let direct = overflow($source, $grammar::parse($source));
         let extracted = overflow($source, doc.ast::<$grammar::$ty>());
@@ -66,6 +67,20 @@ fn test_number_in_an_ambiguous_expression_is_fallible() {
         ambiguous::Expr::Number(i32::MAX)
     );
     check_overflow!(ambiguous, Expr, "2+3+2147483648");
+}
+
+#[test]
+fn test_ambiguous_operator_demo_reports_the_overflowing_operand() {
+    let valid = "2147483647 - 0";
+    let expected = operators::Expr::Binary(
+        Box::new(operators::Expr::Number(i32::MAX)),
+        "-".to_owned(),
+        Box::new(operators::Expr::Number(0)),
+    );
+    assert_eq!(operators::parse(valid).unwrap(), expected);
+    check_overflow!(operators, Expr, "2 * 2147483648 + 3");
+    let clean = operators::parse_document(valid).unwrap();
+    assert_eq!(clean.ast::<operators::Expr>().unwrap(), expected);
 }
 
 #[test]

@@ -140,6 +140,19 @@ Query compilation should reject unsupported syntax, unknown node kinds, unknown
 fields, invalid captures, invalid predicates, and invalid regexes with structured
 errors where available.
 
+## Normative Requirements
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "checked-query-matching"
+generation = 1
+status = "accepted"
+statement = "Match against the selected tree and language metadata, reject unknown named kinds, preserve capture indices and decline text-dependent matches when the required source is unavailable."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No full Tree-sitter query parity claim.

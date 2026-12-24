@@ -43,6 +43,29 @@ fn nested_repeatone_optional_exhaustion_leaves_original_unchanged() {
 }
 
 #[test]
+fn nested_repeatone_demand_cannot_wrap_across_siblings() {
+    let mut g = Grammar::new("demand".into());
+    g.tokens.insert(SymbolId(2), tok(2));
+    g.set_start_symbol(SymbolId(1));
+    // RepeatOne copies the inner item twice. This chain needs usize::MAX
+    // helpers, so one more helper would wrap the total to zero. The extra
+    // Choice needs just one production, exposing a misleading production
+    // error if arithmetic is unchecked and the symbol check is skipped.
+    let terminal = Symbol::Terminal(SymbolId(2));
+    let chain = (0..usize::BITS).fold(terminal.clone(), |s, _| Symbol::RepeatOne(Box::new(s)));
+    g.add_rule(rule(1, vec![chain, Symbol::Choice(vec![terminal])], 7));
+    let before = g.clone();
+    let err = g.try_normalize().expect_err("over-capacity symbol count");
+    assert!(matches!(err, GrammarError::SymbolSpaceExhausted), "{err:?}");
+    assert_eq!(g, before);
+    assert!(matches!(
+        g.try_normalize_with_repeat_field_origins(),
+        Err(GrammarError::SymbolSpaceExhausted)
+    ));
+    assert_eq!(g, before);
+}
+
+#[test]
 fn sparse_free_ids_and_repeated_normalization_are_stable() {
     let mut g = Grammar::new("sparse".into());
     g.tokens.insert(SymbolId(10), tok(10));

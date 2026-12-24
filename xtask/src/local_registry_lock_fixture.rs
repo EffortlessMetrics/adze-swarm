@@ -286,6 +286,10 @@ impl Probe {
                     self.target.as_os_str().to_owned(),
                 ),
                 (
+                    "CARGO_BUILD_BUILD_DIR".into(),
+                    self.target.as_os_str().to_owned(),
+                ),
+                (
                     "CARGO_REGISTRIES_ADZE_LOCAL_INDEX".into(),
                     self.index_url.clone().into(),
                 ),

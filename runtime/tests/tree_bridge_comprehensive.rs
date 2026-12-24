@@ -114,6 +114,26 @@ fn branch_forest(sym: u16, children: Vec<Arc<ForestNode>>) -> Arc<ForestNode> {
 // ===========================================================================
 
 #[test]
+fn converted_tree_owns_its_nodes_after_the_producer_exits() {
+    let tree = std::thread::spawn(|| {
+        let forest = branch_forest(13, vec![leaf_forest(7), leaf_forest(8)]);
+        forest_to_v4_tree(&forest)
+    })
+    .join()
+    .unwrap();
+
+    let other = forest_to_v4_tree(&leaf_forest(99));
+    assert_eq!(other.root_node().symbol(), 99);
+    let root = tree.root_node();
+    assert_eq!(root.symbol(), 13);
+    let children: Vec<_> = root.children().map(|node| node.symbol()).collect();
+    assert_eq!(children, [7, 8]);
+    let handle = root.data().child(1).unwrap();
+    assert_eq!(tree.get_node(handle).symbol(), 8);
+    assert_eq!(v4_tree_to_forest(&tree).symbol, SymbolId(13));
+}
+
+#[test]
 fn forest_leaf_no_alternatives_becomes_v4_leaf() {
     let forest = leaf_forest(42);
     let tree = forest_to_v4_tree(&forest);

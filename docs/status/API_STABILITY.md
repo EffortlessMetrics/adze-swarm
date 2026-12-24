@@ -1,11 +1,37 @@
 # API Stability Matrix
 
-**Last updated:** 2026-08-27
-**Workspace version:** 0.9.0
+**Historical scope** · Workspace 0.9.0 · August 27, 2026
 
-This document catalogs the stability status of every public API surface in the adze workspace.
-It is an API-semver inventory, not the product support-tier proof map.
-For feature support tiers and repeatable proof commands, use [`SUPPORT_TIERS.md`](./SUPPORT_TIERS.md).
+The classifications and counts below describe the 0.9.0 inventory.
+For 0.10.0, see the [API surface review](API_SURFACE_0.10.0.md) and
+[compare all six runtime profiles](api-snapshot/README.md#compare-the-six-profiles).
+Those snapshots cover documented runtime items. They exclude hidden
+items and the CLI. See [Support tiers](SUPPORT_TIERS.md) for supported
+behavior and [the upgrade guide](../how-to/upgrade-a-parser.md) for
+checking a downstream parser.
+
+## 0.10.0 migration for arena nodes
+
+The experimental `parser_v4::Tree::root_node` and `Tree::get_node` methods
+return nodes that borrow the tree. A parser result borrows its parser's
+arena. A tree returned by `tree_bridge::forest_to_v4_tree` owns its arena
+and may outlive the thread that converted it.
+
+Keep the tree in a local variable while using its nodes. Code that previously
+returned a node from a temporary tree should return the tree or copy out
+the value it needs. For example, this helper borrows the tree from its caller.
+
+```rust
+use adze::{node::Node, parser_v4::Tree};
+
+fn root<'tree>(tree: &'tree Tree<'_>) -> Node<'tree> {
+    tree.root_node()
+}
+```
+
+The change also applies to the `parser` re-export. It affects the default,
+native GLR, serialization and TS compatibility profiles. Generated
+`grammar::parse` and `grammar::parse_document` callers need no changes.
 
 ## Stability Levels
 
@@ -25,7 +51,7 @@ Stable rows here identify API compatibility guarantees. They do not by themselve
 |-------|--------|----------|-------------|------------|----------|-------|
 | `adze` (runtime) | 8 | 18 | 12 | 5 | 5 | 48 |
 | `adze-macro` | 10 | 1 | 0 | 0 | 0 | 11 |
-| `adze-tool` | 3 | 5 | 2 | 0 | 0 | 10 |
+| `adze-tool` | 5 | 12 | 3 | 0 | 0 | 20 |
 | `adze-common` | 3 | 2 | 0 | 0 | 0 | 5 |
 | `adze-ir` | 14 | 7 | 1 | 0 | 0 | 22 |
 | `adze-glr-core` | 10 | 14 | 5 | 1 | 8 | 38 |
@@ -153,6 +179,15 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > after skipped symbols. The existing `next_token` keeps its zero-width
 > EOF token and returns `None` on failure without the offset.
 
+> **Generated field metadata in 0.10.0 (#1498)**
+> The `generated_schema` structs used by generated code changed between
+> development revisions. `GeneratedOwnerProjection` now carries `alternatives`.
+> Each `GeneratedOwnerAlternative` has its own `rhs` and `fields` slices.
+> `GeneratedFieldOccurrence` gained a `transparent` field. Direct construction
+> and access using the earlier layout can fail to compile. See the
+> [migration example](../how-to/upgrade-a-parser.md#generated-projection-structs)
+> and [profile comparison](api-snapshot/README.md#compare-the-six-profiles).
+
 ### Feature-Gated Re-exports
 
 | API | Stability | Feature | Docs |
@@ -240,6 +275,7 @@ Build-time code generation. Called from `build.rs` to produce parsers.
 | `build_parsers(root_file)` | fn | **Stable** | `build_parsers` | ✅ | ✅ |
 | `build_parser(grammar)` | fn | Unstable | — | ✅ | ✅ |
 | `build_parser_for_crate(root, opts)` | fn | Unstable | — | ✅ | ✅ |
+| `pure_rust_builder::build_parser_from_expanded_file(root, file, opts)` | fn | Unstable | — | ✅ | [tests](../../tool/tests/expanded_file.rs) |
 | `build_parser_from_grammar_js(path)` | fn | Experimental | — | ✅ | — |
 | `parse_grammar_js(src)` | fn | Experimental | — | ✅ | — |
 
@@ -271,7 +307,10 @@ Build-time code generation. Called from `build.rs` to produce parsers.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `build_parsers` | ✅ | Enable `build_parsers()` entry point |
-| `serialization` | ✅ | Enable serialization support |
+| `no_opt` | — | Declared in the manifest. No tool code currently checks this flag. |
+| `optimize` | — | Forward `adze-ir/optimize` |
+| `strict_docs` | — | Deny missing documentation in the tool crate |
+| `serialization` | — | Forward `adze-tablegen/serialization` |
 
 ---
 

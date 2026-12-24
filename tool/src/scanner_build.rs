@@ -21,8 +21,11 @@ pub struct ScannerSource {
 /// Supported scanner implementation languages
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScannerLanguage {
+    /// C source (`.c`).
     C,
+    /// C++ source (`.cc` or `.cpp`).
     Cpp,
+    /// Rust source (`.rs`).
     Rust,
 }
 

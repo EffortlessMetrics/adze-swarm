@@ -1,179 +1,163 @@
-# Developer Guide - Adze
+# Developing Adze
 
-> **Doc status:** Up to date for Adze 0.9.0.
+Use the [command reference](../QUICK_REFERENCE.md) to pick a local check.
+For your first grammar, follow [Build your first parser](tutorials/quickstart-10-minutes.md).
 
-## Repository Target
+## Repository target
 
-Active swarm implementation, CI, source-hygiene, and productization work targets
-`EffortlessMetrics/adze-swarm`.
-
-Public `EffortlessMetrics/adze` remains the release, publishing, and external
-contribution intake surface. Do not open new swarm work against public `adze`
-unless that work is explicitly being promoted or synced.
+Development and CI run in [adze-swarm](https://github.com/EffortlessMetrics/adze-swarm).
+[Public Adze](https://github.com/EffortlessMetrics/adze) hosts releases and
+accepts external contributions. See [Contributing](../CONTRIBUTING.md) for
+the worktree, review and landing process.
 
 ## Prerequisites
 
-### System Requirements
-- **Rust 1.95.0+** (2024 edition support)
-- **just**: Command runner (optional but recommended)
+The [toolchain file](../rust-toolchain.toml) selects Rust 1.95.0, rustfmt
+and Clippy. From the repository root, confirm which tools you are using.
 
-Optional tooling:
-
-- **libtree-sitter-dev**: Needed only for `tools/ts-bridge` work.
-- **Node.js / tree-sitter CLI**: Needed only for legacy compatibility
-  experiments that explicitly invoke Tree-sitter's CLI.
-- **C compiler**: Needed only for native integration experiments or crates that
-  explicitly depend on C tooling.
-
-## Maintenance Lanes
-
-Adze uses a "Support Lane" model to keep the core green while allowing experimental features to evolve.
-
-### 🟢 Supported Lane (Local Supported Proof)
-These crates are the core product. `just ci-supported` verifies their local
-formatting, lint, and test proof.
-- `adze` (core runtime)
-- `adze-macro`
-- `adze-tool`
-- `adze-common`
-- `adze-ir`
-- `adze-glr-core`
-- `adze-tablegen`
-
-### 🟡 Experimental/Community Lane (Best Effort)
-These crates are useful but may break during major refactors.
-- `grammars/*` (Python, JS, Go examples)
-- `example/` (Arithmetic demo)
-- `runtime2` (alternative runtime path)
-- `cli/`
-- `playground/`
-
-The required hosted merge gate for ordinary `adze-swarm` PRs is
-`Rust Small Result` from `.github/workflows/em-ci-routed-rust.yml`. The routed
-implementation jobs (`Rust Small on CPX42`, `Rust Small on CX43`, `Rust Small
-on CX33`, and `Rust Small on GitHub Hosted`) are not independent required
-contexts. `Rust Small on CX53` is dormant while adze-swarm#598 is blocked.
-
-To run the supported proof locally:
-```bash
-just ci-supported
+```sh
+rustc -vV
+cargo -V
+git status --short
+just --list
 ```
 
-## Temporary Worktree Cleanup
+The recipes use Bash. On Windows the [justfile](../justfile) selects Git
+for Windows' Bash. Use Python 3.10 or newer for the docs
+checks. Some other scripts need `jq`. The Rust starter
+works without the Tree-sitter CLI. Check the dependencies of the selected
+bridge or native backend before installing system libraries.
 
-Adze PR work should use linked git worktrees when a branch needs an isolated checkout. A disposable standalone clone is also valid for experiments, but cleanup differs because a linked worktree has a `.git` file while a standalone clone has a `.git/` directory.
+## Maintenance lanes
 
-After a PR lands or is abandoned:
+Choose a check for the part of Adze you changed.
 
-```bash
-# Inspect registered worktrees for this checkout.
+| Check | What it covers |
+| --- | --- |
+| `just test` and `just clippy` | Library targets for `adze`, `adze-ir`, `adze-glr-core` and `adze-tablegen` |
+| `just ci-supported` | Those four crates plus `adze-macro`, `adze-tool` and `adze-common` |
+| `just ci-product-stable` | Selected README claims and the first-hour journey with a CLI built from the checkout |
+| [Package rehearsal](release/candidate-receipt-plan-0.10.0.md) | A separate installation from prepared archives and, when selected, a starter outside the checkout |
+
+`just ci-supported` checks the panic policy, formatting and all-target
+Clippy before running tests. See the [supported script](../scripts/ci-supported.sh)
+for the validator and doctest selections.
+
+Use the [support tiers](status/SUPPORT_TIERS.md) to tell which features
+have evidence. For example, the CLI starter and selected static commands
+are **Stabilizing**. The CLI has its own [commands and limitations](../cli/README.md).
+The [release graph](../policy/release-graph.toml) defines the package set.
+
+Two required results protect `main` in adze-swarm. Check both
+[Rust Small Result](../.github/workflows/em-ci-routed-rust.yml) and
+[Product Proof Result](../.github/workflows/product-proof.yml).
+A ready pull request gets admission checks. The merge queue tests the
+combined change. Check which jobs ran and read the test counts before
+crediting a platform. An unselected job provides no execution evidence.
+
+## Quick commands
+
+Use `just fmt` to check formatting. To rewrite files, run `just fmt-fix`
+and review `git diff`. For changes to tests or helper code, use the
+[all-target lint example](reference/verification.md#lint-and-test-the-code-that-changed).
+A library-only check can miss those builds.
+
+### Grammar development
+
+For a standalone parser, start with the
+[crate tutorial](tutorials/getting-started.md). The
+[grammar crates](../grammars/README.md) in this repository are reference
+implementations and integration fixtures. Build the Python fixture with
+`cargo build --locked -p adze-python`.
+
+For a new fixture, follow the [Python manifest](../grammars/python/Cargo.toml)
+for the runtime and build dependencies. Register the directory in the
+root [workspace members](../Cargo.toml). Test an exact typed value and a
+rejected input.
+
+The [arithmetic example](../example/README.md) is excluded from the root
+workspace. Select its own manifest and lockfile.
+
+```sh
+cargo test --locked --manifest-path example/Cargo.toml
+cargo run --quiet --locked --manifest-path example/Cargo.toml --example arithmetic_pure_parser -- "10 - 2 * 3"
+```
+
+The tree has a `Sub` root with `Number(10)` on the left and `Mul` on
+the right. The [generated starter](../QUICK_START.md) uses addition in
+place of subtraction.
+
+## Temporary worktree cleanup
+
+After landing, keep your test results and inspect the worktree you own.
+From a different checkout of the same repository, replace the example
+path with your linked worktree's path.
+
+```sh
 just worktree-list
-
-# Classify a specific temporary path before removing it.
-scripts/cleanup-worktrees.sh status /tmp/adze-example-pr
+worktree="../adze-wt-example"
+scripts/cleanup-worktrees.sh status "$worktree"
+git -C "$worktree" status --short --branch --ignored
 ```
 
-On Windows PowerShell, prefer the `just` targets for common cleanup commands. For direct script calls, run them from Git Bash or another shell where `bash` is on `PATH`.
+Use Git Bash on Windows for direct shell scripts. The helper's `status`
+command classifies the directory and its registration. It does not check
+who owns the worktree or whether someone is still using it.
 
-Use the helper only for registered linked worktrees:
+Once you have confirmed ownership and saved any work and artifacts, the
+following command **removes that linked directory**.
 
-```bash
-scripts/cleanup-worktrees.sh cleanup /tmp/adze-example-pr
+```sh
+scripts/cleanup-worktrees.sh cleanup "$worktree"
 ```
 
-If the status command reports `standalone-repo`, inspect the path for uncommitted work and remove it manually only after confirming it is disposable:
+Cleanup refuses the current checkout, the main clone, a standalone
+repository and unregistered paths. It stops for tracked changes, untracked
+or ignored files (including local `target/` builds), hidden index entries
+and active Git operations. Inspect `git ls-files -v` in the target for
+assume-unchanged or skip-worktree paths. The helper re-reads tracked files
+and refuses symlinks, custom content conversions, nested repositories,
+populated submodules and private references such as `refs/worktree/keep`
+and `SAVE_HEAD`. Cleanup requires Git’s files ref storage because some
+private references are missing from Git’s ref listing. An empty directory
+for an uninitialized fixture submodule is fine.
 
-```bash
-rm -rf /tmp/adze-example-pr
-```
+A branch, remote-tracking branch or tag must retain the current commit.
+Git also enforces worktree locks. The worktree’s reflog, `ORIG_HEAD`,
+`FETCH_HEAD` and commit message are temporary. Save any commits you still
+need on a branch or tag before retrying from outside that directory.
 
-If a temp path was already deleted and git still lists it, prune stale metadata:
+Cleanup never prunes other registrations. If a worktree directory is
+temporarily unavailable, check with its owner. Review
+`git worktree prune --dry-run --verbose` before using
+`just worktree-prune-stale`, which can affect the entire repository.
 
-```bash
-just worktree-prune-stale
-```
+## Release process
 
-The helper refuses to remove the main repository root and refuses standalone clones so linked-worktree cleanup does not accidentally delete an independent checkout.
+Collect the [candidate receipts](release/candidate-receipt-plan-0.10.0.md)
+for one immutable source. The [promotion design](release/history-preserving-promotion-procedure.md)
+describes a proposed handoff. A dry run, a passing merge or a local
+installation cannot establish that installation from crates.io works.
 
-## Quick Commands
+Public promotion, tagging, signing and publishing require a separate
+maintainer decision tracked in [#325](https://github.com/EffortlessMetrics/adze-swarm/issues/325).
+The [publish checklist](reference/PUBLISH_CHECKLIST.md) covers the
+authorized release and the installation check after publication.
 
-### Core Development
-```bash
-# Run tests for core crates only (fast)
-just test
+## Code standards
 
-# Run strict linting
-just clippy
-
-# Format code
-just fmt
-```
-
-### Full Workspace
-```bash
-# Build everything (including experimental)
-cargo build --workspace
-
-# Run all tests (may require heavy resources)
-cargo test --workspace
-```
-
-### Grammar Development
-```bash
-# Build a specific grammar
-cargo build -p adze-python
-
-# Snapshot testing
-cargo test -p adze-example
-cargo insta review
-```
-
-### Debugging
-If you need to inspect generated parsers:
-```bash
-export ADZE_EMIT_ARTIFACTS=true
-cargo build -p adze-example
-# Check target/debug/build/*/out/grammar_*/
-```
-
-## Release Process
-
-Release, tag, publish, signing, and Cargo-token work requires explicit human
-authorization. Do not start it from swarm momentum.
-
-Normal development and product proof happen in `EffortlessMetrics/adze-swarm`.
-Actual release execution happens from public `EffortlessMetrics/adze` after the
-candidate state has been explicitly promoted.
-
-Use [`RELEASE_CANDIDATE_BUNDLE.md`](./reference/RELEASE_CANDIDATE_BUNDLE.md)
-for the swarm-side pre-promotion checklist. A green bundle is evidence for a
-maintainer decision; it is not release authorization by itself.
-
-1. **Authorize**: record the human release/publish decision in the release
-   tracker before touching tag, publish, signing, or Cargo-token paths.
-2. **Promote**: move the selected `adze-swarm` release candidate into public
-   `adze` with an explicit public promotion PR.
-3. **Preflight**: run the supported, product, and publishable proof commands
-   named in [`docs/reference/PUBLISH_CHECKLIST.md`](./reference/PUBLISH_CHECKLIST.md).
-4. **Version**: update workspace versions only if the release plan requires it.
-5. **Tag and publish**: tag and publish only from public `adze`, and only after
-   authorization and preflight are complete.
-6. **Install receipt**: after publishing, run the real crates.io install
-   receipt before claiming `cargo install adze-cli` works.
-7. **Update claims**: update support tiers, README, and release notes only for
-   claims backed by proof receipts.
-
-## Code Standards
-
-- **Formatting**: `rustfmt` is enforced.
-- **Lints**: `clippy` warnings are errors in the supported lane.
-- **Safety**: Unsafe code must be documented with `// SAFETY:` comments.
-- **Testing**: New features must have corresponding tests in `tests/` or unit tests.
+Follow the [project conventions](../CONTRIBUTING.md#code-and-architecture-conventions).
+Document public APIs and the safety invariants behind unsafe code. For a
+bug fix, show the failing input and assert the expected output after repair.
 
 ## Troubleshooting
 
-### "Too many open files" during tests
-The full workspace test suite opens many files. Increase your ulimit or run tests per-crate.
-
-### "Memory limit exceeded"
-The GLR table generation can be memory intensive for huge grammars. Try `cargo test --release` to use optimized table generation.
+- To inspect a generated parser, follow the [artifact instructions](../FAQ.md#where-are-the-generated-files)
+  and locate the grammar under the crate's build output.
+- If a feature disappears when switching workspaces, check the paths of
+  both the runtime and its build artifacts. Keep target and build directories
+  separate when [troubleshooting a stale build](reference/verification.md#local-and-hosted-builds-disagree).
+- If a workspace build runs out of memory, select the package and test
+  you need. Use `cargo test --locked -p adze-ir --lib -j 1` to limit
+  compilation to one job for the IR library. Test threads are a separate
+  setting, controlled by `-- --test-threads=1`.

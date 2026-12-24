@@ -49,10 +49,7 @@ const PRODUCT_PROOF_STABLE_SURFACES: &[&str] = &[
     ".github/workflows/product-proof.yml",
 ];
 
-#[test]
-fn readme_arithmetic_quickstart_builds_and_runs() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let project_dir = temp.path().join("adze_readme_quickstart");
+fn write_quickstart_project(project_dir: &Path, package: &str) {
     fs::create_dir_all(project_dir.join("src")).expect("create src");
     fs::create_dir_all(project_dir.join("tests")).expect("create tests");
 
@@ -64,22 +61,108 @@ fn readme_arithmetic_quickstart_builds_and_runs() {
         .expect("README should include a local TOML dependency block");
     let build_rs = fenced_block_after(readme, "Add a `build.rs`", "rust")
         .expect("README should include a build.rs block");
-    let grammar_snippet = fenced_block_starting_with(readme, "rust", "#[adze::grammar")
-        .expect("README should include the arithmetic grammar quickstart block");
-    let parser_call = fenced_block_after(readme, "Call the generated parser", "rust")
-        .expect("README should show how to call the generated parser");
     fs::write(
         project_dir.join("Cargo.toml"),
-        checkout_downstream_manifest(
-            "adze_readme_quickstart",
-            manifest_snippet,
-            &runtime_path,
-            &tool_path,
-        ),
+        checkout_downstream_manifest(package, manifest_snippet, &runtime_path, &tool_path),
     )
     .expect("write Cargo.toml");
 
     fs::write(project_dir.join("build.rs"), build_rs).expect("write build.rs");
+}
+
+#[test]
+fn macro_reference_grammars_build_and_parse() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_dir = temp.path().join("adze_attribute_examples");
+    write_quickstart_project(&project_dir, "adze_attribute_examples");
+
+    // Rustdoc cannot run the grammar generator. Compile the public examples
+    // with the same build script and dependencies as the README quickstart.
+    let docs = include_str!("../../macro/src/lib.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("///"))
+        .map(|line| line.strip_prefix(' ').unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let grammars = fenced_blocks(&docs, "rust,ignore");
+    assert_eq!(
+        grammars.len(),
+        3,
+        "expected the three macro reference grammars"
+    );
+    fs::write(project_dir.join("src/lib.rs"), grammars.join("\n\n")).expect("write examples");
+
+    fs::write(
+        project_dir.join("tests/attributes.rs"),
+        r#"use adze_attribute_examples::{condition, operators, readings};
+
+#[test]
+fn operators_group_operands_and_check_the_number() {
+    use operators::Expr::{Invert, Number, Pi, Pow, Sub};
+    let n = |value| Box::new(Number(value));
+    assert_eq!(
+        operators::parse("8 - 3 - 1").unwrap(),
+        Sub(Box::new(Sub(n(8), (), n(3))), (), n(1))
+    );
+    assert_eq!(
+        operators::parse("2^3^4").unwrap(),
+        Pow(n(2), (), Box::new(Pow(n(3), (), n(4))))
+    );
+    assert_eq!(
+        operators::parse("~pi^2 - 1").unwrap(),
+        Sub(
+            Box::new(Pow(Box::new(Invert((), Box::new(Pi))), (), n(2))),
+            (),
+            n(1)
+        )
+    );
+    assert_eq!(operators::parse("65535").unwrap(), Number(65535));
+    let errors = operators::parse("1 - 65536").unwrap_err();
+    let message = errors[0].display_with_source("1 - 65536").to_string();
+    assert!(message.contains("leaf conversion failed") && message.contains("bytes 4..9"));
+}
+
+#[test]
+fn list_requires_a_number_and_preserves_order() {
+    let series = readings::parse("9,0,42").unwrap();
+    assert_eq!(series.numbers, [9, 0, 42]);
+    assert!(!series.visited);
+    assert_eq!(readings::parse("7").unwrap().numbers, [7]);
+    assert!(readings::parse("").is_err());
+    assert!(readings::parse("1,").is_err());
+}
+
+#[test]
+fn keyword_requires_a_word_boundary() {
+    assert_eq!(condition::parse("if iffy").unwrap().name, "iffy");
+    assert!(condition::parse("ififfy").is_err());
+    assert!(condition::parse("if HELLO").is_err());
+}
+"#,
+    )
+    .expect("write macro reference tests");
+
+    run_quickstart_tests(
+        &project_dir,
+        "Macro reference",
+        &[
+            "operators_group_operands_and_check_the_number",
+            "list_requires_a_number_and_preserves_order",
+            "keyword_requires_a_word_boundary",
+        ],
+    );
+}
+
+#[test]
+fn readme_arithmetic_quickstart_builds_and_runs() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_dir = temp.path().join("adze_readme_quickstart");
+    write_quickstart_project(&project_dir, "adze_readme_quickstart");
+    let readme = include_str!("../../README.md");
+    let grammar_snippet = fenced_block_starting_with(readme, "rust", "#[adze::grammar")
+        .expect("README should include the arithmetic grammar quickstart block");
+    let parser_call = fenced_block_after(readme, "Call the generated parser", "rust")
+        .expect("README should show how to call the generated parser");
 
     fs::write(project_dir.join("src/lib.rs"), grammar_snippet).expect("write lib.rs");
 
@@ -147,18 +230,13 @@ fn readme_bad_input_reports_useful_diagnostic() {
     )
     .expect("write quickstart test");
 
-    let output = Command::new("cargo")
-        .arg("test")
-        .arg("--quiet")
-        .current_dir(&project_dir)
-        .output()
-        .expect("run cargo test in README quickstart crate");
-
-    assert!(
-        output.status.success(),
-        "README quickstart crate should build and parse into the documented typed AST\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    run_quickstart_tests(
+        &project_dir,
+        "README",
+        &[
+            "readme_expression_respects_precedence",
+            "readme_bad_input_reports_useful_diagnostic",
+        ],
     );
 }
 
@@ -175,10 +253,21 @@ fn getting_started_quickstart_builds_parses_and_reports_diagnostics() {
     let tutorial = include_str!("../../docs/tutorials/getting-started.md");
     let manifest_snippet = fenced_block_after(tutorial, "### Installation", "toml")
         .expect("Getting Started tutorial should include a TOML dependency block");
+    assert_eq!(
+        fenced_block_after(
+            include_str!("../../FAQ.md"),
+            "### How do I use Adze from a checkout?",
+            "toml"
+        ),
+        Some(manifest_snippet),
+        "FAQ setup must match the tested downstream dependencies and feature forwarding"
+    );
     let build_rs = fenced_block_after(tutorial, "Create `build.rs`", "rust")
         .expect("Getting Started tutorial should include a build.rs block");
     let lib_rs = fenced_block_after(tutorial, "Create `src/lib.rs`", "rust")
         .expect("Getting Started tutorial should include a src/lib.rs block");
+    let services = fenced_block_after(tutorial, "## Parse a list of services", "rust")
+        .expect("Getting Started should include the complete service grammar and tests");
 
     fs::write(
         project_dir.join("Cargo.toml"),
@@ -192,7 +281,12 @@ fn getting_started_quickstart_builds_parses_and_reports_diagnostics() {
     .expect("write Cargo.toml");
 
     fs::write(project_dir.join("build.rs"), build_rs).expect("write build.rs");
-    fs::write(project_dir.join("src/lib.rs"), lib_rs).expect("write lib.rs");
+    // Follow the documented append step in the same downstream crate.
+    fs::write(
+        project_dir.join("src/lib.rs"),
+        format!("{lib_rs}\n{services}"),
+    )
+    .expect("write lib.rs");
     fs::write(
         project_dir.join("tests/getting_started_quickstart.rs"),
         r#"use adze_getting_started_quickstart::grammar;
@@ -248,18 +342,17 @@ fn getting_started_bad_input_reports_useful_diagnostic() {
     )
     .expect("write Getting Started quickstart tests");
 
-    let output = Command::new("cargo")
-        .arg("test")
-        .arg("--quiet")
-        .current_dir(&project_dir)
-        .output()
-        .expect("run cargo test in Getting Started quickstart crate");
-
-    assert!(
-        output.status.success(),
-        "Getting Started quickstart crate should build, parse, and report diagnostics through the documented public API\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    run_quickstart_tests(
+        &project_dir,
+        "Getting Started",
+        &[
+            "tests::test_parse",
+            "service_tests::parses_services",
+            "service_tests::rejects_missing_separators",
+            "service_tests::reports_port_overflow",
+            "getting_started_expression_parses_into_typed_value",
+            "getting_started_bad_input_reports_useful_diagnostic",
+        ],
     );
 }
 
@@ -370,18 +463,15 @@ fn book_bad_input_reports_useful_diagnostic() {
     )
     .expect("write book quickstart tests");
 
-    let output = Command::new("cargo")
-        .arg("test")
-        .arg("--quiet")
-        .current_dir(&project_dir)
-        .output()
-        .expect("run cargo test in Book quickstart crate");
-
-    assert!(
-        output.status.success(),
-        "Book quickstart crate should build, parse, and report diagnostics through the documented public API\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    run_quickstart_tests(
+        &project_dir,
+        "Book",
+        &[
+            "tests::parses_typed_ast_with_precedence",
+            "reports_expected_tokens_for_bad_input",
+            "book_expression_respects_precedence",
+            "book_bad_input_reports_useful_diagnostic",
+        ],
     );
 }
 
@@ -452,9 +542,8 @@ pure-rust = ["adze/pure-rust"]
     fs::write(project_dir.join("src/grammar.rs"), grammar_rs).expect("write grammar.rs");
     fs::write(project_dir.join("examples/parse.rs"), example_rs).expect("write parse example");
 
-    let ok_output = Command::new("cargo")
+    let ok_output = quickstart_cargo(&project_dir)
         .args(["run", "--quiet", "--example", "parse", "--", "1 + 2 * 3"])
-        .current_dir(&project_dir)
         .output()
         .expect("run QUICK_START parse example on valid input");
     assert!(
@@ -470,9 +559,8 @@ pure-rust = ["adze/pure-rust"]
         String::from_utf8_lossy(&ok_output.stdout)
     );
 
-    let err_output = Command::new("cargo")
+    let err_output = quickstart_cargo(&project_dir)
         .args(["run", "--quiet", "--example", "parse", "--", "1 + @"])
-        .current_dir(&project_dir)
         .output()
         .expect("run QUICK_START parse example on invalid input");
     assert!(
@@ -484,6 +572,34 @@ pure-rust = ["adze/pure-rust"]
         stderr.contains("bytes 4..5") && stderr.contains("expected one of:"),
         "QUICK_START error arm should render the Vec<ParseError> with source context, got: {stderr}"
     );
+
+    // The runtime README calls the generated API. Build both examples here,
+    // where Cargo runs calc's build script and supplies its parser tables.
+    let runtime = include_str!("../../runtime/README.md");
+    let examples = fenced_blocks(runtime, "rust");
+    assert_eq!(
+        examples.len(),
+        2,
+        "expected the two runtime README programs"
+    );
+    for (source, (name, expected)) in examples
+        .into_iter()
+        .zip([("inspect", "Number(42)"), ("language", "calc")])
+    {
+        fs::write(project_dir.join(format!("examples/{name}.rs")), source)
+            .expect("write runtime README example");
+        let output = quickstart_cargo(&project_dir)
+            .args(["run", "--quiet", "--locked", "--example", name])
+            .output()
+            .expect("run runtime README example");
+        assert!(
+            output.status.success(),
+            "runtime README example {name} failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    }
 }
 
 #[test]
@@ -1122,6 +1238,49 @@ fn fenced_blocks<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
     }
 
     blocks
+}
+
+// Keep each generated project independent of the checkout, including when
+// the caller has directed Cargo builds to one shared cache.
+fn quickstart_cargo(project_dir: &Path) -> Command {
+    let mut cargo = Command::new("cargo");
+    cargo
+        .current_dir(project_dir)
+        .env("CARGO_TARGET_DIR", "target")
+        .env("CARGO_BUILD_BUILD_DIR", "target");
+    cargo
+}
+
+fn run_quickstart_tests(project_dir: &Path, guide: &str, required: &[&str]) {
+    let output = quickstart_cargo(project_dir)
+        .args([
+            "test",
+            "--",
+            "--color",
+            "never",
+            "--format",
+            "pretty",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("run cargo test in the quickstart crate");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{guide} quickstart failed\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Cargo can succeed with a missing or ignored example. Require each
+    // documented case and each independent assertion to have passed once.
+    for name in required {
+        let success = format!("test {name} ... ok");
+        assert_eq!(
+            stdout.lines().filter(|line| *line == success).count(),
+            1,
+            "{guide} quickstart expected one passing test for {name}:\n{stdout}"
+        );
+    }
 }
 
 fn repo_root() -> PathBuf {

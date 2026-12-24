@@ -16,6 +16,8 @@
 //!   - Multiple word candidates are rejected
 //!   - Word rule propagates to C code
 
+mod support;
+
 use proptest::prelude::*;
 use serde_json::Value;
 use std::fs;
@@ -75,7 +77,7 @@ fn grammar_name() -> impl Strategy<Value = String> {
 }
 
 fn word_rule_name() -> impl Strategy<Value = String> {
-    "[A-Z][a-z]{1,6}"
+    support::rust_ident("[A-Z][a-z]{1,6}")
 }
 
 fn word_pattern() -> impl Strategy<Value = String> {

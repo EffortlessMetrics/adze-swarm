@@ -1,5 +1,9 @@
 //! Query engine components (AST, compiler, matcher, highlighter, etc.).
 //!
+//! For generated parsers, enable `query`, pass the result of
+//! `grammar::parse_document` to `compile_query_for_document`, then call
+//! `query.matches_document(&document)` to check the schema on each parse.
+//!
 //! Three same-named type families coexist here by design and are tracked by
 //! #871 §d — they are distinct types, not aliases, and must not be unified
 //! outside #861:
@@ -30,6 +34,8 @@ pub mod predicate_eval;
 pub mod schema_identity;
 
 pub use ast::{Query, QueryError};
+#[cfg(feature = "query")]
+pub use compiler::{DocumentQueryError, compile_query_for_document};
 pub use compiler::{compile_query, compile_query_validated};
 pub use cursor::QueryCursor;
 pub use highlights::{Color, Highlight, Highlighter, Theme};

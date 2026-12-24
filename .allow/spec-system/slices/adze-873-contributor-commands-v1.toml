@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.873.contributor-commands.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Check the contributor commands documented alongside the installed starter preview. Run the packaged CLI dry-run plan through xtask. Fail local lint on unsuccessful Clippy, invalid explicit Git scopes and unreadable staged input. Check type changes and unresolved entries. Refuse linked debug-block repair targets. Keep the Make and sample hook commands consistent with the documented scopes."
+non_goals = ["No actual install, starter acceptance, support-tier change, publication, new CI lane or replacement of the supported core proof."]
+return_conditions = ["Recheck the documented recipe, preview status, core package selection, staged files and error propagation when changing these commands or their callers."]
+owned_seams = [
+    "xtask/src/lint.rs",
+    "xtask/src/debug_blocks.rs",
+    "xtask/src/no_mangle.rs",
+    "xtask/tests/lint_command.rs",
+]
+shared_seams = [
+    "xtask/src/main.rs",
+    "justfile",
+    "QUICK_REFERENCE.md",
+    "Makefile",
+    "hooks/pre-push.sample",
+    "scripts/just-ensure-tmpdir.sh",
+    "scripts/test_review_guidance.py",
+    "docs/status/KNOWN_RED.md",
+]
+forbidden_seams = [".github/workflows", "cli/src", "runtime/src", "scripts/ci-supported.sh", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

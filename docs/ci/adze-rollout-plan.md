@@ -3,6 +3,10 @@
 This document is the per-PR map for the rollout. It describes what each PR
 should do, what should not be combined, and what the rollback path looks like.
 
+The targets and statuses below describe the original rollout branch.
+For the current advisory estimate, run `cargo xtask ci-plan` from the
+repository root. [PR Plan](./pr-plan.md) explains the inputs and JSON report.
+
 The rollout target:
 
 ```
@@ -31,7 +35,7 @@ over ceiling:       >125 LEM requires override
 | 06 | perf(ci): make PR caches restore-only | 🟡 | save-if-main on bare rust-cache usages |
 | 07 | ci(ripr): advisory static exposure | 🟡 | non-blocking |
 | 08 | ci(policy): risk-pack routing map | 🟡 | `policy/ci-risk-packs.toml` |
-| 09 | feat(xtask): `xtask ci plan` | 🟡 | testable planner |
+| 09 | feat(xtask): testable planner | 🟡 | `cargo xtask ci-plan` |
 | 10 | perf(ci): gate fuzzing to nightly and labels | 🟡 | label-gated, build-only smoke for parser PRs |
 | 11 | perf(ci): unify benchmark PR ownership | 🟡 | benchmarks.yml off PR default |
 | 12 | perf(ci): route golden tests by grammar risk | 🟡 | paths filter + label gate |

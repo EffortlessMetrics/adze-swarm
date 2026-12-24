@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.1139.manual-upgrade.v1"
+generation = 1
+source_issue = "issue:1139"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "spec_or_policy_change"
+claim_boundary = "Allow an explicit manual comparison of the preserved source consumer on Linux and Windows. Require both existing native steps and jobs in that run attempt."
+non_goals = ["No changes to the comparison, dependency sources, package qualification, pull-request or merge-group admission, support tiers or public release."]
+return_conditions = ["Recheck manual selection and missing, skipped and unsuccessful jobs and steps whenever the dispatch options, selectors or native step outputs change."]
+owned_seams = ["scripts/evaluate-required-result.py"]
+shared_seams = [
+    ".github/workflows/product-proof.yml",
+    "scripts/test_evaluate_required_result.py",
+    "docs/how-to/upgrade-a-parser.md",
+]
+forbidden_seams = [
+    "xtask/tests/consumer_upgrade.rs",
+    "xtask/src",
+    "runtime/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

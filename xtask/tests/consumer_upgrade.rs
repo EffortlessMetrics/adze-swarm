@@ -4,9 +4,8 @@
 
 use anyhow::{Context, Result, ensure};
 use std::fs;
-use std::path::Path;
-use std::process::Command;
-use xtask::executed_proof::{ProofError, ProofSpec, run_executed_proof};
+use std::path::{Component, Path, PathBuf};
+use xtask::executed_proof::{ProofError, ProofSpec, proof_process, run_executed_proof};
 use xtask::proof;
 
 // The same documented checkout as the #874 source journey. The consumer
@@ -22,7 +21,7 @@ const MANUAL: &str =
     "cargo test -p downstream-demo --features pure-rust --test extract_open_contract";
 
 fn checked(root: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let result = Command::new(program)
+    let result = proof_process(program)
         .args(args)
         .current_dir(root)
         .output()
@@ -41,10 +40,22 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(checked(root, "git", args)?.trim_end().to_owned())
 }
 
+fn require_git_root(root: &Path) -> Result<()> {
+    let top = git(root, &["rev-parse", "--show-toplevel"])?;
+    ensure!(
+        same_file::is_same_file(root, &top)?,
+        "expected Git root {}, found {top}",
+        root.display()
+    );
+    Ok(())
+}
+
 fn prepare(repo: &Path, root: &Path, out: &Path, commit: &str, version: &str) -> Result<String> {
     // Fetch only from the local checkout. A shallow CI checkout can have
     // both objects without a branch pointing at the historical commit.
     git(root, &["init", "--quiet"])?;
+    // Confirm the disposable worktree before fetch, checkout or restore.
+    require_git_root(root)?;
     git(
         root,
         &[
@@ -118,7 +129,93 @@ fn suite(root: &Path, output: &Path, command: &str, expected: usize) -> Result<V
     Ok(receipt.selected_test_ids)
 }
 
+#[derive(serde::Deserialize)]
+struct CargoDirectories {
+    workspace_root: PathBuf,
+    target_directory: PathBuf,
+    build_directory: PathBuf,
+}
+
+impl CargoDirectories {
+    // Both versions build a cdylib alongside the rlib. Sharing either
+    // directory can replace libadze.rlib even while Cargo reports "Fresh".
+    fn require_private(&self, copy: &Path) -> Result<()> {
+        ensure!(
+            self.workspace_root.canonicalize()? == copy.canonicalize()?,
+            "Cargo selected a different workspace for the upgrade"
+        );
+        for (kind, path) in [
+            ("target", &self.target_directory),
+            ("build", &self.build_directory),
+        ] {
+            // Require a new subtree of this disposable checkout. A lexical
+            // prefix alone also admits ../ and pre-existing directory links.
+            let private = path.strip_prefix(&self.workspace_root).is_ok_and(|relative| {
+                let mut parts = relative.components();
+                let Some(Component::Normal(top)) = parts.next() else {
+                    return false;
+                };
+                parts.all(|part| matches!(part, Component::Normal(_)))
+                    && matches!(copy.join(top).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            });
+            ensure!(
+                private,
+                "Cargo {kind} directory {} is not private to this upgrade copy. Set CARGO_TARGET_DIR=target and CARGO_BUILD_BUILD_DIR=target for the comparison.",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+}
+
+// Exercise these controls inside the single opt-in comparison. Its native
+// jobs require one executed test with no ignored or filtered-out rows.
+fn check_directory_controls() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("copy");
+    fs::create_dir(&root)?;
+    // A valid repository above the copy is still the wrong repository.
+    git(temp.path(), &["init", "--quiet"])?;
+    require_git_root(temp.path())?;
+    ensure!(
+        require_git_root(&root).is_err(),
+        "accepted a parent checkout"
+    );
+    let local = root.join("target");
+    let mut paths = CargoDirectories {
+        workspace_root: root.clone(),
+        target_directory: local.clone(),
+        build_directory: local.clone(),
+    };
+    paths.require_private(&root)?;
+    paths.build_directory = root.join("private/build");
+    paths.require_private(&root)?;
+    for shared in [
+        temp.path().join("other"),
+        root.join("new/../../other"),
+        root.join("."),
+    ] {
+        paths.target_directory = shared.clone();
+        paths.build_directory = local.clone();
+        assert!(paths.require_private(&root).is_err());
+        paths.target_directory = local.clone();
+        paths.build_directory = shared;
+        assert!(paths.require_private(&root).is_err());
+    }
+    paths.build_directory = local.join("build");
+    paths.require_private(&root)?;
+    fs::create_dir(&local)?;
+    assert!(paths.require_private(&root).is_err());
+    Ok(())
+}
+
 fn exercise(root: &Path, out: &Path) -> Result<Vec<Vec<String>>> {
+    let metadata = checked(
+        root,
+        "cargo",
+        &["metadata", "--locked", "--no-deps", "--format-version", "1"],
+    )?;
+    serde_json::from_str::<CargoDirectories>(&metadata)?.require_private(root)?;
     let args = [
         "run",
         "--locked",
@@ -189,13 +286,15 @@ fn incompatible_default(root: &Path, out: &Path) -> Result<()> {
 #[test]
 #[ignore = "opt-in source upgrade builds two historical dependency graphs and a negative control"]
 fn preserved_consumer_upgrade() -> Result<()> {
-    let repo = proof::workspace_root();
+    let repo = proof::workspace_root()?;
+    require_git_root(&repo)?;
     git(&repo, &["cat-file", "-e", &format!("{PRIOR}^{{commit}}")])
         .context("missing 0.9.0 checkout, see docs/how-to/upgrade-a-parser.md")?;
     let head = git(&repo, &["rev-parse", "HEAD"])?;
     if let Ok(expected) = std::env::var("ADZE_UPGRADE_HEAD") {
         ensure!(expected == head, "expected {expected}, checked out {head}");
     }
+    check_directory_controls()?;
     let target = std::env::var_os("ADZE_UPGRADE_OUT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repo.join("target/consumer-upgrade"));

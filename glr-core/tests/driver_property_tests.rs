@@ -4,7 +4,9 @@
 //! accept/reject results, valid-token-sequence properties, and edge cases
 //! (empty input, single token, repeated tokens).
 //!
-//! Run with: cargo test -p adze-glr-core --test driver_property_tests
+//! ```sh
+//! cargo test -p adze-glr-core --features test-api --test driver_property_tests
+//! ```
 #![allow(
     clippy::needless_range_loop,
     reason = "property and comprehensive tests use index-based loops to exercise table positions and boundary cases"

@@ -8,10 +8,14 @@ Run: python3 scripts/test_evaluate_required_result.py
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import runpy
 import subprocess
 import sys
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,6 +43,12 @@ PRODUCT_PASS = {
     "DETECT_RESULT": "success",
     "RUN_STABLE": "true",
     "RUN_UPGRADE": "false",
+    "PRODUCT_LANE": "stable",
+    "LINUX_UPGRADE": "skipped",
+    "WINDOWS_UPGRADE": "skipped",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "LINUX_UPGRADE_ATTEMPT": "",
+    "WINDOWS_UPGRADE_ATTEMPT": "",
     "DETECT_REASON": "stable_surface:runtime/lib.rs",
     "STABLE_RESULT": "success",
     "WINDOWS_RESULT": "success",
@@ -172,6 +182,35 @@ class FailRows(unittest.TestCase):
         self.assertEqual(1, product(RUN_UPGRADE="true", WINDOWS_RESULT="skipped"))
         self.assertEqual(1, product(RUN_UPGRADE="true", STABLE_RESULT="failure"))
 
+    def test_requested_upgrade_requires_both_native_steps_and_jobs(self) -> None:
+        requested = {
+            "EVENT_NAME": "workflow_dispatch", "PRODUCT_LANE": "stable-with-upgrade",
+            "RUN_UPGRADE": "true", "LINUX_UPGRADE": "success", "WINDOWS_UPGRADE": "success",
+            "GITHUB_RUN_ATTEMPT": "2", "LINUX_UPGRADE_ATTEMPT": "2", "WINDOWS_UPGRADE_ATTEMPT": "2",
+        }
+        self.assertEqual(0, product(**requested))
+        unsuccessful = ("skipped", "failure", "cancelled", "")
+        for key, values in (
+            ("PRODUCT_LANE", ("stable", "all", "", "unknown")),
+            ("EVENT_NAME", ("pull_request", "schedule")),
+            ("RUN_STABLE", ("false", "")),
+            ("RUN_UPGRADE", ("false", "")),
+            ("LINUX_UPGRADE", unsuccessful),
+            ("WINDOWS_UPGRADE", unsuccessful),
+            ("GITHUB_RUN_ATTEMPT", ("", "1")),
+            ("LINUX_UPGRADE_ATTEMPT", ("", "1")),
+            ("WINDOWS_UPGRADE_ATTEMPT", ("", "1")),
+            ("STABLE_RESULT", unsuccessful),
+            ("WINDOWS_RESULT", unsuccessful),
+        ):
+            for value in values:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(1, product(**{**requested, key: value}))
+        for lane in ("stable", "all"):
+            self.assertEqual(0, product(EVENT_NAME="workflow_dispatch", PRODUCT_LANE=lane))
+        for lane in ("", "unknown"):
+            self.assertEqual(1, product(EVENT_NAME="workflow_dispatch", PRODUCT_LANE=lane))
+
     def test_selected_windows_proof_missing_skipped_cancelled_failed_or_malformed(self) -> None:
         for event in ("merge_group", "workflow_dispatch", "schedule"):
             for bad in ("", "skipped", "cancelled", "failure", "succ", "Success", "success ", "success\n"):
@@ -202,7 +241,85 @@ class FailRows(unittest.TestCase):
         self.assertEqual(1, product(STABLE_RESULT="succ"))
 
 
+CLI_REFERENCE_CHECKS = (
+    ("packaged CLI reference", "--bin adze command_tests::packaged_command_table_matches_clap"),
+    ("CLI projection names", "--bin adze command_tests::parse_defaults_and_projection_names"),
+    ("CLI command help", "--test cli_test test_cli_help_for_every_command"),
+    ("CLI usage errors", "--test cli_test test_cli_usage_errors_exit_two_before_running_commands"),
+    ("CLI log filtering", "--test cli_test test_cli_verbose_respects_rust_log_and_keeps_stdout_clean"),
+    ("verbose JSON output", "--test cli_test test_parse_static_json_mode_emits_document_json"),
+)
+
+
+def init_git_fixture(repo: Path) -> tuple[Callable[..., str], dict[str, str]]:
+    """Keep both fixture commits and the scripts reading them in this repository."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(*args: str) -> str:
+        # Hundreds of short-lived repos need no detached maintenance after commits.
+        return subprocess.check_output(
+            [
+                "git", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                "-c", "user.name=Guard fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", f"core.excludesFile={os.devnull}", *args,
+            ],
+            cwd=repo, env=env, text=True,
+        ).strip()
+
+    git("init", "--quiet", "--template=")
+    return git, env
+
+
 class WorkflowWiring(unittest.TestCase):
+    def test_git_fixture_leaves_the_callers_index_alone(self) -> None:
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            caller = Path(tmp).resolve()
+            git, env = init_git_fixture(caller)
+            (caller / "staged").write_text("preserve me\n", encoding="utf-8")
+            git("add", "staged")
+            index = caller / ".git" / "index"
+            before = index.read_bytes()
+            hook = {
+                "GIT_DIR": str(caller / ".git"),
+                "GIT_WORK_TREE": str(caller),
+                "GIT_INDEX_FILE": str(index),
+            }
+            # Without isolation, even a command in a different directory uses this index.
+            with tempfile.TemporaryDirectory() as other:
+                selected = subprocess.check_output(
+                    ["git", "rev-parse", "--git-path", "index"], cwd=other,
+                    env={**env, **hook}, text=True,
+                ).strip()
+                self.assertTrue(index.samefile(Path(other) / selected))
+            settings = caller / "config"
+            settings.write_text("[commit]\n\tgpgSign = invalid\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, hook, GIT_CONFIG_GLOBAL=str(settings)):
+                result = self._product_path_selection("runtime/src/lib.rs")
+                self.assertEqual("stable_surface:runtime/src/lib.rs", result["reason"])
+                self.assertEqual(str(index), os.environ["GIT_INDEX_FILE"])
+            self.assertEqual(before, index.read_bytes())
+
+    def test_git_fixture_commits_without_automatic_maintenance(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git, env = init_git_fixture(repo)
+            trace = repo / ".git" / "events.json"
+            env["GIT_TRACE2_EVENT"] = str(trace.resolve())
+            self.assertEqual("false", git("config", "--bool", "--get", "maintenance.auto"))
+            self.assertEqual("0", git("config", "--int", "--get", "gc.auto"))
+            git("commit", "--quiet", "--allow-empty", "-m", "fixture")
+            events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(any(e["event"] == "cmd_name" and e["name"] == "commit" for e in events))
+            for event in events:
+                if event["event"] == "child_start":
+                    self.assertNotIn("maintenance", event["argv"])
+
     def _job_block(self, path: str, job: str) -> str:
         import re
 
@@ -213,7 +330,7 @@ class WorkflowWiring(unittest.TestCase):
         return rest if match is None else rest[: match.start() + 5]
 
     def _product_path_selection(
-        self, path: str, *, event: str = "merge_group", change: str = "modify"
+        self, path: str, *, event: str = "merge_group", change: str = "modify", lane: str = ""
     ) -> dict[str, str]:
         """Execute the workflow's actual detector over one real Git change."""
         import tempfile
@@ -226,14 +343,7 @@ class WorkflowWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="adze-required-detector-") as directory:
             repo = Path(directory) / "repo"
             repo.mkdir()
-
-            def git(*args: str) -> str:
-                return subprocess.check_output(
-                    ["git", "-c", "user.name=Guard fixture", "-c", "user.email=fixture@example.invalid", *args],
-                    cwd=repo, text=True, stderr=subprocess.PIPE,
-                ).strip()
-
-            git("init", "--quiet")
+            git, env = init_git_fixture(repo)
             source = repo / path
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text("before\n", encoding="utf-8")
@@ -256,7 +366,7 @@ class WorkflowWiring(unittest.TestCase):
             output = Path(directory) / "outputs"
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", detector], cwd=repo,
-                env={**os.environ, "EVENT_NAME": event,
+                env={**env, "EVENT_NAME": event, "PRODUCT_LANE": lane,
                      "MERGE_GROUP_BASE_SHA": base if event == "merge_group" else "unused-base",
                      "MERGE_GROUP_HEAD_SHA": head if event == "merge_group" else "unused-head",
                      "PR_BASE_SHA": base if event == "pull_request" else "unused-base",
@@ -295,6 +405,36 @@ class WorkflowWiring(unittest.TestCase):
             other = self._product_path_selection("docs/unrelated.md", event=event)
             self.assertEqual("false", other["run_upgrade"])
 
+    def test_manual_upgrade_selects_the_existing_native_steps_only_on_request(self) -> None:
+        selection = "stable-with-upgrade"
+        for event, lane, expected in (
+            ("workflow_dispatch", selection, "true"),
+            ("workflow_dispatch", "stable", "false"),
+            ("workflow_dispatch", "all", "false"),
+            ("schedule", selection, "false"),
+            ("merge_group", selection, "false"),
+            ("pull_request", selection, "false"),
+        ):
+            with self.subTest(event=event, lane=lane):
+                result = self._product_path_selection("docs/unrelated.md", event=event, lane=lane)
+                self.assertEqual(expected, result["run_upgrade"])
+                if event in ("workflow_dispatch", "schedule"):
+                    self.assertEqual("true", result["run_stable"])
+
+        path = ".github/workflows/product-proof.yml"
+        dispatch = (ROOT / path).read_text(encoding="utf-8").split("  schedule:", 1)[0]
+        self.assertIn("default: stable\n", dispatch)
+        self.assertIn("          - stable-with-upgrade\n", dispatch)
+        aggregate = self._job_block(path, "product-proof-result")
+        for block in (self._job_block(path, "detect-stable-product-paths"), aggregate):
+            self.assertIn("PRODUCT_LANE: ${{ inputs.lane }}", block)
+        for os_name, job in (("LINUX", "ci-product-stable"), ("WINDOWS", "ci-product-windows")):
+            native = self._job_block(path, job)
+            self.assertIn("upgrade_result: ${{ steps.upgrade.outcome }}", native)
+            self.assertIn("upgrade_attempt: ${{ github.run_attempt }}", native)
+            self.assertIn(os_name + "_UPGRADE_ATTEMPT: ${{ needs." + job + ".outputs.upgrade_attempt }}", aggregate)
+            self.assertIn(os_name + "_UPGRADE: ${{ needs." + job + ".outputs.upgrade_result }}", aggregate)
+
     def test_preserved_upgrade_runs_same_fixture_on_both_hosts(self) -> None:
         import re
 
@@ -314,11 +454,18 @@ class WorkflowWiring(unittest.TestCase):
     def test_static_runner_contract_inputs_select_product_qualification(self) -> None:
         paths = (
             "cli/Cargo.toml",
+            "cli/README.md",
+            "cli/src/main.rs",
+            "cli/src/command_tests.rs",
             "cli/src/runner_warden.rs",
             "cli/tests/cli_test.rs",
             "cli/tests/doctor_cli.rs",
             "cli/tests/doctor_report.rs",
             "cli/tests/first_hour_journey.rs",
+            "cli/tests/build_watch.rs",
+            "cli/tests/grammar_diagnostics.rs",
+            "cli/tests/grammar_docs.rs",
+            "cli/tests/leaf_diagnostics.rs",
             "cli/tests/fixtures/doctor_probe.rs",
             "cli/tests/runner_output_contract.rs",
             "cli/tests/runner_process_contract.rs",
@@ -344,6 +491,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_portable_guard_and_evaluator_changes_select_product_qualification(self) -> None:
         paths = (
             "scripts/run-required-test.py",
+            "scripts/required-test-suites.json",
             "scripts/test_run_required_test.py",
             "scripts/check-linux-signal-regression.py",
             "scripts/test_linux_signal_regression.py",
@@ -381,8 +529,234 @@ class WorkflowWiring(unittest.TestCase):
                         self.assertEqual("true", result["run_stable"])
                         self.assertEqual(f"stable_surface:{path}", result["reason"])
 
+    def test_manual_golden_checks_use_declared_hosts_and_both_languages(self) -> None:
+        import tomllib
+
+        path = ".github/workflows/golden-tests.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        policy = tomllib.loads((ROOT / "policy/ci-lane-whitelist.toml").read_text(encoding="utf-8"))
+        lanes = {row["job"]: row for row in policy["lane"] if row["workflow"] == path}
+        self.assertEqual({"paths", "golden-tests"}, set(lanes))
+        self.assertEqual("  workflow_dispatch:", workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0])
+        for job, row in lanes.items():
+            self.assertEqual(["workflow_dispatch"], row["allowed_triggers"])
+            self.assertEqual("ubuntu_latest", row["runner"])
+            self.assertIn("runs-on: ubuntu-latest", self._job_block(path, job))
+        self.assertIn("permissions:\n  contents: read\n", workflow)
+        matrix = self._job_block(path, "golden-tests")
+        self.assertIn("fail-fast: false", matrix)
+        self.assertIn("language: [python, javascript]", matrix)
+        self.assertIn("golden-tests/references.py --check ${{ matrix.language }}", matrix)
+        self.assertIn("golden-tests/expected/minimal_json_grammar.node_types*.json", matrix)
+
+    def test_manual_golden_summary_preserves_failures_and_exposes_skips(self) -> None:
+        import tempfile
+        import textwrap
+
+        job = self._job_block(".github/workflows/golden-tests.yml", "golden-tests")
+        step = job.split("    - name: Run golden tests\n", 1)[1].split("      env:", 1)[0]
+        script = textwrap.dedent(step.split("      run: |\n", 1)[1])
+        script = script.replace("${{ matrix.language }}", "python")
+        # Exercise the actual pipeline, including a failed Cargo process with
+        # a complete-looking summary. Do not compile grammars in this test.
+        stub = """
+        cargo() {
+            [[ ! -v UPDATE_GOLDEN ]] || return 97
+            [[ "$*" == "test --locked -p adze-golden-tests --features python-grammar -- --nocapture --test-threads=1" ]] || return 98
+            printf '%s\\n' "$FAKE_LOG" >&2
+            return "$CARGO_STATUS"
+        }
+        """
+        good = "GOLDEN SUMMARY compared=3 parse_failed=2 missing_expected=1"
+        with tempfile.TemporaryDirectory(prefix="golden report ") as tmp:
+            for status, log, ok in (
+                (0, good, True), (0, "test disposition_summary ... " + good, True),
+                (42, good, False), (0, "", False),
+                (0, good + "\n" + good, False), (0, good + " " + good, False),
+                (0, good.replace("=3", "=0"), False), (0, good.replace("=2", "=?"), False),
+            ):
+                with self.subTest(status=status, log=log):
+                    summary = Path(tmp) / "job summary"
+                    summary.write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        ["bash", "-c", stub + script], cwd=ROOT, capture_output=True, text=True,
+                        env={**os.environ, "RUNNER_TEMP": tmp, "GITHUB_STEP_SUMMARY": str(summary),
+                             "UPDATE_GOLDEN": "1", "FAKE_LOG": log, "CARGO_STATUS": str(status)},
+                    )
+                    self.assertEqual(ok, result.returncode == 0, result.stderr)
+                    report = summary.read_text(encoding="utf-8")
+                    if ok:
+                        self.assertIn("3 parsed with a saved digest", report)
+                        self.assertIn("2 failed to parse", report)
+                        self.assertIn("1 parsed without a digest", report)
+                    else:
+                        self.assertEqual("", report)
+
+    def test_manual_package_proof_rechecks_before_upload(self) -> None:
+        import tempfile
+        import textwrap
+
+        path = ".github/workflows/package-wide-proof.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        self.assertEqual("workflow_dispatch:", workflow.split("\non:\n")[1].split("\n\n")[0].strip())
+        self.assertIn("permissions:\n  contents: read\n\n", workflow)
+        job = self._job_block(path, "package-wide-proof")
+        setup, tail = job.split("        id: proof\n")
+        self.assertIn("ref: ${{ github.sha }}", setup)
+        self.assertIn("persist-credentials: false", setup)
+        self.assertIn("cargo fetch --locked\n", setup)
+        self.assertIn("cargo fetch --locked --manifest-path example/Cargo.toml", setup)
+        step, upload = tail.split("      - name: Upload package-wide evidence")
+        self.assertIn('CARGO_NET_OFFLINE: "true"', step)
+        self.assertNotIn("continue-on-error", job)
+        self.assertIn("steps.proof.outcome", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertEqual([
+            "${{ runner.temp }}/package-wide/" + name
+            for name in ("SHA256SUMS", "*/proof-receipt.json", "*/raw-output.log")
+        ], [line.strip() for line in upload.split("          path: |\n")[1].splitlines()])
+
+        # Exercise the actual shell. A valid-looking final output cannot erase
+        # a failed test run, unsuccessful readback or damaged receipt.
+        script = textwrap.dedent(step.split("        run: |\n")[1])
+        fake = """\
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test "$*" = "build --locked -p xtask --bin xtask"
+            if [[ $FAIL == build ]]; then git switch --quiet --detach "$OTHER"; fi
+            mkdir -p "$CARGO_TARGET_DIR/debug"
+            cat > "$CARGO_TARGET_DIR/debug/xtask" <<'END'
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test "${*:1:5}" = "proof package-wide --group all --out"
+            test "$6" = "$RUNNER_TEMP/package-wide"
+            if [[ $# == 6 ]]; then
+              echo run >> "$RUNNER_TEMP/calls"
+              mkdir -p "$6"/{00..29}
+              cd "$6"
+              digest=$(echo sample | sha256sum)
+              for i in {00..29}; do
+                echo sample > "$i/raw-output.log"
+                sha="$GITHUB_SHA"
+                if [[ $FAIL == stale && $i == 29 ]]; then sha="$OTHER"; fi
+                if [[ $FAIL == empty && $i == 29 ]]; then
+                  : > "$i/raw-output.log"
+                  digest=$(sha256sum "$i/raw-output.log")
+                fi
+                printf '{"source_tree":"%s (clean)","raw_output_sha256":"%s"}\\n' \\
+                    "$sha" "${digest%% *}" > "$i/proof-receipt.json"
+              done
+              sha256sum */proof-receipt.json > SHA256SUMS
+              if [[ $FAIL == run ]]; then exit 7; fi
+            else
+              test "$7" = --check
+              echo check >> "$RUNNER_TEMP/calls"
+              if [[ $FAIL == check ]]; then exit 8; fi
+              if [[ $FAIL == moved ]]; then git switch --quiet --detach "$OTHER"; fi
+              if [[ $FAIL == log ]]; then mv "$6/00/raw-output.log" missing; fi
+              if [[ $FAIL == damaged ]]; then echo damaged > "$6/29/raw-output.log"; fi
+              if [[ $FAIL == short ]]; then
+                head -n 29 "$6/SHA256SUMS" > short
+                mv short "$6/SHA256SUMS"
+              fi
+              if [[ $FAIL == changed ]]; then echo >> "$6/29/proof-receipt.json"; fi
+            fi
+            END
+            chmod +x "$CARGO_TARGET_DIR/debug/xtask"
+        """
+        for failure in ("checkout", "build", "run", "check", "moved", "stale", "log", "damaged",
+                        "empty", "short", "changed", ""):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                git, env = init_git_fixture(root)
+                git("commit", "--quiet", "--allow-empty", "-m", "other")
+                other = git("rev-parse", "HEAD")
+                git("commit", "--quiet", "--allow-empty", "-m", "subject")
+                cargo = root / "cargo"
+                cargo.write_text(textwrap.dedent(fake), encoding="utf-8")
+                cargo.chmod(0o755)
+                sha = "0" * 40 if failure == "checkout" else git("rev-parse", "HEAD").strip()
+                result = subprocess.run(
+                    ["bash", "-c", script], cwd=root, capture_output=True, text=True,
+                    env={**env, "PATH": str(root) + os.pathsep + env["PATH"], "FAIL": failure,
+                         "RUNNER_TEMP": str(root / "temp dir"), "GITHUB_SHA": sha, "OTHER": other},
+                )
+                self.assertEqual(result.returncode == 0, not failure, result.stderr)
+                calls = root / "temp dir" / "calls"
+                expected = {"checkout": [], "build": [], "run": ["run"]}.get(failure, ["run", "check"])
+                observed = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+                self.assertEqual(expected, observed)
+
+    def test_manual_starter_timing_is_opt_in(self) -> None:
+        path = ".github/workflows/local-release-receipt.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        inputs = workflow.split("      measure_starter:\n", 1)[1].split("      dry_run:", 1)[0]
+        self.assertIn("        type: boolean", inputs)
+        self.assertIn("        default: false", inputs)
+        job = self._job_block(path, "local-release-receipt")
+        step, upload = job.split("      - name: Upload starter observations", 1)
+        selected = "(inputs.exercise_starter || inputs.measure_starter) && !inputs.dry_run"
+        self.assertIn("if: ${{ " + selected + " }}\n        id: starter", job)
+        self.assertIn("always() && " + selected + " && steps.starter.outputs.parent != ''", upload)
+        self.assertIn("inputs.measure_starter && 'yes' || 'no'", step)
+        self.assertNotIn("**", upload)
+        for pattern in ("*/command.json", "*/stdout.bin", "*/stderr.bin", "rehearsal.json",
+                        "timing/calc/Cargo.lock", "timing/calc/Cargo.toml", "timing/calc/build.rs",
+                        "timing/calc/src/*.rs", "timing/calc/examples/*.rs"):
+            self.assertIn("steps.starter.outputs.parent }}/check/" + pattern + "\n", upload)
+
+    def test_starter_workflow_uses_the_selected_host_and_receipt(self) -> None:
+        import contextlib
+        import io
+        import tempfile
+        import textwrap
+        from unittest import mock
+
+        # Run the checked-in Python step with stand-ins for the package commands.
+        path = ".github/workflows/local-release-receipt.yml"
+        job = self._job_block(path, "local-release-receipt")
+        step = job.split("        id: starter\n", 1)[1].split("      - name: Upload starter observations", 1)[0]
+        script = compile(textwrap.dedent(step.split("        run: |\n", 1)[1]), path, "exec")
+        for host, image in [("Linux", "ubuntu-latest"), ("Windows", "windows-2022")]:
+            label = f"github-hosted-{image}-x64"
+            for measure, observed in [("no", None), ("yes", label), ("yes", "wrong-host")]:
+                with self.subTest(host=host, measure=measure, observed=observed), tempfile.TemporaryDirectory() as tmp:
+                    parent = Path(tmp)
+                    check = parent / "check"
+                    if observed:
+                        check.mkdir()
+                        report = {"schema": "adze.starter-timing.v1", "advisory": True, "runner_class": observed,
+                                  "builds": {k: {"wall_ns": 1_000_000} for k in ("cold", "warm", "edited")},
+                                  "repeated_parse": {"median_ns": 7500}}
+                        (check / "rehearsal.json").write_text(json.dumps({"timing": report}), encoding="utf-8")
+                    env = {"RUNNER_OS": host, "RUNNER_ARCH": "X64", "MEASURE_STARTER": measure,
+                           "EVIDENCE_PARENT": "original receipt", "GITHUB_OUTPUT": str(parent / "output"),
+                           "CANDIDATE_SHA": "a" * 40, "RUNNER_TEMP": tmp}
+                    with (
+                        mock.patch.dict(os.environ, env, clear=True),
+                        mock.patch("tempfile.mkdtemp", return_value=tmp),
+                        mock.patch("subprocess.run") as run,
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        if observed == "wrong-host":
+                            with self.assertRaisesRegex(SystemExit, "mismatched advisory"):
+                                exec(script, {})
+                        else:
+                            exec(script, {})
+                    python = [sys.executable, "-B"]
+                    timing = ["--measure-starter", label] if measure == "yes" else []
+                    run.assert_called_with(
+                        [*python, "scripts/check-installed-starter.py", "--from-local-receipt", "original receipt",
+                         "--with-config-dsl", *timing, "--candidate", "a" * 40,
+                         "--vendor", parent / "packages/vendor", "--output", check],
+                        check=True,
+                    )
+                    controls = mock.call([*python, "scripts/test_installed_timing.py", "-v"], check=True)
+                    self.assertEqual(int(measure == "yes"), run.call_args_list.count(controls))
+
     def test_local_release_provenance_inputs_select_product_qualification(self) -> None:
         paths = (
+            "scripts/check_local_release_predicates.py",
             "scripts/test_local_release_archive.py",
             "xtask/Cargo.toml",
             "xtask/src/main.rs",
@@ -400,6 +774,8 @@ class WorkflowWiring(unittest.TestCase):
             "xtask/src/local_registry_starter_resolution.rs",
             "xtask/src/local_release_archive.py",
             "xtask/src/local_release_install.rs",
+            "xtask/src/local_release_predicates.rs",
+            "xtask/src/local_release_predicates_tests.rs",
             "xtask/src/local_release_receipt.rs",
             "xtask/src/local_release_capture.rs",
             "xtask/src/local_release_command.rs",
@@ -436,6 +812,43 @@ class WorkflowWiring(unittest.TestCase):
         self.assertNotIn("verify-local-release-install", block)
         self.assertNotIn("continue-on-error", block)
 
+    def test_release_predicates_require_every_named_pass_and_exact_count(self) -> None:
+        source = ROOT / "xtask/src/local_release_predicates_tests.rs"
+        names = re.findall(r"^fn (test_[a-z0-9_]+)\(", source.read_text(encoding="utf-8"), re.M)
+        self.assertEqual(26, len(names))
+        lines = [f"test local_release_predicates::tests::{name} ... ok" for name in names]
+        summary = ("test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; "
+                   "287 filtered out; finished in 3.25s")
+        checker = ROOT / "scripts/check_local_release_predicates.py"
+
+        def accepted(output: list[str]) -> bool:
+            return subprocess.run(
+                [sys.executable, str(checker)], input="\r\n".join(output) + "\r\n",
+                text=True, capture_output=True, check=False,
+            ).returncode == 0
+
+        self.assertTrue(accepted([*lines, summary]))
+        for index, name in enumerate(names):
+            with self.subTest(missing=name):
+                changed = lines.copy()
+                changed[index] = lines[(index + 1) % len(lines)]
+                self.assertFalse(accepted([*changed, summary]))
+        self.assertFalse(accepted([*lines, "test unrelated ... ok", summary]))
+        self.assertFalse(accepted([*lines, summary, summary]))
+        self.assertFalse(accepted(lines))
+        self.assertFalse(accepted([*lines, summary.replace("26 passed", "25 passed")]))
+        self.assertFalse(accepted([*lines, summary.replace("0 ignored", "1 ignored")]))
+
+    def test_linux_requires_every_release_predicate(self) -> None:
+        linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
+        self.assertIn(
+            "run_release_contract 'package-first qualification predicates' "
+            "cargo test --locked -p xtask --bin xtask local_release_predicates::tests:: "
+            "-- --format pretty --test-threads=1\n"
+            '          python3 scripts/check_local_release_predicates.py <<< "$release_output"',
+            linux,
+        )
+
     def test_linux_requires_every_native_capture_boundary_once(self) -> None:
         linux = self._job_block(".github/workflows/product-proof.yml", "ci-product-stable")
         self.assertEqual(1, linux.count('require_linux_capture "$release_output"'))
@@ -450,6 +863,10 @@ class WorkflowWiring(unittest.TestCase):
             "test_capture_records_cancellation_before_relay",
         )
         passes = [f"test local_registry::starter::tests::bounds::{name} ... ok" for name in names]
+        passes.append("test local_registry::starter::tests::"
+                      "test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok")
+        passes.append("test local_registry::tests::"
+                      "test_starter_rejects_an_unrelated_registry_before_journaling ... ok")
         passes.extend(f"test {name} ... ok" for name in STAGED_INSTALL_CASES)
 
         def accepted(lines: list[str]) -> bool:
@@ -464,20 +881,27 @@ class WorkflowWiring(unittest.TestCase):
                 self.assertFalse(accepted([line for line in passes if line != case]))
                 self.assertFalse(accepted([*passes, case]))
 
-    def test_windows_runs_each_native_journal_capture_boundary(self) -> None:
-        block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
+    def test_windows_starter_inventory_keeps_capture_and_receipt_controls(self) -> None:
+        inventory = json.loads((ROOT / "scripts/required-test-suites.json").read_bytes())
         names = (
-            "test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
-            "test_capture_limits_each_pipe_before_the_writer_finishes",
-            "test_capture_deadline_interrupts_a_silent_writer",
-            "test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
-            "test_capture_keeps_both_the_limit_and_recording_failure",
+            "bounds::test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit",
+            "bounds::test_capture_limits_each_pipe_before_the_writer_finishes",
+            "bounds::test_capture_deadline_interrupts_a_silent_writer",
+            "bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe",
+            "bounds::test_capture_keeps_both_the_limit_and_recording_failure",
+            "test_windows_high_bit_status_is_retained_not_a_parser_refusal",
+            "test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations",
+            "test_whole_run_receipt_rejects_tamper_and_duplicate",
+            "test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt",
+            "receipt::starter_evidence_accepts_lf_and_crlf",
+            "receipt::starter_evidence_requires_the_complete_ordered_plan",
+            "receipt::starter_evidence_requires_the_three_generated_tests_in_one_successful_run",
+            "receipt::starter_evidence_rejects_wrong_values_and_extra_parse_results",
+            "receipt::starter_evidence_rejects_unrelated_failures_and_prefix_success",
         )
-        self.assertIn("local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput", block)
         for name in names:
-            self.assertEqual(1, block.count(f"'test local_registry::starter::tests::bounds::{name} ... ok'"))
-        self.assertIn("if (@($starterOutput | Where-Object { $_ -ceq $expected }).Count -ne 1)", block)
-        self.assertIn('throw "Expected exactly one Windows capture pass for $expected"', block)
+            full_name = f"local_registry::starter::tests::{name}"
+            self.assertEqual(1, inventory["windows-starter"].count(full_name), full_name)
 
     def test_release_command_journal_has_independent_native_target_selection(self) -> None:
         path = ".github/workflows/product-proof.yml"
@@ -630,11 +1054,7 @@ if mode == "extra_summary": print(summary)
         for path, change, mode in cases:
             with self.subTest(path=path, change=change, mode=mode), tempfile.TemporaryDirectory() as tmp:
                 repo = Path(tmp)
-                def git(*args: str) -> str:
-                    return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
-                git("init", "-q")
-                git("config", "user.name", "fixture")
-                git("config", "user.email", "fixture@example.invalid")
+                git, env = init_git_fixture(repo)
                 for name in {guard, manifest, lock, "other.txt", path}:
                     dest = repo / name
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -662,7 +1082,7 @@ if mode == "extra_summary": print(summary)
                 fake.write_text(fake_cargo)
                 fake.chmod(0o755)
                 result = subprocess.run(["bash", str(ROOT / driver)], cwd=repo, text=True,
-                    env={**os.environ, "PATH": f"{repo}{os.pathsep}{os.environ['PATH']}", "MODE": mode,
+                    env={**env, "PATH": f"{repo}{os.pathsep}{env['PATH']}", "MODE": mode,
                          "BASE_SHA": base, "EXPECTED_HEAD": base if mode == "wrong_head" else head},
                     capture_output=True)
                 skipped = path in ("README.md", sample + "README.md")
@@ -844,12 +1264,25 @@ if mode == "extra_summary": print(summary)
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")
         commands = [line.strip() for line in block.splitlines()
                     if line.strip().removeprefix("run: ").startswith("python scripts/run-required-test.py ")]
-        self.assertEqual(17, len(commands))
+        self.assertEqual(22 + len(CLI_REFERENCE_CHECKS), len(commands))
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows preserved consumer upgrade" '
             "--expected-tests 1 -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc "
             "--test consumer_upgrade -- --ignored --exact preserved_consumer_upgrade --format pretty --nocapture",
             commands[14],
+        )
+        self.assertEqual(
+            'python scripts/run-required-test.py --label "Windows package-first qualification predicates" '
+            "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
+            "local_release_predicates::tests:: -- --format pretty --test-threads=1 "
+            "| Tee-Object -Variable predicateOutput",
+            commands[17],
+        )
+        self.assertIn(
+            commands[17] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+            "          $predicateOutput | python scripts/check_local_release_predicates.py\n"
+            "          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            block,
         )
         targets = [
             "--test runner_windows_process_contract -- --nocapture",
@@ -874,36 +1307,12 @@ if mode == "extra_summary": print(summary)
         )
         self.assertEqual(
             'python scripts/run-required-test.py --label "Windows starter journal and input retention" '
-            "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
-            "local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput",
+            "--required-suite windows-starter -- cargo test --locked -p xtask "
+            "--target x86_64-pc-windows-msvc --bin xtask "
+            "local_registry::starter::tests:: -- --format pretty --test-threads=1",
             commands[9],
         )
         self.assertIn(commands[9] + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", block)
-        self.assertIn("$passed.Count -ne 19 -or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' "
-                      "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' "
-                      "-or $passed -cnotcontains "
-                      "'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok'", block)
-        self.assertIn("$evidence = @($starterOutput | Where-Object { $_ -cmatch "
-                      "'^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \\.\\.\\. ok$' })", block)
-        expected_receipts = [
-            "starter_evidence_accepts_lf_and_crlf",
-            "starter_evidence_requires_the_complete_ordered_plan",
-            "starter_evidence_requires_the_three_generated_tests_in_one_successful_run",
-            "starter_evidence_rejects_wrong_values_and_extra_parse_results",
-            "starter_evidence_rejects_unrelated_failures_and_prefix_success",
-        ]
-        expected_lines = [
-            f"'test local_registry::starter::tests::receipt::{name} ... ok'"
-            for name in expected_receipts
-        ]
-        self.assertIn("$expectedReceipts = @(\n" + "".join(
-            f"            {line}\n" for line in expected_lines
-        ) + "          )", block)
-        self.assertIn("if ($evidence.Count -ne $expectedReceipts.Count) {", block)
-        self.assertIn("foreach ($expected in $expectedReceipts) {\n"
-                      "            if ($evidence -cnotcontains $expected) {", block)
         self.assertEqual(
             'run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" '
             "-- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask "
@@ -949,19 +1358,55 @@ if mode == "extra_summary": print(summary)
         )
         self.assertIn(clippy, block)
 
-    def test_doctor_requires_complete_native_suites(self) -> None:
-        for platform, job, python, target, count in [
-            ("Linux", "ci-product-stable", "python3", "", 16),
-            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc", 20),
+    def test_cli_reference_checks_run_once_on_each_native_host(self) -> None:
+        for platform, job, python, target in [
+            ("Linux", "ci-product-stable", "python3", ""),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc"),
         ]:
             block = self._job_block(".github/workflows/product-proof.yml", job)
-            for suite, expected in [("doctor_cli", count), ("doctor_report", 12)]:
+            steps = [step.strip() for step in block.split("\n      - ")[1:]]
+            for label, selector in CLI_REFERENCE_CHECKS:
+                with self.subTest(platform=platform, selector=selector):
+                    # Each step should propagate failure, without a condition
+                    # or a second command hiding a nonzero exit in PowerShell.
+                    expected = (
+                        f"name: Qualify {platform} {label}\n"
+                        f'        run: {python} scripts/run-required-test.py --label "{platform} {label}" '
+                        f"-- cargo test --locked -p adze-cli{target} {selector} -- --exact"
+                    )
+                    self.assertEqual([expected], [step for step in steps if selector in step])
+
+    def test_cli_requires_complete_native_suites(self) -> None:
+        for platform, job, python, target in [
+            ("Linux", "ci-product-stable", "python3", ""),
+            ("Windows", "ci-product-windows", "python", " --target x86_64-pc-windows-msvc"),
+        ]:
+            block = self._job_block(".github/workflows/product-proof.yml", job)
+            for suite, required in [
+                ("doctor_cli", platform.lower() + "-doctor-cli"),
+                ("doctor_report", "doctor-report"),
+                ("build_watch", "build-watch"),
+                ("grammar_diagnostics", "grammar-diagnostics"),
+                ("leaf_diagnostics", "leaf-diagnostics"),
+                ("grammar_docs", platform.lower() + "-grammar-docs"),
+            ]:
                 invocation = (
                     f'{python} scripts/run-required-test.py --label "{platform} {suite}" '
-                    f'--expected-tests {expected} -- cargo test --locked -p adze-cli{target} '
+                    f'--required-suite {required} -- cargo test --locked -p adze-cli{target} '
                     f'--test {suite} -- --format pretty --test-threads=1'
                 )
                 self.assertEqual(1, block.count(invocation), invocation)
+
+    def test_native_grammar_guards_select_shared_and_unix_cases(self) -> None:
+        required = runpy.run_path(str(ROOT / "scripts/run-required-test.py"))["required_names"]
+        inventory = json.loads((ROOT / "scripts/required-test-suites.json").read_bytes())
+        shared = set(inventory["grammar-docs"])
+        unix = set(inventory["unix-grammar-docs-extra"])
+        self.assertIn("test_doc_preserves_symlinked_sources", unix)
+        self.assertEqual(shared, required("windows-grammar-docs"))
+        self.assertEqual(shared | unix, required("linux-grammar-docs"))
+        for suite in ("build-watch", "grammar-diagnostics", "leaf-diagnostics"):
+            self.assertEqual(set(inventory[suite]), required(suite))
 
     def test_windows_guard_requires_all_registry_server_outcomes_and_keeps_the_log(self) -> None:
         block = self._job_block(".github/workflows/product-proof.yml", "ci-product-windows")

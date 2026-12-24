@@ -4,9 +4,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import signal
-import subprocess
 import tempfile
+
+from cargo_control import run_cargo
 
 
 def main():
@@ -23,7 +23,11 @@ def main():
 
     before = identity()
     env = os.environ.copy()
-    env.update(CARGO_BUILD_JOBS="2", CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0",
+    for key in ("ADZE_USE_PURE_RUST", "ADZE_EMIT_ARTIFACTS", "ADZE_DEBUG_FILE",
+                "ADZE_REQUIRE_TS_CLI", "RUST_LOG"):
+        env.pop(key, None)
+    env.update(CARGO_BUILD_BUILD_DIR=str(target), CARGO_BUILD_JOBS="2",
+               CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_PROFILE_TEST_DEBUG="0", CARGO_TARGET_DIR=str(target),
                ADZE_TEST_BUILD_COUNT_FILE=str(counter),
                CARGO_LOG="cargo::core::compiler::fingerprint=info")
@@ -33,26 +37,23 @@ def main():
                "fixture_inputs": before, "target": str(target), "runs": [],
                "per_run_timeout_seconds": 180, "expected_build_script_invocations": 1,
                "control_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
-    problem = None
+    helper = Path(__file__).with_name("cargo_control.py")
+    receipt["process_helper_sha256"] = hashlib.sha256(helper.read_bytes()).hexdigest()
+    problem = "interrupted before all checks completed"
     try:
         for label in ["first", "unchanged_second"]:
             stdout_path, stderr_path = receipt_dir / (label + ".stdout"), receipt_dir / (label + ".stderr")
-            termination = "exit"
             with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-                child = subprocess.Popen(command, cwd=fixture, env=env, stdout=stdout,
-                                         stderr=stderr, start_new_session=True)
-                try:
-                    code = child.wait(timeout=180)
-                except subprocess.TimeoutExpired:
-                    termination = "timeout"
-                    os.killpg(child.pid, signal.SIGKILL)
-                    code = child.wait()
+                code, termination = run_cargo(command, cwd=fixture, env=env, stdout=stdout,
+                                              stderr=stderr, timeout=180)
             run = {"label": label, "exit_code": code, "termination": termination,
                    "correctness_marker": "tiny-fixture-ok" in stdout_path.read_text(errors="replace"),
                    "build_script_invocations": int(counter.read_text()) if counter.exists() else None,
                    "stdout": str(stdout_path), "stderr": str(stderr_path)}
             receipt["runs"].append(run)
             print(json.dumps(run), flush=True)
+            if termination != "exit":
+                raise AssertionError(f"{label}: cargo exceeded its 180-second deadline")
             if code != 0 or not run["correctness_marker"]:
                 raise AssertionError(f"{label}: build/parse setup did not establish correct generated parsing")
         if before != identity():
@@ -61,8 +62,9 @@ def main():
             raise AssertionError("initial build must execute exactly once")
         if receipt["runs"][1]["build_script_invocations"] != 1:
             raise AssertionError("unchanged second Cargo run must not regenerate the parser")
+        problem = None
     except Exception as error:
-        problem = str(error)
+        problem = str(error) or type(error).__name__
     finally:
         receipt["inputs_unchanged"] = before == identity()
         receipt["result"] = "pass" if problem is None else "not_qualified"

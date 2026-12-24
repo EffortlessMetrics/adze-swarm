@@ -6,7 +6,6 @@ rust-version = "1.95.0"
 description = "GLR parser generation algorithms for pure-Rust Tree-sitter"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
-homepage = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze-glr-core"
 readme = "README.md"
 publish = true
@@ -59,8 +58,28 @@ proptest = { workspace = true }
 glr-test-support = { path = "../glr-test-support" }
 trybuild = "1"
 adze-bdd-governance-core = { version = "0.10.0", path = "../crates/bdd-governance-core" }
-adze-tablegen = { version = "0.10.0", path = "../tablegen" }
+# Only checkout integration tests use tablegen. Omit this dev dependency
+# from the archive so checking the package cannot pull in a second GLR core.
+adze-tablegen = { path = "../tablegen" }
 indexmap = { workspace = true, features = ["serde"] }
+
+# Without the matching features these targets used to report a successful
+# run of zero tests. Cargo can tell a caller which features to enable.
+[[test]]
+name = "driver_property_tests"
+required-features = ["test-api"]
+
+[[test]]
+name = "e2e_table_build_v1"
+required-features = ["serialization"]
+
+[[test]]
+name = "serialization_roundtrip"
+required-features = ["serialization", "test-api"]
+
+[[test]]
+name = "serialization_v2_comprehensive"
+required-features = ["serialization", "test-api"]
 
 [[bench]]
 name = "automaton"

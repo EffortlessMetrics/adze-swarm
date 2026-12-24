@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.879.incremental-status.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0009#current-attempt-edit-status"
+change_class = "behavior_change"
+claim_boundary = "Keep the pure incremental parser's fallback and edit metadata local to the last parse attempt, including failures."
+non_goals = ["No change to tree editing, parser selection, GLR, actual reuse, AdzeDocument ranges or support tiers."]
+return_conditions = ["Repeat the edited-to-plain parse sequence with and without a prior tree when the parser lifecycle or status fields change."]
+owned_seams = [
+    "runtime/src/pure_incremental.rs",
+    "docs/specs/ADZE-SPEC-0009-incremental-document-lifecycle.md",
+]
+shared_seams = ["docs/reference/SPEC_SYSTEM.md", "scripts/test_spec_system_ledger.py"]
+forbidden_seams = [
+    "runtime/src/pure_parser",
+    "runtime/src/glr_incremental.rs",
+    "runtime/src/document.rs",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0009#current-attempt-edit-status"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

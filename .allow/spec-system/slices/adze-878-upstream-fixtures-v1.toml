@@ -1,0 +1,50 @@
+schema_version = "2.0"
+id = "adze.slice.878.upstream-fixtures.v1"
+generation = 1
+source_issue = "issue:878"
+design_reference = "ADZE-SPEC-0006#selected-tree-adapter"
+change_class = "behavior_change"
+claim_boundary = "Keep upstream selected-tree observations separate from the native syntax references used for comparison. Apply ADZE-SPEC-0018 to reference updates and the advisory workflow. Require an explicit update request for native fixture writes. Report parse failures separately in the manual hosted checks."
+non_goals = ["No adapter implementation, new grammar coverage, proof of equivalence, support promotion, release qualification or change to required workflow triggers."]
+return_conditions = ["Recheck both readers, the distinction between preview and update, fixture bytes, failure exits, hosted runner selection and the manual job summaries when the reference contract, inputs or workflow change."]
+owned_seams = [
+    "golden-tests/references.py",
+    "golden-tests/fixture_summary.py",
+    "golden-tests/generate_references.sh",
+    "scripts/test_golden_references.py",
+]
+shared_seams = [
+    ".gitattributes",
+    "golden-tests/src/lib.rs",
+    "golden-tests/README.md",
+    "book/src/testing.md",
+    "book/src/guide/golden-tests-maintenance.md",
+    ".github/workflows/golden-tests.yml",
+    ".github/CI_LANES.md",
+    "scripts/test_evaluate_required_result.py",
+    "justfile",
+    "docs/status/KNOWN_RED.md",
+]
+forbidden_seams = [
+    "golden-tests/javascript",
+    "golden-tests/go",
+    "golden-tests/python",
+    "golden-tests/expected",
+    "grammars",
+    "runtime",
+    ".github/workflows/product-proof.yml",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0006#selected-tree-adapter"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

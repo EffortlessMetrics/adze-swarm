@@ -185,7 +185,10 @@ pub enum QueryError {
     #[error("Node type {child} is not an admitted child of {owner}")]
     InvalidChild { owner: String, child: String },
 
-    #[error("Quantifier {quantifier} on {child} requires a repeat carrier in {owner}")]
+    #[error(
+        "Quantifier {quantifier} on {child} requires {requirement} in {owner}",
+        requirement = if *.quantifier == "?" { "an optional child or field" } else { "a repeated child or field" }
+    )]
     InvalidQuantifier {
         owner: String,
         child: String,

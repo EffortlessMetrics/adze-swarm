@@ -142,11 +142,20 @@ impl From<String> for EnumerationError {
 
 /// Build the row's test executables without running them, then list the
 /// selected tests in each. Returns the total number of listed tests.
-fn enumerate_row(root: &Path, command: &str) -> Result<usize, EnumerationError> {
+fn enumerate_row(
+    root: &Path,
+    command: &str,
+    scratch: Option<&Path>,
+) -> Result<usize, EnumerationError> {
     let (cargo_args, harness_args) = split_command(command);
     let filters = positional_filters(&cargo_args)?;
 
     let mut build = Command::new("cargo");
+    if let Some(dir) = scratch {
+        build
+            .env("CARGO_TARGET_DIR", dir)
+            .env("CARGO_BUILD_BUILD_DIR", dir);
+    }
     build
         .current_dir(root)
         .arg("test")
@@ -236,15 +245,97 @@ fn enumerate_row(root: &Path, command: &str) -> Result<usize, EnumerationError> 
     Ok(total)
 }
 
+/// The default keeps Cargo's warm cache and the ledger's original order.
+/// On a small volume, share one temporary build per compatible group.
+fn visit_rows(
+    scratch: Option<&Path>,
+    mut visit: impl FnMut(&'static str, Option<&Path>),
+) -> std::io::Result<()> {
+    let Some(scratch) = scratch else {
+        for command in PACKAGE_WIDE_LEDGER_ROWS {
+            visit(command, None);
+        }
+        return Ok(());
+    };
+    let scratch = std::fs::canonicalize(scratch)?;
+    let mut seen = vec![false; PACKAGE_WIDE_LEDGER_ROWS.len()];
+    for &(name, ids) in xtask::proof::package_wide::GROUPS {
+        let build = tempfile::Builder::new()
+            .prefix("adze-enum-")
+            .tempdir_in(&scratch)?;
+        for &id in ids {
+            assert!(!seen[id], "duplicate row {id} in {name}");
+            seen[id] = true;
+            visit(PACKAGE_WIDE_LEDGER_ROWS[id], Some(build.path()));
+        }
+        build.close()?;
+    }
+    assert!(
+        seen.into_iter().all(|covered| covered),
+        "missing ledger row"
+    );
+    Ok(())
+}
+
 #[test]
 fn test_package_wide_rows_enumerate_at_least_one_test() {
     let root = workspace_root();
-    for command in PACKAGE_WIDE_LEDGER_ROWS {
-        match enumerate_row(&root, command) {
+    let scratch = std::env::var_os("ADZE_ENUMERATION_BUILD_ROOT").map(PathBuf::from);
+    visit_rows(scratch.as_deref(), |command, build| {
+        match enumerate_row(&root, command, build) {
             Ok(total) => println!("ENUMERATED: {command} -> {total} listed test(s)"),
             Err(error) => panic!("enumeration failed for {command}: {error}"),
         }
-    }
+    })
+    .unwrap_or_else(|error| panic!("cannot use ADZE_ENUMERATION_BUILD_ROOT {scratch:?}: {error}"));
+}
+
+#[test]
+fn disposable_groups_cover_the_same_rows_and_only_remove_their_own_builds() {
+    let parent = tempfile::tempdir().unwrap();
+    let sentinel = parent.path().join("keep");
+    std::fs::write(&sentinel, "before").unwrap();
+    let mut normal = Vec::new();
+    visit_rows(None, |command, build| {
+        assert!(build.is_none());
+        normal.push(command);
+    })
+    .unwrap();
+    assert_eq!(normal, PACKAGE_WIDE_LEDGER_ROWS);
+
+    let mut grouped = Vec::new();
+    let mut previous = PathBuf::new();
+    let mut builds = 0;
+    visit_rows(Some(parent.path()), |command, build| {
+        let path = build.expect("missing private build");
+        assert_eq!(
+            path.parent().unwrap(),
+            parent.path().canonicalize().unwrap()
+        );
+        assert!(path.is_dir());
+        if path != previous {
+            assert!(!previous.exists());
+            previous = path.to_owned();
+            builds += 1;
+        }
+        grouped.push(command);
+    })
+    .unwrap();
+    assert!(!previous.exists());
+    assert_eq!(builds, xtask::proof::package_wide::GROUPS.len());
+    assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "before");
+    normal.sort_unstable();
+    grouped.sort_unstable();
+    assert_eq!(grouped, normal);
+}
+
+#[test]
+fn invalid_build_root_cannot_silently_reuse_the_caller_cache() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    visit_rows(Some(file.path()), |_, _| {
+        panic!("ran with an unusable build root")
+    })
+    .expect_err("an invalid root must fail before selection");
 }
 
 #[test]
@@ -255,6 +346,7 @@ fn test_enumeration_rejects_unknown_package() {
     let error = enumerate_row(
         &root,
         "cargo test -p adze-no-such-package-xyz -- --nocapture",
+        None,
     )
     .expect_err("a bogus package must fail enumeration, not select zero tests");
     assert!(
@@ -273,7 +365,7 @@ fn test_enumeration_rejects_unknown_exact_filter() {
     let root = workspace_root();
     let error = enumerate_row(
         &root,
-        "cargo test -p adze-cli test_parse_dynamic_without_feature_reports_feature_gate -- --exact --nocapture",
+        "cargo test -p adze-cli test_parse_dynamic_without_feature_reports_feature_gate -- --exact --nocapture", None,
     )
     .expect_err("a filter matching no test must fail enumeration");
     assert!(
@@ -298,7 +390,7 @@ fn test_enumeration_build_stderr_cannot_masquerade_as_zero_selection() {
         "fn main() { panic!(\"filter selects no test in any built executable\"); }",
     )
     .expect("build script");
-    let error = enumerate_row(root, "cargo test -p enumeration-control")
+    let error = enumerate_row(root, "cargo test -p enumeration-control", None)
         .expect_err("a failed build cannot enumerate");
     assert!(
         matches!(error, EnumerationError::Setup(ref message)

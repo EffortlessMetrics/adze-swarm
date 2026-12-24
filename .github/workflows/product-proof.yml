@@ -10,12 +10,13 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: Product proof lane to run
+        description: Choose stable-with-upgrade to replay the preserved source consumer on Linux and Windows
         required: true
         default: stable
         type: choice
         options:
           - stable
+          - stable-with-upgrade
           - all
   schedule:
     - cron: '20 4 * * 1' # weekly Monday advisory canary
@@ -59,6 +60,10 @@ env:
     cli/tests/doctor_cli.rs
     cli/tests/doctor_report.rs
     cli/tests/first_hour_journey.rs
+    cli/tests/build_watch.rs
+    cli/tests/grammar_diagnostics.rs
+    cli/tests/grammar_docs.rs
+    cli/tests/leaf_diagnostics.rs
     cli/tests/fixtures/doctor_probe.rs
     cli/tests/runner_output_contract.rs
     cli/tests/runner_process_contract.rs
@@ -108,6 +113,8 @@ env:
     xtask/src/local_registry_installed_image.rs
     xtask/src/local_release_archive.py
     xtask/src/local_release_install.rs
+    xtask/src/local_release_predicates.rs
+    xtask/src/local_release_predicates_tests.rs
     xtask/src/local_release_receipt.rs
     xtask/src/local_release_capture.rs
     xtask/src/local_release_command.rs
@@ -121,9 +128,11 @@ env:
     samples/downstream-demo/**
     scripts/ci-product.sh
     scripts/ci-product-stable.sh
+    scripts/check_local_release_predicates.py
     scripts/lib/required-test-output.sh
     scripts/test_required_test_output.py
     scripts/run-required-test.py
+    scripts/required-test-suites.json
     scripts/test_run_required_test.py
     scripts/check-linux-signal-regression.py
     scripts/test_linux_signal_regression.py
@@ -170,6 +179,7 @@ jobs:
         # into the shell script.
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PRODUCT_LANE: ${{ inputs.lane }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -183,7 +193,11 @@ jobs:
 
           if [[ "$EVENT_NAME" != "merge_group" && "$EVENT_NAME" != "pull_request" ]]; then
             echo "run_stable=true" >> "$GITHUB_OUTPUT"
-            echo "run_upgrade=false" >> "$GITHUB_OUTPUT"
+            if [[ "$EVENT_NAME" == "workflow_dispatch" && "$PRODUCT_LANE" == "stable-with-upgrade" ]]; then
+              echo "run_upgrade=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_upgrade=false" >> "$GITHUB_OUTPUT"
+            fi
             echo "reason=event:${EVENT_NAME}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -267,6 +281,9 @@ jobs:
     # cancelled by the job timeout.
     timeout-minutes: 45
     name: ci-product stable canaries
+    outputs:
+      upgrade_result: ${{ steps.upgrade.outcome }}
+      upgrade_attempt: ${{ github.run_attempt }}
     needs: detect-stable-product-paths
     if: needs.detect-stable-product-paths.outputs.run_stable == 'true' && github.event_name != 'pull_request'
     # Stable canaries run on GitHub-hosted runners; expensive lanes no
@@ -383,13 +400,40 @@ jobs:
           run_contract 'disabled cache native process and candidate controls' cargo test --locked -p adze-cli --test runner_cache_process_contract -- --nocapture
           run_contract 'direct runner protocol admission' cargo test --locked -p adze-cli --bin adze tests::test_direct_runner_keeps_completed_output_admission -- --exact --nocapture
 
+      - name: Qualify Linux packaged CLI reference
+        run: python3 scripts/run-required-test.py --label "Linux packaged CLI reference" -- cargo test --locked -p adze-cli --bin adze command_tests::packaged_command_table_matches_clap -- --exact
+
+      - name: Qualify Linux CLI projection names
+        run: python3 scripts/run-required-test.py --label "Linux CLI projection names" -- cargo test --locked -p adze-cli --bin adze command_tests::parse_defaults_and_projection_names -- --exact
+
+      - name: Qualify Linux CLI command help
+        run: python3 scripts/run-required-test.py --label "Linux CLI command help" -- cargo test --locked -p adze-cli --test cli_test test_cli_help_for_every_command -- --exact
+
+      - name: Qualify Linux CLI usage errors
+        run: python3 scripts/run-required-test.py --label "Linux CLI usage errors" -- cargo test --locked -p adze-cli --test cli_test test_cli_usage_errors_exit_two_before_running_commands -- --exact
+
+      - name: Qualify Linux CLI log filtering
+        run: python3 scripts/run-required-test.py --label "Linux CLI log filtering" -- cargo test --locked -p adze-cli --test cli_test test_cli_verbose_respects_rust_log_and_keeps_stdout_clean -- --exact
+
+      - name: Qualify Linux verbose JSON output
+        run: python3 scripts/run-required-test.py --label "Linux verbose JSON output" -- cargo test --locked -p adze-cli --test cli_test test_parse_static_json_mode_emits_document_json -- --exact
+
       - name: Qualify Linux doctor setup checks
         shell: bash
         run: |
           set -euo pipefail
           cargo clippy --locked -p adze-cli --test doctor_cli --test doctor_report -- -D warnings
-          python3 scripts/run-required-test.py --label "Linux doctor_cli" --expected-tests 16 -- cargo test --locked -p adze-cli --test doctor_cli -- --format pretty --test-threads=1
-          python3 scripts/run-required-test.py --label "Linux doctor_report" --expected-tests 12 -- cargo test --locked -p adze-cli --test doctor_report -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux doctor_cli" --required-suite linux-doctor-cli -- cargo test --locked -p adze-cli --test doctor_cli -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux doctor_report" --required-suite doctor-report -- cargo test --locked -p adze-cli --test doctor_report -- --format pretty --test-threads=1
+
+      - name: Qualify Linux grammar diagnostics, rebuilds and documentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/run-required-test.py --label "Linux grammar_diagnostics" --required-suite grammar-diagnostics -- cargo test --locked -p adze-cli --test grammar_diagnostics -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux build_watch" --required-suite build-watch -- cargo test --locked -p adze-cli --test build_watch -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux leaf_diagnostics" --required-suite leaf-diagnostics -- cargo test --locked -p adze-cli --test leaf_diagnostics -- --format pretty --test-threads=1
+          python3 scripts/run-required-test.py --label "Linux grammar_docs" --required-suite linux-grammar-docs -- cargo test --locked -p adze-cli --test grammar_docs -- --format pretty --test-threads=1
 
       # #1065 exercises small archive/metadata controls, not a full release install.
       - id: linux_lock_assumption
@@ -428,6 +472,8 @@ jobs:
               'test local_registry::starter::tests::bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe ... ok'
               'test local_registry::starter::tests::bounds::test_capture_keeps_both_the_limit_and_recording_failure ... ok'
               'test local_registry::starter::tests::bounds::test_capture_records_cancellation_before_relay ... ok'
+              'test local_registry::starter::tests::test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt ... ok'
+              'test local_registry::tests::test_starter_rejects_an_unrelated_registry_before_journaling ... ok'
               'test local_registry::provenance::tests::staged_install_handoff_uses_fresh_home_and_verified_index ... ok'
               'test local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image ... ok'
               'test local_registry::provenance::install_build::tests::staged_install_rejects_incomplete_or_unrelated_cargo_output ... ok'
@@ -453,6 +499,8 @@ jobs:
           require_linux_capture "$release_output"
           run_release_contract 'local release planning' cargo test --locked -p xtask --bin xtask local_release_install:: -- --nocapture
           run_release_contract 'local release receipt boundaries' cargo test --locked -p xtask --bin xtask local_release_receipt:: -- --nocapture
+          run_release_contract 'package-first qualification predicates' cargo test --locked -p xtask --bin xtask local_release_predicates::tests:: -- --format pretty --test-threads=1
+          python3 scripts/check_local_release_predicates.py <<< "$release_output"
           run_release_contract 'Linux release command journal data' cargo test --locked -p xtask --test local_release_command_contract -- --nocapture
 
       - name: Qualify executed-proof negative controls
@@ -511,6 +559,9 @@ jobs:
   ci-product-windows:
     timeout-minutes: 30
     name: ci-product Windows runner qualification
+    outputs:
+      upgrade_result: ${{ steps.upgrade.outcome }}
+      upgrade_attempt: ${{ github.run_attempt }}
     needs: detect-stable-product-paths
     if: needs.detect-stable-product-paths.outputs.run_stable == 'true' && github.event_name != 'pull_request'
     # #1066 requires native Windows evidence for its CLI boundary. Reusing
@@ -634,43 +685,10 @@ jobs:
         run: cargo clippy --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask --tests -- -D warnings
 
       - name: Qualify Windows starter journal and input retention
+        # Other xtask tests are filtered. Require each starter case by name.
         run: |
-          # Keep child output captured so each named libtest result occupies one line.
-          python scripts/run-required-test.py --label "Windows starter journal and input retention" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask local_registry::starter::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable starterOutput
+          python scripts/run-required-test.py --label "Windows starter journal and input retention" --required-suite windows-starter -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask local_registry::starter::tests:: -- --format pretty --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The xtask binary also contains unrelated tests, so filtered-out tests are expected.
-          $captureCases = @(
-            'test local_registry::starter::tests::bounds::test_capture_accepts_exact_byte_limits_and_preserves_nonzero_exit ... ok'
-            'test local_registry::starter::tests::bounds::test_capture_limits_each_pipe_before_the_writer_finishes ... ok'
-            'test local_registry::starter::tests::bounds::test_capture_deadline_interrupts_a_silent_writer ... ok'
-            'test local_registry::starter::tests::bounds::test_capture_drain_preserves_leader_exit_when_a_descendant_holds_the_pipe ... ok'
-            'test local_registry::starter::tests::bounds::test_capture_keeps_both_the_limit_and_recording_failure ... ok'
-          )
-          foreach ($expected in $captureCases) {
-            if (@($starterOutput | Where-Object { $_ -ceq $expected }).Count -ne 1) {
-              throw "Expected exactly one Windows capture pass for $expected"
-            }
-          }
-          $passed = @($starterOutput | Where-Object { $_ -cmatch '^test local_registry::starter::tests::[a-z0-9_]+ \.\.\. ok$' })
-          if ($passed.Count -ne 19 -or $passed -cnotcontains 'test local_registry::starter::tests::test_windows_high_bit_status_is_retained_not_a_parser_refusal ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_binds_non_utf8_and_natural_status_across_operations ... ok' -or $passed -cnotcontains 'test local_registry::starter::tests::test_whole_run_receipt_rejects_tamper_and_duplicate ... ok') {
-            throw "Expected 19 named Windows starter passes, including the native high-bit status control and both whole-run receipt controls; saw $($passed.Count)."
-          }
-          $evidence = @($starterOutput | Where-Object { $_ -cmatch '^test local_registry::starter::tests::receipt::starter_evidence_[a-z0-9_]+ \.\.\. ok$' })
-          $expectedReceipts = @(
-            'test local_registry::starter::tests::receipt::starter_evidence_accepts_lf_and_crlf ... ok'
-            'test local_registry::starter::tests::receipt::starter_evidence_requires_the_complete_ordered_plan ... ok'
-            'test local_registry::starter::tests::receipt::starter_evidence_requires_the_three_generated_tests_in_one_successful_run ... ok'
-            'test local_registry::starter::tests::receipt::starter_evidence_rejects_wrong_values_and_extra_parse_results ... ok'
-            'test local_registry::starter::tests::receipt::starter_evidence_rejects_unrelated_failures_and_prefix_success ... ok'
-          )
-          if ($evidence.Count -ne $expectedReceipts.Count) {
-            throw "Expected $($expectedReceipts.Count) Windows starter receipt passes, saw $($evidence.Count)."
-          }
-          foreach ($expected in $expectedReceipts) {
-            if ($evidence -cnotcontains $expected) {
-              throw "Missing Windows starter receipt pass for $expected"
-            }
-          }
 
       - name: Qualify Windows starter receipt export without clobber
         run: python scripts/run-required-test.py --label "Windows starter receipt export without clobber" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask local_release_receipt::tests::test_receipt_export_on_colliding_paths_preserves_retained_evidence -- --exact --nocapture
@@ -773,10 +791,48 @@ jobs:
           if-no-files-found: error
 
       - name: Qualify Windows doctor setup checks
-        run: python scripts/run-required-test.py --label "Windows doctor_cli" --expected-tests 20 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
+        run: python scripts/run-required-test.py --label "Windows doctor_cli" --required-suite windows-doctor-cli -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_cli -- --format pretty --test-threads=1
 
       - name: Qualify Windows doctor report
-        run: python scripts/run-required-test.py --label "Windows doctor_report" --expected-tests 12 -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_report -- --format pretty --test-threads=1
+        run: python scripts/run-required-test.py --label "Windows doctor_report" --required-suite doctor-report -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test doctor_report -- --format pretty --test-threads=1
+
+      - name: Qualify Windows package-first predicates
+        shell: pwsh
+        run: |
+          python scripts/run-required-test.py --label "Windows package-first qualification predicates" -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask local_release_predicates::tests:: -- --format pretty --test-threads=1 | Tee-Object -Variable predicateOutput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $predicateOutput | python scripts/check_local_release_predicates.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Qualify Windows grammar diagnostics
+        run: python scripts/run-required-test.py --label "Windows grammar_diagnostics" --required-suite grammar-diagnostics -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test grammar_diagnostics -- --format pretty --test-threads=1
+
+      - name: Check Windows rebuilds after a save
+        run: python scripts/run-required-test.py --label "Windows build_watch" --required-suite build-watch -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test build_watch -- --format pretty --test-threads=1
+
+      - name: Qualify Windows leaf diagnostics
+        run: python scripts/run-required-test.py --label "Windows leaf_diagnostics" --required-suite leaf-diagnostics -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test leaf_diagnostics -- --format pretty --test-threads=1
+
+      - name: Qualify Windows grammar documentation
+        run: python scripts/run-required-test.py --label "Windows grammar_docs" --required-suite windows-grammar-docs -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test grammar_docs -- --format pretty --test-threads=1
+
+      - name: Qualify Windows packaged CLI reference
+        run: python scripts/run-required-test.py --label "Windows packaged CLI reference" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --bin adze command_tests::packaged_command_table_matches_clap -- --exact
+
+      - name: Qualify Windows CLI projection names
+        run: python scripts/run-required-test.py --label "Windows CLI projection names" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --bin adze command_tests::parse_defaults_and_projection_names -- --exact
+
+      - name: Qualify Windows CLI command help
+        run: python scripts/run-required-test.py --label "Windows CLI command help" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_cli_help_for_every_command -- --exact
+
+      - name: Qualify Windows CLI usage errors
+        run: python scripts/run-required-test.py --label "Windows CLI usage errors" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_cli_usage_errors_exit_two_before_running_commands -- --exact
+
+      - name: Qualify Windows CLI log filtering
+        run: python scripts/run-required-test.py --label "Windows CLI log filtering" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_cli_verbose_respects_rust_log_and_keeps_stdout_clean -- --exact
+
+      - name: Qualify Windows verbose JSON output
+        run: python scripts/run-required-test.py --label "Windows verbose JSON output" -- cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test cli_test test_parse_static_json_mode_emits_document_json -- --exact
 
   product-proof-result:
     timeout-minutes: 5
@@ -803,12 +859,17 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PRODUCT_LANE: ${{ inputs.lane }}
           DETECT_RESULT: ${{ needs.detect-stable-product-paths.result }}
           RUN_STABLE: ${{ needs.detect-stable-product-paths.outputs.run_stable }}
           RUN_UPGRADE: ${{ needs.detect-stable-product-paths.outputs.run_upgrade }}
           DETECT_REASON: ${{ needs.detect-stable-product-paths.outputs.reason }}
           STABLE_RESULT: ${{ needs.ci-product-stable.result }}
           WINDOWS_RESULT: ${{ needs.ci-product-windows.result }}
+          LINUX_UPGRADE: ${{ needs.ci-product-stable.outputs.upgrade_result }}
+          WINDOWS_UPGRADE: ${{ needs.ci-product-windows.outputs.upgrade_result }}
+          LINUX_UPGRADE_ATTEMPT: ${{ needs.ci-product-stable.outputs.upgrade_attempt }}
+          WINDOWS_UPGRADE_ATTEMPT: ${{ needs.ci-product-windows.outputs.upgrade_attempt }}
           PR_CANARY_RESULT: ${{ needs.pr-canary-plan.result }}
         run: python3 scripts/evaluate-required-result.py product
 

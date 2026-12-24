@@ -39,15 +39,8 @@ exclude = [
 
 
 [workspace.package]
-authors = ["Steven Zimmerman, CPA <git@effortlesssteven.com>"]
-documentation = "https://github.com/effortlessmetrics/adze"
 edition = "2024"
-homepage = "https://github.com/effortlessmetrics/adze"
-license = "Apache-2.0 OR MIT"
-publish = false
-repository = "https://github.com/effortlessmetrics/adze"
 rust-version = "1.95.0"
-
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -67,7 +60,6 @@ needless_type_cast = "warn"
 same_length_and_capacity = "deny"
 
 [workspace.dependencies]
-tree-sitter = "=0.26.7"
 tree-sitter-json = "0.24"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
@@ -89,6 +81,7 @@ clap = { version = "4.6", features = ["derive"] }
 rayon = "1.10"
 rustc-hash = "2.1"
 smallvec = "1.13"
+unicode-normalization = "0.1"
 unicode-width = { version = "0.2.2", default-features = false }
 regex-syntax = "0.8"
 regex = "1.11"

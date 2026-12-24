@@ -1,191 +1,91 @@
 # GLR Parsing
 
-GLR parsing lets Adze handle grammar conflicts that ordinary LR parsing cannot
-represent with one action per state. In Adze, GLR is a product feature only
-where the support-tier ledger lists proof for the grammar class and behavior.
+Consider `1 + 2 + 3`. Should it mean `(1 + 2) + 3` or `1 + (2 + 3)`?
+Both evaluate to six, so checking the number alone can hide a grouping
+bug. Inspect the shape of the result.
 
-The user-facing rule is:
+If your language defines the answer, express that with
+[precedence and associativity](../guide/glr-precedence-resolution.md).
+When the grammar permits more than one reading, Generalized LR (GLR)
+parsing can follow competing actions.
+
+## How to see the alternatives
+
+From the checkout root, run the
+[ambiguous expression example](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/examples/glr_ambiguity.rs).
+
+```sh
+cargo run --locked --quiet -p adze --features pure-rust,glr --example glr_ambiguity
+```
+
+The first example prints the selected value and a summary. Look for
+these two lines.
 
 ```text
-grammar::parse(source) returns the selected typed AST.
-grammar::parse_document(source) returns the canonical document.
-GLR ambiguity summaries belong to the document.
-Tree-sitter-compatible output exposes one selected tree.
-Raw forest export is future work.
+selected typed AST: Binary(Number(1), "+", Binary(Number(2), "+", Number(3)))
+ambiguity summary: span=0..9 alternatives=2 selected=Some(0) reason=StableStructuralTieBreak
 ```
 
-See `docs/specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md` and
-`docs/specs/ADZE-SPEC-0007-glr-ambiguity-summary.md` for the product contract.
+The nested expression is on the right. The example's grammar intentionally
+leaves a conflict. Use the grouping rule of your own language when it
+matters which tree the parser picks.
 
-## What GLR Solves
+## Selected tree and ambiguity summary
 
-An LR parse table normally has one action for each state and lookahead symbol.
-Ambiguous grammars can require multiple actions:
+The example obtains a typed value with `grammar::parse(source)` and
+separately asks for a document with `grammar::parse_document(source)`.
+It checks that `document.ast::<Expr>()` agrees with the typed result.
 
-- shift/reduce conflicts;
-- reduce/reduce conflicts;
-- nested fork conflicts;
-- expression grammars with multiple valid groupings;
-- dangling-else-style selection problems.
+On a document, `document.tree().root()` gives the selected root.
+Inspect `document.ambiguities()` to see retained alternatives and their
+source ranges. The [Tree-sitter adapter](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/tree-sitter-compatibility.md)
+exposes the selected tree. A summary describes the choices without
+exporting every node on every branch.
 
-GLR keeps those alternatives available during parsing. Adze then exposes a
-deterministic selected tree plus ambiguity summaries for native tooling.
+## When the runtime uses GLR
 
-## How Users See GLR
+The [runtime](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/src/__private.rs) checks the decoded table
+and the enabled features. A conflict-free table uses deterministic LR.
+Disabling `glr` also selects LR. For a conflicted table with `glr` enabled,
+a streaming-capable generated lexer selects streaming GLR. A generated
+lexer without that capability produces an unsupported-table error for
+that combination. The runtime reports a failure on the selected engine
+without retrying the parse on another engine.
 
-Most users should not instantiate a low-level GLR parser. Use the generated
-grammar APIs:
+See [engine selection](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-engine-ownership.md)
+for the separate handling of tables without a generated lexer.
 
-```rust
-let ast = grammar::parse("1 + 2 * 3")?;
+## Diagnostics and errors
+
+The same example shows two ways a typed result can fail.
+
+- `2 * 2147483648 + 3` has complete syntax. The integer cannot fit into
+  `i32`. Conversion reports bytes `4..14`.
+- In `1 + @` the unexpected token occupies bytes `4..5`. The document
+  carries a syntax diagnostic. This input yields no ambiguity summaries.
+
+Always handle the error return from `parse_document` as well as
+[diagnostics on a returned document](../guide/error-recovery.md).
+
+## Testing GLR behavior
+
+The [conflict matrix](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/tests/glr_conflict_matrix.rs)
+requires both `pure-rust` and `glr`. The second command exercises
+the lower-level conflict and ambiguity cases in separate test targets.
+
+```sh
+cargo test --locked -p adze --features pure-rust,glr --test glr_conflict_matrix
+cargo test --locked -p adze-glr-core --test conflict_detection_comprehensive --test ambiguity_detection_comprehensive
 ```
 
-When tooling needs parse facts, use the document API:
+Check that each target ran tests. For your own grammar, assert the
+selected value, the relevant source ranges and the alternatives you
+expect. Include malformed input.
 
-```rust
-let report = grammar::parse_document("1 + 2 * 3");
-let document = report.document();
-let ambiguities = document.ambiguities();
-```
+## Performance and support
 
-The typed AST path should agree with the selected tree in the document:
-
-```text
-grammar::parse(source)
-  == grammar::parse_document(source).document().ast()
-```
-
-for the covered generated grammar path.
-
-## Selected Tree And Ambiguity Summary
-
-Tree-sitter-compatible output exposes one selected tree:
-
-```rust
-let tree = adze::ts_compat::Tree::from_document(language.clone(), &document);
-let root = tree.root_node();
-```
-
-Native Adze tooling should inspect ambiguity summaries:
-
-```text
-ambiguity site:
-  byte range
-  selected alternative
-  retained alternative count
-  selection reason when available
-```
-
-This is intentionally summary-first. Raw forest export is not the stable native
-API.
-
-## Designing GLR Grammars
-
-Use GLR when ambiguity is intentional or hard to avoid. Keep ordinary grammar
-design conservative:
-
-- add precedence and associativity where they express the language;
-- keep ambiguity localized;
-- add fixture tests for every intended conflict;
-- document which selected tree the grammar expects;
-- inspect ambiguity summaries before exposing the surface as stable.
-
-For expression grammars, prefer explicit precedence when the language has one:
-
-```rust
-#[adze::prec_left(10)]
-struct Add {
-    left: Box<Expr>,
-    plus: Plus,
-    right: Box<Expr>,
-}
-
-#[adze::prec_left(20)]
-struct Multiply {
-    left: Box<Expr>,
-    star: Star,
-    right: Box<Expr>,
-}
-```
-
-Leave a grammar ambiguous only when the language really permits multiple valid
-interpretations or when a later semantic phase must inspect ambiguity.
-
-## Diagnostics And Errors
-
-GLR does not remove the need for useful parse errors. Bad input should return a
-structured error or a diagnostic document rather than panic:
-
-```rust
-let report = grammar::parse_document("1 +");
-let document = report.document();
-
-assert!(!document.diagnostics().is_empty());
-```
-
-Diagnostics, error nodes, selected tree facts, and ambiguity summaries should
-all describe the same source snapshot.
-
-## Tree-Sitter Compatibility
-
-Tree-sitter-compatible output is an adapter over document data:
-
-```rust
-let tree = adze::ts_compat::Tree::from_document(language.clone(), &document);
-```
-
-It should be used when a tool expects Tree-sitter-shaped traversal. It is not
-the core parse product, and it does not expose every GLR alternative.
-
-## Performance
-
-GLR cost depends on conflict shape:
-
-```text
-unambiguous regions -> ordinary parser cost
-localized ambiguity -> bounded extra work
-wide ambiguity -> potentially expensive
-```
-
-Do not make performance claims without benchmark fixtures and receipts. The
-product benchmark plan measures parse, document construction, typed projection,
-Tree-sitter-compatible projection, query matching, diagnostics, JSON, ambiguity
-summaries, tablegen, and ABI decode separately.
-
-## Testing GLR Behavior
-
-Every GLR product claim needs a fixture-backed proof. Useful tests assert:
-
-- conflict cells survive table generation and ABI decode;
-- shift/reduce and reduce/reduce conflicts route through GLR;
-- selected trees are deterministic;
-- ambiguity summaries report retained alternatives;
-- `parse_document().ast()` matches the selected parse;
-- bad input returns structured errors or diagnostic documents;
-- Tree-sitter-compatible output reflects the selected tree only.
-
-Representative proof commands:
-
-```bash
-cargo test -p adze-glr-core conflict ambiguity -- --nocapture
-cargo test -p adze --features "pure-rust,glr,runtime-e2e" --test test_e2e_ambiguous_grammar_glr -- --nocapture
-cargo test -p adze --features "pure-rust,glr,ts-compat" --test tablegen_abi_decode_roundtrip -- --nocapture
-git diff --check
-```
-
-## What Not To Claim
-
-Do not claim:
-
-- full GLR forest stability;
-- query matching over every GLR alternative;
-- full Tree-sitter parity for ambiguous parses;
-- stable raw forest serialization;
-- stable selected-tree behavior for a grammar class without fixtures;
-- performance wins without benchmark receipts.
-
-## Current Status
-
-GLR conflict routing is Stabilizing for documented grammar classes with
-canaries. Broader product claims still need fixture matrices, selected-tree
-resolution proof, compatibility proof, and support-tier promotion.
+The cost of GLR depends on the number of competing paths and how long
+they stay active. [Measure](../guide/performance.md) the inputs that
+actually cause your conflicts. GLR routing is Stabilizing for documented
+conflict classes. See [known limitations](../reference/known-limitations.md)
+and [visualization tools](visualization.md).

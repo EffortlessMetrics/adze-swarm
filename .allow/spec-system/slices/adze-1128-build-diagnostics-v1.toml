@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.1128.build-diagnostics.v1"
+generation = 1
+source_issue = "issue:1128"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Require explicit opt-in for builder log files. Keep each log in the selected build output directory without overwriting previous files."
+non_goals = ["No changes to parsing, generated fields, release qualification or support tiers."]
+return_conditions = ["Recheck file destinations, disabled logging and repeated builds when changing builder diagnostics."]
+owned_seams = ["tool/tests/build_debug_files.rs", "tool/README.md"]
+shared_seams = [
+    "CHANGELOG.md",
+    "tool/src/build_parsers/mod.rs",
+    "tool/src/build_parsers/artifacts.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = ["tool/src/pure_rust_builder/vector_fields.rs", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

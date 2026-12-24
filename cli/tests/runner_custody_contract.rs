@@ -204,3 +204,28 @@ fn test_capture_failure_keeps_natural_exit_and_only_a_bounded_stderr_excerpt() {
     assert!(!text.contains("incomplete projection"));
     assert!(observation.stderr.bytes.ends_with(b"private suffix"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_capture_failure_limits_stderr_by_bytes_before_lossy_decoding() {
+    let mut observation = runner_warden::WardenObservation::default();
+    let prefix = "static runner capture failed";
+    assert_eq!(observation.to_string(), prefix);
+
+    for (bytes, expected) in [
+        (b"short".to_vec(), "short".to_owned()),
+        (vec![0xff], "\u{fffd}".to_owned()),
+        (vec![b'x'; 4096], "x".repeat(4096)),
+        (
+            format!("{}éprivate", "x".repeat(4095)).into_bytes(),
+            format!("{}\u{fffd}", "x".repeat(4095)),
+        ),
+    ] {
+        observation.stderr.bytes.clone_from(&bytes);
+        assert_eq!(
+            observation.to_string(),
+            format!("{prefix}, captured stderr: {expected}")
+        );
+        assert_eq!(observation.stderr.bytes, bytes);
+    }
+}

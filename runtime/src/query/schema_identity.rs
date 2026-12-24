@@ -1,12 +1,11 @@
 //! Execution-time schema binding for compiled queries (#1464).
 //!
 //! A query is compiled against one grammar, but until #1464 nothing recorded
-//! that binding. Executing a query against a document produced by a different
-//! schema could therefore only surface as an *empty* capture list — the same
-//! result as "the pattern genuinely did not match in this source".
+//! that binding. Executing a query against a different schema could miss
+//! matches or select unrelated nodes with the same numeric IDs.
 //!
-//! [`QuerySchemaIdentity`] is the recorded binding. [`super::compile_query`]
-//! attaches the identity of the grammar it compiled against (and the kind name
+//! [`QuerySchemaIdentity`] is the recorded binding. The query compiler
+//! attaches the identity of its source schema (and the kind name
 //! of every symbol its patterns reference), and the document-backed checked
 //! entries on [`QueryMatcher`](super::matcher_v2::QueryMatcher) compare that
 //! binding with the identity a document's language reports before matching.
@@ -162,39 +161,36 @@ pub(crate) fn kind_name(grammar: &Grammar, symbol: SymbolId) -> String {
 }
 
 /// Record a query's schema binding after it has been parsed.
-pub(crate) fn bind_query(query: &mut Query, grammar: &Grammar) {
-    query.schema_identity = Some(QuerySchemaIdentity::of_grammar(grammar));
+pub(super) fn bind_query(
+    query: &mut Query,
+    identity: QuerySchemaIdentity,
+    name: impl Fn(SymbolId) -> String,
+) {
+    query.schema_identity = Some(identity);
     let mut kind_names = BTreeMap::new();
+    let mut record = |id| {
+        kind_names.entry(id).or_insert_with(|| name(id));
+    };
     for pattern in &query.patterns {
-        collect_kind_names(&pattern.root, grammar, &mut kind_names);
+        collect_kinds(&pattern.root, &mut record);
     }
     // Resolved subtypes are compared by symbol id during matching, so their
     // names are part of the id-space binding too.
     for (supertype, targets) in &query.subtype_targets {
-        kind_names
-            .entry(*supertype)
-            .or_insert_with(|| kind_name(grammar, *supertype));
+        record(*supertype);
         for target in targets {
-            kind_names
-                .entry(*target)
-                .or_insert_with(|| kind_name(grammar, *target));
+            record(*target);
         }
     }
     query.kind_names = kind_names;
 }
 
-fn collect_kind_names(
-    node: &PatternNode,
-    grammar: &Grammar,
-    kind_names: &mut BTreeMap<SymbolId, String>,
-) {
-    kind_names
-        .entry(node.symbol)
-        .or_insert_with(|| kind_name(grammar, node.symbol));
+fn collect_kinds(node: &PatternNode, record: &mut impl FnMut(SymbolId)) {
+    record(node.symbol);
     for child in &node.children {
         match child {
-            PatternChild::Node(child) => collect_kind_names(child, grammar, kind_names),
-            PatternChild::Field { node, .. } => collect_kind_names(node, grammar, kind_names),
+            PatternChild::Node(child) => collect_kinds(child, record),
+            PatternChild::Field { node, .. } => collect_kinds(node, record),
             PatternChild::Token(_) | PatternChild::Anchor => {}
         }
     }

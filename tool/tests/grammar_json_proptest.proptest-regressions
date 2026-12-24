@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc df92f2001fc211a4d71976e450bdf7de1cd3c4ef0378fdb5fa043e5c6d0db236 # shrinks to name = "a", type_name = "Aa", field = "do", pattern = "[a-z]+"
+cc 82b00593730ffb4518bbe000175d7baca91d59d01a1461a7b903938deb7c6c1c # shrinks to name = "a", type_name = "Self", pattern = "[a-z]+"

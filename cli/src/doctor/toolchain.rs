@@ -29,10 +29,18 @@ const ENV: [(&str, &str); 3] = [
 ];
 
 #[cfg(target_os = "linux")]
-fn capture(program: &Path, dir: &Path) -> Result<std::process::Output, native::CaptureError> {
-    let mut cmd = std::process::Command::new(program);
-    cmd.current_dir(dir).arg("--version").envs(ENV);
-    native::capture(&mut cmd, POLICY)
+fn capture(
+    program: &Path,
+    dir: &Path,
+    bootstrap: &Path,
+) -> anyhow::Result<crate::runner_warden::WardenOutput> {
+    let request = crate::runner_warden::WardenRequest {
+        program: program.into(),
+        args: vec!["--version".into()],
+        cwd: Some(dir.to_owned()),
+        env: ENV.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+    };
+    crate::runner_invocation::capture_warden(&request, POLICY, bootstrap)
 }
 
 #[cfg(windows)]
@@ -86,7 +94,40 @@ fn stable_version(program: &str, stdout: &[u8]) -> Option<Version> {
     Some(version)
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
+fn supervision_problem(program: &str) -> Finding {
+    problem(
+        Status::Error,
+        format!("{program} --version could not be observed and cleaned up reliably"),
+        "Run 'adze doctor' outside PID 1 with default SIGCHLD handling. Check that Linux allows /proc access, child subreaping, pidfd_open and pidfd_send_signal.",
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn refusal(program: &str, error: anyhow::Error) -> anyhow::Result<Finding> {
+    use crate::runner_warden::{WardenError, WardenObservation};
+
+    if let Some(signal) = error.downcast_ref::<native::Cancellation>() {
+        // Relay the original cancellation after cleanup without printing
+        // any untrusted diagnostic bytes from the probe.
+        return Err(anyhow::Error::msg(*signal));
+    }
+    let incomplete = error.downcast_ref::<WardenObservation>().is_some_and(|o| {
+        !o.helper_reaped || o.helper_cleanup_error.is_some() || o.cleanup_problem.is_some()
+    });
+    let (status, message) = match error.downcast_ref::<WardenError>().filter(|_| !incomplete) {
+        Some(WardenError::LeaderSpawn(_)) => (Status::Blocked, "was not executable on PATH"),
+        Some(WardenError::Deadline { .. }) => (Status::Unknown, "exceeded its execution deadline"),
+        Some(WardenError::DrainDeadline) => {
+            (Status::Unknown, "exceeded its post-exit pipe deadline")
+        }
+        Some(WardenError::Limit(_)) => (Status::Unknown, "exceeded its output limit"),
+        _ => return Ok(supervision_problem(program)),
+    };
+    Ok(probe_problem(program, status, message))
+}
+
+#[cfg(windows)]
 fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding> {
     use native::CaptureCause;
     if error.cancellation().is_some() {
@@ -95,7 +136,6 @@ fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding
     // Never echo untrusted tool output, local paths or environment values.
     let (status, message) = match error.cause {
         CaptureCause::Spawn(_) => (Status::Blocked, "was not executable on PATH"),
-        #[cfg(windows)]
         CaptureCause::ExternalSpawn(_) => (Status::Blocked, "was not executable on PATH"),
         CaptureCause::Deadline => (Status::Unknown, "exceeded its execution deadline"),
         CaptureCause::DrainDeadline => (Status::Unknown, "exceeded its post-exit pipe deadline"),
@@ -105,11 +145,16 @@ fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding
             "could not be observed and cleaned up reliably",
         ),
     };
-    Ok(problem(
+    Ok(probe_problem(program, status, message))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn probe_problem(program: &str, status: Status, message: &str) -> Finding {
+    problem(
         status,
         format!("{program} --version {message}"),
         "Check the selected toolchain and PATH in the project directory, then rerun 'adze doctor'",
-    ))
+    )
 }
 
 // Do not execute a compiler or wrapper named in a project config. A
@@ -192,7 +237,6 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
             "Check Cargo configuration and compiler overrides in the target project.",
         ));
     }
-    #[cfg(windows)]
     let bootstrap = std::env::current_exe()?;
     let mut minimum = Version::parse(env!("CARGO_PKG_RUST_VERSION"))?;
     if let Some(required) = manifest.get("package").and_then(|p| p.get("rust-version")) {
@@ -221,11 +265,7 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
                 "Install the required stable Rust toolchain and check PATH.",
             ));
         };
-        #[cfg(target_os = "linux")]
-        let result = capture(&executable, dir);
-        #[cfg(windows)]
-        let result = capture(&executable, dir, &bootstrap);
-        let output = match result {
+        let output = match capture(&executable, dir, &bootstrap) {
             Ok(output) => output,
             Err(error) => return refusal(program, error),
         };
@@ -238,6 +278,21 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
                 format!("{program} --version exited with {}", output.status),
                 action,
             ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // A version probe should finish its own work. Even a clean
+            // leader can leave a process holding files after pipe EOF.
+            let Some(receipt) = output.owned_cleanup_receipt() else {
+                return Ok(supervision_problem(program));
+            };
+            if receipt.reaped_descendants() != 0 {
+                return Ok(probe_problem(
+                    program,
+                    Status::Unknown,
+                    "left child processes for cleanup",
+                ));
+            }
         }
         let Some(version) = stable_version(program, &output.stdout) else {
             return Ok(problem(

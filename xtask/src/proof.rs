@@ -10,6 +10,8 @@
 //! `cargo xtask proof run --out <fresh-dir>`; hashing an old log cannot
 //! recreate its original execution binding.
 
+pub mod package_wide;
+
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -31,12 +33,51 @@ pub const RAW_FILE_NAME: &str = "raw-output.log";
 // Reserve an unused directory even when the attempt fails before a child starts.
 const ATTEMPT_FILE_NAME: &str = ".proof-attempt";
 
-/// Workspace root (xtask lives directly under it).
-pub fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+// Only the writer knows whether a ledger was deliberately saved elsewhere.
+// Neither the current file name nor the existence of an old log can tell us.
+#[derive(serde::Deserialize, serde::Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum RawOutputLayout {
+    #[default]
+    #[serde(skip)]
+    Legacy,
+    Adjacent,
+    Separate,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SavedProof {
+    #[serde(default)]
+    raw_output_layout: RawOutputLayout,
+    #[serde(flatten)]
+    receipt: ProofReceipt,
+}
+
+/// Use the workspace from which the proof is invoked, even when a
+/// shared build directory supplied an xtask built in another checkout.
+pub fn workspace_root() -> Result<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Project {
+        root: PathBuf,
+    }
+
+    let output = crate::executed_proof::proof_process("cargo")
+        .args(["locate-project", "--workspace"])
+        .output()
+        .context("running cargo locate-project --workspace")?;
+    if !output.status.success() {
+        bail!(
+            "cannot locate the invoking Cargo workspace: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let project: Project = serde_json::from_slice(&output.stdout)
+        .context("reading the workspace manifest from cargo locate-project")?;
+    Ok(project
+        .root
         .parent()
-        .expect("xtask lives directly under the workspace root")
-        .to_path_buf()
+        .context("workspace manifest has no parent directory")?
+        .to_path_buf())
 }
 
 fn occupied_destination(path: &Path, option: &str) -> anyhow::Error {
@@ -96,6 +137,7 @@ pub fn run_command(
         .with_context(|| format!("creating proof out dir {}", out_dir.display()))?;
     fs::create_dir_all(receipt_parent)
         .with_context(|| format!("creating ledger dir {}", receipt_parent.display()))?;
+    let mut layout = RawOutputLayout::Adjacent;
     if receipt_path.is_some() {
         let receipt_name = receipt_out
             .file_name()
@@ -111,6 +153,13 @@ pub fn run_command(
         {
             bail!("--ledger must not name the raw log or proof attempt marker");
         }
+        if receipt_parent != out_dir {
+            layout = RawOutputLayout::Separate;
+        }
+    }
+    let raw_output_path = std::path::absolute(raw_output).context("resolving raw output path")?;
+    if matches!(layout, RawOutputLayout::Separate) && raw_output_path.to_str().is_none() {
+        bail!("a separate --ledger requires a UTF-8 log path; put the ledger in --out instead");
     }
     OpenOptions::new()
         .write(true)
@@ -128,7 +177,7 @@ pub fn run_command(
     let spec = ProofSpec {
         root: root.to_path_buf(),
         command: command.to_string(),
-        raw_output_path: raw_output,
+        raw_output_path,
         include_ignored: false,
     };
     let receipt = run_executed_proof(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -136,7 +185,11 @@ pub fn run_command(
     // chosen ledger path a concurrent attempt may have claimed.
     let mut staged = tempfile::NamedTempFile::new_in(receipt_parent)
         .with_context(|| format!("staging receipt in {}", receipt_parent.display()))?;
-    serde_json::to_writer_pretty(staged.as_file_mut(), &receipt)
+    let saved = SavedProof {
+        raw_output_layout: layout,
+        receipt,
+    };
+    serde_json::to_writer_pretty(staged.as_file_mut(), &saved)
         .context("serializing proof receipt")?;
     validate_receipt_with_mode(staged.path(), true)?;
     staged.persist_noclobber(&receipt_out).map_err(|err| {
@@ -157,7 +210,7 @@ pub fn run_stable_canary(
     command: Option<&str>,
 ) -> Result<PathBuf> {
     run_command(
-        &workspace_root(),
+        &workspace_root()?,
         command.unwrap_or(STABLE_CANARY_COMMAND),
         out_dir,
         ledger,
@@ -166,34 +219,68 @@ pub fn run_stable_canary(
 
 /// Read a retained receipt without executing anything.
 pub fn read_receipt(path: &Path) -> Result<ProofReceipt> {
+    Ok(read_saved_proof(path)?.receipt)
+}
+
+fn read_saved_proof(path: &Path) -> Result<SavedProof> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parsing receipt {}", path.display()))
 }
 
-/// Re-check a retained historical receipt against its raw output. This does
-/// not attest that a newer attempt ran or passed. Resolves
-/// `raw_output_ref` as stored, falling back to `<receipt-dir>/raw-output.log`
-/// so a relocated out dir still validates.
+/// Check a saved attempt against its own log. A complete output directory
+/// can be moved independently of the checkout and of any other copies.
+/// A split ledger keeps its recorded log path. For pre-layout receipts,
+/// use a sibling log when present and the recorded path otherwise.
 pub fn validate_receipt_file(path: &Path) -> Result<()> {
     validate_receipt_with_mode(path, false)
 }
 
 pub fn validate_receipt_with_mode(path: &Path, require_ignore_intent: bool) -> Result<()> {
-    let receipt = read_receipt(path)?;
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let stored = PathBuf::from(&receipt.raw_output_ref);
-    let raw_path = if stored.is_file() {
-        stored
-    } else {
-        dir.join(RAW_FILE_NAME)
+    checked_receipt(path, read_saved_proof(path)?, require_ignore_intent).map(drop)
+}
+
+// The package-wide caller also binds the exact JSON bytes it decoded.
+fn checked_receipt(
+    path: &Path,
+    saved: SavedProof,
+    require_ignore_intent: bool,
+) -> Result<ProofReceipt> {
+    let SavedProof {
+        raw_output_layout,
+        receipt,
+    } = saved;
+    let sibling = path.with_file_name(RAW_FILE_NAME);
+    let raw_path = match raw_output_layout {
+        RawOutputLayout::Adjacent => sibling,
+        RawOutputLayout::Separate => {
+            let recorded = PathBuf::from(&receipt.raw_output_ref);
+            if !recorded.is_absolute() {
+                bail!("a separate ledger requires an absolute raw_output_ref");
+            }
+            recorded
+        }
+        RawOutputLayout::Legacy if sibling == path => PathBuf::from(&receipt.raw_output_ref),
+        RawOutputLayout::Legacy => match fs::symlink_metadata(&sibling) {
+            Err(e) if e.kind() == ErrorKind::NotFound => PathBuf::from(&receipt.raw_output_ref),
+            _ => sibling,
+        },
     };
-    let raw = std::fs::read_to_string(&raw_path)
+    let metadata = fs::symlink_metadata(&raw_path)
+        .with_context(|| format!("locating raw output {}", raw_path.display()))?;
+    if !metadata.is_file() {
+        bail!(
+            "expected a regular raw output file at {}",
+            raw_path.display()
+        );
+    }
+    let raw = fs::read_to_string(&raw_path)
         .with_context(|| format!("reading raw output {}", raw_path.display()))?;
     let result = if require_ignore_intent {
         receipt.validate_ignore_intent(&raw)
     } else {
         receipt.validate_against_output(&raw)
     };
-    result.map_err(|e| anyhow::anyhow!("receipt {} invalid: {e}", path.display()))
+    result.map_err(|e| anyhow::anyhow!("receipt {} invalid: {e}", path.display()))?;
+    Ok(receipt)
 }

@@ -17,6 +17,16 @@ on:
         description: Exact workspace version to install from the isolated local registry
         required: true
         default: "0.10.0"
+      exercise_starter:
+        description: Exercise the installed CLI, starter and configuration example after qualification
+        required: false
+        default: false
+        type: boolean
+      measure_starter:
+        description: Exercise the starter and config example and measure builds and repeated parses (advisory)
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: Print the command plan without touching registries
         required: true
@@ -181,3 +191,79 @@ jobs:
           name: local-release-receipt-${{ inputs.version }}-linux-export-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ steps.evidence.outputs.parent }}/receipt.json
           if-no-files-found: ${{ steps.verify_receipt.outcome == 'success' && 'error' || 'ignore' }}
+
+      - name: Exercise the installed CLI and original package archives
+        if: ${{ (inputs.exercise_starter || inputs.measure_starter) && !inputs.dry_run }}
+        id: starter
+        shell: python
+        env:
+          PYTHONUTF8: "1"
+          MEASURE_STARTER: ${{ inputs.measure_starter && 'yes' || 'no' }}
+          EVIDENCE_PARENT: ${{ steps.evidence.outputs.parent }}
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          parent = Path(tempfile.mkdtemp(prefix="adze-starter-", dir=os.environ["RUNNER_TEMP"]))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"parent={parent}", file=output)
+          receipt = ["--from-local-receipt", os.environ["EVIDENCE_PARENT"]]
+          python = [sys.executable, "-B"]
+          subprocess.run([*python, "scripts/test_installed_starter.py", "-v"], check=True)
+          subprocess.run([*python, "scripts/test_installed_config.py", "-v"], check=True)
+          timing = []
+          if os.environ["MEASURE_STARTER"] == "yes":
+              subprocess.run([*python, "scripts/test_installed_timing.py", "-v"], check=True)
+              host = {"Linux": "ubuntu-latest", "Windows": "windows-2022"}[os.environ["RUNNER_OS"]]
+              runner_class = f"github-hosted-{host}-{os.environ['RUNNER_ARCH'].lower()}"
+              timing = ["--measure-starter", runner_class]
+          subprocess.run([*python, "scripts/prepare-starter-vendor.py", *receipt, "--fetch",
+                          "--output", parent / "packages"], check=True)
+          subprocess.run([*python, "scripts/check-installed-starter.py", *receipt, "--with-config-dsl", *timing,
+                          "--candidate", os.environ["CANDIDATE_SHA"],
+                          "--vendor", parent / "packages/vendor", "--output", parent / "check"], check=True)
+          if timing:
+              report = json.loads((parent / "check/rehearsal.json").read_bytes())["timing"]
+              if (report["schema"] != "adze.starter-timing.v1" or report["advisory"] is not True
+                      or report["runner_class"] != runner_class):
+                  raise SystemExit("Missing or mismatched advisory starter timing")
+              print(f"Advisory starter measurements on {runner_class}")
+              for phase in ("cold", "warm", "edited"):
+                  print(f"{phase} build (ms) = {report['builds'][phase]['wall_ns'] / 1e6:.1f}")
+              print(f"Median typed parse (ns) = {report['repeated_parse']['median_ns']}")
+
+      - name: Upload starter observations
+        if: ${{ always() && (inputs.exercise_starter || inputs.measure_starter) && !inputs.dry_run && steps.starter.outputs.parent != '' }}
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: starter-rehearsal-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: ${{ steps.starter.outcome == 'success' && 'error' || 'ignore' }}
+          path: |
+            ${{ steps.starter.outputs.parent }}/packages/preparation.json
+            ${{ steps.starter.outputs.parent }}/check/rehearsal.json
+            ${{ steps.starter.outputs.parent }}/packages/seed/Cargo.lock
+            ${{ steps.starter.outputs.parent }}/check/starter λ/calc/Cargo.lock
+            ${{ steps.starter.outputs.parent }}/check/starter λ/calc/Cargo.toml
+            ${{ steps.starter.outputs.parent }}/check/*.rs
+            ${{ steps.starter.outputs.parent }}/check/*.txt
+            ${{ steps.starter.outputs.parent }}/check/*/command.json
+            ${{ steps.starter.outputs.parent }}/check/*/stdout.bin
+            ${{ steps.starter.outputs.parent }}/check/*/stderr.bin
+            ${{ steps.starter.outputs.parent }}/check/config/*/Cargo.toml
+            ${{ steps.starter.outputs.parent }}/check/config/*/Cargo.lock
+            ${{ steps.starter.outputs.parent }}/check/config/*/build.rs
+            ${{ steps.starter.outputs.parent }}/check/config/*/src/*.rs
+            ${{ steps.starter.outputs.parent }}/check/config/sample/fixtures/*.policy
+            ${{ steps.starter.outputs.parent }}/check/config/edit/tests/*.rs
+            ${{ steps.starter.outputs.parent }}/check/config/edit/preserve-me.txt
+            ${{ steps.starter.outputs.parent }}/check/config/plan/*/*.rs
+            ${{ steps.starter.outputs.parent }}/check/timing/calc/Cargo.toml
+            ${{ steps.starter.outputs.parent }}/check/timing/calc/Cargo.lock
+            ${{ steps.starter.outputs.parent }}/check/timing/calc/build.rs
+            ${{ steps.starter.outputs.parent }}/check/timing/calc/src/*.rs
+            ${{ steps.starter.outputs.parent }}/check/timing/calc/examples/*.rs

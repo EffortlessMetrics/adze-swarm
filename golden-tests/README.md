@@ -1,202 +1,154 @@
-# Golden-Master Tests for adze
+# Golden tests for Adze
 
-This directory compares selected parser artifacts with checked-in reference outputs. Tree-sitter parity requires an independently generated reference and its provenance; a passing checked-in hash alone does not establish that claim.
+Run the checks below from the repository root. They compare generated data
+with checked-in expectations. You need Rust and the checkout. The Tree-sitter
+CLI is unnecessary for these comparisons.
 
-## Structure
+**Keep `UPDATE_GOLDEN` unset.** Only `UPDATE_GOLDEN=1` requests a
+rewrite. Older checkouts also rewrote files with `UPDATE_GOLDEN=0`. In Bash use
+`unset UPDATE_GOLDEN`. In PowerShell use
+`Remove-Item Env:UPDATE_GOLDEN -ErrorAction SilentlyContinue`.
 
-```
-golden-tests/
-├── fixtures/
-│   └── minimal_json_grammar.json   # Tiny grammar fixture for stable node_types JSON
-├── expected/
-│   └── minimal_json_grammar.node_types.json
-├── python/
-│   ├── fixtures/        # Python source files to parse
-│   └── expected/        # Expected S-expressions and hashes
-├── javascript/
-│   ├── fixtures/        # JavaScript source files to parse
-│   └── expected/        # Expected S-expressions and hashes
-├── go/
-│   ├── fixtures/        # Go source files to parse
-│   └── expected/        # Expected S-expressions and hashes
-├── generate_references.sh  # Script to generate reference outputs
-└── src/lib.rs           # Test harness
+## Running tests
+
+### Check generated node types
+
+```sh
+cargo test --locked -p adze-golden-tests --lib tests::minimal_json_grammar_node_types_golden -- --exact
 ```
 
-## Running Tests
+Expect one pass. The harness builds [a tiny grammar](fixtures/minimal_json_grammar.json)
+and compares the resulting JSON value with the
+[expected node types](expected/minimal_json_grammar.node_types.json). On a
+difference, inspect the `.actual.json` file named in the error.
 
-### Prerequisites
+### Check JavaScript syntax and ranges
 
-1. Install Tree-sitter CLI:
-   ```bash
-   npm install -g tree-sitter-cli
-   ```
-
-2. Install language grammars:
-   ```bash
-   # Python
-   git clone https://github.com/tree-sitter/tree-sitter-python
-   cd tree-sitter-python
-   tree-sitter generate
-   cd ..
-
-   # JavaScript
-   git clone https://github.com/tree-sitter/tree-sitter-javascript
-   cd tree-sitter-javascript
-   tree-sitter generate
-   cd ..
-   ```
-
-### Generate Reference Files
-
-Run this once to generate the golden-master reference files:
-
-```bash
-cd golden-tests
-./generate_references.sh
+```sh
+cargo test --locked -p adze-golden-tests --lib --features javascript-grammar tests::javascript_canary_expression_golden -- --exact --nocapture
+cargo test --locked -p adze-golden-tests --lib --features javascript-grammar tests::javascript_canary_shape_and_ranges_witness -- --exact
 ```
 
-This will:
-- Parse each fixture file using the official Tree-sitter parser
-- Generate S-expression output
-- Calculate SHA256 hashes for efficient comparison
-- Save both in the `expected/` directories
+Expect one pass from each command. The [input](javascript/fixtures/canary_expression.js)
+contains `;\n`. In the [saved projection](javascript/expected/canary_expression.sexp)
+the semicolon is visible. The anonymous whitespace extra is omitted. In the
+native tree the root covers bytes `0..2`, the punctuation `0..1` and the
+newline `1..2`. The second test checks names, flags, parentage and byte
+and point ranges. The statements and the newline are siblings under `Program`.
 
-### Run Golden Tests
+### Check Go syntax
 
-```bash
-# Runs the default canary golden test (no grammar feature flags needed)
-cargo test -p adze-golden-tests
-
-# Run all golden tests (when grammars are integrated)
-cargo test --features all-grammars
-
-# Run only Python tests
-cargo test --features python-grammar
-
-# Run only JavaScript tests  
-cargo test --features javascript-grammar
+```sh
+cargo test --locked -p adze-golden-tests --lib --features go-grammar tests::go_canary_declaration_golden -- --exact --nocapture
 ```
 
-### Stable canary (smallest product-facing golden)
+Expect one pass. This test checks a complete `SourceFile` containing a
+package clause and a variable declaration. It also compares the projection
+of [the fixture](go/fixtures/canary_declaration.go) with its
+[expected digest](go/expected/canary_declaration.sha256).
 
-The `javascript/fixtures/canary_expression.js` fixture contains a single
-semicolon (`;`) and is validated by
-`javascript_canary_expression_golden` in strict mode. This test is the current
-minimal canary that must parse and match a checked-in S-expression + SHA-256.
+### Inspect Python fixture coverage
 
-```bash
-cargo test -p adze-golden-tests javascript_canary_expression_golden --features javascript-grammar -- --nocapture
+```sh
+cargo test --locked -p adze-golden-tests --lib --features python-grammar tests::golden_disposition_summary -- --exact --nocapture
 ```
 
-The `go/fixtures/canary_declaration.go` fixture (`package main` plus
-`var answer int`) is validated by `go_canary_declaration_golden` in strict
-mode under `--features go-grammar`. It asserts the native root is
-`SourceFile` spanning the whole fixture with `PackageClause` and
-`VarDeclaration` nodes and no errors, then compares the checked-in
-S-expression + SHA-256. This is an Adze-generated baseline, not independent
-Tree-sitter parity and not a stability promotion for the bundled Go grammar.
+The `GOLDEN DISPOSITION` lines show which inputs parsed. Here `compared`
+means a hash file exists for a successful parse. This inventory does
+**not** compare hashes. Run the named tests to check the actual output.
 
-```bash
-cargo test -p adze-golden-tests go_canary_declaration_golden --features go-grammar -- --nocapture
+```sh
+cargo test --locked -p adze-golden-tests --lib --features python-grammar tests::python_unicode_golden -- --exact --nocapture
+cargo test --locked -p adze-golden-tests --lib --features python-grammar tests::python_unicode_native_ranges -- --exact
 ```
 
-### Language syntax projection and native provenance
+Expect one pass from each command. The first checks the
+[Unicode projection](python/expected/unicode_identifiers.sexp) for
+[five assignments](python/fixtures/unicode_identifiers.py). The second
+checks native byte ranges and text. For example, `日本語` occupies bytes
+`30..39` and `True` is a `TrueLiteral` at `25..29`.
 
-The language S-expression view is a syntax projection. It omits a child only
-when that child is an **anonymous extra leaf**, has nonempty text consisting
-entirely of whitespace, and is neither an error nor a missing node. The native
-parse tree still retains that extra, its flags, and its exact byte/point range.
-The semicolon canary therefore projects `;` while separately asserting that the
-native tree retains both the exact one-byte semicolon and the following newline
-extra. Its existing S-expression and hash remain unchanged.
+These checks use [the harness](src/lib.rs). As with JavaScript and Go,
+a parse error fails the strict comparisons for `tests::python_empty_golden`,
+`tests::python_simple_golden` and `tests::python_unicode_golden`.
+The remaining Python fixtures (`deeply_nested.py`, `long_expression.py`
+and `syntax_error.py`) can report `GOLDEN SKIP [parse-failed]` and still
+return success. Record those as skips. After a successful parse, a missing
+or different hash fails the comparison in either mode.
 
-Punctuation, whitespace used as a semantic token, named extras (including named
-comments), non-whitespace extras, structural extra nodes, recovery errors, and
-missing nodes remain in the projection. Literal expected-output controls cover
-these boundaries rather than deriving an expected string from parser output.
-This normalization is specific to the golden syntax view; it does not filter
-native/document traversal, diagnostics, queries, or typed extraction.
+## Check saved trees without building a parser
 
-The external `generate_references.sh` script invokes a Tree-sitter CLI. In
-contrast, `UPDATE_GOLDEN=1` currently saves **Adze's own projection**; this is a
-baseline-maintenance mechanism, not an independent Tree-sitter oracle. Review
-reference changes against independent syntax expectations before accepting them.
+From the checkout root, use Python 3.10 or newer.
 
-### Update References
-
-If the expected output changes (e.g., due to grammar updates), regenerate references:
-
-```bash
-UPDATE_GOLDEN=1 cargo test --features all-grammars
+```sh
+python3 -B golden-tests/references.py --check javascript
+python3 -B golden-tests/references.py --check go
+python3 -B golden-tests/references.py --check python
 ```
 
-Or use the script:
+The checker requires the reviewed pairs, includes additional pairs it finds,
+and ignores `.actual.sexp` debug output. Each pair needs a corresponding input,
+the expected Adze root (`Program`, `SourceFile` or `Module`) and a matching
+SHA-256 digest of the saved `.sexp`. File bytes matter, including line
+endings. For a new required pair, add its stem to `LANGUAGES`
+in [the checker](references.py) so removing both files will also be detected.
+This checks file consistency. Run the Rust tests to compare parser output.
 
-```bash
-./generate_references.sh
+### Run both languages on GitHub
+
+With Actions write access, open [Golden-Master Tests](https://github.com/EffortlessMetrics/adze-swarm/actions/workflows/golden-tests.yml),
+choose **Run workflow** and select the branch to check. Verify the commit on
+the run page. The [workflow](../.github/workflows/golden-tests.yml) checks
+the saved pairs for Python and JavaScript on separate Ubuntu runners, then
+runs each language with update mode unset. A failure on one host leaves
+the other job running. On a mismatch, download the failing job’s
+`golden-test-failures-*` artifact to compare the actual tree or node-type
+JSON with its expectation. Repair missing expectations in a checkout.
+
+Read the fixture inventory for each successful job. **Parsed with a saved
+digest** means that the parser accepted the input and a digest file exists.
+The individual golden tests check the output. A passing job can still list
+parse failures. Search for `GOLDEN DISPOSITION` in the log for the affected
+filenames. These checks do not establish equivalence with an upstream parser.
+
+### Inspect upstream output separately
+
+With a configured Tree-sitter CLI, run this command to print one upstream
+result on standard output. You can set `TREE_SITTER_GRAMMAR_DIR` to choose
+the working directory for that CLI.
+
+```sh
+python3 -B golden-tests/references.py --upstream javascript canary_expression.js
 ```
 
-## Adding New Test Cases
+The old `generate_references.sh` command accepts the same explicit options.
+A bare invocation or a language name alone now exits with usage guidance.
+The helper leaves the checked-in files alone. See the
+[reason for keeping the two formats separate](../docs/specs/ADZE-SPEC-0018-golden-test-reference-contract.md).
 
-1. Add source file to `{language}/fixtures/`
-2. Run `./generate_references.sh` to generate expected output
-3. Add test case to `src/lib.rs`:
+## Review a change
 
-```rust
-#[test]
-#[cfg(feature = "python-grammar")]
-fn python_my_new_test() -> Result<()> {
-    run_golden_test(GoldenTest {
-        language: "python",
-        fixture_name: "my_new_test.py",
-    })
-}
-```
+1. Reproduce with update mode unset. Check the test name, how many tests
+   ran and any skip messages. A filter that runs zero tests proves nothing.
+2. Compare the source with the expected tree. If the digest differs and
+   the expected tree exists, inspect the `.actual.sexp` path from the error.
+   Rust also requires the saved tree to match the projection byte for byte,
+   even if the digest matches. Check for changed line endings or a missing
+   file before accepting a new result.
+3. For an intentional change, follow the
+   [one-fixture update](../book/src/guide/golden-tests-maintenance.md#update-one-fixture).
+   Review the proposed syntax and digest together, then repeat the original
+   comparison with the variable unset.
 
-## How It Works
+Never populate these expectations from `generate_references.sh`. The
+[reference contract](../docs/specs/ADZE-SPEC-0018-golden-test-reference-contract.md)
+uses the [Adze syntax projection](../book/src/reference/s-expression-format.md).
+Keep upstream output and provenance separate.
 
-1. **JSON canary (active by default)**: Builds a tiny grammar from `fixtures/minimal_json_grammar.json` and compares emitted `node_types_json` to `expected/minimal_json_grammar.node_types.json`.
-2. **Reference Generation (feature-gated)**: Uses official Tree-sitter to parse fixtures and save S-expressions
-3. **Hash Comparison**: Computes SHA256 of S-expressions for fast comparison
-4. **Detailed Diff**: On mismatch, saves actual output for debugging
-5. **CI Integration**: Tests run in CI to catch regressions
+## What a pass means
 
-## Parity scope and non-claims (2026-11 readback)
-
-Compared at runtime (`GOLDEN SUMMARY`): 2 of 7 fixtures —
-`python/empty.py` and `javascript/canary_expression.js`. The other five
-Python fixtures (`simple_program.py`, `deeply_nested.py`,
-`long_expression.py`, `unicode_identifiers.py`, `syntax_error.py`)
-currently fail to parse (`parse failed: pos 4/6/8 ... found 0`) and are
-soft-skipped by `run_golden_test`, so they compare nothing.
-
-- **Tree shape**: compared only via the Adze S-expression projection for
-  the two fixtures above. Adze kind names (`Program`,
-  `EmptyStatement`, ...) are generated names, not upstream Tree-sitter
-  kind names (`program`, `expression_statement`); kind-name parity with
-  upstream is not claimed.
-- **Ranges**: the S-expression/hash emits no byte or point ranges.
-  `javascript_canary_shape_and_ranges_witness` separately asserts
-  literal byte/point ranges for the `;\n` canary (root `0..2`
-  `(0,0)..(1,0)`, `;` `0..1` `(0,0)..(0,1)`, whitespace extra `1..2`
-  `(0,1)..(1,0)`). No range parity is claimed for any other fixture.
-- **Fields**: not compared anywhere in this crate. `ParsedNode` exposes
-  no `field_name_for_child`, so field-label parity with Tree-sitter is
-  an exact non-claim until that API exists on the golden path.
-- **Independent oracle**: no Tree-sitter CLI was available in the
-  readback environment; checked-in `.sexp`/`.sha256` files and
-  `UPDATE_GOLDEN=1` (Adze's own projection) are not independent
-  Tree-sitter references.
-
-## Current Harness Gap
-
-The language S-expression path in `src/lib.rs` currently soft-skips parse failures (`run_golden_test` prints `Skipping ...` and returns `Ok(())`). The default JSON canary exists so `cargo test -p adze-golden-tests` still proves one user-visible parser artifact is stable while the runtime grammar harness is being completed.
-
-## Benefits
-
-- **Byte-for-byte compatibility**: Ensures adze matches Tree-sitter exactly
-- **Real-world code**: Tests against actual Python/JS code, not just synthetic examples
-- **Fast comparison**: SHA256 hashes avoid storing large S-expression files in git
-- **Easy debugging**: On failure, both expected and actual outputs are available
-- **Regression prevention**: CI catches any deviation from expected behavior
+These [advisory fixtures](../docs/status/SUPPORT_TIERS.md) check a narrow set
+of outputs. The serialized syntax excludes field labels and source positions.
+A matching digest cannot establish field, range or language parity with
+Tree-sitter. See the [November 2026 observation](https://github.com/EffortlessMetrics/adze-swarm/blob/60defc5434ff92785443c7b0203f06b29083f70c/golden-tests/README.md#parity-scope-and-non-claims-2026-11-readback)
+for the earlier fixture inventory. Re-run on the source you are evaluating.

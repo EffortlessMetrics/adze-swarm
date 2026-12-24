@@ -116,6 +116,24 @@ pub mod grammar {
         pub statements: Vec<Statement>,
     }
 
+    // An exact keyword and the XID pattern can match the same bytes.
+    // Declare these leaves before the first use of Identifier so they win
+    // that tie. Longer names such as Trueish still win by length.
+    pub struct TrueLiteral {
+        #[adze::leaf(text = "True")]
+        _true: (),
+    }
+
+    pub struct FalseLiteral {
+        #[adze::leaf(text = "False")]
+        _false: (),
+    }
+
+    pub struct NoneLiteral {
+        #[adze::leaf(text = "None")]
+        _none: (),
+    }
+
     pub enum Statement {
         Simple(SimpleStatement),
         Compound(CompoundStatement),
@@ -522,21 +540,6 @@ pub mod grammar {
     pub enum BooleanLiteral {
         True(TrueLiteral),
         False(FalseLiteral),
-    }
-
-    pub struct TrueLiteral {
-        #[adze::leaf(text = "True")]
-        _true: (),
-    }
-
-    pub struct FalseLiteral {
-        #[adze::leaf(text = "False")]
-        _false: (),
-    }
-
-    pub struct NoneLiteral {
-        #[adze::leaf(text = "None")]
-        _none: (),
     }
 
     pub struct ListExpression {

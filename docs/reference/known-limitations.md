@@ -1,96 +1,93 @@
 # Known Limitations
 
-> **Doc status:** Aligned with the 2026-06 support-tier ledger.
+For a configuration loader, start with a typed value. For an editor, keep
+the source and its syntax tree. [Which API should I use?](which-api-should-i-use.md)
+shows both paths on the same input. The [support tiers](../status/SUPPORT_TIERS.md)
+define the guarantees and link to the tests behind them.
 
-Adze's stable product contract is intentionally narrower than the repository's
-full implementation surface. The stable path is: define grammar-shaped Rust
-types, generate a pure-Rust parser, and parse into typed Rust values through a
-normal Cargo build.
+## Stable product surface
 
-For the authoritative tier and proof ledger, use
-[`SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md). This page summarizes the
-user-facing limitations.
+`grammar::parse(source)` is the **Stable** path for extracting Rust values
+from supported generated pure-Rust grammars. The [arithmetic starter](../tutorials/quickstart-10-minutes.md)
+shows multiplication binding more tightly than addition. Check the exact
+tree for your own expression grammar before relying on its precedence.
 
-## Stable Product Surface
+Core `ParseTable` serialization in `adze-glr-core` is **Stable**. Runtime
+tree projections and CLI output have separate formats. With the runtime
+`serialization` feature, use `SExpr::to_canonical_sexpr()` for values you
+plan to read with `parse_sexpr()`. Treat `Display` as debug output.
 
-- **Typed extraction**: generated parsers return typed Rust values for supported
-  generated grammars.
-- **Pure-Rust parser path**: clean downstream quickstarts and the checked-in
-  downstream demo are covered by stable-product canaries.
-- **Operator precedence**: stable for the documented arithmetic expression
-  shape, not every possible ambiguous grammar.
-- **Core table serialization**: stable for `adze-glr-core` parse-table
-  serialization roundtrips.
+## Why can a complete document fail to produce a value?
 
-## ⚠️ Experimental / Limited Features
+`grammar::parse_document(source)` and structured parse errors are
+**Stabilizing**. Handle an error from the call itself. If you get a
+document, [check its outcome and diagnostics](diagnostics-and-recovery.md#document-diagnostics)
+before using the tree. A recovered tree can still be useful for highlighting.
+Even complete syntax can contain a number outside your Rust type's range.
 
-### 1. GLR Ambiguity
+Try these two commands from the checkout root. The second deliberately
+exits with code 1. The `--document` flag belongs to this sample.
 
-GLR conflict routing has extensive proof for selected conflict classes, retained
-alternatives, deterministic selected parses, and ambiguity summaries. It remains
-**Stabilizing**, not Stable, until broader conflict coverage and selection
-policy are promoted in the support tiers.
+```sh
+cargo run --locked -p downstream-demo --quiet -- --document "2 * 2147483647"
+cargo run --locked -p downstream-demo --quiet -- --document "2 * 2147483648"
+```
 
-### 2. External Scanners
+Both report complete syntax and zero diagnostics. The first prints
+`Mul(Number(2), (), Number(2147483647))`. In the second, the number at
+bytes `4..14` exceeds `i32::MAX`.
+Use [`try_transform`](api.md#grammar-attributes) to report failed
+conversions at the offending token. See
+[rejected expressions](which-api-should-i-use.md#understand-a-rejected-expression)
+to compare this with a missing operand.
 
-Support for custom Rust-based external scanners exists, but the API is still
-experimental. This is required for indentation-sensitive languages like Python.
-- **Status**: Used by the Python grammar example; not part of the stable product
-  contract.
+Generated `grammar::syntax` wrappers for typed syntax nodes are
+**Experimental**. An application that needs only Rust values can stay
+with typed extraction.
 
-### 3. Query Language
+## Will my editor integration work unchanged?
 
-Tree-sitter compatible query support is a documented subset, not full
-Tree-sitter query parity.
-- **Status**: Source-aware predicates, byte ranges, root-only matching, field
-  constraints, anchors, and differential fixtures have advisory proof. Full
-  query parity remains future work.
+- **Tree traversal.** The [Tree-sitter adapter](tree-sitter-compatibility.md#how-to-use-the-adapter)
+  is **Stabilizing** for the documented selected-tree operations. Use
+  `Tree::from_document` with the matching language and the `ts-compat` feature.
+- **Queries.** The [query subset](query-compatibility.md#start-with-a-generated-parser)
+  is **Stabilizing**. Compile the pattern against your document and check
+  captures with `matches_document`. Test the fields and predicates you use.
+  Full highlighting and injection semantics remain outside that subset.
+- **Ambiguous input.** GLR conflict routing is **Stabilizing**. Inspect
+  the [selected parse and ambiguity summaries](../tutorials/glr-quickstart.md).
+  A query over the selected tree sees only that choice.
+- **Edits.** Incremental parsing is **Experimental** and can reparse the
+  entire input. Check `last_parse_status()` on `IncrementalGLRParser` or
+  `pure_incremental::IncrementalParser` for fallback and invalidation ranges.
+  When you [handle a fallback](../how-to/incremental-parsing.md#handling-fallback),
+  allow for the cost of a full parse.
 
-### 4. Incremental Parsing
+## Can I use an existing language?
 
-Incremental parsing records honest fallback metadata today. It should not be
-read as a stable reuse or performance claim.
-- **Status**: Conservative full-reparse fallback metadata is covered; active
-  forest-splicing and stable changed-range behavior remain experimental.
-- **Visibility**: `IncrementalGLRParser::last_parse_status()` and
-  `pure_incremental::IncrementalParser::last_parse_status()` expose whether the
-  last run reused nodes or explicitly fell back to full reparse, plus edit
-  invalidation ranges.
+The [example grammars](language-support.md#built-in-grammars) are
+**Advisory**. Check the syntax your application needs. For example, the
+[JavaScript fixture](../../grammars/javascript/README.md#tested-syntax)
+requires semicolons on its declarations and assignments and accepts only
+identifier assignment targets. Arithmetic, JSON and Go examples cover
+particular grammar shapes. A complete Rust grammar is outside this set.
 
-### 5. Tree-sitter Compatibility
+[External scanners](../how-to/external-scanners.md) are **Experimental**.
+If you use the Python indentation example as a starting point, test valid
+symbols and token ranges at each indentation change.
 
-Tree-sitter compatibility is an adapter over native document data. It exposes a
-selected-tree subset with advisory proof, but Adze does not claim full
-Tree-sitter runtime, node-types, query, or imported grammar corpus parity.
+The [`ts-bridge` utility](language-support.md#importing-tree-sitter-grammars)
+extracts tables from compiled grammars for inspection. Its **Advisory**
+checks cover extraction. Test parsing separately with your own corpus.
 
-### 6. Runtime Serialization Helpers
+## What can I deploy?
 
-`parse_sexpr()` and `SExpr::to_canonical_sexpr()` have focused proof for
-parseable helper values under the `serialization` feature. `Display for SExpr`
-intentionally remains raw/debug-style formatting, and runtime tree
-S-expression/JSON projections are not stable CLI/WASM schemas, full
-Tree-sitter parity, or release/install claims.
+The CLI is **Stabilizing** for the starter and documented static parsing
+paths. Use `adze init` to create a project and check the
+[command reference](../../cli/README.md#command-reference) for the output
+formats of `adze parse`. The [installation notes](../../cli/README.md#common-commands)
+distinguish a checkout build from installing a published package.
 
-### 7. WASM
-
-WASM currently has compile-check signal for the demo target. Browser/runtime
-behavior is not certified as part of the stable contract.
-
-## 📊 Language Compatibility
-
-The grammar crates in this repository are reference and integration surfaces.
-They are useful for development, but they are not currently Stable product
-contracts by themselves.
-
-| Language | Status | Notes |
-|----------|--------|-------|
-| Arithmetic | Advisory example | Demonstrates the stable typed parser and precedence quickstart shape. |
-| JSON | Advisory example | Reference grammar and fixture surface, not a separate stable language package. |
-| Go | Advisory example | Grammar crate smoke coverage exists; not a published support contract. |
-| JavaScript | Advisory / stabilizing fixture | Large grammar and GLR/golden-test signal; not full ecosystem parity. |
-| Python | Advisory / experimental scanner fixture | Exercises indentation scanning; external scanner API is still experimental. |
-| Rust | Future | Complex grammar with many edge cases. |
-
-## 🤝 Roadmap
-
-For upcoming features and milestones, see [ROADMAP.md](../../ROADMAP.md).
+The WASM demo has **Advisory** compile checks. Exercise it in your target
+browser before depending on its runtime behavior. See the
+[roadmap](../../ROADMAP.md) for work planned beyond these limits.

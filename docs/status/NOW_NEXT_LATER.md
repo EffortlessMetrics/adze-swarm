@@ -1,5 +1,43 @@
 # Now / Next / Later
 
+**December 20, 2026** · Adze 0.10.0 · Release qualification is open.
+
+The [release decision](https://github.com/EffortlessMetrics/adze-swarm/issues/1125#issuecomment-7245948769)
+selects the full set of criteria in [#853](https://github.com/EffortlessMetrics/adze-swarm/issues/853).
+The [support ledger](SUPPORT_TIERS.md) records which features you can
+rely on today. A merged change can improve a feature while parts of
+the release criteria still need work.
+
+## Start here
+
+| I want to… | Start with | Check the result |
+| --- | --- | --- |
+| Build my first parser | [Getting started](../tutorials/getting-started.md) | Compare the typed result and the diagnostic for invalid input. |
+| Change a grammar | [Configuration language example](../../samples/config-dsl/README.md) | Build, edit, introduce an error, then repair it. Verify that the parsed value reflects the edit. |
+| Diagnose a project | [Doctor](../../cli/README.md#inspecting-a-project) | Read the finding for the selected package. An incomplete check leaves that question open. |
+| Upgrade a consumer | [Upgrade guide](../how-to/upgrade-a-parser.md) | Try the dependency change first. Compare the result with a saved working baseline. |
+| Review a change | [Verification guide](../reference/verification.md) | Match the commit, command, executed tests and exit status to the claim. |
+
+## What still needs evidence
+
+- **Now.** Check the [objective audit](PRODUCT_OBJECTIVE_AUDIT.md) for
+  the current implementation and remaining work. Use the [proof map](PRODUCT_PROOF_MAP.md)
+  to distinguish pull request checks from tests run by the merge queue.
+- **Next.** Freeze a candidate using the [receipt plan](../release/candidate-receipt-plan-0.10.0.md).
+  Check the same source, package graph and version on Linux and Windows.
+  Record fixed-runner measurements and identify any tasks that have
+  not been evaluated.
+- **Later.** Assemble the [promotion packet](https://github.com/EffortlessMetrics/adze-swarm/issues/881)
+  only after the technical evidence is complete. Public promotion,
+  signing, publication and a crates.io install check have a separate
+  [authorization boundary](https://github.com/EffortlessMetrics/adze-swarm/issues/325).
+
+<details>
+<summary>July 19, 2026 planning snapshot</summary>
+
+The queue counts, milestones and present-tense notes below describe that
+snapshot. Check [the live queue](https://github.com/EffortlessMetrics/adze-swarm/pulls) before choosing work.
+
 **Last updated:** 2026-07-19
 **Status:** **0.10.0 campaign active; release remains unauthorized** —
 `adze-swarm` remains the operating repo for non-release research, proof, docs,
@@ -346,3 +384,5 @@ Adze status and rolling execution plan. For recurring pain points, see [`docs/st
   parse output, broader document-projection behavior, or stable CLI/WASM schema
   promotion.
 - Stabilize the LSP generator and related developer tooling for broader use.
+
+</details>

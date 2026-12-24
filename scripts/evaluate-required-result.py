@@ -132,8 +132,23 @@ def evaluate_product() -> int:
 
     if run_upgrade not in {"true", "false"}:
         return fail(f"Upgrade selector is missing or malformed (run_upgrade={run_upgrade!r}).")
-    if run_upgrade == "true" and (event != "merge_group" or run_stable != "true"):
-        return fail("An upgrade replay requires both native jobs on the integration group.")
+    if event == "workflow_dispatch":
+        lane = env("PRODUCT_LANE")
+        if lane not in {"stable", "stable-with-upgrade", "all"}:
+            return fail(f"Unknown manual product lane ({lane!r}).")
+        if run_stable != "true" or (run_upgrade == "true") != (lane == "stable-with-upgrade"):
+            return fail(f"Product selection disagrees with the requested manual lane ({lane!r}).")
+        if run_upgrade == "true":
+            # A partial rerun can reuse a successful job from a previous attempt.
+            attempt = env("GITHUB_RUN_ATTEMPT")
+            for host in ("LINUX", "WINDOWS"):
+                if not attempt or env(f"{host}_UPGRADE_ATTEMPT") != attempt:
+                    return fail(f"Missing or stale {host} upgrade attempt. Re-run all jobs for this comparison.")
+                result = env(f"{host}_UPGRADE")
+                if result != SUCCESS:
+                    return fail(f"Requested {host} upgrade did not succeed (result={result!r}).")
+    elif run_upgrade == "true" and (event != "merge_group" or run_stable != "true"):
+        return fail("An upgrade replay requires a selected integration group or an explicit manual request.")
 
     # Explicit valid no-work is the only selector value other than
     # ``true`` that may pass, and only with a recorded reason.

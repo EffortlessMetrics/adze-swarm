@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.871.runtime-examples.v1"
+generation = 1
+source_issue = "issue:871"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Show how to call a generated grammar and inspect a document. Run self-contained Rustdoc examples from the packaged runtime and exercise the generated programs in the calc quickstart."
+non_goals = ["No change to parser behavior, signatures, feature selection, dependencies or support tiers."]
+return_conditions = ["Recheck the grammar build step, document ranges, table dispatch and node lifetimes when generated entry points or parser examples change."]
+owned_seams = [
+    "runtime/src/glr_parser.rs",
+    "runtime/README.md",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-879-node-metadata-v1.toml",
+    "runtime/src/node.rs",
+    "runtime/src/parser_v4.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "cli/tests/readme_quickstart.rs",
+]
+forbidden_seams = ["macro/src", "cli/src", "tool/src", "runtime2", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

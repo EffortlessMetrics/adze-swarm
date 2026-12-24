@@ -111,7 +111,7 @@ In `adze-swarm`, the legacy `ci.yml` jobs run on schedule or via `workflow_dispa
 | `product-proof.yml` | `ci-product stable canaries` | Selected PR + scheduled + dispatch | PR-only/manual | Bounded Stable README/support-tier and claim-boundary docs proof lane; manual dispatch defaults to this lane |
 | `core-tests.yml` | `core` | Scheduled (nightly) + dispatch | Scheduled | Full nightly canary: clippy, doc, all-features |
 | `microcrate-ci.yml` | `Formatting` through `Strict Docs` | Path-routed PR + dispatch | PR-only/manual | Receipt jobs and crate-group tests route by affected Rust/package surface |
-| `golden-tests.yml` | `Golden Tests` | Path-routed PR + dispatch | PR-only/manual | Tree-sitter parity validation |
+| `golden-tests.yml` | `Golden Tests` | Manual dispatch | Advisory | Check saved Adze references and run Python and JavaScript tests on hosted Ubuntu. The summary lists parse failures separately. |
 | `test-policy.yml` | `Enforce Test Policy` | Policy/docs PR + manual | Advisory | Test naming, disabled-test prevention, static inventory; runtime caps on manual dispatch with cold-compile hang guard |
 | `ts-bridge-smoke.yml` | `ts-bridge matrix setup` | Path-routed PR + dispatch | Advisory | Selects Linux-only default smoke or full OS matrix on explicit request |
 | `ts-bridge-smoke.yml` | `smoke` | Path-routed PR + dispatch | PR-only/manual | Linux-only ts-bridge smoke by default; full OS on `platform-matrix`, `full-ci`, or dispatch |

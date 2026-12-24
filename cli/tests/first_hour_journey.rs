@@ -16,12 +16,12 @@
 //! `sexp` projections are the machine-readable tree-query path. No step
 //! imports parser-engine, ABI, arena, forest, or macro-hygiene internals.
 //!
-//! The six stages run in order on one fresh temp project:
-//! init -> build -> test -> parse -> query -> diagnostics.
+//! The seven stages run in order on one fresh temp project:
+//! init -> build -> test -> parse -> query -> diagnostics -> edit and rebuild.
 //!
 //! Run with exactly one command (the binary under test is built by Cargo):
 //! ```sh
-//! cargo test -p adze-cli --test first_hour_journey -- --exact --nocapture
+//! cargo test -p adze-cli --test first_hour_journey checkout_first_hour_journey_init_build_test_parse_query_diagnostics -- --exact --nocapture
 //! ```
 //! The `--exact` filter selects the single test by its full name:
 //! `checkout_first_hour_journey_init_build_test_parse_query_diagnostics`.
@@ -64,7 +64,7 @@ const DOCTOR_OVERRIDE_ENV: [&str; 6] = [
 
 /// Journey-owned additive query checks. Written into the temp project AFTER
 /// the pristine `cargo test` already passed unedited, so the generated
-/// starter files themselves are never modified. Uses only the public
+/// starter files stay unchanged until the final edit. Uses only the public
 /// generated API (`parse`, `parse_document`, `document.ast`, tree cursor)
 ///
 /// no query-feature or engine-internals imports.
@@ -169,6 +169,70 @@ fn find_json_node_by_kind<'v>(
     hits
 }
 
+// Exercise the instructions shipped in the starter. Keep the same target
+// directory so a stale parser would still reject the new operator.
+fn follow_readme_edit(project: &Path, readme: &str) {
+    let example = ["run", "--quiet", "--example", "parse", "--", "9 - 3 - 1"];
+    let before = run_cargo(project, &example);
+    assert_eq!(before.status.code(), Some(1), "{}", stderr_text(&before));
+    assert!(
+        stderr_text(&before).contains("bytes 2..3"),
+        "{}",
+        stderr_text(&before)
+    );
+
+    let (_, section) = readme
+        .split_once("## Add subtraction")
+        .expect("starter edit walkthrough");
+    let mut snippets = section
+        .split("```rust\n")
+        .skip(1)
+        .map(|block| block.split_once("```").expect("complete Rust code fence").0);
+    let variant = snippets.next().expect("subtraction variant");
+    let test = snippets.next().expect("subtraction test");
+    let grammar_path = project.join("src/grammar.rs");
+    let grammar = std::fs::read_to_string(&grammar_path).unwrap();
+    let marker = "        #[adze::prec_left(2)]";
+    assert_eq!(grammar.matches(marker).count(), 1, "one Mul variant");
+    std::fs::write(
+        grammar_path,
+        grammar.replace(marker, &format!("{variant}\n{marker}")),
+    )
+    .unwrap();
+    let test_path = project.join("tests/parse.rs");
+    let tests = std::fs::read_to_string(&test_path).unwrap();
+    std::fs::write(test_path, format!("{tests}\n{test}")).unwrap();
+
+    let edited = run_cargo(
+        project,
+        &["test", "--test", "parse", "--", "--format", "pretty"],
+    );
+    let output = stdout_text(&edited);
+    assert!(
+        edited.status.success(),
+        "{output}\n{}",
+        stderr_text(&edited)
+    );
+    for name in GENERATED_STARTER_TESTS
+        .iter()
+        .copied()
+        .chain(["subtraction_groups_from_the_left"])
+    {
+        assert!(
+            output
+                .lines()
+                .any(|line| line == format!("test {name} ... ok")),
+            "{output}"
+        );
+    }
+    assert!(output.contains("4 passed; 0 failed; 0 ignored"), "{output}");
+    let after = run_cargo(project, &example);
+    assert!(after.status.success(), "{}", stderr_text(&after));
+    let expected = "Sub(Sub(Number(9), (), Number(3)), (), Number(1))";
+    assert!(section.contains(expected));
+    assert_eq!(stdout_text(&after).trim(), expected);
+}
+
 #[test]
 fn checkout_first_hour_journey_init_build_test_parse_query_diagnostics() {
     let temp = tempfile::tempdir().expect("fresh temp dir for the first-hour journey");
@@ -214,6 +278,13 @@ fn checkout_first_hour_journey_init_build_test_parse_query_diagnostics() {
     );
 
     // ---- Stage 2: build ---------------------------------------------------
+    let format = run_cargo(&project_dir, &["fmt", "--check"]);
+    assert!(
+        format.status.success(),
+        "the untouched starter must pass cargo fmt --check\n{}\n{}",
+        stdout_text(&format),
+        stderr_text(&format)
+    );
     let build = run_cargo(&project_dir, &["build"]);
     assert!(
         build.status.success(),
@@ -497,10 +568,13 @@ fn checkout_first_hour_journey_init_build_test_parse_query_diagnostics() {
         );
     }
 
+    // ---- Stage 7: edit and rebuild ----------------------------------------
+    follow_readme_edit(&project_dir, &readme);
+
     // ---- Receipt (visible with --nocapture) --------------------------------
     println!("first-hour journey receipt (checkout-built; #880/#1139 out of scope):");
     println!("  init: adze init {PROJECT_NAME} -> exit 0, 7 generated files");
-    println!("  build: cargo build -> exit 0");
+    println!("  build: cargo fmt --check and cargo build -> exit 0");
     println!("  test: cargo test -> exit 0, 3 passed (unedited starter)");
     println!("  parse: example stdout == {EXPECTED_TYPED_AST:?}");
     println!(
@@ -514,5 +588,8 @@ fn checkout_first_hour_journey_init_build_test_parse_query_diagnostics() {
     );
     println!(
         "  diagnostics: adze doctor -> exit 0, checks_passed (project/toolchain/dependencies/features)"
+    );
+    println!(
+        "  edit: subtraction rejected at 2..3 before edit, 4 parser tests passed after edit, left-associative result"
     );
 }

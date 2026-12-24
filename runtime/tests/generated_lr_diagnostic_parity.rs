@@ -39,6 +39,12 @@ fn assert_diagnostic_views<T: adze::Extract<T>>(
         let error = &errors[index];
         let diagnostic = &document.diagnostics()[index];
         let projected_error = &projected[index];
+        assert_eq!(
+            projected_error.reason.to_string(),
+            error.reason.to_string(),
+            "typed reason should survive document projection at {index} in {source:?}"
+        );
+        assert_eq!(projected_error.to_string(), error.to_string(), "{source:?}");
         for actual in [error, projected_error] {
             assert_eq!(actual.byte_span(), facts.span, "{source:?}, error {index}");
             assert_eq!(actual.expected, facts.expected, "{source:?}, error {index}");
@@ -215,6 +221,25 @@ fn test_generated_lr_genuine_eof_and_multiline_utf8_facts_remain_distinct() {
                 found: "end of input",
                 expected: &["number"],
             }],
+        ),
+        (
+            "1+\rλ",
+            vec![
+                ExpectedDiagnostic {
+                    span: 3..5,
+                    start_point: (0, 3),
+                    end_point: (0, 5),
+                    found: "λ",
+                    expected: &["number"],
+                },
+                ExpectedDiagnostic {
+                    span: 5..5,
+                    start_point: (0, 5),
+                    end_point: (0, 5),
+                    found: "end of input",
+                    expected: &["number"],
+                },
+            ],
         ),
         (
             "1 +\nλ",

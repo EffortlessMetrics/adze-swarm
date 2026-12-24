@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.1128.macro-examples.v1"
+generation = 1
+source_issue = "issue:1128"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "spec_or_policy_change"
+claim_boundary = "Build the macro reference grammars with the documented Cargo setup. Check expression grouping, numeric overflow, delimited numbers, skipped state and keyword boundaries in the downstream application."
+non_goals = ["No grammar expansion, compiler, parser, package policy or support tier changes. No external scanner qualification."]
+return_conditions = ["Regenerate the grammars and check the typed values and error spans when changing the attribute reference, build script or code block selection."]
+owned_seams = ["macro/src/lib.rs"]
+shared_seams = [
+    ".allow/spec-system/slices/adze-873-executable-docs-v1.toml",
+    "cli/tests/readme_quickstart.rs",
+    "scripts/check-docs.sh",
+]
+forbidden_seams = ["macro/src/expansion.rs", "tool/src", "glr-core", "runtime/src", "cli/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.873.disabled-tests.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Check for disabled Rust files in the selected Git index and the working tree before formatting or building. Keep this contributor check distinct from execution of the CLI and starter tests."
+non_goals = ["No change to test selection, ignore policy, pushed commit selection, delivery qualification, workflow routing or support tiers."]
+return_conditions = ["Recheck alternate indexes, linked worktrees, traversal errors, path quoting and both hook callers after changing the check or its instructions."]
+owned_seams = ["scripts/check-test-connectivity.sh"]
+shared_seams = ["scripts/test_disabled_tests.py", ".githooks/pre-commit", ".githooks/pre-push", ".githooks/README.md", "justfile", "CONTRIBUTING.md", "docs/status/KNOWN_RED.md", "book/src/testing.md"]
+forbidden_seams = [".github/workflows", "xtask/src", "runtime/src", "cli/src", "docs/status/SUPPORT_TIERS.md", "policy"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

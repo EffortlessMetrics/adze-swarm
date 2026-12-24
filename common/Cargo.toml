@@ -7,7 +7,6 @@ authors = ["Steven Zimmerman, CPA"]
 description = "Shared grammar expansion logic for the Adze macro and tool crates"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
-homepage = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze-common"
 readme = "README.md"
 publish = true

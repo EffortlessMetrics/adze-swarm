@@ -2,18 +2,10 @@
 
 use crate::arena_allocator::{NodeHandle, TreeArena, TreeNode};
 use crate::glr_incremental::{ForestNode, ForkAlternative};
-use crate::parser_v4::Tree as V4Tree;
+use crate::parser_v4::{Tree as V4Tree, TreeStorage};
 use crate::subtree::{Subtree, SubtreeNode};
 use adze_ir::SymbolId;
-use std::cell::RefCell;
 use std::sync::Arc;
-
-thread_local! {
-    // Keep per-thread bridge arenas rooted until thread exit so the returned
-    // parser_v4 trees can borrow stable storage without leaking intentionally.
-    #[expect(clippy::vec_box, reason = "Box<TreeArena> provides stable pointer identity required by the borrow contract documented above")]
-    static TREE_BRIDGE_ARENAS: RefCell<Vec<Box<TreeArena>>> = const { RefCell::new(Vec::new()) };
-}
 
 fn make_subtree(symbol: SymbolId, children: Vec<Arc<Subtree>>) -> Arc<Subtree> {
     make_subtree_with_error(symbol, false, children)
@@ -72,16 +64,6 @@ fn v4_to_forest_node<'arena>(tree: &V4Tree<'arena>, handle: NodeHandle) -> Arc<F
     })
 }
 
-fn bridge_arena() -> &'static mut TreeArena {
-    TREE_BRIDGE_ARENAS.with(|arenas| {
-        let mut arenas = arenas.borrow_mut();
-        arenas.push(Box::new(TreeArena::new()));
-        let arena_ptr = arenas.last_mut().unwrap().as_mut() as *mut TreeArena;
-        // The box stays owned by the thread-local vector for the lifetime of the thread.
-        unsafe { &mut *arena_ptr }
-    })
-}
-
 /// Convert a parser_v4::Tree to a ForestNode for incremental parsing.
 ///
 /// This creates an unambiguous forest (single alternative) that represents
@@ -90,13 +72,46 @@ pub fn v4_tree_to_forest<'arena>(tree: &V4Tree<'arena>) -> Arc<ForestNode> {
     v4_to_forest_node(tree, tree.root)
 }
 
-/// Convert a ForestNode back to a simple parser_v4::Tree.
+/// Convert a forest to a tree that owns its arena.
 ///
-/// This flattens forest alternatives by selecting the first alternative
-/// at each node.
+/// The bridge copies the symbol and the first alternative's children in
+/// order. With no alternative, a node has no children in the result, even
+/// when a cached subtree has children. Source spans and token ranges are
+/// unavailable on this path. Use
+/// [`Parser::parse`](crate::parser_v4::Parser::parse) for source byte ranges.
+///
+/// Borrow a node from the tree, even when the input forest has been dropped.
+///
+/// ```
+/// use adze::{node::Node, parser_v4::Tree};
+///
+/// fn root<'tree>(tree: &'tree Tree<'_>) -> Node<'tree> {
+///     tree.root_node()
+/// }
+/// ```
+///
+/// Returning a node after dropping its tree fails to compile.
+///
+/// ```compile_fail,E0515
+/// use adze::{node::Node, parser_v4::Tree};
+///
+/// fn detached(tree: Tree<'static>) -> Node<'static> {
+///     tree.root_node()
+/// }
+/// ```
+///
+/// A raw handle cannot extend the lifetime either.
+///
+/// ```compile_fail,E0515
+/// use adze::{arena_allocator::NodeHandle, node::Node, parser_v4::Tree};
+///
+/// fn detached(tree: Tree<'static>, handle: NodeHandle) -> Node<'static> {
+///     tree.get_node(handle)
+/// }
+/// ```
 pub fn forest_to_v4_tree<'arena>(forest: &ForestNode) -> V4Tree<'arena> {
-    let arena = bridge_arena();
-    let root = forest_to_v4_node(arena, forest);
+    let mut arena = TreeArena::new();
+    let root = forest_to_v4_node(&mut arena, forest);
     let error_count = forest
         .cached_subtree
         .as_ref()
@@ -105,7 +120,7 @@ pub fn forest_to_v4_tree<'arena>(forest: &ForestNode) -> V4Tree<'arena> {
 
     V4Tree {
         root,
-        arena,
+        arena: TreeStorage::Owned(arena),
         error_count,
     }
 }
@@ -144,12 +159,12 @@ mod tests {
 
     #[test]
     fn test_v4_to_forest_conversion_contract() {
-        let arena = bridge_arena();
+        let mut arena = TreeArena::new();
         let child = arena.alloc(TreeNode::leaf(7));
         let root = arena.alloc(TreeNode::branch_with_symbol(13, vec![child]));
         let tree = V4Tree {
             root,
-            arena,
+            arena: TreeStorage::Borrowed(&arena),
             error_count: 0,
         };
 

@@ -8,6 +8,8 @@
 //! Uses proptest to validate invariants of the "extras" array in generated
 //! grammar JSON produced by `adze_tool::generate_grammars`.
 
+mod support;
+
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -62,7 +64,7 @@ fn grammar_name_strategy() -> impl Strategy<Value = String> {
 
 /// A PascalCase type name for extras struct names.
 fn extra_type_name_strategy() -> impl Strategy<Value = String> {
-    "[A-Z][a-z]{2,8}".prop_filter("must not be empty", |s| !s.is_empty())
+    support::rust_ident("[A-Z][a-z]{2,8}")
 }
 
 /// A safe regex pattern that can appear in a `#[adze::leaf(pattern = ...)]`.

@@ -7,11 +7,10 @@
 //! (`Choice`/`Optional`/`Repeat`/`RepeatOne` inside `Repeat` or `RepeatOne`,
 //! see `adze_ir::RepeatFieldOrigin::is_nested_composite`) are not admitted by
 //! revision 4 here, nor by the stacked revision-3 repeat carrier (PR #1300
-//! design, leaf items only): their owners are omitted from this program,
-//! classified by [`unadmitted_nested_repeat_owners`], and reported by the
-//! CompleteIR runtime as explicit `FieldProjectionError::Incomplete`
-//! (fail-closed), never as a silent empty field. A later revision may admit
-//! them; until then omission plus `Incomplete` is the contract.
+//! design, leaf items only). This program omits their owners.
+//! [`crate::field_projection::unadmitted_nested_repeat_owners`]
+//! identifies them so the CompleteIR runtime can report
+//! `FieldProjectionError::Incomplete` instead of returning an empty field.
 //!
 //! Leaf `RepeatOne` (`OneOrMore`) origins are admitted by revision 3 on the
 //! same terms as leaf `Repeat` origins. Their non-recursive alternative is a
@@ -30,7 +29,8 @@
 //! one variant) is validated alternative by alternative instead of being
 //! refused wholesale. A field slot may also name one hidden single-alternative
 //! helper whose all-leaf rule carries the declared target; that transition is
-//! explicit ([`TransparentCarrier`]) and never guessed from a helper's shape.
+//! explicit ([`crate::field_projection::TransparentCarrier`])
+//! and never guessed from a helper's shape.
 use adze_ir::{Grammar, RepeatFieldOrigin, RepeatKind, Symbol, SymbolId};
 
 /// Shared projection interpretation revision. Revision 2 certifies direct FIELD
@@ -145,7 +145,7 @@ fn leaf(symbol: &Symbol) -> Option<SymbolId> {
 /// choice-shaped, and owners are checked across every alternative.
 ///
 /// The field slot may name a left-recursion entry helper rather than the loop
-/// helper itself. [`repeat_carrier_head`] follows only the explicit
+/// helper itself. The classifier follows only the explicit
 /// single-symbol entry wrapper or the optimizer's verbatim copy of the loop
 /// alternatives, so a transformed nested-composite owner keeps the same
 /// explicit `Incomplete` classification as its untransformed form.

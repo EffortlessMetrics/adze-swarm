@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use xshell::Shell;
+use xtask::proof;
 
 mod api_snapshot;
 mod badges;
@@ -16,8 +17,8 @@ mod corpus;
 mod dashboard;
 mod debug_blocks;
 mod doctor;
-/// Reused by `mod proof`; test-only helpers (e.g. `matches_identity`) are
-/// exercised through the lib/test targets, not the binary.
+/// Local release receipts use the result parser. The proof CLI shares
+/// the library implementation with its integration tests.
 #[allow(dead_code)]
 mod executed_proof;
 mod fixtures;
@@ -36,7 +37,6 @@ mod perf_receipt;
 mod policy;
 mod profile;
 mod promotion_packet;
-mod proof;
 mod publish_install;
 mod queue_admission;
 mod release_graph;
@@ -232,24 +232,22 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
-    /// Run all lint checks (fmt -> no-mangle -> debug-block validator -> clippy)
+    /// Check formatting, no-mangle attributes, debug blocks and Clippy
     ///
-    /// Examples:
-    ///   cargo xtask lint --fast               # 3-5s: fmt/validator/no-mangle + clippy on core crates
-    ///   cargo xtask lint --changed-only       # pre-commit mirror (staged .rs)
-    ///   cargo xtask lint --since origin/main  # PR-diff mirror
-    ///   cargo xtask lint --fix                # auto-fix formatting and debug blocks
+    /// By default Clippy checks the workspace with all features. Use
+    /// `cargo xtask lint --fast` for one Clippy run on the seven core crates.
+    /// Either mode returns an error if Clippy fails or cannot start.
     Lint {
-        /// Auto-fix debug blocks (adds `// );` where missing) and run `cargo fmt` write-mode
+        /// Apply cargo fmt and repair missing debug-block closers
         #[arg(long)]
         fix: bool,
-        /// Only scan staged .rs files (uses Git index)
-        #[arg(long)]
+        /// Limit the debug-block scan to staged Rust files
+        #[arg(long, conflicts_with = "since")]
         changed_only: bool,
-        /// Scan diff since a Git rev/range (e.g. `main`, `origin/main`, `abc123..HEAD`)
+        /// Limit the debug-block scan to Rust files changed from REV's merge base with HEAD
         #[arg(long, value_name = "REV")]
         since: Option<String>,
-        /// Fast mode: skip self-tests and limit clippy to core crates (3-5s checks)
+        /// Run Clippy on the seven core crates with default features
         #[arg(long)]
         fast: bool,
         /// Extra args passed to `cargo clippy` after `--`
@@ -283,12 +281,13 @@ enum Commands {
         #[arg(long)]
         fix: bool,
         /// Only check staged .rs files in the index.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "since")]
         changed_only: bool,
         /// Only check files changed since REV.
         #[arg(long, value_name = "REV")]
         since: Option<String>,
         /// Files to check (defaults to Git-tracked .rs files).
+        #[arg(conflicts_with = "since")]
         files: Vec<String>,
     },
     /// Check Rust source for bare #[no_mangle] attributes.
@@ -305,7 +304,7 @@ enum Commands {
     ///
     /// See docs/NO_PANIC_POLICY.md.
     CheckNoPanicFamily {
-        /// Operating mode: advisory | blocking-allowlist | blocking-strict
+        /// Operating mode: advisory | blocking-allowlist | blocking-strict | blocking-ceiling
         #[arg(long, default_value = "advisory")]
         mode: String,
     },
@@ -315,6 +314,8 @@ enum Commands {
         #[arg(long)]
         baseline: bool,
     },
+    /// Regenerate policy/no-panic-production-ceiling.toml from the current scan.
+    GenerateNoPanicCeiling,
     /// Verify non-Rust files against policy/non-rust-allowlist.toml.
     CheckFilePolicy {
         /// Operating mode: advisory | blocking-allowlist | blocking-strict
@@ -469,12 +470,15 @@ enum Commands {
     },
     /// Generate or check a machine-readable `adze` public-API snapshot (#1072).
     ///
-    /// Without `--check`, writes the snapshot for `--profile`.
-    /// With `--check`, regenerates and fails on any diff vs the baseline.
+    /// Without `--check`, writes the selected profile. Use `--all-profiles --check`
+    /// for a read-only comparison against every checked-in runtime profile.
     ApiSnapshot {
         /// Feature profile: default|native-glr|serialization|ts-compat|tree-sitter-standard|tree-sitter-c2rust.
         #[arg(long, default_value = "default")]
         profile: String,
+        /// Check every profile separately. Requires --check. Uses the workspace baseline files.
+        #[arg(long, requires = "check", conflicts_with_all = ["profile", "output"])]
+        all_profiles: bool,
         /// Snapshot/baseline path (default: docs/status/api-snapshot/adze-<profile>.json).
         #[arg(long)]
         output: Option<std::path::PathBuf>,
@@ -631,6 +635,18 @@ enum ProofAction {
         /// Captured runs require complete libtest stdout outcomes.
         #[arg(long)]
         command: Option<String>,
+    },
+    /// Execute a group of package-wide support commands or recheck its saved outputs.
+    PackageWide {
+        /// Group to select. "all" runs every group in sequence and can take a long time.
+        #[arg(long, value_parser = proof::package_wide::group_names())]
+        group: String,
+        /// New results directory outside the checkout, or the existing directory for --check.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Check the saved rows against this clean revision and rustc without running tests.
+        #[arg(long)]
+        check: bool,
     },
     /// Re-check a saved attempt, not the outcome of a newer run.
     Validate {
@@ -911,11 +927,14 @@ fn run_cli() -> Result<()> {
             fixtures::info_fixtures(&dir)?;
         }
         Commands::CheckNoPanicFamily { mode } => {
-            let mode = policy::Mode::parse(&mode)?;
+            let mode = policy::no_panic::CheckMode::parse(&mode)?;
             policy::no_panic::run_check(mode)?;
         }
         Commands::NoPanicPropose { baseline } => {
             policy::no_panic::run_propose(baseline)?;
+        }
+        Commands::GenerateNoPanicCeiling => {
+            policy::no_panic::run_generate_ceiling()?;
         }
         Commands::CheckFilePolicy { mode } => {
             let mode = policy::Mode::parse(&mode)?;
@@ -1050,6 +1069,9 @@ fn run_cli() -> Result<()> {
                     proof::run_stable_canary(&out, ledger.as_deref(), command.as_deref())?;
                 println!("proof receipt: {}", written.display());
             }
+            ProofAction::PackageWide { group, out, check } => {
+                proof::package_wide::run(&group, &out, check)?;
+            }
             ProofAction::Validate {
                 receipt,
                 ledger,
@@ -1089,16 +1111,21 @@ fn run_cli() -> Result<()> {
         }
         Commands::ApiSnapshot {
             profile,
+            all_profiles,
             output,
             check,
         } => {
             let root = policy::workspace_root()?;
-            api_snapshot::run(
-                &root,
-                api_snapshot::Profile::parse(&profile)?,
-                output,
-                check,
-            )?;
+            if all_profiles {
+                api_snapshot::check_all(&root)?;
+            } else {
+                api_snapshot::run(
+                    &root,
+                    api_snapshot::Profile::parse(&profile)?,
+                    output,
+                    check,
+                )?;
+            }
         }
         Commands::CiPlan {
             base,

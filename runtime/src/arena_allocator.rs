@@ -39,8 +39,7 @@
 //!
 //! # Safety
 //!
-//! This implementation uses unsafe code internally but provides a safe API.
-//! All invariants are maintained through careful design:
+//! References borrow the arena. Resetting it requires exclusive access.
 //!
 //! - Handles are validated in debug builds
 //! - No references escape chunk boundaries
@@ -48,6 +47,7 @@
 //!
 //! Related: docs/adr/0001-arena-allocator-for-parse-trees.md
 
+use crate::tree_node_data::TreeNodeData;
 use std::mem;
 
 /// Default initial chunk size (1024 nodes ~= 64KB for typical node size)
@@ -174,7 +174,7 @@ impl TreeArena {
     pub fn alloc(&mut self, node: TreeNode) -> NodeHandle {
         // Check if current chunk is full
         if self.chunks[self.current_chunk_idx].is_full() {
-            self.allocate_new_chunk();
+            self.advance_chunk();
         }
 
         // Allocate in current chunk
@@ -191,8 +191,8 @@ impl TreeArena {
     ///
     /// # Panics
     ///
-    /// Panics in debug builds if handle is invalid.
-    /// Undefined behavior in release builds if handle is invalid.
+    /// Panics if the handle is out of bounds. A handle from before a reset
+    /// may refer to a different node even when it is in bounds.
     pub fn get(&self, handle: NodeHandle) -> TreeNodeRef<'_> {
         debug_assert!(self.is_valid_handle(handle), "Invalid node handle");
 
@@ -206,7 +206,8 @@ impl TreeArena {
     ///
     /// # Panics
     ///
-    /// Panics in debug builds if handle is invalid.
+    /// Panics if the handle is out of bounds. A handle from before a reset
+    /// may refer to a different node even when it is in bounds.
     pub fn get_mut(&mut self, handle: NodeHandle) -> TreeNodeRefMut<'_> {
         debug_assert!(self.is_valid_handle(handle), "Invalid node handle");
 
@@ -272,18 +273,19 @@ impl TreeArena {
         self.chunks.len()
     }
 
-    /// Get approximate memory usage in bytes
+    /// Bytes reserved for arena slots. Excludes out-of-line child lists.
     pub fn memory_usage(&self) -> usize {
         let node_size = mem::size_of::<TreeNode>();
         self.capacity() * node_size
     }
 
-    /// Allocate a new chunk with exponential growth
-    fn allocate_new_chunk(&mut self) {
-        let current_capacity = self.chunks[self.current_chunk_idx].capacity;
-        let new_capacity = (current_capacity * 2).min(MAX_CHUNK_SIZE);
-
-        self.chunks.push(Chunk::new(new_capacity));
+    /// Reuse chunks retained by reset before growing the arena.
+    fn advance_chunk(&mut self) {
+        if self.current_chunk_idx + 1 == self.chunks.len() {
+            let current_capacity = self.chunks[self.current_chunk_idx].capacity;
+            let new_capacity = (current_capacity * 2).min(MAX_CHUNK_SIZE);
+            self.chunks.push(Chunk::new(new_capacity));
+        }
         self.current_chunk_idx += 1;
         self.current_offset = 0;
     }
@@ -342,12 +344,12 @@ impl<'arena> TreeNodeRef<'arena> {
 
     /// Check if this is a branch node
     pub fn is_branch(&self) -> bool {
-        matches!(self.node.kind, TreeNodeKind::Branch { .. })
+        self.node.is_branch()
     }
 
     /// Check if this is a leaf node
     pub fn is_leaf(&self) -> bool {
-        matches!(self.node.kind, TreeNodeKind::Leaf { .. })
+        self.node.is_leaf()
     }
 
     /// Get child handles for this node
@@ -372,8 +374,9 @@ pub struct TreeNodeRefMut<'arena> {
 impl<'arena> TreeNodeRefMut<'arena> {
     /// Set the value of a leaf node
     pub fn set_value(&mut self, value: i32) {
-        if let TreeNodeKind::Leaf { symbol: ref mut v } = self.node.kind {
-            *v = value;
+        if self.node.is_leaf() {
+            self.node.value = value;
+            self.node.data.set_symbol(value as u16);
         }
     }
 }
@@ -392,79 +395,108 @@ impl<'arena> std::ops::DerefMut for TreeNodeRefMut<'arena> {
     }
 }
 
-/// A node in the parse tree
+/// An arena slot containing the metadata and ordered children of one node.
 ///
-/// Simplified for arena allocator demonstration.
-/// In production, this would include symbol type, span, fields, etc.
-#[derive(Clone, Debug, PartialEq)]
+/// The standalone allocator also accepts arbitrary signed values and empty
+/// branches. Keep those distinctions even when a value is not a grammar ID.
+#[derive(Clone)]
 pub struct TreeNode {
-    kind: TreeNodeKind,
+    value: i32,
+    branch: bool,
+    data: TreeNodeData,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum TreeNodeKind {
-    Leaf {
-        symbol: i32,
-    },
-    Branch {
-        symbol: i32,
-        children: Vec<NodeHandle>,
-    },
+// Keep the standalone allocator's Leaf / Branch debug representation.
+// In particular, a branch can have no children.
+impl std::fmt::Debug for TreeNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct Kind<'a>(&'a TreeNode);
+        impl std::fmt::Debug for Kind<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let node = self.0;
+                let mut kind = f.debug_struct(if node.branch { "Branch" } else { "Leaf" });
+                kind.field("symbol", &node.value);
+                if node.branch {
+                    kind.field("children", &node.children());
+                }
+                kind.finish()
+            }
+        }
+        f.debug_struct("TreeNode")
+            .field("kind", &Kind(self))
+            .finish()
+    }
+}
+
+impl PartialEq for TreeNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+            && self.branch == other.branch
+            && self.data.byte_range() == other.data.byte_range()
+            && self.children() == other.children()
+    }
 }
 
 impl TreeNode {
     /// Create a leaf node with a value
     pub fn leaf(value: i32) -> Self {
-        TreeNode {
-            kind: TreeNodeKind::Leaf { symbol: value },
+        Self {
+            value,
+            branch: false,
+            data: TreeNodeData::leaf(value as u16, 0, 0),
         }
     }
 
     /// Create a branch node with children
     pub fn branch(children: Vec<NodeHandle>) -> Self {
-        TreeNode {
-            kind: TreeNodeKind::Branch {
-                symbol: 0,
-                children,
-            },
-        }
+        Self::branch_with_symbol(0, children)
     }
 
     /// Create a branch node with symbol and children
     pub fn branch_with_symbol(symbol: i32, children: Vec<NodeHandle>) -> Self {
-        TreeNode {
-            kind: TreeNodeKind::Branch { symbol, children },
+        Self {
+            value: symbol,
+            branch: true,
+            data: TreeNodeData::branch(symbol as u16, 0, 0, children),
         }
+    }
+
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn parsed(data: TreeNodeData) -> Self {
+        Self {
+            value: i32::from(data.symbol()),
+            branch: !data.is_leaf(),
+            data,
+        }
+    }
+
+    pub(crate) fn data(&self) -> &TreeNodeData {
+        &self.data
     }
 
     /// Get symbol value
     pub fn value(&self) -> i32 {
-        self.symbol()
+        self.value
     }
 
     /// Get symbol id
     pub fn symbol(&self) -> i32 {
-        match self.kind {
-            TreeNodeKind::Leaf { symbol } | TreeNodeKind::Branch { symbol, .. } => symbol,
-        }
+        self.value
     }
 
     /// Check if this is a leaf
     pub fn is_leaf(&self) -> bool {
-        matches!(self.kind, TreeNodeKind::Leaf { .. })
+        !self.branch
     }
 
     /// Check if this is a branch
     pub fn is_branch(&self) -> bool {
-        matches!(self.kind, TreeNodeKind::Branch { .. })
+        self.branch
     }
 
     /// Get child handles for this node
     pub fn children(&self) -> &[NodeHandle] {
-        match &self.kind {
-            TreeNodeKind::Leaf { .. } => &[],
-            TreeNodeKind::Branch { children, .. } => children,
-        }
+        self.data.children()
     }
 }
 
@@ -557,6 +589,21 @@ impl TreeArena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arena_slot_size_and_raw_values() {
+        assert!(mem::size_of::<TreeNode>() <= 64);
+        let mut arena = TreeArena::new();
+        for value in [i32::MIN, -1, 0, 65535, 65536, i32::MAX] {
+            let leaf = arena.alloc(TreeNode::leaf(value));
+            let branch = arena.alloc(TreeNode::branch_with_symbol(value, vec![]));
+            assert_ne!(*arena.get(leaf), *arena.get(branch));
+            arena.get_mut(leaf).set_value(!value);
+            arena.get_mut(branch).set_value(!value);
+            assert_eq!(arena.get(leaf).value(), !value);
+            assert_eq!(arena.get(branch).value(), value);
+        }
+    }
 
     #[test]
     fn test_new_arena() {

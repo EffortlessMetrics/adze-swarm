@@ -2,17 +2,21 @@
 # Adze development shortcuts
 #
 # If you see: error: I/O error in runtime dir ... Permission denied
-# Run: source scripts/just-ensure-tmpdir.sh
-# Or:  JUST_TEMPDIR=/tmp/just just <recipe>
+# Run . ./scripts/just-ensure-tmpdir.sh in this shell and retry.
+# Or set JUST_TEMPDIR to a writable directory.
 
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 # Git for Windows installs Bash here, but does not always put it on PATH for
 # PowerShell-launched tools. Keep just recipes usable from a clean Windows shell.
 set windows-shell := ["C:\\Program Files\\Git\\bin\\bash.exe", "-eu", "-o", "pipefail", "-c"]
 
-# Format declared workspace members
+# Check Rust formatting in workspace members, including standalone test fixtures
 fmt:
-    ./scripts/fmt-workspace.sh --check
+    @./scripts/fmt-workspace.sh --check || { code=$?; echo 'For formatting differences, run `just fmt-fix` and review `git diff`.' >&2; exit "$code"; }
+
+# Apply rustfmt to the same files checked by `just fmt`
+fmt-fix:
+    ./scripts/fmt-workspace.sh --emit=files
 
 # Run clippy on core workspace members
 clippy:
@@ -22,9 +26,34 @@ clippy:
 test:
     cargo test -p adze -p adze-glr-core -p adze-ir -p adze-tablegen --lib
 
+# Test the standalone and runtime cookbook recipes (advisory)
+cookbook:
+    @bash scripts/check-cookbook.sh
+
 # Fast check for iteration (uses dev-fast profile)
 check-fast:
     cargo check -p adze -p adze-ir -p adze-glr-core --profile dev-fast
+
+# Check book navigation and included source snippets offline
+check-book:
+    python3 -B scripts/check_book.py
+
+# Compare the six API snapshots and compile the runtime without backend features
+check-api:
+    cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
+    cargo check --locked -p adze --lib --no-default-features
+
+# Check contributor tools, book navigation, lint results and package preview
+check-dev-tools: check-book
+    python3 -B scripts/test_check_book.py -v
+    python3 scripts/test_review_guidance.py -v
+    python3 -B scripts/test_cleanup_worktrees.py -v
+    python3 -B scripts/test_golden_references.py -v
+    python3 scripts/run-required-test.py --label "xtask package preview" --expected-tests 1 -- cargo test --locked -p xtask --test cli_entrypoint_1098
+    python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 3 -- cargo test --locked -p xtask --test lint_command
+    python3 scripts/run-required-test.py --label "xtask policy report" --expected-tests 6 -- cargo test --locked -p xtask --test policy_report
+    python3 -B scripts/test_disabled_tests.py -v
+    python3 scripts/run-required-test.py --label "xtask API snapshot controls" --expected-tests 18 -- cargo test --locked -p xtask --test api_snapshot
 
 # Run pre-commit checks
 pre:
@@ -34,9 +63,9 @@ pre:
 pre-tests:
     CLIPPY_TESTS=1 .githooks/pre-commit
 
-# Run pre-commit with strict docs enabled
-pre-docs:
-    STRICT_DOCS=1 .githooks/pre-commit
+# Check book sources, build Rustdoc and run examples without staging changes
+pre-docs: check-book
+    bash scripts/check-docs.sh
 
 # Run pre-commit with warnings as errors
 pre-warn:
@@ -67,20 +96,26 @@ bench-perf:
 snap:
     cargo insta review
 
-# Local supported/release-facing proof. The hosted adze-swarm merge gate is
-# `Rust Small Result`; see .github/CI_LANES.md. Update KNOWN_RED whenever
-# ci-supported command targets change.
+# Update docs/status/KNOWN_RED.md whenever ci-supported targets change.
+# Run formatting, strict Clippy and tests for the seven supported core crates
 ci-supported:
+    # #867: authoritative no-panic gate. Cheap static scan first so the
+    # supported proof and the required merge context fail on new unreceipted
+    # production panic-family debt without spending the full proof budget.
+    cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling
     ./scripts/ci-supported.sh
+    just check-dev-tools
     @if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then bash scripts/check-proof-receipt-targets.sh; fi
 
-# Candidate product lane for README Stable claims. This is advisory until
-# branch protection explicitly promotes it.
+# List the stable product checks without building or running them
+ci-product-plan:
+    ./scripts/ci-product-stable.sh --dry-run
+
+# Test README Stable claims and the checkout-built CLI journey
 ci-product-stable:
     ./scripts/ci-product-stable.sh
 
-# Broad non-blocking product canaries for Stable, Stabilizing, Advisory, and
-# intentionally excluded surfaces. See docs/status/KNOWN_RED.md.
+# Run the broader advisory checks across support tiers
 ci-product-advisory:
     ./scripts/ci-product.sh
 
@@ -148,29 +183,35 @@ clean-light:
 clean-package crate:
     cargo clean -p {{crate}}
 
+# List registered Git worktrees
 worktree-list:
     ./scripts/cleanup-worktrees.sh list
 
+# Prune stale registrations for missing Git worktrees
 worktree-prune-stale:
     ./scripts/cleanup-worktrees.sh prune-stale
 
 # ----------------------------------------------------------------------------
 # Policy stack — see docs/CLIPPY_POLICY.md, NO_PANIC_POLICY.md, FILE_POLICY.md.
-# All checks run in advisory mode by default; flip with --mode blocking-allowlist
-# (or blocking-strict) once the baseline is committed.
+# The no-panic check defaults to its blocking mode; the other checks remain
+# advisory until their baselines are reviewed and committed.
 # ----------------------------------------------------------------------------
 
 # Run every policy check and emit target/policy/policy-report.md
 policy:
     cargo run -q -p xtask -- policy-report
 
-# Check unreceipted panic-family debt (advisory)
-policy-no-panic mode="advisory":
+# Check unreceipted panic-family debt (blocking by default; #867)
+policy-no-panic mode="blocking-ceiling":
     cargo run -q -p xtask -- check-no-panic-family --mode {{mode}}
 
 # Generate target/policy/no-panic-proposed.toml for review
 policy-no-panic-propose:
     cargo run -q -p xtask -- no-panic-propose
+
+# Regenerate policy/no-panic-production-ceiling.toml and print the delta
+policy-no-panic-generate-ceiling:
+    cargo run -q -p xtask -- generate-no-panic-ceiling
 
 # Check non-Rust files against policy/non-rust-allowlist.toml (advisory)
 policy-files mode="advisory":

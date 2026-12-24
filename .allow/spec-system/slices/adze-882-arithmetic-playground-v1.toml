@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.882.arithmetic-playground.v1"
+generation = 1
+source_issue = "issue:882"
+design_reference = "ADZE-SPEC-0008#versioned-projections"
+change_class = "behavior_change"
+claim_boundary = "Use the generated arithmetic parser, typed conversion and versioned document in a bounded local browser example. Check the actual source spans, diagnostics, input sizes and recovery in the example."
+non_goals = ["No new schema, stable JS API, Python demo, grammar change, CI requirement, package publication or WASM support promotion."]
+return_conditions = ["Rebuild and rerun the Rust and browser examples when the grammar, projection, byte ranges, target clock or wasm-bindgen version changes."]
+owned_seams = [
+    "wasm-demo/.gitignore",
+    "wasm-demo/Cargo.toml",
+    "wasm-demo/check.html",
+    "wasm-demo/index.html",
+    "wasm-demo/playground.css",
+    "wasm-demo/playground.js",
+    "wasm-demo/src",
+]
+shared_seams = [
+    "Cargo.lock",
+    "policy/non-rust-allowlist.toml",
+    "wasm-demo/build.sh",
+    "wasm-demo/README.md",
+]
+forbidden_seams = [
+    ".github/workflows",
+    "runtime",
+    "example",
+    "playground",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/package-boundary.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0008#versioned-projections"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

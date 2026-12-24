@@ -1,3 +1,24 @@
 .gitattributes text eol=lf
+.allow/imports/spec-system-init-preview.txt text eol=lf
 justfile text eol=lf
-scripts/check-msrv.sh text eol=lf
+docs/release/promotion-packet-*.json text eol=lf
+docs/release/promotion-packet-*.md text eol=lf
+
+# Directly executable tools need a single-line interpreter name, and the
+# badge checker compares the working copy with a generated LF file.
+*.sh text eol=lf
+.githooks/pre-commit text eol=lf
+.githooks/pre-push text eol=lf
+hooks/pre-push.sample text eol=lf
+scripts/**/*.py text eol=lf
+scripts/process-utils.js text eol=lf
+badges/ripr-plus.json text eol=lf
+
+# Byte ranges and newline tokens in the native fixture tests require LF.
+golden-tests/javascript/fixtures/canary_expression.js text eol=lf
+golden-tests/go/fixtures/canary_declaration.go text eol=lf
+golden-tests/python/fixtures/*.py text eol=lf
+
+# Keep byte-for-byte syntax projections comparable on every platform.
+golden-tests/*/expected/*.sexp text eol=lf
+golden-tests/*/expected/*.sha256 text eol=lf

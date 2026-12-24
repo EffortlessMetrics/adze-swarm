@@ -62,6 +62,38 @@ cargo run -q -p xtask -- print-release-graph
 Do not maintain a separate hand-written crate list in documentation or scripts.
 The graph above is the complete 12-crate release surface for 0.10.0 work.
 
+## Check archives before publication
+
+From a clean source checkout, verify a crate against the local versions
+of its unpublished dependencies. For example, run these checks for the
+grammar IR and GLR core. The helper passes `--allow-dirty`, so first
+check that `git status --short` prints nothing.
+
+```bash
+./scripts/package-local-release.sh adze-ir --locked
+./scripts/package-local-release.sh adze-glr-core --locked
+```
+
+Look for Cargo to verify each packaged crate and finish successfully.
+`--list` only inventories files. `--no-verify` skips the archive build.
+Local patches cannot establish that the dependencies are available on
+crates.io.
+
+Check documentation links from the package root. For example, run
+`cargo package --locked --list -p adze-tablegen` and look for `README.md`,
+`MIGRATING.md`, `LICENSE-APACHE` and `LICENSE-MIT`. After packaging, open
+the README in the unpacked crate. A link to `../../LICENSE-MIT` can work
+in a checkout and point outside the archive. Link to the copy in the
+package instead.
+
+If Cargo reports a lockfile collision between an extracted package and
+the checkout, check the development dependencies. The IR integration
+tests use GLR core, and GLR core's integration tests use tablegen. Both
+test suites live outside their crate archives. Keep those two test-only
+dependencies as local paths without versions so Cargo omits them from
+the packaged manifests. Keep version requirements on the production
+dependencies from tablegen to GLR core and from GLR core to IR.
+
 ## Pre-publish verification
 
 For a local candidate, [check the install receipt](verification.md#check-an-install-receipt)
@@ -96,8 +128,8 @@ cargo run -q -p xtask -- check-release-graph
 ./scripts/check-release-consumers.sh
 PACKAGE_BOUNDARY_RELEASE_GATE=1 ./scripts/validate-release-surface.sh
 
-# Full packaging test once dependencies are on crates.io
-cargo package --locked -p <crate>
+# Repeat for each crate once its dependencies are on crates.io
+cargo package --locked -p adze-tablegen
 ```
 
 ## Per-crate checklist
@@ -105,12 +137,12 @@ cargo package --locked -p <crate>
 For each crate, before running `cargo publish`:
 
 - [ ] Version matches the selected release
-- [ ] All path dependencies also have their version bumped
+- [ ] Path dependencies included in the published manifest have the correct versions
 - [ ] `cargo package -p <crate>` succeeds (no `--allow-dirty`)
-- [ ] README.md is present and accurate
+- [ ] The packaged README is accurate and its relative links work in the unpacked crate
 - [ ] LICENSE-MIT and LICENSE-APACHE are present
 - [ ] `description` is meaningful (not a placeholder)
-- [ ] `license = "Apache-2.0 OR MIT"` matches workspace
+- [ ] The SPDX expression offers the same choice as the workspace (`Apache-2.0 OR MIT`)
 - [ ] `repository` points to the correct GitHub URL
 - [ ] Explicit `publish = true` or a registry list that includes `"crates-io"`
 - [ ] `include` directive lists all needed files
@@ -118,8 +150,8 @@ For each crate, before running `cargo publish`:
 
 ## Publishing a release
 
-Prepare any version edits, including path dependencies and `Cargo.lock`, in
-the candidate commit before running the checks. If any file changes, qualify
+Prepare version edits for the crates, their published dependencies and
+`Cargo.lock` in the candidate commit. If any file changes, qualify
 the new commit. Promote that candidate through the public promotion PR.
 Only continue from a clean checkout of the matching public
 `EffortlessMetrics/adze` main after explicit release authorization.
@@ -167,16 +199,21 @@ receipt command shape.
 
 ### "no matching package named X found"
 
-This means a path dependency hasn't been published yet. Publish dependencies
-first, in the order listed above.
+Check the dependency name, version and registry. In offline mode, check
+whether the required index entry is cached. If the missing crate is part
+of this release, use the [local archive check](#check-archives-before-publication)
+until its version is available on crates.io.
 
 ### "failed to verify package tarball"
 
-The crate's `include` directive may be too restrictive. Check that all
-referenced source files are included with `cargo package --list -p <crate>`.
+Read the underlying Cargo error. For a missing file, check the crate's
+`include` list with `cargo package --list -p <crate>`. For a lockfile
+collision, compare the two source paths and check the
+[test-only dependencies](#check-archives-before-publication).
 
 ### Version mismatch
 
-All inter-workspace path dependencies must have matching version strings.
-For example, if `adze-ir` is `0.8.0`, then `adze-glr-core`'s dep on
-`adze-ir` must also say `version = "0.8.0"`.
+For every workspace path dependency carried into the published manifest,
+match its version to the selected crate. For example, the production
+dependency on `adze-ir` in `adze-glr-core` uses `version = "0.10.0"` for
+the 0.10.0 release. Leave checkout-only test dependencies path-only.

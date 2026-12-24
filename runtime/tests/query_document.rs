@@ -1,16 +1,18 @@
-//! Document-backed query matcher coverage through public APIs only.
+//! Document queries against generated parsers. The names-only grammar and
+//! ABI-only document are controls for missing canonical schema facts.
 
 #![cfg(all(test, feature = "pure-rust", feature = "query"))]
 
 use adze::document::NodeId;
 use adze::query::matcher_v2::{DocumentQueryMatch, QueryMatcher};
+use adze::query::{DocumentQueryError, QueryError, QuerySchemaError, compile_query_for_document};
 use adze_ir::Grammar;
 
+// Reproduce the old workaround: copy the names and IDs but no schema facts.
+// Even matching the language name must not make this a trusted query.
 fn query_grammar_for(document: &adze::document::AdzeDocument) -> Grammar {
-    let mut grammar = Grammar::new("parser-produced-query".to_string());
+    let mut grammar = Grammar::new(document.language().name().to_owned());
     for symbol in document.language().symbols() {
-        // find_symbol resolves through rule keys + rule_names; empty rule
-        // bodies suffice since matching never lowers this grammar.
         grammar
             .rule_names
             .insert(symbol.symbol_id(), symbol.name().to_string());
@@ -46,12 +48,10 @@ fn test_matches_document_on_parser_produced_document() {
     let document =
         adze_example::fielded_precedence_typed_cst_contract::grammar::parse_document(source)
             .expect("real parse succeeds");
-    let grammar = query_grammar_for(&document);
-    let query = adze::query::compile_query("(Expr_Add (Expr @side) (Expr @side))", &grammar)
+    let query = compile_query_for_document("(Expr_Add (Expr @side) (Expr @side))", &document)
         .expect("query over real language facts");
 
-    let matcher = QueryMatcher::new(&query, source, &[]);
-    let matches = matcher.matches_document(&document);
+    let matches = query.matches_document(&document).expect("same schema");
 
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].captures.len(), 2);
@@ -71,12 +71,12 @@ fn test_field_captures_and_leaf_order_with_interleaved_extras() {
     let document = fielded::parse_document(source).unwrap();
     assert_eq!(document.outcome(), ParseOutcome::Complete);
     assert!(document.diagnostics().is_empty());
-    let query = adze::query::compile_query(
+    let query = compile_query_for_document(
         "(Expr_Add left: (Expr @side) right: (Expr @side))",
-        &query_grammar_for(&document),
+        &document,
     )
     .unwrap();
-    let matches = QueryMatcher::new(&query, source, &[]).matches_document(&document);
+    let matches = query.matches_document(&document).expect("same schema");
     assert_eq!(matches.len(), 1);
     let captures = &matches[0].captures;
     assert_eq!(captures.len(), 2);
@@ -163,7 +163,7 @@ fn document_and_expr_query(source: &str) -> (adze::document::AdzeDocument, adze:
     let document =
         adze_example::fielded_precedence_typed_cst_contract::grammar::parse_document(source)
             .expect("real parse succeeds");
-    let query = adze::query::compile_query("(Expr @side)", &query_grammar_for(&document))
+    let query = compile_query_for_document("(Expr @side)", &document)
         .expect("query over real language facts");
     (document, query)
 }
@@ -212,6 +212,10 @@ fn test_matches_document_with_options_default_matches_document() {
     let source = "1+2";
     let (document, query) = document_and_expr_query(source);
     let matcher = QueryMatcher::new(&query, source, &[]);
+    assert_eq!(
+        matcher.matches_document_with_options_checked(&document, None, Some(&(2..3)), false),
+        Ok(matcher.matches_document_with_options(&document, None, Some(&(2..3)), false))
+    );
     assert_eq!(
         summary(&matcher.matches_document_with_options(&document, None, None, false)),
         summary(&matcher.matches_document(&document))
@@ -344,5 +348,133 @@ fn test_matches_document_with_options_invalid_root_returns_empty() {
         matcher
             .matches_document_with_options(&document, Some(NodeId::new(usize::MAX)), None, false)
             .is_empty()
+    );
+}
+
+#[test]
+fn test_document_query_reuses_schema_but_reads_each_documents_own_source() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let first = grammar::parse_document("1+20").unwrap();
+    let query =
+        compile_query_for_document(r#"(Expr_Add right: (Expr @rhs)) (#eq? @rhs "20")"#, &first)
+            .unwrap();
+    assert_eq!(query.capture_names(), ["rhs"]);
+    let found = query.matches_document(&first).unwrap();
+    assert_eq!(match_facts(&first, "1+20", &found), [vec!["20"]]);
+    let node = first.tree().node(found[0].captures[0].node_id).unwrap();
+    assert_eq!(node.byte_range(), 2..4);
+
+    let second = grammar::parse_document("1+21").unwrap();
+    assert_eq!(query.matches_document(&second), Ok(vec![]));
+    let other =
+        adze_example::object_like_contract::grammar::parse_document("{ answer: 42 }").unwrap();
+    assert!(matches!(
+        query.matches_document(&other),
+        Err(QuerySchemaError::LanguageMismatch { .. })
+    ));
+}
+
+#[test]
+fn test_document_query_validates_nested_fields_children_quantifiers_and_kinds() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let doc = grammar::parse_document("1+2").unwrap();
+    let error = |pattern| compile_query_for_document(pattern, &doc).unwrap_err();
+    let required = error("(Expr_Add left: (Expr)?)");
+    assert_eq!(
+        required.to_string(),
+        "Quantifier ? on Expr requires an optional child or field in Expr_Add"
+    );
+    assert_eq!(
+        error("(Expr_Add (Expr)*)").to_string(),
+        "Quantifier * on Expr requires a repeated child or field in Expr_Add"
+    );
+    assert!(matches!(error("(Expr_Add bogus: (Expr))"),
+        DocumentQueryError::Query(QueryError::InvalidField(field)) if field == "bogus"));
+    assert!(matches!(error("(Expr_Add left: (Expr_Add))"),
+        DocumentQueryError::Query(QueryError::InvalidChild { owner, child })
+        if owner == "Expr_Add" && child == "Expr_Add"));
+    assert!(matches!(
+        error("(Expr_Add (Expr_Add))"),
+        DocumentQueryError::Query(QueryError::InvalidChild { .. })
+    ));
+    assert!(matches!(
+        error("(Expr_Add left: (Expr)+)"),
+        DocumentQueryError::Query(QueryError::InvalidQuantifier {
+            quantifier: "+",
+            ..
+        })
+    ));
+    assert!(matches!(error("(Expr_Add left: (Expr bogus: (Expr)))"),
+        DocumentQueryError::Query(QueryError::InvalidField(field)) if field == "bogus"));
+    assert!(matches!(error("(UnknownKind)"),
+        DocumentQueryError::Query(QueryError::UndefinedNodeType(kind)) if kind == "UnknownKind"));
+}
+
+#[test]
+fn document_query_refuses_modifiers_that_cannot_be_represented() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let doc = grammar::parse_document("1+20").unwrap();
+    for (source, reason) in [
+        ("(Expr)* @expr", "root"),
+        ("(Expr)? @expr", "root"),
+        ("(Expr)+ @expr", "root"),
+        ("(Expr+) @expr", "root"),
+        ("(Expr_Add) @a @b", "capture"),
+        ("(Expr_Add (Expr @a) @b)", "capture"),
+        ("(Expr_Add (Expr)++ @a)", "quantifier"),
+        ("(Expr_Add (Expr)+* @a)", "quantifier"),
+        ("(Expr_Add (Expr+)*)", "quantifier"),
+    ] {
+        let error = compile_query_for_document(source, &doc).unwrap_err();
+        assert!(
+            matches!(error, DocumentQueryError::Query(QueryError::SyntaxError { ref message, .. })
+                if message.contains(reason)),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn document_query_literal_requires_a_terminal_even_when_text_matches() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let source = "1+20";
+    let doc = grammar::parse_document(source).unwrap();
+    let expression = doc.tree().root().child(0).unwrap();
+    assert!(!expression.is_terminal());
+    assert_eq!(expression.byte_range(), 0..4);
+
+    let root = compile_query_for_document(r#"(source_file "1+20") @root"#, &doc).unwrap();
+    assert!(root.matches_document(&doc).unwrap().is_empty());
+    let sum = compile_query_for_document(r#"(Expr_Add "+") @sum"#, &doc).unwrap();
+    let matches = sum.matches_document(&doc).unwrap();
+    assert_eq!(match_facts(&doc, source, &matches), [vec!["1+20"]]);
+}
+
+#[test]
+fn checked_document_query_refuses_a_names_only_reconstruction() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let doc = grammar::parse_document("1+20").unwrap();
+    let pattern = "(Expr_Add right: (Expr) @rhs)";
+    let names_only = query_grammar_for(&doc);
+    let legacy = adze::query::compile_query(pattern, &names_only).unwrap();
+    let unchecked = QueryMatcher::new(&legacy, doc.source_text(), &[]).matches_document(&doc);
+    assert_eq!(match_facts(&doc, "1+20", &unchecked), [vec!["20"]]);
+    assert!(matches!(
+        legacy.matches_document(&doc),
+        Err(QuerySchemaError::SchemaMismatch { .. })
+    ));
+
+    let checked = compile_query_for_document(pattern, &doc).unwrap();
+    assert_eq!(checked.matches_document(&doc).unwrap(), unchecked);
+}
+
+#[test]
+fn test_document_query_refuses_abi_only_language_without_schema() {
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+    let abi_only = adze::__private::parse_document("1+2", grammar::language, "abi only").unwrap();
+    assert!(
+        matches!(compile_query_for_document("(Expr @value)", &abi_only),
+        Err(DocumentQueryError::Schema(QuerySchemaError::SchemaUnavailable { language }))
+        if language == "abi only")
     );
 }

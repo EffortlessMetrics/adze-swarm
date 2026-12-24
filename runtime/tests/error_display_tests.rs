@@ -67,6 +67,30 @@ fn parse_error_source_span_is_one_indexed() {
 }
 
 #[test]
+fn source_position_only_starts_a_new_line_after_lf() {
+    use adze::errors::SourcePosition;
+
+    // Byte sources can contain invalid UTF-8. Preserve byte columns even
+    // at a CRLF midpoint and when the caller asks for a point past EOF.
+    let source = b"x\r\xff\r\ny\r";
+    for (offset, byte, line, column) in [
+        (0, 0, 1, 1),
+        (2, 2, 1, 3),
+        (3, 3, 1, 4),
+        (4, 4, 1, 5),
+        (5, 5, 2, 1),
+        (7, 7, 2, 3),
+        (usize::MAX, 7, 2, 3),
+    ] {
+        assert_eq!(
+            SourcePosition::from_byte_offset(source, offset),
+            SourcePosition { byte, line, column },
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
 fn parse_error_display_with_source_includes_line_column_and_excerpt() {
     let source = "let x\n  @bad";
     let err = ParseError {
@@ -139,6 +163,14 @@ fn check_source_excerpt(source: &str, span: std::ops::Range<usize>, expected: &s
         related_nodes: vec![],
     };
     let position = error.source_span(source.as_bytes()).start;
+    assert_eq!(
+        (position.line, position.column),
+        (
+            points.start.row as usize + 1,
+            points.start.column as usize + 1
+        ),
+        "typed and document positions for {source:?}, span {span:?}"
+    );
     let typed = error.display_with_source(source).to_string();
     assert!(
         typed.contains(&format!("at {position} (bytes {span:?})")),
@@ -155,7 +187,7 @@ fn check_source_excerpt(source: &str, span: std::ops::Range<usize>, expected: &s
     );
     for rendered in [typed, document] {
         assert!(
-            !rendered.contains(['\u{1b}', '\u{202e}', '\u{2067}']),
+            !rendered.contains(['\r', '\u{1b}', '\u{202e}', '\u{2067}']),
             "{rendered:?}"
         );
         assert_eq!(
@@ -194,6 +226,22 @@ fn source_excerpt_handles_line_breaks_and_imprecise_offsets() {
         ("a日?", 2..3, "a日?\n ^^"),
         ("a日?", std::ops::Range { start: 4, end: 0 }, "a日?\n   ^"),
         ("a日?", 100..200, "a日?\n    ^"),
+    ] {
+        check_source_excerpt(source, span, expected);
+    }
+}
+
+#[test]
+#[cfg(feature = "pure-rust")]
+fn source_excerpt_keeps_a_lone_carriage_return_visible_on_the_same_line() {
+    for (source, span, expected) in [
+        ("1+\r🍋", 3..7, "1+\\r🍋\n    ^^"),
+        ("x\r?", 1..2, "x\\r?\n ^^"),
+        ("x\r", 2..2, "x\\r\n   ^"),
+        ("x\r\t?", 3..4, "x\\r     ?\n        ^"),
+        ("λ\r!\r\nnext", 0..8, "λ\\r!\n^^^^"),
+        ("a\r\nb\r\r\nc", 5..6, "b\\r\n   ^"),
+        ("a\r\nb\r\r\nc", 6..6, "b\\r\n   ^"),
     ] {
         check_source_excerpt(source, span, expected);
     }

@@ -7,7 +7,6 @@ authors = ["Steven Zimmerman, CPA"]
 description = "Build-time code generation tool for Adze grammar definitions"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
-homepage = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze-tool"
 readme = "README.md"
 publish = true
@@ -32,7 +31,7 @@ strict_docs = [] # Enable strict documentation requirements
 serialization = ["adze-tablegen/serialization"] # Enable serialization support
 
 [dependencies]
-syn = { workspace = true }
+syn = { workspace = true, features = ["visit"] }
 syn-inline-mod = "0.6"
 serde = { workspace = true }
 serde_json = { workspace = true }
