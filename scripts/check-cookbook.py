@@ -53,6 +53,7 @@ MATRIX = [
     "test_fallible_transform_overflow_structured_error",
     "test_keyword_boundary_word_token_exact_values",
     "test_named_fields_precedence_levels_exact_shape",
+    "test_nullable_list_empty_and_missing_entries",
     "test_optional_fields_exact_values_and_overflow",
     "test_parse_and_document_when_clean_input_ast_agrees",
     "test_prec_right_power_exact_shape",

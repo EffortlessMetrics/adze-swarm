@@ -20,9 +20,11 @@ owned_seams = [
 ]
 shared_seams = [
     "tablegen/src/helpers.rs",
+    "scripts/check-cookbook.py",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     ".allow/spec-system/slices/adze-876-shared-minus-v1.toml",
+    ".allow/spec-system/slices/adze-882-executable-cookbook-v1.toml",
 ]
 forbidden_seams = ["glr-core", "runtime/src", "ir", "tablegen/src/abi.rs", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
 
