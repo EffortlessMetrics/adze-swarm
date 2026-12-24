@@ -22,18 +22,30 @@ fn expressions(c: &mut Criterion) {
         .join(" + ");
 
     let mut group = c.benchmark_group("runtime_expression");
-    for (name, input) in [
-        ("parse_simple_expr", "1 + 2 * 3"),
+    // Pin the workload independently of the parsed tree. A shorter valid
+    // expression must not silently replace the large or deeply nested case.
+    for (name, input, bytes, terminals) in [
+        ("parse_simple_expr", "1 + 2 * 3", 9, 5),
         (
             "parse_complex_expr",
             "1 + 2 * 3 + 4 * (5 + 6) * 7 + 8 * 9 + 10",
+            40,
+            21,
         ),
         (
             "parse_deeply_nested",
             "((((((((((1 + 2) * 3) + 4) * 5) + 6) * 7) + 8) * 9) + 10) * 11)",
+            63,
+            41,
         ),
-        ("parse_large_expr", &large),
+        ("parse_large_expr", &large, 523, 217),
     ] {
+        assert_eq!(input.len(), bytes, "input bytes for {name}");
+        assert_eq!(
+            fixture.tokens(input).len(),
+            terminals,
+            "terminals for {name}"
+        );
         fixture.check(input);
         group.bench_function(name, |b| b.iter(|| fixture.parse(black_box(input))));
     }
