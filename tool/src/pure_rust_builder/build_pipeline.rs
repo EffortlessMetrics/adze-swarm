@@ -36,7 +36,7 @@ impl BuildPipeline {
 
     pub(super) fn from_json(value: &serde_json::Value, options: BuildOptions) -> Result<Self> {
         let mut pipeline = Self::new(super::grammar_from_value(value)?, options)?;
-        pipeline.vectors = VectorOrigins::from_json(&pipeline.grammar, value)?;
+        pipeline.vectors = VectorOrigins::from_json(&mut pipeline.grammar, value)?;
         Ok(pipeline)
     }
 

@@ -148,8 +148,11 @@ Rust conversions. In that case the field targets the selected declaration's
 wrapper. Its child is the matched token. Both `parse` and `document.ast()`
 use the wrapper identity, so an overflow in a selected `u8` conversion
 remains an error even if a sibling's string conversion would succeed.
-A nonempty named list variant extracts the list from its generated container
-and projects the individual elements in source order.
+A named list variant extracts the list from its generated container
+and projects the individual elements in source order. For an empty list,
+the generator gives the selected optional helper a name tied to that
+declaration. The extractor can then select the correct variant without
+treating an unrelated empty branch as a list.
 
 Revision 5 applies to generated programs with a recorded vector declaration.
 The generator records the element field and item and delimiter identities

@@ -787,8 +787,9 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             && let Some(label) = named_label(field)
                         {
                             let carrier = format!("{expected_symbol}_{label}_vec_contents");
+                            let optional = format!("_adze_optional_{carrier}");
                             Some(quote! {
-                                if #kind == #carrier
+                                if (#kind == #carrier || (#kind == #optional && child_count == 0))
                                     && node.field_name() == ::core::option::Option::Some(#label) {
                                     return #extract_expr;
                                 }

@@ -167,6 +167,34 @@ pub mod list_or_number {
     }
 }
 
+#[adze::grammar("empty_list_variant")]
+pub mod empty_list_variant {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::leaf(text = "[")]
+        pub open: (),
+        pub contents: Choice,
+        #[adze::leaf(text = "]")]
+        pub close: (),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Choice {
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = r"\d+", try_transform = |text| text.parse::<u8>())]
+            number: u8,
+        },
+        Words {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |text| text.to_owned())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            values: Vec<String>,
+        },
+    }
+}
+
 // The annotated modules above consume the unchanged public build outputs.
 mod same_named_leaves_controlled {
     include!(concat!(
@@ -271,6 +299,32 @@ mod tests {
         let selected = list_or_number::Choice::Number { number: 27 };
         assert_eq!(list_or_number::parse("27").unwrap(), selected);
         assert_eq!(doc.ast::<list_or_number::Choice>().unwrap(), selected);
+    }
+
+    #[test]
+    fn test_empty_vector_selects_its_own_variant_inside_a_row() {
+        use empty_list_variant::{Choice, Row};
+        for (source, values, expected) in [
+            ("[]", vec![], Choice::Words { values: vec![] }),
+            (
+                "[a,b]",
+                vec!["a", "b"],
+                Choice::Words {
+                    values: vec!["a".into(), "b".into()],
+                },
+            ),
+            ("[34]", vec!["34"], Choice::Number { number: 34 }),
+        ] {
+            let doc = empty_list_variant::parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+            assert_eq!(selected_values(&doc, "value"), values);
+            assert_eq!(
+                empty_list_variant::parse(source).unwrap().contents,
+                expected
+            );
+            assert_eq!(doc.ast::<Row>().unwrap().contents, expected);
+        }
+        assert!(empty_list_variant::parse("[,]").is_err());
     }
 
     #[test]
