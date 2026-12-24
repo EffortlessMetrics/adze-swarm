@@ -934,7 +934,8 @@ fn test_job_member_wait_requires_signaled_descendants() {
         assert!(Instant::now() < deadline, "bootstrap did not exit");
         std::thread::yield_now();
     }
-    assert_eq!(child.accounting().unwrap().ActiveProcesses, 2);
+    let before_exit = child.accounting().unwrap();
+    assert_eq!(before_exit.ActiveProcesses, 2);
     let live = child.retain_members(deadline).unwrap();
     assert_eq!(
         live.wait_for_exit(Instant::now()).unwrap_err().kind(),
@@ -951,6 +952,65 @@ fn test_job_member_wait_requires_signaled_descendants() {
         );
     }
     assert_eq!(child.accounting().unwrap().TotalProcesses, total);
+
+    // Reproduce a process exiting between the initial accounting query
+    // and the complete list query. Both real handles were signaled above.
+    while child.accounting().unwrap().ActiveProcesses != 0 {
+        assert!(Instant::now() < deadline, "job did not become empty");
+        std::thread::yield_now();
+    }
+    let empty = child.retain_members_after(before_exit, deadline).unwrap();
+    assert_eq!(empty.wait_for_exit(deadline).unwrap(), total);
+}
+
+#[test]
+fn test_job_list_retains_the_survivor_after_a_natural_exit() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.pid");
+    let second = directory.path().join("second.pid");
+    let mut request = request(&["releasing-pair"]);
+    request
+        .args
+        .extend([first.as_os_str().to_owned(), second.as_os_str().to_owned()]);
+    let mut child = OwnedChild::spawn(&adze(), &request.encode().unwrap(), || Ok(())).unwrap();
+    let exiting = opened_process(wait_pid(&first)).unwrap();
+    let survivor = opened_process(wait_pid(&second)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.status().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "bootstrap did not exit");
+        std::thread::yield_now();
+    }
+    let before = child.accounting().unwrap();
+    assert_eq!(before.ActiveProcesses, 2);
+
+    // A normal exit in the gap between the two Win32 queries leaves one
+    // valid PID in a two-slot buffer. Release our first process reference.
+    std::fs::remove_file(&first).unwrap();
+    // SAFETY: we hold the first descendant's synchronization handle.
+    assert_eq!(
+        unsafe { WaitForSingleObject(exiting.as_raw_handle(), 5000) },
+        WAIT_OBJECT_0
+    );
+    drop(exiting);
+    while child.accounting().unwrap().ActiveProcesses != 1 {
+        assert!(Instant::now() < deadline, "expected one live member");
+        std::thread::yield_now();
+    }
+    let live = child.retain_members_after(before, deadline).unwrap();
+    assert_eq!(
+        live.wait_for_exit(Instant::now()).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    let members = child.retain_members_after(before, deadline).unwrap();
+    child.terminate().unwrap();
+    let total = members.wait_for_exit(deadline).unwrap();
+    assert_eq!(total, before.TotalProcesses);
+    // SAFETY: the second retained handle is independent of the job receipt.
+    assert_eq!(
+        unsafe { WaitForSingleObject(survivor.as_raw_handle(), 0) },
+        WAIT_OBJECT_0
+    );
 }
 
 /// #1066: a successful capture requires both signaled descendant handles

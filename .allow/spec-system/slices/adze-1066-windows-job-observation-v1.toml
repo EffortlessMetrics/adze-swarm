@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.1066.windows-job-observation.v1"
+generation = 1
+source_issue = "issue:1066"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "When processes exit between Windows job queries, require a complete shorter list, a second matching active count, an unchanged lifetime assignment count and the original cleanup deadline. Continue to check every retained member and require final empty accounting before accepting output."
+non_goals = ["No change to process rights, job limits, signals, time or output budgets, supported platforms, public formats, CI selection or release qualification."]
+return_conditions = ["Recheck cancellation, enumeration, zero-budget refusal, signaled process handles and empty job accounting on native Windows after changing process ownership or the observation order."]
+owned_seams = [
+    "cli/src/runner_job_snapshot.rs",
+    "cli/src/runner_windows_handles.rs",
+    "cli/tests/fixtures/windows_runner_fixture.rs",
+    "cli/tests/runner_custody_contract.rs",
+    "cli/tests/runner_windows_process_contract.rs",
+]
+shared_seams = ["cli/README.md"]
+forbidden_seams = ["cli/src/runner_windows.rs", "cli/src/runner_warden.rs", "runtime", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

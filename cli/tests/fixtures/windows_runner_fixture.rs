@@ -573,6 +573,11 @@ fn run(args: &[OsString], in_job: bool) -> Result<u32> {
             descendant(Path::new(&args[2]), "closed")?;
             Ok(0)
         }
+        "releasing-pair" => {
+            descendant(Path::new(&args[1]), "release-on-remove")?;
+            descendant(Path::new(&args[2]), "closed")?;
+            Ok(0)
+        }
         "descendant" => {
             descendant(Path::new(&args[1]), args[2].to_str().unwrap())?;
             if args[3] != "0" {
