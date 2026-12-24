@@ -9,6 +9,8 @@ imported!(pattern_choice, "imported_pattern_choice.rs");
 imported!(pattern_sequence, "imported_pattern_sequence.rs");
 imported!(literal_choice, "imported_literal_choice.rs");
 imported!(literal_sequence, "imported_literal_sequence.rs");
+imported!(same_name_choice, "imported_same_name_choice.rs");
+imported!(same_name_sequence, "imported_same_name_sequence.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +58,37 @@ mod tests {
         assert_eq!(child.byte_range(), 0..1);
         assert_ne!(child.grammar_id().0, binding);
         assert_ne!(child.grammar_id().0, wrapper);
+    }
+    #[test]
+    fn test_imported_literal_named_like_its_rule_preserves_the_choice() {
+        use super::same_name_choice as language;
+        assert_leaf(
+            &language::parse_document("leaf").unwrap(),
+            "leaf",
+            language::BINDING,
+            language::WRAPPER,
+            language::START,
+        );
+        assert_other_choice(
+            &language::parse_document("!").unwrap(),
+            language::BINDING,
+            language::WRAPPER,
+            language::START,
+        );
+    }
+    #[test]
+    fn test_imported_literal_named_like_its_rule_rejects_an_invalid_suffix() {
+        use super::same_name_sequence as language;
+        let bad = language::parse_document("leafλ").unwrap();
+        assert_ne!(bad.outcome(), ParseOutcome::Complete);
+        assert_eq!(bad.diagnostics()[0].byte_span(), 4..6);
+        assert_leaf(
+            &language::parse_document("leaf").unwrap(),
+            "leaf",
+            language::BINDING,
+            language::WRAPPER,
+            language::START,
+        );
     }
     #[test]
     fn test_imported_pattern_choice_preserves_direct_actual_token() {

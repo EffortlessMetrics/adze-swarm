@@ -3,14 +3,18 @@ use serde_json::json;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo::rustc-cfg=adze_unsafe_attrs");
-    for (literal, leaf, text) in [
-        (false, json!({"type":"PATTERN","value":"[a-z]+"}), "word"),
-        (true, json!({"type":"STRING","value":"q"}), "q"),
+    for (kind, leaf, text) in [
+        (
+            "pattern",
+            json!({"type":"PATTERN","value":"[a-z]+"}),
+            "word",
+        ),
+        ("literal", json!({"type":"STRING","value":"q"}), "q"),
+        ("same_name", json!({"type":"STRING","value":"leaf"}), "leaf"),
     ] {
         for choice in [false, true] {
             let name = format!(
-                "imported_{}_{}",
-                if literal { "literal" } else { "pattern" },
+                "imported_{kind}_{}",
                 if choice { "choice" } else { "sequence" }
             );
             let reference = json!({"type":"SYMBOL","name":"leaf"});
@@ -26,6 +30,9 @@ fn main() {
             let start = grammar.explicit_start_symbol().unwrap();
             let wrapper = grammar.find_symbol_by_name("leaf").unwrap();
             let binding = grammar.wrapper_token_for(wrapper).unwrap();
+            assert_ne!(binding, wrapper);
+            assert!(!grammar.tokens.contains_key(&wrapper));
+            assert!(grammar.rules.contains_key(&wrapper));
             let result =
                 adze_tool::build_parser(grammar, adze_tool::BuildOptions::default()).unwrap();
             let code = format!(

@@ -47,7 +47,7 @@ serde_json = "1.0"
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 11), (Some("glr"), 15)] {
+    for (features, expected_count) in [(None, 13), (Some("glr"), 17)] {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
             .args(["test", "--offline", "--manifest-path"])
@@ -66,10 +66,28 @@ serde_json = "1.0"
             path.display(),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(
-            stdout.contains(&format!("{expected_count} passed; 0 failed; 0 ignored")),
+        let summary = format!(
+            "test result: ok. {expected_count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+        );
+        assert_eq!(
+            stdout
+                .lines()
+                .filter(|line| line.starts_with(&summary))
+                .count(),
+            1,
             "all generated native identity controls must execute: {stdout}"
         );
+        for name in [
+            "test_imported_literal_named_like_its_rule_preserves_the_choice",
+            "test_imported_literal_named_like_its_rule_rejects_an_invalid_suffix",
+        ] {
+            let expected = format!("test tests::{name} ... ok");
+            assert_eq!(
+                stdout.lines().filter(|line| *line == expected).count(),
+                1,
+                "{stdout}"
+            );
+        }
         println!("features={features:?}\n{stdout}");
     }
     std::fs::remove_dir_all(path).unwrap();

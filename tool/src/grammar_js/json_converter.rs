@@ -8,7 +8,11 @@ use crate::grammar_js::infer_imported_compiler_identity;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-/// Convert Tree-sitter JSON format to GrammarJs
+/// Convert Tree-sitter JSON format to GrammarJs.
+///
+/// Declare each external as an object with a nonempty `name` and optional
+/// `"type": "SYMBOL"`. Ordinals follow the array order. A malformed row
+/// returns its index so the caller can fix it without shifting the others.
 pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     let obj = value
         .as_object()
@@ -68,24 +72,25 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
         }
     }
 
-    // Parse externals
-    if let Some(externals) = obj.get("externals")
-        && let Some(externals_arr) = externals.as_array()
-    {
-        for (i, external) in externals_arr.iter().enumerate() {
-            if let Some(external_obj) = external.as_object() {
-                if let Some(name) = external_obj.get("name").and_then(|v| v.as_str()) {
-                    grammar_js.externals.push(ExternalToken {
-                        name: name.to_string(),
-                        symbol: format!("external_{}", i),
-                    });
-                }
-            } else if let Some(name) = external.get("name").and_then(|v| v.as_str()) {
-                grammar_js.externals.push(ExternalToken {
-                    name: name.to_string(),
-                    symbol: format!("external_{}", i),
-                });
-            }
+    // One external occupies one scanner ordinal. Skipping a malformed row
+    // would silently bind every following ordinal to the wrong declaration.
+    if let Some(externals) = obj.get("externals") {
+        let rows = externals
+            .as_array()
+            .context("externals must be an array of named symbols")?;
+        for (i, external) in rows.iter().enumerate() {
+            let name = external
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .filter(|_| external.get("type").is_none_or(|kind| kind == "SYMBOL"))
+                .with_context(|| {
+                    format!("externals[{i}] must be a SYMBOL object with a nonempty name")
+                })?;
+            grammar_js.externals.push(ExternalToken {
+                name: name.to_string(),
+                symbol: format!("external_{i}"),
+            });
         }
     }
 

@@ -1,6 +1,5 @@
 use super::GrammarJsConverter;
 use super::JsRule;
-use crate::grammar_js::helpers::hidden_pattern_token_name;
 use adze_ir::{
     Associativity, Grammar, PrecedenceKind, Symbol, SymbolId, TOKEN_WRAPPER_PRIORITY, TokenPattern,
 };
@@ -83,9 +82,7 @@ impl GrammarJsConverter {
         lhs: SymbolId,
         value: &str,
     ) -> Result<()> {
-        let token_id =
-            self.get_or_create_token(grammar, value, TokenPattern::String(value.to_string()))?;
-        self.token_symbols.insert(lhs, token_id);
+        let token_id = self.bind_token(grammar, lhs, TokenPattern::String(value.to_string()))?;
         self.add_rule(grammar, lhs, vec![Symbol::Terminal(token_id)], None, None);
         Ok(())
     }
@@ -96,24 +93,7 @@ impl GrammarJsConverter {
         lhs: SymbolId,
         value: &str,
     ) -> Result<()> {
-        // Keep a dedicated token SymbolId so the owning rule stays a non-terminal
-        // wrapper. Registry keys are rule-scoped so equal regex text keeps distinct
-        // identities, while ABI/diagnostic names stay pattern-shaped.
-        let rule_name = self
-            .symbol_names
-            .iter()
-            .find(|(_, id)| **id == lhs)
-            .map(|(name, _)| name.as_str())
-            .unwrap_or("pattern");
-        let token_name = hidden_pattern_token_name(value);
-        let registry_key = format!("__pattern::{rule_name}");
-        let token_id = self.get_or_create_token_named(
-            grammar,
-            &registry_key,
-            &token_name,
-            TokenPattern::Regex(value.to_string()),
-        )?;
-        self.token_symbols.insert(lhs, token_id);
+        let token_id = self.bind_token(grammar, lhs, TokenPattern::Regex(value.to_string()))?;
         self.add_rule(grammar, lhs, vec![Symbol::Terminal(token_id)], None, None);
         Ok(())
     }

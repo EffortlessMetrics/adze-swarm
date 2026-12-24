@@ -52,7 +52,11 @@ type RhsAndFields = (Vec<Symbol>, Vec<(FieldId, usize)>);
 /// Converts a Grammar.js structure to Adze IR
 pub struct GrammarJsConverter {
     grammar_js: GrammarJs,
+    // Only user-declared rules and external symbols are referenceable by
+    // name. A token spelling must never replace a declaration in this map.
     symbol_names: OrderedMap<String, SymbolId>,
+    literal_tokens: HashMap<String, SymbolId>,
+    whitespace_token: Option<SymbolId>,
     token_symbols: HashMap<SymbolId, SymbolId>, // Maps token-backed rule symbols to their token IDs
     next_symbol_id: usize,
     next_production_id: usize,
@@ -67,6 +71,8 @@ impl GrammarJsConverter {
         Self {
             grammar_js,
             symbol_names: OrderedMap::new(),
+            literal_tokens: HashMap::new(),
+            whitespace_token: None,
             token_symbols: HashMap::new(),
             next_symbol_id: 1, // Start at 1 to reserve SymbolId(0) for EOF
             next_production_id: 0,
@@ -336,6 +342,7 @@ impl GrammarJsConverter {
                 .symbol_names
                 .get(start_name)
                 .copied()
+                .filter(|id| grammar.rules.contains_key(id))
                 .with_context(|| {
                     format!(
                         "explicit start_symbol '{start_name}' does not reference an existing rule"
@@ -362,6 +369,7 @@ impl GrammarJsConverter {
                 .symbol_names
                 .get(wrapper_name)
                 .copied()
+                .filter(|id| grammar.rules.contains_key(id))
                 .with_context(|| {
                     format!(
                         "wrapper_token_relations wrapper '{wrapper_name}' does not reference an existing rule"
@@ -384,9 +392,7 @@ impl GrammarJsConverter {
     }
 
     fn resolve_token_symbol(&self, grammar: &Grammar, token_key: &str) -> Option<SymbolId> {
-        if let Some(&symbol_id) = self.symbol_names.get(token_key)
-            && grammar.tokens.contains_key(&symbol_id)
-        {
+        if let Some(&symbol_id) = self.literal_tokens.get(token_key) {
             return Some(symbol_id);
         }
 
@@ -416,13 +422,6 @@ impl GrammarJsConverter {
             grammar.rule_names.insert(symbol_id, rule_name.clone());
         }
 
-        // Add common terminal tokens
-        // NOTE: Commented out because these default tokens interfere with custom patterns
-        // and cause incorrect lexer generation
-        // self.add_terminal_token(grammar, "_STRING", r#""[^"]*""#)?;
-        // self.add_terminal_token(grammar, "_NUMBER", r"-?\d+(\.\d+)?")?;
-        // self.add_terminal_token(grammar, "_IDENTIFIER", r"[a-zA-Z_]\w*")?;
-
         // Add whitespace token if in extras. A bare \s extra is the
         // tree-sitter spelling for whitespace; \s+ is its quantified form.
         // \s* is nullable and must stay on the admission path, not here.
@@ -435,7 +434,16 @@ impl GrammarJsConverter {
         });
 
         if has_whitespace {
-            self.add_terminal_token(grammar, "_WHITESPACE", r"\s+")?;
+            let id = self.alloc_symbol_id();
+            grammar.tokens.insert(
+                id,
+                Token {
+                    name: "_WHITESPACE".into(),
+                    pattern: TokenPattern::Regex(r"\s+".into()),
+                    fragile: false,
+                },
+            );
+            self.whitespace_token = Some(id);
         }
 
         // Add external symbols
@@ -446,30 +454,13 @@ impl GrammarJsConverter {
             .map(|e| e.name.clone())
             .collect();
         for external_name in &external_names {
+            anyhow::ensure!(
+                !self.symbol_names.contains_key(external_name),
+                "external symbol '{external_name}' conflicts with an existing declaration"
+            );
             let symbol_id = self.alloc_symbol_id();
             self.symbol_names.insert(external_name.clone(), symbol_id);
         }
-
-        Ok(())
-    }
-
-    fn add_terminal_token(
-        &mut self,
-        grammar: &mut Grammar,
-        name: &str,
-        pattern: &str,
-    ) -> Result<()> {
-        let symbol_id = self.alloc_symbol_id();
-        self.symbol_names.insert(name.to_string(), symbol_id);
-
-        grammar.tokens.insert(
-            symbol_id,
-            Token {
-                name: name.to_string(),
-                pattern: TokenPattern::Regex(pattern.to_string()),
-                fragile: false,
-            },
-        );
 
         Ok(())
     }
@@ -634,7 +625,7 @@ impl GrammarJsConverter {
                 // Special handling for whitespace patterns
                 if matches!(value.as_str(), r"\s" | r"\s+") {
                     // Look for the whitespace token we added
-                    if let Some(&id) = self.symbol_names.get("_WHITESPACE") {
+                    if let Some(id) = self.whitespace_token {
                         eprintln!("    Found whitespace token with id {:?}", id);
                         return Some(id);
                     }
@@ -667,7 +658,7 @@ impl GrammarJsConverter {
                 let &id = self.symbol_names.get(name).with_context(|| {
                     format!("Symbol '{name}' referenced but not found in grammar rules")
                 })?;
-                if let Some(token_id) = self.token_for_wrapped_rule(grammar, id, name) {
+                if let Some(token_id) = self.token_for_wrapped_rule(grammar, id, name)? {
                     Ok(Symbol::Terminal(token_id))
                 } else {
                     Ok(Symbol::NonTerminal(id))
@@ -800,42 +791,26 @@ impl GrammarJsConverter {
         grammar: &mut Grammar,
         id: SymbolId,
         name: &str,
-    ) -> Option<SymbolId> {
+    ) -> Result<Option<SymbolId>> {
         if let Some(&token_id) = self.token_symbols.get(&id) {
-            return Some(token_id);
+            return Ok(Some(token_id));
         }
 
         // A FIELD or sequence may reference a token before its declaration.
-        // Resolve the backing token exactly once. The normal rule visit still
-        // applies lexical priority and immediacy and emits the production.
-        let mut rule = self.grammar_js.rules.get(name)?.clone();
-        while let JsRule::Token { content } | JsRule::ImmediateToken { content } = rule {
-            rule = *content;
-        }
-        let token_id = match rule {
-            JsRule::String { value } => self
-                .get_or_create_token(grammar, &value, TokenPattern::String(value.clone()))
-                .ok()?,
-            JsRule::Pattern { value } => {
-                let token_name = hidden_pattern_token_name(&value);
-                // A reference may precede conversion of its leaf rule. Use
-                // exactly that rule constructor's scoped allocation key, so
-                // later conversion cannot replace the binding with a fresh ID.
-                let registry_key = format!("__pattern::{name}");
-                self.get_or_create_token_named(
-                    grammar,
-                    &registry_key,
-                    &token_name,
-                    TokenPattern::Regex(value.clone()),
-                )
-                .ok()?
-            }
-            _ => return None,
+        // The normal visit still emits the rule and applies any token flags.
+        let Some(mut rule) = self.grammar_js.rules.get(name) else {
+            return Ok(None);
         };
-        self.token_symbols.insert(id, token_id);
-        Some(token_id)
+        while let JsRule::Token { content } | JsRule::ImmediateToken { content } = rule {
+            rule = content;
+        }
+        let pattern = match rule {
+            JsRule::String { value } => TokenPattern::String(value.clone()),
+            JsRule::Pattern { value } => TokenPattern::Regex(value.clone()),
+            _ => return Ok(None),
+        };
+        self.bind_token(grammar, id, pattern).map(Some)
     }
-
     fn add_rule(
         &mut self,
         grammar: &mut Grammar,
@@ -922,45 +897,44 @@ impl GrammarJsConverter {
         field_id
     }
 
-    fn get_or_create_token(
+    /// Share a literal between wrappers but keep equal regex declarations
+    /// distinct. A forward reference and the rule visit use the same owner ID.
+    fn bind_token(
         &mut self,
         grammar: &mut Grammar,
-        name: &str,
+        wrapper: SymbolId,
         pattern: TokenPattern,
     ) -> Result<SymbolId> {
-        self.get_or_create_token_named(grammar, name, name, pattern)
-    }
-
-    fn get_or_create_token_named(
-        &mut self,
-        grammar: &mut Grammar,
-        registry_key: &str,
-        token_name: &str,
-        pattern: TokenPattern,
-    ) -> Result<SymbolId> {
-        validate_token_pattern(token_name, &pattern)
-            .with_context(|| format!("invalid lexical pattern for token '{token_name}'"))?;
-
-        // Reuse only an existing token. Never promote a rule/non-terminal SymbolId
-        // into a token — that collapses identities and can erase GLR conflicts.
-        if let Some(&symbol_id) = self.symbol_names.get(registry_key)
-            && grammar.tokens.contains_key(&symbol_id)
-        {
-            return Ok(symbol_id);
+        if let Some(&token) = self.token_symbols.get(&wrapper) {
+            return Ok(token);
         }
-
-        let symbol_id = self.alloc_symbol_id();
-        self.symbol_names
-            .insert(registry_key.to_string(), symbol_id);
-
-        let token = Token {
-            name: token_name.to_string(),
-            pattern,
-            fragile: false,
+        let name = match &pattern {
+            TokenPattern::String(value) => {
+                if let Some(&token) = self.literal_tokens.get(value) {
+                    self.token_symbols.insert(wrapper, token);
+                    return Ok(token);
+                }
+                value.clone()
+            }
+            TokenPattern::Regex(value) => hidden_pattern_token_name(value),
         };
-        grammar.tokens.insert(symbol_id, token);
+        validate_token_pattern(&name, &pattern)
+            .with_context(|| format!("invalid lexical pattern for token '{name}'"))?;
 
-        Ok(symbol_id)
+        let id = self.alloc_symbol_id();
+        if let TokenPattern::String(value) = &pattern {
+            self.literal_tokens.insert(value.clone(), id);
+        }
+        grammar.tokens.insert(
+            id,
+            Token {
+                name,
+                pattern,
+                fragile: false,
+            },
+        );
+        self.token_symbols.insert(wrapper, id);
+        Ok(id)
     }
 }
 

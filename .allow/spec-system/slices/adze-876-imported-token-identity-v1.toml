@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.876.imported-token-identity.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#lexical-wrapper-identity"
+change_class = "behavior_change"
+claim_boundary = "Keep imported rule declarations, literal spellings, wrapper identities, external declarations and the synthetic whitespace token distinct. Resolve declared analysis and document starts against rules. Exercise generated literal choice and sequence consumers."
+non_goals = ["No change to lexical priority, scanner callbacks, table ABI, grammar syntax or support tiers."]
+return_conditions = ["Recheck same-spelling and equal-pattern declarations in both visit orders when changing grammar import, symbol lookup or compiler identity."]
+owned_seams = [
+    "tool/src/grammar_js/json_converter.rs",
+    "tool/src/grammar_js/converter/rule_body.rs",
+    "tool/tests/compiler_identity_import_v1.rs",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+    "tool/tests/native_start_identity.rs",
+]
+shared_seams = ["tool/src/grammar_js/converter.rs"]
+forbidden_seams = ["runtime/src", "macro/src", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#lexical-wrapper-identity"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#declared-start-identity"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
