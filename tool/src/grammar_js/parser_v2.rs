@@ -105,6 +105,16 @@ fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
     Ok(found)
 }
 
+// Keep declarations, lexical references and external scanner ordinals in
+// the same identifier domain, including '$' and combining marks.
+const IDENTIFIER: &str = r"[_\p{XID_Start}$][\p{XID_Continue}$\u{200C}\u{200D}]*";
+
+fn reference_matcher() -> Result<&'static Regex> {
+    static SYMBOL: std::sync::LazyLock<Result<Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| Regex::new(&format!(r"^\$\.({IDENTIFIER})$")));
+    SYMBOL.as_ref().context("Compiling symbol matcher")
+}
+
 pub(super) fn rules(
     content: &str,
     parse: impl Fn(&str) -> Result<Rule>,
@@ -120,7 +130,7 @@ pub(super) fn rules(
     if members.len() + 1 != inner.len() {
         bail!("Unexpected text after the rules object");
     }
-    let declaration = Regex::new(r"^(\w+)\s*:\s*\$\s*=>\s*")?;
+    let declaration = Regex::new(&format!(r"^({IDENTIFIER})\s*:\s*\$\s*=>\s*"))?;
     while !members.trim_start().is_empty() {
         let (entry, rest) = next_entry(members)?;
         members = rest;
@@ -150,7 +160,7 @@ pub(super) fn externals(body: &str) -> Result<Vec<ExternalToken>> {
         .and_then(|s| s.strip_prefix('['))
         .and_then(|s| s.strip_suffix(']'))
         .context("externals must be a $ => [...] declaration")?;
-    let reference = Regex::new(r"^\$\.([_\p{XID_Start}$][\p{XID_Continue}$]*)$")?;
+    let reference = reference_matcher()?;
     // The file builder has also supported quoted and token('name') rows.
     // Only complete literals are declarations. Never turn arbitrary JS
     // expressions or missing elements into external names.
@@ -210,13 +220,9 @@ struct ImprovedGrammarJsParser<'a> {
 
 impl<'a> ImprovedGrammarJsParser<'a> {
     fn new(content: &'a str) -> Result<Self> {
-        // Use the same Unicode word characters as declarations, including
-        // combining marks in decomposed spellings. Share across nested calls.
-        static SYMBOL: std::sync::LazyLock<Result<Regex, regex::Error>> =
-            std::sync::LazyLock::new(|| Regex::new(r"^\$\.(\w+)$"));
         Ok(Self {
             content,
-            symbol: SYMBOL.as_ref().context("Compiling symbol matcher")?,
+            symbol: reference_matcher()?,
             helpers: 0,
             list_items: 0,
         })

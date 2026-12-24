@@ -785,6 +785,28 @@ fn test_grammar_js_leaf_declarations_cannot_hide_trailing_syntax() {
 }
 
 #[test]
+fn test_external_reference_uses_the_declared_identifier_spelling() {
+    for name in ["scan$", "$event", "π", "cafe\u{301}"] {
+        let source = format!(
+            "module.exports = grammar({{name:'ref',externals:$=>[$.{name}],rules:{{root:$=>$.{name}}}}});"
+        );
+        for result in [
+            GrammarJsParserV3::new(source.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source),
+        ] {
+            let parsed = result.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(parsed.externals.len(), 1);
+            assert_eq!(parsed.externals[0].name, name);
+            assert!(
+                matches!(&parsed.rules["root"], adze_tool::grammar_js::Rule::Symbol {name: reference} if reference == name)
+            );
+            let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+            assert_eq!(grammar.externals[0].name, name);
+        }
+    }
+}
+
+#[test]
 fn test_file_builder_declines_dropped_external_rows_before_writing() {
     use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
     use std::fs;
