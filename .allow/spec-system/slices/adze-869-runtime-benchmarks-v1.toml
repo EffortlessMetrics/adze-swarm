@@ -1,0 +1,41 @@
+schema_version = "2.0"
+id = "adze.slice.869.runtime-benchmarks.v1"
+generation = 1
+source_issue = "issue:869"
+design_reference = "ADZE-SPEC-0009#current-attempt-edit-status"
+change_class = "behavior_change"
+claim_boundary = "Exercise real token edits, explicit fallbacks and a document parse in packaged runtime benchmark targets. Fail the manual smoke check on missing cases or incorrect fixtures."
+non_goals = ["No product engine or dependency changes, stable performance claims, machine baseline, CI expansion or support promotion."]
+return_conditions = ["Recheck the runtime target and case counts, packaged features, edit metadata and fixture oracles when the API, Criterion or bench inventory changes."]
+owned_seams = [
+    "runtime/benches",
+    "scripts/run-benchmarks.sh",
+    "scripts/test_run_benchmarks.py",
+    "docs/status/PERFORMANCE.md",
+]
+shared_seams = ["runtime/Cargo.toml"]
+forbidden_seams = [
+    "Cargo.lock",
+    "runtime/src",
+    "benchmarks",
+    ".github/workflows",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0009#current-attempt-edit-status"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

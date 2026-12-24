@@ -1,30 +1,110 @@
 # Performance Guide
 
-This guide covers parse performance characteristics, optimization strategies,
-benchmarking, and known limitations of adze's parsing infrastructure.
+Start with the operation your users wait for. A grammar rebuild, a typed
+parse and a query on an existing document have different costs. Use the
+same input and check the result before comparing times.
 
-## Parse Performance Characteristics
+| Question | Where to start |
+| --- | --- |
+| How long does the generated parser take? | [Run the generated arithmetic fixtures](../how-to/optimize-performance.md#benchmarking). |
+| What do extraction and projection cost? | [Compare the four parser operations](../how-to/optimize-performance.md#benchmarking) and the [bounded extraction experiment](#cost-of-bounded-typed-extraction). |
+| How long does a grammar edit take to rebuild? | [Measure a grammar edit](../how-to/optimize-performance.md#measure-a-grammar-edit). |
+| Does a runtime benchmark still exercise a valid input? | [Run the runtime smoke check](#running-benchmarks). |
+| Can I compare two product runs? | [Record the runner, fixtures and results twice](../perf/baselines.md#measure-twice). |
 
-### Time Complexity by Grammar Type
+## Running Benchmarks
 
-| Grammar Type | Complexity | Typical Latency | Notes |
-|---|---|---|---|
-| Deterministic LR(1) | O(n) | ~46 µs for 50-op expressions | No conflicts; single parse path |
-| GLR with few conflicts | O(n) amortized | ~224 µs for 200-op expressions | Fork/merge overhead is constant per conflict site |
-| GLR with pervasive ambiguity | O(n³) worst case | Varies widely | Every token triggers forking; avoid if possible |
+From the workspace root, start with the short check. It builds the optimized
+benchmarks and exercises each [Criterion](https://bheisler.github.io/criterion.rs/book/)
+case once. The first build can take several minutes.
 
-The arithmetic grammar benchmarks illustrate typical scaling in this repository's
-fixture-driven parser benches (not a cross-machine SLA):
+```bash
+./scripts/run-benchmarks.sh --test
+```
 
-- **Small** (~100 LOC, ~88 expressions): 10–100 µs
-- **Medium** (~2,000 LOC, ~1,914 expressions): 200 µs – 2 ms
-- **Large** (~10,000 LOC, ~9,606 expressions): 1–10 ms
+Expect 59 named successes across nine runtime targets. The script requires
+every case to run exactly once in the correct target. It rejects a missing,
+renamed or duplicate case even when the total stays the same. This run
+checks correctness and coverage only.
 
-These ranges come from `benchmarks/benches/glr_performance_real.rs` using valid
-arithmetic expression fixtures on a developer machine. Treat them as directional
-unless you reproduce them locally with the commands in this document.
+Use `--no-run` to compile the targets, or run the script without arguments
+to collect timing distributions for the runtime. For one target, use Cargo
+directly. These examples run the same edit workloads in two modes.
 
-### Cost of bounded typed extraction
+```bash
+# One iteration per case with fixture checks
+cargo bench --locked -p adze --features unstable-benches --bench incremental_simple -- --test
+
+# Warmup, sampling and analysis
+cargo bench --locked -p adze --features unstable-benches --bench incremental_simple
+```
+
+The `adze` package has four default benchmarks. Five more require
+`unstable-benches`. Keep the default `pure-rust` feature for the v4 and
+incremental cases. The runtime fixtures build their own grammars from IR
+and use the same dependencies as the packaged targets.
+
+### Benchmark inventory and credibility
+
+| Runtime target | Cases | What the timed operation includes |
+| --- | ---: | --- |
+| `simple_bench` | 7 | Lexer setup and tokenization of expressions, program fragments and long tokens. |
+| `glr_parser_bench` | 5 | Lexing and fixed-token GLR parsing through the selected tree. |
+| `pure_rust_bench` | 2 | Building an owned parse tree or a document using the v4 adapter. |
+| `runtime_parse_serialize_bench` | 7 | Parsing three sizes, two fixture-specific encoders, node counting and tree construction. |
+| `parser_benchmark` | 4 | Lexing and parsing arithmetic with explicit precedence levels, including nesting and a 100-term sum. |
+| `parser_bench` | 5 | Lexer setup and recovery, then separate parses of tokens prepared before timing. |
+| `incremental_simple` | 9 | Initial parses, same-width substitutions and deletions in contiguous letters. |
+| `incremental_parsing` | 11 | Initial parses and deletions from spaced letters, including edits at both ends. |
+| `incremental_benchmark` | 9 | Initial parses and replacing one number with a wider number at different positions in a sum. |
+
+These are adapter and component measurements. See the
+[generated parser inventory](../../benchmarks/README.md#inventory) for
+`adze-benchmarks` and [performance baselines](../perf/baselines.md)
+for the product workloads. `cargo xtask bench` selects
+`glr_performance_real`. The explicit `--workspace` mode of
+`scripts/run-benchmarks.sh` runs Cargo's workspace benchmarks with default
+features, including build and infrastructure workloads.
+
+A parser can branch during parsing and still return one tree. The GLR
+fixture checks five distinct complete alternatives for `1 + 2 + 3 + 4`.
+For the six-term mixed expression and the eight-term sum, it verifies the
+operators and term counts, a peak of at least five active stacks and one
+or more complete parses. The parser may compress stacks. These checks
+allow a single result and make no claim about exhaustive enumeration.
+
+### Incremental parsing (Experimental)
+
+Each timed edit starts with its own parser and old forest. The harness
+tokenizes the updated source before measurement, passes the actual edit to
+`parse_incremental` and checks the result against a fresh parse and the
+terminal stream. For example, deleting the middle letter of `a a a` leaves
+two spaces. The last letter now starts at byte 3.
+
+In `incremental_simple`, `replace_reuse` changes a letter without changing
+the token kinds or their byte spans. The fixed-token adapter can reuse the
+immutable forest. `delete_fallback` changes the layout and measures a full
+reparse. The fixtures check `last_parse_status()` before timing either path.
+Include the cost of lexing and editor updates separately when evaluating an
+application. The [document lifecycle](../how-to/incremental-parsing.md)
+remains experimental.
+
+### Interpreting results
+
+Criterion normally writes reports below `target/criterion`. A custom Cargo
+target directory changes the output location. Compare the same target and
+case under matching compiler, profile, features, hardware and input. The
+reported interval estimates uncertainty. A large p-value alone cannot show
+that two versions are equivalent.
+
+When adding a runtime case, use a distinct name, check the parsed value or
+terminal stream and fail on unexpected recovery. Register a new target with
+`harness = false` in [the runtime manifest](../../runtime/Cargo.toml). Update
+the expected names in [the smoke check](../../scripts/run-benchmarks.sh)
+and the counts in the table above together. Run the smoke check before
+recording timings.
+
+## Cost of bounded typed extraction
 
 For a deeply nested expression, the parser can finish before it is safe to
 build a recursive Rust value. Generated extraction uses an explicit stack
@@ -64,313 +144,3 @@ and the complete typed parse took about 4% longer. The machine was
 shared and a separate nine-pair run showed smaller differences. Treat
 these results as a local tradeoff estimate. Fixed-runner release
 measurements have their own candidate, compiler and receipt requirements.
-
-### Memory Usage Patterns
-
-- **Parse tables** are generated at build time and embedded as static data. Table
-  size scales with the number of states × symbols in the grammar. The Python grammar
-  (273 symbols, 57 fields) produces tables that fit comfortably in L2 cache.
-- **Parse trees** use arena-style allocation. Node count and tree depth are the
-  primary drivers of runtime memory. Enable arena allocators for parsing-heavy
-  workloads:
-  ```toml
-  [dependencies]
-  adze = { version = "0.8", features = ["glr"] }
-  ```
-- **GLR forests** maintain multiple parse paths simultaneously. Each fork doubles
-  the working set until paths merge or are pruned.
-
-### Impact of Grammar Size on Parse Time
-
-Grammar size affects two separate phases:
-
-1. **Build time** – Table generation (FIRST/FOLLOW sets, LR(1) automaton construction,
-   table compression) is the bottleneck. Larger grammars with more states take
-   significantly longer to compile. The `adze-tablegen` compression benchmarks
-   (`tablegen/benches/compression.rs`) measure this directly.
-2. **Runtime** – Parse table lookups are O(1) per token regardless of grammar size.
-   However, larger grammars increase cache pressure from bigger parse tables.
-
-## Optimization Tips
-
-### Prefer the Rust-Native Generated Parser Path
-
-The supported product path is Rust-native generated parsing:
-
-```text
-Rust grammar types
-  -> generated parser
-  -> grammar::parse()
-  -> grammar::parse_document()
-```
-
-`grammar::parse()` is the ergonomic typed AST path. `parse_document()` is the
-tooling path for diagnostics, ranges, ambiguity summaries, JSON, and
-Tree-sitter-compatible selected-tree projections.
-
-Do not treat historical C-backend feature flags as current performance advice.
-WASM, CLI JSON, and Tree-sitter-compatible projections are measured and promoted
-through their own support-tier rows and proof commands.
-
-### Design Grammars for Performance
-
-**Reduce ambiguity.** Every ambiguity in the grammar creates a fork point in the
-GLR parser. Use precedence and associativity annotations to resolve conflicts
-statically:
-
-```rust
-#[adze::prec_left(1)]
-fn addition(left: Expr, _op: Plus, right: Expr) -> Expr { /* ... */ }
-
-#[adze::prec_left(2)]
-fn multiplication(left: Expr, _op: Star, right: Expr) -> Expr { /* ... */ }
-```
-
-**Prefer simpler token patterns.** String literals are faster to match than complex
-regexes. Replace `r"[+]"` with `"+"` where possible.
-
-**Flatten unnecessary nesting.** Deeply nested grammar rules increase tree depth
-and allocation count. If intermediate nodes carry no semantic meaning, consider
-inlining them.
-
-### Build Configuration for Production
-
-Always use release mode with LTO for production parsing:
-
-```toml
-[profile.release]
-lto = true
-codegen-units = 1
-panic = "abort"
-```
-
-### Check for Conflicts
-
-Use `ADZE_EMIT_ARTIFACTS=true` to inspect the generated grammar and identify
-conflicts:
-
-```bash
-ADZE_EMIT_ARTIFACTS=true cargo build 2>&1
-# Generated files appear in target/debug/build/<crate>-<hash>/out/
-```
-
-Review the grammar JSON to see which states have multiple actions (indicating
-GLR forking at runtime).
-
-## Benchmarking
-
-### Running Benchmarks
-
-adze uses [Criterion](https://bheisler.github.io/criterion.rs/book/) for
-micro-benchmarks. Configuration lives in `.config/cargo-criterion.toml`.
-
-```bash
-# Run all benchmarks in the workspace
-cargo bench
-
-# Run only the release-gated parser benchmarks
-cargo xtask bench
-
-# Run and save a named baseline
-cargo xtask bench --save-baseline v0.8.0
-
-# Quick dev-loop benchmarks (glr-core only)
-./scripts/bench-quick.sh
-
-# Run benchmarks for a specific crate
-cargo bench -p adze-glr-core
-cargo bench -p adze-tablegen
-cargo bench -p adze-benchmarks
-```
-
-**Benchmark suites across the workspace:**
-
-| Crate | Benchmark | What It Measures |
-|---|---|---|
-| `adze-benchmarks` | `glr_performance_real.rs` | Release-gated real parsing benchmarks |
-| `adze-glr-core` | `automaton.rs` | LR(1) automaton construction time |
-| `adze-glr-core` | `perf_snapshot.rs` | GLR core performance snapshots |
-| `adze-tablegen` | `compression.rs` | Parse table compression speed |
-| `runtime` | `glr_parser_bench.rs` | GLR parser with ambiguous grammars |
-| `runtime` | `parser_benchmark.rs` | General parser benchmarks |
-| `runtime` | `pure_rust_bench.rs` | Pure-Rust backend performance |
-| `runtime` | `incremental_benchmark.rs` | Incremental parsing overhead |
-
-### Benchmark Inventory and Credibility
-
-The table below classifies every benchmark file under:
-
-- `benchmarks/**`
-- `runtime/benches/**`
-- `glr-core/benches/**`
-- `tablegen/benches/**`
-
-Use this inventory to distinguish **real parser/GLR evidence** from
-build-pipeline and infrastructure microbenchmarks. For the
-`adze-benchmarks` package, `benchmarks/README.md` and
-`benchmarks/Cargo.toml` carry the package-local source of truth.
-
-| Benchmark file | Classification | Notes |
-|---|---|---|
-| `benchmarks/benches/parse_bench.rs` | real parser workload | Baseline arithmetic parsing with generated parser fixtures. |
-| `benchmarks/benches/glr_hot.rs` | real parser workload | Hot-path medium/large arithmetic fixtures. |
-| `benchmarks/benches/glr_performance_real.rs` | real parser workload | Full GLR parsing with valid arithmetic fixtures. |
-| `benchmarks/benches/incremental_bench.rs` | real parser workload | Full-reparse vs incremental reparse behavior. |
-| `benchmarks/benches/core_baselines.rs` | build-pipeline workload | IR normalize, FIRST/FOLLOW, LR(1) automaton, and table compression generation steps. |
-| `benchmarks/benches/arena_vs_box_allocation.rs` | infrastructure microbenchmark | Arena vs Box allocation comparison. |
-| `benchmarks/benches/optimization_bench.rs` | legacy infrastructure microbenchmark | Superseded by `arena_vs_box_allocation.rs` and `stack_optimization.rs`. |
-| `benchmarks/benches/stack_optimization.rs` | infrastructure microbenchmark | Vec vs persistent stack micro-benchmarks. |
-| `runtime/benches/glr_parser_bench.rs` | GLR forest/fork workload | GLR parsing stress cases, including ambiguous grammars. |
-| `runtime/benches/runtime_parse_serialize_bench.rs` | compression/decode workload | Runtime parse + JSON/S-expression serialization traversal costs. |
-| `runtime/benches/parser_benchmark.rs` | real parser workload | Pure-Rust parser over expression inputs. |
-| `runtime/benches/parser_bench.rs` | utility microbenchmark | Lexer/parser/incremental microbench routines on synthetic grammar setup. |
-| `runtime/benches/simple_bench.rs` | utility microbenchmark | Lexer-focused microbenchmarks. |
-| `runtime/benches/incremental_benchmark.rs` | GLR forest/fork workload | Incremental parsing with edits against tokenized inputs. |
-| `runtime/benches/incremental_parsing.rs` | placeholder/mock | Contains TODO-disabled edit API paths (`parse_incremental(..., &[])`). |
-| `runtime/benches/incremental_simple.rs` | placeholder/mock | Similar TODO-disabled incremental-edit paths. |
-| `runtime/benches/pure_rust_bench.rs` | placeholder/mock | Explicit non-Criterion placeholder binary target. |
-| `glr-core/benches/automaton.rs` | tablegen workload | FIRST/FOLLOW and LR(1) automaton construction only. |
-| `glr-core/benches/perf_snapshot.rs` | placeholder/mock | Minimal synthetic table (`make_minimal_table`) for fast perf snapshots. |
-| `tablegen/benches/compression.rs` | compression/decode workload | Parse table compression plus parse table generation path. |
-
-### Still-Missing Real Benchmark Categories
-
-Current gaps (as of April 26, 2026):
-
-1. **Real language grammar parser benchmarks** (Python/JavaScript fixtures parsed
-   end-to-end in a stable, maintained suite).
-2. **Real incremental editing benchmarks** that exercise edit-aware APIs without
-   TODO-disabled edit vectors.
-3. **Forest-to-tree materialization benchmarks** on large ambiguous inputs with
-   stable, reproducible fixtures.
-
-### Interpreting Results
-
-Criterion reports three values per benchmark:
-
-```
-arithmetic_parsing/parse/medium
-                        time:   [215.3 µs 224.1 µs 233.8 µs]
-                        change: [-2.1% +0.5% +3.2%] (p = 0.72 > 0.05)
-                        No change in performance detected.
-```
-
-- **Left bound / center / right bound** – the 95% confidence interval for the
-  mean execution time.
-- **change** – comparison against the last saved baseline (if any).
-- **p-value** – statistical significance. Values > 0.05 mean the change is within
-  noise.
-
-To compare against a saved baseline:
-
-```bash
-cargo xtask compare-baseline v0.8.0 --threshold 5
-```
-
-This fails if any benchmark regresses by more than the threshold percentage.
-
-### Adding New Benchmarks
-
-1. **Generate fixtures** if your benchmark needs input data:
-   ```bash
-   cargo xtask generate-fixtures --force
-   cargo xtask validate-fixtures
-   ```
-
-2. **Add a benchmark file** in the appropriate crate's `benches/` directory:
-   ```rust
-   use criterion::{black_box, criterion_group, criterion_main, Criterion};
-
-   fn bench_my_feature(c: &mut Criterion) {
-       let input = "your test input";
-       c.bench_function("my_feature", |b| {
-           b.iter(|| {
-               black_box(do_something(input));
-           });
-       });
-   }
-
-   criterion_group!(benches, bench_my_feature);
-   criterion_main!(benches);
-   ```
-
-3. **Register the benchmark** in the crate's `Cargo.toml`:
-   ```toml
-   [[bench]]
-   name = "my_benchmark"
-   harness = false
-   ```
-
-4. **Run and save a baseline** so future changes can be compared:
-   ```bash
-   cargo bench --bench my_benchmark
-   ```
-
-### Profiling
-
-For CPU and memory profiling:
-
-```bash
-# CPU profile with flamegraph
-cargo install flamegraph
-cargo flamegraph --bench glr_performance_real
-
-# CPU/memory profiles via xtask
-cargo xtask profile cpu arithmetic large
-cargo xtask profile memory arithmetic medium
-```
-
-Enable runtime performance logging for forest-to-tree conversion:
-
-```bash
-ADZE_LOG_PERFORMANCE=true cargo run
-# Output: 🚀 Forest->Tree conversion: 1247 nodes, depth 23, took 2.1ms
-```
-
-## Known Performance Limitations
-
-### GLR Worst-Case Exponential Behavior
-
-Grammars with pervasive ambiguity (e.g., every token triggers multiple valid
-parse paths) cause the GLR parser to fork exponentially. The theoretical worst
-case is O(n³) for highly ambiguous grammars. In practice:
-
-- **Most programming languages** hit a small, bounded number of conflict sites
-  and run in near-linear time.
-- **Pathological grammars** (e.g., `S → S S | a`) can exhibit cubic or worse
-  behavior on long inputs.
-
-**Mitigation:** Resolve ambiguities with `#[adze::prec_left]` /
-`#[adze::prec_right]` annotations. Use `ADZE_EMIT_ARTIFACTS=true` to audit
-conflict counts.
-
-### Large Grammar Table Generation Time
-
-Table generation (FIRST/FOLLOW, LR(1) automaton, compression) dominates build
-time for large grammars. The Python grammar with 273 symbols takes noticeably
-longer to compile than small arithmetic grammars.
-
-**Mitigation:** Table generation is a build-time cost only. Once generated, the
-tables are embedded as static data and impose no runtime penalty. Use
-`cargo build --release` to speed up the generation itself.
-
-### Incremental Parsing (Experimental)
-
-Incremental lifecycle support is experimental. The accepted contract is
-document-centered: edit requests produce a new `AdzeDocument`, and metadata must
-say whether the request reused structure or fell back to a full reparse.
-
-Adze does not currently publish stable reuse percentages, stable
-cross-document node handles, or incremental speedup guarantees.
-
-For the lifecycle contract, see
-`docs/specs/ADZE-SPEC-0009-incremental-document-lifecycle.md`. For user-facing
-guidance, see `docs/how-to/incremental-parsing.md` and
-`docs/explanations/incremental-parsing-theory.md`.
-
-### Fork/Merge Overhead
-
-GLR fork and merge operations have fixed overhead per conflict site. For
-grammars with many conflicts, this overhead can dominate even on moderate-sized
-inputs. The `runtime/benches/glr_parser_bench.rs` benchmark measures this
-directly with an intentionally ambiguous expression grammar.

@@ -1,189 +1,30 @@
-// Benchmarks for runtime parsing, serialization, and visitor traversal.
-//
-// Covers:
-//   1. Parse small input (< 100 chars)
-//   2. Parse medium input (~1 KB)
-//   3. Parse large input (~10 KB)
-//   4. Tree serialization to JSON (via SerializedNode)
-//   5. Tree serialization to S-expression (via GLRNode)
-//   6. Visitor traversal speed (depth-first over GLRTree)
-//   7. Tree construction from parsed output (GLRTree from Subtree)
+//! Separate parsing from traversal of an already parsed subtree. The JSON
+//! and S-expression cases use small fixture-specific encoders.
 
-use std::sync::Arc;
+#[path = "support/arithmetic.rs"]
+mod arithmetic;
+#[path = "support/fixed.rs"]
+mod fixed;
 
-use adze::glr_lexer::GLRLexer;
-use adze::glr_parser::GLRParser;
-use adze::glr_tree_bridge::{GLRTree, subtree_to_tree};
+use adze::glr_tree_bridge::subtree_to_tree;
 use adze::subtree::Subtree;
-use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
-use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 use criterion::{Criterion, criterion_group, criterion_main};
-use std::hint::black_box;
+use std::{hint::black_box, sync::Arc};
 
-// ---------------------------------------------------------------------------
-// Grammar helpers
-// ---------------------------------------------------------------------------
+const SMALL: &str = "1 + 2 * 3 + 4";
 
-/// Ambiguous arithmetic grammar: E -> E+E | E*E | (E) | number
-fn create_arithmetic_grammar() -> Grammar {
-    let mut grammar = Grammar::new("expression".to_string());
-
-    let expr_id = SymbolId(0);
-    let number_id = SymbolId(1);
-    let plus_id = SymbolId(2);
-    let mult_id = SymbolId(3);
-    let lparen_id = SymbolId(4);
-    let rparen_id = SymbolId(5);
-
-    grammar.tokens.insert(
-        number_id,
-        Token {
-            name: "number".into(),
-            pattern: TokenPattern::Regex(r"\d+".into()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        plus_id,
-        Token {
-            name: "plus".into(),
-            pattern: TokenPattern::String("+".into()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        mult_id,
-        Token {
-            name: "multiply".into(),
-            pattern: TokenPattern::String("*".into()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        lparen_id,
-        Token {
-            name: "lparen".into(),
-            pattern: TokenPattern::String("(".into()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        rparen_id,
-        Token {
-            name: "rparen".into(),
-            pattern: TokenPattern::String(")".into()),
-            fragile: false,
-        },
-    );
-
-    let rules = vec![
-        Rule {
-            lhs: expr_id,
-            rhs: vec![
-                Symbol::NonTerminal(expr_id),
-                Symbol::Terminal(plus_id),
-                Symbol::NonTerminal(expr_id),
-            ],
-            production_id: ProductionId(0),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-        Rule {
-            lhs: expr_id,
-            rhs: vec![
-                Symbol::NonTerminal(expr_id),
-                Symbol::Terminal(mult_id),
-                Symbol::NonTerminal(expr_id),
-            ],
-            production_id: ProductionId(1),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-        Rule {
-            lhs: expr_id,
-            rhs: vec![
-                Symbol::Terminal(lparen_id),
-                Symbol::NonTerminal(expr_id),
-                Symbol::Terminal(rparen_id),
-            ],
-            production_id: ProductionId(2),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-        Rule {
-            lhs: expr_id,
-            rhs: vec![Symbol::Terminal(number_id)],
-            production_id: ProductionId(3),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-    ];
-
-    grammar.rules.insert(expr_id, rules);
-    grammar.rule_names.insert(expr_id, "expression".into());
-    grammar
+fn sum(count: usize) -> String {
+    (1..=count)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
-
-// ---------------------------------------------------------------------------
-// Input generators
-// ---------------------------------------------------------------------------
-
-fn small_input() -> String {
-    "1 + 2 * 3 + 4".to_string()
-}
-
-fn medium_input() -> String {
-    let parts: Vec<String> = (1..=250).map(|i| i.to_string()).collect();
-    parts.join(" + ")
-}
-
-fn large_input() -> String {
-    let parts: Vec<String> = (1..=2500).map(|i| i.to_string()).collect();
-    parts.join(" + ")
-}
-
-// ---------------------------------------------------------------------------
-// Parse helper — lex then GLR parse, returning the Subtree root
-// ---------------------------------------------------------------------------
-
-fn glr_parse(
-    grammar: &Grammar,
-    parse_table: &adze_glr_core::ParseTable,
-    input: &str,
-) -> Result<Arc<Subtree>, String> {
-    let mut lexer = GLRLexer::new(grammar, input.to_string()).map_err(|e| format!("{e:?}"))?;
-    let mut parser = GLRParser::new(parse_table.clone(), grammar.clone());
-
-    let mut tokens = Vec::new();
-    while let Some(token) = lexer.next_token() {
-        tokens.push(token);
-    }
-    for token in &tokens {
-        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-    }
-    let total_bytes = tokens
-        .last()
-        .map(|t| t.byte_offset + t.text.len())
-        .unwrap_or(0);
-    parser.process_eof(total_bytes);
-    parser.finish()
-}
-
-// ---------------------------------------------------------------------------
-// Recursive JSON-like serialization of a Subtree (mirrors TreeSerializer)
-// ---------------------------------------------------------------------------
 
 fn serialize_subtree_json(subtree: &Subtree, source: &[u8]) -> serde_json::Value {
     let start = subtree.node.byte_range.start;
     let end = subtree.node.byte_range.end;
     let text = if subtree.children.is_empty() {
-        std::str::from_utf8(&source[start..end.min(source.len())])
-            .ok()
-            .map(|s| serde_json::Value::String(s.to_string()))
+        Some(std::str::from_utf8(&source[start..end]).expect("UTF-8 leaf"))
     } else {
         None
     };
@@ -202,15 +43,13 @@ fn serialize_subtree_json(subtree: &Subtree, source: &[u8]) -> serde_json::Value
     })
 }
 
-// ---------------------------------------------------------------------------
 // Recursive S-expression serialization of a Subtree
-// ---------------------------------------------------------------------------
 
 fn serialize_subtree_sexpr(subtree: &Subtree, source: &[u8]) -> String {
     let start = subtree.node.byte_range.start;
     let end = subtree.node.byte_range.end;
     if subtree.children.is_empty() {
-        let text = std::str::from_utf8(&source[start..end.min(source.len())]).unwrap_or("");
+        let text = std::str::from_utf8(&source[start..end]).expect("UTF-8 leaf");
         format!("\"{}\"", text.replace('"', "\\\""))
     } else {
         let children: Vec<String> = subtree
@@ -226,9 +65,7 @@ fn serialize_subtree_sexpr(subtree: &Subtree, source: &[u8]) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Depth-first visitor count over a Subtree
-// ---------------------------------------------------------------------------
 
 fn count_nodes(subtree: &Subtree) -> (usize, usize) {
     let mut nodes = 1usize;
@@ -245,152 +82,83 @@ fn count_nodes(subtree: &Subtree) -> (usize, usize) {
     (nodes, leaves)
 }
 
-// ---------------------------------------------------------------------------
-// 1-3. Parse benchmarks (small / medium / large)
-// ---------------------------------------------------------------------------
-
-fn bench_parse_small(c: &mut Criterion) {
-    let grammar = create_arithmetic_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let input = small_input();
-
-    c.bench_function("rt_parse_small_input", |b| {
-        b.iter(|| {
-            let _ = glr_parse(&grammar, &table, black_box(&input));
-        });
-    });
+fn parsing(c: &mut Criterion) {
+    let fixture = fixed::Fixture::new(arithmetic::grammar());
+    // Long inputs measure successful parses. Ambiguity stress belongs in
+    // glr_parser_bench, where the number of alternatives is checked.
+    for (name, input, terms) in [
+        ("rt_parse_small_input", SMALL.to_owned(), 4),
+        ("rt_parse_medium_input", sum(250), 250),
+        ("rt_parse_large_input", sum(2500), 2500),
+    ] {
+        assert_eq!(fixture.tokens(&input).len(), 2 * terms - 1, "{name}");
+        fixture.check(&input);
+        c.bench_function(name, |b| b.iter(|| fixture.parse(black_box(&input))));
+    }
 }
 
-fn bench_parse_medium(c: &mut Criterion) {
-    let grammar = create_arithmetic_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let input = medium_input();
+fn traversal(c: &mut Criterion) {
+    let fixture = fixed::Fixture::new(arithmetic::grammar());
+    fixture.check(SMALL);
+    let root = fixture.parse(SMALL);
+    let source = SMALL.as_bytes();
 
-    c.bench_function("rt_parse_medium_input", |b| {
-        b.iter(|| {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                glr_parse(&grammar, &table, black_box(&input))
-            }));
-        });
-    });
-}
-
-fn bench_parse_large(c: &mut Criterion) {
-    let grammar = create_arithmetic_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let input = large_input();
-
-    c.bench_function("rt_parse_large_input", |b| {
-        b.iter(|| {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                glr_parse(&grammar, &table, black_box(&input))
-            }));
-        });
-    });
-}
-
-// ---------------------------------------------------------------------------
-// 4. Serialization to JSON
-// ---------------------------------------------------------------------------
-
-fn bench_serialize_json(c: &mut Criterion) {
-    let grammar = create_arithmetic_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let input = small_input();
-    let source = input.as_bytes();
-
-    let subtree = glr_parse(&grammar, &table, &input).expect("parse should succeed");
+    let json = serialize_subtree_json(&root, source);
+    // Walk the source tree and the encoded value together, checking every
+    // child in order. Use this walk as the independent node-count oracle.
+    let mut stack = vec![(root.as_ref(), &json)];
+    let mut nodes = 0;
+    let mut leaves = Vec::new();
+    while let Some((tree, value)) = stack.pop() {
+        nodes += 1;
+        let span = tree.node.byte_range.clone();
+        assert_eq!(value["symbol"], tree.node.symbol_id.0);
+        assert_eq!(value["start_byte"], span.start);
+        assert_eq!(value["end_byte"], span.end);
+        assert_eq!(value["is_error"], false);
+        let children = value["children"].as_array().expect("encoded children");
+        assert_eq!(children.len(), tree.children.len());
+        if children.is_empty() {
+            let text = value["text"].as_str().expect("encoded leaf text");
+            assert_eq!(text, &SMALL[span]);
+            leaves.push(text);
+        } else {
+            assert_eq!(value.get("text"), Some(&serde_json::Value::Null));
+            stack.extend(
+                tree.children
+                    .iter()
+                    .zip(children)
+                    .rev()
+                    .map(|(edge, child)| (edge.subtree.as_ref(), child)),
+            );
+        }
+    }
+    assert_eq!(leaves, ["1", "+", "2", "*", "3", "+", "4"]);
+    assert_eq!(count_nodes(&root), (nodes, leaves.len()));
+    let sexpr = serialize_subtree_sexpr(&root, source);
+    let terminals = sexpr.split('"').skip(1).step_by(2).collect::<Vec<_>>();
+    assert_eq!(terminals, leaves);
+    assert_eq!(sexpr.matches("(symbol_").count(), nodes - leaves.len());
+    let build = |root: &Arc<Subtree>| {
+        subtree_to_tree(Arc::clone(root), source.to_vec(), fixture.grammar.clone())
+    };
+    let tree = build(&root);
+    assert!(!tree.root_node().has_error());
+    assert_eq!(tree.root_node().end_byte(), source.len());
 
     c.bench_function("rt_serialize_json", |b| {
-        b.iter(|| {
-            let json = serialize_subtree_json(black_box(&subtree), source);
-            black_box(json);
-        });
+        b.iter(|| serialize_subtree_json(black_box(&root), source))
     });
-}
-
-// ---------------------------------------------------------------------------
-// 5. Serialization to S-expression
-// ---------------------------------------------------------------------------
-
-fn bench_serialize_sexpr(c: &mut Criterion) {
-    let grammar = create_arithmetic_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let input = small_input();
-    let source = input.as_bytes();
-
-    let subtree = glr_parse(&grammar, &table, &input).expect("parse should succeed");
-
     c.bench_function("rt_serialize_sexpr", |b| {
-        b.iter(|| {
-            let sexpr = serialize_subtree_sexpr(black_box(&subtree), source);
-            black_box(sexpr);
-        });
+        b.iter(|| serialize_subtree_sexpr(black_box(&root), source))
     });
-}
-
-// ---------------------------------------------------------------------------
-// 6. Visitor traversal speed
-// ---------------------------------------------------------------------------
-
-fn bench_visitor_traversal(c: &mut Criterion) {
-    let grammar = create_arithmetic_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let input = small_input();
-
-    let subtree = glr_parse(&grammar, &table, &input).expect("parse should succeed");
-
     c.bench_function("rt_visitor_traversal", |b| {
-        b.iter(|| {
-            let (nodes, leaves) = count_nodes(black_box(&subtree));
-            black_box((nodes, leaves));
-        });
+        b.iter(|| count_nodes(black_box(&root)))
     });
-}
-
-// ---------------------------------------------------------------------------
-// 7. Tree construction from parsed output (GLRTree from Subtree)
-// ---------------------------------------------------------------------------
-
-fn bench_tree_construction(c: &mut Criterion) {
-    let grammar = create_arithmetic_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let input = small_input();
-
-    let subtree = glr_parse(&grammar, &table, &input).expect("parse should succeed");
-
     c.bench_function("rt_tree_construction", |b| {
-        b.iter(|| {
-            let tree: GLRTree = subtree_to_tree(
-                Arc::clone(black_box(&subtree)),
-                input.as_bytes().to_vec(),
-                grammar.clone(),
-            );
-            black_box(&tree);
-        });
+        b.iter(|| build(black_box(&root)))
     });
 }
 
-// ---------------------------------------------------------------------------
-// Criterion groups
-// ---------------------------------------------------------------------------
-
-criterion_group!(
-    parsing,
-    bench_parse_small,
-    bench_parse_medium,
-    bench_parse_large,
-);
-
-criterion_group!(serialization, bench_serialize_json, bench_serialize_sexpr,);
-
-criterion_group!(traversal, bench_visitor_traversal, bench_tree_construction,);
-
-criterion_main!(parsing, serialization, traversal);
+criterion_group!(benches, parsing, traversal);
+criterion_main!(benches);

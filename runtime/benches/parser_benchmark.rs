@@ -1,100 +1,56 @@
-#![cfg(feature = "unstable-benches")]
+//! Lex and parse arithmetic from source, including precedence and nesting.
 
-use adze::tree_sitter::Parser;
+#[path = "support/arithmetic.rs"]
+mod arithmetic;
+#[path = "support/fixed.rs"]
+mod fixed;
+
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
-// Simple arithmetic grammar for benchmarking
-#[adze::grammar("benchmark")]
-mod grammar {
-    #[adze::language]
-    pub enum Expression {
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse::<i32>().unwrap())] i32),
-        #[adze::prec_left(1)]
-        Add(
-            Box<Expression>,
-            #[adze::leaf(text = "+")] (),
-            Box<Expression>,
+fn expressions(c: &mut Criterion) {
+    let fixture = fixed::Fixture::new(arithmetic::grammar());
+    let large = (0..100)
+        .map(|i| {
+            if i > 0 && i % 10 == 0 {
+                format!("{i} * 2")
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    let mut group = c.benchmark_group("runtime_expression");
+    // Pin the workload independently of the parsed tree. A shorter valid
+    // expression must not silently replace the large or deeply nested case.
+    for (name, input, bytes, terminals) in [
+        ("parse_simple_expr", "1 + 2 * 3", 9, 5),
+        (
+            "parse_complex_expr",
+            "1 + 2 * 3 + 4 * (5 + 6) * 7 + 8 * 9 + 10",
+            40,
+            21,
         ),
-        #[adze::prec_left(2)]
-        Multiply(
-            Box<Expression>,
-            #[adze::leaf(text = "*")] (),
-            Box<Expression>,
+        (
+            "parse_deeply_nested",
+            "((((((((((1 + 2) * 3) + 4) * 5) + 6) * 7) + 8) * 9) + 10) * 11)",
+            63,
+            41,
         ),
-        #[adze::prec(3)]
-        Parenthesized(
-            #[adze::leaf(text = "(")] (),
-            Box<Expression>,
-            #[adze::leaf(text = ")")] (),
-        ),
+        ("parse_large_expr", &large, 523, 217),
+    ] {
+        assert_eq!(input.len(), bytes, "input bytes for {name}");
+        assert_eq!(
+            fixture.tokens(input).len(),
+            terminals,
+            "terminals for {name}"
+        );
+        fixture.check(input);
+        group.bench_function(name, |b| b.iter(|| fixture.parse(black_box(input))));
     }
-
-    #[adze::extra]
-    pub struct Whitespace {
-        #[adze::leaf(pattern = r"\s")]
-        _whitespace: (),
-    }
+    group.finish();
 }
 
-fn benchmark_simple_expression(c: &mut Criterion) {
-    let parser = Parser::<grammar::Expression>::new();
-
-    c.bench_function("parse_simple_expr", |b| {
-        b.iter(|| {
-            let _tree = parser.parse(black_box("1 + 2 * 3"), None);
-        })
-    });
-}
-
-fn benchmark_complex_expression(c: &mut Criterion) {
-    let parser = Parser::<grammar::Expression>::new();
-    let input = "1 + 2 * 3 + 4 * (5 + 6) * 7 + 8 * 9 + 10";
-
-    c.bench_function("parse_complex_expr", |b| {
-        b.iter(|| {
-            let _tree = parser.parse(black_box(input), None);
-        })
-    });
-}
-
-fn benchmark_deeply_nested(c: &mut Criterion) {
-    let parser = Parser::<grammar::Expression>::new();
-    let input = "((((((((((1 + 2) * 3) + 4) * 5) + 6) * 7) + 8) * 9) + 10) * 11)";
-
-    c.bench_function("parse_deeply_nested", |b| {
-        b.iter(|| {
-            let _tree = parser.parse(black_box(input), None);
-        })
-    });
-}
-
-fn benchmark_large_expression(c: &mut Criterion) {
-    let parser = Parser::<grammar::Expression>::new();
-    // Generate a large expression
-    let mut input = String::new();
-    for i in 0..100 {
-        if i > 0 {
-            input.push_str(" + ");
-        }
-        input.push_str(&i.to_string());
-        if i % 10 == 0 && i > 0 {
-            input.push_str(" * 2");
-        }
-    }
-
-    c.bench_function("parse_large_expr", |b| {
-        b.iter(|| {
-            let _tree = parser.parse(black_box(&input), None);
-        })
-    });
-}
-
-criterion_group!(
-    benches,
-    benchmark_simple_expression,
-    benchmark_complex_expression,
-    benchmark_deeply_nested,
-    benchmark_large_expression
-);
+criterion_group!(benches, expressions);
 criterion_main!(benches);

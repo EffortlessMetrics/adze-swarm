@@ -99,6 +99,15 @@ name = "simple_bench"
 harness = false
 
 [[bench]]
+name = "pure_rust_bench"
+harness = false
+required-features = ["pure-rust"]
+
+[[bench]]
+name = "runtime_parse_serialize_bench"
+harness = false
+
+[[bench]]
 name = "parser_benchmark"
 harness = false
 required-features = ["unstable-benches"]
@@ -110,17 +119,17 @@ harness = false
 [[bench]]
 name = "incremental_parsing"
 harness = false
-required-features = ["unstable-benches"]
+required-features = ["unstable-benches", "pure-rust"]
 
 [[bench]]
 name = "incremental_benchmark"
 harness = false
-required-features = ["unstable-benches"]
+required-features = ["unstable-benches", "pure-rust"]
 
 [[bench]]
 name = "incremental_simple"
 harness = false
-required-features = ["unstable-benches"]
+required-features = ["unstable-benches", "pure-rust"]
 
 [[bench]]
 name = "parser_bench"
@@ -141,11 +150,11 @@ required-features = ["pure-rust", "glr"]
 
 [[example]]
 name = "glr_incremental_demo"
-required-features = ["experimental_examples", "incremental_glr"]
+required-features = ["experimental_examples", "incremental_glr", "pure-rust"]
 
 [[example]]
 name = "glr_incremental_simple"
-required-features = ["experimental_examples", "incremental_glr"]
+required-features = ["experimental_examples", "incremental_glr", "pure-rust"]
 
 [[example]]
 name = "incremental_demo"

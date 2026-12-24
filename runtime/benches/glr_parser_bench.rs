@@ -1,256 +1,105 @@
-use adze::glr_lexer::GLRLexer;
-use adze::glr_parser::GLRParser;
-use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
-use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
+//! Ambiguity stress cases for the legacy fixed-token GLR adapter.
+
+#[path = "support/fixed.rs"]
+mod fixed;
+
+use adze_ir::builder::GrammarBuilder;
 use criterion::{Criterion, criterion_group, criterion_main};
-use std::hint::black_box;
+use std::{collections::BTreeSet, hint::black_box};
 
-/// Create a highly ambiguous arithmetic expression grammar
-fn create_ambiguous_grammar() -> Grammar {
-    let mut grammar = Grammar::new("expression".to_string());
-
-    // Define symbol IDs
-    let expr_id = SymbolId(0);
-    let number_id = SymbolId(1);
-    let plus_id = SymbolId(2);
-    let mult_id = SymbolId(3);
-    let lparen_id = SymbolId(4);
-    let rparen_id = SymbolId(5);
-
-    // Terminal tokens
-    grammar.tokens.insert(
-        number_id,
-        Token {
-            name: "number".to_string(),
-            pattern: TokenPattern::Regex(r"\d+".to_string()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        plus_id,
-        Token {
-            name: "plus".to_string(),
-            pattern: TokenPattern::String("+".to_string()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        mult_id,
-        Token {
-            name: "multiply".to_string(),
-            pattern: TokenPattern::String("*".to_string()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        lparen_id,
-        Token {
-            name: "lparen".to_string(),
-            pattern: TokenPattern::String("(".to_string()),
-            fragile: false,
-        },
-    );
-    grammar.tokens.insert(
-        rparen_id,
-        Token {
-            name: "rparen".to_string(),
-            pattern: TokenPattern::String(")".to_string()),
-            fragile: false,
-        },
-    );
-
-    // Grammar rules creating ambiguity
-    let rules = vec![
-        // E -> E + E
-        Rule {
-            lhs: expr_id,
-            rhs: vec![
-                Symbol::NonTerminal(expr_id),
-                Symbol::Terminal(plus_id),
-                Symbol::NonTerminal(expr_id),
-            ],
-            production_id: ProductionId(0),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-        // E -> E * E
-        Rule {
-            lhs: expr_id,
-            rhs: vec![
-                Symbol::NonTerminal(expr_id),
-                Symbol::Terminal(mult_id),
-                Symbol::NonTerminal(expr_id),
-            ],
-            production_id: ProductionId(1),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-        // E -> ( E )
-        Rule {
-            lhs: expr_id,
-            rhs: vec![
-                Symbol::Terminal(lparen_id),
-                Symbol::NonTerminal(expr_id),
-                Symbol::Terminal(rparen_id),
-            ],
-            production_id: ProductionId(2),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-        // E -> number
-        Rule {
-            lhs: expr_id,
-            rhs: vec![Symbol::Terminal(number_id)],
-            production_id: ProductionId(3),
-            precedence: None,
-            associativity: None,
-            fields: vec![],
-        },
-    ];
-
-    grammar.rules.insert(expr_id, rules);
-    grammar.rule_names.insert(expr_id, "expression".to_string());
-
-    grammar
+fn forks(c: &mut Criterion) {
+    let grammar = GrammarBuilder::new("ambiguous")
+        .token("NUMBER", r"/[0-9]+/")
+        .token("+", "+")
+        .token("*", "*")
+        .token("(", "(")
+        .token(")", ")")
+        .rule("expression", vec!["expression", "+", "expression"])
+        .rule("expression", vec!["expression", "*", "expression"])
+        .rule("expression", vec!["(", "expression", ")"])
+        .rule("expression", vec!["NUMBER"])
+        .start("expression")
+        .build();
+    let fixture = fixed::Fixture::new(grammar);
+    // Short inputs have exactly known complete parses. The fixed-token
+    // parser compresses large sets of stacks, so check branching before EOF
+    // on the longer inputs without assuming exhaustive enumeration.
+    for (name, input, operators, min_peak, complete) in [
+        ("parse_simple_expression", "1 + 2 * 3", "+*", 2, Some(2)),
+        (
+            "parse_deeply_nested",
+            "((((1 + 2) * 3) + 4) * 5)",
+            "+*+*",
+            1,
+            Some(1),
+        ),
+        (
+            "parse_five_alternatives",
+            "1 + 2 + 3 + 4",
+            "+++",
+            5,
+            Some(5),
+        ),
+        (
+            "parse_highly_ambiguous",
+            "1 + 2 + 3 + 4 + 5 + 6 + 7 + 8",
+            "+++++++",
+            5,
+            None,
+        ),
+        (
+            "parse_mixed_forks",
+            "1 * 2 + 3 * 4 + 5 * 6",
+            "*+*+*",
+            5,
+            None,
+        ),
+    ] {
+        fixture.check(input);
+        let mut parser = fixture.parser();
+        let mut peak = 0;
+        let tokens = fixture.tokens(input);
+        let observed: String = tokens
+            .iter()
+            .map(|t| t.text.as_str())
+            .filter(|t| matches!(*t, "+" | "*"))
+            .collect();
+        assert_eq!(observed, operators, "{name}");
+        let terms = tokens
+            .iter()
+            .filter(|t| t.text.parse::<u32>().is_ok())
+            .count();
+        assert_eq!(terms, operators.len() + 1, "{name}");
+        for token in &tokens {
+            parser.process_token(token.symbol_id, &token.text, token.byte_offset);
+            peak = peak.max(parser.stack_count());
+        }
+        assert!(peak >= min_peak, "{name} reached only {peak} stacks");
+        parser.process_eof(input.len());
+        let alternatives = parser
+            .finish_all_alternatives()
+            .expect("complete GLR parse");
+        // Equal leaves can still belong to different trees. Record the
+        // ordered child counts to distinguish the groupings of each input.
+        let mut shapes = BTreeSet::new();
+        for root in &alternatives {
+            fixed::check_tree(root, &tokens, input.len());
+            let mut shape = Vec::new();
+            let mut todo = vec![root.as_ref()];
+            while let Some(node) = todo.pop() {
+                shape.push(node.children.len());
+                todo.extend(node.children.iter().rev().map(|edge| edge.subtree.as_ref()));
+            }
+            assert!(shapes.insert(shape), "duplicate grouping in {name}");
+        }
+        if let Some(expected) = complete {
+            assert_eq!(alternatives.len(), expected, "{name}");
+        } else {
+            assert!(!alternatives.is_empty(), "{name}");
+        }
+        c.bench_function(name, |b| b.iter(|| fixture.parse(black_box(input))));
+    }
 }
 
-fn benchmark_simple_expression(c: &mut Criterion) {
-    let grammar = create_ambiguous_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-
-    c.bench_function("parse_simple_expression", |b| {
-        b.iter(|| {
-            let mut lexer = GLRLexer::new(&grammar, black_box("1 + 2 * 3").to_string()).unwrap();
-            let mut parser = GLRParser::new(parse_table.clone(), grammar.clone());
-
-            let mut tokens = Vec::new();
-            while let Some(token) = lexer.next_token() {
-                tokens.push(token);
-            }
-
-            for token in &tokens {
-                parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-            }
-            let total_bytes = tokens
-                .last()
-                .map(|t| t.byte_offset + t.text.len())
-                .unwrap_or(0);
-            parser.process_eof(total_bytes);
-            parser.finish()
-        })
-    });
-}
-
-fn benchmark_deeply_nested_expression(c: &mut Criterion) {
-    let grammar = create_ambiguous_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-
-    // Create a deeply nested expression: ((((1 + 2) * 3) + 4) * 5)
-    let input = "((((1 + 2) * 3) + 4) * 5)";
-
-    c.bench_function("parse_deeply_nested", |b| {
-        b.iter(|| {
-            let mut lexer = GLRLexer::new(&grammar, black_box(input).to_string()).unwrap();
-            let mut parser = GLRParser::new(parse_table.clone(), grammar.clone());
-
-            let mut tokens = Vec::new();
-            while let Some(token) = lexer.next_token() {
-                tokens.push(token);
-            }
-
-            for token in &tokens {
-                parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-            }
-            let total_bytes = tokens
-                .last()
-                .map(|t| t.byte_offset + t.text.len())
-                .unwrap_or(0);
-            parser.process_eof(total_bytes);
-            parser.finish()
-        })
-    });
-}
-
-fn benchmark_highly_ambiguous_expression(c: &mut Criterion) {
-    let grammar = create_ambiguous_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-
-    // Highly ambiguous expression that creates many parse trees
-    let input = "1 + 2 + 3 + 4 + 5 + 6 + 7 + 8";
-
-    c.bench_function("parse_highly_ambiguous", |b| {
-        b.iter(|| {
-            // Wrap in catch_unwind to prevent bench suite from crashing
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut lexer = GLRLexer::new(&grammar, black_box(input).to_string()).unwrap();
-                let mut parser = GLRParser::new(parse_table.clone(), grammar.clone());
-
-                let mut tokens = Vec::new();
-                while let Some(token) = lexer.next_token() {
-                    tokens.push(token);
-                }
-
-                for token in &tokens {
-                    parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-                }
-                let total_bytes = tokens
-                    .last()
-                    .map(|t| t.byte_offset + t.text.len())
-                    .unwrap_or(0);
-                parser.process_eof(total_bytes);
-                parser.finish()
-            }));
-
-            // If panic occurred, return a dummy value to keep bench valid
-            if result.is_err() {
-                black_box(());
-            }
-        })
-    });
-}
-
-fn benchmark_fork_performance(c: &mut Criterion) {
-    let grammar = create_ambiguous_grammar();
-    let first_follow = FirstFollowSets::compute(&grammar).unwrap();
-    let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
-
-    // Expression that causes maximum forking
-    let input = "1 * 2 + 3 * 4 + 5 * 6";
-
-    c.bench_function("parse_maximum_forks", |b| {
-        b.iter(|| {
-            let mut lexer = GLRLexer::new(&grammar, black_box(input).to_string()).unwrap();
-            let mut parser = GLRParser::new(parse_table.clone(), grammar.clone());
-
-            let mut tokens = Vec::new();
-            while let Some(token) = lexer.next_token() {
-                tokens.push(token);
-            }
-
-            for token in &tokens {
-                parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-            }
-            let total_bytes = tokens
-                .last()
-                .map(|t| t.byte_offset + t.text.len())
-                .unwrap_or(0);
-            parser.process_eof(total_bytes);
-            parser.finish()
-        })
-    });
-}
-
-criterion_group!(
-    benches,
-    benchmark_simple_expression,
-    benchmark_deeply_nested_expression,
-    benchmark_highly_ambiguous_expression,
-    benchmark_fork_performance
-);
+criterion_group!(benches, forks);
 criterion_main!(benches);
