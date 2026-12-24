@@ -10,6 +10,7 @@ return_conditions = ["Recheck cancellation, enumeration, zero-budget refusal, si
 owned_seams = [
     "cli/src/runner_job_snapshot.rs",
     "cli/src/runner_windows_handles.rs",
+    "cli/tests/fixtures/windows_runner_fixture.rs",
     "cli/tests/runner_custody_contract.rs",
     "cli/tests/runner_windows_process_contract.rs",
 ]
