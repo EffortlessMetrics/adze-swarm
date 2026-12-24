@@ -185,7 +185,6 @@ pub(super) fn externals(body: &str) -> Result<Vec<ExternalToken>> {
                     .and_then(|c| c.get(1).or_else(|| c.get(2)))
             })
             .map(|m| m.as_str())
-            .filter(|s| !s.trim().is_empty())
             .with_context(|| {
                 format!("externals[{index}] must be a named $.symbol or quoted token")
             })?;
@@ -894,9 +893,10 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     ) -> Result<usize> {
         let mut expected = Vec::new();
         let mut after_value = false;
+        let mut after_dot = false;
         let mut chars = content.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
-            if expected.is_empty() && found(byte, ch) {
+            if expected.is_empty() && !after_dot && found(byte, ch) {
                 return Ok(byte);
             }
             match ch {
@@ -924,13 +924,50 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                 // value. Its slash must not consume the later declaration.
                 '/' if preamble && after_value => {
                     after_value = false;
+                    after_dot = false;
                     continue;
                 }
                 '\'' | '"' | '/' | '`' => {
                     Self::literal_end(&mut chars, ch)
                         .with_context(|| format!("Unterminated {ch} literal at byte {byte}"))?;
                     after_value = true;
+                    after_dot = false;
                     continue;
+                }
+                // Scan the whole identifier, including Unicode continuations.
+                // A slash after "return" starts an expression, while one
+                // after "obj.return" or "returnValue" can be division.
+                _ if preamble
+                    && (ch.is_alphabetic() || matches!(ch, '_' | '$') || !ch.is_ascii()) =>
+                {
+                    static WORD: std::sync::LazyLock<Result<Regex, regex::Error>> =
+                        std::sync::LazyLock::new(|| Regex::new(&format!("^{IDENTIFIER}")));
+                    if let Some(word) = WORD
+                        .as_ref()
+                        .context("Compiling preamble identifier")?
+                        .find(content.get(byte..).context("Invalid identifier boundary")?)
+                    {
+                        while chars.next_if(|(i, _)| *i < byte + word.end()).is_some() {}
+                        after_value = after_dot
+                            || !matches!(
+                                word.as_str(),
+                                "return"
+                                    | "throw"
+                                    | "case"
+                                    | "yield"
+                                    | "typeof"
+                                    | "void"
+                                    | "delete"
+                                    | "in"
+                                    | "instanceof"
+                                    | "new"
+                                    | "await"
+                                    | "else"
+                                    | "do"
+                            );
+                        after_dot = false;
+                        continue;
+                    }
                 }
                 '(' => expected.push(')'),
                 '[' => expected.push(']'),
@@ -946,6 +983,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                 _ => {}
             }
             if !ch.is_whitespace() {
+                after_dot = preamble && ch == '.';
                 after_value = ch.is_alphanumeric() || matches!(ch, '_' | '$' | ')' | ']' | '}');
             }
         }

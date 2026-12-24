@@ -21,6 +21,7 @@ owned_seams = [
 shared_seams = [
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/mod.rs",
     "tool/src/grammar_js/parser_v3.rs",
 ]
 forbidden_seams = ["runtime/src", "macro/src", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]

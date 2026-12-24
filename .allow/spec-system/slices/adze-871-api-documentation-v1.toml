@@ -14,7 +14,6 @@ owned_seams = [
     "tablegen/src/helpers.rs",
     "tool/src/cli.rs",
     "tool/src/error.rs",
-    "tool/src/grammar_js/mod.rs",
     "tool/src/scanner_build.rs",
     "tool/src/visualization.rs",
 ]
@@ -29,6 +28,7 @@ shared_seams = [
     "ir/src/lib.rs",
     "tablegen/src/field_projection.rs",
     "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/mod.rs",
     "tool/src/grammar_js/parser_v3.rs",
     "tool/src/pure_rust_builder.rs",
 ]

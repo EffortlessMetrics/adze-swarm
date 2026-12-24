@@ -738,6 +738,16 @@ fn test_live_grammar_after_division_and_regex_constants() {
         "const ratio = (total + 1) / count;",
         "const factor = size /* retained */ / 2;",
         "const re = /module.exports = grammar\\(ignored\\)/;",
+        "function closes(s) { return /[)]/.test(s); }",
+        "function opens(s) { return /* next */ /[(]/.test(s); }",
+        "function helper() { throw /[}]/; }",
+        "function f(s) { switch (s) { case /[)]/: return 1; } }",
+        "const x = typeof /[)]/;",
+        "const x = obj. /* named like a keyword */ return / 2;",
+        "const x = returning / 2;",
+        "const x = $return / 2;",
+        "const x = return文 / 2;",
+        "const x = return\u{0301} / 2;",
     ] {
         let source =
             format!("{prefix} module.exports = grammar({{name:'simple',rules:{{root:$=>'a'}}}});");
@@ -747,6 +757,101 @@ fn test_live_grammar_after_division_and_regex_constants() {
         ] {
             let parsed = result.unwrap_or_else(|e| panic!("{source}: {e:#}"));
             assert_eq!(parsed.name, "simple");
+        }
+    }
+}
+
+#[test]
+fn test_only_empty_external_literals_are_invalid() {
+    let source = r#"module.exports = grammar({name:'quoted', externals:$=>['  ',token(' '),$.last],rules:{root:$=>$.last}});"#;
+    for parsed in [
+        GrammarJsParserV3::new(source.into()).parse().unwrap(),
+        adze_tool::grammar_js::parse_grammar_js_v2(source).unwrap(),
+    ] {
+        let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+        assert_eq!(
+            grammar
+                .externals
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["  ", " ", "last"]
+        );
+        let root = grammar.find_symbol_by_name("root").unwrap();
+        assert_eq!(
+            grammar.rules[&root][0].rhs,
+            [Symbol::External(grammar.externals[2].symbol_id)]
+        );
+    }
+    for invalid in ["''", "token('')"] {
+        let text = source.replace("token(' ')", invalid);
+        for result in [
+            GrammarJsParserV3::new(text.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&text),
+        ] {
+            assert!(format!("{:#}", result.unwrap_err()).contains("externals[1]"));
+        }
+    }
+}
+
+#[test]
+fn test_repeated_lexical_leaf_retains_one_token_and_flags() {
+    for (function, immediate, priority) in [
+        ("token.immediate", true, 0),
+        ("token", false, adze_ir::TOKEN_WRAPPER_PRIORITY),
+    ] {
+        for literal in ["x", "]", "-", "^"] {
+            let leaf = format!("{function}(repeat1('{literal}'))");
+            for rule in [
+                leaf.clone(),
+                format!("seq({leaf},'!')"),
+                format!("choice({leaf},'!')"),
+            ] {
+                let source = format!(
+                    "module.exports = grammar({{name:'marked',rules:{{root:$=>{rule}}}}});"
+                );
+                for parsed in [
+                    GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+                    adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+                ] {
+                    let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+                    let root = grammar.find_symbol_by_name("root").unwrap();
+                    let Symbol::Terminal(id) = grammar.rules[&root][0].rhs[0] else {
+                        panic!("missing lexical leaf for {rule}");
+                    };
+                    let metadata = grammar.lexical_metadata_for(id);
+                    assert_eq!(metadata.immediate, immediate);
+                    assert_eq!(metadata.lexical_priority, priority);
+                    let TokenPattern::Regex(pattern) = &grammar.tokens[&id].pattern else {
+                        panic!("expected one run for {rule}");
+                    };
+                    let re = regex::Regex::new(&format!("^{pattern}$")).unwrap();
+                    assert!(re.is_match(&literal.repeat(3)));
+                    assert!(!re.is_match("") && !re.is_match("!"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_unrepresentable_lexical_wrappers_are_not_syntax() {
+    for rule in [
+        "token.immediate(repeat('x'))",
+        "seq(token(repeat1('ab')),'!')",
+        "choice(token.immediate(seq('ab', /[a-z]+/)),'!')",
+        "token(prec(3,'x'))",
+    ] {
+        let source = format!("module.exports = grammar({{name:'bad',rules:{{root:$=>{rule}}}}});");
+        for parsed in [
+            GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+        ] {
+            let error = GrammarJsConverter::new(parsed).convert().unwrap_err();
+            assert!(
+                format!("{error:#}").contains("unsupported lexical wrapper"),
+                "{rule}: {error:#}"
+            );
         }
     }
 }

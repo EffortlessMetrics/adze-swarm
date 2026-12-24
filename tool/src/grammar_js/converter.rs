@@ -668,14 +668,8 @@ impl GrammarJsConverter {
             JsRule::Prec { content, .. }
             | JsRule::PrecLeft { content, .. }
             | JsRule::PrecRight { content, .. } => self.rule_to_symbol(grammar, content),
-            JsRule::Token { content } | JsRule::ImmediateToken { content } => {
-                if let Some((pattern, metadata)) = Self::leaf_pattern(rule) {
-                    Ok(Symbol::Terminal(
-                        self.make_leaf_token(grammar, pattern, metadata)?,
-                    ))
-                } else {
-                    self.rule_to_symbol(grammar, content)
-                }
+            JsRule::Token { .. } | JsRule::ImmediateToken { .. } => {
+                Ok(Symbol::Terminal(self.lower_lexical_leaf(grammar, rule)?))
             }
             JsRule::Choice { members } => {
                 let aux_id = self.aux_symbol(grammar, "choice");
@@ -808,6 +802,15 @@ impl GrammarJsConverter {
         Ok(Some(token_id))
     }
 
+    fn lower_lexical_leaf(&mut self, grammar: &mut Grammar, rule: &JsRule) -> Result<SymbolId> {
+        // Removing the wrapper would admit extras between its children
+        // and lose the priority or adjacency of the token as a whole.
+        let (pattern, metadata) = Self::leaf_pattern(rule).context(
+            "unsupported lexical wrapper: use a string, a pattern, or repeat1 of one ASCII character",
+        )?;
+        self.make_leaf_token(grammar, pattern, metadata)
+    }
+
     fn leaf_pattern(mut rule: &JsRule) -> Option<(TokenPattern, LexicalMetadata)> {
         let mut metadata = LexicalMetadata::default();
         loop {
@@ -825,6 +828,18 @@ impl GrammarJsConverter {
                 }
                 JsRule::Pattern { value } => {
                     return Some((TokenPattern::Regex(value.clone()), metadata));
+                }
+                // Only a lexical repeat is one greedy token. An unwrapped
+                // repeat must still lower to the syntax list and its fields.
+                JsRule::Repeat1 { content } if metadata != LexicalMetadata::default() => {
+                    let JsRule::String { value } = content.as_ref() else {
+                        return None;
+                    };
+                    if value.len() != 1 || !value.is_ascii() {
+                        return None;
+                    }
+                    let pattern = format!("[{}]+", regex::escape(value));
+                    return Some((TokenPattern::Regex(pattern), metadata));
                 }
                 _ => return None,
             }

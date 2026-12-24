@@ -17,16 +17,9 @@ impl GrammarJsConverter {
             | JsRule::ImmediateToken { .. } => {
                 // A lower-level leaf is local to this alternative. Its helper
                 // LHS is never a cache key for another alternative.
-                if let Some((pattern, metadata)) = Self::leaf_pattern(rule) {
-                    let token = self.make_leaf_token(grammar, pattern, metadata)?;
-                    self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None);
-                    Ok(())
-                } else if let JsRule::Token { content } | JsRule::ImmediateToken { content } = rule
-                {
-                    self.convert_rule_body(grammar, content, lhs)
-                } else {
-                    anyhow::bail!("missing lexical pattern for symbol {}", lhs.0)
-                }
+                let token = self.lower_lexical_leaf(grammar, rule)?;
+                self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None);
+                Ok(())
             }
             JsRule::Symbol { name } => self.convert_symbol_rule(grammar, lhs, name),
             JsRule::Seq { members } => self.convert_sequence_rule(grammar, lhs, members),

@@ -79,12 +79,15 @@ pub struct GrammarJs {
 
 /// A rule expression as declared in the source grammar.
 ///
-/// The variants describe the author's intent. Conversion to Adze IR can
-/// lose details. For example, a nested `token.immediate` can lose its
-/// adjacency requirement, `token(seq(...))` can expand to several symbols,
-/// and dynamic precedence can become static or disappear. Check the
-/// converted grammar and test representative inputs before relying on these
-/// constructs.
+/// The variants describe the author's intent. The converter preserves
+/// `token` priority and `token.immediate` metadata on strings, patterns
+/// and `repeat1` of a single ASCII character. It rejects other wrapped
+/// expressions, including `token(seq(...))`. Prefer a single supported
+/// pattern when the lexer must consume a run as one token.
+///
+/// Check representative inputs with the generated parser. Preserving
+/// metadata alone does not establish how each engine handles extras.
+/// Dynamic precedence can become static or disappear during conversion.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Rule {

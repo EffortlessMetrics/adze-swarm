@@ -3,6 +3,32 @@ use serde_json::json;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo::rustc-cfg=adze_unsafe_attrs");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let file = out.join("grammar.js");
+    let source = r#"
+        function closes(s) { return /[)]/.test(s); }
+        module.exports = grammar({name:'marked',rules:{
+            entry: $ => seq('!', token.immediate(repeat1('x')))
+        }});
+    "#;
+    std::fs::write(&file, source).unwrap();
+    let options = adze_tool::BuildOptions {
+        out_dir: out.to_str().unwrap().to_owned(),
+        ..Default::default()
+    };
+    let marked =
+        adze_tool::pure_rust_builder::build_parser_from_grammar_js(&file, options.clone()).unwrap();
+    let old = std::fs::read(&marked.parser_path).unwrap();
+    assert!(!old.is_empty());
+    std::fs::write(&file, source.replace("repeat1", "repeat")).unwrap();
+    let refusal = adze_tool::pure_rust_builder::build_parser_from_grammar_js(&file, options)
+        .err()
+        .expect("nullable token wrapper must fail");
+    assert!(
+        format!("{refusal:#}").contains("unsupported lexical wrapper"),
+        "{refusal:#}"
+    );
+    assert_eq!(std::fs::read(&marked.parser_path).unwrap(), old);
     for (kind, leaf, text) in [
         (
             "pattern",

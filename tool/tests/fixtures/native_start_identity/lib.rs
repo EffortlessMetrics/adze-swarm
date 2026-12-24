@@ -14,6 +14,7 @@ imported!(same_name_sequence, "imported_same_name_sequence.rs");
 imported!(nested, "nested.rs");
 imported!(forward, "forward.rs");
 imported!(backward, "backward.rs");
+imported!(marked, "grammar_marked/parser_marked.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +62,35 @@ mod tests {
         assert_eq!(child.byte_range(), 0..1);
         assert_ne!(child.grammar_id().0, binding);
         assert_ne!(child.grammar_id().0, wrapper);
+    }
+    #[test]
+    fn test_lexical_repeat_consumes_one_full_token() {
+        for (input, expected) in [
+            ("!xxx", ParseOutcome::Complete),
+            ("!xxxλ", ParseOutcome::Failed),
+            ("!x", ParseOutcome::Complete),
+        ] {
+            let doc = marked::parse_document(input).unwrap();
+            assert_eq!(doc.outcome(), expected, "{input}");
+            if expected == ParseOutcome::Complete {
+                assert!(doc.diagnostics().is_empty());
+                let leaves = (0..doc.tree().node_count())
+                    .map(NodeId::new)
+                    .map(|id| doc.tree().node(id).unwrap())
+                    .filter(|n| n.flags().is_terminal())
+                    .map(|n| (n.utf8_text().unwrap().to_owned(), n.byte_range()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    leaves,
+                    [
+                        ("!".to_owned(), 0..1),
+                        (input[1..].to_owned(), 1..input.len())
+                    ]
+                );
+            } else {
+                assert_eq!(doc.diagnostics()[0].byte_span(), 4..6);
+            }
+        }
     }
     #[test]
     fn test_nested_choice_keeps_both_literal_branches() {
