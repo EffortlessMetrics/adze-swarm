@@ -134,7 +134,9 @@ def mutations(count, seed):
 
 def outcome(raw, value):
     """Require one report for these exact bytes and only the eligible routes."""
-    rows = [line for line in raw.splitlines() if line.startswith("mutation ")]
+    if not raw.endswith("\n"):
+        raise ValueError("unterminated mutation output")
+    rows = [line.removesuffix("\r") for line in raw.split("\n") if line.startswith("mutation ")]
     prefix = f"mutation hex={value.hex()} "
     if len(rows) != 1 or not rows[0].startswith(prefix):
         raise ValueError("missing, duplicate or mismatched mutation report")
@@ -170,12 +172,14 @@ def campaign(log, exe, cases, count):
                   "prlimit", "--as=1073741824", "--core=0", "--", "env",
                   f"ADZE_1071_CASE={value.hex()}", exe, "--test-threads=1", "--nocapture"])
         log.seek(offset)
-        raw = log.read()
+        # Feed original bytes to the same guard as the fixed suites.
+        # Text mode would turn an incomplete trailing CR into a full line.
+        raw = log.buffer.read()
         evidence = evidence_type(expected_tests=1)
-        evidence.feed(raw.encode())
+        evidence.feed(raw)
         if error := evidence.finish():
             raise ValueError(error)
-        totals.update(outcome(raw, value))
+        totals.update(outcome(raw.decode("utf-8"), value))
         unique.add(value)
         executed += 1
     elapsed = time.monotonic() - started

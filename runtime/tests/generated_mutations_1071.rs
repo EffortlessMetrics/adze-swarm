@@ -136,7 +136,13 @@ fn exercise(bytes: &[u8]) {
         );
         observe(source, b"-+*/", doc, glr::parse(source))
     };
+    let before_lr = last_true_glr_parse_route();
     let first = deterministic();
+    assert_eq!(
+        last_true_glr_parse_route(),
+        before_lr,
+        "LR set the GLR marker"
+    );
     let second = streaming();
     assert_eq!(first, deterministic());
     assert_eq!(second, streaming());

@@ -117,9 +117,12 @@ class GeneratedReplay(unittest.TestCase):
         empty = "mutation hex= lr=Failed streaming=Recovered\n"
         byte = "mutation hex=ff unsupported=str byte_errors=1\n"
         self.assertEqual(replay.outcome(empty, b""), ["lr=Failed", "streaming=Recovered"])
+        self.assertEqual(replay.outcome(empty[:-1] + "\r\n", b""),
+                         ["lr=Failed", "streaming=Recovered"])
         self.assertEqual(replay.outcome(byte, b"\xff"), ["unsupported=str"])
         for bad, value in [
             ("", b""), (empty, b"\0"), (empty + empty, b""), (empty[:-5], b""),
+            (empty[:-1] + "\r", b""), (empty[:-1] + "\u2028tail\n", b""),
             (empty.replace("hex=", "hex=ff"), b"\xff"), (byte.replace("ff", ""), b""),
             (byte.replace("=1", "=0"), b"\xff"), (byte + empty, b"\xff"),
         ]:
@@ -138,6 +141,8 @@ class GeneratedReplay(unittest.TestCase):
                     f"print({summary!r})",
                     f"print({report!r})",
                     f"print({report!r}); print({summary!r}, end='')",
+                    f"print({report!r}); print({summary!r}, end='\\r')",
+                    f"print({summary!r}); print({report!r}, end='\\r')",
                     f"print({report!r}); print({summary!r}); raise SystemExit(1)",
                     f"print({report!r}); print({summary!r}); import os; os.unlink(__file__)",
                 ):

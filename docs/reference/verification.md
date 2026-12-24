@@ -376,7 +376,7 @@ Add `--offline` with a warm Cargo cache. Keep `replay.log` and
 compiler, locked dependencies, build profile, features, executables,
 corpus digest, commands and outcomes. The runner checks Cargo's selected
 artifacts and requires five distinct executable paths and SHA-256 digests.
-Three suites each have six tests, so a repeated executable could pass the
+Two suites each have six tests, so a repeated executable could pass the
 count check twice. It uses the [required-test guard](../../scripts/run-required-test.py)
 for each complete suite. Check for a zero exit and the final
 `complete suites=5 passed=36` line. A timeout, cancellation, missing target,
@@ -436,7 +436,8 @@ Use 4 to 2048 cases. The generator mixes valid expressions, invalid
 suffixes, arbitrary bytes and edits to the original corpus. Inputs are at
 most 16 bytes to bound ambiguous growth. Each runs in a fresh test process
 with a two-second deadline and 1 GiB of address space. The full test
-phase has 180 seconds. A regular Cargo test runs only seven smoke inputs.
+phase has 180 seconds. With `pure-rust,glr,runtime-e2e` enabled and
+`ADZE_1071_CASE` unset, the mutation test runs only seven smoke inputs.
 These are seeded mutations without coverage feedback or a requested
 sanitizer.
 
