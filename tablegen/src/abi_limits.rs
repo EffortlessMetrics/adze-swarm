@@ -9,6 +9,12 @@ use adze_ir::{Grammar, SymbolId};
 
 use crate::{Result, TableGenError};
 
+pub(crate) fn is_terminal(grammar: &Grammar, table: &ParseTable, symbol: SymbolId) -> bool {
+    symbol == table.eof_symbol
+        || grammar.tokens.contains_key(&symbol)
+        || grammar.externals.iter().any(|e| e.symbol_id == symbol)
+}
+
 pub(crate) fn check_native_indices(grammar: &Grammar, table: &ParseTable) -> Result<()> {
     for (domain, count) in [
         ("symbol", table.symbol_count),
@@ -41,6 +47,22 @@ pub(crate) fn check_native_indices(grammar: &Grammar, table: &ParseTable) -> Res
             {
                 return Err(TableGenError::InvalidTable(format!(
                     "grammar '{}' symbol {} has GOTO column {index} but native symbol column {native}",
+                    grammar.name, symbol.0,
+                )));
+            }
+        }
+        // A sparse map may omit unused symbols. It must still account for
+        // every populated nonterminal column or goto() would lose a transition.
+        for (&symbol, &index) in &table.symbol_to_index {
+            if !table.nonterminal_to_index.contains_key(&symbol)
+                && !is_terminal(grammar, table, symbol)
+                && let Some(state) = table
+                    .goto_table
+                    .iter()
+                    .position(|row| row.get(index).is_some_and(|s| !matches!(s.0, 0 | u16::MAX)))
+            {
+                return Err(TableGenError::InvalidTable(format!(
+                    "grammar '{}' symbol {} has no GOTO mapping for state {state} column {index}",
                     grammar.name, symbol.0,
                 )));
             }

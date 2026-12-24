@@ -461,6 +461,57 @@ mod tests {
     }
 
     #[test]
+    fn abi_bounds_refuse_nonempty_goto_without_a_mapped_column() {
+        let (grammar, mut table) = native_external_table();
+        let root = table.start_symbol;
+        let column = table.symbol_to_index[&root];
+        let initial = table.initial_state;
+        let target = table.goto(initial, root).unwrap();
+        assert_ne!(target.0, 0);
+        let compressed = crate::compress::TableCompressor::new()
+            .compress(
+                &table,
+                &crate::collect_token_indices(&grammar, &table),
+                crate::eof_accepts_or_reduces(&table),
+            )
+            .unwrap();
+        let mut direct = table.clone().remap_goto_to_direct_symbol_id();
+        direct.nonterminal_to_index.remove(&root);
+        assert_eq!(direct.goto(initial, root), Some(target));
+        AbiLanguageBuilder::new(&grammar, &direct)
+            .try_generate_for_module()
+            .unwrap();
+
+        assert_eq!(table.nonterminal_to_index.remove(&root), Some(column));
+        assert_eq!(table.goto(initial, root), None);
+        let expected = format!("symbol {} has no GOTO mapping", root.0);
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        let error = assert_invalid(builder.try_generate_for_module(), &expected);
+        assert_eq!(
+            error,
+            assert_invalid(
+                builder
+                    .with_compressed_tables(&compressed)
+                    .try_generate_for_module(),
+                &expected,
+            )
+        );
+        assert_eq!(
+            error,
+            assert_invalid(
+                crate::LanguageBuilder::new(grammar.clone(), table.clone()).generate_language(),
+                &expected,
+            )
+        );
+        for empty in [0, u16::MAX] {
+            for row in &mut table.goto_table {
+                row[column] = StateId(empty);
+            }
+            crate::abi_limits::check_native_indices(&grammar, &table).unwrap();
+        }
+    }
+
+    #[test]
     fn abi_bounds_refuse_external_token_as_rule_lhs() {
         let (grammar, mut table) = native_external_table();
         let root = table.start_symbol;

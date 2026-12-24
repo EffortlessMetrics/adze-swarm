@@ -29,10 +29,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         let mut nonterminals = Vec::new();
         for (&symbol, &index) in &table.symbol_to_index {
             let column = crate::abi_limits::checked_column(self.grammar, table, symbol, index)?;
-            if symbol == table.eof_symbol
-                || self.grammar.tokens.contains_key(&symbol)
-                || self.grammar.externals.iter().any(|e| e.symbol_id == symbol)
-            {
+            if crate::abi_limits::is_terminal(self.grammar, table, symbol) {
                 terminals.push(column);
             } else {
                 nonterminals.push((column, symbol));
