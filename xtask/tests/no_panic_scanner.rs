@@ -1261,3 +1261,143 @@ fn test_ceiling_requires_an_audited_head_and_rejects_future_audits() {
         assert!(report["ceiling_error"].as_str().unwrap().contains(field));
     }
 }
+
+fn classify(dir: &Path, log: &str) -> Output {
+    std::fs::write(dir.join("replay.log"), log).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["no-panic-classify-log", "replay.log"])
+        .current_dir(dir)
+        .output()
+        .expect("run xtask binary")
+}
+
+fn sites_json(dir: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(dir.join("target/policy/no-panic-sites.json"))
+        .expect("site report must always be written");
+    serde_json::from_str(&text).unwrap()
+}
+
+const PANIC_SITES: &str = "pub fn first(v: &[i32]) -> i32 {\n    v[0]\n}\npub fn legacy(x: Option<i32>) -> i32 {\n    x.unwrap()\n}\npub fn checked(a: u8) -> u8 {\n    assert!(a < 9);\n    a\n}\n#[cfg(test)]\nmod tests {\n    fn helper(x: Option<i32>) -> i32 { x.unwrap() }\n}\n";
+
+#[test]
+fn test_replay_panic_in_production_code_is_linked_to_the_ledger_and_fails() {
+    let dir = fixture_root("classify-production");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    write_allowlist(
+        &dir,
+        &format!(
+            "schema_version = \"0.3\"\n\n{}",
+            allow_entry("panic-0007", "legacy", "x", "2099-01-01")
+        ),
+    );
+    let root = dir.display();
+    let log = format!(
+        "case=0 hex=31\n\
+         thread 'main' (7) panicked at runtime/src/lib.rs:2:5:\n\
+         index out of bounds: the len is 0 but the index is 0\n\
+         case=1 hex=32\n\
+         thread 'main' (8) panicked at runtime/src/lib.rs:2:5:\n\
+         index out of bounds: the len is 0 but the index is 0\n\
+         thread 'worker' panicked at {root}/runtime/src/lib.rs:5:7:\n\
+         called `Option::unwrap()` on a `None` value\n\
+         thread 'main' panicked at runtime\\src\\lib.rs:8:5:\n\
+         assertion failed: a < 9\n\
+         thread 'old' panicked at 'explicit message, with a comma', runtime/src/lib.rs:8:5\n"
+    );
+    let output = classify(&dir, &log);
+    let text = combined(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("3 production panic site(s)"), "{text}");
+
+    let report = sites_json(&dir);
+    assert_eq!(report["panic_reports"], 5);
+    assert_eq!(report["production_sites"], 3);
+    let sites = report["sites"].as_array().unwrap();
+    assert_eq!(sites.len(), 3, "{sites:#?}");
+
+    assert_eq!(sites[0]["path"], "runtime/src/lib.rs");
+    assert_eq!(sites[0]["line"], 2);
+    assert_eq!(sites[0]["occurrences"], 2);
+    assert_eq!(sites[0]["scope"], "production");
+    assert_eq!(sites[0]["ledger"], "ceiling_debt");
+    assert_eq!(sites[0]["findings"][0]["family"], "indexing");
+    assert_eq!(sites[0]["findings"][0]["selector"]["container"], "first");
+
+    assert_eq!(sites[1]["line"], 5);
+    assert_eq!(sites[1]["ledger"], "receipted");
+    assert_eq!(sites[1]["receipt"], "panic-0007");
+
+    assert_eq!(sites[2]["line"], 8);
+    assert_eq!(sites[2]["occurrences"], 2);
+    assert_eq!(sites[2]["ledger"], "unscanned_family");
+    assert!(sites[2]["findings"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn test_replay_panic_outside_production_is_classified_without_failing() {
+    let dir = fixture_root("classify-other");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    write_file(
+        &dir,
+        "tooling/src/main.rs",
+        "fn main() { let x: Option<i32> = None; x.unwrap(); }\n",
+    );
+    let log = "thread 'tests::helper' panicked at runtime/src/lib.rs:13:42:\nboom\n\
+               thread 'main' panicked at tooling/src/main.rs:1:42:\nboom\n\
+               thread 'main' panicked at /rustc/59807616e/library/core/src/option.rs:2175:5:\nboom\n\
+               thread 'main' panicked at /home/u/.cargo/registry/src/index/dep-1.0/src/lib.rs:9:1:\nboom\n";
+    let output = classify(&dir, log);
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    let report = sites_json(&dir);
+    assert_eq!(report["production_sites"], 0);
+    let by_path = |needle: &str| {
+        report["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|site| site["path"].as_str().unwrap().contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing from {text}"))
+            .clone()
+    };
+    assert_eq!(by_path("runtime/src/lib.rs")["scope"], "test_only");
+    assert_eq!(by_path("tooling/")["scope"], "out_of_scope");
+    assert_eq!(by_path("/rustc/")["scope"], "external");
+    assert_eq!(by_path("dep-1.0")["scope"], "external");
+}
+
+#[test]
+fn test_classify_log_never_reads_a_clean_or_unresolvable_log_as_proof() {
+    let dir = fixture_root("classify-edge");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+
+    let output = classify(&dir, "test result: ok. 1 passed; 0 failed\n");
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("no panic location"), "{text}");
+    assert_eq!(sites_json(&dir)["panic_reports"], 0);
+
+    // A location the checkout cannot resolve is not an external dependency.
+    let output = classify(
+        &dir,
+        "thread 'main' panicked at runtime/src/gone.rs:3:9:\nboom\n",
+    );
+    let text = combined(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert_eq!(sites_json(&dir)["sites"][0]["ledger"], "unresolved_source");
+
+    // A line past the end of the file means the log is from another revision.
+    let output = classify(
+        &dir,
+        "thread 'main' panicked at runtime/src/lib.rs:999:1:\nboom\n",
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    assert_eq!(sites_json(&dir)["sites"][0]["ledger"], "unresolved_source");
+
+    let missing = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["no-panic-classify-log", "absent.log"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+}

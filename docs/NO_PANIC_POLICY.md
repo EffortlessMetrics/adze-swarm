@@ -217,6 +217,36 @@ types or prove that replacing any particular call with `?` would compile.
 The mode is chosen via `--mode` on the command line. `just policy-no-panic`
 defaults to `blocking-ceiling`.
 
+## Linking an executed panic to the ledgers
+
+The scan is static. When a replay, fuzz or test run does panic, pass its log
+to the classifier.
+
+```bash
+cargo run -q -p xtask -- no-panic-classify-log "$work/campaign/replay.log"
+```
+
+It reads each `panicked at path:line:column` report, scans that source file
+and writes `target/policy/no-panic-sites.json`. Each distinct location has
+its count, scope, matching findings and one ledger state.
+
+| State | Meaning |
+| --- | --- |
+| `receipted` | A reviewed exception in the allowlist covers this call. |
+| `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
+| `advisory` | A finding in test-only or development-only code. |
+| `unscanned_family` | No scanned family on that line, such as `assert!` or overflow. |
+| `external` | The standard library or a dependency. Read the backtrace for the caller. |
+| `unresolved_source` | The path or line is absent from this checkout. |
+
+The command fails when any location is in published production code. A
+receipt or a ceiling row records known debt and does not excuse a panic that
+executed. Repair the call and keep the input as a regression test
+(#879). The command also fails on `unresolved_source`, because a log from
+another revision cannot be classified. A log without panic reports exits 0
+and says so. That is no evidence that the run completed or was clean, so
+check the runner's own result first.
+
 ## Coverage limits
 
 The gate proves the scanned classes did not regress against the audited
@@ -242,3 +272,5 @@ ceiling. It does not prove panic-freedom. Known limits:
   prefix counts as production by default.
 - **Static only.** Passing this gate is not runtime evidence. Scoped executed
   evidence is tracked separately (#879/#1071).
+  [The classifier](#linking-an-executed-panic-to-the-ledgers) connects a
+  panic from such a run to this ledger.

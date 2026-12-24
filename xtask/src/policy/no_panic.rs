@@ -467,6 +467,214 @@ fn ensure_scan_integrity(failed: &[FailedFile], production_files: usize) -> Resu
     Ok(())
 }
 
+// ---------- executed panic sites ----------
+
+/// One distinct panic location reported by an executed run, linked to the
+/// static ledgers.
+#[derive(Debug, Serialize)]
+struct PanicSite {
+    path: String,
+    line: usize,
+    column: usize,
+    /// How many panic reports in the log named this location.
+    occurrences: usize,
+    /// `production` | `test_only` | `out_of_scope` | `external` | `unknown`.
+    scope: String,
+    /// `receipted` | `ceiling_debt` | `advisory` | `unscanned_family` |
+    /// `external` | `unresolved_source`.
+    ledger: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
+    /// Scanner findings at the location (exact column, else the whole line).
+    findings: Vec<Finding>,
+}
+
+#[derive(Debug, Serialize)]
+struct PanicSiteReport {
+    log: String,
+    panic_reports: usize,
+    production_sites: usize,
+    unresolved_sites: usize,
+    sites: Vec<PanicSite>,
+}
+
+/// Extract `(path, line, column)` from Rust panic reports. Both the current
+/// `panicked at path:line:col:` form and the older
+/// `panicked at 'message', path:line:col` form are read.
+fn panic_locations(text: &str) -> Vec<(String, usize, usize)> {
+    const MARKER: &str = "panicked at ";
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some(at) = line.find(MARKER) else {
+            continue;
+        };
+        let rest = line[at + MARKER.len()..].trim_end();
+        let location = if rest.starts_with('\'') {
+            rest.rsplit_once("', ")
+                .map_or(rest, |(_, location)| location)
+        } else {
+            rest.strip_suffix(':').unwrap_or(rest)
+        };
+        let mut parts = location.rsplitn(3, ':');
+        let (Some(column), Some(line_no), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if let (Ok(column), Ok(line_no)) = (column.parse(), line_no.parse())
+            && !path.is_empty()
+        {
+            out.push((path.replace('\\', "/"), line_no, column));
+        }
+    }
+    out
+}
+
+fn is_absolute_source(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/') || (bytes.len() > 2 && bytes[1] == b':' && bytes[2] == b'/')
+}
+
+/// Link panic locations from an executed run (a replay or test log) to the
+/// no-panic ledgers. A static ceiling records debt; a location in this
+/// report is debt that actually fired. Any site in published production
+/// code fails, receipted or not, and so does a site this checkout cannot
+/// resolve. A log without panic reports proves nothing about the run.
+pub fn run_classify_log(log: &Path) -> Result<()> {
+    let root = workspace_root()?;
+    let report_dir = ensure_report_dir(&root)?;
+    let allowlist = load_allowlist(&root)?;
+    let prefixes = production_prefixes(&root)?;
+    let bytes = std::fs::read(log).with_context(|| format!("reading {}", log.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let root_prefix = format!("{}/", root.to_string_lossy().replace('\\', "/"));
+
+    let mut occurrences: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
+    for (path, line, column) in panic_locations(&text) {
+        let rel = path.strip_prefix(&root_prefix).unwrap_or(&path).to_owned();
+        *occurrences.entry((rel, line, column)).or_default() += 1;
+    }
+
+    let mut scanned: BTreeMap<String, Option<(Vec<Finding>, usize)>> = BTreeMap::new();
+    let mut sites = Vec::new();
+    for ((path, line, column), count) in occurrences {
+        let mut site = PanicSite {
+            path: path.clone(),
+            line,
+            column,
+            occurrences: count,
+            scope: "external".into(),
+            ledger: "external".into(),
+            receipt: None,
+            findings: Vec::new(),
+        };
+        if is_absolute_source(&path) {
+            sites.push(site);
+            continue;
+        }
+        let file_scope = classify_file(&path, &prefixes);
+        let source = scanned.entry(path.clone()).or_insert_with(|| {
+            let text = std::fs::read_to_string(root.join(&path)).ok()?;
+            let findings = scan_source(&path, &text, file_scope).ok()?;
+            Some((findings, text.lines().count()))
+        });
+        let Some((findings, _)) = source.as_ref().filter(|(_, lines)| line <= *lines) else {
+            site.scope = "unknown".into();
+            site.ledger = "unresolved_source".into();
+            sites.push(site);
+            continue;
+        };
+        let on_line: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.last_seen.line == line)
+            .collect();
+        let exact: Vec<&Finding> = on_line
+            .iter()
+            .copied()
+            .filter(|f| f.last_seen.column == column)
+            .collect();
+        let matched = if exact.is_empty() { on_line } else { exact };
+        site.scope = match matched.first() {
+            Some(finding) => finding.scope.clone(),
+            None => file_scope.as_str().to_owned(),
+        };
+        site.receipt = matched
+            .iter()
+            .find_map(|f| allowlist.match_finding(f))
+            .map(|entry| entry.id.clone());
+        site.ledger = if matched.is_empty() {
+            "unscanned_family"
+        } else if site.receipt.is_some() {
+            "receipted"
+        } else if site.scope == "production" {
+            "ceiling_debt"
+        } else {
+            "advisory"
+        }
+        .into();
+        site.findings = matched.into_iter().cloned().collect();
+        sites.push(site);
+    }
+
+    let report = PanicSiteReport {
+        log: log.to_string_lossy().replace('\\', "/"),
+        panic_reports: sites.iter().map(|site| site.occurrences).sum(),
+        production_sites: sites.iter().filter(|s| s.scope == "production").count(),
+        unresolved_sites: sites
+            .iter()
+            .filter(|s| s.ledger == "unresolved_source")
+            .count(),
+        sites,
+    };
+    let json_path = report_dir.join("no-panic-sites.json");
+    std::fs::write(&json_path, serde_json::to_string_pretty(&report)?)
+        .with_context(|| format!("writing {}", json_path.display()))?;
+
+    println!("no-panic executed sites ({})", report.log);
+    if report.sites.is_empty() {
+        println!(
+            "  no panic location found. This log is not evidence that the run completed or was clean."
+        );
+        return Ok(());
+    }
+    for site in &report.sites {
+        let family = site
+            .findings
+            .iter()
+            .map(|f| f.family.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "  {}:{}:{} x{} scope={} ledger={}{}{}",
+            site.path,
+            site.line,
+            site.column,
+            site.occurrences,
+            site.scope,
+            site.ledger,
+            site.receipt
+                .as_ref()
+                .map(|id| format!(" receipt={id}"))
+                .unwrap_or_default(),
+            if family.is_empty() {
+                String::new()
+            } else {
+                format!(" family={family}")
+            }
+        );
+    }
+    if report.production_sites > 0 || report.unresolved_sites > 0 {
+        anyhow::bail!(
+            "{} production panic site(s) and {} unresolved site(s) fired in {}. A production panic that executed is a reliability defect: repair it and keep the input as a regression. A receipt or ceiling row does not excuse it.",
+            report.production_sites,
+            report.unresolved_sites,
+            report.log
+        );
+    }
+    Ok(())
+}
+
 // ---------- production debt ceiling ----------
 
 /// Committed production debt ledger consumed by `blocking-ceiling`. It records
