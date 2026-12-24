@@ -1792,6 +1792,17 @@ pub mod errors {
     pub enum ParseErrorReason {
         /// Parsing stopped at a work limit rather than an unexpected input token.
         ParserWorkLimit(ParserWorkLimit),
+        /// Streaming GLR refused to grow its active stack set. The span
+        /// is a zero-width byte checkpoint. The input may be valid.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        GlrStackLimit {
+            /// Maximum number of active stacks allowed by the driver.
+            limit: usize,
+        },
+        /// The conflicted language has a lexer but no compatible streaming
+        /// configuration. No parser was started and no input was consumed.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        UnsupportedConflictedTable,
         /// Constructing the next generated value would exceed the typed
         /// [depth limit](crate::extract_budget). The syntax may still be valid.
         RecursionLimit {
@@ -1885,6 +1896,16 @@ pub mod errors {
     }
 
     impl ParseError {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        pub(crate) fn glr_stack_limit(byte: usize, limit: usize) -> Self {
+            Self {
+                reason: ParseErrorReason::GlrStackLimit { limit },
+                start: byte,
+                end: byte,
+                expected: Vec::new(),
+            }
+        }
+
         /// Return the byte span covered by this parse error.
         #[must_use]
         pub fn byte_span(&self) -> std::ops::Range<usize> {
@@ -1928,6 +1949,14 @@ pub mod errors {
                     "parser work limit reached after {} LR iterations without input-frontier or stack-minimum progress (limit {})",
                     limit.completed_iterations, limit.limit
                 ),
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::GlrStackLimit { limit } => {
+                    write!(f, "GLR active stack limit ({limit}) exceeded")
+                }
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::UnsupportedConflictedTable => {
+                    f.write_str("conflicted generated grammar requires a compatible streaming lexer configuration")
+                }
                 #[cfg(feature = "pure-rust")]
                 ParseErrorReason::InvalidLanguageIdentity(error) => {
                     std::fmt::Display::fmt(error, f)

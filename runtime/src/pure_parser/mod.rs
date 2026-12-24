@@ -400,6 +400,10 @@ impl Parser {
             bool,
         ),
     ) -> ParseResult {
+        #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
+        crate::__private::engine_observation::record(
+            crate::__private::engine_observation::Event::LrInput,
+        );
         let language = match self.language {
             Some(lang) => lang,
             None => {

@@ -4,6 +4,9 @@
 //! They need to be public so they can be accessed at all (\*cough\* macro hygiene), but
 //! they are not intended to actually be called in any other circumstance.
 
+#[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
+#[doc(hidden)]
+pub mod engine_observation;
 #[doc(hidden)]
 pub mod extraction;
 use crate::Extract;
@@ -104,12 +107,15 @@ pub fn engine_dispatch_for_table(
         );
     #[cfg(not(feature = "glr"))]
     let streaming_routable = false;
-    engine_dispatch_policy(
+    let dispatch = engine_dispatch_policy(
         has_conflicts,
         cfg!(feature = "glr"),
         language.lex_fn.is_some(),
         streaming_routable,
-    )
+    );
+    #[cfg(feature = "runtime-e2e")]
+    engine_observation::record(engine_observation::Event::Selected(dispatch));
+    dispatch
 }
 
 /// Convenience wrapper over [`engine_dispatch_for_table`] that decodes
@@ -731,20 +737,14 @@ fn parse_document_with_streaming_true_glr_runtime(
     grammar: adze_ir::Grammar,
     parse_table: adze_glr_core::ParseTable,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    let parsed = match crate::glr_streaming_runtime::parse_with_streaming_driver(
+    let parsed = match crate::glr_streaming_runtime::parse_generated_streaming(
         input,
         language,
-        parse_table.clone(),
+        &parse_table,
         &grammar,
     ) {
         Ok(parsed) => parsed,
-        Err(error) => {
-            let errors = crate::glr_streaming_runtime::glr_error_to_parse_errors(
-                input,
-                error,
-                language,
-                &parse_table,
-            );
+        Err(errors) => {
             return Ok(parse_document_from_glr_errors(
                 input,
                 language,
@@ -1454,14 +1454,11 @@ fn missing_token_names_for_subtree(
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn unsupported_true_glr_fixed_bridge_error(input: &str) -> Vec<crate::errors::ParseError> {
+fn unsupported_conflicted_table() -> Vec<crate::errors::ParseError> {
     vec![crate::errors::ParseError {
-        reason: crate::errors::ParseErrorReason::UnexpectedToken(
-            "conflicted generated grammar is not configured for streaming driver routing"
-                .to_string(),
-        ),
+        reason: crate::errors::ParseErrorReason::UnsupportedConflictedTable,
         start: 0,
-        end: input.len(),
+        end: 0,
         expected: vec![],
     }]
 }
@@ -1488,15 +1485,7 @@ fn parse_document_with_true_glr_runtime(
     }
 
     if dispatch == EngineDispatch::UnsupportedConflictedTable {
-        return Ok(parse_document_from_glr_errors(
-            input,
-            language,
-            grammar_name,
-            field_schema,
-            &grammar,
-            &parse_table,
-            unsupported_true_glr_fixed_bridge_error(input),
-        ));
+        return Err(unsupported_conflicted_table());
     }
 
     let source = input.as_bytes();
@@ -1622,12 +1611,24 @@ fn parse_document_from_glr_errors(
     parse_table: &adze_glr_core::ParseTable,
     errors: Vec<crate::errors::ParseError>,
 ) -> crate::document::AdzeDocument {
+    use crate::errors::ParseErrorReason;
+    let stack_limit = match errors.as_slice() {
+        [
+            crate::errors::ParseError {
+                reason: ParseErrorReason::GlrStackLimit { limit },
+                ..
+            },
+        ] => Some(*limit),
+        _ => None,
+    };
     let positions = std::cell::OnceCell::new();
     let diagnostics = errors
         .iter()
         .map(|error| {
             let start_byte = error.start.min(input.len());
-            let end_byte = if error.end > start_byte {
+            let end_byte = if stack_limit.is_some() {
+                start_byte
+            } else if error.end > start_byte {
                 error.end.min(input.len())
             } else {
                 diagnostic_end_for_byte(input.as_bytes(), start_byte)
@@ -1638,18 +1639,21 @@ fn parse_document_from_glr_errors(
                 point_range: positions
                     .get_or_init(|| SourceLineIndex::new(input))
                     .point_range(start_byte..end_byte),
-                found: Some(match &error.reason {
-                    crate::errors::ParseErrorReason::UnexpectedEof => "end of input".to_string(),
+                found: match &error.reason {
+                    ParseErrorReason::GlrStackLimit { .. } => None,
+                    ParseErrorReason::UnexpectedEof => Some("end of input".to_string()),
                     // Token identity, not rendered prose (#1030): the
                     // structured reason carries the found name before any
                     // "; expected ..." suffix.
-                    crate::errors::ParseErrorReason::UnexpectedToken(inner) => inner
-                        .split("; expected")
-                        .next()
-                        .unwrap_or(inner)
-                        .to_string(),
-                    _ => error.reason.to_string(),
-                }),
+                    ParseErrorReason::UnexpectedToken(inner) => Some(
+                        inner
+                            .split("; expected")
+                            .next()
+                            .unwrap_or(inner)
+                            .to_string(),
+                    ),
+                    _ => Some(error.reason.to_string()),
+                },
                 expected: error.expected.clone(),
                 related_nodes: Vec::new(),
                 message: error.to_string(),
@@ -1663,20 +1667,25 @@ fn parse_document_from_glr_errors(
         &diagnostics,
     );
 
-    crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
-        input,
-        root,
-        error_count,
-        crate::document::DocumentRuntime {
-            language_name: grammar_name,
-            grammar,
-            parse_table,
-            field_schema,
-            pure_language: Some(language),
-        },
-        diagnostics,
-        Vec::new(),
-    )
+    let document =
+        crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
+            input,
+            root,
+            error_count,
+            crate::document::DocumentRuntime {
+                language_name: grammar_name,
+                grammar,
+                parse_table,
+                field_schema,
+                pure_language: Some(language),
+            },
+            diagnostics,
+            Vec::new(),
+        );
+    match stack_limit {
+        Some(limit) => document.with_glr_stack_limit(limit),
+        None => document,
+    }
 }
 
 /// One interpretation of a native LR failure, shared by typed errors and
@@ -1864,29 +1873,14 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
 ) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
     if dispatch == EngineDispatch::StreamingGlr {
         let grammar = parse_table.grammar.clone();
-        // Native failure facts (#1030 remainder): a streaming failure is
-        // projected directly through `glr_error_to_parse_errors`, whose
-        // expected-token names come from the GLR driver's own structured
-        // `GlrUnexpectedToken`. No LR observer reparse and no other
-        // engine's typed extraction is invoked after a selected-engine
-        // failure (#897). Selected-tree extraction errors below are
-        // likewise returned directly, exactly once.
-        let parsed = match crate::glr_streaming_runtime::parse_with_streaming_driver(
+        // Selected native failures, including stack refusal, are terminal.
+        // Do not retry LR or invoke extraction to obtain diagnostics.
+        let parsed = crate::glr_streaming_runtime::parse_generated_streaming(
             input,
             language,
-            parse_table.clone(),
+            &parse_table,
             &grammar,
-        ) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                return Err(crate::glr_streaming_runtime::glr_error_to_parse_errors(
-                    input,
-                    error,
-                    language,
-                    &parse_table,
-                ));
-            }
-        };
+        )?;
 
         let source = input.as_bytes();
         let parsed_node = convert_subtree_to_pure(&parsed.root, language, source);
@@ -1900,7 +1894,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
     }
 
     if dispatch == EngineDispatch::UnsupportedConflictedTable {
-        return Err(unsupported_true_glr_fixed_bridge_error(input));
+        return Err(unsupported_conflicted_table());
     }
 
     let source = input.as_bytes();

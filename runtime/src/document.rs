@@ -104,6 +104,10 @@ struct DocumentSnapshot {
     language: LanguageMetadata,
     projection: field_projection::ProjectionIndex,
     diagnostics: Vec<ParseDiagnostic>,
+    // A terminal GLR resource refusal has no unexpected token. Preserve
+    // its native reason separately from the public rendered diagnostic.
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    glr_stack_limit: Option<usize>,
     ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
 }
 
@@ -225,6 +229,8 @@ impl AdzeDocument {
                 syntax,
                 language,
                 diagnostics,
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                glr_stack_limit: None,
                 ambiguities,
             }),
             metadata: ParseMetadata::new(error_count),
@@ -234,6 +240,12 @@ impl AdzeDocument {
             document.bind_complete_ir_projection(runtime.grammar);
         }
         document
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    pub(crate) fn with_glr_stack_limit(mut self, limit: usize) -> Self {
+        Arc::make_mut(&mut self.snapshot).glr_stack_limit = Some(limit);
+        self
     }
 
     pub(crate) fn matches_native_language(
@@ -629,6 +641,15 @@ impl AdzeDocument {
     fn typed_ast_language(
         &self,
     ) -> Result<&'static crate::pure_parser::TSLanguage, Vec<crate::errors::ParseError>> {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        if let Some(limit) = self.snapshot.glr_stack_limit
+            && let [diagnostic] = self.snapshot.diagnostics.as_slice()
+        {
+            return Err(vec![crate::errors::ParseError::glr_stack_limit(
+                diagnostic.start_byte,
+                limit,
+            )]);
+        }
         if !self.snapshot.diagnostics.is_empty() {
             return Err(self
                 .snapshot

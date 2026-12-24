@@ -776,6 +776,7 @@ fn ambiguous_grammar_large_input_hits_active_stack_limit() {
 
     let tokens = (0..11).map(|i| (1_u32, i, i + 1));
     let mut driver = Driver::new(&table);
+    assert_eq!(driver.active_stack_limit_failure(), None);
     let err = match driver.parse_tokens(tokens) {
         Ok(_) => panic!("ambiguous input should trip the active stack guard"),
         Err(err) => err,
@@ -785,6 +786,55 @@ fn ambiguous_grammar_large_input_hits_active_stack_limit() {
         err.to_string().contains("active stack limit"),
         "unexpected error: {err}"
     );
+    assert_eq!(driver.active_stack_limit_failure(), Some((11, 1024)));
+    let other = Driver::new(&table);
+    assert_eq!(other.active_stack_limit_failure(), None);
+    assert!(driver.parse_tokens([(1, 0, 1)]).is_ok());
+    assert_eq!(driver.active_stack_limit_failure(), None);
+    assert!(driver.parse_tokens((0..11).map(|i| (1, i, i + 1))).is_err());
+    assert_eq!(driver.active_stack_limit_failure(), Some((11, 1024)));
+    assert!(driver.parse_tokens([(1, 2, 1)]).is_err());
+    assert_eq!(driver.active_stack_limit_failure(), None);
+
+    let word = |input: &str, pos: usize, _| {
+        (pos < input.len()).then_some(adze_glr_core::ts_lexer::NextToken {
+            kind: 1,
+            start: pos as u32,
+            end: pos as u32 + 2,
+        })
+    };
+    let failed = driver.parse_streaming(
+        &"λ".repeat(11),
+        word,
+        None::<fn(&str, usize, &[bool], _) -> _>,
+    );
+    assert!(matches!(failed, Err(GlrError::Parse(_))));
+    assert_eq!(driver.active_stack_limit_failure(), Some((22, 1024)));
+    assert!(
+        driver
+            .parse_streaming("λ", word, None::<fn(&str, usize, &[bool], _) -> _>)
+            .is_ok()
+    );
+    assert_eq!(driver.active_stack_limit_failure(), None);
+}
+
+#[test]
+fn token_end_cannot_leak_into_an_empty_streaming_failure() {
+    let mut table = cyclic_reduction_table();
+    table.action_table[0][0].clear();
+    table.action_table[0][1] = vec![Action::Shift(StateId(0))];
+    table.start_symbol = SymbolId(2);
+    let mut driver = Driver::new(&table);
+    let first = driver.parse_tokens([(1, 0, 7)]);
+    assert!(
+        matches!(first, Err(GlrError::UnexpectedToken(failure)) if failure.found_is_eof && failure.byte_start == 7 && failure.byte_end == 7)
+    );
+    let second =
+        driver.parse_streaming("", |_, _, _| None, None::<fn(&str, usize, &[bool], _) -> _>);
+    assert!(
+        matches!(second, Err(GlrError::UnexpectedToken(failure)) if failure.found_is_eof && failure.byte_start == 0 && failure.byte_end == 0)
+    );
+    assert_eq!(driver.active_stack_limit_failure(), None);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -994,10 +1044,12 @@ fn reduction_forks_obey_the_active_stack_limit_before_shift_or_eof() {
         table.action_table[0][col] = vec![Action::Fork(vec![Action::Reduce(RuleId(1)); 1025])];
     }
     for input in [vec![], vec![(1, 0, 1)]] {
-        let result = parse_with(&table, &input);
+        let mut driver = Driver::new(&table);
+        let result = driver.parse_tokens(input);
         assert!(
             matches!(result, Err(GlrError::Parse(reason)) if reason.contains("active stack limit") && reason.contains("reduction"))
         );
+        assert_eq!(driver.active_stack_limit_failure(), Some((0, 1024)));
     }
 }
 

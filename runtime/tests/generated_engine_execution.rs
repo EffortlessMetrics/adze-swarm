@@ -1,0 +1,351 @@
+//! Actual engine entries for generated APIs. The observer exists only
+//! under runtime-e2e and captures this invocation on this thread.
+#![cfg(all(feature = "pure-rust", feature = "runtime-e2e"))]
+
+use adze::__private::engine_observation::{Event, observe};
+use adze::__private::{EngineDispatch, parse_document_with_identity, parse_with_identity};
+use adze::Extract;
+use adze::document::ParseOutcome;
+use adze::errors::ParseErrorReason;
+use adze::generated_identity::NativeIdentityError;
+use adze::pure_parser::ParsedNode;
+use adze_example::{
+    dangling_else::grammar as conditional, native_failure_facts_1030::grammar as counted,
+    reduce_reduce::grammar as rr, repetitions::grammar as list,
+    typed_ast_contract::grammar as arithmetic,
+};
+use adze_glr_core::conflict_inspection::count_conflicts;
+
+const LR: [Event; 2] = [
+    Event::Selected(EngineDispatch::DeterministicLr),
+    Event::LrInput,
+];
+const CONFLICTED: [Event; 2] = if cfg!(feature = "glr") {
+    [
+        Event::Selected(EngineDispatch::StreamingGlr),
+        Event::StreamingInput,
+    ]
+} else {
+    LR
+};
+
+fn exactly<R>(expected: &[Event], run: impl FnOnce() -> R) -> R {
+    let (result, events) = observe(run);
+    assert_eq!(events, expected);
+    result
+}
+
+#[test]
+fn test_resolved_arithmetic_and_list_are_lr() {
+    use arithmetic::Expr::{Add, Number};
+    for table in [
+        arithmetic::START_IDENTITY
+            .decode_for(arithmetic::language())
+            .unwrap(),
+        list::START_IDENTITY.decode_for(list::language()).unwrap(),
+    ] {
+        let summary = count_conflicts(&table);
+        assert_eq!((summary.shift_reduce, summary.reduce_reduce), (0, 0));
+    }
+    let input = "1+2+3";
+    let expected = Add(
+        Add(Number(1).into(), (), Number(2).into()).into(),
+        (),
+        Number(3).into(),
+    );
+    assert_eq!(exactly(&LR, || arithmetic::parse(input)).unwrap(), expected);
+    let doc = exactly(&LR, || arithmetic::parse_document(input)).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    assert_eq!(doc.tree().root().kind_name(), Some("source_file"));
+    assert_eq!(
+        exactly(&[], || doc.ast::<arithmetic::Expr>()).unwrap(),
+        expected
+    );
+    let input = "4, 17, 2";
+    let direct = exactly(&LR, || list::parse(input)).unwrap();
+    let doc = exactly(&LR, || list::parse_document(input)).unwrap();
+    let retained = exactly(&[], || doc.ast::<list::NumberList>()).unwrap();
+    for parsed in [direct, retained] {
+        let numbers: Vec<_> = parsed.numbers.value.iter().map(|n| n.value).collect();
+        assert_eq!(numbers, [4, 17, 2]);
+    }
+}
+
+#[test]
+fn test_nested_shift_reduce_and_reduce_reduce_entry_points() {
+    use conditional::Expr::Var;
+    use conditional::Statement::{IfThen, IfThenElse, Other};
+    let sr = conditional::START_IDENTITY
+        .decode_for(conditional::language())
+        .unwrap();
+    assert!(count_conflicts(&sr).shift_reduce > 0);
+    let rr = rr::START_IDENTITY.decode_for(rr::language()).unwrap();
+    assert!(count_conflicts(&rr).reduce_reduce > 0);
+
+    let input = "if a then if b then other else other";
+    let expected = IfThen(
+        (),
+        Box::new(Var("a".into())),
+        (),
+        Box::new(IfThenElse(
+            (),
+            Box::new(Var("b".into())),
+            (),
+            Box::new(Other(())),
+            (),
+            Box::new(Other(())),
+        )),
+    );
+    let direct = exactly(&CONFLICTED, || conditional::parse(input)).unwrap();
+    assert_eq!(direct, expected);
+    let doc = exactly(&CONFLICTED, || conditional::parse_document(input)).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    assert_eq!(doc.tree().root().kind_name(), Some("source_file"));
+    assert_eq!(doc.tree().root().byte_range(), 0..input.len());
+    assert_eq!(
+        exactly(&[], || doc.ast::<conditional::Statement>()).unwrap(),
+        expected
+    );
+    let selected = exactly(&CONFLICTED, || rr::parse("x")).unwrap();
+    let doc = exactly(&CONFLICTED, || rr::parse_document("x")).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    assert_eq!(doc.tree().root().byte_range(), 0..1);
+    assert_eq!(exactly(&[], || doc.ast::<rr::Choice>()).unwrap(), selected);
+    assert!(matches!(selected, rr::Choice::FromA(_)));
+    #[cfg(feature = "glr")]
+    {
+        let [summary] = doc.ambiguities() else {
+            panic!("one ambiguity required")
+        };
+        assert_eq!(summary.span, 0..1);
+        assert_eq!(summary.selected, Some(0));
+        assert_eq!(
+            summary.selection_reason,
+            adze::glr_parser::SelectionReason::StableStructuralTieBreak
+        );
+        assert_eq!(summary.alternatives.len(), 2);
+        for (index, alternative) in summary.alternatives.iter().enumerate() {
+            assert_eq!(alternative.index, index);
+            assert_eq!(alternative.span, 0..1);
+            assert!(!alternative.in_error);
+            assert_eq!((alternative.cost, alternative.dynamic_precedence), (0, 0));
+        }
+    }
+    #[cfg(not(feature = "glr"))]
+    assert!(doc.ambiguities().is_empty());
+}
+
+#[derive(Debug, PartialEq)]
+struct Hint<const CLAIMS_CONFLICT: bool>(usize, usize);
+
+impl<const CLAIM: bool> Extract<Self> for Hint<CLAIM> {
+    type LeafFn = ();
+    const HAS_CONFLICTS: bool = CLAIM;
+    fn extract(node: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+        let node = node.expect("valid complete input must supply a root");
+        Self(node.start_byte, node.end_byte)
+    }
+}
+
+#[test]
+fn test_inverted_hint_cannot_override_decoded_table() {
+    let sr = counted::START_IDENTITY
+        .decode_for(counted::language())
+        .unwrap();
+    assert!(count_conflicts(&sr).shift_reduce > 0);
+    let clean = arithmetic::START_IDENTITY
+        .decode_for(arithmetic::language())
+        .unwrap();
+    let summary = count_conflicts(&clean);
+    assert_eq!((summary.shift_reduce, summary.reduce_reduce), (0, 0));
+    let input = "7+2";
+    let deterministic = exactly(&LR, || {
+        parse_with_identity::<Hint<true>>(
+            input,
+            arithmetic::language(),
+            Some(&arithmetic::START_IDENTITY),
+        )
+    })
+    .unwrap();
+    let ambiguous = exactly(&CONFLICTED, || {
+        parse_with_identity::<Hint<false>>(
+            input,
+            counted::language(),
+            Some(&counted::START_IDENTITY),
+        )
+    })
+    .unwrap();
+    assert_eq!(deterministic, Hint(0, 3));
+    assert_eq!(ambiguous, Hint(0, 3));
+}
+
+#[test]
+fn test_rejected_identity_cannot_start_a_parser_or_extract() {
+    let language = counted::language();
+    for (identity, reason) in [
+        (None, NativeIdentityError::Unavailable),
+        (
+            Some(&arithmetic::START_IDENTITY),
+            NativeIdentityError::LanguageMismatch,
+        ),
+    ] {
+        let typed = exactly(&[], || {
+            parse_with_identity::<Hint<true>>("1", language, identity)
+        });
+        let document = exactly(&[], || {
+            parse_document_with_identity("1", language, identity, "invalid")
+        });
+        for errors in [typed.unwrap_err(), document.unwrap_err()] {
+            assert_eq!(errors.len(), 1);
+            assert!(
+                matches!(&errors[0].reason, ParseErrorReason::InvalidLanguageIdentity(r) if *r == reason)
+            );
+            assert_eq!(errors[0].byte_span(), 0..0);
+        }
+    }
+}
+
+#[test]
+fn test_conflicted_stack_limit_cannot_trigger_an_lr_retry() {
+    let input = ["1"; 12].join("+");
+    let typed = exactly(&CONFLICTED, || counted::parse(&input));
+    let document = exactly(&CONFLICTED, || counted::parse_document(&input)).unwrap();
+    let retained = exactly(&[], || document.ast::<counted::Expr>());
+    #[cfg(feature = "glr")]
+    {
+        assert_eq!(document.outcome(), ParseOutcome::Failed);
+        for errors in [typed.unwrap_err(), retained.unwrap_err()] {
+            assert_eq!(errors.len(), 1);
+            assert!(matches!(
+                errors[0].reason,
+                ParseErrorReason::GlrStackLimit { limit: 1024 }
+            ));
+            assert_eq!(errors[0].byte_span(), 15..15);
+        }
+    }
+    #[cfg(not(feature = "glr"))]
+    {
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        let leaf = || counted::Expr::Number(1);
+        let expected = (1..12).fold(leaf(), |right, _| {
+            counted::Expr::Binary(Box::new(leaf()), "+".into(), Box::new(right))
+        });
+        assert_eq!(typed.unwrap(), expected);
+        assert_eq!(retained.unwrap(), expected);
+    }
+}
+
+#[test]
+fn test_failure_reuse_and_conversion_do_not_retry() {
+    for source in ["7+7", "7+\0", "7+λ", "7+", "7+7"] {
+        let direct = exactly(&CONFLICTED, || counted::parse(source));
+        let doc = exactly(&CONFLICTED, || counted::parse_document(source)).unwrap();
+        let retained = exactly(&[], || doc.ast::<counted::Expr>());
+        if source == "7+7" {
+            let expected = counted::Expr::Binary(
+                Box::new(counted::Expr::Number(7)),
+                "+".into(),
+                Box::new(counted::Expr::Number(7)),
+            );
+            assert_eq!(direct.unwrap(), expected);
+            assert_eq!(retained.unwrap(), expected);
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        } else {
+            assert_ne!(doc.outcome(), ParseOutcome::Complete);
+            assert_eq!(doc.diagnostics()[0].byte_span(), 2..source.len());
+            for errors in [direct.unwrap_err(), retained.unwrap_err()] {
+                assert_eq!(errors[0].byte_span(), 2..source.len());
+            }
+        }
+    }
+    let overflow = "2147483648";
+    let doc = exactly(&CONFLICTED, || counted::parse_document(overflow)).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    for errors in [
+        exactly(&CONFLICTED, || counted::parse(overflow)).unwrap_err(),
+        exactly(&[], || doc.ast::<counted::Expr>()).unwrap_err(),
+    ] {
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            &errors[0].reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(errors[0].byte_span(), 0..10);
+    }
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn test_conflicted_missing_mode_table_rejects_before_execution() {
+    let mut raw = *rr::language();
+    raw.lex_modes = std::ptr::null();
+    let language = Box::leak(Box::new(raw));
+    let mut identity = rr::START_IDENTITY;
+    identity.language = language;
+    let events = [Event::Selected(EngineDispatch::UnsupportedConflictedTable)];
+    for source in ["x", "😀"] {
+        let typed = exactly(&events, || {
+            parse_with_identity::<Hint<true>>(source, language, Some(&identity))
+        });
+        let document = exactly(&events, || {
+            parse_document_with_identity(source, language, Some(&identity), "no_modes")
+        });
+        for errors in [typed.unwrap_err(), document.unwrap_err()] {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), 0..0);
+            assert!(errors[0].expected.is_empty());
+            assert!(matches!(
+                errors[0].reason,
+                ParseErrorReason::UnsupportedConflictedTable
+            ));
+        }
+    }
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
+    let mut raw = *rr::language();
+    raw.lex_fn = None;
+    let language = Box::leak(Box::new(raw));
+    let mut identity = rr::START_IDENTITY;
+    identity.language = language;
+    let events = [
+        Event::Selected(EngineDispatch::LegacyGlrWithoutLexFn),
+        Event::LegacyCreated,
+    ];
+    let typed = exactly(&events, || {
+        parse_with_identity::<Hint<false>>("x", language, Some(&identity))
+    });
+    let document = exactly(&events, || {
+        parse_document_with_identity("x", language, Some(&identity), "no_lexer")
+    });
+    assert_eq!(typed.unwrap(), Hint(0, 1));
+    let document = document.unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    assert_eq!(document.tree().root().byte_range(), 0..1);
+    assert!(document.diagnostics().is_empty());
+}
+
+#[test]
+fn test_scoped_observation_detects_every_attempt_and_isolates_threads() {
+    let rendezvous = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            exactly(&LR, || {
+                rendezvous.wait();
+                arithmetic::parse("3").unwrap();
+            })
+        });
+        exactly(&CONFLICTED, || {
+            rendezvous.wait();
+            counted::parse("8").unwrap();
+        });
+    });
+    let ((), attempts) = observe(|| {
+        arithmetic::parse("2").unwrap();
+        exactly(&CONFLICTED, || counted::parse("9")).unwrap();
+        counted::parse("8").unwrap();
+    });
+    assert_eq!(attempts, [LR, CONFLICTED].concat());
+}

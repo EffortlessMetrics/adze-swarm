@@ -232,6 +232,42 @@ pub fn parse_with_streaming_driver(
     parse_table: ParseTable,
     grammar: &Grammar,
 ) -> Result<StreamingGlrParseResult, GlrError> {
+    parse_streaming_inner(input, language, parse_table, grammar, &mut None)
+}
+
+/// Project a selected generated parse exactly once. The raw driver still
+/// exposes the original GlrError. Capture its structured capacity fact
+/// while the driver lives, before any conversion to a token diagnostic.
+pub(crate) fn parse_generated_streaming(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    grammar: &Grammar,
+) -> Result<StreamingGlrParseResult, Vec<crate::errors::ParseError>> {
+    let mut stack_limit = None;
+    parse_streaming_inner(
+        input,
+        language,
+        parse_table.clone(),
+        grammar,
+        &mut stack_limit,
+    )
+    .map_err(|error| match stack_limit {
+        Some((byte, limit)) => vec![crate::errors::ParseError::glr_stack_limit(
+            input.floor_char_boundary(byte.min(input.len())),
+            limit,
+        )],
+        None => glr_error_to_parse_errors(input, error, language, parse_table),
+    })
+}
+
+fn parse_streaming_inner(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: ParseTable,
+    grammar: &Grammar,
+    stack_limit: &mut Option<(usize, usize)>,
+) -> Result<StreamingGlrParseResult, GlrError> {
     if language.lex_fn.is_none() {
         return Err(GlrError::Lex(
             "generated language is missing lex_fn for streaming driver".to_string(),
@@ -245,6 +281,10 @@ pub fn parse_with_streaming_driver(
     let mut driver = Driver::new(&parse_table);
     let (mut internal_lexer, lex_failure_pos) = make_generated_internal_streaming_lexer(language);
 
+    #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
+    crate::__private::engine_observation::record(
+        crate::__private::engine_observation::Event::StreamingInput,
+    );
     let forest = match parse_with_optional_external_scanner(
         &mut driver,
         input,
@@ -253,6 +293,7 @@ pub fn parse_with_streaming_driver(
     ) {
         Ok(forest) => forest,
         Err(error) => {
+            *stack_limit = driver.active_stack_limit_failure();
             // The driver reports a cannot-lex failure at the position before
             // grammar extras were skipped; the lexer adapter recorded the
             // exact stall byte. Surface the structured error so diagnostics
