@@ -24,6 +24,10 @@ use adze_ir::builder::GrammarBuilder;
 use adze_tool::pure_rust_builder::{BuildOptions, BuildResult, build_parser};
 use proptest::prelude::*;
 
+#[path = "support/private_output.rs"]
+mod private_output;
+use private_output::{assert_artifacts, in_private_directory};
+
 // ===========================================================================
 // Strategies
 // ===========================================================================
@@ -756,18 +760,21 @@ fn test_pb_v8_stats_clone() {
 
 #[test]
 fn test_pb_v8_empty_outdir() {
-    let g = GrammarBuilder::new("pb_v8_eo0")
-        .token("a", "a")
-        .rule("s", vec!["a"])
-        .start("s")
-        .build();
-    let opts = BuildOptions {
-        out_dir: String::new(),
-        emit_artifacts: false,
-        compress_tables: true,
-    };
-    let r = build_parser(g, opts).unwrap();
-    assert!(!r.parser_code.is_empty());
+    in_private_directory(|| {
+        let g = GrammarBuilder::new("pb_v8_eo0")
+            .token("a", "a")
+            .rule("s", vec!["a"])
+            .start("s")
+            .build();
+        let opts = BuildOptions {
+            out_dir: String::new(),
+            emit_artifacts: false,
+            compress_tables: true,
+        };
+        let r = build_parser(g, opts).unwrap();
+        assert!(!r.parser_code.is_empty());
+        assert_artifacts("", "pb_v8_eo0", false);
+    });
 }
 
 // ===========================================================================

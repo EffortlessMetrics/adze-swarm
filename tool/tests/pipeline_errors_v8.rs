@@ -17,6 +17,10 @@ use adze_ir::{Associativity, Grammar};
 use adze_tool::pure_rust_builder::{BuildOptions, BuildResult, build_parser};
 use tempfile::TempDir;
 
+#[path = "support/private_output.rs"]
+mod private_output;
+use private_output::{assert_artifacts, in_private_directory};
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 fn tmp_opts(emit: bool, compress: bool) -> (TempDir, BuildOptions) {
@@ -357,13 +361,16 @@ fn test_both_flags_false_succeeds() {
 
 #[test]
 fn test_empty_out_dir_succeeds() {
-    let opts = BuildOptions {
-        out_dir: String::new(),
-        emit_artifacts: false,
-        compress_tables: true,
-    };
-    let result = build_parser(minimal("pe_v8_emptydir"), opts);
-    assert!(result.is_ok());
+    in_private_directory(|| {
+        let opts = BuildOptions {
+            out_dir: String::new(),
+            emit_artifacts: false,
+            compress_tables: true,
+        };
+        let result = build_parser(minimal("pe_v8_emptydir"), opts);
+        assert!(result.is_ok());
+        assert_artifacts("", "pe_v8_emptydir", false);
+    });
 }
 
 // =========================================================================
