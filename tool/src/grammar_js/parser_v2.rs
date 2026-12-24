@@ -10,24 +10,6 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use regex::Regex;
 
-#[cfg(not(debug_assertions))]
-macro_rules! eprintln {
-    ($($arg:tt)*) => {};
-}
-
-#[cfg(debug_assertions)]
-macro_rules! eprintln {
-    ($($arg:tt)*) => {
-        if std::env::var("RUST_LOG")
-            .ok()
-            .unwrap_or_default()
-            .contains("debug")
-        {
-            std::eprintln!($($arg)*);
-        }
-    };
-}
-
 /// Import a grammar.js declaration containing `name` and a `rules` object.
 ///
 /// The importer handles common arrow rules, grammar helpers, regex literals
