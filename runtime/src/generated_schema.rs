@@ -310,6 +310,16 @@ impl GeneratedVector {
         field: &GeneratedFieldOccurrence,
         programs: &std::collections::BTreeMap<u16, &GeneratedOwnerProjection>,
     ) -> Option<Self> {
+        Self::checked_with(owner, field, |id| programs.get(&id).copied())
+    }
+
+    /// Direct extractors already have the immutable projection slice.
+    /// Share the same checks without building a map at each list occurrence.
+    pub(crate) fn checked_with<'a>(
+        owner: u16,
+        field: &GeneratedFieldOccurrence,
+        program: impl Fn(u16) -> Option<&'a GeneratedOwnerProjection>,
+    ) -> Option<Self> {
         let (repeat, transition) = field.repeat.zip(field.transparent)?;
         let entry = repeat.entry;
         let helper = repeat.helper;
@@ -333,7 +343,7 @@ impl GeneratedVector {
                 && inner.transparent.is_none())
             .then_some(inner.name)
         };
-        let rules = programs.get(&entry)?.alternatives;
+        let rules = program(entry)?.alternatives;
         let (element, separator) = if entry == helper {
             // Nonempty plain list: entry -> item | entry item.
             let [first, recursive] = rules else {
@@ -352,7 +362,7 @@ impl GeneratedVector {
             // Nonempty delimited list: entry -> item loop,
             // loop -> empty | loop pair, pair -> delimiter item.
             let [first] = rules else { return None };
-            let [pair] = programs.get(&transition.helper)?.alternatives else {
+            let [pair] = program(transition.helper)?.alternatives else {
                 return None;
             };
             let [delimiter, item] = pair.rhs else {

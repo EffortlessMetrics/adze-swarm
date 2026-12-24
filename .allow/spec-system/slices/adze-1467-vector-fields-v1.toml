@@ -10,7 +10,6 @@ return_conditions = ["Recheck list spans, selected values, diagnostic tails and 
 owned_seams = [
     "common/src/lib.rs",
     "example/src/csv_list.rs",
-    "example/src/fielded_cardinality_contract.rs",
     "macro/tests/pattern_leaf_native.rs",
     "macro/tests/fixtures/pattern_leaf_native/build.rs",
     "macro/tests/fixtures/pattern_leaf_native/lib.rs",
@@ -19,7 +18,6 @@ owned_seams = [
     "runtime/src/document/tree_builder.rs",
     "runtime/src/document/typed_conversion.rs",
     "runtime/src/document/vector_fields.rs",
-    "runtime/src/generated_schema.rs",
     "runtime/tests/fielded_cardinality_generated.rs",
     "runtime/tests/generated_parse_errors.rs",
     "runtime/tests/generated_schema_transport.rs",
@@ -39,12 +37,14 @@ owned_seams = [
 ]
 shared_seams = [
     "docs/reference/generated-field-schema-transport.md",
+    "example/src/fielded_cardinality_contract.rs",
     "macro/src/expansion.rs",
     ".allow/spec-system/slices/adze-870-query-captures-v1.toml",
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml",
     "runtime/src/__private.rs",
     "runtime/src/document.rs",
+    "runtime/src/generated_schema.rs",
     "runtime/tests/generated_lr_diagnostic_parity.rs",
     "runtime/tests/upstream_query_independent_matrix.rs",
     "tablegen/src/field_projection.rs",

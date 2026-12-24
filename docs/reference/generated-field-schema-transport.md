@@ -91,6 +91,15 @@ return `Some(())`. Without the semicolon they return `None`. This selection
 requires the matching generated language, owner, slot, helper, target and
 inner field edge. It leaves the physical tree intact.
 
+Decimal labels on named fields follow this rule even when the number
+matches the semantic position. Tuple constructors still select siblings by
+position. For a named vector the field edge instead belongs to the outer
+carrier. A present carrier must point to the single unfielded entry
+declared by the revision 5 vector program. The entry supplies the list
+elements and their individual byte spans. This keeps a list such as
+`a,b` from becoming a single string and confines a conversion error
+in `1,256` to the bytes of `256`. An empty list retains its original span.
+
 ## How the selected alternative determines field values
 
 The field schema describes all alternatives. The generated projection

@@ -3,9 +3,11 @@
 
 use adze::__private::{EngineDispatch, engine_dispatch_for_language};
 use adze::document::{NodeId, ParseOutcome};
+use adze::generated_schema::GeneratedLanguageDescriptorV2;
 use adze::glr_streaming_runtime::{
     TrueGlrParseRoute, last_true_glr_parse_route, prepare_streaming_parse_table,
 };
+use adze::pure_parser::ParsedNode;
 use adze_python::grammar::{
     self as py, BinaryOperator, Expression, Literal, PrimaryExpression, SimpleStmt, Statement,
 };
@@ -212,6 +214,162 @@ fn generated_streaming_reports_suffix_bytes_and_parses_clean_input_again() {
 }
 
 #[test]
+fn retained_vector_carriers_preserve_parameters_and_base_classes() {
+    use py::CompoundStatement;
+
+    for (source, field, expected) in [
+        ("def f(): pass\n", "params", vec![]),
+        ("def f(x): pass;\n", "params", vec!["x"]),
+        ("def f(x,y): pass;pass;\n", "params", vec!["x", "y"]),
+        ("class C(): pass\n", "bases", vec![]),
+        ("class C(A): pass\n", "bases", vec!["A"]),
+        ("class C(A,B): pass\n", "bases", vec!["A", "B"]),
+    ] {
+        let document = py::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete, "{source:?}");
+        let tree = document.tree();
+        let owner = (0..tree.node_count())
+            .map(NodeId::new)
+            .find(|&id| {
+                matches!(
+                    tree.node(id).unwrap().kind_name(),
+                    Some("Parameters" | "ClassBases")
+                )
+            })
+            .unwrap();
+        let projection = document.field_projection_view(owner, &[field]).unwrap();
+        let labels = projection
+            .nodes(field)
+            .map(|item| tree.node(item.node_id()).unwrap().utf8_text().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, expected);
+        for module in [
+            document.ast::<py::Module>().unwrap(),
+            py::parse(source).unwrap(),
+        ] {
+            let [Statement::Compound(statement)] = module.statements.as_slice() else {
+                panic!("expected one compound statement in {source:?}")
+            };
+            let values: Vec<_> = match statement {
+                CompoundStatement::Function(function) if field == "params" => function
+                    .parameters
+                    .params
+                    .iter()
+                    .map(|p| p.name.name.as_str())
+                    .collect(),
+                CompoundStatement::Class(class) if field == "bases" => class
+                    .bases
+                    .as_ref()
+                    .unwrap()
+                    .bases
+                    .iter()
+                    .map(|base| {
+                        let Expression::Primary(PrimaryExpression::Identifier(name)) = base else {
+                            panic!("expected an identifier")
+                        };
+                        name.name.as_str()
+                    })
+                    .collect(),
+                _ => panic!("wrong alternative in {source:?}"),
+            };
+            assert_eq!(values, expected, "{source:?}");
+        }
+    }
+}
+
+#[test]
+fn decimal_field_labels_do_not_select_tuple_slots() {
+    use adze::errors::ParseErrorReason;
+    use adze_example::fielded_cardinality_contract::numeric_labels::{
+        self as rows, Header, Record, Row,
+    };
+    assert_eq!(
+        engine_dispatch_for_language(rows::language()),
+        EngineDispatch::StreamingGlr
+    );
+    for (source, count, tag) in [
+        ("[]", None, None),
+        ("[abc]", None, Some("abc")),
+        ("[17]", Some(17), None),
+        ("[17abc]", Some(17), Some("abc")),
+    ] {
+        let document = rows::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        for row in [rows::parse(source).unwrap(), document.ast::<Row>().unwrap()] {
+            let (Row::Header(Header(value)) | Row::Record(Record(value))) = row;
+            let name = value.tag.as_ref().map(|tag| tag.name.as_str());
+            assert_eq!((value.count, name), (count, tag), "{source:?}");
+        }
+    }
+    let document = rows::parse_document("[256abc]").unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    for errors in [
+        rows::parse("[256abc]").unwrap_err(),
+        document.ast::<Row>().unwrap_err(),
+    ] {
+        assert_eq!(errors[0].byte_span(), 1..4);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+    }
+}
+
+#[test]
+fn streaming_lists_convert_each_element_with_its_own_byte_span() {
+    use adze::errors::ParseErrorReason;
+    use adze_example::fielded_cardinality_contract::streaming_lists::{
+        self as rows, Header, Record, Row,
+    };
+    assert_eq!(
+        engine_dispatch_for_language(rows::language()),
+        EngineDispatch::StreamingGlr
+    );
+    for (source, words, numbers) in [
+        ("[:]", vec![], vec![]),
+        ("[a,b:]", vec![("a", (1, 2)), ("b", (3, 4))], vec![]),
+        ("[:1,2]", vec![], vec![(1, (2, 3)), (2, (4, 5))]),
+        (
+            "[ab,cd:1,22]",
+            vec![("ab", (1, 3)), ("cd", (4, 6))],
+            vec![(1, (7, 8)), (22, (9, 11))],
+        ),
+    ] {
+        let document = rows::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        for row in [rows::parse(source).unwrap(), document.ast::<Row>().unwrap()] {
+            let (Row::Header(Header(value)) | Row::Record(Record(value))) = row;
+            let names: Vec<_> = value
+                .words
+                .value
+                .iter()
+                .map(|w| (w.value.as_str(), w.span))
+                .collect();
+            let values: Vec<_> = value
+                .numbers
+                .value
+                .iter()
+                .map(|n| (n.value, n.span))
+                .collect();
+            assert_eq!(names, words, "{source:?}");
+            assert_eq!(values, numbers, "{source:?}");
+        }
+    }
+    let document = rows::parse_document("[:1,256]").unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    for errors in [
+        rows::parse("[:1,256]").unwrap_err(),
+        document.ast::<Row>().unwrap_err(),
+    ] {
+        assert_eq!(errors[0].byte_span(), 4..7);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+    }
+}
+
+#[test]
 fn incomplete_parameters_report_physical_eof_without_an_ast() {
     let source = "def foo(\n";
     let Err(errors) = py::parse(source) else {
@@ -224,21 +382,78 @@ fn incomplete_parameters_report_physical_eof_without_an_ast() {
     assert!(document.ast::<py::Module>().is_err());
 }
 
+// Capture the exact native node passed to the public Extract trait.
+struct Saved(ParsedNode);
+impl adze::Extract<Saved> for Saved {
+    type LeafFn = ();
+
+    fn extract(node: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+        Self(node.unwrap().clone())
+    }
+}
+
+#[test]
+fn only_a_declared_vector_entry_can_replace_the_selected_carrier() {
+    use adze_example::fielded_cardinality_contract::streaming_lists as rows;
+
+    let source = "[ab,cd:1,2]";
+    let Saved(root) = adze::__private::parse_with_identity::<Saved>(
+        source,
+        rows::language(),
+        Some(&rows::START_IDENTITY),
+    )
+    .unwrap();
+    let mut stack = vec![&root];
+    let owner = loop {
+        let node = stack.pop().expect("generated content node");
+        if node.kind() == "Content" {
+            break node;
+        }
+        stack.extend(&node.children);
+    };
+    let selected = |node: &ParsedNode, descriptor: &GeneratedLanguageDescriptorV2| {
+        let (mut cursor, mut at) =
+            adze::__private::extraction::fields_with_descriptor(node, descriptor);
+        assert!(cursor.as_mut().unwrap().goto_next_sibling());
+        adze::__private::extract_field_try::<Saved, Saved>(
+            &mut cursor,
+            source.as_bytes(),
+            &mut at,
+            "item",
+            None,
+        )
+        .unwrap()
+        .0
+        .symbol
+    };
+    let descriptor = rows::LANGUAGE_DESCRIPTOR_V2;
+    let wrapper = &owner.children[1];
+    assert_eq!(wrapper.field_name(), Some("item"));
+    let [entry] = wrapper.children.as_slice() else {
+        panic!("expected one entry")
+    };
+    assert_ne!(wrapper.symbol, entry.symbol);
+    assert_eq!(entry.field_id, None);
+    assert_eq!(selected(owner, &descriptor), entry.symbol);
+    let mut stale = descriptor;
+    stale.field_projection.as_mut().unwrap().projection_revision = 4;
+    assert_eq!(selected(owner, &stale), wrapper.symbol);
+    let mut wrong = owner.clone();
+    wrong.children[1].children[0].symbol = owner.children[3].children[0].symbol;
+    assert_eq!(selected(&wrong, &descriptor), wrapper.symbol);
+    let mut wrong = owner.clone();
+    wrong.children[1].children[0].field_id = wrapper.field_id;
+    assert_eq!(selected(&wrong, &descriptor), wrapper.symbol);
+    let mut wrong = owner.clone();
+    wrong.children[1].children.push(entry.clone());
+    assert_eq!(selected(&wrong, &descriptor), wrapper.symbol);
+    let mut wrong = owner.clone();
+    wrong.children[1].children[0].is_missing = true;
+    assert_eq!(selected(&wrong, &descriptor), wrapper.symbol);
+}
+
 #[test]
 fn an_unrelated_wrapper_or_wrong_inner_edge_cannot_invent_an_optional_field() {
-    use adze::generated_schema::GeneratedLanguageDescriptorV2;
-    use adze::pure_parser::ParsedNode;
-
-    // Keep the exact native owner passed by the document to the public
-    // Extract trait. Change one fact at a time on copies of that owner.
-    struct Saved(ParsedNode);
-    impl adze::Extract<Saved> for Saved {
-        type LeafFn = ();
-
-        fn extract(node: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
-            Self(node.unwrap().clone())
-        }
-    }
     let source = "def hello(): pass;\n";
     let document = py::parse_document(source).unwrap();
     let id = (0..document.tree().node_count())

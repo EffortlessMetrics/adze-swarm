@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:1071"
 design_reference = "ADZE-SPEC-0012#streaming-glr"
 change_class = "behavior_change"
-claim_boundary = "Use the lexer modes emitted with the generated lexer, including when external token masks are present. Recover named optional values from a retained carrier using the producer identity and selected field edge. Replay typed and document paths with invalid suffixes, Unicode, operators and multiple statements."
+claim_boundary = "Use the lexer modes emitted with the generated lexer, including when external token masks are present. Recover named optional values and vector entries from retained carriers using the producer identity and selected field edge. Replay typed and document paths with invalid suffixes, Unicode, operators and multiple statements."
 non_goals = ["No new scanner, grammar, engine, syntax, ABI, support tier or incremental reuse claim."]
 return_conditions = ["Rerun the external-mask, failure-span and precedence witnesses when changing the lexer, decoded table, grammar, streaming driver or generated dispatch."]
 owned_seams = [
@@ -19,8 +19,10 @@ owned_seams = [
 shared_seams = [
     ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
     "docs/reference/generated-field-schema-transport.md",
+    "example/src/fielded_cardinality_contract.rs",
     "macro/src/expansion.rs",
     "runtime/src/__private.rs",
+    "runtime/src/generated_schema.rs",
 ]
 forbidden_seams = ["glr-core", "grammars", "tablegen", "tool", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
@@ -30,6 +32,10 @@ requirement_generation = 1
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#typed-field-projection"
 requirement_generation = 1
 
 [implementation_claim]
