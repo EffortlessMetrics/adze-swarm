@@ -78,6 +78,17 @@ fn main() {
     let suffix = json!({"type":"STRING","value":"!"});
     let entry = json!({"type":"SEQ","members":[{"type":"SYMBOL","name":"maybe"},suffix]});
     let maybe = json!({"type":"OPTIONAL","content":{"type":"STRING","value":"a"}});
+    let decimal = json!({"type":"TOKEN","content":{"type":"SEQ","members":[
+        {"type":"PATTERN","value":"[0-9]+"}, {"type":"STRING","value":"."},
+        {"type":"PATTERN","value":"[0-9]+"}
+    ]}});
+    let boolean = json!({"type":"TOKEN","content":{"type":"CHOICE","members":[
+        {"type":"STRING","value":"t"}, {"type":"STRING","value":"true"},
+        {"type":"STRING","value":"false"}, {"type":"STRING","value":"a.b"}
+    ]}});
+    let prefixed = json!({"type":"IMMEDIATE_TOKEN","content":{"type":"SEQ","members":[
+        {"type":"STRING","value":"ab"}, {"type":"PATTERN","value":"[a-z]+"}
+    ]}});
     for (name, rules) in [
         (
             "nested",
@@ -85,6 +96,9 @@ fn main() {
         ),
         ("forward", json!({"entry":entry,"maybe":maybe})),
         ("backward", json!({"maybe":maybe,"entry":entry})),
+        ("decimal", json!({"entry":decimal})),
+        ("boolean", json!({"entry":boolean})),
+        ("prefixed", json!({"entry":prefixed})),
     ] {
         let grammar = json!({"name":name,"start_symbol":"entry","rules":rules});
         let result = adze_tool::pure_rust_builder::build_parser_from_json(

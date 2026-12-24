@@ -806,7 +806,7 @@ impl GrammarJsConverter {
         // Removing the wrapper would admit extras between its children
         // and lose the priority or adjacency of the token as a whole.
         let (pattern, metadata) = Self::leaf_pattern(rule).context(
-            "unsupported lexical wrapper: use a string, a pattern, or repeat1 of one ASCII character",
+            "unsupported lexical wrapper: use a nonempty literal, an emittable pattern, a flat lexical sequence, a literal choice, or repeat1 of one ASCII character",
         )?;
         self.make_leaf_token(grammar, pattern, metadata)
     }
@@ -829,6 +829,23 @@ impl GrammarJsConverter {
                 JsRule::Pattern { value } => {
                     return Some((TokenPattern::Regex(value.clone()), metadata));
                 }
+                JsRule::Seq { members } | JsRule::Choice { members }
+                    if metadata != LexicalMetadata::default() && !members.is_empty() =>
+                {
+                    let pattern = if matches!(rule, JsRule::Choice { .. }) {
+                        Self::literal_choice(members)?
+                    } else {
+                        Self::lexical_sequence(members)?
+                    };
+                    // Admit the complete expression through the actual native
+                    // matcher. Never substitute syntax rules or drop a member.
+                    if adze_tablegen::lexer_gen::unsupported_pattern_reason(&pattern, false)
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    return Some((pattern, metadata));
+                }
                 // Only a lexical repeat is one greedy token. An unwrapped
                 // repeat must still lower to the syntax list and its fields.
                 JsRule::Repeat1 { content } if metadata != LexicalMetadata::default() => {
@@ -845,6 +862,66 @@ impl GrammarJsConverter {
             }
         }
     }
+
+    fn literal_choice(members: &[JsRule]) -> Option<TokenPattern> {
+        let mut values = members
+            .iter()
+            .map(|member| match member {
+                JsRule::String { value } if !value.is_empty() => Some(value.as_str()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // The native regex matcher tries alternatives from left to right.
+        // Literal choices are one token and must consume the longest prefix.
+        values.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        Some(TokenPattern::Regex(
+            values
+                .into_iter()
+                .map(regex::escape)
+                .collect::<Vec<_>>()
+                .join("|"),
+        ))
+    }
+
+    fn lexical_sequence(members: &[JsRule]) -> Option<TokenPattern> {
+        if let Some(literals) = members
+            .iter()
+            .map(|member| match member {
+                JsRule::String { value } if !value.is_empty() => Some(value.as_str()),
+                _ => None,
+            })
+            .collect::<Option<String>>()
+        {
+            return Some(TokenPattern::String(literals));
+        }
+        let mut pattern = String::new();
+        for member in members {
+            match member {
+                JsRule::String { value } if !value.is_empty() => {
+                    pattern.push_str(&regex::escape(value));
+                }
+                // Keep the native ASCII digit atom recognizable by the
+                // fractional-number matcher. Scope every other regex so
+                // alternation and flags cannot escape the member.
+                JsRule::Pattern { value } if matches!(value.as_str(), r"[0-9]+" | r"\d+") => {
+                    pattern.push_str("[0-9]+");
+                }
+                JsRule::Pattern { value } => {
+                    let atom = TokenPattern::Regex(value.clone());
+                    if adze_tablegen::lexer_gen::unsupported_pattern_reason(&atom, false).is_some()
+                    {
+                        return None;
+                    }
+                    pattern.push_str("(?:");
+                    pattern.push_str(value);
+                    pattern.push(')');
+                }
+                _ => return None,
+            }
+        }
+        Some(TokenPattern::Regex(pattern))
+    }
+
     fn add_rule(
         &mut self,
         grammar: &mut Grammar,

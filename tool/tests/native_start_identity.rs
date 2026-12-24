@@ -47,7 +47,7 @@ serde_json = "1.0"
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 16), (Some("glr"), 20)] {
+    for (features, expected_count) in [(None, 17), (Some("glr"), 21)] {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
             .args(["test", "--offline", "--manifest-path"])
@@ -79,6 +79,7 @@ serde_json = "1.0"
         );
         for name in [
             "test_lexical_repeat_consumes_one_full_token",
+            "test_wrapped_sequences_and_choices_are_one_full_token",
             "test_nested_choice_keeps_both_literal_branches",
             "test_optional_reference_keeps_its_empty_arm_in_either_order",
             "test_imported_literal_named_like_its_rule_preserves_the_choice",

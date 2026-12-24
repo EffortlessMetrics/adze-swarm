@@ -15,6 +15,9 @@ imported!(nested, "nested.rs");
 imported!(forward, "forward.rs");
 imported!(backward, "backward.rs");
 imported!(marked, "grammar_marked/parser_marked.rs");
+imported!(decimal, "decimal.rs");
+imported!(boolean, "boolean.rs");
+imported!(prefixed, "prefixed.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +65,49 @@ mod tests {
         assert_eq!(child.byte_range(), 0..1);
         assert_ne!(child.grammar_id().0, binding);
         assert_ne!(child.grammar_id().0, wrapper);
+    }
+    #[test]
+    fn test_wrapped_sequences_and_choices_are_one_full_token() {
+        type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+        for (parse, valid, invalid) in [
+            (
+                decimal::parse_document as Parse,
+                &["12.5", "0.95"][..],
+                &["1", ".2", "1.", "1x2", "1. 2", "1 .2"][..],
+            ),
+            (
+                boolean::parse_document,
+                &["true", "t", "false", "a.b"],
+                &["tru", "t rue", "axb", "false!"],
+            ),
+            (
+                prefixed::parse_document,
+                &["abc", "abxyz"],
+                &["ab", "ab3", "ab xy", "a bx"],
+            ),
+        ] {
+            for &input in invalid {
+                let doc = parse(input).unwrap();
+                assert_ne!(doc.outcome(), ParseOutcome::Complete, "{input}");
+                assert!(!doc.diagnostics().is_empty(), "{input}");
+            }
+            for &input in valid {
+                let doc = parse(input).unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete, "{input}: {doc:?}");
+                assert!(doc.diagnostics().is_empty());
+                let root = doc.tree().root();
+                assert_eq!(root.child_count(), 1);
+                let leaf = root.child(0).unwrap();
+                assert!(leaf.flags().is_terminal());
+                assert_eq!(leaf.byte_range(), 0..input.len());
+                assert_eq!(leaf.utf8_text().unwrap(), input);
+                let bad = parse(&format!("{input}λ")).unwrap();
+                assert_eq!(
+                    bad.diagnostics()[0].byte_span(),
+                    input.len()..input.len() + 2
+                );
+            }
+        }
     }
     #[test]
     fn test_lexical_repeat_consumes_one_full_token() {

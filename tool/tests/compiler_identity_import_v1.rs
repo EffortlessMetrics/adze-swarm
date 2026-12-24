@@ -835,11 +835,77 @@ fn test_repeated_lexical_leaf_retains_one_token_and_flags() {
 }
 
 #[test]
+fn test_compound_token_retains_priority_and_adjacency_in_both_parsers() {
+    for (wrapper, immediate, priority) in [
+        ("token.immediate", true, 0),
+        ("token", false, adze_ir::TOKEN_WRAPPER_PRIORITY),
+    ] {
+        for (body, valid, invalid) in [
+            ("seq(/[0-9]+/,'.',/[0-9]+/)", "12.34", "1x3"),
+            ("choice('t','true','false','a.b')", "true", "aab"),
+            ("seq('ab',/[a-z]+/)", "abxy", "ab xy"),
+        ] {
+            let source = format!(
+                "module.exports = grammar({{name:'compound',rules:{{root:$=>choice({wrapper}({body}),'!')}}}});"
+            );
+            for parsed in [
+                GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+                adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+            ] {
+                let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+                let root = grammar.find_symbol_by_name("root").unwrap();
+                let [Symbol::Terminal(id)] = grammar.rules[&root][0].rhs.as_slice() else {
+                    panic!("expected one lexical leaf for {body}");
+                };
+                let metadata = grammar.lexical_metadata_for(*id);
+                assert_eq!(metadata.immediate, immediate);
+                assert_eq!(metadata.lexical_priority, priority);
+                let TokenPattern::Regex(pattern) = &grammar.tokens[id].pattern else {
+                    panic!("expected a single compound token in {body}");
+                };
+                let re = regex::Regex::new(&format!("^(?:{pattern})$")).unwrap();
+                assert!(re.is_match(valid), "{pattern}");
+                assert!(!re.is_match(invalid), "{pattern}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_wrapped_literal_sequence_keeps_utf8_and_regex_characters_literal() {
+    let value = json!({
+        "name":"literal_run",
+        "rules":{"root":{"type":"TOKEN","content":{"type":"SEQ","members":[
+            {"type":"STRING","value":"a."},
+            {"type":"STRING","value":"λ+"}
+        ]}}}
+    });
+    let grammar = GrammarJsConverter::new(from_json(&value).unwrap())
+        .convert()
+        .unwrap();
+    let root = grammar.explicit_start_symbol().unwrap();
+    let [Symbol::Terminal(token)] = grammar.rules[&root][0].rhs.as_slice() else {
+        panic!("the sequence must have one terminal")
+    };
+    assert_eq!(
+        grammar.tokens[token].pattern,
+        TokenPattern::String("a.λ+".into())
+    );
+    assert_eq!(
+        grammar.lexical_metadata_for(*token).lexical_priority,
+        adze_ir::TOKEN_WRAPPER_PRIORITY
+    );
+}
+
+#[test]
 fn test_unrepresentable_lexical_wrappers_are_not_syntax() {
     for rule in [
         "token.immediate(repeat('x'))",
         "seq(token(repeat1('ab')),'!')",
-        "choice(token.immediate(seq('ab', /[a-z]+/)),'!')",
+        "choice(token.immediate(seq(/[a-z]+/, /[a-z]+/)),'!')",
+        "token(choice('x', optional('y')))",
+        "token(seq('x',choice('a','b')))",
+        "token(seq(/a|b/,/x|y/))",
         "token(prec(3,'x'))",
     ] {
         let source = format!("module.exports = grammar({{name:'bad',rules:{{root:$=>{rule}}}}});");

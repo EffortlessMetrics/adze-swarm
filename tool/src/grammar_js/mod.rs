@@ -80,10 +80,13 @@ pub struct GrammarJs {
 /// A rule expression as declared in the source grammar.
 ///
 /// The variants describe the author's intent. The converter preserves
-/// `token` priority and `token.immediate` metadata on strings, patterns
-/// and `repeat1` of a single ASCII character. It rejects other wrapped
-/// expressions, including `token(seq(...))`. Prefer a single supported
-/// pattern when the lexer must consume a run as one token.
+/// `token` priority and `token.immediate` metadata on strings, patterns,
+/// `repeat1` of a single ASCII character, flat string or pattern
+/// sequences and literal choices. A compound token must fit one supported
+/// native matcher. For example, `token(seq(/[0-9]+/, '.', /[0-9]+/))`
+/// consumes `12.5` as one token. The literal dot cannot match `x`, and
+/// grammar extras cannot split the token. More complex wrappers fail
+/// conversion if the lexer cannot match the whole expression.
 ///
 /// Check representative inputs with the generated parser. Preserving
 /// metadata alone does not establish how each engine handles extras.
