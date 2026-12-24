@@ -31,6 +31,7 @@ pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
     let mut start = None;
     ImprovedGrammarJsParser::scan_until(
         content,
+        true,
         |byte, ch| {
             if ch == 'm'
                 && let Some((prefix, tail)) = content.split_at_checked(byte)
@@ -68,7 +69,7 @@ pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
     Ok(std::borrow::Cow::Owned(grammar))
 }
 
-fn next_entry(input: &str) -> Result<(&str, &str)> {
+pub(super) fn next_entry(input: &str) -> Result<(&str, &str)> {
     let end = ImprovedGrammarJsParser::boundary(input, ',')?;
     let (entry, rest) = input
         .split_at_checked(end)
@@ -189,6 +190,16 @@ pub(super) fn externals(body: &str) -> Result<Vec<ExternalToken>> {
 const MAX_HELPERS: usize = 64;
 const MAX_LIST_ITEMS: usize = 12;
 
+/// Share complete argument and leaf boundaries with the named-precedence
+/// importer. No caller should be able to retry past an invalid suffix.
+pub(super) fn arguments<'a>(text: &'a str, name: &str) -> Result<&'a str> {
+    ImprovedGrammarJsParser::new(text)?.extract_function_args(text, name)
+}
+
+pub(super) fn leaf(text: &str) -> Result<Rule> {
+    ImprovedGrammarJsParser::new(text)?.parse_rule(text)
+}
+
 #[derive(Clone, Copy)]
 struct ImprovedGrammarJsParser<'a> {
     content: &'a str,
@@ -251,6 +262,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
         // Extract rules
         grammar.rules = rules(content, |body| self.parse_rule(body))?;
+        super::infer_imported_compiler_identity(&mut grammar);
 
         Ok(grammar)
     }
@@ -861,7 +873,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         stop: char,
         comment: impl FnMut(std::ops::Range<usize>),
     ) -> Result<usize> {
-        let end = Self::scan_until(content, |_, ch| ch == stop, comment)?;
+        let end = Self::scan_until(content, false, |_, ch| ch == stop, comment)?;
         if end == content.len() && stop != ',' {
             bail!("Expected closing {stop} in grammar.js")
         }
@@ -870,10 +882,12 @@ impl<'a> ImprovedGrammarJsParser<'a> {
 
     fn scan_until(
         content: &str,
+        preamble: bool,
         mut found: impl FnMut(usize, char) -> bool,
         mut comment: impl FnMut(std::ops::Range<usize>),
     ) -> Result<usize> {
         let mut expected = Vec::new();
+        let mut after_value = false;
         let mut chars = content.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
             if expected.is_empty() && found(byte, ch) {
@@ -885,6 +899,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                         .find(|(_, c)| matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}'))
                         .map_or(content.len(), |(offset, _)| offset);
                     comment(byte..end);
+                    continue;
                 }
                 '/' if matches!(chars.peek(), Some((_, '*'))) => {
                     chars.next();
@@ -897,10 +912,19 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                             break;
                         }
                     }
+                    continue;
+                }
+                // A constant before module.exports may divide by another
+                // value. Its slash must not consume the later declaration.
+                '/' if preamble && after_value => {
+                    after_value = false;
+                    continue;
                 }
                 '\'' | '"' | '/' | '`' => {
                     Self::literal_end(&mut chars, ch)
                         .with_context(|| format!("Unterminated {ch} literal at byte {byte}"))?;
+                    after_value = true;
+                    continue;
                 }
                 '(' => expected.push(')'),
                 '[' => expected.push(']'),
@@ -914,6 +938,9 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                     }
                 }
                 _ => {}
+            }
+            if !ch.is_whitespace() {
+                after_value = ch.is_alphanumeric() || matches!(ch, '_' | '$' | ')' | ']' | '}');
             }
         }
         if let Some(close) = expected.last() {

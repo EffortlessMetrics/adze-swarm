@@ -645,6 +645,146 @@ fn test_conflicting_declarations_do_not_disappear_on_retry() {
 }
 
 #[test]
+fn test_same_literal_references_are_independent_of_declaration_order() {
+    let leaf = json!({"type":"STRING","value":"a"});
+    let named = json!({"type":"SYMBOL","name":"named"});
+    for body in [
+        json!({"type":"SEQ","members":[leaf]}),
+        json!({"type":"CHOICE","members":[leaf,named]}),
+    ] {
+        for rules in [
+            json!({"root":body,"named":leaf}),
+            json!({"named":leaf,"root":body}),
+        ] {
+            let mut value = json!({"name":"overlap", "start_symbol":"root","rules":rules});
+            for relations in [json!({}), json!({"root":"a"})] {
+                value["wrapper_token_relations"] = relations.clone();
+                let grammar = GrammarJsConverter::new(from_json(&value).unwrap())
+                    .convert()
+                    .unwrap();
+                let root = grammar.explicit_start_symbol().unwrap();
+                let token = grammar
+                    .wrapper_token_for(grammar.find_symbol_by_name("named").unwrap())
+                    .unwrap();
+                assert_eq!(grammar.tokens.len(), 1);
+                assert_eq!(grammar.rules[&root].len(), 1);
+                assert_eq!(grammar.rules[&root][0].rhs, [Symbol::Terminal(token)]);
+                if relations.get("root").is_some() {
+                    assert_eq!(grammar.wrapper_token_for(root), Some(token));
+                }
+            }
+            value["wrapper_token_relations"] = json!({"root":"\"a\""});
+            assert!(
+                GrammarJsConverter::new(from_json(&value).unwrap())
+                    .convert()
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn test_live_grammar_after_division_and_regex_constants() {
+    for prefix in [
+        "const half = 10 / 2;",
+        "const ratio = (total + 1) / count;",
+        "const factor = size /* retained */ / 2;",
+        "const re = /module.exports = grammar\\(ignored\\)/;",
+    ] {
+        let source =
+            format!("{prefix} module.exports = grammar({{name:'simple',rules:{{root:$=>'a'}}}});");
+        for result in [
+            GrammarJsParserV3::new(source.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source),
+        ] {
+            let parsed = result.unwrap_or_else(|e| panic!("{source}: {e:#}"));
+            assert_eq!(parsed.name, "simple");
+        }
+    }
+}
+
+#[test]
+fn test_both_grammar_js_paths_preserve_the_declared_start_above_a_nested_choice() {
+    let source =
+        r#"module.exports = grammar({name:'nested', rules:{root:$=>seq(choice('a','b'),'!')}});"#;
+    for parsed in [
+        adze_tool::grammar_js::parse_grammar_js_v2(source).unwrap(),
+        GrammarJsParserV3::new(source.into()).parse().unwrap(),
+    ] {
+        assert_eq!(parsed.start_symbol.as_deref(), Some("root"));
+        let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+        assert_eq!(
+            grammar.explicit_start_symbol(),
+            grammar.find_symbol_by_name("root")
+        );
+    }
+}
+
+#[test]
+fn test_both_grammar_js_paths_preserve_immediate_lexical_flags() {
+    let source = r#"module.exports = grammar({name:'marked', rules:{root:$=>seq(token.immediate('a'),token('b'))}});"#;
+    for parsed in [
+        GrammarJsParserV3::new(source.into()).parse().unwrap(),
+        adze_tool::grammar_js::parse_grammar_js_v2(source).unwrap(),
+    ] {
+        let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+        let root = grammar.find_symbol_by_name("root").unwrap();
+        let [Symbol::Terminal(a), Symbol::Terminal(b)] = grammar.rules[&root][0].rhs.as_slice()
+        else {
+            panic!("expected two terminals")
+        };
+        assert!(grammar.lexical_metadata_for(*a).immediate);
+        assert_eq!(
+            grammar.lexical_metadata_for(*b).lexical_priority,
+            adze_ir::TOKEN_WRAPPER_PRIORITY
+        );
+    }
+}
+
+#[test]
+fn test_unsupported_js_does_not_lower_to_an_empty_rule() {
+    for body in [
+        "unknown('a')",
+        "missing",
+        "seq('a',unknown('b'))",
+        "token.immediate()",
+        "choice(...unknown)",
+    ] {
+        let source =
+            format!("module.exports = grammar({{name:'broken',rules:{{root:$=>{body}}}}});");
+        for result in [
+            GrammarJsParserV3::new(source.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source),
+        ] {
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("root"), "{error:#}");
+        }
+    }
+}
+
+#[test]
+fn test_grammar_js_leaf_declarations_cannot_hide_trailing_syntax() {
+    for body in [
+        "'a' + unknown",
+        "/abc/i",
+        "$.a.invalid",
+        "token.immediate('a') + 'b'",
+        "seq('a', 'b' + 'c')",
+    ] {
+        let source = format!(
+            "module.exports = grammar({{name:'suffix',rules:{{root:$=>{body}, a:$=>'a'}}}});"
+        );
+        for result in [
+            GrammarJsParserV3::new(source.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source),
+        ] {
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("root"), "{error:#}");
+        }
+    }
+}
+
+#[test]
 fn test_file_builder_declines_dropped_external_rows_before_writing() {
     use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
     use std::fs;

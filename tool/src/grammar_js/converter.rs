@@ -539,18 +539,13 @@ impl GrammarJsConverter {
     }
 
     fn get_or_create_string_token(&mut self, grammar: &mut Grammar, value: &str) -> SymbolId {
-        // Check if we already have this token
-        for (id, token) in &grammar.tokens {
-            if let TokenPattern::String(s) = &token.pattern
-                && s == value
-                && grammar.lexical_metadata_for(*id) == LexicalMetadata::default()
-            {
-                return *id;
-            }
+        let key = (value.to_owned(), false, 0);
+        if let Some(&existing) = self.literal_tokens.get(&key) {
+            return existing;
         }
 
-        // Create new token
         let id = self.alloc_symbol_id();
+        self.literal_tokens.insert(key, id);
         let token = Token {
             name: format!("\"{}\"", value),
             pattern: TokenPattern::String(value.to_string()),
@@ -937,15 +932,23 @@ impl GrammarJsConverter {
             }
             TokenPattern::Regex(_) => None,
         };
-        if let Some(&token) = key.as_ref().and_then(|key| self.literal_tokens.get(key)) {
-            return Ok(token);
-        }
         let name = match &pattern {
             TokenPattern::String(value) => value.clone(),
             TokenPattern::Regex(value) => hidden_pattern_token_name(value),
         };
         validate_token_pattern(&name, &pattern)
             .with_context(|| format!("invalid lexical pattern for token '{name}'"))?;
+        // Inline literals have quoted display names. Once a declaration
+        // shares the exact literal and lexer flags, the declared spelling
+        // wins in either visit order, without changing its token ID.
+        if let Some(&id) = key.as_ref().and_then(|key| self.literal_tokens.get(key)) {
+            grammar
+                .tokens
+                .get_mut(&id)
+                .context("missing shared literal token")?
+                .name = name;
+            return Ok(id);
+        }
         if let TokenPattern::Regex(value) = &pattern {
             regex::Regex::new(value)
                 .map_err(|error| adze_ir::LexicalPatternError {
