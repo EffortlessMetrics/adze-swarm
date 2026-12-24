@@ -18,6 +18,9 @@ cargo test
 cargo run --quiet --example parse -- "1 + 2 * 3"
 ```
 
+To keep the checkout clean, [create the project in a sibling directory](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout)
+instead. The rest of this guide applies unchanged.
+
 The generated project contains:
 
 ```text
