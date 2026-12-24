@@ -375,32 +375,20 @@ impl GrammarJsConverter {
                         "wrapper_token_relations wrapper '{wrapper_name}' does not reference an existing rule"
                     )
                 })?;
-            // The owner's actual token takes priority over any equal spelling.
-            // A contradictory declaration must not borrow another rule's token.
-            let token_id = if let Some(&id) = self.token_symbols.get(&wrapper_id) {
-                anyhow::ensure!(
-                    grammar
-                        .tokens
-                        .get(&id)
-                        .is_some_and(|token| token.name == *token_key),
-                    "wrapper_token_relations token '{token_key}' contradicts the declared leaf for wrapper '{wrapper_name}'"
-                );
-                id
-            } else {
-                let mut candidates = grammar
-                    .tokens
-                    .iter()
-                    .filter(|(_, token)| token.name == *token_key)
-                    .map(|(id, _)| *id);
-                let id = candidates.next().with_context(|| format!(
-                    "wrapper_token_relations token '{token_key}' for wrapper '{wrapper_name}' was not found"
+            // A wrapper binds its own unit terminal. Finding exactly one
+            // token with this spelling elsewhere cannot prove ownership.
+            let token_id = grammar.rules.get(&wrapper_id)
+                .and_then(|rules| match rules.as_slice() {
+                    [unit] => match unit.rhs.as_slice() {
+                        [Symbol::Terminal(id)] => Some(*id),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .filter(|id| grammar.tokens.get(id).is_some_and(|token| token.name == *token_key))
+                .with_context(||format!(
+                    "wrapper_token_relations token '{token_key}' does not name the unit terminal of wrapper '{wrapper_name}'"
                 ))?;
-                anyhow::ensure!(
-                    candidates.next().is_none(),
-                    "wrapper_token_relations token '{token_key}' for wrapper '{wrapper_name}' is ambiguous"
-                );
-                id
-            };
             grammar.set_wrapper_token_relation(wrapper_id, token_id);
         }
         Ok(())
@@ -960,6 +948,11 @@ impl GrammarJsConverter {
             .with_context(|| format!("invalid lexical pattern for token '{name}'"))?;
         if let TokenPattern::Regex(value) = &pattern {
             regex::Regex::new(value)
+                .map_err(|error| adze_ir::LexicalPatternError {
+                    owner: name.clone(),
+                    pattern: value.clone(),
+                    message: format!("invalid regex: {error}"),
+                })
                 .with_context(|| format!("invalid lexical pattern for token '{name}'"))?;
         }
 

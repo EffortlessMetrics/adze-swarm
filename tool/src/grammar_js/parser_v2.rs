@@ -42,6 +42,168 @@ pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
     parser.parse()
 }
 
+/// The file builder may try either importer. Share lexical boundaries and
+/// scanner ordinals so a retry cannot change the meaning of a declaration.
+pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
+    let declaration = Regex::new(r"^module\.exports\s*=\s*grammar\s*\(\s*")?;
+    let mut start = None;
+    ImprovedGrammarJsParser::scan_until(
+        content,
+        |byte, ch| {
+            if ch == 'm'
+                && let Some((prefix, tail)) = content.split_at_checked(byte)
+                && !prefix.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'))
+                && let Some(exports) = declaration.find(tail)
+            {
+                start = Some(byte + exports.end());
+                return true;
+            }
+            false
+        },
+        |_| {},
+    )?;
+    let start = start.context("Could not find module.exports = grammar(...) pattern")?;
+    let body = content.get(start..).context("Invalid grammar start")?;
+    // Blank only actual comments. Preserve byte offsets, quoted comment
+    // markers, delimiters inside regex classes and multibyte characters.
+    let mut comments = Vec::new();
+    let end = ImprovedGrammarJsParser::scan_boundary(body, ')', |span| comments.push(span))?;
+    let body = body.get(..end).context("Invalid grammar end")?;
+    if comments.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(body));
+    }
+    let mut grammar = String::with_capacity(end);
+    let mut start = 0;
+    for span in comments {
+        grammar.push_str(
+            body.get(start..span.start)
+                .context("Invalid comment boundary")?,
+        );
+        grammar.extend(std::iter::repeat_n(' ', span.len()));
+        start = span.end;
+    }
+    grammar.push_str(body.get(start..).context("Invalid comment end")?);
+    Ok(std::borrow::Cow::Owned(grammar))
+}
+
+fn next_entry(input: &str) -> Result<(&str, &str)> {
+    let end = ImprovedGrammarJsParser::boundary(input, ',')?;
+    let (entry, rest) = input
+        .split_at_checked(end)
+        .context("Invalid entry boundary")?;
+    Ok((entry.trim(), rest.strip_prefix(',').unwrap_or(rest)))
+}
+
+/// Look only at properties of the outer grammar object. Text inside a rule,
+/// regex, nested object or ordinary string is never a declaration.
+fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
+    let body = body.trim().trim_end_matches(',').trim_end();
+    let mut members = body
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .context("Expected a grammar object")?;
+    let mut found = None;
+    while !members.trim_start().is_empty() {
+        let (entry, rest) = next_entry(members)?;
+        members = rest;
+        let Some((key, value)) = entry.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let key = key
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| key.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(key);
+        if key == name && found.replace(value.trim()).is_some() {
+            bail!("duplicate grammar property '{name}'")
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn rules(
+    content: &str,
+    parse: impl Fn(&str) -> Result<Rule>,
+) -> Result<IndexMap<String, Rule>> {
+    let mut rules = IndexMap::new();
+    let Some(object) = property(content, "rules")? else {
+        return Ok(rules);
+    };
+    let inner = object
+        .strip_prefix('{')
+        .context("Expected a rules object")?;
+    let mut members = ImprovedGrammarJsParser::extract_balanced_braces(inner)?;
+    if members.len() + 1 != inner.len() {
+        bail!("Unexpected text after the rules object");
+    }
+    let declaration = Regex::new(r"^(\w+)\s*:\s*\$\s*=>\s*")?;
+    while !members.trim_start().is_empty() {
+        let (entry, rest) = next_entry(members)?;
+        members = rest;
+        let captures = declaration
+            .captures(entry)
+            .context("Expected a named rule declaration")?;
+        let name = captures.get(1).context("Missing rule name")?.as_str();
+        let start = captures.get(0).context("Missing rule declaration")?.end();
+        let body = entry.get(start..).context("Invalid rule boundary")?;
+        let rule = parse(body).with_context(|| format!("Failed to parse rule '{name}'"))?;
+        if rules.insert(name.to_owned(), rule).is_some() {
+            bail!("duplicate grammar rule '{name}'")
+        }
+    }
+    Ok(rules)
+}
+
+pub(super) fn externals(body: &str) -> Result<Vec<ExternalToken>> {
+    let Some(value) = property(body, "externals")? else {
+        return Ok(Vec::new());
+    };
+    let mut rows = value
+        .strip_prefix('$')
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix("=>"))
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix('['))
+        .and_then(|s| s.strip_suffix(']'))
+        .context("externals must be a $ => [...] declaration")?;
+    let reference = Regex::new(r"^\$\.([_\p{XID_Start}$][\p{XID_Continue}$]*)$")?;
+    // The file builder has also supported quoted and token('name') rows.
+    // Only complete literals are declarations. Never turn arbitrary JS
+    // expressions or missing elements into external names.
+    let literal = Regex::new(r#"^(?:'([^'\\\r\n]+)'|"([^"\\\r\n]+)")$"#)?;
+    let mut result = Vec::new();
+    while !rows.trim_start().is_empty() {
+        let index = result.len();
+        let (entry, tail) =
+            next_entry(rows).with_context(|| format!("invalid externals[{index}]"))?;
+        rows = tail;
+        let name = reference
+            .captures(entry)
+            .and_then(|c| c.get(1))
+            .or_else(|| {
+                let quoted = entry
+                    .strip_prefix("token(")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .map(str::trim)
+                    .unwrap_or(entry);
+                literal
+                    .captures(quoted)
+                    .and_then(|c| c.get(1).or_else(|| c.get(2)))
+            })
+            .map(|m| m.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .with_context(|| {
+                format!("externals[{index}] must be a named $.symbol or quoted token")
+            })?;
+        result.push(ExternalToken {
+            name: name.to_owned(),
+            symbol: name.to_owned(),
+        });
+    }
+    Ok(result)
+}
+
 const MAX_HELPERS: usize = 64;
 const MAX_LIST_ITEMS: usize = 12;
 
@@ -76,35 +238,8 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     }
 
     fn parse(&self) -> Result<GrammarJs> {
-        let exports = Regex::new(r"module\.exports\s*=\s*grammar\s*\(\s*")?
-            .find(self.content)
-            .context("Could not find module.exports = grammar(...) pattern")?;
-        let body = self
-            .content
-            .get(exports.end()..)
-            .context("Invalid grammar start")?;
-        // Blank only actual comments. Keep all offsets in bytes so a quoted
-        // comment marker or a multibyte character cannot change the split.
-        let mut comments = Vec::new();
-        let end = Self::scan_boundary(body, ')', |span| comments.push(span))?;
-        let body = body.get(..end).context("Invalid grammar end")?;
-        if comments.is_empty() {
-            return self.parse_grammar_object(body);
-        }
-        let mut grammar = String::with_capacity(end);
-        let mut start = 0;
-        for span in comments {
-            grammar.push_str(
-                body.get(start..span.start)
-                    .context("Invalid comment boundary")?,
-            );
-            grammar.extend(std::iter::repeat_n(' ', span.len()));
-            start = span.end;
-        }
-        grammar.push_str(body.get(start..).context("Invalid comment end")?);
-        self.parse_grammar_object(&grammar)
+        self.parse_grammar_object(&grammar_body(self.content)?)
     }
-
     fn parse_grammar_object(&self, content: &str) -> Result<GrammarJs> {
         let mut grammar = GrammarJs::new("".to_string());
 
@@ -124,7 +259,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         grammar.extras = self.extract_extras(content)?;
 
         // Extract externals
-        grammar.externals = self.extract_externals(content);
+        grammar.externals = externals(content)?;
 
         // Extract precedences
         grammar.precedences = self.extract_precedences(content);
@@ -133,7 +268,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         grammar.supertypes = self.extract_supertypes(content);
 
         // Extract rules
-        grammar.rules = self.extract_rules(content)?;
+        grammar.rules = rules(content, |body| self.parse_rule(body))?;
 
         Ok(grammar)
     }
@@ -210,19 +345,6 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         Ok(vec![])
     }
 
-    fn extract_externals(&self, content: &str) -> Vec<ExternalToken> {
-        // Match externals: $ => [...]
-        if let Ok(externals_regex) = Regex::new(r#"externals:\s*\$\s*=>\s*\[([^\]]+)\]"#) {
-            if let Some(caps) = externals_regex.captures(content) {
-                self.parse_externals_array(&caps[1])
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        }
-    }
-
     fn extract_precedences(&self, content: &str) -> Vec<Vec<(String, i32)>> {
         // Match precedences: $ => [[...], [...]]
         if let Ok(prec_regex) =
@@ -249,71 +371,6 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         } else {
             Vec::new()
         }
-    }
-
-    fn extract_rules(&self, content: &str) -> Result<IndexMap<String, Rule>> {
-        let mut rules = IndexMap::new();
-
-        // Find the rules: section
-        if let Some(rules_start) = content.find("rules:") {
-            let after_rules = &content[rules_start + 6..]; // Skip "rules:"
-
-            // Skip whitespace and find the opening brace
-            let trimmed = after_rules.trim_start();
-            if !trimmed.starts_with('{') {
-                bail!("Expected '{{' after 'rules:'");
-            }
-
-            // Extract the rules object content by matching braces
-            eprintln!("Debug: Attempting to extract balanced braces from rules section");
-            eprintln!(
-                "Debug: First 100 chars after opening brace: {:?}",
-                &trimmed[1..].chars().take(100).collect::<String>()
-            );
-            let rules_content = self.extract_balanced_braces(&trimmed[1..])?;
-
-            eprintln!(
-                "Debug: Found rules content of length {}",
-                rules_content.len()
-            );
-
-            // Parse individual rules from the content by finding rule patterns
-            let mut remaining = rules_content.as_str();
-            let rule_regex = Regex::new(r"^(\w+)\s*:\s*\$\s*=>\s*")?;
-            while !remaining.trim().is_empty() {
-                // Skip whitespace
-                remaining = remaining.trim_start();
-
-                // Look for rule name
-                if let Some(caps) = rule_regex.captures(remaining) {
-                    let rule_name = caps[1].to_string();
-                    let after_arrow = &remaining[caps[0].len()..];
-
-                    // Extract the rule definition
-                    let (rule_def, rest) = self.extract_rule_definition(after_arrow)?;
-
-                    eprintln!(
-                        "Debug: Found rule '{}' with definition length {}",
-                        rule_name,
-                        rule_def.len()
-                    );
-
-                    let rule = self
-                        .parse_rule(rule_def)
-                        .with_context(|| format!("Failed to parse rule '{}'", rule_name))?;
-
-                    rules.insert(rule_name, rule);
-                    remaining = rest;
-                } else {
-                    bail!(
-                        "Expected a rule declaration at byte {} in the rules object",
-                        rules_content.len() - remaining.len()
-                    );
-                }
-            }
-        }
-
-        Ok(rules)
     }
 
     fn parse_rule(&self, rule_def: &str) -> Result<Rule> {
@@ -688,96 +745,6 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         self.parse_rule_list(content)
     }
 
-    fn parse_externals_array(&self, content: &str) -> Vec<ExternalToken> {
-        // Parse externals array like [$.token1, token('_token2')]
-        let mut externals = Vec::new();
-        let mut current = String::new();
-        let mut depth = 0;
-        let mut in_string = false;
-        let mut escape_next = false;
-
-        for ch in content.chars() {
-            if escape_next {
-                current.push(ch);
-                escape_next = false;
-                continue;
-            }
-
-            match ch {
-                '\\' => {
-                    current.push(ch);
-                    escape_next = true;
-                }
-                '\'' | '"' => {
-                    current.push(ch);
-                    in_string = !in_string;
-                }
-                '(' | '[' if !in_string => {
-                    current.push(ch);
-                    depth += 1;
-                }
-                ')' | ']' if !in_string => {
-                    current.push(ch);
-                    depth -= 1;
-                }
-                ',' if depth == 0 && !in_string => {
-                    let trimmed = current.trim();
-                    if !trimmed.is_empty() {
-                        let external = self.parse_external_token(trimmed);
-                        externals.push(external);
-                    }
-                    current.clear();
-                }
-                _ => {
-                    current.push(ch);
-                }
-            }
-        }
-
-        // Don't forget the last item
-        let trimmed = current.trim();
-        if !trimmed.is_empty() {
-            let external = self.parse_external_token(trimmed);
-            externals.push(external);
-        }
-
-        externals
-    }
-
-    fn parse_external_token(&self, token_str: &str) -> ExternalToken {
-        let trimmed = token_str.trim();
-
-        if trimmed.starts_with("$.") {
-            // Simple symbol reference
-            let name = trimmed[2..].to_string();
-            ExternalToken {
-                name: name.clone(),
-                symbol: name,
-            }
-        } else if trimmed.starts_with("token(") {
-            // token('name') pattern
-            if let Ok(content) = self.extract_function_args(trimmed, "token") {
-                let name = content.trim_matches(|c| c == '\'' || c == '"').to_string();
-                ExternalToken {
-                    name: name.clone(),
-                    symbol: name,
-                }
-            } else {
-                ExternalToken {
-                    name: trimmed.to_string(),
-                    symbol: trimmed.to_string(),
-                }
-            }
-        } else {
-            // Default case
-            let name = trimmed.trim_matches(|c| c == '\'' || c == '"').to_string();
-            ExternalToken {
-                name: name.clone(),
-                symbol: name,
-            }
-        }
-    }
-
     fn parse_precedences_array(&self, content: &str) -> Vec<Vec<(String, i32)>> {
         // Parse precedences array like [[prec(1, $.rule1), prec(2, $.rule2)], ...]
         let mut precedences = Vec::new();
@@ -910,12 +877,24 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     fn scan_boundary(
         content: &str,
         stop: char,
+        comment: impl FnMut(std::ops::Range<usize>),
+    ) -> Result<usize> {
+        let end = Self::scan_until(content, |_, ch| ch == stop, comment)?;
+        if end == content.len() && stop != ',' {
+            bail!("Expected closing {stop} in grammar.js")
+        }
+        Ok(end)
+    }
+
+    fn scan_until(
+        content: &str,
+        mut found: impl FnMut(usize, char) -> bool,
         mut comment: impl FnMut(std::ops::Range<usize>),
     ) -> Result<usize> {
         let mut expected = Vec::new();
         let mut chars = content.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
-            if ch == stop && expected.is_empty() {
+            if expected.is_empty() && found(byte, ch) {
                 return Ok(byte);
             }
             match ch {
@@ -958,20 +937,13 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         if let Some(close) = expected.last() {
             bail!("Expected closing {close} in grammar.js")
         }
-        if stop != ',' {
-            bail!("Expected closing {stop} in grammar.js")
-        }
         Ok(content.len())
     }
 
-    fn extract_balanced_braces(&self, content: &str) -> Result<String> {
+    fn extract_balanced_braces(content: &str) -> Result<&str> {
         let end = Self::boundary(content, '}')?;
-        Ok(content
-            .get(..end)
-            .context("Invalid rule boundary")?
-            .to_owned())
+        content.get(..end).context("Invalid rule boundary")
     }
-
     fn extract_balanced_brackets(&self, content: &str) -> Result<String> {
         let end = Self::boundary(content, ']')?;
         Ok(content
@@ -1036,13 +1008,8 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     }
 
     fn extract_rule_definition<'b>(&self, content: &'b str) -> Result<(&'b str, &'b str)> {
-        let end = Self::boundary(content, ',')?;
-        let (definition, rest) = content
-            .split_at_checked(end)
-            .context("Invalid rule boundary")?;
-        Ok((definition.trim(), rest.strip_prefix(',').unwrap_or(rest)))
+        next_entry(content)
     }
-
     /// Parse sepBy/sepBy1 helper functions
     fn parse_sep_by(&self, rule_def: &str, require_one: bool) -> Result<Rule> {
         let func_name = if require_one { "sepBy1" } else { "sepBy" };
@@ -1216,8 +1183,7 @@ module.exports = grammar({
                 quoted.len()
             );
             assert_eq!(
-                parser
-                    .extract_balanced_braces(&format!("{quoted}}}tail"))
+                ImprovedGrammarJsParser::extract_balanced_braces(&format!("{quoted}}}tail"))
                     .unwrap(),
                 quoted
             );

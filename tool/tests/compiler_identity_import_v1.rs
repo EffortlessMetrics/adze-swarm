@@ -496,6 +496,190 @@ fn test_malformed_identities_cannot_be_replaced_by_inference() {
 }
 
 #[test]
+fn test_unit_wrapper_must_own_the_actual_lowered_token() {
+    let mut value = json!({"name":"unit", "word":"root", "rules":{
+        "root":{"type":"SEQ","members":[{"type":"SYMBOL","name":"a"}]},
+        "a":{"type":"STRING","value":"a"},"b":{"type":"STRING","value":"b"}
+    }, "wrapper_token_relations":{"root":"a"}});
+    let grammar = GrammarJsConverter::new(from_json(&value).unwrap())
+        .convert()
+        .unwrap();
+    let root = grammar.explicit_start_symbol().unwrap();
+    let token = grammar.wrapper_token_for(root).unwrap();
+    assert_eq!(grammar.rules[&root][0].rhs, [Symbol::Terminal(token)]);
+    assert_eq!(
+        grammar.tokens[&token].pattern,
+        TokenPattern::String("a".into())
+    );
+
+    value["wrapper_token_relations"]["root"] = json!("b");
+    let error = GrammarJsConverter::new(from_json(&value).unwrap())
+        .convert()
+        .unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("root") && message.contains("'b'"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn test_declared_invalid_pattern_retains_typed_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = adze_tool::pure_rust_builder::BuildOptions {
+        out_dir: dir.path().display().to_string(),
+        emit_artifacts: true,
+        compress_tables: true,
+    };
+    let value = json!({"name":"badleaf","rules":{"root":{"type":"PATTERN","value":"("}}});
+    let error = adze_tool::pure_rust_builder::build_parser_from_json(value.to_string(), options)
+        .unwrap_err();
+    let reason = error
+        .downcast_ref::<adze_ir::LexicalPatternError>()
+        .unwrap_or_else(|| panic!("{error:#}"));
+    assert_eq!(reason.pattern, "(");
+    assert!(
+        !reason.owner.is_empty() && reason.message.contains("unclosed group"),
+        "{reason}"
+    );
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn test_grammar_js_only_live_top_level_externals_set_ordinals() {
+    for decoy in [
+        "/* externals: $ => [42] */",
+        "// externals: $ => [$.second,$.first]\n",
+        "description: 'externals: $ => [42]',",
+        "wrapper: {externals: $ => [42]},",
+        "extra: $ => /externals: $ => [42]/,",
+    ] {
+        for live in ["", "externals: $ => [$.first, $.second],"] {
+            let source = format!(
+                "module.exports = grammar({{name:'x', {decoy} {live} rules:{{root:$ => 'a'}}}});"
+            );
+            for result in [
+                GrammarJsParserV3::new(source.clone()).parse(),
+                adze_tool::grammar_js::parse_grammar_js_v2(&source),
+            ] {
+                let parsed = result.unwrap_or_else(|e| panic!("{source}: {e:#}"));
+                let names: Vec<_> = parsed
+                    .externals
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect();
+                let expected: &[&str] = if live.is_empty() {
+                    &[]
+                } else {
+                    &["first", "second"]
+                };
+                assert_eq!(names, expected, "{source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_grammar_js_external_text_inside_rules_is_data() {
+    let source =
+        r#"module.exports = grammar({name:'x', rules:{root:$ => 'externals: $ => [42]'}});"#;
+    let parsed = GrammarJsParserV3::new(source.into()).parse().unwrap();
+    assert!(parsed.externals.is_empty());
+    assert_eq!(parsed.rules.len(), 1);
+    assert!(
+        matches!(&parsed.rules["root"], adze_tool::grammar_js::Rule::String {value} if value == "externals: $ => [42]")
+    );
+}
+
+#[test]
+fn test_only_live_grammar_export_owns_the_rule_and_external() {
+    let actual = r#"module.exports = grammar({name:'live', externals:$ => [$.outside, token('more'), "last",], rules:{root:$ => 'a'}});"#;
+    let decoy =
+        "module.exports = grammar({name:'dead', externals:$ => [$.wrong], rules:{root:$ => 'b'}});";
+    for prefix in [
+        format!("// {decoy}\n"),
+        format!("/* {decoy} */"),
+        format!("const other = \"{decoy}\";"),
+    ] {
+        let source = format!("{prefix}{actual}");
+        for result in [
+            GrammarJsParserV3::new(source.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source),
+        ] {
+            let parsed = result.unwrap_or_else(|e| panic!("{source}: {e:#}"));
+            assert_eq!(parsed.name, "live");
+            assert_eq!(
+                parsed
+                    .externals
+                    .iter()
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["outside", "more", "last"]
+            );
+            assert!(
+                matches!(&parsed.rules["root"],adze_tool::grammar_js::Rule::String{value} if value=="a")
+            );
+        }
+    }
+}
+
+#[test]
+fn test_conflicting_declarations_do_not_disappear_on_retry() {
+    for members in [
+        "rules:{ root:$ => 'a', root:$ => 'b' }",
+        "rules:{ root:$ => 'a' }, rules:{ root:$ => 'b' }",
+        "externals:$=>[$.a], externals:$=>[$.b], rules:{ root:$ => 'c' }",
+    ] {
+        let source = format!("module.exports = grammar({{name:'duplicate', {members}}});");
+        for result in [
+            GrammarJsParserV3::new(source.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source),
+        ] {
+            let error = result.unwrap_err();
+            assert!(
+                error.to_string().contains("duplicate"),
+                "{source}: {error:#}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_file_builder_declines_dropped_external_rows_before_writing() {
+    use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("grammar.js");
+    let out = dir.path().join("generated");
+    fs::create_dir(&out).unwrap();
+    let options = BuildOptions {
+        out_dir: out.display().to_string(),
+        emit_artifacts: true,
+        compress_tables: true,
+    };
+    let source = r#"module.exports = grammar({name:'live', externals:$ => [$.first, $.second, $.third], rules:{root:$ => 'a'}});"#;
+    fs::write(&file, source).unwrap();
+    let built = build_parser_from_grammar_js(&file, options.clone()).unwrap();
+    let old = fs::read(&built.parser_path).unwrap();
+    assert!(!old.is_empty());
+    for missing in [
+        "42",
+        "",
+        "/* empty */",
+        "$.not.a.name",
+        "token(foo)",
+        "$.bad + $.other",
+    ] {
+        fs::write(&file, source.replace("$.second", missing)).unwrap();
+        let error = build_parser_from_grammar_js(&file, options.clone())
+            .err()
+            .unwrap_or_else(|| panic!("invalid external was admitted: {missing:?}"));
+        assert!(format!("{error:#}").contains("externals[1]"), "{error:#}");
+        assert_eq!(fs::read(&built.parser_path).unwrap(), old);
+    }
+}
+
+#[test]
 fn test_grammar_js_external_rows_cannot_disappear() {
     let source = r#"module.exports = grammar({
         name:"scanner",
