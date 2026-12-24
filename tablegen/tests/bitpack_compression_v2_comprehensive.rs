@@ -694,10 +694,64 @@ fn bitpack_from_table_with_zero_symbols_constructs() {
 }
 
 #[test]
-#[should_panic]
-fn bitpack_zero_symbols_decompress_panics() {
+fn deduplicated_action_lookup_rejects_absent_rows_columns_and_invalid_remaps() {
+    let mut compressed = compress_action_table(&[
+        vec![vec![Action::Accept]],
+        vec![],
+        vec![vec![Action::Shift(StateId(3)), Action::Reduce(RuleId(1))]],
+    ]);
+    assert_eq!(decompress_action(&compressed, 0, 0), Action::Accept);
+    assert_eq!(
+        decompress_action(&compressed, 2, 0),
+        Action::Shift(StateId(3))
+    );
+    for (state, column) in [(1, 0), (0, 1), (usize::MAX, 0), (2, usize::MAX)] {
+        assert_eq!(decompress_action(&compressed, state, column), Action::Error);
+    }
+    compressed.state_to_row[0] = usize::MAX;
+    assert_eq!(decompress_action(&compressed, 0, 0), Action::Error);
+}
+
+#[test]
+fn bitpack_zero_symbols_returns_error() {
     let table: Vec<Vec<Action>> = vec![vec![]];
     let packed = BitPackedActionTable::from_table(&table);
-    // Decompress with symbol_count=0 causes division by zero
-    let _result = packed.decompress(0, 0);
+    assert_eq!(packed.decompress(0, 0), Action::Error);
+}
+
+#[test]
+fn bitpack_ragged_rows_do_not_alias_neighbors_or_word_boundaries() {
+    let fork = Action::Fork(vec![
+        Action::Reduce(RuleId(u16::MAX)),
+        Action::Recover,
+        Action::Fork(vec![Action::Accept, Action::Shift(StateId(0))]),
+    ]);
+    let mut row = vec![Action::Error; 62];
+    row.push(Action::Reduce(RuleId(u16::MAX)));
+    row.push(fork.clone());
+    let table = vec![
+        vec![],
+        row,
+        vec![],
+        vec![Action::Accept, Action::Shift(StateId(u16::MAX)), fork],
+        vec![Action::Recover, Action::Reduce(RuleId(0))],
+        vec![],
+    ];
+    let packed = BitPackedActionTable::from_table(&table);
+    for (state, row) in table.iter().enumerate() {
+        for (column, original) in row.iter().enumerate() {
+            let expected = if *original == Action::Recover {
+                &Action::Error
+            } else {
+                original
+            };
+            assert_eq!(&packed.decompress(state, column), expected);
+        }
+        for missing in [row.len(), usize::MAX] {
+            assert_eq!(packed.decompress(state, missing), Action::Error);
+        }
+    }
+    for state in [table.len(), usize::MAX] {
+        assert_eq!(packed.decompress(state, 0), Action::Error);
+    }
 }

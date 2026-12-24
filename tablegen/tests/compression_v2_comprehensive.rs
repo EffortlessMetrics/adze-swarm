@@ -820,8 +820,7 @@ fn roundtrip_goto_all_none() {
 
 #[test]
 fn bitpacked_roundtrip_shift_reduce() {
-    // BitPackedActionTable uses a positional heuristic: all shifts in scan order
-    // must appear before all reduces/accepts.
+    // A row boundary need not coincide with an action kind boundary.
     let table = vec![
         vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
         vec![Action::Reduce(RuleId(0)), Action::Accept],
@@ -831,6 +830,11 @@ fn bitpacked_roundtrip_shift_reduce() {
     assert_eq!(packed.decompress(0, 1), Action::Shift(StateId(2)));
     assert_eq!(packed.decompress(1, 0), Action::Reduce(RuleId(0)));
     assert_eq!(packed.decompress(1, 1), Action::Accept);
+    let reversed = BitPackedActionTable::from_table(&[table[1].clone(), table[0].clone()]);
+    assert_eq!(reversed.decompress(0, 0), Action::Reduce(RuleId(0)));
+    assert_eq!(reversed.decompress(0, 1), Action::Accept);
+    assert_eq!(reversed.decompress(1, 0), Action::Shift(StateId(1)));
+    assert_eq!(reversed.decompress(1, 1), Action::Shift(StateId(2)));
 }
 
 #[test]
