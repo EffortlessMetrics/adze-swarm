@@ -874,7 +874,7 @@ fn source_at(source: &str, line: usize, column: usize) -> Option<&str> {
 }
 
 // The inliner preserves spans, but they do not carry their source
-// path. Only on a syntax error, match the entire declaration against the
+// path. Only on an error, match the entire declaration against the
 // files loaded by that same resolver. A repeated token is not sufficient.
 fn declaration_source(
     root: &std::path::Path,
@@ -933,6 +933,78 @@ fn declaration_error(
         ),
     )
     .into()
+}
+
+fn matching_pattern(attrs: &[Attribute], pattern: &str) -> Option<proc_macro2::Span> {
+    let params = leaf_parameters(attrs).ok()??;
+    let param = params.iter().find(|p| p.path == "pattern")?;
+    if let Expr::Lit(ExprLit {
+        lit: Lit::Str(s), ..
+    }) = &param.expr
+        && s.value() == pattern
+    {
+        return Some(s.span());
+    }
+    None
+}
+
+// Lookup is error-only. A token may be shared by several leaves after
+// lowering, so a pattern alone cannot select one of multiple declarations.
+pub(crate) fn pattern_location<'a>(
+    module: &'a ItemMod,
+    root: Option<&std::path::Path>,
+    pattern: &str,
+) -> Option<ToolError> {
+    let (_, items) = module.content.as_ref()?;
+    let mut site = None;
+    let mut visit =
+        |declaration, attrs: &[Attribute], fields: &'a Fields, owner: std::fmt::Arguments<'_>| {
+            for attrs in
+                std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
+            {
+                let delimiter = attrs
+                    .iter()
+                    .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
+                    .and_then(|attr| attr.parse_args_with(FieldThenParams::parse).ok());
+                for span in [
+                    matching_pattern(attrs, pattern),
+                    delimiter.and_then(|d| matching_pattern(&d.field.attrs, pattern)),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if site.is_some() {
+                        return None;
+                    }
+                    site = Some((span, declaration, fields, owner.to_string()));
+                }
+            }
+            Some(())
+        };
+    for item in items {
+        match item {
+            Item::Struct(s) => visit(s.span(), &s.attrs, &s.fields, format_args!("`{}`", s.ident))?,
+            Item::Enum(e) => {
+                for v in &e.variants {
+                    visit(
+                        v.span(),
+                        &v.attrs,
+                        &v.fields,
+                        format_args!("`{}::{}`", e.ident, v.ident),
+                    )?;
+                }
+            }
+            _ => {}
+        }
+    }
+    let (span, declaration, fields, owner) = site?;
+    Some(declaration_error(
+        syn::Error::new(span, "pattern in #[adze::leaf]").into(),
+        root,
+        declaration,
+        fields,
+        format_args!("{owner}"),
+    ))
 }
 
 #[cfg(test)]

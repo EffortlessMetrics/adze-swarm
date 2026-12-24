@@ -8,7 +8,6 @@ claim_boundary = "Help authors locate invalid Rust modules and protect grammar s
 non_goals = ["No change to Cargo build scripts, macro expansion, feature selection, runtime parse semantics or supported tiers."]
 return_conditions = ["Recheck source locations, conditional imports and output preservation when the starter layout or module resolver changes."]
 owned_seams = [
-    "cli/src/grammar_source.rs",
     "cli/src/grammar_source/attributes.rs",
     "cli/src/grammar_output.rs",
     "cli/src/grammar_analysis.rs",
@@ -20,6 +19,7 @@ shared_seams = [
     "Cargo.toml",
     "Cargo.lock",
     "cli/Cargo.toml",
+    "cli/src/grammar_source.rs",
     "cli/src/main.rs",
     "cli/src/static_grammar.rs",
     "cli/tests/build_watch.rs",

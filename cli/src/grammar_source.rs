@@ -88,7 +88,7 @@ impl Source {
             {
                 let start = syn_error.span().start();
                 return anyhow!(
-                    "{}:{}:{}: {error}",
+                    "{}:{}:{}: {error:#}",
                     input.path.display(),
                     start.line,
                     start.column + 1

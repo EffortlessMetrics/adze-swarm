@@ -53,31 +53,50 @@ fn opts_in(dir: &TempDir) -> BuildOptions {
 // =========================================================================
 
 #[test]
-fn generate_grammars_missing_file_panics() {
-    // syn_inline_mod panics internally when the file does not exist.
-    // Verify the panic is raised rather than silent corruption.
-    let result = std::panic::catch_unwind(|| {
-        let _ = adze_tool::generate_grammars(Path::new("/tmp/nonexistent_adze_test_file.rs"));
-    });
-    assert!(
-        result.is_err(),
-        "missing file should cause a panic from syn_inline_mod"
-    );
+fn generate_grammars_missing_file_is_not_found() {
+    let dir = TempDir::new().unwrap();
+    let error = adze_tool::generate_grammars(&dir.path().join("lib.rs")).unwrap_err();
+    assert!(matches!(error, ToolError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound));
 }
 
 #[test]
-fn build_parser_for_crate_missing_file_panics() {
-    // build_parser_for_crate delegates to generate_grammars which uses
-    // syn_inline_mod; verify the panic is raised.
-    let result = std::panic::catch_unwind(|| {
-        let _ = adze_tool::pure_rust_builder::build_parser_for_crate(
-            Path::new("/tmp/nonexistent_adze_test_file.rs"),
-            BuildOptions::default(),
-        );
-    });
-    assert!(result.is_err(), "missing file should cause a panic");
+fn build_parser_for_crate_preserves_the_output_on_root_errors() {
+    use adze_tool::pure_rust_builder::build_parser_for_crate;
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("source é.rs");
+    let options = BuildOptions {
+        out_dir: dir.path().display().to_string(),
+        ..BuildOptions::default()
+    };
+    let load = || build_parser_for_crate(&root, options.clone());
+    let parser = dir.path().join("grammar_ok/parser_ok.rs");
+    fs::create_dir_all(parser.parent().unwrap()).unwrap();
+    fs::write(&parser, "previous parser").unwrap();
+    let error = load().unwrap_err();
+    assert!(
+        matches!(error.downcast_ref::<ToolError>(), Some(ToolError::Io(io)) if io.kind() == std::io::ErrorKind::NotFound)
+    );
+    assert!(format!("{error:#}").contains("source é.rs"));
+    assert_eq!(fs::read_to_string(&parser).unwrap(), "previous parser");
+    fs::write(&root, "mod helper {}\npub enum { Bad }").unwrap();
+    let error = load().unwrap_err();
+    assert!(
+        matches!(error.downcast_ref::<ToolError>(), Some(ToolError::SynError {syn_error}) if syn_error.span().start().line == 2)
+    );
+    assert!(format!("{error:#}").contains("source é.rs"));
+    assert_eq!(fs::read_to_string(&parser).unwrap(), "previous parser");
+    fs::write(
+        &root,
+        r#"#[adze::grammar("ok")] mod g {
+        #[adze::language] pub enum Good { Atom(#[adze::leaf(text="a")] ()) }
+    }"#,
+    )
+    .unwrap();
+    let results = load().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(Path::new(&results[0].parser_path), parser);
+    assert_ne!(fs::read_to_string(&parser).unwrap(), "previous parser");
 }
-
 #[test]
 fn build_parser_from_grammar_js_missing_file() {
     let result = build_parser_from_grammar_js(
@@ -124,39 +143,24 @@ fn empty_grammar_js_fails_gracefully() {
 // =========================================================================
 
 #[test]
-fn invalid_rust_syntax_unclosed_brace_panics() {
-    // syn_inline_mod panics on unparseable Rust; verify the panic.
-    let result = std::panic::catch_unwind(|| {
-        let dir = TempDir::new().unwrap();
-        let src = dir.path().join("lib.rs");
-        fs::write(&src, "mod foo {").unwrap();
-        let _ = adze_tool::generate_grammars(&src);
-    });
-    assert!(result.is_err(), "unclosed brace should cause a panic");
+fn invalid_rust_syntax_unclosed_brace_returns_syntax_error() {
+    let error = grammars_from_rust("mod foo {").unwrap_err();
+    assert!(matches!(error, ToolError::SynError { .. }));
 }
 
 #[test]
-fn invalid_rust_syntax_random_tokens_panics() {
-    let result = std::panic::catch_unwind(|| {
-        let dir = TempDir::new().unwrap();
-        let src = dir.path().join("lib.rs");
-        fs::write(&src, "@@@ ??? !!!").unwrap();
-        let _ = adze_tool::generate_grammars(&src);
-    });
-    assert!(result.is_err(), "random tokens should cause a panic");
+fn invalid_rust_syntax_random_tokens_returns_syntax_error() {
+    let error = grammars_from_rust("@@@ ??? !!!").unwrap_err();
+    assert!(
+        matches!(error, ToolError::SynError { syn_error } if syn_error.span().start().line == 1)
+    );
 }
 
 #[test]
-fn invalid_rust_syntax_incomplete_attribute_panics() {
-    let result = std::panic::catch_unwind(|| {
-        let dir = TempDir::new().unwrap();
-        let src = dir.path().join("lib.rs");
-        fs::write(&src, "#[adze::grammar(").unwrap();
-        let _ = adze_tool::generate_grammars(&src);
-    });
-    assert!(result.is_err(), "incomplete attribute should cause a panic");
+fn invalid_rust_syntax_incomplete_attribute_returns_syntax_error() {
+    let error = grammars_from_rust("#[adze::grammar(").unwrap_err();
+    assert!(matches!(error, ToolError::SynError { .. }));
 }
-
 // =========================================================================
 // 4. Build with no grammar module
 // =========================================================================

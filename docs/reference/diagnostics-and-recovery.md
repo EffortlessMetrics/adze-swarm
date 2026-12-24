@@ -39,6 +39,16 @@ frozen prose:
 | JSON diagnostics | `document.to_json_value()` or CLI `diagnostics-json` | Advisory/stabilizing smoke surface; not a Stable schema guarantee. |
 | GLR bad input | `parse_document()` on GLR grammars | Covered no-panic and diagnostic-document canaries exist for representative grammars. |
 
+## Rust grammar source errors
+
+When the root Rust file cannot be opened, `adze_tool::generate_grammars`
+returns `ToolError::Io`. Invalid Rust returns `ToolError::SynError` with its
+source span. `adze_tool::build_parser_for_crate` adds the root path and lets
+callers recover the same error with `downcast_ref::<adze_tool::ToolError>()`.
+Both paths retain best-effort discovery of nested modules. Use
+`adze check src/lib.rs` to check required imports in a generated starter.
+Cargo's `build_parsers` entry point still terminates a failing build script.
+
 ## Lexer errors during generation
 
 A token must consume input and have an exact matcher in the pure-Rust
@@ -48,8 +58,14 @@ lexer. For example, the following declaration stops generation.
 #[adze::leaf(pattern = r"[0-9a-f]+(-[0-9a-f]+)*")]
 ```
 
-Look for the source path, grammar name, token name and original pattern in
-the build error. The fallible ABI builders return
+Look for the grammar, token and original pattern in the build error.
+For a unique Rust leaf, the CLI points to the literal with a one-based
+line and character column. The message names the struct or enum variant
+and any named field. Cargo can also identify an imported file when the
+declaration matches one source file. If multiple leaves share the pattern,
+search for the pattern in the reported grammar and check each use.
+
+The fallible ABI builders return
 `TableGenError::UnsupportedLexerPattern` with the lexical error as its
 source. The crate builder checks each grammar before replacing any parser.
 Word-token metadata controls keyword handling and cannot extend a class.
@@ -64,6 +80,7 @@ Run the build, rejection and recovery controls from the workspace root.
 
 ```sh
 cargo test --locked -p adze-tool --test lexer_admission
+cargo test --locked -p adze-cli --test leaf_diagnostics
 ```
 
 ## Typed Parser Errors
