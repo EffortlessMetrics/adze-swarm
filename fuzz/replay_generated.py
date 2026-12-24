@@ -1,19 +1,23 @@
-"""Replay the five #1071 runtime suites on Linux, with a new log directory per run."""
+"""Replay five #1071 suites or run a bounded generated-input campaign on Linux."""
 
 import argparse
 import hashlib
 import json
 import os
+import random
+import re
+import runpy
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "runtime/tests"
 FEATURES = ["pure-rust", "glr", "runtime-e2e", "ts-compat"]
 SUITES = {
-    "corpus_replay_1071": 6,
+    "corpus_replay_1071": 8,
     "streaming_replay_invariants": 9,
     "reliability_campaign": 6,
     "reliability_streaming_glr": 7,
@@ -35,7 +39,7 @@ def corpus():
     return hashlib.sha256(records.encode()).hexdigest()
 
 
-def artifacts(build):
+def artifacts(build, suites=SUITES):
     binaries = {}
     finished = False
     for line in build:
@@ -63,8 +67,8 @@ def artifacts(build):
         binaries[name] = executable
     if not finished:
         raise ValueError("missing final Cargo build result")
-    if binaries.keys() != SUITES.keys():
-        raise ValueError(f"expected {sorted(SUITES)}, built {sorted(binaries)}")
+    if binaries.keys() != suites.keys():
+        raise ValueError(f"expected {sorted(suites)}, built {sorted(binaries)}")
     return binaries
 
 
@@ -100,26 +104,135 @@ def run_suite(log, name, exe, seconds, images):
               "--test-threads=1", "--nocapture"])
 
 
-def replay(output, offline):
+MAX_BYTES = 16
+MUTATION_TEST = "generated_mutations_1071"
+
+
+def mutations(count, seed):
+    """Vary valid expressions, invalid suffixes, raw bytes and original files."""
+    rng = random.Random(seed)
+    originals = [p.read_bytes() for p in sorted((TESTS / "corpus_1071").iterdir())]
+    fragments = [b"0", b"9", b"+", b"-", b"*", b"/", b" ", b"\n", b"\0",
+                 b"\xff", "λ".encode(), "😀".encode(), b"2147483648"]
+    for index in range(count):
+        if index % 8 < 3:
+            value = str(rng.randrange(100)).encode()
+            for _ in range(rng.randrange(5)):
+                value += rng.choice([b"-", b"*"]) + str(rng.randrange(100)).encode()
+            yield value + [b"", b"\0", b"\xff"][index % 8]
+        elif index % 8 == 3:
+            yield rng.randbytes(rng.randrange(1, MAX_BYTES + 1))
+        else:
+            value = rng.choice(originals)
+            for _ in range(rng.randint(1, 4)):
+                pos = rng.randrange(len(value) + 1)
+                removed = rng.randrange(3)
+                inserted = rng.choice([b"", rng.choice(fragments), rng.randbytes(1)])
+                value = (value[:pos] + inserted + value[pos + removed:])[:MAX_BYTES]
+            yield value
+
+
+def outcome(raw, value):
+    """Require one report for these exact bytes and only the eligible routes."""
+    rows = [line for line in raw.splitlines() if line.startswith("mutation ")]
+    prefix = f"mutation hex={value.hex()} "
+    if len(rows) != 1 or not rows[0].startswith(prefix):
+        raise ValueError("missing, duplicate or mismatched mutation report")
+    facts = rows[0][len(prefix):]
+    try:
+        value.decode("utf-8")
+    except UnicodeDecodeError:
+        if re.fullmatch(r"unsupported=str byte_errors=[1-9][0-9]*", facts):
+            return ["unsupported=str"]
+    else:
+        state = "(Complete|Recovered|Failed)"
+        if re.fullmatch(f"lr={state} streaming={state}", facts):
+            return facts.split()
+    raise ValueError(f"invalid mutation outcome for {value.hex()}: {facts}")
+
+
+def campaign(log, exe, cases, count):
+    """Bound each native case, retain partial output and check the libtest result."""
+    evidence_type = runpy.run_path(str(ROOT / "scripts/run-required-test.py"))["TestEvidence"]
+    image = digest(exe)
+    print(f"target={MUTATION_TEST} expected={count} sha256={image}", file=log)
+    started = time.monotonic()
+    executed = 0
+    unique = set()
+    totals = Counter()
+    for value in cases:
+        remaining = 180 - (time.monotonic() - started)
+        if remaining < 0.001 or len(value) > MAX_BYTES or executed == count:
+            raise ValueError("mutation case or runtime budget exceeded")
+        print(f"case={executed} hex={value.hex()}", file=log)
+        offset = log.tell()
+        run(log, ["timeout", "-k", "1s", f"{min(2, remaining):.6f}s",
+                  "prlimit", "--as=1073741824", "--core=0", "--", "env",
+                  f"ADZE_1071_CASE={value.hex()}", exe, "--test-threads=1", "--nocapture"])
+        log.seek(offset)
+        raw = log.read()
+        evidence = evidence_type(expected_tests=1)
+        evidence.feed(raw.encode())
+        if error := evidence.finish():
+            raise ValueError(error)
+        totals.update(outcome(raw, value))
+        unique.add(value)
+        executed += 1
+    elapsed = time.monotonic() - started
+    if elapsed > 180 or not executed or executed != count or digest(exe) != image:
+        raise ValueError("mutation case count, budget or executable changed")
+    print(f"observed={executed} distinct={len(unique)} elapsed={elapsed:.3f}s "
+          f"outcomes={json.dumps(totals, sort_keys=True)}", file=log)
+
+
+def original_hex(text):
+    if re.fullmatch(r"(?:[0-9a-fA-F]{2}){0,16}", text) is None:
+        raise argparse.ArgumentTypeError("supply up to 16 original bytes in hex")
+    return bytes.fromhex(text)
+
+
+def mutation_count(text):
+    value = int(text)
+    if not 4 <= value <= 2048:
+        raise argparse.ArgumentTypeError("select 4 to 2048 mutations")
+    return value
+
+
+def replay(output, offline, count=None, case=None, seed=1071):
+    selected = count is not None or case is not None
+    suites = {MUTATION_TEST: 1} if selected else SUITES
     output.mkdir(parents=True, exist_ok=False)
-    with (output / "replay.log").open("w", encoding="utf-8", buffering=1) as log:
+    with (output / "replay.log").open("w+", encoding="utf-8", buffering=1) as log:
         run(log, ["git", "rev-parse", "HEAD", "HEAD^{tree}"])
         run(log, ["git", "status", "--short"])
         run(log, ["rustc", "-vV"])
         run(log, ["cargo", "-V"])
+        print("profile=test requested_sanitizer=none", file=log)
         print(f"PROPTEST_RNG_SEED={os.environ['PROPTEST_RNG_SEED']}", file=log)
         initial = corpus()
         print(f"corpus_sha256={initial} lock_sha256={digest(ROOT / 'Cargo.lock')}", file=log)
         command = ["cargo", "test", "--locked", "-p", "adze", "--features", ",".join(FEATURES)]
         if offline:
             command.append("--offline")
-        for target in SUITES:
+        for target in suites:
             command.extend(["--test", target])
         with (output / "build.jsonl").open("w+b") as build:
             run(log, ["timeout", "-k", "10s", "1200s", *command, "--no-run",
                       "--message-format=json-render-diagnostics"], stdout=build)
             build.seek(0)
-            binaries = artifacts(build)
+            binaries = artifacts(build, suites)
+
+        if selected:
+            if case is not None:
+                cases, count = [case], 1
+            else:
+                print(f"rng=Random seed={seed} python={sys.version}", file=log)
+                cases = mutations(count, seed)
+            campaign(log, binaries[MUTATION_TEST], cases, count)
+            if corpus() != initial:
+                raise RuntimeError("corpus changed")
+            print(f"complete cases={count}", file=log)
+            return
 
         images = {}
         deadline = time.monotonic() + 120
@@ -137,10 +250,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory for build.jsonl and replay.log")
     parser.add_argument("--offline", action="store_true", help="use a warm Cargo cache")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mutations", type=mutation_count, help="run 4 to 2048 generated cases")
+    mode.add_argument("--case", type=original_hex, help="replay up to 16 original bytes in hex")
+    parser.add_argument("--seed", type=int, help="mutation RNG seed (default 1071)")
     args = parser.parse_args()
+    if args.seed is not None and args.mutations is None:
+        parser.error("--seed requires --mutations")
     os.environ["PROPTEST_RNG_SEED"] = "1071"
     try:
-        replay(args.output.resolve(), args.offline)
+        replay(args.output.resolve(), args.offline, args.mutations, args.case,
+               1071 if args.seed is None else args.seed)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Replay did not complete. {error}\n")
     print(f"Replay passed. See {args.output / 'replay.log'}")

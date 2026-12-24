@@ -1,5 +1,6 @@
 """Run with python3 -m unittest fuzz.test_replay_generated."""
 
+import argparse
 import json
 import subprocess
 import sys
@@ -73,7 +74,7 @@ class GeneratedReplay(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "requires GNU timeout and util-linux prlimit")
     def test_nonqualifying_children_leave_evidence(self):
         name = "corpus_replay_1071"
-        summary = ("test result: ok. 6 passed; 0 failed; 0 ignored; "
+        summary = ("test result: ok. 8 passed; 0 failed; 0 ignored; "
                    "0 measured; 0 filtered out; finished in 0.01s")
         with TemporaryDirectory() as temp:
             exe = Path(temp) / "test with spaces"
@@ -96,3 +97,58 @@ class GeneratedReplay(unittest.TestCase):
                 self.assertIn("running 0 tests", output.read_text())
                 exe.write_text(f"#!/usr/bin/env python3\nprint({summary!r})\n")
                 replay.run_suite(log, name, exe, 3, {})
+
+    def test_mutations_are_bounded_and_replayable(self):
+        values = list(replay.mutations(2048, 1071))
+        self.assertEqual(len(values), 2048)
+        self.assertEqual(values, list(replay.mutations(2048, 1071)))
+        self.assertNotEqual(values[:8], list(replay.mutations(8, 0)))
+        self.assertTrue(all(len(v) <= replay.MAX_BYTES for v in values))
+        self.assertEqual(replay.original_hex(""), b"")
+        self.assertEqual(replay.original_hex("00ceBBff"), b"\0\xce\xbb\xff")
+        for invalid in ["0", "gg", "00 11", "ff" * 17]:
+            with self.assertRaises(argparse.ArgumentTypeError):
+                replay.original_hex(invalid)
+        for invalid in ["-1", "0", "3", "2049"]:
+            with self.assertRaises(argparse.ArgumentTypeError):
+                replay.mutation_count(invalid)
+
+    def test_route_report_requires_exact_input_and_outcomes(self):
+        empty = "mutation hex= lr=Failed streaming=Recovered\n"
+        byte = "mutation hex=ff unsupported=str byte_errors=1\n"
+        self.assertEqual(replay.outcome(empty, b""), ["lr=Failed", "streaming=Recovered"])
+        self.assertEqual(replay.outcome(byte, b"\xff"), ["unsupported=str"])
+        for bad, value in [
+            ("", b""), (empty, b"\0"), (empty + empty, b""), (empty[:-5], b""),
+            (empty.replace("hex=", "hex=ff"), b"\xff"), (byte.replace("ff", ""), b""),
+            (byte.replace("=1", "=0"), b"\xff"), (byte + empty, b"\xff"),
+        ]:
+            with self.subTest(raw=bad), self.assertRaises(ValueError):
+                replay.outcome(bad, value)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires GNU timeout and util-linux prlimit")
+    def test_campaign_rejects_partial_child_or_changed_image(self):
+        with TemporaryDirectory() as temp:
+            exe = Path(temp) / "native test"
+            report = "mutation hex=00 lr=Failed streaming=Failed"
+            summary = ("test result: ok. 1 passed; 0 failed; 0 ignored; "
+                       "0 measured; 0 filtered out; finished in 0.01s")
+            with (Path(temp) / "log").open("w+", buffering=1) as log:
+                for code in (
+                    f"print({summary!r})",
+                    f"print({report!r})",
+                    f"print({report!r}); print({summary!r}, end='')",
+                    f"print({report!r}); print({summary!r}); raise SystemExit(1)",
+                    f"print({report!r}); print({summary!r}); import os; os.unlink(__file__)",
+                ):
+                    exe.write_text(f"#!/usr/bin/env python3\n{code}\n")
+                    exe.chmod(0o700)
+                    with self.subTest(code=code), self.assertRaises(
+                            (FileNotFoundError, ValueError, subprocess.CalledProcessError)):
+                        replay.campaign(log, exe, [b"\0"], 1)
+                exe.write_text(f"#!/usr/bin/env python3\nprint({report!r}); print({summary!r})\n")
+                exe.chmod(0o700)
+                for cases, count in [([], 0), ([b"\0"], 2), ([b"\0"] * 2, 1), ([b"x" * 17], 1)]:
+                    with self.assertRaises(ValueError):
+                        replay.campaign(log, exe, cases, count)
+                replay.campaign(log, exe, [b"\0"], 1)

@@ -379,12 +379,12 @@ artifacts and requires five distinct executable paths and SHA-256 digests.
 Three suites each have six tests, so a repeated executable could pass the
 count check twice. It uses the [required-test guard](../../scripts/run-required-test.py)
 for each complete suite. Check for a zero exit and the final
-`complete suites=5 passed=34` line. A timeout, cancellation, missing target,
+`complete suites=5 passed=36` line. A timeout, cancellation, missing target,
 failed initialization, crash or truncated run cannot establish a pass.
 
 | Target | Tests | Evidence |
 | --- | ---: | --- |
-| `corpus_replay_1071` | 6 | Twelve [original files](../../runtime/tests/corpus_1071), 32 property cases with seed 1071, generated and fixed-token controls |
+| `corpus_replay_1071` | 8 | Twelve [original files](../../runtime/tests/corpus_1071), 32 property cases with seed 1071, generated and fixed-token controls, rejected fixture initialization and a deliberately wrong expected value |
 | `streaming_replay_invariants` | 9 | Batch boundaries, actual streaming driver, malformed input, EOF and multiparse selection |
 | `reliability_campaign` | 6 | 39 rows, ten observations per row, typed values, document structure, points, fields, optional and repeated elements |
 | `reliability_streaming_glr` | 7 | Dispatch, ambiguous growth, parser reuse after failure and constructed aliases with matching and distinct visible IDs |
@@ -420,6 +420,39 @@ cargo test --locked -p adze --features pure-rust,glr,runtime-e2e,ts-compat \
 Check the recipe itself with `python3 -m unittest fuzz.test_replay_generated`.
 The fixed replay gives local evidence for these cases. It makes no claim
 about coverage-guided fuzzing or reusable streaming driver instances.
+
+### Vary the generated parser inputs
+
+Run the [mutation test](../../runtime/tests/generated_mutations_1071.rs)
+separately using the same Linux setup. The first command generates cases.
+The second replays only the original bytes for `1+2` followed by NUL.
+
+```sh
+python3 fuzz/replay_generated.py "$work/campaign" --mutations 1024 --seed 1071
+python3 fuzz/replay_generated.py "$work/single" --case 312b3200
+```
+
+Use 4 to 2048 cases. The generator mixes valid expressions, invalid
+suffixes, arbitrary bytes and edits to the original corpus. Inputs are at
+most 16 bytes to bound ambiguous growth. Each runs in a fresh test process
+with a two-second deadline and 1 GiB of address space. The full test
+phase has 180 seconds. A regular Cargo test runs only seven smoke inputs.
+These are seeded mutations without coverage feedback or a requested
+sanitizer.
+
+For UTF-8, both engines must match a separate check for decimal numbers
+and their allowed operators. Each route compares two executions, checks
+document invariants and compares typed parsing with extraction. An
+overflow can have complete syntax and still require a conversion error at
+the original digits. Other bytes take only the byte route.
+
+Keep `replay.log` and `build.jsonl` together. Look for a zero exit,
+the observed and distinct counts, separate route outcomes and the final
+`complete cases=1024` for the example. If a case fails, take its
+`hex=` value from the line before invocation and pass it to `--case`
+in a new directory on the same checkout. Use `--case ''` for empty input.
+Preserve the original bytes and reduce a reproducible failure to a
+regression test with an independent expectation.
 
 ## Check an install receipt
 
