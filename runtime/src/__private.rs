@@ -10,6 +10,9 @@ use crate::Extract;
 #[cfg(feature = "pure-rust")]
 use crate::document::SourceLineIndex;
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
+pub use crate::document::typed_conversion::selected_vector;
+#[cfg(feature = "pure-rust")]
 use core::ffi::{CStr, c_char};
 
 #[cfg(feature = "pure-rust")]

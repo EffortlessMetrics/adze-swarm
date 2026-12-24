@@ -211,7 +211,9 @@ fn shape_arity(variant: &Variant) -> Option<usize> {
     if !cfg!(feature = "pure-rust") {
         return Some(variant.fields.len());
     }
-    if variant_has_explicit_wrapper(&variant.attrs) {
+    if variant_has_explicit_wrapper(&variant.attrs)
+        || single_named_field(&variant.fields).is_some_and(vector_field)
+    {
         return None;
     }
     let count = parsed_field_count(&variant.fields);
@@ -754,6 +756,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         *variant_arity_counts.entry(arity).or_insert(0) += 1;
                     }
 
+                    let mut vector_variants = Vec::new();
                     let variant_detection_logic = e.variants.iter().map(|v| {
                         let extract_expr = gen_struct_or_variant(
                             v.fields.clone(),
@@ -787,13 +790,10 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             && let Some(label) = named_label(field)
                         {
                             let carrier = format!("{expected_symbol}_{label}_vec_contents");
-                            let optional = format!("_adze_optional_{carrier}");
-                            Some(quote! {
-                                if (#kind == #carrier || (#kind == #optional && child_count == 0))
-                                    && node.field_name() == ::core::option::Option::Some(#label) {
-                                    return #extract_expr;
-                                }
-                            })
+                            vector_variants.push(quote! {
+                                (#carrier, #label, node) => return #extract_expr,
+                            });
+                            return Ok(quote! {});
                         } else {
                             None
                         };
@@ -942,7 +942,18 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             #(#leaf_variant_detection)*
                         }
                     });
+                    let vector_detection = (!vector_variants.is_empty()).then(|| quote! {
+                        if let ::core::option::Option::Some(selected) =
+                            ::adze::__private::selected_vector(node, &LANGUAGE_DESCRIPTOR_V2, stringify!(#enum_name))
+                        {
+                            match selected {
+                                #(#vector_variants)*
+                                _ => {}
+                            }
+                        }
+                    });
                     let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
+                        #vector_detection
                         let (node, #kind, child_count) = ::adze::__private::extraction::variant_node(
                             node, stringify!(#enum_name)
                         );

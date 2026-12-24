@@ -4,10 +4,7 @@
 //! Repeat/RepeatOne only for the common semantic pass, so node-types, typed CST
 //! and document field facts all use the same authority.
 
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::{borrow::Cow, collections::BTreeMap};
 
 use adze_glr_core::FirstFollowSets;
 use adze_ir::{Grammar, Symbol, SymbolId};
@@ -41,7 +38,7 @@ pub(super) struct PreparedFields<'a> {
 }
 
 impl VectorOrigins {
-    pub(super) fn from_json(grammar: &mut Grammar, json: &Value) -> Result<Self> {
+    pub(super) fn from_json(grammar: &Grammar, json: &Value) -> Result<Self> {
         let mut declarations = BTreeMap::new();
         let Some(rules) = json.get("rules").and_then(Value::as_object) else {
             return Ok(Self::default());
@@ -56,42 +53,6 @@ impl VectorOrigins {
             let declaration = serde_json::from_value(origin.clone())
                 .with_context(|| format!("invalid vector declaration on '{name}'"))?;
             declarations.insert(entry, declaration);
-        }
-        if declarations.is_empty() {
-            return Ok(Self::default());
-        }
-        // A nonempty inlined list selects its named entry. On the empty
-        // branch the optional helper is the only surviving node. Give that
-        // helper an identity derived from the declared list, never from its
-        // allocation order. Neither a zero width nor a hidden name proves
-        // which constructor was selected.
-        let single_fields: BTreeSet<_> = grammar
-            .all_rules()
-            .filter_map(|rule| {
-                let [Symbol::NonTerminal(helper)] = rule.rhs.as_slice() else {
-                    return None;
-                };
-                matches!(rule.fields.as_slice(), [(_, 0)]).then_some(*helper)
-            })
-            .collect();
-        let mut occupied: BTreeSet<_> = grammar.rule_names.values().cloned().collect();
-        for (&helper, origin) in &grammar.optional_origins {
-            let Symbol::NonTerminal(entry) = origin.present else {
-                continue;
-            };
-            if !single_fields.contains(&helper) || !declarations.contains_key(&entry) {
-                continue;
-            }
-            let entry_name = grammar
-                .rule_names
-                .get(&entry)
-                .context("missing vector rule")?;
-            let name = format!("_adze_optional_{entry_name}");
-            ensure!(
-                occupied.insert(name.clone()),
-                "generated optional vector name '{name}' is already in use"
-            );
-            grammar.rule_names.insert(helper, name);
         }
         Ok(Self(declarations))
     }
@@ -295,57 +256,6 @@ mod tests {
             .find(|node| node["type"] == "List")
             .unwrap();
         Ok(owner["fields"]["item"].clone())
-    }
-
-    #[test]
-    fn empty_variant_identity_needs_the_declared_list_and_a_unique_name() {
-        let module = syn::parse_quote! {
-            #[adze::grammar("optional_vector_identity")]
-            mod grammar {
-                #[adze::language]
-                pub enum List {
-                    Words {
-                        #[adze::field("value")]
-                        #[adze::leaf(pattern = "[a-z]+")]
-                        values: Vec<String>,
-                    },
-                    Number(#[adze::leaf(pattern = "[0-9]+")] usize),
-                }
-            }
-        };
-        let mut source = crate::expansion::generate_grammar(&module).unwrap();
-        let name = "_adze_optional_List_Words_value_vec_contents";
-        let output = |source: &Value| {
-            let mut grammar = crate::pure_rust_builder::grammar_from_value(source)?;
-            VectorOrigins::from_json(&mut grammar, source)?;
-            Ok::<_, anyhow::Error>(grammar)
-        };
-        for _ in 0..2 {
-            let grammar = output(&source).unwrap();
-            let helper = grammar.find_symbol_by_name(name).unwrap();
-            let entry = grammar
-                .find_symbol_by_name("List_Words_value_vec_contents")
-                .unwrap();
-            assert_eq!(
-                grammar.optional_origins[&helper].present,
-                Symbol::NonTerminal(entry)
-            );
-            let rules = std::mem::take(source["rules"].as_object_mut().unwrap());
-            source["rules"] = Value::Object(rules.into_iter().rev().collect());
-        }
-        let mut collision = source.clone();
-        collision["rules"][name] = json!({"type": "STRING", "value": "reserved"});
-        assert!(
-            output(&collision)
-                .unwrap_err()
-                .to_string()
-                .contains("already in use")
-        );
-        source["rules"]["List_Words_value_vec_contents"]
-            .as_object_mut()
-            .unwrap()
-            .remove("adze_vector");
-        assert!(output(&source).unwrap().find_symbol_by_name(name).is_none());
     }
 
     #[test]

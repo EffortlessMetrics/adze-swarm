@@ -26,6 +26,8 @@ owned_seams = [
     "runtime/tests/generated_parse_errors.rs",
     "runtime/tests/generated_schema_transport.rs",
     "runtime/tests/generated_streaming_extra_eof.rs",
+    "runtime/tests/reliability_campaign.rs",
+    "runtime/tests/support/reliability_harness.rs",
     "tool/src/expansion.rs",
     "tool/src/grammar_js/converter/choice_rules.rs",
     "tool/src/grammar_js/converter/field_rules.rs",

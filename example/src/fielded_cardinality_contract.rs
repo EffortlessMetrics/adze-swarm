@@ -125,3 +125,25 @@ pub mod repeated_binding {
         pub _close: (),
     }
 }
+
+/// Both alternatives can reduce an empty input. Nonempty input must select
+/// the corresponding list and conversion even with the same field name.
+#[adze::grammar("fielded_list_alternatives")]
+pub mod list_alternatives {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Root {
+        Words {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            words: Vec<String>,
+        },
+        Numbers {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            numbers: Vec<u8>,
+        },
+    }
+}

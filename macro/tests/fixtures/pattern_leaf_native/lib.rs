@@ -167,6 +167,27 @@ pub mod list_or_number {
     }
 }
 
+// The fixture builder replaces the annotated vector with an undeclared
+// lookalike. A BLANK rule with the old optional name is not a vector.
+#[adze::grammar("shadowed_list")]
+pub mod shadowed_list {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Root {
+        Words {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            words: Vec<String>,
+        },
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            number: u8,
+        },
+    }
+}
+
 #[adze::grammar("empty_list_variant")]
 pub mod empty_list_variant {
     #[adze::language]
@@ -299,6 +320,19 @@ mod tests {
         let selected = list_or_number::Choice::Number { number: 27 };
         assert_eq!(list_or_number::parse("27").unwrap(), selected);
         assert_eq!(doc.ast::<list_or_number::Choice>().unwrap(), selected);
+    }
+
+    #[test]
+    fn test_an_imported_blank_cannot_select_a_vector_by_name() {
+        use shadowed_list::Root;
+        let document = shadowed_list::parse_document("").unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert!(shadowed_list::parse("").is_err());
+        assert!(document.ast::<Root>().is_err());
+        assert_eq!(
+            shadowed_list::parse("34").unwrap(),
+            Root::Number { number: 34 }
+        );
     }
 
     #[test]

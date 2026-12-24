@@ -916,9 +916,29 @@ fn test_nullable_and_repetition_cases() {
         stats.nodes
     );
     assert_eq!(
-        stats.zero_width, 1,
-        "one zero-width repeat-aux node for a 64-item repetition"
+        stats.zero_width, 0,
+        "an annotated nonempty list has no empty helper"
     );
+    let selected: Vec<_> = (0..bulk_document.tree().node_count())
+        .filter_map(|raw| bulk_document.tree().node(NodeId::new(raw)))
+        .filter(|node| node.field_name() == Some("numbers"))
+        .collect();
+    assert_eq!(selected.len(), bulk_items.len());
+    let restored = bulk_document
+        .ast::<rep::NumberList>()
+        .expect("bulk document AST");
+    assert_eq!(restored.numbers.value.len(), bulk_items.len());
+    let mut at = 0;
+    for (i, text) in bulk_items.iter().enumerate() {
+        let end = at + text.len();
+        assert_eq!(selected[i].byte_range(), at..end);
+        assert_eq!(selected[i].utf8_text().unwrap(), text);
+        for item in [&bulk.numbers.value[i], &restored.numbers.value[i]] {
+            assert_eq!(item.span, (at, end));
+            assert_eq!(item.value, i32::try_from(i).unwrap());
+        }
+        at = end + ", ".len();
+    }
 
     eprintln!(
         "w4-receipt nullable-optional cases={} nullable_elements={} csv_items={} bulk_items={} bulk_nodes={} bulk_elapsed={elapsed:?}",

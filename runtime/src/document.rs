@@ -18,7 +18,7 @@ mod source_position;
 mod syntax_tree;
 mod tree_builder;
 mod typed_ast;
-mod typed_conversion;
+pub(crate) mod typed_conversion;
 mod vector_fields;
 
 use changed_ranges::conservative_changed_ranges;

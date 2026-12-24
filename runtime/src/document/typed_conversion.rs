@@ -3,6 +3,90 @@
 use super::*;
 use std::ffi::CStr;
 
+/// Resolve a single inline Vec alternative before enum extraction strips
+/// optional wrappers. Only the co-generated revision-5 production can
+/// authorize a list. A hidden name, empty node or matching arity cannot.
+#[doc(hidden)]
+pub fn selected_vector<'tree>(
+    mut node: &'tree crate::pure_parser::ParsedNode,
+    descriptor: &crate::generated_schema::GeneratedLanguageDescriptorV2,
+    owner_name: &str,
+) -> Option<(
+    &'static str,
+    &'static str,
+    &'tree crate::pure_parser::ParsedNode,
+)> {
+    use crate::pure_parser::ParsedNode;
+    fn single_child(node: &ParsedNode) -> Option<&ParsedNode> {
+        let mut children = node.children.iter().filter(|child| !child.is_extra);
+        let first = children.next()?;
+        children.next().is_none().then_some(first)
+    }
+    let projection = descriptor.field_projection?;
+    let language = descriptor.language;
+    if projection.projection_revision != adze_tablegen::field_projection::VECTOR_PROJECTION_REVISION
+        || !std::ptr::eq(language, projection.language)
+        || !std::ptr::eq(language, descriptor.field_schema.language)
+    {
+        return None;
+    }
+    let symbols = descriptor.field_schema.public_symbols;
+    let public = |node: &ParsedNode| {
+        (node.language == Some(std::ptr::from_ref(language)))
+            .then(|| symbols.get(usize::from(node.symbol)).copied())
+            .flatten()
+    };
+    while node.kind() != owner_name {
+        if node.kind() != "source_file" && !node.kind().starts_with('_') {
+            return None;
+        }
+        node = single_child(node)?;
+    }
+    let owner = public(node)?;
+    let programs = projection.owners.iter().find(|p| p.owner == owner)?;
+    let selected = single_child(node)?;
+    let symbol = public(selected)?;
+    let label = selected.field_name()?;
+    let mut matches = programs.alternatives.iter().filter_map(|rule| {
+        let ([slot], [field]) = (rule.rhs, rule.fields) else {
+            return None;
+        };
+        let entry = field.repeat?.entry;
+        field.transparent?;
+        if field.name != label
+            || field.position != 0
+            || *slot != field.optional.map_or(entry, |o| o.helper)
+        {
+            return None;
+        }
+        let list = if symbol == entry {
+            selected
+        } else if symbol == field.optional?.helper {
+            // A direct GLR tree retains the optional around the entry.
+            // The selected document restores the entry for a present list.
+            if selected.children.iter().all(|n| n.is_extra) {
+                selected
+            } else {
+                let inner = single_child(selected)?;
+                (public(inner)? == entry).then_some(inner)?
+            }
+        } else {
+            return None;
+        };
+        Some((entry, field.name, list))
+    });
+    let (entry, name, list) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let column = symbols.iter().position(|&id| id == entry)?;
+    Some((
+        symbol_name(language, u16::try_from(column).ok()?)?,
+        name,
+        list,
+    ))
+}
+
 /// Materialize one flat-record subtree as generated pure-parser nodes.
 ///
 /// Children follow their parent in preorder, so reverse traversal can move

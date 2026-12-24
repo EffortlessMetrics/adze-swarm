@@ -209,7 +209,13 @@ fn promote(
             count,
             separator: vector.separator.map(|(_, id)| SymbolId(id)),
             children: start..node.children.len(),
-            symbol,
+            // Reconstructed nonempty groups contain elements directly.
+            // Retain the optional helper only when absence was selected.
+            symbol: if count == 0 {
+                symbol
+            } else {
+                SymbolId(vector.repeat.entry)
+            },
             field: field.name,
             element: vector.element,
             points: positions.point_range(bytes.clone()),

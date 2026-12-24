@@ -38,6 +38,81 @@ fn kind_named<'doc>(document: &'doc AdzeDocument, name: &str) -> AdzeNode<'doc> 
     find(document, |candidate| candidate.kind_name() == Some(name))
 }
 
+#[cfg(feature = "glr")]
+#[test]
+fn streaming_lists_with_one_field_name_keep_the_selected_conversion() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    use adze::document::ParseOutcome;
+    use adze::errors::ParseErrorReason;
+    use adze_example::fielded_cardinality_contract::list_alternatives::{self as lists, Root};
+
+    assert_eq!(
+        engine_dispatch_for_language(lists::language()),
+        EngineDispatch::StreamingGlr
+    );
+    for (input, expected) in [
+        (
+            "a",
+            Root::Words {
+                words: vec!["a".into()],
+            },
+        ),
+        (
+            "a,b",
+            Root::Words {
+                words: vec!["a".into(), "b".into()],
+            },
+        ),
+        ("1", Root::Numbers { numbers: vec![1] }),
+        (
+            "1,2",
+            Root::Numbers {
+                numbers: vec![1, 2],
+            },
+        ),
+    ] {
+        let document = lists::parse_document(input).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        let owner = kind_named(&document, "Root");
+        let values: Vec<_> = input.split(',').collect();
+        assert_eq!(edge_texts_with_field(&owner, "value"), values);
+        let view = document
+            .field_projection_view(owner.node_id(), &["value"])
+            .unwrap();
+        assert_eq!(
+            view.nodes("value")
+                .map(|item| node(&document, item.node_id()).utf8_text().unwrap())
+                .collect::<Vec<_>>(),
+            values
+        );
+        assert_eq!(lists::parse(input).unwrap(), expected);
+        assert_eq!(document.ast::<Root>().unwrap(), expected);
+    }
+
+    let empty = lists::parse_document("").unwrap();
+    assert_eq!(empty.outcome(), ParseOutcome::Complete);
+    let selected = lists::parse("").unwrap();
+    assert_eq!(empty.ast::<Root>().unwrap(), selected);
+    match selected {
+        Root::Words { words } => assert!(words.is_empty()),
+        Root::Numbers { numbers } => assert!(numbers.is_empty()),
+    }
+
+    let overflow = lists::parse_document("1,256").unwrap();
+    assert_eq!(overflow.outcome(), ParseOutcome::Complete);
+    for errors in [
+        lists::parse("1,256").unwrap_err(),
+        overflow.ast::<Root>().unwrap_err(),
+    ] {
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(errors[0].start..errors[0].end, 2..5);
+    }
+}
+
 /// Public grammar identity of a non-terminal kind, resolved by its declared
 /// rule name (the annotation surface), never from generated field facts.
 fn owner_id(document: &AdzeDocument, name: &str) -> SymbolId {
