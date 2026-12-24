@@ -1261,3 +1261,55 @@ fn test_ceiling_requires_an_audited_head_and_rejects_future_audits() {
         assert!(report["ceiling_error"].as_str().unwrap().contains(field));
     }
 }
+
+#[test]
+fn test_ceiling_mode_fails_on_a_finding_written_inside_macro_arguments() {
+    let dir = fixture_root("ceiling-macro-arguments");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn show(x: Option<i32>) { println!(\"{}\", x.unwrap_or(0)); }\n",
+    );
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    let output = run(&dir, "blocking-ceiling");
+    assert!(output.status.success(), "{}", combined(&output));
+
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn show(x: Option<i32>, v: &[i32]) { println!(\"{} {}\", x.unwrap(), v[0]); }\n",
+    );
+    let output = run(&dir, "blocking-ceiling");
+    let text = combined(&output);
+    assert!(
+        !output.status.success(),
+        "panic sites inside macro arguments must reach the ceiling: {text}"
+    );
+    let report = report_json(&dir);
+    assert_eq!(report["ceiling"]["observed_total"], 2);
+    assert_eq!(report["production_findings"], 2);
+}
+
+#[test]
+fn test_nested_fuzz_package_stays_visible_outside_the_production_ceiling() {
+    let dir = fixture_root("ceiling-nested-package");
+    write_file(&dir, "runtime/src/lib.rs", "pub fn clean() {}\n");
+    write_file(
+        &dir,
+        "runtime/fuzz/Cargo.toml",
+        "[package]\nname = \"prod-fuzz\"\nversion = \"0.0.0\"\n",
+    );
+    write_file(
+        &dir,
+        "runtime/fuzz/fuzz_targets/bytes.rs",
+        "fuzz_target!(|data: &[u8]| { let _ = data[0]; });\n",
+    );
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+
+    let output = run(&dir, "blocking-ceiling");
+    assert!(output.status.success(), "{}", combined(&output));
+    let report = report_json(&dir);
+    assert_eq!(report["production_findings"], 0);
+    assert_eq!(report["out_of_scope_findings"], 1);
+    assert_eq!(report["production_files"], 1);
+}
