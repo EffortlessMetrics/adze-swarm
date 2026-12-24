@@ -731,10 +731,6 @@ fn generated_glr_parser_bad_inputs_return_errors_without_panicking() {
 
 #[test]
 #[cfg(feature = "glr")]
-#[cfg_attr(
-    feature = "incremental_glr",
-    ignore = "known incompatibility under incremental_glr precedence resolution"
-)]
 fn test_glr_backward_compatibility() {
     eprintln!("\n=== E2E TEST: GLR Backward Compatibility ===\n");
 

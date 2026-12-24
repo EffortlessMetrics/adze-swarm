@@ -596,8 +596,16 @@ fn gen_struct_or_variant(
         }
     };
 
+    let cursor = if cfg!(feature = "pure-rust") && matches!(fields, Fields::Named(_)) {
+        quote!(::adze::__private::extraction::fields_with_descriptor(
+            node,
+            &LANGUAGE_DESCRIPTOR_V2
+        ))
+    } else {
+        quote!(::adze::__private::extraction::fields(node))
+    };
     Ok(syn::parse_quote!({
-        let (mut __adze_cursor, mut __adze_at) = ::adze::__private::extraction::fields(node);
+        let (mut __adze_cursor, mut __adze_at) = #cursor;
         let cursor = &mut __adze_cursor;
         let last_idx = &mut __adze_at;
         ::core::result::Result::Ok(#construct_expr)

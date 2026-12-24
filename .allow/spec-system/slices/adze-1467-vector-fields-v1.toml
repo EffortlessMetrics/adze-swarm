@@ -9,10 +9,8 @@ non_goals = ["No dynamic engine override, nullable element promotion, arbitrary 
 return_conditions = ["Recheck list spans, selected values, diagnostic tails and first stalls when the grammar, field projection revision, generated extractors or dispatch rules change."]
 owned_seams = [
     "common/src/lib.rs",
-    "docs/reference/generated-field-schema-transport.md",
     "example/src/csv_list.rs",
     "example/src/fielded_cardinality_contract.rs",
-    "macro/src/expansion.rs",
     "macro/tests/pattern_leaf_native.rs",
     "macro/tests/fixtures/pattern_leaf_native/build.rs",
     "macro/tests/fixtures/pattern_leaf_native/lib.rs",
@@ -40,6 +38,8 @@ owned_seams = [
     "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
 ]
 shared_seams = [
+    "docs/reference/generated-field-schema-transport.md",
+    "macro/src/expansion.rs",
     ".allow/spec-system/slices/adze-870-query-captures-v1.toml",
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml",

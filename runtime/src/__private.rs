@@ -127,6 +127,7 @@ pub fn engine_dispatch_for_language(
 /// A cursor for navigating parsed nodes in pure-rust mode
 pub struct TreeCursor<'a> {
     node: &'a ParsedNode,
+    descriptor: Option<&'a crate::generated_schema::GeneratedLanguageDescriptorV2>,
     children: &'a [ParsedNode],
     current_index: usize,
     // Tuple indices count semantic siblings. Keep the physical index for
@@ -140,6 +141,7 @@ impl<'a> TreeCursor<'a> {
     pub fn new(node: &'a ParsedNode) -> Self {
         Self {
             node,
+            descriptor: None,
             children: &node.children,
             current_index: 0,
             semantic_index: 0,

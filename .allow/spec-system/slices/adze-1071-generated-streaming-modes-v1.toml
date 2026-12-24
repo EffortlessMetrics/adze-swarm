@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.1071.generated-streaming-modes.v1"
+generation = 1
+source_issue = "issue:1071"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Use the lexer modes emitted with the generated lexer, including when external token masks are present. Recover named optional values from a retained carrier using the producer identity and selected field edge. Replay typed and document paths with invalid suffixes, Unicode, operators and multiple statements."
+non_goals = ["No new scanner, grammar, engine, syntax, ABI, support tier or incremental reuse claim."]
+return_conditions = ["Rerun the external-mask, failure-span and precedence witnesses when changing the lexer, decoded table, grammar, streaming driver or generated dispatch."]
+owned_seams = [
+    "docs/reference/parser-engine-ownership.md",
+    "runtime/src/__private/extraction.rs",
+    "runtime/src/__private/fields.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/tests/generated_streaming_modes.rs",
+    "runtime/tests/glr_streaming_lex_modes.rs",
+    "runtime/tests/test_e2e_ambiguous_grammar_glr.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    "docs/reference/generated-field-schema-transport.md",
+    "macro/src/expansion.rs",
+    "runtime/src/__private.rs",
+]
+forbidden_seams = ["glr-core", "grammars", "tablegen", "tool", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

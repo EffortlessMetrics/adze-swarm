@@ -82,6 +82,15 @@ a positional path: mismatched unfielded slots or field tags remain incomplete.
 Recovered owners remain incomplete. Explicit producer Optional transitions retain
 present/absent meaning without descendant search or helper-name inference.
 
+Generated Rust constructors also account for a retained optional helper
+on a named field. In the streaming Python fixture, `def hello(): pass;`
+followed by a newline selects the semicolon at bytes 17..18. The helper
+occupies the second slot of `InlineSuite` and its child carries the
+`_trailing_semicolon` field. Direct parsing and document extraction both
+return `Some(())`. Without the semicolon they return `None`. This selection
+requires the matching generated language, owner, slot, helper, target and
+inner field edge. It leaves the physical tree intact.
+
 ## How the selected alternative determines field values
 
 The field schema describes all alternatives. The generated projection

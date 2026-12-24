@@ -151,6 +151,21 @@ pub fn fields(node: Node<'_>) -> (Option<TreeCursor<'_>>, usize) {
     (cursor.goto_first_child().then_some(cursor), at)
 }
 
+/// Only generated Rust constructors know which optional carriers were
+/// emitted alongside this language. Standalone cursors remain unbound.
+#[cfg(feature = "pure-rust")]
+#[inline]
+pub fn fields_with_descriptor<'tree>(
+    node: Node<'tree>,
+    descriptor: &'tree crate::generated_schema::GeneratedLanguageDescriptorV2,
+) -> (Option<TreeCursor<'tree>>, usize) {
+    let (mut cursor, start) = fields(node);
+    if let Some(cursor) = &mut cursor {
+        cursor.descriptor = Some(descriptor);
+    }
+    (cursor, start)
+}
+
 /// Reuse the same field selection as the synchronous helpers. Advancing
 /// this constructor's private cursor before awaiting the value is safe:
 /// on failure the whole constructor is discarded.
