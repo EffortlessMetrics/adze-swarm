@@ -510,6 +510,25 @@ fn scan_includes(
         rust_source: bool,
         dynamic: bool,
         possible_shadow: bool,
+        block_depth: usize,
+        block_module: bool,
+        unparsed: bool,
+    }
+    fn include_name(ident: &proc_macro2::Ident) -> bool {
+        use syn::ext::IdentExt;
+        matches!(
+            ident.unraw().to_string().as_str(),
+            "include" | "include_str" | "include_bytes"
+        )
+    }
+    /// Attribute arguments are opaque tokens to syn. An include spelled there
+    /// (`cfg_attr(.., doc = include_str!(..))`) is an input no visitor reaches.
+    fn tokens_name_include(tokens: proc_macro2::TokenStream) -> bool {
+        tokens.into_iter().any(|tree| match tree {
+            proc_macro2::TokenTree::Ident(ident) => include_name(&ident),
+            proc_macro2::TokenTree::Group(group) => tokens_name_include(group.stream()),
+            _ => false,
+        })
     }
     fn raw_name(ident: &syn::Ident) -> bool {
         use syn::ext::IdentExt;
@@ -535,7 +554,60 @@ fn scan_includes(
         fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
             self.possible_shadow |=
                 attr.path().is_ident("macro_use") || attr.path().is_ident("cfg_attr");
+            if let syn::Meta::List(list) = &attr.meta {
+                self.dynamic |= tokens_name_include(list.tokens.clone());
+            }
             syn::visit::visit_attribute(self, attr);
+        }
+
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            self.block_depth += 1;
+            syn::visit::visit_block(self, block);
+            self.block_depth -= 1;
+        }
+
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            // The module walk only follows item-level declarations. rustc also
+            // accepts `#[path] mod x;` inside a function or initializer block.
+            self.block_module |= self.block_depth > 0;
+            syn::visit::visit_item_mod(self, module);
+        }
+
+        // syn keeps syntax it cannot interpret as raw tokens and never visits
+        // them. Their contents cannot be claimed as an inspected envelope.
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            self.unparsed |= matches!(item, syn::Item::Verbatim(_));
+            syn::visit::visit_item(self, item);
+        }
+
+        fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+            self.unparsed |= matches!(expr, syn::Expr::Verbatim(_));
+            syn::visit::visit_expr(self, expr);
+        }
+
+        fn visit_type(&mut self, ty: &'ast syn::Type) {
+            self.unparsed |= matches!(ty, syn::Type::Verbatim(_));
+            syn::visit::visit_type(self, ty);
+        }
+
+        fn visit_pat(&mut self, pat: &'ast syn::Pat) {
+            self.unparsed |= matches!(pat, syn::Pat::Verbatim(_));
+            syn::visit::visit_pat(self, pat);
+        }
+
+        fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+            self.unparsed |= matches!(item, syn::ImplItem::Verbatim(_));
+            syn::visit::visit_impl_item(self, item);
+        }
+
+        fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+            self.unparsed |= matches!(item, syn::TraitItem::Verbatim(_));
+            syn::visit::visit_trait_item(self, item);
+        }
+
+        fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {
+            self.unparsed |= matches!(item, syn::ForeignItem::Verbatim(_));
+            syn::visit::visit_foreign_item(self, item);
         }
 
         fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -566,6 +638,16 @@ fn scan_includes(
     }
     let mut found = Includes::default();
     syn::visit::Visit::visit_file(&mut found, file);
+    if found.block_module {
+        return Err(CacheSkip(
+            "block-scoped modules require Cargo validation".into(),
+        ));
+    }
+    if found.unparsed {
+        return Err(CacheSkip(
+            "unparsed syntax requires Cargo validation".into(),
+        ));
+    }
     if found.rust_source {
         // Rust fragments can expand in the invocation's module context.
         return Err(CacheSkip("Rust include! requires Cargo validation".into()));
@@ -1285,6 +1367,190 @@ mod tests {
             candidate_key(&test_spec(&grammar, "grammar")).is_none(),
             "an explicit path must not produce a candidate based on the decoy"
         );
+    }
+
+    #[test]
+    fn test_block_scoped_module_refuses_candidate_instead_of_omitting_its_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_grammar(temp.path(), "hidden.rs", "pub const V: u8 = 1;");
+        for source in [
+            r#"fn value() -> u8 { #[path = "hidden.rs"] mod hidden; hidden::V }"#,
+            r#"const V: u8 = { #[path = "hidden.rs"] mod hidden; hidden::V };"#,
+            r#"mod outer { fn value() -> u8 { #[path = "../hidden.rs"] mod hidden; hidden::V } }"#,
+            "fn value() -> u8 { mod inline { pub const V: u8 = 1; } inline::V }",
+        ] {
+            let grammar = write_grammar(temp.path(), "grammar.rs", source);
+            assert!(
+                candidate_key(&test_spec(&grammar, "grammar")).is_none(),
+                "block-scoped module must refuse: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_include_in_opaque_attribute_or_unparsed_tokens_refuses_candidate() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("data.txt"), "text").expect("data");
+        write_grammar(temp.path(), "frag.rs", "1");
+        for source in [
+            r#"#[cfg_attr(all(), doc = include_str!("data.txt"))] const X: u8 = 1;"#,
+            r#"#[cfg_attr(all(), cfg_attr(all(), doc = r#include_str!("data.txt")))] const X: u8 = 1;"#,
+            r#"#[cfg_attr(all(), doc = ::core::include_bytes!("data.txt"))] const X: u8 = 1;"#,
+            r#"#[cfg_attr(all(), doc = std::include!("frag.rs"))] const X: u8 = 1;"#,
+            r#"macro hidden() { include_str!("data.txt") }"#,
+        ] {
+            let grammar = write_grammar(temp.path(), "grammar.rs", source);
+            assert!(
+                candidate_key(&test_spec(&grammar, "grammar")).is_none(),
+                "hidden include must refuse: {source}"
+            );
+        }
+        // Attribute values syn does parse keep the existing literal contract.
+        let grammar = write_grammar(
+            temp.path(),
+            "grammar.rs",
+            r#"#[doc = include_str!("data.txt")] const X: u8 = 1; #[derive(Clone)] struct S;"#,
+        );
+        let before = candidate_key(&test_spec(&grammar, "grammar")).expect("parsed attribute");
+        std::fs::write(temp.path().join("data.txt"), "edited").expect("edit data");
+        assert_ne!(
+            before,
+            candidate_key(&test_spec(&grammar, "grammar")).expect("parsed attribute")
+        );
+    }
+
+    /// rustc, not this scanner, decides which file each declaration selects.
+    /// Every construct whose actual input the scanner cannot place is refused;
+    /// the ordinary and mod.rs controls follow the compiler-selected bytes.
+    #[test]
+    fn test_rustc_selected_inputs_are_tracked_or_refused_never_decoyed() {
+        fn compiled_output(dir: &Path, root: &str) -> String {
+            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+            let exe = dir.join(format!("out-{}", root.trim_end_matches(".rs")));
+            let build = std::process::Command::new(rustc)
+                .current_dir(dir)
+                .args(["--edition", "2024", "--crate-name", "fixture"])
+                .args(["-A", "warnings", root, "-o"])
+                .arg(&exe)
+                .output()
+                .expect("rustc runs");
+            assert!(
+                build.status.success(),
+                "rustc {root}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let run = std::process::Command::new(&exe)
+                .output()
+                .expect("fixture runs");
+            assert!(run.status.success());
+            String::from_utf8(run.stdout).expect("utf8 output")
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path();
+        let file = |relative: &str, content: &str| {
+            let path = dir.join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("fixture dir");
+            std::fs::write(path, content).expect("fixture file");
+        };
+        // Nested non-mod.rs file: a top-level #[path] is relative to foo.rs's
+        // directory, an inline module's #[path] to the module directory.
+        file(
+            "foo.rs",
+            r#"#[path = "picked.rs"] mod top; pub use top::V as TOP;
+               pub mod inline { #[path = "picked.rs"] mod inner; pub use inner::V as INNER; }"#,
+        );
+        file("picked.rs", r#"pub const V: &str = "beside-file";"#);
+        file(
+            "foo/picked.rs",
+            r#"pub const V: &str = "module-dir-decoy";"#,
+        );
+        file(
+            "foo/inline/picked.rs",
+            r#"pub const V: &str = "inline-dir";"#,
+        );
+        file("hidden.rs", r#"pub const V: &str = "block";"#);
+        file("frag.rs", r#"include_str!("nested.txt")"#);
+        file("nested.txt", "nested");
+        file("data.txt", "data");
+        file("plain.rs", "pub mod leaf; pub use leaf::V;");
+        file("plain/leaf.rs", r#"pub const V: &str = "plain-child";"#);
+        file("leaf.rs", r#"pub const V: &str = "sibling-decoy";"#);
+        file("dir/mod.rs", "pub mod leaf; pub use leaf::V;");
+        file("dir/leaf.rs", r#"pub const V: &str = "modrs-child";"#);
+
+        let refused = [
+            (
+                "explicit.rs",
+                r#"mod foo; fn main() { print!("{} {}", foo::TOP, foo::inline::INNER); }"#,
+                "beside-file inline-dir",
+            ),
+            (
+                "block.rs",
+                r#"use std::io::Write; fn main() { #[path = "hidden.rs"] mod hidden;
+                   std::io::stdout().write_all(hidden::V.as_bytes()).unwrap(); }"#,
+                "block",
+            ),
+            (
+                "qualified.rs",
+                r#"fn main() { print!("{}", std::include!("frag.rs")); }"#,
+                "nested",
+            ),
+            (
+                "tokens.rs",
+                r#"fn main() { print!("{}", concat!(include_str!("data.txt"), "!")); }"#,
+                "data!",
+            ),
+            (
+                "attribute.rs",
+                r#"use std::io::Write; #[cfg_attr(all(), doc = include_str!("data.txt"))]
+                   fn main() { std::io::stdout().write_all(b"ok").unwrap(); }"#,
+                "ok",
+            ),
+        ];
+        for (root, source, expected) in refused {
+            file(root, source);
+            assert_eq!(compiled_output(dir, root), expected, "{root}");
+            assert!(
+                candidate_key(&test_spec(&dir.join(root), "fixture")).is_none(),
+                "{root} must refuse a candidate identity"
+            );
+        }
+
+        // Any macro call is opaque to the scanner, so the accepted control has
+        // none; a printing twin with the same inputs retains the compiled facts.
+        let inputs = r#"mod plain; mod dir; const D: &str = include_str!("data.txt");"#;
+        file("control.rs", &format!("{inputs} fn main() {{}}"));
+        file(
+            "control_print.rs",
+            &format!(r#"{inputs} fn main() {{ print!("{{}} {{}} {{D}}", plain::V, dir::V); }}"#),
+        );
+        assert_eq!(
+            compiled_output(dir, "control_print.rs"),
+            "plain-child modrs-child data"
+        );
+        let control = || candidate_key(&test_spec(&dir.join("control.rs"), "fixture"));
+        let original = control().expect("ordinary modules and raw include are tracked");
+        for (actual, edited) in [
+            ("plain/leaf.rs", r#"pub const V: &str = "plain-edited";"#),
+            ("dir/leaf.rs", r#"pub const V: &str = "modrs-edited";"#),
+            ("data.txt", "data-edited"),
+        ] {
+            let before = control().expect("control key");
+            file(actual, edited);
+            assert_ne!(before, control().expect("control key"), "{actual}");
+        }
+        let tracked = control().expect("control key");
+        assert_ne!(original, tracked);
+        for decoy in ["leaf.rs", "foo/picked.rs", "hidden.rs"] {
+            file(decoy, r#"pub const V: &str = "decoy-edited";"#);
+            assert_eq!(tracked, control().expect("control key"), "{decoy}");
+        }
+        assert_eq!(
+            compiled_output(dir, "control_print.rs"),
+            "plain-edited modrs-edited data-edited"
+        );
+        assert!(super::build_key(&test_spec(&dir.join("control.rs"), "fixture")).is_none());
     }
 
     #[test]
