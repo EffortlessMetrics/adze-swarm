@@ -10,12 +10,18 @@ use syn::{parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
 use crate::error::{Result as ToolResult, ToolError};
 use crate::grammar_js::hidden_pattern_token_name;
 
-fn record_wrapper_token_relation(
-    wrapper_relations: &mut IndexMap<String, String>,
-    wrapper: &str,
-    token: &str,
-) {
-    wrapper_relations.insert(wrapper.to_string(), token.to_string());
+// Expansion can refuse a leaf before a JSON grammar exists. Keep its
+// original validation error alongside the span used to locate the field.
+#[derive(Default)]
+struct LexicalExpansion {
+    wrappers: IndexMap<String, String>,
+    validation: Option<ToolError>,
+}
+
+fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
+    lexical
+        .wrappers
+        .insert(wrapper.to_string(), token.to_string());
 }
 
 #[cfg(not(debug_assertions))]
@@ -59,7 +65,7 @@ fn gen_field(
     leaf_attrs: Vec<Attribute>,
     word_rule: &mut Option<String>,
     out: &mut Map<String, Value>,
-    wrapper_relations: &mut IndexMap<String, String>,
+    lexical: &mut LexicalExpansion,
 ) -> ToolResult<(Value, bool)> {
     if leaf_attrs
         .iter()
@@ -98,12 +104,13 @@ fn gen_field(
             if let Lit::Str(s) = &lit.lit {
                 // Validate that the pattern is not empty
                 if s.value().is_empty() {
-                    return Err(ToolError::GrammarValidation {
+                    lexical.validation = Some(ToolError::GrammarValidation {
                         reason: format!(
                             "Empty patterns are not supported. Token '{}' has an empty pattern value.",
                             path
                         ),
                     });
+                    return Err(syn::Error::new(s.span(), "empty pattern in #[adze::leaf]").into());
                 }
 
                 out.insert(
@@ -114,7 +121,7 @@ fn gen_field(
                     }),
                 );
                 record_wrapper_token_relation(
-                    wrapper_relations,
+                    lexical,
                     &path,
                     &hidden_pattern_token_name(&s.value()),
                 );
@@ -144,7 +151,7 @@ fn gen_field(
                         "value": s.value(),
                     }),
                 );
-                record_wrapper_token_relation(wrapper_relations, &path, &s.value());
+                record_wrapper_token_relation(lexical, &path, &s.value());
 
                 Ok((
                     json!({
@@ -205,7 +212,7 @@ fn gen_field(
             leaf_attrs.clone(),
             word_rule,
             out,
-            wrapper_relations,
+            lexical,
         )?;
 
         let delimited_attr = leaf_attrs
@@ -231,7 +238,7 @@ fn gen_field(
                 p.field.attrs,
                 word_rule,
                 out,
-                wrapper_relations,
+                lexical,
             )?)
         } else {
             None
@@ -379,14 +386,8 @@ fn gen_field(
         Ok((reference, false)) // Never mark as optional since we handle it in the reference
     } else {
         // is_option
-        let (field_json, field_optional) = gen_field(
-            path,
-            inner_type_option,
-            leaf_attrs,
-            word_rule,
-            out,
-            wrapper_relations,
-        )?;
+        let (field_json, field_optional) =
+            gen_field(path, inner_type_option, leaf_attrs, word_rule, out, lexical)?;
 
         if field_optional {
             return Err(ToolError::NestedOptionType);
@@ -565,7 +566,7 @@ fn gen_struct_or_variant(
     out: &mut Map<String, Value>,
     word_rule: &mut Option<String>,
     inline: bool, // If true, return rule instead of inserting into out
-    wrapper_relations: &mut IndexMap<String, String>,
+    lexical: &mut LexicalExpansion,
 ) -> ToolResult<Option<Value>> {
     // Single-token rules return early below, so validate their annotations too.
     let precedence = Precedence::from_attrs(&attrs)?;
@@ -608,7 +609,7 @@ fn gen_struct_or_variant(
                             // Not inline: create named rule
                             out.insert(path.clone(), pattern_rule);
                             record_wrapper_token_relation(
-                                wrapper_relations,
+                                lexical,
                                 &path,
                                 &hidden_pattern_token_name(&s.value()),
                             );
@@ -633,7 +634,7 @@ fn gen_struct_or_variant(
                     } else {
                         // Not inline: create named rule
                         out.insert(path.clone(), string_rule);
-                        record_wrapper_token_relation(wrapper_relations, &path, &s.value());
+                        record_wrapper_token_relation(lexical, &path, &s.value());
                         return Ok(None);
                     }
                 }
@@ -652,7 +653,7 @@ fn gen_struct_or_variant(
         field_name: String,
         word_rule: &mut Option<String>,
         out: &mut Map<String, Value>,
-        wrapper_relations: &mut IndexMap<String, String>,
+        lexical: &mut LexicalExpansion,
     ) -> ToolResult<Value> {
         let (field_contents, is_option) = gen_field(
             format!("{path}_{symbol_ident}"),
@@ -660,7 +661,7 @@ fn gen_struct_or_variant(
             field.attrs.clone(),
             word_rule,
             out,
-            wrapper_relations,
+            lexical,
         )?;
 
         let core = json!({
@@ -762,7 +763,7 @@ fn gen_struct_or_variant(
                         ident_str,
                         word_rule,
                         out,
-                        wrapper_relations,
+                        lexical,
                     ))
                 }
             }
@@ -789,7 +790,7 @@ fn gen_struct_or_variant(
                 "unit".to_owned(),
                 word_rule,
                 out,
-                wrapper_relations,
+                lexical,
             )?
         }
         _ => {
@@ -935,17 +936,26 @@ fn declaration_error(
     .into()
 }
 
-fn matching_pattern(attrs: &[Attribute], pattern: &str) -> Option<proc_macro2::Span> {
-    let params = leaf_parameters(attrs).ok()??;
-    let param = params.iter().find(|p| p.path == "pattern")?;
-    if let Expr::Lit(ExprLit {
-        lit: Lit::Str(s), ..
-    }) = &param.expr
-        && s.value() == pattern
-    {
-        return Some(s.span());
-    }
-    None
+fn matching_literals<'a>(
+    attrs: &[Attribute],
+    pattern: &'a str,
+) -> impl Iterator<Item = proc_macro2::Span> + use<'a> {
+    leaf_parameters(attrs)
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+        .filter_map(move |param| {
+            if (param.path == "pattern" || param.path == "text")
+                && let Expr::Lit(ExprLit {
+                    lit: Lit::Str(s), ..
+                }) = param.expr
+                && s.value() == pattern
+            {
+                return Some(s.span());
+            }
+            None
+        })
 }
 
 // Lookup is error-only. A token may be shared by several leaves after
@@ -953,6 +963,7 @@ fn matching_pattern(attrs: &[Attribute], pattern: &str) -> Option<proc_macro2::S
 pub(crate) fn pattern_location<'a>(
     module: &'a ItemMod,
     root: Option<&std::path::Path>,
+    grammar: &str,
     pattern: &str,
 ) -> Option<ToolError> {
     let (_, items) = module.content.as_ref()?;
@@ -966,13 +977,11 @@ pub(crate) fn pattern_location<'a>(
                     .iter()
                     .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
                     .and_then(|attr| attr.parse_args_with(FieldThenParams::parse).ok());
-                for span in [
-                    matching_pattern(attrs, pattern),
-                    delimiter.and_then(|d| matching_pattern(&d.field.attrs, pattern)),
-                ]
-                .into_iter()
-                .flatten()
-                {
+                for span in matching_literals(attrs, pattern).chain(
+                    delimiter
+                        .iter()
+                        .flat_map(|d| matching_literals(&d.field.attrs, pattern)),
+                ) {
                     if site.is_some() {
                         return None;
                     }
@@ -999,25 +1008,44 @@ pub(crate) fn pattern_location<'a>(
     }
     let (span, declaration, fields, owner) = site?;
     Some(declaration_error(
-        syn::Error::new(span, "pattern in #[adze::leaf]").into(),
+        syn::Error::new(span, "literal in #[adze::leaf]").into(),
         root,
         declaration,
         fields,
-        format_args!("{owner}"),
+        format_args!("grammar `{grammar}`, {owner}"),
     ))
 }
 
 #[cfg(test)]
 pub fn generate_grammar(module: &ItemMod) -> ToolResult<Value> {
-    generate_grammar_from(module, None)
+    generate_grammar_from(module, None).map_err(|e| e.source)
 }
 
 pub(crate) fn generate_grammar_from(
     module: &ItemMod,
     root_file: Option<&std::path::Path>,
+) -> std::result::Result<Value, crate::ExpansionError> {
+    let mut lexical = LexicalExpansion::default();
+    expand_module(module, root_file, &mut lexical).map_err(|error| {
+        match (error, lexical.validation) {
+            (ToolError::SynError { syn_error }, Some(source)) => crate::ExpansionError {
+                source,
+                location: Some(Box::new(syn_error)),
+            },
+            (source, _) => crate::ExpansionError {
+                source,
+                location: None,
+            },
+        }
+    })
+}
+
+fn expand_module(
+    module: &ItemMod,
+    root_file: Option<&std::path::Path>,
+    lexical: &mut LexicalExpansion,
 ) -> ToolResult<Value> {
     let mut rules_map = Map::new();
-    let mut wrapper_relations = IndexMap::new();
     // for some reason, source_file must be the first key for things to work
     // We'll insert it after we find the root type
 
@@ -1135,7 +1163,7 @@ pub(crate) fn generate_grammar_from(
                         &mut rules_map,
                         &mut word_rule,
                         inline, // Pass inline flag
-                        &mut wrapper_relations,
+                        lexical,
                     )
                     .map_err(|error| {
                         declaration_error(
@@ -1216,7 +1244,7 @@ pub(crate) fn generate_grammar_from(
                         &mut rules_map,
                         &mut word_rule,
                         false, // Structs are never inlined (only enum variants can be inlined)
-                        &mut wrapper_relations,
+                        lexical,
                     )
                     .map_err(|error| {
                         declaration_error(
@@ -1280,8 +1308,8 @@ pub(crate) fn generate_grammar_from(
         "extras": extras_list
     });
 
-    if !wrapper_relations.is_empty() {
-        let relations_json: Map<String, Value> = wrapper_relations
+    if !lexical.wrappers.is_empty() {
+        let relations_json: Map<String, Value> = std::mem::take(&mut lexical.wrappers)
             .into_iter()
             .map(|(wrapper, token)| (wrapper, Value::String(token)))
             .collect();

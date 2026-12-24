@@ -362,20 +362,15 @@ fn build_crate_grammars(
 ) -> Result<Vec<BuildResult>> {
     // Validate every module first. An unsupported declaration in the last
     // module must not replace the working parser for the first one.
-    let declarations = crate::grammar_values(&file.items, source_root)?
+    let declarations = crate::grammar_values(&file.items, source_root)
+        .map_err(|failure| match failure.location {
+            Some(location) => anyhow::Error::new(failure.source).context(*location),
+            None => failure.source.into(),
+        })?
         .into_iter()
         .map(|(module, value)| {
-            build_pipeline::BuildPipeline::from_json(&value, options.clone()).map_err(|error| {
-                if let Some(adze_tablegen::TableGenError::UnsupportedLexerPattern {
-                    source, ..
-                }) = error.downcast_ref()
-                    && let Some(location) =
-                        crate::expansion::pattern_location(module, source_root, &source.pattern)
-                {
-                    return error.context(location);
-                }
-                error
-            })
+            build_pipeline::BuildPipeline::from_json(&value, options.clone())
+                .map_err(|error| with_leaf_location(error, module, source_root, &value))
         })
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("checking grammars in {}", root_file.display()))?;
@@ -383,6 +378,44 @@ fn build_crate_grammars(
         .into_iter()
         .map(build_pipeline::BuildPipeline::run)
         .collect()
+}
+
+// Tokens can be refused during IR conversion or later when the emitter
+// checks its exact matching capability. Preserve the originating error.
+fn with_leaf_location(
+    error: anyhow::Error,
+    module: &syn::ItemMod,
+    source_root: Option<&Path>,
+    value: &Value,
+) -> anyhow::Error {
+    let (grammar, source) = match error.downcast_ref() {
+        Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) => {
+            (grammar.as_str(), source)
+        }
+        _ => {
+            let (Some(grammar), Some(source)) = (
+                value.get("name").and_then(Value::as_str),
+                error.downcast_ref::<adze_ir::LexicalPatternError>(),
+            ) else {
+                return error;
+            };
+            (grammar, source)
+        }
+    };
+    if let Some(location) =
+        crate::expansion::pattern_location(module, source_root, grammar, &source.pattern)
+    {
+        return error.context(location);
+    }
+    // Only the tablegen error already includes the grammar name.
+    if error
+        .downcast_ref::<adze_ir::LexicalPatternError>()
+        .is_some()
+    {
+        let context = format!("grammar `{grammar}`");
+        return error.context(context);
+    }
+    error
 }
 
 /// Build a parser from a JSON grammar (Tree-sitter format)

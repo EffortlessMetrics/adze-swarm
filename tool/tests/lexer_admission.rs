@@ -132,6 +132,113 @@ fn expanded_input_keeps_the_literal_span_without_reopening_files() -> anyhow::Re
 }
 
 #[test]
+fn earlier_lexical_failure_preserves_the_literal_location_and_typed_cause() -> anyhow::Result<()> {
+    for (kind, value) in [("pattern", "(?=a)a"), ("text", ""), ("pattern", "")] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("grammar.rs");
+        let declaration = format!(r#"#[adze::leaf({kind} = "{value}")]"#);
+        let input = format!(
+            r#"
+#[adze::grammar("numbers")]
+mod syntax {{
+    #[adze::language]
+    struct Entry {{
+        #[adze::leaf(text = ":")] prefix: (),
+        {declaration} value: String,
+    }}
+}}
+"#
+        );
+        fs::write(&root, &input)?;
+        let error =
+            build_parser_for_crate(&root, options(&dir.path().join("out"), true)).unwrap_err();
+        let column = 9 + declaration.find('"').unwrap();
+        let location = format!("grammar.rs:7:{column}:");
+        let cause = format!("{error:#}");
+        for part in [&location, "Entry", "numbers", "field `value`", "adze::leaf"] {
+            assert!(
+                cause.contains(part),
+                "missing {part:?} for {kind} {value:?} in {cause}"
+            );
+        }
+        if kind == "pattern" && value.is_empty() {
+            assert!(
+                matches!(
+                    error.downcast_ref::<adze_tool::ToolError>(),
+                    Some(adze_tool::ToolError::GrammarValidation { .. })
+                ),
+                "{cause}"
+            );
+        } else {
+            let lexical = error
+                .downcast_ref::<adze_ir::LexicalPatternError>()
+                .expect("typed IR error");
+            assert_eq!(lexical.pattern, value);
+        }
+        assert!(!dir.path().join("out").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn refused_delimiter_identifies_the_nested_leaf_and_owning_field() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("rules.rs");
+    fs::write(
+        &root,
+        format!(
+            r##"#[adze::grammar("items")]
+mod grammar {{
+ #[adze::language]
+ struct List {{
+   #[adze::leaf(pattern = r"\d+")]
+   #[adze::delimited(#[adze::leaf(pattern = r"{BAD}")] ())]
+   items: Vec<String>,
+ }}
+}}"##
+        ),
+    )?;
+    let error = build_parser_for_crate(&root, options(dir.path(), false)).unwrap_err();
+    let cause = format!("{error:#}");
+    for part in ["rules.rs:6:45:", "List", "field `items`", "adze::leaf", BAD] {
+        assert!(cause.contains(part), "missing {part:?} in {cause}");
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_spelling_of_a_rejected_value_cannot_point_to_another_variant() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("syntax.rs");
+    for (first, other) in [("text", "pattern"), ("pattern", "text")] {
+        let input = format!(
+            r#"
+            #[adze::grammar("custom")]
+            mod syntax {{
+                #[adze::language]
+                enum E {{
+                    A(#[adze::leaf({first}="")] ()),
+                    B(#[adze::leaf({other}="")] String)
+                }}
+            }}
+        "#
+        );
+        fs::write(&root, input)?;
+        let error = build_parser_for_crate(&root, options(dir.path(), false)).unwrap_err();
+        let cause = format!("{error:#}");
+        assert!(
+            cause.contains("custom") && cause.contains("zero-width"),
+            "{cause}"
+        );
+        assert!(
+            !cause.contains("E::B") && !cause.contains("E::A"),
+            "{cause}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn repeated_pattern_in_one_grammar_does_not_guess_a_field() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("same.rs");

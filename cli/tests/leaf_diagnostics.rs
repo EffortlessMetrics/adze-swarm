@@ -67,6 +67,72 @@ fn test_unsupported_starter_pattern_points_to_the_literal_and_preserves_the_pars
 }
 
 #[test]
+fn test_lexer_rejections_name_the_field_or_variant_and_explain_the_reason_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("lib.rs");
+    let grammar = dir.path().join("syntax.rs");
+    fs::write(&root, "mod syntax;").unwrap();
+    for (kind, value, reason) in [
+        ("pattern", "(?=a)a", "positive lookahead"),
+        ("pattern", "", "empty"),
+        ("text", "", "zero-width"),
+        ("pattern", "[Z-A]", "unsupported lexical pattern"),
+        ("pattern", "[0-9]+(-[0-9]+)*", "unsupported lexical pattern"),
+    ] {
+        let literal = format!("r\"{value}\"");
+        let leaf = format!("#[adze::leaf({kind} = {literal})]");
+        for (item, owner) in [
+            (
+                format!(
+                    "struct Entry {{ #[adze::leaf(text = \":\")] prefix: (), {leaf} value: String }}"
+                ),
+                "field `value`",
+            ),
+            (
+                format!("enum Entry {{ Word({leaf} String) }}"),
+                "Entry::Word",
+            ),
+            (
+                format!("enum Entry {{ {leaf} Word(String) }}"),
+                "Entry::Word",
+            ),
+        ] {
+            let location = format!("syntax.rs:4:{}:", item.find(&literal).unwrap() + 1);
+            fs::write(
+                &grammar,
+                format!(
+                    "#[adze::grammar(\"custom_name\")]\nmod rules {{\n#[adze::language]\n{item}\n}}"
+                ),
+            )
+            .unwrap();
+            let result = cargo_bin_cmd!("adze")
+                .arg("check")
+                .arg(&root)
+                .assert()
+                .failure();
+            let error = String::from_utf8_lossy(&result.get_output().stderr);
+            for expected in [
+                &location,
+                owner,
+                "custom_name",
+                "Entry",
+                "adze::leaf",
+                reason,
+            ] {
+                assert!(
+                    error.contains(expected),
+                    "missing {expected:?} for {item}: {error}"
+                );
+            }
+            assert!(
+                error.matches("unsupported lexical pattern").count() <= 1,
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_missing_leaf_comma_reports_the_starter_declaration_and_preserves_the_parser() {
     let dir = tempfile::tempdir().unwrap();
     cargo_bin_cmd!("adze")

@@ -54,7 +54,8 @@ pub(crate) const GENERATED_SEMANTIC_VERSION: Option<(u8, u8, u8)> = Some((0, 25,
 /// [`ToolError::SynError`]. Nested module discovery remains best effort.
 pub fn generate_grammars(root_file: &Path) -> ToolResult<Vec<Value>> {
     let file = load_grammar_file(root_file, |_, _| {})?;
-    Ok(grammar_values(&file.output().items, Some(root_file))?
+    Ok(grammar_values(&file.output().items, Some(root_file))
+        .map_err(|e| e.source)?
         .into_iter()
         .map(|(_, value)| value)
         .collect())
@@ -74,6 +75,11 @@ fn load_grammar_file(
         })
 }
 
+struct ExpansionError {
+    source: ToolError,
+    location: Option<Box<syn::Error>>,
+}
+
 // A file-backed build keeps its existing best-effort import policy and
 // source lookup. A caller supplying an expanded file owns both operations.
 // Keep each value paired with the exact module that produced it until
@@ -81,7 +87,7 @@ fn load_grammar_file(
 fn grammar_values<'a>(
     items: &'a [Item],
     root_file: Option<&Path>,
-) -> ToolResult<Vec<(&'a syn::ItemMod, Value)>> {
+) -> Result<Vec<(&'a syn::ItemMod, Value)>, ExpansionError> {
     let mut out = vec![];
     for item in items {
         generate_all_grammars(item, &mut out, root_file)?;
@@ -161,7 +167,7 @@ fn generate_all_grammars<'a>(
     item: &'a Item,
     out: &mut Vec<(&'a syn::ItemMod, Value)>,
     root_file: Option<&Path>,
-) -> ToolResult<()> {
+) -> Result<(), ExpansionError> {
     if let Item::Mod(m) = item {
         if let Some((_, items)) = &m.content {
             for item in items {
