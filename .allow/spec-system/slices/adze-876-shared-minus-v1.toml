@@ -10,9 +10,9 @@ return_conditions = ["Rerun the generated expression and action table tests when
 owned_seams = [
     "glr-core/src/automaton/precedence.rs",
     "example/src/test_precedence.rs",
-    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
 ]
 shared_seams = [
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     "docs/specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md",
     "glr-core/src/automaton/mod.rs",
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",

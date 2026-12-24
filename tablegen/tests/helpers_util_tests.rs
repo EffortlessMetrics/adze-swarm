@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseTable};
-use adze_ir::{Grammar, RuleId, StateId, SymbolId, Token, TokenPattern};
+use adze_ir::{ExternalToken, Grammar, RuleId, StateId, SymbolId, Token, TokenPattern};
 use adze_tablegen::helpers::{collect_token_indices, eof_accepts_or_reduces};
 
 // ---------------------------------------------------------------------------
@@ -160,12 +160,11 @@ fn collect_token_indices_dedup_with_eof_overlap() {
     assert_eq!(indices.iter().filter(|&&c| c == eof_col).count(), 1);
 }
 
-/// External tokens shift EOF position; verify collect_token_indices still
-/// finds the correct EOF column.
+/// External symbols use their mapped columns, including with a nonzero EOF.
 #[test]
 fn collect_token_indices_with_external_tokens() {
     let mut grammar = Grammar::default();
-    let table = make_empty_table(1, 3, 1, 2);
+    let mut table = make_empty_table(1, 3, 1, 2);
 
     // 3 terminals + 2 externals → EOF at column 1+3+2 = 6
     let eof_col = *table.symbol_to_index.get(&table.eof_symbol).unwrap();
@@ -178,11 +177,17 @@ fn collect_token_indices_with_external_tokens() {
             .insert(SymbolId(i), make_token(&format!("t{i}"), &format!("{i}")));
     }
 
-    let indices = collect_token_indices(&grammar, &table);
-    assert!(indices.contains(&eof_col));
-    // 3 tokens + EOF = 4 entries
-    assert_eq!(indices.len(), 4);
-    assert!(indices.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(collect_token_indices(&grammar, &table), [1, 2, 3, 6]);
+    table.symbol_to_index.insert(SymbolId(100), 5);
+    table.symbol_to_index.insert(SymbolId(101), 4);
+    for id in [100, 101, 1, 102] {
+        grammar.externals.push(ExternalToken {
+            symbol_id: SymbolId(id),
+            name: format!("external_{id}"),
+        });
+    }
+    // Skip the unmapped symbol 102 and count the shared column 1 once.
+    assert_eq!(collect_token_indices(&grammar, &table), [1, 2, 3, 4, 5, 6]);
 }
 
 // ---------------------------------------------------------------------------

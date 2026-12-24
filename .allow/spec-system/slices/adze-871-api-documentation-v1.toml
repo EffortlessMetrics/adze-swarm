@@ -11,7 +11,6 @@ owned_seams = [
     "glr-core/tests/trace_macro.rs",
     "glr-core/src/lexical_commitment.rs",
     "tablegen/src/compress.rs",
-    "tablegen/src/helpers.rs",
     "tool/src/cli.rs",
     "tool/src/error.rs",
     "tool/src/grammar_js/mod.rs",
@@ -29,6 +28,7 @@ shared_seams = [
     "glr-core/src/lib.rs",
     "ir/src/lib.rs",
     "tablegen/src/field_projection.rs",
+    "tablegen/src/helpers.rs",
     "tool/src/grammar_js/converter.rs",
     "tool/src/pure_rust_builder.rs",
 ]
