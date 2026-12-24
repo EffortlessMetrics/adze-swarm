@@ -1,8 +1,12 @@
 //! Owned Win32 objects for the private Windows runner. No parser interpretation.
 
+#[path = "runner_job_snapshot.rs"]
+pub(crate) mod job_snapshot;
+
 use crate::runner_windows_request::{
     HEADER_BYTES, MAX_REQUEST_BYTES, RunnerRequest, request_length,
 };
+use job_snapshot::JobCounts;
 use std::ffi::OsStr;
 use std::io;
 use std::mem::{offset_of, size_of, size_of_val, zeroed};
@@ -794,7 +798,14 @@ impl OwnedChild {
     }
 
     pub(crate) fn retain_members(&self, deadline: Instant) -> io::Result<JobMembers> {
-        let counts = self.accounting()?;
+        self.retain_members_after(self.accounting()?, deadline)
+    }
+
+    pub(crate) fn retain_members_after(
+        &self,
+        counts: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        deadline: Instant,
+    ) -> io::Result<JobMembers> {
         let mut members = JobMembers {
             handles: Vec::new(),
             total_processes: counts.TotalProcesses,
@@ -835,16 +846,22 @@ impl OwnedChild {
         // SAFETY: the initialized storage above covers the entire fixed-size
         // prefix including the first PID. Access the tail through storage.
         let list = unsafe { &*storage.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
-        if list.NumberOfAssignedProcesses != counts.ActiveProcesses
-            || list.NumberOfProcessIdsInList != counts.ActiveProcesses
-        {
-            return Err(io::Error::other("incomplete or changing job process list"));
-        }
+        let observed = |info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION| JobCounts {
+            active: info.ActiveProcesses,
+            total: info.TotalProcesses,
+        };
+        let listed = observed(counts).confirmed_len(
+            list.NumberOfAssignedProcesses,
+            list.NumberOfProcessIdsInList,
+            deadline,
+            || self.accounting().map(observed),
+        )?;
         members
             .handles
-            .try_reserve_exact(active)
+            .try_reserve_exact(listed)
             .map_err(io::Error::other)?;
-        for id in storage.into_iter().skip(HEADER) {
+        // A process can exit between queries. Unused capacity holds no PID.
+        for id in storage.into_iter().skip(HEADER).take(listed) {
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,

@@ -934,7 +934,8 @@ fn test_job_member_wait_requires_signaled_descendants() {
         assert!(Instant::now() < deadline, "bootstrap did not exit");
         std::thread::yield_now();
     }
-    assert_eq!(child.accounting().unwrap().ActiveProcesses, 2);
+    let before_exit = child.accounting().unwrap();
+    assert_eq!(before_exit.ActiveProcesses, 2);
     let live = child.retain_members(deadline).unwrap();
     assert_eq!(
         live.wait_for_exit(Instant::now()).unwrap_err().kind(),
@@ -951,6 +952,15 @@ fn test_job_member_wait_requires_signaled_descendants() {
         );
     }
     assert_eq!(child.accounting().unwrap().TotalProcesses, total);
+
+    // Reproduce a process exiting between the initial accounting query
+    // and the complete list query. Both real handles were signaled above.
+    while child.accounting().unwrap().ActiveProcesses != 0 {
+        assert!(Instant::now() < deadline, "job did not become empty");
+        std::thread::yield_now();
+    }
+    let empty = child.retain_members_after(before_exit, deadline).unwrap();
+    assert_eq!(empty.wait_for_exit(deadline).unwrap(), total);
 }
 
 /// #1066: a successful capture requires both signaled descendant handles

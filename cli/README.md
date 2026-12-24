@@ -325,9 +325,12 @@ seconds** to confirm that its owned job is empty. The helper belongs to that job
 from process creation, before it starts Cargo. Ordinary inherited descendants
 remain owned even if Cargo or the helper exits first. Before reporting success,
 the CLI waits for any remaining job members to exit and checks that the job is
-empty. If it cannot verify a member or another process joins during cleanup,
-the CLI reports a cleanup failure. Closing the CLI also closes the job's
-non-inherited handle.
+empty. If a process exits between the accounting and process list queries,
+the CLI accepts a shorter complete list only when fresh accounting confirms
+its size and the lifetime assignment count is unchanged. This check shares
+the original cleanup deadline. An incomplete list, an unverified member or
+a new assignment during cleanup fails the command. Closing the CLI also
+closes the job's non-inherited handle.
 
 The private launch request has a **1 MiB encoded-byte limit**, including its
 header, counts and UTF-16 fields. Oversized or malformed requests fail before

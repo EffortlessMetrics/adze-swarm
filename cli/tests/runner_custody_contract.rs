@@ -29,16 +29,88 @@ mod runner_windows_request;
 #[path = "../src/runner_custody.rs"]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Native jobs are tested separately.
 mod runner_custody;
+#[cfg(not(windows))]
+#[path = "../src/runner_job_snapshot.rs"]
+mod runner_job_snapshot;
 #[path = "../src/runner_protocol.rs"]
 mod runner_protocol;
 
 use runner_custody::CapturedOutput;
+#[cfg(not(windows))]
+use runner_job_snapshot::JobCounts;
+#[cfg(windows)]
+use runner_windows_handles::job_snapshot::JobCounts;
 use std::process::{ExitStatus, Output};
 
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt as _;
 #[cfg(windows)]
 use std::os::windows::process::ExitStatusExt as _;
+
+#[test]
+fn test_job_list_uses_only_confirmed_members_after_natural_exit() {
+    use std::time::{Duration, Instant};
+    let before = JobCounts {
+        active: 3,
+        total: 6,
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let unchanged = before.confirmed_len(3, 3, deadline, || panic!("unchanged list"));
+    assert_eq!(unchanged.unwrap(), 3);
+    for active in [2, 1, 0] {
+        let len = before.confirmed_len(active, active, deadline, || {
+            Ok(JobCounts { active, total: 6 })
+        });
+        assert_eq!(len.unwrap(), active as usize);
+    }
+}
+
+#[test]
+fn test_job_list_rejects_partial_or_contradictory_counts() {
+    use std::time::{Duration, Instant};
+    let before = JobCounts {
+        active: 3,
+        total: 6,
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    for (assigned, listed, active, total) in [
+        (3, 2, 2, 6), // truncated list
+        (2, 3, 3, 6), // more IDs than assigned
+        (4, 4, 4, 7), // growth beyond the allocated extent
+        (1, 1, 1, 7), // new assignment concealed by exits
+        (1, 1, 1, 5), // contradictory lifetime count
+        (1, 1, 2, 6), // an unaccounted member
+        (2, 2, 1, 6), // still changing
+        (0, 0, 0, 7), // zero active cannot excuse a new assignment
+    ] {
+        let length = before.confirmed_len(assigned, listed, deadline, || {
+            Ok(JobCounts { active, total })
+        });
+        assert!(length.is_err(), "{assigned}/{listed} then {active}/{total}");
+    }
+}
+
+#[test]
+fn test_job_list_keeps_the_cleanup_deadline_and_observation_errors() {
+    use std::io;
+    use std::time::{Duration, Instant};
+    let before = JobCounts {
+        active: 1,
+        total: 2,
+    };
+    let expired = before.confirmed_len(0, 0, Instant::now(), || {
+        panic!("expired observation must not refresh")
+    });
+    assert_eq!(expired.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let unavailable = before.confirmed_len(0, 0, deadline, || {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    });
+    assert_eq!(
+        unavailable.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
 
 fn output(code: i32) -> Output {
     Output {
