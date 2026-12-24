@@ -344,3 +344,185 @@ fn test_malformed_external_declarations_cannot_disappear_or_change_ordinal() {
         "{error}"
     );
 }
+
+#[test]
+fn test_nested_alternatives_keep_each_token_and_lexical_metadata() {
+    let mut value = json!({"name":"choice","rules":{"root":{"type":"SEQ","members":[
+        {"type":"CHOICE","members":[
+            {"type":"IMMEDIATE_TOKEN","content":{"type":"STRING","value":"a"}},
+            {"type":"TOKEN","content":{"type":"STRING","value":"b"}},
+            {"type":"PATTERN","value":"[0-9]+"}
+        ]},
+        {"type":"STRING","value":"!"}
+    ]}}});
+    let grammar = GrammarJsConverter::new(from_json(&value).unwrap())
+        .convert()
+        .unwrap();
+    let root = grammar.explicit_start_symbol().unwrap();
+    let Symbol::NonTerminal(choice) = grammar.rules[&root][0].rhs[0] else {
+        panic!("expected choice helper")
+    };
+    let alternatives = &grammar.rules[&choice];
+    let tokens: Vec<_> = alternatives
+        .iter()
+        .map(|rule| {
+            let [Symbol::Terminal(id)] = rule.rhs.as_slice() else {
+                panic!("expected single terminal")
+            };
+            (
+                grammar.tokens[id].pattern.clone(),
+                grammar.lexical_metadata_for(*id),
+            )
+        })
+        .collect();
+    assert_eq!(tokens.len(), 3);
+    assert_eq!(tokens[0].0, TokenPattern::String("a".into()));
+    assert_eq!(tokens[1].0, TokenPattern::String("b".into()));
+    assert_eq!(tokens[2].0, TokenPattern::Regex("[0-9]+".into()));
+    assert!(tokens[0].1.immediate && !tokens[1].1.immediate);
+    assert_eq!(tokens[0].1.lexical_priority, 0);
+    assert_eq!(
+        tokens[1].1.lexical_priority,
+        adze_ir::TOKEN_WRAPPER_PRIORITY
+    );
+    assert_eq!(tokens[2].1, adze_ir::LexicalMetadata::default());
+
+    value["rules"]["root"]["members"][0]["members"][2]["value"] = json!("(");
+    let error = GrammarJsConverter::new(from_json(&value).unwrap())
+        .convert()
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("invalid lexical pattern"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn test_lexical_flags_distinguish_identical_literals_inside_sequences() {
+    let value = json!({"name":"identical","rules":{"root":{"type":"SEQ","members":[
+        {"type":"IMMEDIATE_TOKEN","content":{"type":"STRING","value":"a"}},
+        {"type":"TOKEN","content":{"type":"STRING","value":"a"}},
+        {"type":"STRING","value":"a"},
+        {"type":"IMMEDIATE_TOKEN","content":{"type":"STRING","value":"a"}}
+    ]}}});
+    let grammar = GrammarJsConverter::new(from_json(&value).unwrap())
+        .convert()
+        .unwrap();
+    let root = grammar.explicit_start_symbol().unwrap();
+    let ids: Vec<_> = grammar.rules[&root][0]
+        .rhs
+        .iter()
+        .map(|atom| match atom {
+            Symbol::Terminal(id) => *id,
+            _ => panic!("expected terminal"),
+        })
+        .collect();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(ids[0], ids[3]);
+    assert!(grammar.lexical_metadata_for(ids[0]).immediate);
+    assert_eq!(
+        grammar.lexical_metadata_for(ids[1]).lexical_priority,
+        adze_ir::TOKEN_WRAPPER_PRIORITY
+    );
+    assert_eq!(
+        grammar.lexical_metadata_for(ids[2]),
+        adze_ir::LexicalMetadata::default()
+    );
+}
+
+#[test]
+fn test_composite_rules_stay_nonterminals_regardless_of_order() {
+    for kind in ["OPTIONAL", "REPEAT1"] {
+        let source = json!({"type":"SEQ","members":[{"type":"SYMBOL","name":"list"},{"type":"STRING","value":"!"}]});
+        let list = json!({"type":kind,"content":{"type":"STRING","value":"a"}});
+        for rules in [
+            json!({"source":source,"list":list}),
+            json!({"list":list,"source":source}),
+        ] {
+            let value = json!({"name":"composite","start_symbol":"source","rules":rules});
+            let grammar = GrammarJsConverter::new(from_json(&value).unwrap())
+                .convert()
+                .unwrap();
+            let start = grammar.explicit_start_symbol().unwrap();
+            let list = grammar.find_symbol_by_name("list").unwrap();
+            assert_eq!(
+                grammar.rules[&start][0].rhs[0],
+                Symbol::NonTerminal(list),
+                "{kind}"
+            );
+            assert_eq!(grammar.rules[&list].len(), 2);
+        }
+    }
+}
+
+#[test]
+fn test_contradictory_and_ambiguous_wrapper_relations_are_refused() {
+    let mut value = json!({"name":"wrong","rules":{
+        "root":{"type":"STRING","value":"a"},"other":{"type":"STRING","value":"b"},
+        "indirect":{"type":"SYMBOL","name":"digit"},
+        "digit":{"type":"PATTERN","value":"[0-9]+"},
+        "again":{"type":"PATTERN","value":"[0-9]+"}
+    }});
+    for (wrapper, key) in [("root", "b"), ("indirect", "_/[0-9]+/")] {
+        value["wrapper_token_relations"] = json!({(wrapper):key});
+        let error = GrammarJsConverter::new(from_json(&value).unwrap())
+            .convert()
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(wrapper) && error.to_string().contains(key),
+            "{error:#}"
+        );
+    }
+}
+
+#[test]
+fn test_malformed_identities_cannot_be_replaced_by_inference() {
+    let base = json!({"name":"broken", "rules":{"root":{"type":"STRING","value":"a"}}});
+    for (key, field) in [
+        ("start_symbol", json!(42)),
+        ("start_symbol", json!("")),
+        ("wrapper_token_relations", json!({"root":42})),
+        ("wrapper_token_relations", json!(42)),
+        ("wrapper_token_relations", json!([null])),
+        (
+            "wrapper_token_relations",
+            json!([{"wrapper":"root","token":"a"},{"wrapper":"root","token":"a"}]),
+        ),
+    ] {
+        let mut value = base.clone();
+        value[key] = field;
+        assert!(from_json(&value).unwrap_err().to_string().contains(key));
+    }
+}
+
+#[test]
+fn test_grammar_js_external_rows_cannot_disappear() {
+    let source = r#"module.exports = grammar({
+        name:"scanner",
+        externals: $ => [$.first, 42, $.third],
+        rules:{root: $ => "a"},
+    });"#;
+    assert!(
+        GrammarJsParserV3::new(source.into())
+            .parse()
+            .unwrap_err()
+            .to_string()
+            .contains("externals[1]")
+    );
+    let named = source.replace("42", "// comma, ] in a comment\n $.second /* , ] */");
+    let grammar = GrammarJsParserV3::new(named).parse().unwrap();
+    assert_eq!(
+        grammar
+            .externals
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    for row in ["", "/* empty */", "$.two + $.three", "$.second.extra"] {
+        let error = GrammarJsParserV3::new(source.replace("42", row))
+            .parse()
+            .unwrap_err();
+        assert!(error.to_string().contains("externals[1]"), "{error:#}");
+    }
+}

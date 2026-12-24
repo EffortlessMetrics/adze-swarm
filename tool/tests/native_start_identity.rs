@@ -47,7 +47,7 @@ serde_json = "1.0"
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 13), (Some("glr"), 17)] {
+    for (features, expected_count) in [(None, 15), (Some("glr"), 19)] {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
             .args(["test", "--offline", "--manifest-path"])
@@ -78,6 +78,8 @@ serde_json = "1.0"
             "all generated native identity controls must execute: {stdout}"
         );
         for name in [
+            "test_nested_choice_keeps_both_literal_branches",
+            "test_optional_reference_keeps_its_empty_arm_in_either_order",
             "test_imported_literal_named_like_its_rule_preserves_the_choice",
             "test_imported_literal_named_like_its_rule_rejects_an_invalid_suffix",
         ] {

@@ -734,22 +734,26 @@ impl GrammarJsParserV3 {
 
         if let Some(mat) = externals_regex.find(content) {
             let start = mat.end();
-            let end = self.find_matching_bracket(&content[start..], '[', ']')?;
-            let externals_content = &content[start..start + end];
-
-            // Parse the array of external tokens
-            let args = self.split_args(externals_content, -1)?;
+            // Only named references are valid here. Strip comments before
+            // finding the end, so a comment cannot hide later declarations.
+            let comments = Regex::new(r"(?s)/\*.*?\*/|//[^\r\n]*")?;
+            let rows = comments.replace_all(&content[start..], " ");
+            let end = self.find_matching_bracket(&rows, '[', ']')?;
+            let args = self.split_args(rows.get(..end).context("invalid externals range")?, -1)?;
+            let reference = Regex::new(r"^\$\.([_\p{XID_Start}$][\p{XID_Continue}$]*)$")?;
             let mut externals = Vec::new();
 
-            for arg in args {
-                let trimmed = arg.trim();
-                if trimmed.starts_with("$.") {
-                    let name = trimmed[2..].to_string();
-                    externals.push(ExternalToken {
-                        name: name.clone(),
-                        symbol: name,
-                    });
-                }
+            for (i, arg) in args.iter().enumerate() {
+                let name = reference
+                    .captures(arg.trim())
+                    .and_then(|captures| captures.get(1))
+                    .with_context(|| format!("externals[{i}] must be a named $.symbol reference"))?
+                    .as_str()
+                    .to_owned();
+                externals.push(ExternalToken {
+                    name: name.clone(),
+                    symbol: name,
+                });
             }
 
             Ok(externals)

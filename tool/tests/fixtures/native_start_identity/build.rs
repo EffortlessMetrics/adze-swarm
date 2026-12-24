@@ -46,6 +46,35 @@ fn main() {
             .unwrap();
         }
     }
+    let nested = json!({"type":"CHOICE","members":[
+        {"type":"STRING","value":"a"}, {"type":"STRING","value":"b"}
+    ]});
+    let suffix = json!({"type":"STRING","value":"!"});
+    let entry = json!({"type":"SEQ","members":[{"type":"SYMBOL","name":"maybe"},suffix]});
+    let maybe = json!({"type":"OPTIONAL","content":{"type":"STRING","value":"a"}});
+    for (name, rules) in [
+        (
+            "nested",
+            json!({"entry":{"type":"SEQ","members":[nested,suffix]}}),
+        ),
+        ("forward", json!({"entry":entry,"maybe":maybe})),
+        ("backward", json!({"maybe":maybe,"entry":entry})),
+    ] {
+        let grammar = json!({"name":name,"start_symbol":"entry","rules":rules});
+        let result = adze_tool::pure_rust_builder::build_parser_from_json(
+            grammar.to_string(),
+            adze_tool::BuildOptions::default(),
+        )
+        .unwrap();
+        std::fs::write(
+            std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join(format!("{name}.rs")),
+            format!(
+                "const GRAMMAR_NAME: &str = {name:?}; {}",
+                result.parser_code
+            ),
+        )
+        .unwrap();
+    }
     use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
     let mut sparse = Grammar::new("sparse_entry".into());
     for (id, name, text) in [(99, "real_token", "x"), (150, "helper_token", "y")] {

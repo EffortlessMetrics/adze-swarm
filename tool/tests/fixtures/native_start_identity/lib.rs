@@ -11,6 +11,9 @@ imported!(literal_choice, "imported_literal_choice.rs");
 imported!(literal_sequence, "imported_literal_sequence.rs");
 imported!(same_name_choice, "imported_same_name_choice.rs");
 imported!(same_name_sequence, "imported_same_name_sequence.rs");
+imported!(nested, "nested.rs");
+imported!(forward, "forward.rs");
+imported!(backward, "backward.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,6 +61,39 @@ mod tests {
         assert_eq!(child.byte_range(), 0..1);
         assert_ne!(child.grammar_id().0, binding);
         assert_ne!(child.grammar_id().0, wrapper);
+    }
+    #[test]
+    fn test_nested_choice_keeps_both_literal_branches() {
+        for source in ["a!", "b!"] {
+            let doc = nested::parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete, "{source}");
+            let leaves = (0..doc.tree().node_count())
+                .map(NodeId::new)
+                .map(|id| doc.tree().node(id).unwrap())
+                .filter(|n| n.flags().is_terminal())
+                .map(|n| (n.utf8_text().unwrap().to_string(), n.byte_range()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                leaves,
+                [(source[..1].to_string(), 0..1), ("!".into(), 1..2)]
+            );
+        }
+        assert_ne!(
+            nested::parse_document("c!").unwrap().outcome(),
+            ParseOutcome::Complete
+        );
+    }
+    #[test]
+    fn test_optional_reference_keeps_its_empty_arm_in_either_order() {
+        for source in ["!", "a!"] {
+            for doc in [
+                forward::parse_document(source).unwrap(),
+                backward::parse_document(source).unwrap(),
+            ] {
+                assert_eq!(doc.outcome(), ParseOutcome::Complete, "{source}");
+                assert_eq!(doc.tree().root().byte_range(), 0..source.len());
+            }
+        }
     }
     #[test]
     fn test_imported_literal_named_like_its_rule_preserves_the_choice() {

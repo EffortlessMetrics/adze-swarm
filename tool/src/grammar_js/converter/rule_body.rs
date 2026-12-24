@@ -1,8 +1,6 @@
 use super::GrammarJsConverter;
 use super::JsRule;
-use adze_ir::{
-    Associativity, Grammar, PrecedenceKind, Symbol, SymbolId, TOKEN_WRAPPER_PRIORITY, TokenPattern,
-};
+use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
 use anyhow::Result;
 
 impl GrammarJsConverter {
@@ -13,8 +11,23 @@ impl GrammarJsConverter {
         lhs: SymbolId,
     ) -> Result<()> {
         match rule {
-            JsRule::String { value } => self.convert_string_rule(grammar, lhs, value),
-            JsRule::Pattern { value } => self.convert_pattern_rule(grammar, lhs, value),
+            JsRule::String { .. }
+            | JsRule::Pattern { .. }
+            | JsRule::Token { .. }
+            | JsRule::ImmediateToken { .. } => {
+                // A lower-level leaf is local to this alternative. Its helper
+                // LHS is never a cache key for another alternative.
+                if let Some((pattern, metadata)) = Self::leaf_pattern(rule) {
+                    let token = self.make_leaf_token(grammar, pattern, metadata)?;
+                    self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None);
+                    Ok(())
+                } else if let JsRule::Token { content } | JsRule::ImmediateToken { content } = rule
+                {
+                    self.convert_rule_body(grammar, content, lhs)
+                } else {
+                    anyhow::bail!("missing lexical pattern for symbol {}", lhs.0)
+                }
+            }
             JsRule::Symbol { name } => self.convert_symbol_rule(grammar, lhs, name),
             JsRule::Seq { members } => self.convert_sequence_rule(grammar, lhs, members),
             JsRule::Choice { members } => self.convert_choice_rule(grammar, lhs, members),
@@ -43,20 +56,7 @@ impl GrammarJsConverter {
                 Some(PrecedenceKind::Static(*value as i16)),
                 Some(Associativity::Right),
             ),
-            JsRule::ImmediateToken { content } => {
-                self.convert_rule_body(grammar, content, lhs)?;
-                if let Some(&token_id) = self.token_symbols.get(&lhs) {
-                    grammar.mark_token_immediate(token_id);
-                }
-                Ok(())
-            }
-            JsRule::Token { content } => {
-                self.convert_rule_body(grammar, content, lhs)?;
-                if let Some(&token_id) = self.token_symbols.get(&lhs) {
-                    grammar.boost_token_lexical_priority(token_id, TOKEN_WRAPPER_PRIORITY);
-                }
-                Ok(())
-            }
+
             JsRule::Blank => {
                 self.add_rule(grammar, lhs, vec![], None, None);
                 Ok(())
@@ -74,28 +74,6 @@ impl GrammarJsConverter {
                 None,
             ),
         }
-    }
-
-    fn convert_string_rule(
-        &mut self,
-        grammar: &mut Grammar,
-        lhs: SymbolId,
-        value: &str,
-    ) -> Result<()> {
-        let token_id = self.bind_token(grammar, lhs, TokenPattern::String(value.to_string()))?;
-        self.add_rule(grammar, lhs, vec![Symbol::Terminal(token_id)], None, None);
-        Ok(())
-    }
-
-    fn convert_pattern_rule(
-        &mut self,
-        grammar: &mut Grammar,
-        lhs: SymbolId,
-        value: &str,
-    ) -> Result<()> {
-        let token_id = self.bind_token(grammar, lhs, TokenPattern::Regex(value.to_string()))?;
-        self.add_rule(grammar, lhs, vec![Symbol::Terminal(token_id)], None, None);
-        Ok(())
     }
 
     fn convert_symbol_rule(
