@@ -413,13 +413,36 @@ proptest! {
     }
 
     #[test]
-    fn bit_packed_construction_does_not_panic(table in flat_action_table_strategy(16, 16)) {
+    fn bit_packed_mixed_roundtrip(table in flat_action_table_strategy(16, 16)) {
         let packed = BitPackedActionTable::from_table(&table);
-        // Structural: decompress any cell without panic
-        if !table.is_empty() && !table[0].is_empty() {
-            let _ = packed.decompress(0, 0);
-            let _ = packed.decompress(table.len() - 1, table[0].len() - 1);
+        for (state, row) in table.iter().enumerate() {
+            for (symbol, action) in row.iter().enumerate() {
+                prop_assert_eq!(&packed.decompress(state, symbol), action);
+            }
         }
+    }
+
+    #[test]
+    fn bit_packed_fork_order_and_row_bounds(
+        rows in prop::collection::vec(prop::collection::vec(
+            prop_oneof![
+                Just(Action::Recover),
+                Just(Action::Error),
+                Just(Action::Accept),
+                any::<u16>().prop_map(|id| Action::Shift(StateId(id))),
+                any::<u16>().prop_map(|id| Action::Reduce(RuleId(id))),
+                prop::collection::vec(flat_action_strategy(), 0..=4).prop_map(Action::Fork),
+            ], 0..=68), 0..=8)
+    ) {
+        let packed = BitPackedActionTable::from_table(&rows);
+        for (state, row) in rows.iter().enumerate() {
+            for (symbol, action) in row.iter().enumerate() {
+                let expected = if *action == Action::Recover { &Action::Error } else { action };
+                prop_assert_eq!(&packed.decompress(state, symbol), expected);
+            }
+            prop_assert_eq!(packed.decompress(state, row.len()), Action::Error);
+        }
+        prop_assert_eq!(packed.decompress(rows.len(), 0), Action::Error);
     }
 }
 

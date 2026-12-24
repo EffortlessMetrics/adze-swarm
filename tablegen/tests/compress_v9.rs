@@ -699,9 +699,6 @@ fn bpat_all_reduce_row() {
 
 #[test]
 fn bpat_3x3_mixed_error_positions() {
-    // BitPackedActionTable uses a simplified heuristic for shift/reduce
-    // disambiguation, so we only assert that error cells are preserved
-    // and non-error cells decompress to *some* non-error action.
     let table = vec![
         vec![
             Action::Error,
@@ -713,18 +710,11 @@ fn bpat_3x3_mixed_error_positions() {
     ];
     let packed = BitPackedActionTable::from_table(&table);
 
-    // Error cells must roundtrip.
-    assert_eq!(packed.decompress(0, 0), Action::Error);
-    assert_eq!(packed.decompress(1, 1), Action::Error);
-    assert_eq!(packed.decompress(2, 2), Action::Error);
-
-    // Non-error cells must not be Error.
-    assert_ne!(packed.decompress(0, 1), Action::Error);
-    assert_ne!(packed.decompress(0, 2), Action::Error);
-    assert_ne!(packed.decompress(1, 0), Action::Error);
-    assert_ne!(packed.decompress(1, 2), Action::Error);
-    assert_ne!(packed.decompress(2, 0), Action::Error);
-    assert_ne!(packed.decompress(2, 1), Action::Error);
+    for (state, row) in table.iter().enumerate() {
+        for (column, expected) in row.iter().enumerate() {
+            assert_eq!(&packed.decompress(state, column), expected);
+        }
+    }
 }
 
 #[test]

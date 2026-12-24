@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.1060.ordered-packed-actions.v1"
+generation = 1
+source_issue = "issue:1060"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "Keep dense syntax rule and state IDs and ordered competing reductions intact when the supplemental packed table consumes resolved actions. Treat missing coordinates as errors in both packed and deduplicated lookups. Retain the existing top-level Recover behavior."
+non_goals = ["No native ABI, parser, conflict resolution, support tier or publication change. This representation does not qualify the dense native producer and consumer."]
+return_conditions = ["Replay shared-metadata precedence ties, dangling-else forks, mixed rows, column bounds and word boundaries when changing the action representation or lookup."]
+owned_seams = [
+    "tablegen/src/compression.rs",
+    "tablegen/tests/bit_packing_v8.rs",
+    "tablegen/tests/bitpack_compression_v2_comprehensive.rs",
+    "tablegen/tests/compress_v9.rs",
+    "tablegen/tests/compression_proptest.rs",
+    "tablegen/tests/compression_v2_comprehensive.rs",
+    "tablegen/tests/rle_compression_v2_comprehensive.rs",
+    "tablegen/tests/test_compression_validation.rs",
+]
+shared_seams = []
+forbidden_seams = ["glr-core", "runtime", "ir", "tablegen/src/abi.rs", "tablegen/src/conflict_abi.rs", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

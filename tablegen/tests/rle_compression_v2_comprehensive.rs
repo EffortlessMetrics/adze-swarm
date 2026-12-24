@@ -514,7 +514,6 @@ fn bitpack_fork_roundtrip() {
 
 #[test]
 fn bitpack_mixed_shift_then_reduce_row() {
-    // BitPackedActionTable requires shifts before reduces in scan order
     let table = vec![
         vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
         vec![Action::Reduce(RuleId(0)), Action::Accept],
