@@ -96,6 +96,40 @@ produced four `seam_overlap` findings and a nonzero exit. Declaring the
 joint files shared in both slices cleared them. The #919 and #920 slices
 now validate together with the 52 others.
 
+## Rule rehearsal record
+
+The criteria above ask for one rehearsed invalid input per promoted rule.
+[The rehearsal](SPEC_SYSTEM.md#rehearse-the-candidate-blocking-rules) now
+supplies that for the ten blocking candidates in #919. A local run on source
+tree `7b96b769` with the pin at `0d7c1778` (cargo-allow 0.2.0, Rust 1.95.0,
+Linux) ended `rehearsed` with exit 0. All 13 cases exited 1 with the
+expected finding and passed on replay.
+
+| Rule | Check | Finding |
+| --- | --- | --- |
+| Invalid profile syntax | pinned | `profile_config_parse_failure` |
+| Invalid ledger syntax | pinned | `doc_artifact_ledger_parse_failure` |
+| Duplicate artifact ID | pinned | `duplicate_id` |
+| Registered path missing | pinned | `artifact_file_missing` |
+| Invalid kind, invalid status | pinned | `invalid_artifact_kind_or_status` |
+| Unknown linked ID | pinned | `unknown_link_target` |
+| File missing its declared ID | pinned | `artifact_id_not_in_file` |
+| Invalid requirement schema | graph | `invalid_requirement_block` |
+| Invalid slice schema | graph | `invalid_slice` |
+| Unknown requirement reference | graph | `unknown_requirement` |
+| Unsupported claim transition | graph | `support_promotion_without_closure` |
+| Conflicting owned seams | graph | `seam_overlap` |
+
+These limits apply before any promotion. The pinned tool enforces only
+through the profile mode. An explicit `--mode audit`, which the wrapper
+passes, forces a report-only run, so promotion needs a profile and wrapper
+change. That mode covers every blocking-eligible finding together, so the
+pinned rules cannot be promoted one at a time. With an unreadable profile
+the tool reports the default mode and still exits nonzero. The pinned
+cases edit the derived view directly. In the real flow the registry
+freshness control rejects such an edit first, which is one reason to keep
+that control. A hosted rehearsal on main is still outstanding.
+
 ## Claim boundary
 
 This document records structural facts, file/line evidence and local command

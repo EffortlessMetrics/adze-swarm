@@ -130,6 +130,8 @@ scripts/spec-system.sh explain ADZE-SPEC-0011
 python3 scripts/test_spec_graph.py
 python3 -B scripts/test_review_spec_system.py
 python3 -B scripts/review_spec_system.py
+python3 -B scripts/test_rehearse_spec_system.py
+python3 -B scripts/rehearse_spec_system.py
 cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking
 ```
@@ -234,6 +236,36 @@ per checkout because the wrapper also refreshes `target/cargo-allow/`.
 
 Review the [parity criteria](GOVERNANCE_PARITY_0.10.0.md#current-comparison-and-retirement-criteria)
 before changing either gate. No artifact here runs product proof.
+
+### Rehearse the candidate blocking rules
+
+A rule can become blocking only after an invalid input has been shown to
+fail. Run `python3 -B scripts/rehearse_spec_system.py` in a clean checkout,
+or download **spec-system-rehearsal** from the Source of Truth job. The
+command builds the pinned tool through `scripts/spec-system.sh`, copies the
+committed source into a scratch repository and sets only that copy's
+profile to blocking. The checked-in profile stays advisory.
+
+Each case injects one fault for a rule listed in #919. The pinned check
+covers profile and ledger syntax, duplicate IDs, missing paths, kind and
+status vocabulary, unknown links and a file without its ID. The graph
+adapter covers requirement and slice schema, unknown requirements, claim
+transitions and two slices owning one path. A case counts when the check
+exits nonzero, reports the expected finding, and passes again after the
+fault is reverted. An absent tool is recorded separately and never counts
+as a pass.
+
+Read `rehearsal.md` for the commit, the pin and one row per case with its
+exit status, finding and replay. `rehearsed` means every case was named,
+failed and cleared. For `review`, read the listed repairs and
+`bootstrap.log`. `rehearsal.json` adds the first diagnostic line and the
+named repair for each case. A moved anchor stops the run instead of
+rehearsing nothing. Run `python3 -B scripts/test_rehearse_spec_system.py`
+for the offline checks of the harness itself.
+
+Lifecycle, freshness, closeout and support-proof judgments have no case
+and stay advisory. A passing rehearsal is evidence for a promotion
+decision. It changes no gate.
 
 ### Registering an artifact
 
