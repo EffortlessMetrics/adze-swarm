@@ -291,6 +291,7 @@ pub fn assert_document_invariants_with_root(
             .count();
         stats.fielded_edges += fielded_in_node;
 
+        let mut first_by_field = BTreeMap::new();
         for child_index in 0..node.child_count() {
             let child = node
                 .child(child_index)
@@ -350,11 +351,22 @@ pub fn assert_document_invariants_with_root(
                 "{label}: field name accessors agree"
             );
             if let Some(field_name) = edge.field_name() {
-                assert!(
+                // Singular accessors promise the first occurrence. Every
+                // occurrence, including a repeated element, still has its
+                // own independently checked child edge and source position.
+                let first = *first_by_field.entry(field_name).or_insert(child.node_id());
+                assert_eq!(
                     node.child_by_field_name(field_name)
-                        .map(|found| found.node_id())
-                        == Some(child.node_id()),
-                    "{label}: child_by_field_name({field_name:?}) finds the child"
+                        .map(|found| found.node_id()),
+                    Some(first),
+                    "{label}: child_by_field_name({field_name:?}) finds the first child"
+                );
+                assert_eq!(
+                    edge.field_id()
+                        .and_then(|id| node.child_by_field_id(id))
+                        .map(|found| found.node_id()),
+                    Some(first),
+                    "{label}: the public field id finds the same first child"
                 );
             }
         }

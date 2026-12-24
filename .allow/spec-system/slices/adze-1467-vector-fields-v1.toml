@@ -1,0 +1,88 @@
+schema_version = "2.0"
+id = "adze.slice.1467.vector-fields.v1"
+generation = 1
+source_issue = "issue:1467"
+design_reference = "ADZE-SPEC-0004#typed-field-projection"
+change_class = "behavior_change"
+claim_boundary = "Expose annotated vectors as ordered field targets and preserve labels and selected wrapper identity across inlined alternatives. Resolve forward token references without lowering a referenced list twice. Check list projection and native diagnostics on conflict-free and ambiguous generated CSV tables."
+non_goals = ["No dynamic engine override, nullable element promotion, arbitrary separator rules, native ABI changes or support promotion."]
+return_conditions = ["Recheck list spans, selected values, diagnostic tails and first stalls when the grammar, field projection revision, generated extractors or dispatch rules change."]
+owned_seams = [
+    "common/src/lib.rs",
+    "docs/reference/generated-field-schema-transport.md",
+    "example/src/csv_list.rs",
+    "example/src/fielded_cardinality_contract.rs",
+    "macro/src/expansion.rs",
+    "macro/tests/pattern_leaf_native.rs",
+    "macro/tests/fixtures/pattern_leaf_native/build.rs",
+    "macro/tests/fixtures/pattern_leaf_native/lib.rs",
+    "runtime/src/document/field_projection.rs",
+    "runtime/src/document/runtime_metadata.rs",
+    "runtime/src/document/tree_builder.rs",
+    "runtime/src/document/typed_conversion.rs",
+    "runtime/src/document/vector_fields.rs",
+    "runtime/src/generated_schema.rs",
+    "runtime/tests/fielded_cardinality_generated.rs",
+    "runtime/tests/generated_parse_errors.rs",
+    "runtime/tests/generated_schema_transport.rs",
+    "runtime/tests/generated_streaming_extra_eof.rs",
+    "runtime/tests/reliability_campaign.rs",
+    "runtime/tests/support/reliability_harness.rs",
+    "tool/src/expansion.rs",
+    "tool/src/grammar_js/converter/choice_rules.rs",
+    "tool/src/grammar_js/converter/field_rules.rs",
+    "tool/src/grammar_js/helpers.rs",
+    "tool/src/pure_rust_builder/vector_fields.rs",
+    "tool/src/snapshots/adze_tool__tests__enum_with_unamed_vector.snap",
+    "tool/src/snapshots/adze_tool__tests__grammar_repeat.snap",
+    "tool/src/snapshots/adze_tool__tests__grammar_repeat1.snap",
+    "tool/src/snapshots/adze_tool__tests__grammar_repeat_no_delimiter.snap",
+    "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-870-query-captures-v1.toml",
+    ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
+    ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml",
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+    "runtime/tests/generated_lr_diagnostic_parity.rs",
+    "runtime/tests/upstream_query_independent_matrix.rs",
+    "tablegen/src/field_projection.rs",
+    "tool/src/grammar_js/converter.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = ["glr-core", "ir", "runtime/src/pure_parser", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#typed-field-projection"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#lexical-wrapper-identity"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

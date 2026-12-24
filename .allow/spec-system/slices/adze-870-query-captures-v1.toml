@@ -8,10 +8,9 @@ claim_boundary = "Compare checked queries on a generated document with independe
 non_goals = ["No general Tree-sitter parity or behavior for unsupported nested objects."]
 return_conditions = ["Recheck the byte map and predicates when the grammar, capture order or range semantics change."]
 owned_seams = [
-    "runtime/tests/upstream_query_independent_matrix.rs",
     "runtime/tests/query_document.rs",
 ]
-shared_seams = ["runtime/src/document.rs", "runtime/src/lib.rs"]
+shared_seams = ["runtime/tests/upstream_query_independent_matrix.rs", "runtime/src/document.rs", "runtime/src/lib.rs"]
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
 
 [[requirement_delta]]

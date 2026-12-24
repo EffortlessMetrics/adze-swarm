@@ -129,7 +129,106 @@ pub mod same_regex_wrapped_siblings {
     }
 }
 
+#[adze::grammar("same_named_leaves")]
+pub mod same_named_leaves {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Choice {
+        ZFirst {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = r"\d+", transform = |text| format!("first:{text}"))]
+            number: String,
+        },
+        ASecond {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = r"\d+", try_transform = |text| text.parse::<u8>())]
+            number: u8,
+        },
+    }
+}
+
+#[adze::grammar("list_or_number")]
+pub mod list_or_number {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Choice {
+        Words {
+            #[adze::field("V_1")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |text| text.to_owned())]
+            #[adze::repeat(non_empty = true)]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            values: Vec<String>,
+        },
+        Number {
+            #[adze::field("V_1")]
+            #[adze::leaf(pattern = r"\d+", try_transform = |text| text.parse::<u8>())]
+            number: u8,
+        },
+    }
+}
+
+// The fixture builder replaces the annotated vector with an undeclared
+// lookalike. A BLANK rule with the old optional name is not a vector.
+#[adze::grammar("shadowed_list")]
+pub mod shadowed_list {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Root {
+        Words {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            words: Vec<String>,
+        },
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            number: u8,
+        },
+    }
+}
+
+#[adze::grammar("empty_list_variant")]
+pub mod empty_list_variant {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::leaf(text = "[")]
+        pub open: (),
+        pub contents: Choice,
+        #[adze::leaf(text = "]")]
+        pub close: (),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Choice {
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = r"\d+", try_transform = |text| text.parse::<u8>())]
+            number: u8,
+        },
+        Words {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |text| text.to_owned())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            values: Vec<String>,
+        },
+    }
+}
+
 // The annotated modules above consume the unchanged public build outputs.
+mod same_named_leaves_controlled {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/controlled/grammar_same_named_leaves/parser_same_named_leaves.rs"
+    ));
+    pub fn parse(
+        input: &str,
+    ) -> Result<super::same_named_leaves::Choice, Vec<adze::errors::ParseError>> {
+        adze::__private::parse_with_identity(input, &LANGUAGE, Some(&START_IDENTITY))
+    }
+}
+
 // These separate modules consume explicitly priority-controlled IR outputs.
 mod shared_pattern_identity_controlled {
     include!(concat!(
@@ -157,7 +256,124 @@ mod same_regex_wrapped_siblings_controlled {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adze::document::NodeId;
     use adze::document::{AdzeDocument, ParseOutcome};
+
+    fn selected_values<'a>(document: &'a AdzeDocument, label: &str) -> Vec<&'a str> {
+        let tree = document.tree();
+        let owner = (0..tree.node_count())
+            .map(|i| tree.node(NodeId::new(i)).unwrap())
+            .find(|n| n.kind_name() == Some("Choice"))
+            .expect("choice owner");
+        document
+            .field_projection_view(owner.node_id(), &[label])
+            .unwrap()
+            .nodes(label)
+            .map(|target| tree.node(target.node_id()).unwrap().utf8_text().unwrap())
+            .collect()
+    }
+
+    fn selected_number(text: &str) -> AdzeDocument {
+        let doc = same_named_leaves_controlled::parse_document(text).unwrap();
+        assert_leaf(&doc, text, r"_/\d+/");
+        assert_eq!(selected_values(&doc, "value"), [text]);
+        let token = (0..doc.tree().node_count())
+            .map(|i| doc.tree().node(NodeId::new(i)).unwrap())
+            .find(|n| n.flags().is_terminal())
+            .unwrap();
+        assert_eq!(
+            token.grammar_id().0,
+            env!("SELECTED_NAMED_TOKEN").parse::<u16>().unwrap()
+        );
+        doc
+    }
+
+    #[test]
+    fn test_same_field_and_regex_do_not_guess_the_first_variant() {
+        use same_named_leaves::Choice;
+        let doc = selected_number("17");
+        let selected = Choice::ASecond { number: 17 };
+        assert_eq!(same_named_leaves_controlled::parse("17").unwrap(), selected);
+        assert_eq!(doc.ast::<Choice>().unwrap(), selected);
+    }
+
+    #[test]
+    fn test_conversion_failure_does_not_fall_back_to_a_sibling_with_the_same_label() {
+        let doc = selected_number("256");
+        for errors in [
+            same_named_leaves_controlled::parse("256").unwrap_err(),
+            doc.ast::<same_named_leaves::Choice>().unwrap_err(),
+        ] {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].start..errors[0].end, 0..3);
+            assert!(matches!(
+                errors[0].reason,
+                adze::errors::ParseErrorReason::ConversionFailed(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_inlined_field_name_can_look_like_a_tuple_position() {
+        let doc = list_or_number::parse_document("27").unwrap();
+        assert_eq!(selected_values(&doc, "V_1"), ["27"]);
+        let selected = list_or_number::Choice::Number { number: 27 };
+        assert_eq!(list_or_number::parse("27").unwrap(), selected);
+        assert_eq!(doc.ast::<list_or_number::Choice>().unwrap(), selected);
+    }
+
+    #[test]
+    fn test_an_imported_blank_cannot_select_a_vector_by_name() {
+        use shadowed_list::Root;
+        let document = shadowed_list::parse_document("").unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert!(shadowed_list::parse("").is_err());
+        assert!(document.ast::<Root>().is_err());
+        assert_eq!(
+            shadowed_list::parse("34").unwrap(),
+            Root::Number { number: 34 }
+        );
+    }
+
+    #[test]
+    fn test_empty_vector_selects_its_own_variant_inside_a_row() {
+        use empty_list_variant::{Choice, Row};
+        for (source, values, expected) in [
+            ("[]", vec![], Choice::Words { values: vec![] }),
+            (
+                "[a,b]",
+                vec!["a", "b"],
+                Choice::Words {
+                    values: vec!["a".into(), "b".into()],
+                },
+            ),
+            ("[34]", vec!["34"], Choice::Number { number: 34 }),
+        ] {
+            let doc = empty_list_variant::parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+            assert_eq!(selected_values(&doc, "value"), values);
+            assert_eq!(
+                empty_list_variant::parse(source).unwrap().contents,
+                expected
+            );
+            assert_eq!(doc.ast::<Row>().unwrap().contents, expected);
+        }
+        assert!(empty_list_variant::parse("[,]").is_err());
+    }
+
+    #[test]
+    fn test_single_named_vector_variant_extracts_the_selected_list() {
+        use list_or_number::Choice;
+        for (source, words) in [("one", vec!["one"]), ("a,bc,d", vec!["a", "bc", "d"])] {
+            let doc = list_or_number::parse_document(source).unwrap();
+            assert_eq!(selected_values(&doc, "V_1"), words);
+            let selected = Choice::Words {
+                values: words.into_iter().map(str::to_owned).collect(),
+            };
+            assert_eq!(list_or_number::parse(source).unwrap(), selected);
+            assert_eq!(doc.ast::<Choice>().unwrap(), selected);
+        }
+    }
     fn assert_leaf(document: &AdzeDocument, source: &str, kind: &str) {
         assert_eq!(document.outcome(), ParseOutcome::Complete);
         assert!(document.diagnostics().is_empty());

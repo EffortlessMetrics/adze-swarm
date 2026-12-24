@@ -117,6 +117,7 @@ fn assert_clean_csv_after_failure() {
     let document = grammar::parse_document(source).expect("clean document after failure");
     assert_eq!(document.outcome(), ParseOutcome::Complete);
     assert!(document.diagnostics().is_empty());
+    assert!(document.ambiguities().is_empty());
     let projected: grammar::CsvList = document.ast().expect("clean typed projection");
     for list in [typed, projected] {
         let items: Vec<_> = list
@@ -129,13 +130,16 @@ fn assert_clean_csv_after_failure() {
     }
 }
 
-#[cfg(not(feature = "glr"))]
 #[test]
 fn test_generated_lr_csv_trailing_delimiter_preserves_full_diagnostic_tail() {
     use adze_example::csv_list::grammar;
 
     let route = adze::__private::engine_dispatch_for_language(grammar::language());
     assert_eq!(route, EngineDispatch::DeterministicLr);
+
+    let table = adze::decoder::decode_parse_table(grammar::language());
+    let conflicts = adze_glr_core::conflict_inspection::count_conflicts(&table);
+    assert!(conflicts.conflict_details.is_empty(), "{conflicts:?}");
 
     // Original independent counterexample: retain the source and compare every
     // diagnostic, including the final delimiter (not just the first cause).
@@ -285,14 +289,14 @@ fn test_generated_lr_genuine_eof_and_multiline_utf8_facts_remain_distinct() {
 #[cfg(feature = "glr")]
 #[test]
 fn test_generated_streaming_csv_keeps_its_one_first_stall_diagnostic() {
-    use adze_example::csv_list::grammar;
+    use adze_example::csv_list::streaming as grammar;
 
     let route = adze::__private::engine_dispatch_for_language(grammar::language());
     assert_eq!(route, EngineDispatch::StreamingGlr);
     let source = ", ,";
     let errors = grammar::parse(source).expect_err("streaming lexer must stop");
     let document = grammar::parse_document(source).expect("diagnostic document");
-    assert_diagnostic_views::<grammar::CsvList>(
+    assert_diagnostic_views::<grammar::Row>(
         source,
         route,
         &errors,
@@ -305,7 +309,47 @@ fn test_generated_streaming_csv_keeps_its_one_first_stall_diagnostic() {
             expected: &["identifier"],
         }],
     );
-    assert_clean_csv_after_failure();
+    let table = adze::decoder::decode_parse_table(grammar::language());
+    let conflicts = adze_glr_core::conflict_inspection::count_conflicts(&table);
+    assert_eq!(conflicts.reduce_reduce, 1, "{conflicts:?}");
+
+    let source = "alpha, beta";
+    let clean = grammar::parse_document(source).expect("clean streaming document");
+    assert_eq!(clean.outcome(), ParseOutcome::Complete);
+    assert!(clean.diagnostics().is_empty());
+    let [summary] = clean.ambiguities() else {
+        panic!("expected one header/record ambiguity");
+    };
+    assert_eq!(summary.span, 0..source.len());
+    assert_eq!(summary.alternatives.len(), 2);
+    assert!(
+        summary
+            .alternatives
+            .iter()
+            .all(|alt| alt.span == summary.span && !alt.in_error)
+    );
+    assert!(matches!(summary.selected, Some(0 | 1)));
+    assert_eq!(
+        summary.selection_reason,
+        adze::glr_parser::SelectionReason::StableStructuralTieBreak
+    );
+
+    let selected = grammar::parse(source).unwrap();
+    let projected: grammar::Row = clean.ast().unwrap();
+    assert_eq!(
+        std::mem::discriminant(&selected),
+        std::mem::discriminant(&projected)
+    );
+    for row in [selected, projected] {
+        let items: Vec<_> = row
+            .fields()
+            .items
+            .value
+            .iter()
+            .map(|item| (item.value.as_str(), item.span))
+            .collect();
+        assert_eq!(items, [("alpha", (0, 5)), ("beta", (7, 11))]);
+    }
 }
 
 #[cfg(feature = "glr")]

@@ -121,7 +121,7 @@ fn leaf_transforms(attrs: &[Attribute]) -> Result<LeafTransforms> {
 }
 
 /// Canonical token kind declared by a literal text or regex leaf.
-fn leaf_token_kind(attrs: &[Attribute]) -> Option<String> {
+fn leaf_token_kind(attrs: &[Attribute], named_rule: bool) -> Option<String> {
     let leaf_attr = attrs
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))?;
@@ -141,16 +141,67 @@ fn leaf_token_kind(attrs: &[Attribute]) -> Option<String> {
         })
     };
     literal_param("text")
-        .map(|text| format!("\"{text}\""))
+        .map(|text| {
+            if named_rule {
+                text
+            } else {
+                format!("\"{text}\"")
+            }
+        })
         .or_else(|| {
             // Regex kind spelling is supplied by the pure-Rust converter.
             // The legacy C backend retains its existing wrapper dispatch.
             if cfg!(feature = "pure-rust") {
-                literal_param("pattern").map(|pattern| pattern_token_name(&pattern))
+                literal_param("pattern").map(|pattern| {
+                    if named_rule {
+                        hidden_pattern_token_name(&pattern)
+                    } else {
+                        pattern_token_name(&pattern)
+                    }
+                })
             } else {
                 None
             }
         })
+}
+
+/// A single inlined field can be a token or a list, even if the list
+/// elements themselves have a leaf transform.
+fn single_named_field(fields: &Fields) -> Option<&Field> {
+    let Fields::Named(named) = fields else {
+        return None;
+    };
+    let field = named.named.first()?;
+    (cfg!(feature = "pure-rust") && named.named.len() == 1 && !is_skipped_field(field))
+        .then_some(field)
+}
+
+fn vector_field(field: &Field) -> bool {
+    try_extract_inner_type(&field.ty, "Vec", &HashSet::from(["Spanned", "Box"])).1
+}
+
+fn named_leaf(fields: &Fields) -> Option<&Field> {
+    let field = single_named_field(fields)?;
+    (!vector_field(field)
+        && field
+            .attrs
+            .iter()
+            .any(|a| a.path() == &syn::parse_quote!(adze::leaf)))
+    .then_some(field)
+}
+
+fn named_label(field: &Field) -> Option<String> {
+    declared_field_name(&field.attrs)
+        .ok()?
+        .or_else(|| field.ident.as_ref().map(Ident::to_string))
+}
+
+fn named_leaf_binding(variant: &Variant) -> Option<(String, String)> {
+    if variant_has_explicit_wrapper(&variant.attrs) {
+        return None;
+    }
+    let field = named_leaf(&variant.fields)?;
+    Some((named_label(field)?, leaf_token_kind(&field.attrs, true)?))
 }
 
 /// Only an inline alternative can be selected from the parent enum's
@@ -160,7 +211,9 @@ fn shape_arity(variant: &Variant) -> Option<usize> {
     if !cfg!(feature = "pure-rust") {
         return Some(variant.fields.len());
     }
-    if variant_has_explicit_wrapper(&variant.attrs) {
+    if variant_has_explicit_wrapper(&variant.attrs)
+        || single_named_field(&variant.fields).is_some_and(vector_field)
+    {
         return None;
     }
     let count = parsed_field_count(&variant.fields);
@@ -368,11 +421,12 @@ fn gen_struct_or_variant(
     containing_type: Ident,
     container_attrs: Vec<Attribute>,
 ) -> Result<Expr> {
-    // Special handling for single-field enum variants that might be leaf nodes
-    if let (Some(variant_name), Fields::Unnamed(unnamed_fields)) = (&variant_ident, &fields)
-        && unnamed_fields.unnamed.len() == 1
-    {
-        let field = &unnamed_fields.unnamed[0];
+    let single_field = match &fields {
+        Fields::Unnamed(tuple) if tuple.unnamed.len() == 1 => tuple.unnamed.first(),
+        _ if !variant_has_explicit_wrapper(&container_attrs) => single_named_field(&fields),
+        _ => None,
+    };
+    if let (Some(variant_name), Some(field)) = (&variant_ident, single_field) {
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token, mirroring adze-tool's grammar expansion.
@@ -388,7 +442,7 @@ fn gen_struct_or_variant(
         let is_leaf = leaf_attr_source
             .iter()
             .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-        if is_leaf {
+        if is_leaf || (field.ident.is_some() && vector_field(field)) {
             // For leaf variants, extract directly from the node without navigating to children
             let leaf_type = &field.ty;
             let transforms = leaf_transforms(leaf_attr_source)?;
@@ -424,8 +478,9 @@ fn gen_struct_or_variant(
                 ),
             };
 
-            let construct_name = quote! {
-                #containing_type::#variant_name
+            let construct = match &field.ident {
+                Some(member) => quote!(#containing_type::#variant_name { #member: value }),
+                None => quote!(#containing_type::#variant_name(value)),
             };
 
             if immediate {
@@ -433,14 +488,14 @@ fn gen_struct_or_variant(
                     let value = <#leaf_type as ::adze::Extract<_>>::try_extract(
                         ::core::option::Option::Some(node), source, 0, #closure_expr
                     )?;
-                    ::core::result::Result::Ok(#construct_name(value))
+                    ::core::result::Result::Ok(#construct)
                 }));
             }
             return Ok(syn::parse_quote!({
                 let value = <#leaf_type as ::adze::Extract<_>>::__adze_extract(
                     &__adze_stack, ::core::option::Option::Some(node), source, 0, #closure_expr
                 ).await?;
-                ::core::result::Result::Ok(#construct_name(value))
+                ::core::result::Result::Ok(#construct)
             }));
         }
     }
@@ -690,10 +745,18 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     let enum_name = &e.ident;
                     let kind = Ident::new("__adze_kind", Span::mixed_site());
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
+                    let mut named_bindings = HashMap::new();
+                    for binding in e.variants.iter().filter_map(named_leaf_binding) {
+                        *named_bindings.entry(binding).or_insert(0usize) += 1;
+                    }
+                    let colliding_binding = |v: &Variant| {
+                        named_leaf_binding(v).filter(|key| named_bindings.get(key).copied().unwrap_or_default() > 1)
+                    };
                     for arity in e.variants.iter().filter_map(shape_arity) {
                         *variant_arity_counts.entry(arity).or_insert(0) += 1;
                     }
 
+                    let mut vector_variants = Vec::new();
                     let variant_detection_logic = e.variants.iter().map(|v| {
                         let extract_expr = gen_struct_or_variant(
                             v.fields.clone(),
@@ -706,7 +769,36 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let variant_name = v.ident.to_string();
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
 
+                        // The producer retains a declared wrapper when multiple
+                        // transforms share the same token spelling and label.
+                        // Do not guess from declaration order or replay a regex.
+                        let selected_field = if let Some((label, token)) = colliding_binding(v) {
+                            let wrapper = format!("{expected_symbol}_{label}");
+                            Some(quote! {
+                                if #kind == #wrapper && child_count == 1
+                                    && node.field_name() == ::core::option::Option::Some(#label) {
+                                    if let ::core::option::Option::Some(node) =
+                                        node.children.iter().find(|child| !child.is_extra)
+                                            .filter(|child| child.kind() == #token)
+                                    {
+                                        return #extract_expr;
+                                    }
+                                }
+                            })
+                        } else if !variant_has_explicit_wrapper(&v.attrs)
+                            && let Some(field) = single_named_field(&v.fields).filter(|field| vector_field(field))
+                            && let Some(label) = named_label(field)
+                        {
+                            let carrier = format!("{expected_symbol}_{label}_vec_contents");
+                            vector_variants.push(quote! {
+                                (#carrier, #label, node) => return #extract_expr,
+                            });
+                            return Ok(quote! {});
+                        } else {
+                            None
+                        };
                         let detection_expr = quote! {
+                            #selected_field
                             if #kind == #expected_symbol {
                                 return #extract_expr;
                             }
@@ -757,10 +849,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         // Pure-Rust wrapped variants use their named identity,
                         // never a sibling's inline token. Keep the legacy C
                         // backend's existing extraction output unchanged.
-                        if cfg!(feature = "pure-rust") && variant_has_explicit_wrapper(&v.attrs) {
+                        if cfg!(feature = "pure-rust") && (variant_has_explicit_wrapper(&v.attrs) || colliding_binding(v).is_some()) {
                             return None;
                         }
-                        let leaf_attr_source = if let Fields::Unnamed(ref unnamed) = v.fields {
+                        let named = named_leaf(&v.fields);
+                        let leaf_attr_source = if let Some(field) = named {
+                            Some(&field.attrs)
+                        } else if let Fields::Unnamed(ref unnamed) = v.fields {
                             if unnamed.unnamed.len() == 1 && unnamed.unnamed[0]
                                 .attrs
                                 .iter()
@@ -792,14 +887,21 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         // Dispatch from the selected native identity for both
                         // literal and regex leaves. Never replay a regex or
                         // try another variant after a selected conversion fails.
-                        match leaf_token_kind(leaf_attr_source) {
+                        let field_test = if let Some(field) = named {
+                            let label = named_label(field)?;
+                            Some(quote! { && node.field_name() == ::core::option::Option::Some(#label) })
+                        } else {
+                            None
+                        };
+                        match leaf_token_kind(leaf_attr_source, named.is_some()) {
                             Some(expected_kind) => {
                                 Some(quote! {
-                                    if #kind == #expected_kind {
+                                    if #kind == #expected_kind #field_test {
                                         return #extract_expr;
                                     }
                                 })
                             }
+                            None if named.is_some() => None,
                             None => Some(quote! {
                                 return #extract_expr;
                             }),
@@ -840,7 +942,18 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             #(#leaf_variant_detection)*
                         }
                     });
+                    let vector_detection = (!vector_variants.is_empty()).then(|| quote! {
+                        if let ::core::option::Option::Some(selected) =
+                            ::adze::__private::selected_vector(node, &LANGUAGE_DESCRIPTOR_V2, stringify!(#enum_name))
+                        {
+                            match selected {
+                                #(#vector_variants)*
+                                _ => {}
+                            }
+                        }
+                    });
                     let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
+                        #vector_detection
                         let (node, #kind, child_count) = ::adze::__private::extraction::variant_node(
                             node, stringify!(#enum_name)
                         );

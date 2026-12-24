@@ -10,9 +10,31 @@ fn main() {
     // rather than assuming insertion/declaration order resolves equal regexes.
     for value in adze_tool::generate_grammars(&source).expect("extract actual annotated grammars") {
         let name = value["name"].as_str().expect("grammar name");
+        if name == "shadowed_list" {
+            let mut imported = value.clone();
+            let entry = "Root_Words_value_vec_contents";
+            let helper = "_adze_optional_Root_Words_value_vec_contents";
+            imported["rules"][entry]
+                .as_object_mut()
+                .unwrap()
+                .remove("adze_vector")
+                .unwrap();
+            let slot = &mut imported["rules"]["Root"]["members"][0]["content"];
+            let original = slot.take();
+            assert_eq!(original["members"][0]["type"], "BLANK");
+            *slot = original["members"][1].clone();
+            slot["name"] = helper.into();
+            imported["rules"][helper] = original["members"][0].clone();
+            adze_tool::pure_rust_builder::build_parser_from_json(
+                imported.to_string(),
+                Default::default(),
+            )
+            .expect("generate unannotated public JSON control");
+            continue;
+        }
         if !matches!(
             name,
-            "shared_pattern_identity" | "same_regex_wrapped_siblings"
+            "shared_pattern_identity" | "same_regex_wrapped_siblings" | "same_named_leaves"
         ) {
             continue;
         }
@@ -26,6 +48,13 @@ fn main() {
                 .tokens
                 .iter()
                 .find_map(|(id, token)| (token.name == r"/\d+/").then_some(*id))
+        } else if name == "same_named_leaves" {
+            let id = grammar
+                .find_symbol_by_name("Choice_ASecond_value")
+                .and_then(|wrapper| grammar.wrapper_token_for(wrapper))
+                .expect("declared second variant has its own backing token");
+            println!("cargo::rustc-env=SELECTED_NAMED_TOKEN={}", id.0);
+            Some(id)
         } else {
             grammar
                 .find_symbol_by_name("Choice_ASecond")

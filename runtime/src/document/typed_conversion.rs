@@ -3,6 +3,90 @@
 use super::*;
 use std::ffi::CStr;
 
+/// Resolve a single inline Vec alternative before enum extraction strips
+/// optional wrappers. Only the co-generated revision-5 production can
+/// authorize a list. A hidden name, empty node or matching arity cannot.
+#[doc(hidden)]
+pub fn selected_vector<'tree>(
+    mut node: &'tree crate::pure_parser::ParsedNode,
+    descriptor: &crate::generated_schema::GeneratedLanguageDescriptorV2,
+    owner_name: &str,
+) -> Option<(
+    &'static str,
+    &'static str,
+    &'tree crate::pure_parser::ParsedNode,
+)> {
+    use crate::pure_parser::ParsedNode;
+    fn single_child(node: &ParsedNode) -> Option<&ParsedNode> {
+        let mut children = node.children.iter().filter(|child| !child.is_extra);
+        let first = children.next()?;
+        children.next().is_none().then_some(first)
+    }
+    let projection = descriptor.field_projection?;
+    let language = descriptor.language;
+    if projection.projection_revision != adze_tablegen::field_projection::VECTOR_PROJECTION_REVISION
+        || !std::ptr::eq(language, projection.language)
+        || !std::ptr::eq(language, descriptor.field_schema.language)
+    {
+        return None;
+    }
+    let symbols = descriptor.field_schema.public_symbols;
+    let public = |node: &ParsedNode| {
+        (node.language == Some(std::ptr::from_ref(language)))
+            .then(|| symbols.get(usize::from(node.symbol)).copied())
+            .flatten()
+    };
+    while node.kind() != owner_name {
+        if node.kind() != "source_file" && !node.kind().starts_with('_') {
+            return None;
+        }
+        node = single_child(node)?;
+    }
+    let owner = public(node)?;
+    let programs = projection.owners.iter().find(|p| p.owner == owner)?;
+    let selected = single_child(node)?;
+    let symbol = public(selected)?;
+    let label = selected.field_name()?;
+    let mut matches = programs.alternatives.iter().filter_map(|rule| {
+        let ([slot], [field]) = (rule.rhs, rule.fields) else {
+            return None;
+        };
+        let entry = field.repeat?.entry;
+        field.transparent?;
+        if field.name != label
+            || field.position != 0
+            || *slot != field.optional.map_or(entry, |o| o.helper)
+        {
+            return None;
+        }
+        let list = if symbol == entry {
+            selected
+        } else if symbol == field.optional?.helper {
+            // A direct GLR tree retains the optional around the entry.
+            // The selected document restores the entry for a present list.
+            if selected.children.iter().all(|n| n.is_extra) {
+                selected
+            } else {
+                let inner = single_child(selected)?;
+                (public(inner)? == entry).then_some(inner)?
+            }
+        } else {
+            return None;
+        };
+        Some((entry, field.name, list))
+    });
+    let (entry, name, list) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let column = symbols.iter().position(|&id| id == entry)?;
+    Some((
+        symbol_name(language, u16::try_from(column).ok()?)?,
+        name,
+        list,
+    ))
+}
+
 /// Materialize one flat-record subtree as generated pure-parser nodes.
 ///
 /// Children follow their parent in preorder, so reverse traversal can move
@@ -35,6 +119,50 @@ pub(super) fn flat_subtree_to_parsed_node(
             }
             children.push(child);
         }
+        if let Some(Some(selection)) = tree.vectors.get(&node_id) {
+            // Typed extraction consumes one slot per Rust field. Rebuild
+            // only that slot from the selected concrete elements, without
+            // replaying input or feeding separators into leaf transforms.
+            for group in selection.groups.iter().rev() {
+                let field = field_id_for_name(parsed_language, group.field)?;
+                let element = field_id_for_name(parsed_language, group.element)?;
+                let symbol = table_symbol_for_public_id(parsed_language, group.symbol);
+                let (is_named, is_extra) = symbol_flags(parsed_language, symbol);
+                if group.children.end > children.len() {
+                    return None;
+                }
+                let items = children
+                    .drain(group.children.clone())
+                    .filter(|child| child.field_id == Some(field))
+                    .map(|mut child| {
+                        child.field_id = Some(element);
+                        child
+                    })
+                    .collect();
+                let point = |p: DocumentPoint| crate::pure_parser::Point {
+                    row: p.row,
+                    column: p.column,
+                };
+                children.insert(
+                    group.children.start,
+                    crate::pure_parser::ParsedNode {
+                        symbol,
+                        children: items,
+                        start_byte: group.bytes.start,
+                        end_byte: group.bytes.end,
+                        start_point: point(group.points.start),
+                        end_point: point(group.points.end),
+                        is_named,
+                        is_extra,
+                        is_error: false,
+                        is_missing: false,
+                        field_id: Some(field),
+                        language: Some(parsed_language as *const _),
+                    },
+                );
+            }
+        }
+
         // The next unconsumed node is the following sibling of this
         // subtree or of an ancestor. Its preorder id bounds this subtree.
         let next = completed.last().map_or(end, |(id, _)| id.as_usize());

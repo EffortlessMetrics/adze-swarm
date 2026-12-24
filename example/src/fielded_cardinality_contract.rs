@@ -18,10 +18,8 @@
 //! - a field after a leading token/sequence (`pair.first` follows `"("`).
 //!
 //! `fielded_repeated_binding_contract` isolates one field bound twice in a
-//! single alternative -- mandatorily and optionally -- over two target kinds.
-//! That shape currently reproduces open defects in the generated path; the
-//! acceptance test carries it as an explicit red reproduction rather than a
-//! supported claim.
+//! single alternative. The mandatory number and optional word share their
+//! field name and keep distinct symbol identities.
 
 #[adze::grammar("fielded_cardinality_contract")]
 pub mod grammar {
@@ -125,5 +123,27 @@ pub mod repeated_binding {
 
         #[adze::leaf(text = ")")]
         pub _close: (),
+    }
+}
+
+/// Both alternatives can reduce an empty input. Nonempty input must select
+/// the corresponding list and conversion even with the same field name.
+#[adze::grammar("fielded_list_alternatives")]
+pub mod list_alternatives {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Root {
+        Words {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            words: Vec<String>,
+        },
+        Numbers {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            numbers: Vec<u8>,
+        },
     }
 }

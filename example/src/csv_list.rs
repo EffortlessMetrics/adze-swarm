@@ -22,6 +22,53 @@ pub mod grammar {
     }
 }
 
+/// The same identifier list can denote a header or a data record. The two
+/// distinct reductions keep the streaming regression about real ambiguity.
+/// The ordinary grammar above has a single production for its list.
+#[adze::grammar("ambiguous_csv_row")]
+pub mod streaming {
+    use adze::Spanned;
+
+    #[adze::language]
+    #[derive(Debug)]
+    pub enum Row {
+        Header(Header),
+        Record(Record),
+    }
+
+    #[derive(Debug)]
+    pub struct Header(pub CsvList);
+
+    #[derive(Debug)]
+    pub struct Record(pub CsvList);
+
+    #[derive(Debug)]
+    pub struct CsvList {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(
+            #[adze::leaf(text = ",")]
+            ()
+        )]
+        #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |v| v.to_string())]
+        pub items: Spanned<Vec<Spanned<String>>>,
+    }
+
+    #[adze::extra]
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
+    }
+}
+
+impl streaming::Row {
+    pub fn fields(&self) -> &streaming::CsvList {
+        match self {
+            Self::Header(header) => &header.0,
+            Self::Record(record) => &record.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

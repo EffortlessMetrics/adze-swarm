@@ -17,6 +17,12 @@ pub fn pattern_token_name(pattern: &str) -> String {
     format!("/{pattern}/")
 }
 
+/// Hidden diagnostic token name for a wrapped regex pattern rule.
+#[must_use]
+pub fn hidden_pattern_token_name(pattern: &str) -> String {
+    format!("_/{pattern}/")
+}
+
 /// Whether a variant explicitly requires its named intermediate rule.
 ///
 /// ADR 0003 retains wrappers for `no_inline` and precedence attributes. Tool

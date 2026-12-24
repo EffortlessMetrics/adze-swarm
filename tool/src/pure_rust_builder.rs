@@ -69,6 +69,7 @@ macro_rules! debug_file_writeln {
 }
 
 mod build_pipeline;
+mod vector_fields;
 
 /// Options for building a parser
 #[derive(Debug, Clone)]
@@ -359,9 +360,7 @@ fn build_crate_grammars(
     // module must not replace the working parser for the first one.
     let declarations = grammars
         .iter()
-        .map(|value| {
-            build_pipeline::BuildPipeline::new(grammar_from_value(value)?, options.clone())
-        })
+        .map(|value| build_pipeline::BuildPipeline::from_json(value, options.clone()))
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("checking grammars in {}", root_file.display()))?;
     declarations
@@ -374,7 +373,7 @@ fn build_crate_grammars(
 pub fn build_parser_from_json(grammar_json: String, options: BuildOptions) -> Result<BuildResult> {
     let grammar_value: Value =
         serde_json::from_str(&grammar_json).context("Failed to parse grammar JSON")?;
-    build_parser(grammar_from_value(&grammar_value)?, options)
+    build_pipeline::BuildPipeline::from_json(&grammar_value, options)?.run()
 }
 
 fn grammar_from_value(grammar_value: &Value) -> Result<Grammar> {
