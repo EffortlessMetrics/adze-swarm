@@ -21,6 +21,16 @@ fn opts(out_dir: &str, emit: bool, compress: bool) -> BuildOptions {
     }
 }
 
+#[path = "support/private_output.rs"]
+mod private_output;
+use private_output::{assert_artifacts, in_private_directory};
+
+fn absolute_opts(subdir: &str, emit: bool, compress: bool) -> BuildOptions {
+    let path = std::env::current_dir().unwrap().join(subdir);
+    assert!(path.is_absolute());
+    opts(path.to_str().unwrap(), emit, compress)
+}
+
 fn default_opts() -> BuildOptions {
     BuildOptions {
         out_dir: "target/test".to_string(),
@@ -94,31 +104,46 @@ fn test_default_opts_grammar_name_propagated() {
 }
 
 // ===========================================================================
-// 2–3. out_dir empty and "/tmp/test"
+// 2–3. out_dir empty and absolute
 // ===========================================================================
 
 #[test]
 fn test_out_dir_empty_succeeds() {
-    let r = build_parser(simple_grammar("bo_v8_od1"), opts("", false, true));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_od1"), opts("", false, true));
+        assert!(r.is_ok());
+        assert_artifacts("", "bo_v8_od1", false);
+    });
 }
 
 #[test]
 fn test_out_dir_empty_produces_code() {
-    let r = build_ok("bo_v8_od2", opts("", false, true));
-    assert!(!r.parser_code.is_empty());
+    in_private_directory(|| {
+        let r = build_ok("bo_v8_od2", opts("", false, true));
+        assert!(!r.parser_code.is_empty());
+        assert_artifacts("", "bo_v8_od2", false);
+    });
 }
 
 #[test]
 fn test_out_dir_tmp_test_succeeds() {
-    let r = build_parser(simple_grammar("bo_v8_od3"), opts("/tmp/test", false, true));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(
+            simple_grammar("bo_v8_od3"),
+            absolute_opts("test", false, true),
+        );
+        assert!(r.is_ok());
+        assert_artifacts("test", "bo_v8_od3", false);
+    });
 }
 
 #[test]
 fn test_out_dir_tmp_test_produces_code() {
-    let r = build_ok("bo_v8_od4", opts("/tmp/test", false, true));
-    assert!(!r.parser_code.is_empty());
+    in_private_directory(|| {
+        let r = build_ok("bo_v8_od4", absolute_opts("test", false, true));
+        assert!(!r.parser_code.is_empty());
+        assert_artifacts("test", "bo_v8_od4", false);
+    });
 }
 
 // ===========================================================================
@@ -198,8 +223,11 @@ fn test_all_true_succeeds() {
 
 #[test]
 fn test_all_false_succeeds() {
-    let r = build_parser(simple_grammar("bo_v8_af1"), opts("", false, false));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_af1"), opts("", false, false));
+        assert!(r.is_ok());
+        assert_artifacts("", "bo_v8_af1", false);
+    });
 }
 
 #[test]
@@ -210,8 +238,11 @@ fn test_all_true_parser_code_nonempty() {
 
 #[test]
 fn test_all_false_parser_code_nonempty() {
-    let r = build_ok("bo_v8_af2", opts("", false, false));
-    assert!(!r.parser_code.is_empty());
+    in_private_directory(|| {
+        let r = build_ok("bo_v8_af2", opts("", false, false));
+        assert!(!r.parser_code.is_empty());
+        assert_artifacts("", "bo_v8_af2", false);
+    });
 }
 
 // ===========================================================================
@@ -291,10 +322,14 @@ fn test_out_dir_does_not_affect_node_types() {
 
 #[test]
 fn test_out_dir_does_not_affect_stats() {
-    let r1 = build_ok("bo_v8_od7", opts("/tmp/a", false, false));
-    let r2 = build_ok("bo_v8_od7", opts("/tmp/b", false, false));
-    assert_eq!(r1.build_stats.state_count, r2.build_stats.state_count);
-    assert_eq!(r1.build_stats.symbol_count, r2.build_stats.symbol_count);
+    in_private_directory(|| {
+        let r1 = build_ok("bo_v8_od7", absolute_opts("a", false, false));
+        let r2 = build_ok("bo_v8_od7", absolute_opts("b", false, false));
+        assert_eq!(r1.build_stats.state_count, r2.build_stats.state_count);
+        assert_eq!(r1.build_stats.symbol_count, r2.build_stats.symbol_count);
+        assert_artifacts("a", "bo_v8_od7", false);
+        assert_artifacts("b", "bo_v8_od7", false);
+    });
 }
 
 // ===========================================================================
@@ -465,35 +500,47 @@ fn test_stats_conflict_cells_same_grammar_both_modes() {
 
 #[test]
 fn test_out_dir_dot_succeeds() {
-    let r = build_parser(simple_grammar("bo_v8_vp1"), opts(".", false, true));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_vp1"), opts(".", false, true));
+        assert!(r.is_ok());
+        assert_artifacts(".", "bo_v8_vp1", false);
+    });
 }
 
 #[test]
 fn test_out_dir_relative_succeeds() {
-    let r = build_parser(
-        simple_grammar("bo_v8_vp2"),
-        opts("relative/path", false, true),
-    );
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(
+            simple_grammar("bo_v8_vp2"),
+            opts("relative/path", false, true),
+        );
+        assert!(r.is_ok());
+        assert_artifacts("relative/path", "bo_v8_vp2", false);
+    });
 }
 
 #[test]
 fn test_out_dir_absolute_succeeds() {
-    let r = build_parser(
-        simple_grammar("bo_v8_vp3"),
-        opts("/tmp/bo_v8_abs_test", false, true),
-    );
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(
+            simple_grammar("bo_v8_vp3"),
+            absolute_opts("bo_v8_abs_test", false, true),
+        );
+        assert!(r.is_ok());
+        assert_artifacts("bo_v8_abs_test", "bo_v8_vp3", false);
+    });
 }
 
 #[test]
 fn test_out_dir_with_spaces_succeeds() {
-    let r = build_parser(
-        simple_grammar("bo_v8_vp4"),
-        opts("path with spaces/dir", false, true),
-    );
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(
+            simple_grammar("bo_v8_vp4"),
+            opts("path with spaces/dir", false, true),
+        );
+        assert!(r.is_ok());
+        assert_artifacts("path with spaces/dir", "bo_v8_vp4", false);
+    });
 }
 
 // ===========================================================================
@@ -532,18 +579,25 @@ fn test_out_dir_double_trailing_slash_succeeds() {
 
 #[test]
 fn test_out_dir_deeply_nested_succeeds() {
-    let r = build_parser(
-        simple_grammar("bo_v8_np1"),
-        opts("a/b/c/d/e/f/g", false, true),
-    );
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(
+            simple_grammar("bo_v8_np1"),
+            opts("a/b/c/d/e/f/g", false, true),
+        );
+        assert!(r.is_ok());
+        assert_artifacts("a/b/c/d/e/f/g", "bo_v8_np1", false);
+    });
 }
 
 #[test]
 fn test_out_dir_nested_same_code_as_flat() {
-    let r1 = build_ok("bo_v8_np2", opts("flat", false, true));
-    let r2 = build_ok("bo_v8_np2", opts("a/b/c/d", false, true));
-    assert_eq!(r1.parser_code, r2.parser_code);
+    in_private_directory(|| {
+        let r1 = build_ok("bo_v8_np2", opts("flat", false, true));
+        let r2 = build_ok("bo_v8_np2", opts("a/b/c/d", false, true));
+        assert_eq!(r1.parser_code, r2.parser_code);
+        assert_artifacts("flat", "bo_v8_np2", false);
+        assert_artifacts("a/b/c/d", "bo_v8_np2", false);
+    });
 }
 
 // ===========================================================================
@@ -689,50 +743,74 @@ fn test_parser_path_contains_grammar_name() {
 
 #[test]
 fn test_combo_emit_true_compress_true_out_empty() {
-    let r = build_parser(simple_grammar("bo_v8_cm1"), opts("", true, true));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm1"), opts("", true, true));
+        assert!(r.is_ok());
+        assert_artifacts("", "bo_v8_cm1", true);
+    });
 }
 
 #[test]
 fn test_combo_emit_true_compress_false_out_empty() {
-    let r = build_parser(simple_grammar("bo_v8_cm2"), opts("", true, false));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm2"), opts("", true, false));
+        assert!(r.is_ok());
+        assert_artifacts("", "bo_v8_cm2", true);
+    });
 }
 
 #[test]
 fn test_combo_emit_false_compress_true_out_empty() {
-    let r = build_parser(simple_grammar("bo_v8_cm3"), opts("", false, true));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm3"), opts("", false, true));
+        assert!(r.is_ok());
+        assert_artifacts("", "bo_v8_cm3", false);
+    });
 }
 
 #[test]
 fn test_combo_emit_false_compress_false_out_empty() {
-    let r = build_parser(simple_grammar("bo_v8_cm4"), opts("", false, false));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm4"), opts("", false, false));
+        assert!(r.is_ok());
+        assert_artifacts("", "bo_v8_cm4", false);
+    });
 }
 
 #[test]
 fn test_combo_emit_true_compress_true_out_nested() {
-    let r = build_parser(simple_grammar("bo_v8_cm5"), opts("a/b/c", true, true));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm5"), opts("a/b/c", true, true));
+        assert!(r.is_ok());
+        assert_artifacts("a/b/c", "bo_v8_cm5", true);
+    });
 }
 
 #[test]
 fn test_combo_emit_true_compress_false_out_nested() {
-    let r = build_parser(simple_grammar("bo_v8_cm6"), opts("a/b/c", true, false));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm6"), opts("a/b/c", true, false));
+        assert!(r.is_ok());
+        assert_artifacts("a/b/c", "bo_v8_cm6", true);
+    });
 }
 
 #[test]
 fn test_combo_emit_false_compress_true_out_nested() {
-    let r = build_parser(simple_grammar("bo_v8_cm7"), opts("a/b/c", false, true));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm7"), opts("a/b/c", false, true));
+        assert!(r.is_ok());
+        assert_artifacts("a/b/c", "bo_v8_cm7", false);
+    });
 }
 
 #[test]
 fn test_combo_emit_false_compress_false_out_nested() {
-    let r = build_parser(simple_grammar("bo_v8_cm8"), opts("a/b/c", false, false));
-    assert!(r.is_ok());
+    in_private_directory(|| {
+        let r = build_parser(simple_grammar("bo_v8_cm8"), opts("a/b/c", false, false));
+        assert!(r.is_ok());
+        assert_artifacts("a/b/c", "bo_v8_cm8", false);
+    });
 }
 
 // ===========================================================================

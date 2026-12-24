@@ -9,6 +9,10 @@ use adze_tool::pure_rust_builder::{BuildOptions, build_parser};
 use std::path::Path;
 use tempfile::TempDir;
 
+#[path = "support/private_output.rs"]
+mod private_output;
+use private_output::{assert_artifacts, in_private_directory};
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -567,15 +571,18 @@ fn outdir_absolute_builds_ok() {
 
 #[test]
 fn outdir_dot_builds_ok() {
-    let result = build_parser(
-        make_grammar("ov8_od03"),
-        BuildOptions {
-            out_dir: ".".to_string(),
-            emit_artifacts: false,
-            compress_tables: true,
-        },
-    );
-    assert!(result.is_ok(), "dot out_dir failed: {result:?}");
+    in_private_directory(|| {
+        let result = build_parser(
+            make_grammar("ov8_od03"),
+            BuildOptions {
+                out_dir: ".".to_string(),
+                emit_artifacts: false,
+                compress_tables: true,
+            },
+        );
+        assert!(result.is_ok(), "dot out_dir failed: {result:?}");
+        assert_artifacts(".", "ov8_od03", false);
+    });
 }
 
 #[test]
