@@ -168,9 +168,29 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
         assert_eq!(failure.point_range.start, failure.point_range.end);
         assert_eq!(failure.point_range.start.row, row);
         assert_eq!(failure.point_range.start.column, column);
+        let rendered = format!(
+            "GLR active stack limit (1024) exceeded at {}:{} (bytes {byte}..{byte})",
+            row + 1,
+            column + 1
+        );
+        assert_eq!(failure.to_string(), rendered);
+        let excerpt = failure.display_with_source(&source).to_string();
+        assert_eq!(excerpt.lines().next(), Some(rendered.as_str()));
+        assert_eq!(excerpt.matches("bytes ").count(), 1);
         assert_eq!(
             failure.message,
             format!("GLR active stack limit (1024) exceeded at bytes {byte}..{byte}")
+        );
+        let mut custom = failure.clone();
+        custom.message.push_str(" in a user note");
+        assert_eq!(
+            custom.to_string(),
+            format!(
+                "{} at {}:{} (bytes {byte}..{byte})",
+                custom.message,
+                row + 1,
+                column + 1
+            )
         );
         #[cfg(feature = "serialization")]
         {
@@ -199,6 +219,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
                 ParseErrorReason::GlrStackLimit { limit: 1024 }
             ));
             assert_eq!(result[0].byte_span(), failure.byte_span());
+            assert_eq!(result[0].display_with_source(&source).to_string(), excerpt);
             assert_eq!(result[0].to_string(), failure.message);
             assert!(result[0].expected.is_empty());
         }

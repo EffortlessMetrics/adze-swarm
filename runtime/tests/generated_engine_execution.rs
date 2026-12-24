@@ -304,6 +304,57 @@ fn test_conflicted_missing_mode_table_rejects_before_execution() {
 
 #[cfg(feature = "glr")]
 #[test]
+fn test_external_masks_cannot_authorize_guessed_generated_modes() {
+    use adze::glr_streaming_runtime::{
+        prepare_streaming_parse_table,
+        should_route_conflict_table_through_streaming_driver as routable,
+    };
+    use adze_python::grammar as py;
+    let source = "x = 1 + 2\nπ=3.14\n";
+    let original = py::START_IDENTITY.decode_for(py::language()).unwrap();
+    assert!(routable(py::language(), &original));
+    let valid = exactly(&CONFLICTED, || py::parse_document(source)).unwrap();
+    assert_eq!(valid.outcome(), ParseOutcome::Complete);
+    let mut raw = *py::language();
+    raw.lex_modes = std::ptr::null();
+    let language = Box::leak(Box::new(raw));
+    let mut identity = py::START_IDENTITY;
+    identity.language = language;
+    let table = identity.decode_for(language).unwrap();
+    let prepared = prepare_streaming_parse_table(language, table.clone());
+    assert!(
+        prepared
+            .lex_modes
+            .iter()
+            .any(|mode| mode.external_lex_state != 0)
+    );
+    assert!(
+        prepared
+            .lex_modes
+            .iter()
+            .zip(&original.lex_modes)
+            .any(|(a, b)| a.lex_state != b.lex_state)
+    );
+    assert!(!routable(language, &table));
+    let events = [Event::Selected(EngineDispatch::UnsupportedConflictedTable)];
+    let typed = exactly(&events, || {
+        parse_with_identity::<Hint<false>>(source, language, Some(&identity))
+    });
+    let document = exactly(&events, || {
+        parse_document_with_identity(source, language, Some(&identity), "python")
+    });
+    for errors in [typed.unwrap_err(), document.unwrap_err()] {
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::UnsupportedConflictedTable
+        ));
+        assert_eq!(errors[0].byte_span(), 0..0);
+    }
+}
+
+#[cfg(feature = "glr")]
+#[test]
 fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
     let mut raw = *rr::language();
     raw.lex_fn = None;

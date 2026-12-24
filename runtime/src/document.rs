@@ -1860,11 +1860,28 @@ impl ParseDiagnostic {
             expected: self.expected.clone(),
         }
     }
+
+    // Keep the complete native message in JSON, but print the location
+    // once. Only an exact native rendering at this checkpoint qualifies.
+    // Typed extraction uses the retained driver fact, never this test.
+    fn display_error(&self) -> Option<crate::errors::ParseError> {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
+            let refusal = crate::errors::ParseError::glr_stack_limit(
+                self.start_byte,
+                adze_glr_core::Driver::MAX_ACTIVE_STACKS,
+            );
+            if self.message == refusal.to_string() {
+                return Some(refusal);
+            }
+        }
+        self.native_error()
+    }
 }
 
 impl std::fmt::Display for ParseDiagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(error) = self.native_error() {
+        if let Some(error) = self.display_error() {
             error.write_summary(f)?;
         } else {
             f.write_str(&self.message)?;

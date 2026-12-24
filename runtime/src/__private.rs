@@ -99,12 +99,13 @@ pub fn engine_dispatch_for_table(
 ) -> EngineDispatch {
     let has_conflicts = parse_table_has_conflicts(parse_table);
     #[cfg(feature = "glr")]
-    let streaming_routable = has_conflicts
-        && language.lex_fn.is_some()
-        && crate::glr_streaming_runtime::should_route_conflict_table_through_streaming_driver(
-            language,
-            parse_table,
-        );
+    // A generated lexer uses the producer's mode numbers. The raw
+    // preparation helper can reconstruct external masks, but that does
+    // not authorize guessed internal modes for checked execution.
+    let streaming_routable = crate::glr_streaming_runtime::language_lex_modes_match_state_count(
+        language,
+        parse_table.state_count,
+    );
     #[cfg(not(feature = "glr"))]
     let streaming_routable = false;
     let dispatch = engine_dispatch_policy(

@@ -32,7 +32,9 @@ For generated pure-Rust calls with valid language identity
   When the language supplies one mode per parser state, streaming
   preparation preserves the internal mode and external scanner mask
   together. Reconstructing the mode numbers from decoded actions can
-  make a parser reject an operator that it lists as expected.
+  make a parser reject an operator that it lists as expected. Raw table
+  preparation can still reconstruct scanner masks. A reconstructed mask
+  alone cannot authorize checked execution without the emitted modes.
 - Streaming failures project the GLR driver's own structured
   `GlrUnexpectedToken` facts (found/expected symbol names, bounded
   spans) through `glr_error_to_parse_errors`. No LR observer reparse

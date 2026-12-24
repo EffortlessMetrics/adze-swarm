@@ -74,75 +74,15 @@ pub struct StreamingGlrParseResult {
     pub ambiguities: Option<AmbiguitySummary>,
 }
 
-/// Returns whether a conflicted table should execute through the streaming driver now.
+/// Return whether generated dispatch can use the streaming driver.
+/// Reconstructing scanner masks alone cannot recover the producer's
+/// internal lexer mode numbers.
 pub fn should_route_conflict_table_through_streaming_driver(
     language: &'static TSLanguage,
     parse_table: &ParseTable,
 ) -> bool {
-    if language.lex_fn.is_none() {
-        return false;
-    }
-
-    let prepared = prepare_streaming_parse_table(language, parse_table.clone());
-    if prepared
-        .lex_modes
-        .iter()
-        .any(|mode| mode.external_lex_state != 0)
-    {
-        return true;
-    }
-
-    let grammar = &parse_table.grammar;
-
-    // Stack-aware contract (#857): meaningful newline and per-state lex modes cannot
-    // use the fixed bridge's hard-coded ASCII whitespace skip or state-0 pretokenization.
-    if grammar_requires_stack_aware_streaming_lex_contract(grammar)
-        && parse_table_has_conflicts(&prepared)
-    {
-        return true;
-    }
-
-    // Gate A (#892): conflicted generated grammars with generated lex ABI preparation
-    // and green `glr_route_gate_equivalence` contract.
-    if !grammar_requires_stack_aware_streaming_lex_contract(grammar)
-        && parse_table_has_conflicts(&prepared)
-        && prepared_lex_modes_match_generated_language_abi(language, &prepared)
-    {
-        return true;
-    }
-
-    false
-}
-
-fn prepared_lex_modes_match_generated_language_abi(
-    language: &TSLanguage,
-    prepared: &ParseTable,
-) -> bool {
-    if language.lex_modes.is_null() {
-        return false;
-    }
-
-    if fixed_mode_bridge_uses_only_state_zero_lex_mode(language) {
-        let base = unsafe { *language.lex_modes };
-        return prepared.lex_modes.iter().all(|mode| {
-            mode.lex_state == base.lex_state && mode.external_lex_state == base.external_lex_state
-        });
-    }
-
-    language.state_count as usize == prepared.lex_modes.len()
-        && prepared.lex_modes.iter().enumerate().all(|(state, mode)| {
-            // SAFETY: `state < language.state_count` and lex_modes has one entry per state.
-            let abi = unsafe { *language.lex_modes.add(state) };
-            mode.lex_state == abi.lex_state && mode.external_lex_state == abi.external_lex_state
-        })
-}
-
-fn parse_table_has_conflicts(parse_table: &ParseTable) -> bool {
-    use adze_glr_core::conflict_inspection::state_has_conflicts;
-    use adze_ir::StateId;
-
-    (0..parse_table.state_count)
-        .any(|state| state_has_conflicts(parse_table, StateId(state as u16)))
+    crate::__private::engine_dispatch_for_table(language, parse_table)
+        == crate::__private::EngineDispatch::StreamingGlr
 }
 
 /// Prepare a conflicted parse table for stack-aware streaming execution.
@@ -205,7 +145,10 @@ fn generated_language_base_lex_mode(language: &TSLanguage) -> LexMode {
     }
 }
 
-fn language_lex_modes_match_state_count(language: &TSLanguage, state_count: usize) -> bool {
+pub(crate) fn language_lex_modes_match_state_count(
+    language: &TSLanguage,
+    state_count: usize,
+) -> bool {
     !language.lex_modes.is_null()
         && language.state_count > 0
         && language.state_count as usize == state_count

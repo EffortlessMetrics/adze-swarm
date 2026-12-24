@@ -166,9 +166,10 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > mode fails initialization. Both generated calls return `Err` at `0..0`.
 > The previous document path presented this as an input error covering
 > the entire source. See [engine ownership](../reference/parser-engine-ownership.md).
-> The driver keeps its existing `GlrError` variants. Its additive
+> The driver keeps its existing `GlrError` variants. It exposes its
+> bound as `Driver::MAX_ACTIVE_STACKS`. The new
 > `active_stack_limit_failure()` query returns the byte and bound for
-> the latest attempt and clears on the next attempt.
+> the latest attempt. The next attempt clears this record.
 
 > **0.10.0 scoped addition (#1211):** The existing non-exhaustive
 > `errors::ParseErrorReason` gains `ParserWorkLimit(errors::ParserWorkLimit)`.
