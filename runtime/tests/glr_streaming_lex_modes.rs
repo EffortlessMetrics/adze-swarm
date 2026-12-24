@@ -11,14 +11,15 @@ use adze::glr_streaming_lex_contract::{
     distinct_internal_lex_states, external_scanner_mask_union_covers_active_stacks,
     required_lex_modes_for_active_stacks, tokenize_with_fixed_mode_bridge,
 };
-use adze::glr_streaming_runtime::{TrueGlrParseRoute, last_true_glr_parse_route};
+use adze::glr_streaming_runtime::{
+    TrueGlrParseRoute, last_true_glr_parse_route, prepare_streaming_parse_table,
+};
 use adze::pure_parser::TSLanguage;
 use adze_example::ambiguous_expr::grammar as ambiguous_expr_grammar;
 use adze_example::external_word_example::grammar as external_word_grammar;
 use adze_example::streaming_lex_modes::grammar as streaming_lex_modes_grammar;
 use adze_glr_core::conflict_inspection::cell_has_conflict;
-use adze_glr_core::ts_lexer::NextToken;
-use adze_glr_core::{Action, Driver, LexMode, build_lex_modes_from_usable_lookahead};
+use adze_glr_core::{Action, Driver, build_lex_modes_from_usable_lookahead};
 use adze_ir::StateId;
 use core::ffi::c_void;
 
@@ -27,10 +28,8 @@ fn streaming_lex_modes_language() -> &'static TSLanguage {
 }
 
 fn streaming_lex_modes_contract_table() -> adze_glr_core::ParseTable {
-    let mut table = decode_parse_table(streaming_lex_modes_language());
-    table.lex_modes =
-        build_lex_modes_from_usable_lookahead(&table.action_table, &table.external_scanner_states);
-    table
+    let language = streaming_lex_modes_language();
+    prepare_streaming_parse_table(language, decode_parse_table(language))
 }
 
 fn contains_shift_reduce(cell: &[Action]) -> bool {
@@ -244,18 +243,17 @@ fn streaming_lex_modes_extras_are_grammar_defined_not_hard_coded_ascii() {
 #[test]
 fn streaming_lex_modes_external_scanner_mask_union_contract() {
     let language = external_word_grammar::language();
-    let mut table = decode_parse_table(language);
-    table.lex_modes =
-        build_lex_modes_from_usable_lookahead(&table.action_table, &table.external_scanner_states);
+    let table = prepare_streaming_parse_table(language, decode_parse_table(language));
 
     let active_states = (0..table.state_count)
         .map(|state| StateId(state as u16))
         .filter(|state| table.lex_mode(*state).external_lex_state != 0)
         .collect::<Vec<_>>();
 
-    if active_states.is_empty() {
-        return;
-    }
+    assert!(
+        !active_states.is_empty(),
+        "fixture must exercise at least one active external mask"
+    );
 
     assert!(
         external_scanner_mask_union_covers_active_stacks(&table, &active_states),
@@ -272,20 +270,18 @@ fn streaming_lex_modes_streaming_driver_contract_smoke_uses_contract_table() {
     );
 
     let mut driver = Driver::new(&table);
-    let lexer = |_input: &str, pos: usize, _mode: LexMode| -> Option<NextToken> {
-        if pos == 0 {
-            Some(NextToken {
-                kind: 1,
-                start: 0,
-                end: 1,
-            })
-        } else {
-            None
-        }
-    };
-
-    let result = driver.parse_streaming("1", lexer, None::<fn(&str, usize, &[bool], _) -> _>);
-    assert!(result.is_ok() || result.is_err());
+    let (lexer, failure) = make_generated_internal_streaming_lexer(streaming_lex_modes_language());
+    let source = "1 + 2\n";
+    let forest = driver
+        .parse_streaming(source, lexer, None::<fn(&str, usize, &[bool], _) -> _>)
+        .expect("generated lexer and driver must consume the complete line");
+    assert_eq!(failure.get(), None);
+    let view = forest.view();
+    assert!(!view.roots().is_empty());
+    for &root in view.roots() {
+        let span = view.span(root);
+        assert_eq!(span.start..span.end, 0..source.len() as u32);
+    }
 }
 
 #[test]

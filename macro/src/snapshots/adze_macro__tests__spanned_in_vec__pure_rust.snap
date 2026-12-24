@@ -49,7 +49,10 @@ mod grammar {
                 };
                 {
                     let (mut __adze_cursor, mut __adze_at) =
-                        ::adze::__private::extraction::fields(node);
+                        ::adze::__private::extraction::fields_with_descriptor(
+                            node,
+                            &LANGUAGE_DESCRIPTOR_V2,
+                        );
                     let cursor = &mut __adze_cursor;
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(NumberList {
@@ -115,7 +118,10 @@ mod grammar {
                 };
                 {
                     let (mut __adze_cursor, mut __adze_at) =
-                        ::adze::__private::extraction::fields(node);
+                        ::adze::__private::extraction::fields_with_descriptor(
+                            node,
+                            &LANGUAGE_DESCRIPTOR_V2,
+                        );
                     let cursor = &mut __adze_cursor;
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Number {
@@ -179,7 +185,10 @@ mod grammar {
                 };
                 {
                     let (mut __adze_cursor, mut __adze_at) =
-                        ::adze::__private::extraction::fields(node);
+                        ::adze::__private::extraction::fields_with_descriptor(
+                            node,
+                            &LANGUAGE_DESCRIPTOR_V2,
+                        );
                     let cursor = &mut __adze_cursor;
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Whitespace {

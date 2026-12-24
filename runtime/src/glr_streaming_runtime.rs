@@ -155,47 +155,30 @@ pub fn prepare_streaming_parse_table(
     parse_table
 }
 
-/// Use generated ABI modes where applicable and canonical usable-lookahead
-/// signatures for the existing mode-reconstruction paths.
+/// Generated lexer mode IDs name arms in the emitted lexer. Rebuilding them
+/// from decoded actions can renumber those arms, even if the same external
+/// scanner masks survive. Reconstruct only without a matching ABI mode table.
 fn populate_streaming_parse_table_lex_modes(
     language: &'static TSLanguage,
     parse_table: &mut ParseTable,
 ) {
-    let grammar = &parse_table.grammar;
+    if language_lex_modes_match_state_count(language, parse_table.state_count) {
+        parse_table.lex_modes = lex_modes_from_generated_language(language);
+        return;
+    }
+
     let has_external_scanner = parse_table
         .external_scanner_states
         .iter()
         .any(|states| states.iter().any(|active| *active));
 
-    if grammar_requires_stack_aware_streaming_lex_contract(grammar) {
-        if language_lex_modes_match_state_count(language, parse_table.state_count) {
-            parse_table.lex_modes = lex_modes_from_generated_language(language);
-        } else {
-            parse_table.lex_modes = build_lex_modes_from_usable_lookahead(
-                &parse_table.action_table,
-                &parse_table.external_scanner_states,
-            );
-        }
-        return;
-    }
-
-    if has_external_scanner {
-        parse_table.lex_modes = build_lex_modes_from_usable_lookahead(
-            &parse_table.action_table,
-            &parse_table.external_scanner_states,
-        );
-        return;
-    }
-
-    if fixed_mode_bridge_uses_only_state_zero_lex_mode(language) {
+    if !has_external_scanner
+        && !grammar_requires_stack_aware_streaming_lex_contract(&parse_table.grammar)
+        && fixed_mode_bridge_uses_only_state_zero_lex_mode(language)
+    {
         let base_mode = generated_language_base_lex_mode(language);
         let state_count = parse_table.state_count;
         parse_table.lex_modes = vec![base_mode; state_count];
-        return;
-    }
-
-    if language_lex_modes_match_state_count(language, parse_table.state_count) {
-        parse_table.lex_modes = lex_modes_from_generated_language(language);
         return;
     }
 

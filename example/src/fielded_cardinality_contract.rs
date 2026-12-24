@@ -104,6 +104,81 @@ pub mod grammar {
     }
 }
 
+/// Both reductions accept a row, so a streaming constructor sees retained
+/// carriers. The two decimal labels deliberately differ in their relation
+/// to the declaration order. Neither label is a tuple index.
+#[adze::grammar("fielded_numeric_labels")]
+pub mod numeric_labels {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Row {
+        Header(Header),
+        Record(Record),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Header(pub Content);
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Record(pub Content);
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Content {
+        #[adze::leaf(text = "[")]
+        pub open: (),
+        #[adze::field("0")]
+        #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| s.parse::<u8>())]
+        pub count: Option<u8>,
+        #[adze::field("2")]
+        pub tag: Option<Tag>,
+        #[adze::leaf(text = "]")]
+        pub close: (),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Tag {
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        pub name: String,
+    }
+}
+
+/// A retained carrier surrounds each list. Converting either carrier as
+/// one element can join distinct words and enlarge numeric error spans.
+#[adze::grammar("fielded_streaming_lists")]
+pub mod streaming_lists {
+    use adze::Spanned;
+
+    #[adze::language]
+    #[derive(Debug)]
+    pub enum Row {
+        Header(Header),
+        Record(Record),
+    }
+
+    #[derive(Debug)]
+    pub struct Header(pub Content);
+
+    #[derive(Debug)]
+    pub struct Record(pub Content);
+
+    #[derive(Debug)]
+    pub struct Content {
+        #[adze::leaf(text = "[")]
+        pub open: (),
+        #[adze::field("item")]
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
+        pub words: Spanned<Vec<Spanned<String>>>,
+        #[adze::leaf(text = ":")]
+        pub colon: (),
+        #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
+        pub numbers: Spanned<Vec<Spanned<u8>>>,
+        #[adze::leaf(text = "]")]
+        pub close: (),
+    }
+}
+
 /// One field bound twice in one alternative: mandatory number, optional word.
 #[adze::grammar("fielded_repeated_binding_contract")]
 pub mod repeated_binding {

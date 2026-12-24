@@ -63,7 +63,10 @@ mod grammar {
                 if __adze_kind == "Expr_Neg" {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
-                            ::adze::__private::extraction::fields(node);
+                            ::adze::__private::extraction::fields_with_descriptor(
+                                node,
+                                &LANGUAGE_DESCRIPTOR_V2,
+                            );
                         let cursor = &mut __adze_cursor;
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok(Expr::Neg {
@@ -93,7 +96,10 @@ mod grammar {
                 if __adze_kind == stringify!(Expr) && child_count == 2usize {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
-                            ::adze::__private::extraction::fields(node);
+                            ::adze::__private::extraction::fields_with_descriptor(
+                                node,
+                                &LANGUAGE_DESCRIPTOR_V2,
+                            );
                         let cursor = &mut __adze_cursor;
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok(Expr::Neg {

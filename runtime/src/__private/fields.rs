@@ -1,6 +1,92 @@
 //! Field selection for generated pure-Rust constructors.
 use super::{Extract, ParsedNode, TreeCursor};
 
+/// LR elides a present unary carrier. A streaming tree can retain it with
+/// the field on the inner edge for an optional, or on the outer edge
+/// around a vector entry. Distinguish a selected empty slot (Some(None))
+/// from a node without a corresponding producer declaration (None).
+fn retained_optional<'tree>(
+    cursor: &TreeCursor<'tree>,
+    name: &str,
+    vector: bool,
+) -> Option<Option<&'tree ParsedNode>> {
+    use crate::generated_schema::GeneratedVector;
+    use adze_tablegen::field_projection::VECTOR_PROJECTION_REVISION;
+
+    let descriptor = cursor.descriptor?;
+    let projection = descriptor.field_projection?;
+    let wrapper = cursor.node();
+    let mut children = wrapper.children.iter().filter(|child| !child.is_extra);
+    let value = children.next();
+    if children.next().is_some() {
+        return None;
+    }
+    // A fielded vector carrier has one unfielded entry. An empty carrier
+    // is already a valid empty list and keeps its original source span.
+    if vector
+        && (projection.projection_revision != VECTOR_PROJECTION_REVISION
+            || value?.field_id.is_some())
+    {
+        return None;
+    }
+    let schema = &descriptor.field_schema;
+    if schema.format_version != crate::generated_schema::FIELD_SCHEMA_FORMAT_VERSION
+        || schema.schema_revision != adze_tablegen::field_schema::FIELD_SCHEMA_REVISION
+        || projection.format_version != 1
+        || !(1..=VECTOR_PROJECTION_REVISION).contains(&projection.projection_revision)
+        || projection.schema_revision != schema.schema_revision
+        || !std::ptr::eq(descriptor.language, schema.language)
+        || !std::ptr::eq(descriptor.language, projection.language)
+    {
+        return None;
+    }
+    let identity = |node: &ParsedNode| {
+        if node.language != Some(std::ptr::from_ref(descriptor.language))
+            || node.is_error
+            || node.is_missing
+        {
+            return None;
+        }
+        schema.public_symbols.get(usize::from(node.symbol)).copied()
+    };
+    let owner = identity(cursor.node)?;
+    let slot = cursor.semantic_index;
+    let helper = identity(wrapper)?;
+    let program = |id| projection.owners.iter().find(|p| p.owner == id);
+    let mut fields = program(owner)?
+        .alternatives
+        .iter()
+        .filter(|rule| rule.rhs.get(slot) == Some(&helper))
+        .flat_map(|rule| rule.fields)
+        .filter(|field| {
+            field.position == slot
+                && field.name == name
+                && field.optional.is_some_and(|optional| {
+                    optional.helper == helper
+                        && optional.present_alternative != optional.empty_alternative
+                })
+        });
+    let selected = fields.next()?;
+    let target = if vector {
+        GeneratedVector::checked_with(owner, selected, program)?
+            .repeat
+            .entry
+    } else {
+        if selected.repeat.is_some() || selected.transparent.is_some() {
+            return None;
+        }
+        selected.target
+    };
+    if fields.next().is_some() || helper == target {
+        return None;
+    }
+    let Some(value) = value else {
+        return (wrapper.start_byte == wrapper.end_byte).then_some(None);
+    };
+    (identity(value)? == target && (vector || value.field_name() == Some(name)))
+        .then_some(Some(value))
+}
+
 /// Fallible counterpart of [`extract_struct_or_variant`]: conversion
 /// failures from `try_transform` leaves propagate as structured errors.
 pub fn extract_struct_or_variant_try<T>(
@@ -34,7 +120,13 @@ pub(super) fn extract_field_with<'tree, T, E>(
         return convert(Some(node), *last_idx);
     }
 
-    let slot = field_name.parse::<usize>().ok();
+    // Generated named constructors bind their descriptor. A decimal label
+    // in that grammar is still a name, even if it matches a sibling index.
+    let slot = if cursor.descriptor.is_none() {
+        field_name.parse::<usize>().ok()
+    } else {
+        None
+    };
     loop {
         let node = cursor.node();
         if !node.is_extra {
@@ -44,10 +136,19 @@ pub(super) fn extract_field_with<'tree, T, E>(
             } else {
                 cursor.field_name()
             };
-            if positional || name == Some(field_name) {
+            let retained = if name == Some(field_name) {
+                retained_optional(cursor, field_name, true)
+            } else if optional_slot && slot.is_none() && name.is_none() {
+                retained_optional(cursor, field_name, false)
+            } else {
+                None
+            };
+            if positional || name == Some(field_name) || retained.is_some() {
                 // CHOICE(BLANK, FIELD(...)) leaves an unfielded BLANK in
                 // the absent position. It consumes a slot, never a value.
-                let value = if positional
+                let value = if let Some(selected) = retained {
+                    convert(selected, node.start_byte)?
+                } else if positional
                     && optional_slot
                     && node.field_id.is_none()
                     && crate::is_blank_occurrence(node)

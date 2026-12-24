@@ -28,6 +28,11 @@ Rules:
 - The selected engine's result, recovery document, or error is
   returned as-is. No public path silently retries another engine after
   a selected-engine failure (#897).
+- A generated lexer assigns a specific meaning to each mode number.
+  When the language supplies one mode per parser state, streaming
+  preparation preserves the internal mode and external scanner mask
+  together. Reconstructing the mode numbers from decoded actions can
+  make a parser reject an operator that it lists as expected.
 - Streaming failures project the GLR driver's own structured
   `GlrUnexpectedToken` facts (found/expected symbol names, bounded
   spans) through `glr_error_to_parse_errors`. No LR observer reparse
@@ -124,7 +129,14 @@ must not be used as a successful parsing benchmark.
 
 ## Proof
 
+The `generated_streaming_modes` cases use the advisory Python grammar to
+exercise a genuinely conflicted generated parser with external token
+declarations. They check both typed paths, the selected tree, optional
+punctuation, exact invalid suffix bytes and reuse after failure. They do
+not qualify a Python implementation or an indentation scanner.
+
 ```bash
+cargo test --locked -p adze --no-default-features --features pure-rust,glr --test generated_streaming_modes
 cargo test --locked -p adze --no-default-features --features pure-rust --test generated_lr_work_budget -- --nocapture
 cargo test --locked -p adze --no-default-features --features pure-rust --lib pure_parser::work_budget_tests:: -- --nocapture
 cargo test --locked -p adze --no-default-features --features pure-rust --lib pure_parser::progress::tests:: -- --nocapture
