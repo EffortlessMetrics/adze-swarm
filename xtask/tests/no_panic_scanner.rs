@@ -1313,3 +1313,114 @@ fn test_nested_fuzz_package_stays_visible_outside_the_production_ceiling() {
     assert_eq!(report["out_of_scope_findings"], 1);
     assert_eq!(report["production_files"], 1);
 }
+
+fn repo_file(rel: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Command lines of one `justfile` recipe, without comments.
+fn recipe_commands(justfile: &str, name: &str) -> Vec<String> {
+    let header = format!("{name}:");
+    justfile
+        .lines()
+        .skip_while(|line| line.trim_end() != header)
+        .skip(1)
+        .take_while(|line| line.starts_with([' ', '\t']))
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Lines of the workflow step whose `run:` is exactly `command`.
+fn workflow_step<'a>(workflow: &'a str, command: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = workflow.lines().collect();
+    let run = format!("run: {command}");
+    let at = lines
+        .iter()
+        .position(|line| line.trim() == run)
+        .unwrap_or_else(|| panic!("no step runs `{command}`"));
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let start = (0..=at)
+        .rev()
+        .find(|&i| lines[i].trim_start().starts_with("- "))
+        .expect("step start");
+    let end = (at + 1..lines.len())
+        .find(|&i| !lines[i].trim().is_empty() && indent(lines[i]) <= indent(lines[start]))
+        .unwrap_or(lines.len());
+    lines[start..end].to_vec()
+}
+
+#[test]
+fn test_supported_entry_point_runs_the_blocking_gate_and_keeps_its_status() {
+    // The required merge context runs `just ci-supported`. Take the gate's
+    // command from that real recipe so an advisory mode, an ignored exit or
+    // a reordered proof cannot keep this control green.
+    let commands = recipe_commands(&repo_file("justfile"), "ci-supported");
+    let gate = commands.first().expect("ci-supported has commands");
+    let args = gate
+        .strip_prefix("cargo run -q -p xtask -- ")
+        .unwrap_or_else(|| panic!("ci-supported must start with the xtask gate, found `{gate}`"));
+    assert!(
+        commands.iter().any(|c| c == "./scripts/ci-supported.sh"),
+        "the gate must precede the supported proof: {commands:?}"
+    );
+    assert!(
+        repo_file("justfile")
+            .lines()
+            .any(|line| line.starts_with("set shell") && line.contains("\"-eu\"")),
+        "recipe lines must stop at the first failing command"
+    );
+    for (workflow, command) in [
+        (
+            ".github/workflows/em-ci-routed-rust.yml",
+            "just ci-supported",
+        ),
+        (".github/workflows/ci.yml", "just ci-supported"),
+    ] {
+        let text = repo_file(workflow);
+        let step = workflow_step(&text, command);
+        assert!(
+            !step.iter().any(|line| line.contains("continue-on-error")),
+            "{workflow}: the supported proof step must keep its exit status: {step:?}"
+        );
+    }
+
+    let dir = fixture_root("supported-entry");
+    write_file(&dir, "runtime/src/lib.rs", "pub fn clean() {}\n");
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    let gate_in = |dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(args.split_whitespace())
+            .current_dir(dir)
+            .output()
+            .expect("run the recipe's gate command")
+    };
+    let output = gate_in(&dir);
+    assert!(output.status.success(), "{}", combined(&output));
+
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    let output = gate_in(&dir);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a deliberate production finding must fail the recipe's own command: {}",
+        combined(&output)
+    );
+    assert_eq!(report_json(&dir)["mode"], "blocking-ceiling");
+
+    // The same call inside a test-only item stays advisory.
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "#[cfg(test)]\nmod tests { fn f(x: Option<i32>) -> i32 { x.unwrap() } }\n",
+    );
+    let output = gate_in(&dir);
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(report_json(&dir)["test_only_findings"], 1);
+}
