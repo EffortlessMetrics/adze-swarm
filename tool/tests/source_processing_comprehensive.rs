@@ -268,11 +268,12 @@ fn comments_only_yields_empty() {
 // ===========================================================================
 
 #[test]
-fn file_that_does_not_exist_panics() {
-    let result = std::panic::catch_unwind(|| {
-        adze_tool::generate_grammars(std::path::Path::new("/nonexistent/path/lib.rs"))
-    });
-    assert!(result.is_err(), "missing file should panic");
+fn file_that_does_not_exist_returns_not_found() {
+    let dir = TempDir::new().unwrap();
+    let error = adze_tool::generate_grammars(&dir.path().join("missing/lib.rs")).unwrap_err();
+    assert!(
+        matches!(error, adze_tool::ToolError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound)
+    );
 }
 
 #[test]
@@ -280,17 +281,8 @@ fn malformed_rust_source_is_error() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("lib.rs");
     fs::write(&path, "this is not valid rust {{{{").unwrap();
-    // syn_inline_mod::parse_and_inline_modules may panic or error
-    let result = std::panic::catch_unwind(|| adze_tool::generate_grammars(&path));
-    // Either it returns an error or panics - both are acceptable
-    match result {
-        Err(_) => {}     // panicked - acceptable
-        Ok(Err(_)) => {} // returned error - acceptable
-        Ok(Ok(gs)) => assert!(
-            gs.is_empty(),
-            "malformed source should not produce grammars"
-        ),
-    }
+    let error = adze_tool::generate_grammars(&path).unwrap_err();
+    assert!(matches!(error, adze_tool::ToolError::SynError { .. }));
 }
 
 // ===========================================================================

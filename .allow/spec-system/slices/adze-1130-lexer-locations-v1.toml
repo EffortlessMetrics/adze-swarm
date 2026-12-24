@@ -1,0 +1,46 @@
+schema_version = "2.0"
+id = "adze.slice.1130.lexer-locations.v1"
+generation = 1
+source_issue = "issue:1130"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Identify an unambiguous Rust leaf literal when lexer admission refuses a grammar. Return typed root load errors from fallible tool entry points. Preserve the original source and every prior parser."
+non_goals = ["No new matcher, grammar syntax, public API, runtime behavior, support promotion or change to Cargo watch policy."]
+return_conditions = ["Recheck CLI, expanded and file-backed generation, Cargo rejection and repair, and ambiguous declarations when source discovery or admission changes."]
+owned_seams = [
+    "tool/tests/build_pipeline.rs",
+    "tool/tests/error_handling_comprehensive.rs",
+    "tool/tests/grammar_generation_comprehensive.rs",
+    "tool/tests/source_processing_comprehensive.rs",
+    "tool/tests/lexer_admission.rs",
+    "docs/reference/diagnostics-and-recovery.md",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1130-cli-grammar-diagnostics-v1.toml",
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    "tool/src/lib.rs",
+    "tool/src/expansion.rs",
+    "tool/src/pure_rust_builder.rs",
+    "cli/src/grammar_source.rs",
+    "cli/tests/leaf_diagnostics.rs",
+    "cli/README.md",
+    "scripts/required-test-suites.json",
+]
+forbidden_seams = ["macro/src", "runtime/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
