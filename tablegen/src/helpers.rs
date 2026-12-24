@@ -21,7 +21,8 @@ macro_rules! debug_trace {
     };
 }
 
-/// Collect the sorted, distinct columns for grammar tokens and end of input.
+/// Collect the sorted, distinct columns for ordinary tokens, external tokens
+/// and end of input.
 ///
 /// The table supplies both the EOF symbol and its column. Neither has to be
 /// zero. A symbol without a column mapping is skipped, including EOF.
@@ -61,8 +62,12 @@ pub fn collect_token_indices(grammar: &Grammar, parse_table: &ParseTable) -> Vec
         );
     }
 
-    // Add all grammar tokens
-    for token_id in grammar.tokens.keys() {
+    // A valid initial shift can consume a scanner token exclusively.
+    for token_id in grammar
+        .tokens
+        .keys()
+        .chain(grammar.externals.iter().map(|token| &token.symbol_id))
+    {
         if let Some(&idx) = parse_table.symbol_to_index.get(token_id) {
             token_indices.push(idx);
         } else {

@@ -1,132 +1,87 @@
+#[path = "fixtures/lex_mode_lookahead/external_grammar.rs"]
+mod external_grammar;
+
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseTable, SymbolMetadata};
 use adze_ir::{ExternalToken, Grammar, StateId, SymbolId};
 use adze_tablegen::StaticLanguageGenerator;
 use adze_tablegen::external_scanner::ExternalScannerGenerator;
 
 #[test]
-#[ignore = "External scanner test needs valid parse table with at least one shift action for compression validation"]
 fn test_language_generation_with_external_scanner() {
-    // Create a grammar with external tokens (like heredoc strings)
-    let mut grammar = Grammar::new("shell".to_string());
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_tablegen::AbiLanguageBuilder;
+    use adze_tablegen::external_scanner_v2::ExternalScannerGenerator as NativeScanner;
 
-    // Add external tokens
-    grammar.externals.push(ExternalToken {
-        name: "HEREDOC_BODY".to_string(),
-        symbol_id: SymbolId(100),
-    });
-
-    grammar.externals.push(ExternalToken {
-        name: "TEMPLATE_STRING".to_string(),
-        symbol_id: SymbolId(101),
-    });
-
-    // Create a simple parse table
-    let mut symbol_to_index = std::collections::BTreeMap::new();
-    for i in 0..102 {
-        symbol_to_index.insert(SymbolId(i), i as usize);
-    }
-    let index_to_symbol: Vec<SymbolId> = (0..102).map(SymbolId).collect();
-
-    let mut parse_table = ParseTable {
-        state_count: 5,
-        symbol_count: 102, // Must include external token IDs
-        symbol_to_index: symbol_to_index.clone(),
-        index_to_symbol,
-        action_table: vec![vec![vec![Action::Error]; 102]; 5],
-        goto_table: vec![vec![StateId(0); 102]; 5],
-        symbol_metadata: vec![],
-        external_scanner_states: vec![],
-        rules: vec![],
-        nonterminal_to_index: std::collections::BTreeMap::new(),
-        eof_symbol: SymbolId(0),
-        start_symbol: SymbolId(1),
-        grammar: grammar.clone(),
-        initial_state: StateId(0),
-        token_count: 50,
-        external_token_count: 2,
-        lex_modes: vec![
-            LexMode {
-                lex_state: 0,
-                external_lex_state: 0
-            };
-            5
-        ],
-        extras: vec![],
-        dynamic_prec_by_rule: vec![],
-        rule_assoc_by_rule: vec![],
-        alias_sequences: vec![],
-        field_names: vec![],
-        field_map: std::collections::BTreeMap::new(),
-        goto_indexing: GotoIndexing::NonterminalMap,
+    let grammar = external_grammar::external_grammar();
+    let [body, template] = [100, 101].map(SymbolId);
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    table.validate().unwrap();
+    let initial = table.initial_state;
+    let [Action::Shift(after_body)] = table.actions(initial, body) else {
+        panic!("expected an external body shift")
     };
-
-    // Add symbol metadata for all symbols including externals
-    parse_table.symbol_metadata = vec![
-        SymbolMetadata {
-            name: "EOF".to_string(),
-            is_visible: false,
-            is_named: false,
-            is_supertype: false,
-            // Additional fields required by GLR core API contracts
-            is_terminal: true, // EOF is typically a terminal
-            is_extra: false,
-            is_fragile: false,
-            symbol_id: SymbolId(0), // Will be overwritten by loop logic
-        };
-        102
-    ];
-
-    // Mark external tokens as visible and named
-    parse_table.symbol_metadata[100] = SymbolMetadata {
-        name: "HEREDOC_BODY".to_string(),
-        is_visible: true,
-        is_named: true,
-        is_supertype: false,
-        // Additional fields required by GLR core API contracts
-        is_terminal: true, // External token is a terminal
-        is_extra: false,
-        is_fragile: false,
-        symbol_id: SymbolId(100),
+    let [Action::Shift(after_both)] = table.actions(*after_body, template) else {
+        panic!("expected an external template shift")
     };
+    let native = NativeScanner::new(grammar.clone(), table.clone());
+    let states = native.generate_state_bitmap();
+    assert_eq!(states.len(), table.state_count);
+    assert_eq!(states[usize::from(initial.0)], [true, false]);
+    assert_eq!(states[usize::from(after_body.0)], [false, true]);
+    assert_eq!(states[usize::from(after_both.0)], [false, false]);
+    let columns = [body, template].map(|id| u16::try_from(table.symbol_to_index[&id]).unwrap());
+    assert_ne!(columns, [body.0, template.0]);
+    assert_eq!(native.generate_symbol_map(), columns);
+    let legacy = ExternalScannerGenerator::new(grammar.clone());
+    assert_eq!(legacy.external_token_count(), 2);
+    assert!(legacy.has_external_tokens());
+    assert_eq!(legacy.generate_symbol_map(), [body.0, template.0]);
 
-    parse_table.symbol_metadata[101] = SymbolMetadata {
-        name: "TEMPLATE_STRING".to_string(),
-        is_visible: true,
-        is_named: true,
-        is_supertype: false,
-        // Additional fields required by GLR core API contracts
-        is_terminal: true, // External token is a terminal
-        is_extra: false,
-        is_fragile: false,
-        symbol_id: SymbolId(101),
-    };
-
-    // Create the language generator
-    let mut generator = StaticLanguageGenerator::new(grammar.clone(), parse_table);
-
-    // Compress tables
+    let mut generator = StaticLanguageGenerator::new(grammar, table);
     generator.compress_tables().unwrap();
 
-    // Generate the language code
-    let code = generator.generate_language_code();
-    let code_str = code.to_string();
+    // Keep checking the legacy static emitter's count. The downstream
+    // pure-Rust build uses AbiLanguageBuilder for the scanner data itself.
+    let legacy_module = syn::parse2::<syn::File>(generator.generate_language_code()).unwrap();
+    let count = legacy_module.items.iter().find_map(|item| {
+        if let syn::Item::Const(item) = item
+            && item.ident == "EXTERNAL_TOKEN_COUNT"
+            && let syn::Expr::Lit(value) = item.expr.as_ref()
+            && let syn::Lit::Int(number) = &value.lit
+        {
+            return Some(number.base10_parse::<u32>().unwrap());
+        }
+        None
+    });
+    assert_eq!(count, Some(2));
 
-    // Print the generated code for debugging
-    println!("Generated code:\n{}", code_str);
-
-    // Verify external scanner data is generated
-    assert!(code_str.contains("EXTERNAL_TOKEN_COUNT"));
-    assert!(code_str.contains("EXTERNAL_SCANNER_DATA"));
-    assert!(code_str.contains("EXTERNAL_SCANNER_STATES"));
-    assert!(code_str.contains("EXTERNAL_SCANNER_SYMBOL_MAP"));
-
-    // Test external scanner generator directly
-    let scanner_gen = ExternalScannerGenerator::new(grammar);
-    assert_eq!(scanner_gen.external_token_count(), 2);
-    assert!(scanner_gen.has_external_tokens());
-
-    let symbol_map = scanner_gen.generate_symbol_map();
-    assert_eq!(symbol_map, vec![100, 101]);
+    let compressed = generator.compressed_tables.as_ref().unwrap();
+    let code = AbiLanguageBuilder::new(&generator.grammar, &generator.parse_table)
+        .with_compressed_tables(compressed)
+        .try_generate()
+        .unwrap();
+    let module = syn::parse2::<syn::File>(code).unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    for item in module.items {
+        match item {
+            syn::Item::Const(item) => {
+                names.insert(item.ident.to_string());
+            }
+            syn::Item::Static(item) => {
+                names.insert(item.ident.to_string());
+            }
+            _ => {}
+        }
+    }
+    for declaration in [
+        "EXTERNAL_TOKEN_COUNT",
+        "EXTERNAL_SCANNER_DATA",
+        "EXTERNAL_SCANNER_STATES",
+        "EXTERNAL_SCANNER_SYMBOL_MAP",
+    ] {
+        assert!(names.contains(declaration), "missing {declaration}");
+    }
 }
 
 #[test]

@@ -46,6 +46,23 @@ stability claims; rows below link to that file instead of restating tiers.
 | Keyword-versus-identifier (word tokens) | `example/src/words.rs` | `if hello`, `if iffy`, `if hello_world`, `if ___` yield the exact word value; `ifhello`, `if HELLO`, empty/numeric/keyword-only inputs rejected | pure-rust | Proved (`test_keyword_boundary_word_token_exact_values`) |
 | Word-leaf byte spans (`#[adze::word]` on `Spanned<String>`) | [`words::binding`](../../example/src/words.rs) | `let letter = 7` yields `letter` at `4..10`. After `# café\r\n`, `let _key = 42` yields `_key` at `13..17`. Typed and document extraction agree. `let λ=0` reports the invalid identifier at `4..6`. | pure-rust | Proved (`test_word_leaf_byte_spans`) |
 | Leaf `RepeatOne` (`OneOrMore`) field projection | `tablegen/tests/fixtures/typed_cst_occurrences/lib.rs` (`ir_repeat_one`) + `runtime/src/document.rs` | Document projection (not only parse success): `[a]` yields 1 target `a` at `(1,2)`; `[abc]` yields 3 targets at `(1,2),(2,3),(3,4)` in NodeId order with opaque item nodes; `[]` is not `Complete` and projection reports an explicit error, never a silent empty view | shared projection (engine-independent unit oracle) + pure-rust generated fixture | Proved (`document::tests::test_repeat_one_leaf_projection_one_and_several_in_order` via `cargo test -p adze --features pure-rust --lib test_repeat_one_leaf_projection_one_and_several_in_order`; `test_generated_occurrence_physical_baseline_1187` with 6/6 child controls via `cargo test -p adze-tablegen --test typed_cst_schema_consumer test_generated_occurrence_physical_baseline_1187`). Landed in #1449. Composite `RepeatOne` items and nested carriers stay future rev-4 work under #1187. |
+| Empty production and nullable start | [Empty and Python-like grammars](../../tablegen/tests/test_e2e_grammars.rs) | Empty input produces exactly one `start` or `module` root at `0..0` with no children, inserted symbols, errors or recovery cost. A grammar without a start instead returns the original [GLR error](../../tablegen/tests/error_roundtrip_fail.rs). | LR generation and GLR token driver, default features | Proved by `cargo test --locked -p adze-tablegen --test test_e2e_grammars --test error_roundtrip_fail` (5 + 1 passed, 0 ignored). |
+
+## External tokens in generated tables
+
+When a grammar starts with a scanner token, compression must keep that
+initial shift. The [external grammar](../../tablegen/tests/fixtures/lex_mode_lookahead/external_grammar.rs)
+declares two external symbols with sparse IDs. The compiled native consumer
+decodes their names and columns, verifies the valid-symbol masks
+`[true, false]`, `[false, true]`, `[false, false]`, then supplies tokens to
+the GLR driver. The selected document spans `0..5` with two children,
+`HEREDOC_BODY` at `0..3` and `TEMPLATE_STRING` at `3..5`, and no recovery.
+
+Run `cargo test --locked -p adze-tablegen --test external_scanner_integration --test helpers_util_tests --test lex_mode_lookahead_1186 -- --nocapture`
+(3 + 12 + 1 passed, 0 ignored). The wrapper compiles and executes all 6
+downstream controls with `pure-rust` and `glr`. This test supplies token
+boundaries. Scanner callbacks and branch-local state remain Experimental
+under [#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
 
 ## Gap and blocked rows (not supported claims)
 
@@ -55,8 +72,8 @@ stability claims; rows below link to that file instead of restating tiers.
 | Numeric transform overflow | Proved via fallible transforms row | Digit strings beyond `i32` range return a structured `ConversionFailed` diagnostic when the leaf uses `try_transform`; unwrapping `transform` closures remain the caller's responsibility. |
 | Fallible transforms on the tree-sitter backend | Gap | The macro generates the same fallible extraction mode for the non-pure-rust backend, but no exact-value proof runs there yet; only the pure-rust row above is proved. |
 | Invalid annotation diagnostics | Gap (partial: unresolved declared-start refusal landed in #1426) | Unresolved declared starts are refused with bounded diagnostics (4 `normalization_start_admission` + 7 `compiler_identity_v1` tests via `cargo test -p adze-ir -p adze-glr-core --test compiler_identity_v1 --test normalization_start_admission`); the trybuild-style proof for broader invalid annotation combinations is still not wired as a blocking harness. |
-| External tokens/scanners | Gap (honest tier in SUPPORT_TIERS) | Kept at the tier stated in `docs/status/SUPPORT_TIERS.md`; not part of the generated-grammar contract proved here. |
-| Hidden/inline rules, supertypes, empty/nullable productions | Gap | No exact-value proof in this PR; rows stay visible until fixtures prove them. |
+| External scanner callbacks | Excluded from the 0.10 core contract (#931) | See [external tokens in generated tables](#external-tokens-in-generated-tables) for the boundary between emitted tables and scanner execution. |
+| Hidden and inline rules, supertypes | Gap | The nullable controls above cover empty roots only. |
 
 ## Follow-up rule
 
