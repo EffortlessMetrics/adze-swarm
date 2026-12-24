@@ -8,12 +8,11 @@ claim_boundary = "Preserve a generated parse failure's token, expectations and s
 non_goals = ["No frozen diagnostic wording, alternate parser selection or recovery policy changes."]
 return_conditions = ["Recheck direct and projected failures on multibyte input and at end of input when error conversion or formatting changes."]
 owned_seams = [
-    "runtime/tests/generated_lr_diagnostic_parity.rs",
     "runtime/tests/document_parse_agreement.rs",
     "runtime/tests/native_failure_facts_1030.rs",
     "runtime/src/diagnostic_format.rs",
 ]
-shared_seams = ["runtime/src/document.rs", "runtime/src/lib.rs"]
+shared_seams = ["runtime/tests/generated_lr_diagnostic_parity.rs", "runtime/src/document.rs", "runtime/src/lib.rs"]
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
 
 [[requirement_delta]]

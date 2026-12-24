@@ -924,11 +924,20 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
             },
             document: adze_example::csv_list::grammar::parse_document,
             language: adze_example::csv_list::grammar::language,
-            route: if cfg!(feature = "glr") {
-                EngineDispatch::StreamingGlr
-            } else {
-                EngineDispatch::DeterministicLr
-            },
+            route: EngineDispatch::DeterministicLr,
+            first_span: 0..1,
+            first_found: ",",
+            first_expected: "identifier",
+        },
+        #[cfg(feature = "glr")]
+        Case {
+            label: "ambiguous CSV row stops at the first separator",
+            source: ", ,",
+            clean_source: "alpha, beta",
+            parse: |source| adze_example::csv_list::streaming::parse(source).map(|_| ()),
+            document: adze_example::csv_list::streaming::parse_document,
+            language: adze_example::csv_list::streaming::language,
+            route: EngineDispatch::StreamingGlr,
             first_span: 0..1,
             first_found: ",",
             first_expected: "identifier",

@@ -1,7 +1,46 @@
 //! Generated native streaming EOF after declared extras (#1030/#875).
 #![cfg(all(feature = "pure-rust", feature = "glr"))]
 
-use adze_example::csv_list::grammar;
+use adze::document::{AdzeDocument, NodeId, ParseOutcome};
+use adze_example::csv_list::{grammar as ordinary, streaming as grammar};
+
+#[test]
+fn test_generated_lists_preserve_field_edges_in_both_engines() {
+    let source = "  alpha , beta  ";
+    let lr = ordinary::parse_document(source).unwrap();
+    let glr = grammar::parse_document(source).unwrap();
+    assert!(lr.ambiguities().is_empty());
+    let [summary] = glr.ambiguities() else {
+        panic!("a header and a data record share the same spelling");
+    };
+    assert_eq!(summary.span, 2..14);
+    assert_eq!(summary.alternatives.len(), 2);
+    for doc in [&lr, &glr] {
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        assert_eq!(doc.validate_fields(), Ok(()));
+        assert_eq!(doc.validate_children(), Ok(()));
+        let owner = list_owner(doc);
+        let view = doc.field_projection_view(owner, &["items"]).unwrap();
+        let items: Vec<_> = view
+            .nodes("items")
+            .map(|target| {
+                let child = doc.tree().node(target.node_id()).unwrap();
+                assert_eq!(child.parent_id(), Some(owner));
+                assert_eq!(child.field_name(), Some("items"));
+                (child.utf8_text().unwrap(), child.byte_range())
+            })
+            .collect();
+        assert_eq!(items, [("alpha", 2..7), ("beta", 10..14)]);
+    }
+}
+
+fn list_owner(doc: &AdzeDocument) -> NodeId {
+    (0..doc.tree().node_count())
+        .map(NodeId::new)
+        .find(|&id| doc.tree().node(id).unwrap().kind_name() == Some("CsvList"))
+        .expect("document retains the list owner")
+}
+
 fn clean(source: &str) {
     assert_eq!(
         adze::__private::engine_dispatch_for_language(grammar::language()),
@@ -10,6 +49,7 @@ fn clean(source: &str) {
     let parsed =
         grammar::parse(source).expect("declared trailing extras after valid CSV must accept");
     let items: Vec<_> = parsed
+        .fields()
         .items
         .value
         .iter()
@@ -17,11 +57,11 @@ fn clean(source: &str) {
         .collect();
     assert_eq!(items, vec![("alpha", (0, 5))]);
     let document = grammar::parse_document(source).expect("document must be available");
-    assert_eq!(document.outcome(), adze::document::ParseOutcome::Complete);
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
     assert!(document.diagnostics().is_empty());
-    let extracted: grammar::CsvList = document.ast().expect("document AST must accept");
-    assert_eq!(extracted.items.value[0].value, "alpha");
-    assert_eq!(extracted.items.value[0].span, (0, 5));
+    let extracted: grammar::Row = document.ast().expect("document AST must accept");
+    assert_eq!(extracted.fields().items.value[0].value, "alpha");
+    assert_eq!(extracted.fields().items.value[0].span, (0, 5));
 }
 #[test]
 fn test_generated_csv_accepts_trailing_lf_extra() {
@@ -45,13 +85,14 @@ fn test_generated_csv_accepts_long_runs_of_single_character_extras() {
             ("beta", (2 * count + 6, 2 * count + 10)),
         ];
         let doc = grammar::parse_document(&source).unwrap();
-        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
         assert!(doc.diagnostics().is_empty());
         for list in [
             grammar::parse(&source).unwrap(),
-            doc.ast::<grammar::CsvList>().unwrap(),
+            doc.ast::<grammar::Row>().unwrap(),
         ] {
             let items: Vec<_> = list
+                .fields()
                 .items
                 .value
                 .iter()
@@ -73,11 +114,11 @@ fn test_generated_csv_reports_the_invalid_token_after_long_extras() {
         adze::errors::ParseErrorReason::UnexpectedToken(_)
     ));
     let doc = grammar::parse_document(&source).unwrap();
-    assert_eq!(doc.outcome(), adze::document::ParseOutcome::Failed);
+    assert_eq!(doc.outcome(), ParseOutcome::Failed);
     assert_eq!(doc.diagnostics().len(), 1);
     assert_eq!(doc.diagnostics()[0].byte_span(), 262..264);
     assert_eq!(doc.diagnostics()[0].found.as_deref(), Some("λ"));
-    assert!(doc.ast::<grammar::CsvList>().is_err());
+    assert!(doc.ast::<grammar::Row>().is_err());
 }
 
 #[test]
@@ -87,6 +128,7 @@ fn test_unknown_suffix_utf8_and_real_nul_are_not_eof() {
         ("alpha\nλ", 6..8),
         ("alpha\n\0", 6..7),
         ("alpha\0", 5..6),
+        ("alpha😀", 5..9),
     ] {
         let errors = grammar::parse(source).expect_err("unknown or NUL suffix must reject");
         assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
@@ -100,8 +142,32 @@ fn test_unknown_suffix_utf8_and_real_nul_are_not_eof() {
         );
         assert_eq!(errors[0].expected, vec![",".to_string(), "end".to_string()]);
         let doc = grammar::parse_document(source).unwrap();
-        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Failed);
+        assert_eq!(doc.outcome(), ParseOutcome::Failed);
+        assert_eq!(doc.diagnostics().len(), 1);
         assert_eq!(doc.diagnostics()[0].byte_span(), range);
+        assert_eq!(
+            doc.diagnostics()[0].found.as_deref(),
+            Some(&source[range.clone()])
+        );
+        assert!(doc.ast::<grammar::Row>().is_err());
+
+        // The deterministic list may keep the prefix as recovered syntax.
+        // It cannot extract that prefix or turn a bad scalar into EOF.
+        let lr = ordinary::parse_document(source).unwrap();
+        assert_eq!(lr.outcome(), ParseOutcome::Recovered);
+        assert!(lr.tree().has_errors());
+        assert_eq!(lr.diagnostics().len(), 1);
+        assert_eq!(lr.diagnostics()[0].byte_span(), range);
+        assert_eq!(
+            lr.diagnostics()[0].found.as_deref(),
+            Some(&source[range.clone()])
+        );
+        assert_eq!(ordinary::parse(source).unwrap_err()[0].byte_span(), range);
+        assert!(lr.ast::<ordinary::CsvList>().is_err());
+        assert!(
+            lr.field_projection_view(list_owner(&lr), &["items"])
+                .is_err()
+        );
     }
 }
 
@@ -219,7 +285,7 @@ fn test_streaming_missing_item_after_trailing_extras_uses_physical_eof() {
         assert_eq!(typed[0].byte_span(), 5..6);
         assert_eq!(typed[0].expected, ["end"]);
         let doc = grammar::parse_document(source).unwrap();
-        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Recovered);
+        assert_eq!(doc.outcome(), ParseOutcome::Recovered);
         assert_eq!(doc.diagnostics().len(), 1);
         assert_eq!(doc.diagnostics()[0].byte_span(), 5..6);
         assert_eq!(doc.diagnostics()[0].found.as_deref(), Some(","));
