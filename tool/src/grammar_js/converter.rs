@@ -805,7 +805,13 @@ impl GrammarJsConverter {
             return Some(token_id);
         }
 
-        let rule = self.grammar_js.rules.get(name)?.clone();
+        // A FIELD or sequence may reference a token before its declaration.
+        // Resolve the backing token exactly once. The normal rule visit still
+        // applies lexical priority and immediacy and emits the production.
+        let mut rule = self.grammar_js.rules.get(name)?.clone();
+        while let JsRule::Token { content } | JsRule::ImmediateToken { content } = rule {
+            rule = *content;
+        }
         let token_id = match rule {
             JsRule::String { value } => self
                 .get_or_create_token(grammar, &value, TokenPattern::String(value.clone()))

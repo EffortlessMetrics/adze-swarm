@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:1467"
 design_reference = "ADZE-SPEC-0004#typed-field-projection"
 change_class = "behavior_change"
-claim_boundary = "Expose annotated vectors as ordered field targets and preserve labels across inlined alternatives. Lower a referenced list once. Check list projection and native diagnostics on conflict-free and ambiguous generated CSV tables."
+claim_boundary = "Expose annotated vectors as ordered field targets and preserve labels and selected wrapper identity across inlined alternatives. Resolve forward token references without lowering a referenced list twice. Check list projection and native diagnostics on conflict-free and ambiguous generated CSV tables."
 non_goals = ["No dynamic engine override, nullable element promotion, arbitrary separator rules, native ABI changes or support promotion."]
 return_conditions = ["Recheck list spans, selected values, diagnostic tails and first stalls when the grammar, field projection revision, generated extractors or dispatch rules change."]
 owned_seams = [
@@ -13,6 +13,9 @@ owned_seams = [
     "example/src/csv_list.rs",
     "example/src/fielded_cardinality_contract.rs",
     "macro/src/expansion.rs",
+    "macro/tests/pattern_leaf_native.rs",
+    "macro/tests/fixtures/pattern_leaf_native/build.rs",
+    "macro/tests/fixtures/pattern_leaf_native/lib.rs",
     "runtime/src/document/field_projection.rs",
     "runtime/src/document/runtime_metadata.rs",
     "runtime/src/document/tree_builder.rs",
@@ -36,12 +39,14 @@ owned_seams = [
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-870-query-captures-v1.toml",
+    ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml",
     "runtime/src/__private.rs",
     "runtime/src/document.rs",
     "runtime/tests/generated_lr_diagnostic_parity.rs",
     "runtime/tests/upstream_query_independent_matrix.rs",
     "tablegen/src/field_projection.rs",
+    "tool/src/grammar_js/converter.rs",
     "tool/src/pure_rust_builder.rs",
     "tool/src/pure_rust_builder/build_pipeline.rs",
 ]
@@ -49,6 +54,10 @@ forbidden_seams = ["glr-core", "ir", "runtime/src/pure_parser", "policy", ".gith
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0004#typed-field-projection"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#lexical-wrapper-identity"
 requirement_generation = 1
 
 [[requirement_delta]]

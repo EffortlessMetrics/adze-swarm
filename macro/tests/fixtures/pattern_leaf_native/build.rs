@@ -12,7 +12,7 @@ fn main() {
         let name = value["name"].as_str().expect("grammar name");
         if !matches!(
             name,
-            "shared_pattern_identity" | "same_regex_wrapped_siblings"
+            "shared_pattern_identity" | "same_regex_wrapped_siblings" | "same_named_leaves"
         ) {
             continue;
         }
@@ -26,6 +26,13 @@ fn main() {
                 .tokens
                 .iter()
                 .find_map(|(id, token)| (token.name == r"/\d+/").then_some(*id))
+        } else if name == "same_named_leaves" {
+            let id = grammar
+                .find_symbol_by_name("Choice_ASecond_value")
+                .and_then(|wrapper| grammar.wrapper_token_for(wrapper))
+                .expect("declared second variant has its own backing token");
+            println!("cargo::rustc-env=SELECTED_NAMED_TOKEN={}", id.0);
+            Some(id)
         } else {
             grammar
                 .find_symbol_by_name("Choice_ASecond")

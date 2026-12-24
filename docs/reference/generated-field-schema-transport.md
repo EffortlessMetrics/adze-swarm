@@ -139,9 +139,17 @@ assert_eq!(items[1].value_a_z().unwrap().text(), Some("x"));
 assert_eq!(items[1].byte_range(), Some(9..10));
 ```
 
-A single inlined enum field keeps its label on the selected token.
-When alternatives bind the same label to different kinds, the generated
-kind-specific accessors return a value only for the selected kind.
+A single inlined enum field keeps its declared label, including a name such
+as `V_1`. When alternatives bind the same label to different kinds, the
+generated accessors return a value only for the selected kind.
+
+Two named alternatives can bind `value` to the same regex and use different
+Rust conversions. In that case the field targets the selected declaration's
+wrapper. Its child is the matched token. Both `parse` and `document.ast()`
+use the wrapper identity, so an overflow in a selected `u8` conversion
+remains an error even if a sibling's string conversion would succeed.
+A nonempty named list variant extracts the list from its generated container
+and projects the individual elements in source order.
 
 Revision 5 applies to generated programs with a recorded vector declaration.
 The generator records the element field and item and delimiter identities
@@ -191,6 +199,7 @@ cargo test --locked -p adze --features pure-rust \
   --test generated_schema_transport --test field_projection_multi_alternative \
   --test generated_repeat_carrier_entry --test fielded_cardinality_generated
 cargo test --locked -p adze-tool --lib -- pure_rust_builder::vector_fields::
+cargo test --locked -p adze-macro --test pattern_leaf_native -- --nocapture
 cargo test --locked -p adze-tablegen --test typed_cst_schema_consumer
 ```
 

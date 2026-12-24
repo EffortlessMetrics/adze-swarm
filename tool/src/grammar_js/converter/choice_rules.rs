@@ -1,8 +1,29 @@
 use super::{GrammarJsConverter, JsRule, RhsAndFields};
 use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
 use anyhow::Result;
+use std::collections::{HashMap, HashSet};
 
 impl GrammarJsConverter {
+    /// Inlined named leaves normally reference their backing token. Two
+    /// alternatives with the same label and spelling would then lose the
+    /// only stable identity that distinguishes the selected transforms.
+    /// Keep their declared wrapper as the field target in that case.
+    fn colliding_leaf_wrappers<'a>(&self, members: &'a [JsRule]) -> HashSet<&'a str> {
+        let mut first = HashMap::new();
+        let mut collisions = HashSet::new();
+        for member in members {
+            if let JsRule::Field { name, content } = member
+                && let JsRule::Symbol { name: wrapper } = &**content
+                && self.grammar_js.has_explicit_wrapper_relation(wrapper)
+                && let Some(token) = self.grammar_js.wrapper_token_relations.get(wrapper)
+                && let Some(previous) = first.insert((name, token), wrapper.as_str())
+            {
+                collisions.extend([previous, wrapper.as_str()]);
+            }
+        }
+        collisions
+    }
+
     pub(super) fn convert_choice_rule(
         &mut self,
         grammar: &mut Grammar,
@@ -15,7 +36,26 @@ impl GrammarJsConverter {
             members.len()
         );
 
+        let collisions = self.colliding_leaf_wrappers(members);
         for (index, member) in members.iter().enumerate() {
+            if let JsRule::Field { name, content } = member
+                && let JsRule::Symbol { name: wrapper } = &**content
+                && collisions.contains(wrapper.as_str())
+            {
+                let symbol = self.symbol_names.get(wrapper).copied().ok_or_else(|| {
+                    anyhow::anyhow!("choice field '{name}' has no declared wrapper '{wrapper}'")
+                })?;
+                let field = self.get_or_create_field(name);
+                self.add_rule_with_fields(
+                    grammar,
+                    lhs,
+                    vec![Symbol::NonTerminal(symbol)],
+                    None,
+                    None,
+                    vec![(field, 0)],
+                );
+                continue;
+            }
             eprintln!("Debug: Converting choice member {} for {}", index, lhs.0);
             self.convert_choice_member(grammar, lhs, member, index)?;
         }
@@ -71,13 +111,18 @@ impl GrammarJsConverter {
         grammar: &mut Grammar,
         member: &JsRule,
     ) -> Result<RhsAndFields> {
-        // An inlined single-field variant arrives as FIELD itself. Preserve
-        // its slot exactly as a one-member sequence, including tuple-label
-        // filtering. Converting only the symbol would discard the field.
+        // A direct FIELD in CHOICE is an inlined declaration. A single
+        // unnamed leaf emits no FIELD unless the user supplied a label.
+        // Names like V_1 are therefore real labels even though they resemble
+        // the position scaffolding of a multi-child tuple.
         match member {
             JsRule::Seq { members } => return self.seq_to_rhs_and_fields(grammar, members),
-            JsRule::Field { .. } => {
-                return self.seq_to_rhs_and_fields(grammar, std::slice::from_ref(member));
+            JsRule::Field { name, content } => {
+                let field = self.get_or_create_field(name);
+                return Ok((
+                    vec![self.rule_to_symbol(grammar, content)?],
+                    vec![(field, 0)],
+                ));
             }
             _ => {}
         }

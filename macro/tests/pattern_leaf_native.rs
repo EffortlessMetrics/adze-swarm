@@ -58,8 +58,8 @@ adze-tool = {{ path = {:?} }}
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        stdout.contains("14 passed; 0 failed; 0 ignored"),
-        "all fourteen native controls must execute: {stdout}"
+        stdout.contains("18 passed; 0 failed; 0 ignored"),
+        "all eighteen native controls must execute: {stdout}"
     );
     println!("{stdout}");
     std::fs::remove_dir_all(path).unwrap();

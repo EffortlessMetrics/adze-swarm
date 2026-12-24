@@ -419,6 +419,62 @@ mod tests {
     }
 
     #[test]
+    fn a_forward_field_reference_keeps_the_wrapped_token_and_its_lexical_metadata() {
+        for pattern in [false, true] {
+            for immediate in [false, true] {
+                for forward in [false, true] {
+                    let mut js = GrammarJs::new("ordered".into());
+                    js.start_symbol = Some("source_file".into());
+                    let content = Box::new(if pattern {
+                        JsRule::Pattern {
+                            value: "[a-z]+".into(),
+                        }
+                    } else {
+                        JsRule::String {
+                            value: "abc".into(),
+                        }
+                    });
+                    let word = if immediate {
+                        JsRule::ImmediateToken { content }
+                    } else {
+                        JsRule::Token { content }
+                    };
+                    let field = JsRule::Field {
+                        name: "word".into(),
+                        content: Box::new(JsRule::Symbol {
+                            name: "ident".into(),
+                        }),
+                    };
+                    let mut rules = [("source_file", field), ("ident", word)];
+                    if !forward {
+                        rules.reverse();
+                    }
+                    js.rules
+                        .extend(rules.map(|(name, body)| (name.into(), body)));
+                    let grammar = GrammarJsConverter::new(js).convert().unwrap();
+                    let ident = grammar.find_symbol_by_name("ident").unwrap();
+                    let target = &grammar.rules[&source_file_id(&grammar)][0];
+                    assert_eq!(grammar.rules[&ident].len(), 1);
+                    assert_eq!(
+                        target.rhs, grammar.rules[&ident][0].rhs,
+                        "pattern={pattern}, immediate={immediate}, forward={forward}"
+                    );
+                    let [Symbol::Terminal(token)] = target.rhs.as_slice() else {
+                        panic!("expected the backing token");
+                    };
+                    assert_eq!(target.fields.len(), 1);
+                    assert_eq!(grammar.fields[&target.fields[0].0], "word");
+                    let metadata = grammar.lexical_metadata_for(*token);
+                    assert_eq!(metadata.immediate, immediate);
+                    if !immediate {
+                        assert_eq!(metadata.lexical_priority, adze_ir::TOKEN_WRAPPER_PRIORITY);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn field_with_nested_symbol_keeps_dependency_and_its_token() {
         let mut grammar_js = GrammarJs::new("test".to_string());
         grammar_js.rules.insert(
