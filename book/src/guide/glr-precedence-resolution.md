@@ -1,362 +1,107 @@
-# GLR Precedence Resolution: A How-To Guide
+# Operator precedence and GLR ambiguity
 
-This guide explains how to effectively use precedence rules with adze's GLR parser to handle operator precedence and resolve ambiguous grammars.
+For `1 + 2 * 3`, two different trees make sense if the grammar gives both
+operators the same unrestricted binary rule. One adds first and returns
+`9`. The other multiplies first and returns `7`. Decide whether the language
+specifies the grouping or whether a user needs to inspect both readings.
 
-## Understanding GLR Precedence
+## Set the operator levels
 
-Traditional LR parsers eliminate conflicts by choosing one action (shift or reduce). GLR parsers preserve multiple actions but order them by precedence, enabling both correct disambiguation AND handling of inherently ambiguous grammars.
-
-### Key Concepts
-
-1. **Action Preservation**: GLR keeps both conflicting actions in the action table
-2. **Precedence Ordering**: Higher precedence actions are tried first
-3. **Graceful Fallback**: If the preferred action fails, alternatives are explored
-4. **Conflict Resolution**: Common conflicts (shift/reduce, reduce/reduce) are resolved automatically
-
-## Setting Up Operator Precedence
-
-### Basic Arithmetic Example
+Give each operator its own variant. In this grammar `Mul` has the higher
+level, so it binds more tightly than `Add`. The `Box<Expr>` operands allow
+nesting. Each `()` consumes an operator token. Named fields let tools find
+the left and right operands in the syntax tree.
 
 ```rust
-#[adze::grammar("arithmetic")]
-mod grammar {
-    #[adze::language]
-    pub enum Expression {
-        Number(Number),
-        Binary(BinaryOp),
-    }
-
-    // Lower precedence (looser binding)
-    #[adze::prec_left(1)]
-    pub struct Addition {
-        pub left: Box<Expression>,
-        #[adze::leaf(text = "+")]
-        _op: (),
-        pub right: Box<Expression>,
-    }
-
-    #[adze::prec_left(1)]
-    pub struct Subtraction {
-        pub left: Box<Expression>,
-        #[adze::leaf(text = "-")]
-        _op: (),
-        pub right: Box<Expression>,
-    }
-
-    // Higher precedence (tighter binding)
-    #[adze::prec_left(2)]
-    pub struct Multiplication {
-        pub left: Box<Expression>,
-        #[adze::leaf(text = "*")]
-        _op: (),
-        pub right: Box<Expression>,
-    }
-
-    #[adze::prec_left(2)]
-    pub struct Division {
-        pub left: Box<Expression>,
-        #[adze::leaf(text = "/")]
-        _op: (),
-        pub right: Box<Expression>,
-    }
-
-    // Highest precedence (tightest binding)
-    #[adze::prec_right(3)]
-    pub struct Exponentiation {
-        pub base: Box<Expression>,
-        #[adze::leaf(text = "^")]
-        _op: (),
-        pub exponent: Box<Expression>,
-    }
-
-    pub struct Number {
-        #[adze::leaf(pattern = r"\d+")]
-        pub value: (),
-    }
-}
+{{#include ../../../example/src/fielded_precedence_typed_cst_contract.rs}}
 ```
 
-## How GLR Resolves Precedence Conflicts
+The outer variant for `1 + 2 * 3` is `Add`. Its left operand is `Number(1)`
+and its right operand is `Mul`. This is the tree the
+[generated grammar tests](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/tests/generated_grammar_matrix.rs)
+check. Run them from the root of the checkout.
 
-### Example: `1 + 2 * 3`
-
-When parsing this expression, the GLR parser encounters a conflict at the `*` token:
-
-```
-1 + 2 * 3
-      ^ Conflict: Should we reduce `1 + 2` or shift `*`?
+```sh
+cargo test --locked -p adze --features pure-rust --test generated_grammar_matrix
 ```
 
-**Traditional LR Solution**: Choose one action, eliminate the other
-**GLR Solution**: Keep both actions, order by precedence
+### Choose how ties group
 
-```rust
-// GLR action table for this state/symbol:
-action_table[state_add][MULTIPLY] = vec![
-    Action::Reduce(multiply_rule),  // Precedence 2 - preferred
-    Action::Shift(add_state)        // Precedence 1 - fallback
-];
+Use one precedence attribute per operator variant. Different operators
+can share the same level. For example, give `+` and `-` one level, then
+give `*` and `/` a higher level. Precedence numbers are relative. Leaving
+gaps lets you insert another level later.
+
+| Desired interpretation | Attribute | Input | Expected grouping |
+| --- | --- | --- | --- |
+| Left associative | `#[adze::prec_left(1)]` | `1 + 2 + 3` | `(1 + 2) + 3` |
+| Right associative | `#[adze::prec_right(1)]` | `2^3^4` | `2^(3^4)` |
+| Level only | `#[adze::prec(1)]` | `x < y < z` | Depends on the grammar and selected parse |
+
+The power example uses its own grammar. See
+[grammar design patterns](grammar_patterns.md#associativity) for the
+complete right-associative rule. When porting a Tree-sitter grammar,
+`prec.left`, `prec.right` and `prec` correspond to these three attributes.
+Each takes an integer literal. Use separate tests for mixed levels and
+repeated uses of one operator. A sum of three numbers can have the same
+value with the wrong tree.
+
+### Forbid a comparison chain
+
+Suppose `<` should accept two names and nothing more. An operand of type
+`Box<Expr>` allows another comparison anywhere that `Expr` is legal.
+Giving this rule `#[adze::prec(1)]` can still leave both readings of
+`x < y < z` available.
+
+Restrict the operands themselves. For example, use a struct with a name
+token on the left, the literal `<`, and a name token on the right. A richer
+language can use arithmetic expressions on each side, provided those
+expressions cannot expand to a bare comparison. The
+[calculator walkthrough](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/handle-precedence.md#reject-chained-comparisons)
+includes an executable grammar and tests for the accepted and rejected inputs.
+
+## Inspect an intentional ambiguity
+
+After recognizing `1 + 2` with `*` coming next, a parser can reduce the
+addition now or shift `*` to keep building the right operand. A GLR parser
+can keep competing actions when the grammar leaves this choice unresolved.
+An input reaching that state may still have only one successful reading.
+
+Use `grammar::parse_document(source)` to inspect a result. First check
+`outcome()` and `diagnostics()` for syntax errors. The document's `tree()`
+is the selected tree, and `ast::<Expr>()` extracts from it. With GLR
+enabled, `ambiguities()` reports the sites the parser recorded. An empty
+list describes this parse. It cannot prove that the entire grammar is
+unambiguous.
+
+Run the [conflict matrix](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/tests/glr_conflict_matrix.rs)
+with both features enabled. It checks the generated tables, the selected
+trees and malformed input in three tests.
+
+```sh
+cargo test --locked -p adze --features pure-rust,glr --test glr_conflict_matrix
 ```
 
-**Result**: Parser tries `Reduce(multiply_rule)` first, leading to:
-```rust
-Add {
-    left: Number(1),
-    right: Mul {
-        left: Number(2),
-        right: Number(3)
-    }
-}
-// Represents: 1 + (2 * 3) ✅
-```
+| Grammar and input | What to check |
+| --- | --- |
+| One binary rule, `1 + 2 + 3` | At least one ambiguity summary. Repeated parses select the same tree. |
+| Separate precedence levels, `1+2*3` | No ambiguity summaries. Typed parsing and document extraction agree. |
+| One binary rule, `1 + @` | The diagnostic document identifies a syntax problem. |
 
-## Associativity Control
+The [binary grammar](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/ambiguous_expr.rs)
+deliberately leaves its operators unordered. Keep that choice if the
+application needs the alternatives. See the
+[ambiguity contract](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/specs/ADZE-SPEC-0007-glr-ambiguity-summary.md)
+for what a summary contains.
 
-### Left Associativity: `prec_left`
+## Troubleshoot an unexpected result
 
-```rust
-#[adze::prec_left(1)]
-pub struct Subtraction { /* ... */ }
-```
-
-**Effect**: `1 - 2 - 3` parses as `(1 - 2) - 3`
-
-### Right Associativity: `prec_right`
-
-```rust
-#[adze::prec_right(3)]
-pub struct Exponentiation { /* ... */ }
-```
-
-**Effect**: `2 ^ 3 ^ 4` parses as `2 ^ (3 ^ 4)`
-
-### Non-Associative: `prec`
-
-```rust
-#[adze::prec(5)]
-pub struct Comparison { /* ... */ }
-```
-
-**Effect**: `a == b == c` produces a parse error (prevents chaining)
-
-## Complex Precedence Scenarios
-
-### Multiple Operator Types
-
-```rust
-// Logical operators (lowest precedence)
-#[adze::prec_left(1)]
-Or(Box<Expr>, (), Box<Expr>),
-
-#[adze::prec_left(2)]
-And(Box<Expr>, (), Box<Expr>),
-
-// Comparison operators (middle precedence, non-associative)
-#[adze::prec(3)]
-Equal(Box<Expr>, (), Box<Expr>),
-
-#[adze::prec(3)]
-LessThan(Box<Expr>, (), Box<Expr>),
-
-// Arithmetic operators (higher precedence)
-#[adze::prec_left(4)]
-Add(Box<Expr>, (), Box<Expr>),
-
-#[adze::prec_left(5)]
-Multiply(Box<Expr>, (), Box<Expr>),
-
-// Unary operators (highest precedence)
-#[adze::prec(6)]
-Negate((), Box<Expr>),
-```
-
-### Expression with Mixed Operators
-
-Input: `!a + b * c == d && e || f`
-
-GLR parsing with precedence produces:
-```rust
-Or {
-    left: And {
-        left: Equal {
-            left: Add {
-                left: Negate((), Identifier("a")),
-                right: Mul {
-                    left: Identifier("b"),
-                    right: Identifier("c")
-                }
-            },
-            right: Identifier("d")
-        },
-        right: Identifier("e")
-    },
-    right: Identifier("f")
-}
-```
-
-## Troubleshooting Precedence Issues
-
-### Common Problem: Ambiguous Precedence
-
-```rust
-// ❌ Problem: Same precedence for different operator types
-#[adze::prec_left(1)]
-Add(Box<Expr>, (), Box<Expr>),
-
-#[adze::prec_left(1)]  // Same as addition!
-LessThan(Box<Expr>, (), Box<Expr>),
-```
-
-**Solution**: Use different precedence levels:
-```rust
-#[adze::prec_left(2)]   // Arithmetic first
-Add(Box<Expr>, (), Box<Expr>),
-
-#[adze::prec(1)]        // Comparison second (and non-associative)
-LessThan(Box<Expr>, (), Box<Expr>),
-```
-
-### Debugging Precedence Conflicts
-
-Enable GLR debugging to see action resolution:
-
-```bash
-RUST_LOG=debug cargo build
-```
-
-Look for log messages like:
-```
-GLR: State 42, token PLUS has actions: [Reduce(mul_rule:prec=2), Shift(add_state:prec=1)]
-GLR: Choosing Reduce(mul_rule) due to higher precedence
-```
-
-## Best Practices
-
-### 1. Use Meaningful Precedence Gaps
-
-```rust
-// ✅ Good: Leave room for expansion
-#[adze::prec_left(10)]   // Addition
-#[adze::prec_left(20)]   // Multiplication  
-#[adze::prec_right(30)]  // Exponentiation
-
-// ❌ Bad: No room for new operators
-#[adze::prec_left(1)]
-#[adze::prec_left(2)]
-#[adze::prec_left(3)]
-```
-
-### 2. Group Related Operators
-
-```rust
-// Comparison operators: precedence 10-19
-#[adze::prec(10)] Equal(/* ... */),
-#[adze::prec(10)] NotEqual(/* ... */),
-#[adze::prec(10)] LessThan(/* ... */),
-#[adze::prec(10)] GreaterThan(/* ... */),
-
-// Arithmetic operators: precedence 20-29
-#[adze::prec_left(20)] Add(/* ... */),
-#[adze::prec_left(20)] Subtract(/* ... */),
-#[adze::prec_left(25)] Multiply(/* ... */),
-#[adze::prec_left(25)] Divide(/* ... */),
-```
-
-### 3. Test Precedence Behavior
-
-```rust
-#[test]
-fn test_operator_precedence() {
-    let parser = create_parser();
-    
-    // Test multiplication binds tighter than addition
-    let tree = parser.parse("1 + 2 * 3").unwrap();
-    assert_eq!(
-        tree,
-        Add {
-            left: Number(1),
-            right: Mul {
-                left: Number(2),
-                right: Number(3)
-            }
-        }
-    );
-    
-    // Test right associativity of exponentiation
-    let tree = parser.parse("2 ^ 3 ^ 4").unwrap();
-    assert_eq!(
-        tree,
-        Pow {
-            base: Number(2),
-            exponent: Pow {
-                base: Number(3),
-                exponent: Number(4)
-            }
-        }
-    );
-}
-```
-
-### 4. Document Precedence Decisions
-
-```rust
-/// Arithmetic expression grammar with C-style operator precedence:
-/// 
-/// Precedence levels (highest to lowest):
-/// - 60: Unary operators (!, -, +)
-/// - 50: Multiplicative (*, /, %)
-/// - 40: Additive (+, -)  
-/// - 30: Relational (<, >, <=, >=)
-/// - 20: Equality (==, !=)
-/// - 10: Logical AND (&&)
-/// - 5:  Logical OR (||)
-pub enum Expression {
-    // Implementation...
-}
-```
-
-## Advanced: Dynamic Precedence
-
-For languages with context-sensitive precedence (like C++ templates), GLR's action preservation enables sophisticated disambiguation:
-
-```rust
-// Multiple parsing strategies preserved
-#[adze::prec(1)]
-TemplateParams(/* ... */),     // Parse < > as template brackets
-
-#[adze::prec(2)]  
-Comparison(/* ... */),         // Parse < > as comparison operators
-
-// GLR explores both interpretations, context determines winner
-```
-
-## Migration from Tree-sitter
-
-When converting Tree-sitter grammars with `prec.left()` and `prec.right()`:
-
-```javascript
-// Tree-sitter grammar.js
-prec.left(1, seq($.expr, '+', $.expr))
-prec.right(2, seq($.base, '^', $.exp))
-```
-
-Becomes:
-```rust
-// adze
-#[adze::prec_left(1)]
-Add(Box<Expr>, (), Box<Expr>),
-
-#[adze::prec_right(2)]
-Pow(Box<Expr>, (), Box<Expr>),
-```
-
-## Summary
-
-GLR precedence resolution provides:
-
-- **Correct operator precedence** without grammar modification
-- **Ambiguity handling** for complex language constructs  
-- **Graceful error recovery** when precedence rules are insufficient
-- **Debugging transparency** through action table inspection
-
-The key insight: GLR doesn't eliminate conflicts, it orders them intelligently, enabling both correctness and flexibility in grammar design.
+- **The build reports two attributes.** Keep one declaration. Changing
+  `prec_left(1)` to `prec_right(1)` means replacing the existing line.
+  Adding a second `prec_left` also causes a conflict.
+- **The wrong operator is at the root.** Check both `1 + 2 * 3` and
+  `1 * 2 + 3`. In both trees addition should be outermost.
+- **The right operator is at the root but the nesting is wrong.** Test
+  three operands with one operator and inspect the left and right branches.
+- **A bad input produced a document.** Check the diagnostics before
+  extracting a value. A document can describe recovered or failed syntax.

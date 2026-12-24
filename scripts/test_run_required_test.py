@@ -29,8 +29,10 @@ PASS = (
 
 
 def guarded(command: list[str], *, label: str = "synthetic process control",
-            expected_tests: int | None = None) -> subprocess.CompletedProcess:
+            expected_tests: int | None = None, suite: str | None = None) -> subprocess.CompletedProcess:
     expectation = [] if expected_tests is None else ["--expected-tests", str(expected_tests)]
+    if suite is not None:
+        expectation += ["--required-suite", suite]
     return subprocess.run(
         [sys.executable, str(WRAPPER), "--label", label, *expectation, "--", *command],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -40,14 +42,14 @@ def guarded(command: list[str], *, label: str = "synthetic process control",
 
 
 def synthetic(stdout: bytes, *, stderr: bytes = b"", status: int = 0,
-              expected_tests: int | None = None) -> subprocess.CompletedProcess:
+              expected_tests: int | None = None, suite: str | None = None) -> subprocess.CompletedProcess:
     code = (
         "import sys; "
         f"sys.stdout.buffer.write({stdout!r}); sys.stdout.buffer.flush(); "
         f"sys.stderr.buffer.write({stderr!r}); sys.stderr.buffer.flush(); "
         f"sys.exit({status})"
     )
-    return guarded([sys.executable, "-c", code], expected_tests=expected_tests)
+    return guarded([sys.executable, "-c", code], expected_tests=expected_tests, suite=suite)
 
 
 class SyntheticProcessControls(unittest.TestCase):
@@ -275,6 +277,152 @@ class SyntheticProcessControls(unittest.TestCase):
             result = guarded([str(Path(directory) / "does-not-exist")])
         self.assertEqual(2, result.returncode, result.stdout)
         self.assertIn(b"could not run child", result.stdout)
+
+
+class NamedSuiteControls(unittest.TestCase):
+    """Use real suite names with synthetic libtest output, including growth."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        inventory = json.loads(WRAPPER.with_name("required-test-suites.json").read_bytes())
+        cls.suites = {
+            "linux-doctor-cli": inventory["doctor-cli"],
+            "windows-doctor-cli": inventory["doctor-cli"] + inventory["windows-doctor-extra"],
+            "doctor-report": inventory["doctor-report"],
+            "windows-starter": inventory["windows-starter"],
+        }
+
+    def output(self, names: list[str], filtered: int = 0) -> bytes:
+        lines = [f"running {len(names)} tests", *(f"test {name} ... ok" for name in names)]
+        summary = PASS.replace(b"1 passed", f"{len(names)} passed".encode())
+        return ("\n".join(lines) + "\n").encode() + summary.replace(
+            b"0 filtered", f"{filtered} filtered".encode()
+        )
+
+    def test_all_required_names_and_an_added_test_pass(self) -> None:
+        for suite, names in self.suites.items():
+            with self.subTest(suite=suite):
+                starter = suite == "windows-starter"
+                extra = ("local_registry::starter::tests::" if starter else "") + "new_case"
+                raw = self.output([extra, *reversed(names)], 187 if starter else 0)
+                raw = raw.replace(b"\n", b"\r\n")
+                result = synthetic(raw, suite=suite)
+                self.assertEqual(0, result.returncode, result.stdout)
+                self.assertIn(raw, result.stdout)
+
+    def test_should_panic_uses_the_bare_name_only_once_and_requires_success(self) -> None:
+        suite = "doctor-report"
+        names = self.suites[suite]
+        annotated = self.output([*names, "extra"]).replace(b" ... ok", b" - should panic ... ok")
+        self.assertEqual(0, synthetic(annotated, suite=suite).returncode)
+        for broken in (
+            annotated.replace(b" - should panic", b" - panic", 1),
+            annotated.replace(b" ... ok", b" ... FAILED", 1),
+            annotated.replace(b" ... ok", b" ... ignored", 1),
+            self.output([*names, names[0]]).replace(b" ... ok", b" - should panic ... ok", 1),
+        ):
+            result = synthetic(broken, suite=suite)
+            self.assertEqual(1, result.returncode, result.stdout)
+
+    def test_rust_identifiers_are_not_libtest_summary_lines(self) -> None:
+        suite = "doctor-report"
+        extra = ["result", "result_includes_selected_package", "result::summary_keeps_status",
+                 "r#type", "r#mod::r#match", "métadonnées"]
+        data = self.output([*self.suites[suite], *extra])
+        result = synthetic(data, suite=suite)
+        self.assertEqual(0, result.returncode, result.stdout)
+        for line in [b"test result", b"test result: truncated", b"test result: ... ok",
+                     b"test r# ... ok", b"test name:: ... ok"]:
+            result = synthetic(data.replace(b"test result ... ok", line), suite=suite)
+            self.assertEqual(1, result.returncode, result.stdout)
+
+    def test_duplicate_object_keys_cannot_drop_a_required_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = Path(tmp) / WRAPPER.name
+            shutil.copyfile(WRAPPER, wrapper)
+            inventory = wrapper.with_name("required-test-suites.json")
+            inventory.write_text(
+                '{"doctor-report":["result::original", "r#type"], "doctor-report":["r#type"]}',
+                "utf-8",
+            )
+            command = [sys.executable, str(wrapper), "--label", "inventory", "--required-suite",
+                       "doctor-report", "--", sys.executable, "-c", "print('child ran')"]
+            result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+            self.assertEqual(2, result.returncode, result.stdout)
+            self.assertIn(b"duplicate", result.stderr)
+            self.assertNotIn(b"\nchild ran", result.stdout)
+
+            names = ["result::original", "r#type"]
+            inventory.write_text(json.dumps({"doctor-report": names}), "utf-8")
+            command[-1] = f"import sys; sys.stdout.buffer.write({self.output(names)!r})"
+            result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+            self.assertEqual(0, result.returncode, result.stdout)
+
+    def test_renaming_a_test_at_the_same_count_reports_both_names(self) -> None:
+        for suite, names in self.suites.items():
+            with self.subTest(suite=suite):
+                renamed = f"{names[-1]}_renamed"
+                result = synthetic(self.output([*names[:-1], renamed]), suite=suite)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(f"missing: {names[-1]}".encode(), result.stdout)
+                self.assertIn(f"additional: {renamed}".encode(), result.stdout)
+
+    def test_named_suites_reject_bad_totals_skips_and_duplicate_or_missing_evidence(self) -> None:
+        suite = "linux-doctor-cli"
+        names = self.suites[suite]
+        output = self.output(names)
+        for changed in [
+            self.output([]), self.output(names[1:]), self.output([*names, names[0]]),
+            self.output(names, 1), output + output, output + PASS, output[:-1],
+            output.replace(b"0 ignored", b"1 ignored"), output.replace(b"0 measured", b"1 measured"),
+            output.replace(b" passed;", b"0 passed;"), output.replace(b" ... ok", b" ... ignored", 1),
+            output.replace(b"running ", b"running 9", 1), output + b"test late ... ok\n",
+        ]:
+            result = synthetic(changed, suite=suite)
+            self.assertEqual(1, result.returncode, result.stdout)
+        result = synthetic(output, suite=suite, status=37)
+        self.assertEqual(37, result.returncode, result.stdout)
+
+    def test_windows_requires_its_own_controls_and_only_the_starter_can_filter(self) -> None:
+        result = synthetic(self.output(self.suites["linux-doctor-cli"]), suite="windows-doctor-cli")
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn(b"native::windows_group_break", result.stdout)
+        suite = "windows-starter"
+        names = self.suites[suite]
+        for data in [
+            self.output([*names, "test_unrelated"], 1),
+            self.output(names, 1).replace(b"0 ignored", b"1 ignored"),
+        ]:
+            result = synthetic(data, suite=suite)
+            self.assertEqual(1, result.returncode, result.stdout)
+
+    def test_missing_empty_duplicate_and_malformed_inventories_fail_before_launch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = Path(tmp) / WRAPPER.name
+            shutil.copyfile(WRAPPER, wrapper)
+            for inventory in [
+                None, {}, {"doctor-cli": []}, {"doctor-cli": ["same", "same"]},
+                {"doctor-cli": ["not a name"]}, {"doctor-cli": "wrong"},
+                {"doctor-cli": [None]}, {"windows-starter": ["unrelated"]},
+            ]:
+                suite = "windows-starter" if inventory and "windows-starter" in inventory else "linux-doctor-cli"
+                if inventory is not None:
+                    wrapper.with_name("required-test-suites.json").write_text(json.dumps(inventory), "utf-8")
+                result = subprocess.run(
+                    [sys.executable, str(wrapper), "--label", "inventory", "--required-suite", suite,
+                     "--", sys.executable, "-c", "print('child ran')"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False,
+                )
+                with self.subTest(inventory=inventory):
+                    self.assertEqual(2, result.returncode)
+                    self.assertIn(b"invalid required suite inventory", result.stderr)
+                    self.assertNotIn(b"\nchild ran", result.stdout)
+
+    def test_unknown_or_conflicting_requirements_refuse_before_launch(self) -> None:
+        for args in [{"suite": "unknown"}, {"expected_tests": 1, "suite": "doctor-report"}]:
+            result = synthetic(b"child ran\n", **args)
+            self.assertEqual(2, result.returncode)
+            self.assertNotIn(b"child ran", result.stdout)
 
 
 class NativeRustHarnessControls(unittest.TestCase):

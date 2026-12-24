@@ -13,7 +13,7 @@ Use a project name other than `calc` if that directory is already in use.
 
 ```bash
 cargo run -p adze-cli -- init calc
-cd calc
+cd ./calc
 cargo test
 cargo run --quiet --example parse -- "1 + 2 * 3"
 ```
@@ -68,6 +68,9 @@ Use `try_transform` when converting a token can fail. In this grammar,
 returns a conversion error for that token.
 
 ## Use Adze in an existing crate
+
+Already using Adze? [Upgrade your parser](./docs/how-to/upgrade-a-parser.md)
+to check the new runtime and build tool against your existing grammar and tests.
 
 Use Rust 1.95.0 or newer in your crate; it does not inherit the checkout's
 toolchain. This example assumes your crate is next to a checkout named
@@ -138,8 +141,10 @@ records publication and crates.io install verification separately from checkout 
 ## Documentation
 
 - [Getting started](./docs/tutorials/getting-started.md): wire up a crate and learn the grammar attributes.
+- [Troubleshoot setup and parser errors](./book/src/guide/troubleshooting.md) with `adze doctor` and a minimal failing input.
 - [Edit a configuration grammar](./samples/config-dsl/README.md) to add a setting, diagnose a build error and test the repair.
 - [Grammar examples](./docs/reference/grammar-examples.md): patterns for common constructs.
+- [Run the parser cookbook](./docs/reference/parser-cookbook.md) to parse settings, inspect errors and find matches in a document. Check the recipes with `just cookbook`.
 - [Architecture](./docs/explanations/architecture.md): how the macro, build tool, and runtime fit together.
 - [Documentation index](./docs/README.md) and [navigation](./NAVIGATION.md): guides and references by task.
 

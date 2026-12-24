@@ -3,10 +3,13 @@
 use adze::ts_compat::Language;
 use std::sync::Arc;
 
-/// Build a `Language` from the generated Tree-sitter style tables for arithmetic.
-/// Creates a minimal working parse table that will parse arithmetic expressions.
+/// Build the arithmetic fixture for the `ts_compat` examples and tests.
+///
+/// The generated `LANGUAGE` supplies counts and the end-of-input symbol.
+/// This fixture defines its own symbol IDs, grammar and parse table for
+/// numbers, subtraction and multiplication.
 pub fn arithmetic() -> Arc<Language> {
-    use crate::arithmetic::generated::{LANGUAGE, SMALL_PARSE_TABLE, SMALL_PARSE_TABLE_MAP};
+    use crate::arithmetic::generated::LANGUAGE;
     use adze::adze_glr_core::{Action, GotoIndexing, ParseRule, ParseTable, SymbolMetadata};
     use adze::adze_ir::{Grammar, RuleId, StateId, SymbolId};
     use std::collections::BTreeMap;
@@ -46,7 +49,7 @@ pub fn arithmetic() -> Arc<Language> {
     use adze::adze_ir::{Token, TokenPattern};
 
     // Add the basic tokens that the lexer needs
-    // Symbols from generated parser:
+    // Token IDs in this fixture:
     // 1: * (multiplication)
     // 3: - (subtraction)
     // 4: number
@@ -111,7 +114,7 @@ pub fn arithmetic() -> Arc<Language> {
     let mut goto_table: Vec<Vec<StateId>> = vec![vec![StateId(0); symbol_count]; state_count];
 
     // Create a more complete action table for arithmetic parsing
-    // Symbol IDs from generated parser:
+    // Symbol IDs in this fixture:
     // 0: EOF
     // 1: * (multiplication)
     // 2: whitespace (extra)

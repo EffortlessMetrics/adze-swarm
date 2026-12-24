@@ -235,6 +235,62 @@ No GLR toolkit slice may move to a stronger support tier without:
 - CI or manual lane mapping;
 - user-facing docs or examples when the claim is public-facing.
 
+## Normative Requirements
+
+For the generated pure-Rust path, apply the
+[lexer selection rules](../reference/parser-cookbook.md) and the
+[engine ownership table](../reference/parser-engine-ownership.md).
+The table distinguishes a feature-disabled engine from a selected engine
+that failed. The first-use requirement describes how the packaged product
+must behave. Checking a source build or a private registry cannot establish
+that a package is available to install from a public registry.
+
+```toml cargo-allow-requirements
+schema_version = "1.0"
+
+[[requirement]]
+id = "generated-lexer-selection"
+generation = 1
+status = "accepted"
+statement = "Evaluate eligible generated token candidates at the same input position before advancing. Choose the longest match, break ties by lexical priority and then lower symbol index, and honor declared word boundaries for keywords."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "shared-operator-precedence"
+generation = 1
+status = "accepted"
+statement = "When a terminal carries different static precedence levels, compare a reduction with the highest level among the operator rules that can shift that terminal at this position. Use dense syntax rule IDs and signed levels, including zero. Keep a conflict when no such shift level applies. Preserve equally ranked reductions that take precedence over the shift."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "optional-parse-clock"
+generation = 1
+status = "accepted"
+statement = "With a zero timeout, pure_parser and parser_v4 do not read the clock. With a nonzero timeout, use the existing monotonic timeout checks or stop the parse if the target cannot supply the clock. Independent parser work limits remain active."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "single-engine-dispatch"
+generation = 1
+status = "accepted"
+statement = "Generated pure-Rust parse and document entry points choose an engine once using the decoded table and enabled capabilities. A conflicting hint cannot override the table and a selected engine failure cannot trigger a retry on another engine."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "streaming-glr"
+generation = 1
+status = "accepted"
+statement = "With GLR enabled, route a genuinely conflicted table with a streaming-capable generated lexer through the streaming driver. Preserve its selected tree, recovery outcome and native failure facts without an observer reparse."
+claim_class = "runtime_behavior"
+
+[[requirement]]
+id = "installed-first-use"
+generation = 1
+status = "accepted"
+statement = "A user installing the packaged CLI can initialize a standalone grammar, test it and run its parse example outside the Adze checkout. The starter demonstrates typed values for valid input and document diagnostics for invalid input."
+claim_class = "runtime_behavior"
+```
+
 ## Non-Goals
 
 - No runtime behavior change in this spec.
@@ -305,6 +361,15 @@ query subset spec, differential corpus, and support-tier proof establish that
 claim.
 
 ## Test Mapping
+
+The tests in `runtime/src/pure_parser/timeout.rs` exercise the disabled,
+unavailable and native clocks. On `wasm32-unknown-unknown`, check a valid
+untimed expression and verify that an explicit timeout stops the parse.
+The WebAssembly demo remains advisory.
+
+For shared operators, the [grammar matrix](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
+checks typed and document trees. The tests in `glr-core/src/automaton/precedence.rs`
+check the shift and reduce actions, including rules that share a production ID.
 
 Planned test and fixture surfaces:
 

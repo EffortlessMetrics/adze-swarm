@@ -34,9 +34,12 @@ impl BuildPipeline {
     pub(super) fn run(mut self) -> Result<BuildResult> {
         let first_follow = self.prepare_grammar()?;
         #[cfg(debug_assertions)]
-        let mut debug_file = open_builder_debug_file(&self.grammar_name);
+        let mut debug_file = open_builder_debug_file(&self.options.out_dir);
         #[cfg(debug_assertions)]
-        self.write_grammar_debug(&mut debug_file);
+        if debug_file.is_some() {
+            debug_file_writeln!(debug_file, "Grammar: {}", self.grammar_name);
+            self.write_grammar_debug(&mut debug_file);
+        }
 
         let parse_table = self.build_parse_table(&first_follow)?;
         // An unmapped terminal is a real generation error in every profile.
@@ -47,7 +50,12 @@ impl BuildPipeline {
             .filter(|token_id| !parse_table.symbol_to_index.contains_key(token_id))
             .collect();
         #[cfg(debug_assertions)]
-        self.write_parse_table_debug(&parse_table, &unmapped, &mut debug_file);
+        {
+            if debug_file.is_some() {
+                self.write_parse_table_debug(&parse_table, &unmapped, &mut debug_file);
+            }
+            self.write_state_zero_debug(&parse_table);
+        }
         if !unmapped.is_empty() {
             eprintln!(
                 "ERROR: {} terminals not mapped in parse table",
@@ -411,14 +419,7 @@ impl BuildPipeline {
         })?;
 
         #[cfg(debug_assertions)]
-        {
-            let mut debug_file = open_builder_debug_file(&self.grammar_name);
-            debug_file_writeln!(
-                debug_file,
-                "Generated .parsetable file: {}",
-                parsetable_path.display()
-            );
-        }
+        debug_trace!("Generated .parsetable file: {}", parsetable_path.display());
 
         Ok(())
     }
@@ -621,7 +622,6 @@ impl BuildPipeline {
 
         self.write_terminal_mapping_debug(unmapped, debug_file);
         self.write_action_table_debug(parse_table, debug_file);
-        self.write_state_zero_debug(parse_table);
     }
 
     fn write_terminal_mapping_debug(

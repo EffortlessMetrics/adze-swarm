@@ -12,6 +12,7 @@
 //! public-registry claim.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path};
@@ -21,7 +22,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::local_release_command::sha256;
+use crate::local_registry::{CapturedCommand, STARTER_PLAN};
+use crate::local_release_command::{
+    NativeString, WholeRunOperation, channel_digest, sha256, verify_whole_run_operations,
+};
 use crate::release_graph::ARTIFACT_PATH as GRAPH_AUTHORITY;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -48,13 +52,6 @@ pub const REQUIRED: [&str; 7] = [
     COMPILER_IMAGE,
     INSTALLED_STARTER,
     AGGREGATE,
-];
-
-/// The three command names the starter proof always runs, in order.
-const STARTER_PLAN: [&str; 3] = [
-    "starter-cargo-test",
-    "starter-parse-valid",
-    "starter-parse-invalid",
 ];
 
 /// Files the starter journey retains at the evidence root. The harness records
@@ -103,11 +100,27 @@ impl Qualification {
             .is_some_and(|predicate| predicate.derived)
     }
 
+    fn well_formed(&self) -> bool {
+        // Exact length and full coverage exclude duplicates and unknown IDs.
+        self.schema_version == SCHEMA_VERSION
+            && self.kind == KIND
+            && self.release_graph_authority == GRAPH_AUTHORITY
+            && self.predicates.len() == REQUIRED.len()
+            && REQUIRED.iter().all(|id| self.predicate(id).is_some())
+            && self
+                .predicates
+                .iter()
+                .all(|row| row.derived == row.reason.is_none())
+            && self.package_first_qualified == self.predicates.iter().all(|row| row.derived)
+    }
+
     /// True when two derivations reach the same verdict for the same candidate.
     /// Evidence paths may legitimately differ between runs (for example when a
     /// retained record is re-read), so only verdicts are compared.
     pub fn agrees_with(&self, other: &Self) -> bool {
-        self.selected_version == other.selected_version
+        self.well_formed()
+            && other.well_formed()
+            && self.selected_version == other.selected_version
             && self.package_first_qualified == other.package_first_qualified
             && REQUIRED
                 .iter()
@@ -115,13 +128,36 @@ impl Qualification {
     }
 }
 
-/// Compute the qualification for one evidence root.
+enum Phase {
+    BeforeWrite,
+    Retained,
+}
+
+/// Only the writer can make the initial decision before both copies exist.
+pub(crate) fn derive_initial(
+    evidence_root: &Path,
+    graph: Option<&[String]>,
+    version: &str,
+) -> Qualification {
+    derive_for(evidence_root, graph, version, Phase::BeforeWrite)
+}
+
+/// Recompute the qualification from an existing pair of retained records.
 ///
 /// `graph` is the freshly loaded commit authority (`policy/release-graph.toml`);
 /// `None` means the authority could not be reloaded and the source predicate
 /// refuses. `version` is the selected release version the caller believes it is
 /// qualifying, so a stale receipt cannot masquerade as this candidate.
 pub fn derive(evidence_root: &Path, graph: Option<&[String]>, version: &str) -> Qualification {
+    derive_for(evidence_root, graph, version, Phase::Retained)
+}
+
+fn derive_for(
+    evidence_root: &Path,
+    graph: Option<&[String]>,
+    version: &str,
+    phase: Phase,
+) -> Qualification {
     let provenance = read_json(&evidence_root.join(PROVENANCE_RECEIPT)).ok();
     let source = provenance
         .as_ref()
@@ -159,7 +195,7 @@ pub fn derive(evidence_root: &Path, graph: Option<&[String]>, version: &str) -> 
             },
         });
     }
-    let aggregate = match aggregate_receipt_derived(&ctx, &predicates) {
+    let aggregate = match aggregate_receipt_derived(&ctx, &predicates, phase) {
         Ok(evidence) => Predicate {
             id: AGGREGATE.to_string(),
             derived: true,
@@ -452,6 +488,18 @@ fn archive_changes(
     if before.keys().ne(after.keys()) {
         bail!("served archive for {name} added or removed members");
     }
+    // Bind the original CLI lock even if it needed no rewrite. It determines
+    // which release archives the CLI itself must resolve and compile.
+    if install_root == Some(name) {
+        let (original, served) = retained_lock
+            .as_ref()
+            .context("missing retained install-root locks")?;
+        if before.get("Cargo.lock").map(|file| &file.sha256) != Some(original)
+            || after.get("Cargo.lock").map(|file| &file.sha256) != Some(served)
+        {
+            bail!("install-root locks do not match the original and served archives for {name}");
+        }
+    }
     let mut expected = Vec::new();
     for (member, previous) in before {
         let current = &after[member];
@@ -463,17 +511,7 @@ fn archive_changes(
         }
         let prepared_lock = match member.as_str() {
             "Cargo.toml" => false,
-            "Cargo.lock" if install_root == Some(name) => {
-                let pair = retained_lock.as_ref().with_context(|| {
-                    format!("Cargo.lock change in {name} has no retained install-root lock")
-                })?;
-                if (previous.sha256.as_str(), current.sha256.as_str())
-                    != (pair.0.as_str(), pair.1.as_str())
-                {
-                    bail!("served Cargo.lock in {name} is not the verified install-root lock");
-                }
-                true
-            }
+            "Cargo.lock" if install_root == Some(name) => true,
             "Cargo.lock" => bail!("{name} changed Cargo.lock but is not the install root"),
             other => bail!("served archive for {name} changed unapproved member `{other}`"),
         };
@@ -525,8 +563,8 @@ fn predicate_change(
     Ok(member.to_string())
 }
 
-/// Digest of the retained original/served install-root lock pair, when both
-/// exist. Their absence only refuses archives that actually changed a lock.
+/// Digest of the two retained locks, when present. The install root must
+/// bind both digests to the corresponding archive members.
 fn retained_lock_pair(root: &Path) -> Result<Option<(String, String)>> {
     let original = root.join("install-lock/original.Cargo.lock");
     let served = root.join("install-lock/served.Cargo.lock");
@@ -583,12 +621,16 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if step.intent_sha256()? != pstr(&verified, "/intent_sha256")? {
         bail!("verified install-lock resolution does not bind the retained journal intent");
     }
-    let served_lock = fs::read(ctx.root.join("install-lock/served.Cargo.lock"))
-        .context("missing served install-root lock")?;
-    let original_lock = fs::read(ctx.root.join("install-lock/original.Cargo.lock"))
-        .context("missing original install-root lock")?;
+    let InstallArchives {
+        served_lock,
+        original_lock,
+        checksums: mut expected,
+    } = install_archives(ctx, install_root)?;
     let metadata_bytes = fs::read(ctx.root.join("install-lock/metadata.json"))
         .context("missing locked metadata projection")?;
+    if metadata_bytes != step.stdout {
+        bail!("install-lock metadata does not match journaled stdout");
+    }
     let (served_sha, original_sha, metadata_sha) = (
         sha256(&served_lock),
         sha256(&original_lock),
@@ -614,8 +656,6 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
 
     // The served lock must resolve every selected dependency from the verified
     // local registry at its retained archive checksum — not from the workspace.
-    let served_archives = served_archive_checksums(ctx)?;
-    let mut expected = served_archives.clone();
     let root_checksum = expected
         .remove(install_root)
         .with_context(|| format!("install root {install_root} has no served archive"))?;
@@ -625,6 +665,13 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if pstr(&verified, "/external_root_archive_sha256")? != root_checksum {
         bail!("verified install-lock resolution does not bind the served install-root archive");
     }
+    // Cargo may retain [[patch.unused]] for the release packages that
+    // packaging offered but the CLI did not use. They are never lock rows.
+    let unused = ordered
+        .iter()
+        .map(String::as_str)
+        .filter(|&name| name != install_root && !expected.contains_key(name))
+        .collect();
     verify_lock_rows(
         std::str::from_utf8(&served_lock).context("served lock is not UTF-8 TOML")?,
         install_root,
@@ -632,9 +679,55 @@ fn locked_dependency_resolution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         version,
         index,
         &expected,
+        &unused,
     )?;
-    verify_locked_metadata(&metadata_bytes, install_root, version, index, &expected)?;
+    verify_locked_metadata(
+        &metadata_bytes,
+        install_root,
+        version,
+        index,
+        &ordered,
+        &expected,
+    )?;
     Ok(evidence)
+}
+
+struct InstallArchives {
+    original_lock: Vec<u8>,
+    served_lock: Vec<u8>,
+    checksums: BTreeMap<String, String>,
+}
+
+/// Replay the permitted rewrite of the original packaged CLI lock. Neither
+/// metadata nor the build report gets to select its own expected packages.
+/// Starter-only packages are checked separately against the release graph.
+fn install_archives(ctx: &Scope<'_>, root: &str) -> Result<InstallArchives> {
+    let original_lock = fs::read(ctx.root.join("install-lock/original.Cargo.lock"))
+        .context("missing original install-root lock")?;
+    let served_lock = fs::read(ctx.root.join("install-lock/served.Cargo.lock"))
+        .context("missing served install-root lock")?;
+    let mut archives = served_archive_checksums(ctx)?;
+    let prepared = crate::local_registry::prepare_install_lock(
+        std::str::from_utf8(&original_lock).context("invalid original install-root lock")?,
+        root,
+        ctx.version,
+        ctx.install_index()?,
+        &ctx.ordered()?,
+        &archives,
+    )?;
+    if prepared.contents.as_bytes() != served_lock {
+        bail!("served install-root lock differs from the prepared original lock");
+    }
+    let mut checksums = prepared.dependencies;
+    let checksum = archives
+        .remove(root)
+        .with_context(|| format!("install root {root} has no served archive"))?;
+    checksums.insert(root.to_owned(), checksum);
+    Ok(InstallArchives {
+        original_lock,
+        served_lock,
+        checksums,
+    })
 }
 
 /// Check the resolved dependency graph Cargo produced under `--locked`: one
@@ -645,6 +738,7 @@ fn verify_locked_metadata(
     install_root: &str,
     version: &str,
     registry: &str,
+    ordered: &[String],
     expected: &BTreeMap<String, String>,
 ) -> Result<()> {
     let graph: Value = serde_json::from_slice(raw).context("parsing locked metadata projection")?;
@@ -672,16 +766,19 @@ fn verify_locked_metadata(
             continue;
         }
         match expected.get(name) {
-            Some(checksum) => {
+            Some(_) => {
                 if pstr(package, "/version")? != version
                     || pstr(package, "/source")? != registry
                     || !selected.insert(name)
                 {
                     bail!("locked resolution selected an unverified package: {id}");
                 }
-                let _ = checksum;
             }
             None => {
+                if ordered.iter().any(|selected| selected == name) || package["source"] == registry
+                {
+                    bail!("locked resolution selected a package outside the CLI lock: {id}");
+                }
                 if pointer_value(package, "/source")?.is_null() {
                     bail!("locked resolution contains a path package: {id}");
                 }
@@ -704,15 +801,31 @@ fn verify_lock_rows(
     version: &str,
     registry: &str,
     expected: &BTreeMap<String, String>,
+    unused: &BTreeSet<&str>,
 ) -> Result<()> {
     let lock: Lock = toml::from_str(text).context("parsing served Cargo lock")?;
-    if lock.version != 4 || lock.patch.is_some() {
-        bail!("served lock is unsupported or patched");
+    if lock.version != 4 {
+        bail!("unsupported served lock version");
+    }
+    if let Some(patch) = &lock.patch {
+        let mut remaining = unused.clone();
+        if patch.unused.is_empty()
+            || patch
+                .unused
+                .iter()
+                .any(|row| row.version != version || !remaining.remove(row.name.as_str()))
+            || !remaining.is_empty()
+        {
+            bail!("unexpected unused patch entries in the served lock");
+        }
     }
     let mut seen = BTreeSet::new();
     let mut selected = BTreeSet::new();
     let mut has_root = false;
     for row in &lock.package {
+        if unused.contains(row.name.as_str()) {
+            bail!("starter-only package {} appears in the CLI lock", row.name);
+        }
         if !seen.insert((
             row.name.as_str(),
             row.version.as_str(),
@@ -780,7 +893,20 @@ struct FileIdentity {
 struct Lock {
     version: u32,
     package: Vec<LockRow>,
-    patch: Option<toml::Value>,
+    patch: Option<UnusedPatches>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnusedPatches {
+    unused: Vec<UnusedPatch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnusedPatch {
+    name: String,
+    version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1028,6 +1154,18 @@ fn served_archive_checksums(ctx: &Scope<'_>) -> Result<BTreeMap<String, String>>
 struct CommandEvidence {
     intent: Value,
     completion: Value,
+    completion_sha256: String,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Text is usable only when it round-trips to the journal's native units.
+fn native_text(value: &Value) -> Result<&str> {
+    let text = pstr(value, "/display")?;
+    if *value != serde_json::to_value(NativeString::from_os(OsStr::new(text)))? {
+        bail!("journaled display text disagrees with the recorded native units");
+    }
+    Ok(text)
 }
 
 impl CommandEvidence {
@@ -1035,8 +1173,19 @@ impl CommandEvidence {
         let directory = journal_entry(ctx.root, journal, slot)?;
         let intent_path = directory.join("intent.json");
         let completion_path = directory.join("completion.json");
-        let intent: Value = read_json(&intent_path)?;
-        let completion: Value = read_json(&completion_path)?;
+        let intent_bytes =
+            fs::read(&intent_path).with_context(|| format!("reading {}", intent_path.display()))?;
+        let intent: Value = serde_json::from_slice(&intent_bytes)
+            .with_context(|| format!("parsing {}", intent_path.display()))?;
+        let completion_bytes = fs::read(&completion_path)
+            .with_context(|| format!("reading {}", completion_path.display()))?;
+        let completion: Value = serde_json::from_slice(&completion_bytes)
+            .with_context(|| format!("parsing {}", completion_path.display()))?;
+        for record in [&intent, &completion] {
+            if pointer_value(record, "/id")?.as_u64() != Some(slot as u64) {
+                bail!("{journal} command {slot} has a different journal ID");
+            }
+        }
         if pstr(&intent, "/state")? != "intent_recorded" {
             bail!("{journal} command {slot} intent is not an intent record");
         }
@@ -1056,25 +1205,53 @@ impl CommandEvidence {
         if !pointer_value(&completion, "/observed_failure")?.is_null() {
             bail!("{journal} command {slot} recorded a capture or recording failure");
         }
-        let intent_sha = sha256(&fs::read(&intent_path)?);
+        let intent_sha = sha256(&intent_bytes);
         if pstr(&completion, "/intent_sha256")? != intent_sha {
             bail!("{journal} command {slot} completion does not bind its retained intent");
         }
-        for (channel, file) in [("stdout", "stdout.bin"), ("stderr", "stderr.bin")] {
-            let path = directory.join(file);
+        let read_channel = |channel: &str| -> Result<Vec<u8>> {
+            let file = format!("{channel}.bin");
+            let path = directory.join(&file);
             let bytes = fs::read(&path).with_context(|| format!("missing {journal} {file}"))?;
-            let pointer = format!("/{channel}");
-            let recorded_bytes = pointer_value(&completion, &format!("{pointer}/bytes"))?
-                .as_u64()
-                .with_context(|| format!("{journal} command {slot} records no {channel} length"))?;
-            if recorded_bytes != bytes.len() as u64 {
-                bail!("{journal} command {slot} records a different {channel} length");
+            let record = pointer_value(&completion, &format!("/{channel}"))?;
+            if pstr(record, "/path")? != format!("commands/{slot:08}/{file}") {
+                bail!("{journal} command {slot} records a different {channel} path");
             }
-            if pstr(&completion, &format!("{pointer}/sha256"))? != sha256(&bytes) {
+            if pbool(record, "/capture_limit_exceeded")? || pbool(record, "/truncated_by_journal")?
+            {
+                bail!("{journal} command {slot} retained incomplete {channel}");
+            }
+            for length in ["/observed_bytes", "/retained_bytes"] {
+                if pointer_value(record, length)?.as_u64() != Some(bytes.len() as u64) {
+                    bail!("{journal} command {slot} records a different {channel} {length}");
+                }
+            }
+            if pstr(record, "/sha256")? != sha256(&bytes) {
                 bail!("{journal} command {slot} {channel} changed after it was retained");
             }
-        }
-        Ok(Self { intent, completion })
+            Ok(bytes)
+        };
+        Ok(Self {
+            stdout: read_channel("stdout")?,
+            stderr: read_channel("stderr")?,
+            completion_sha256: sha256(&completion_bytes),
+            intent,
+            completion,
+        })
+    }
+
+    fn into_operation(self, journal: &str) -> Result<WholeRunOperation> {
+        let code = i32::try_from(self.exit_code()?).context("unexpected process exit code")?;
+        Ok(WholeRunOperation {
+            journal: journal.to_owned(),
+            name: pstr(&self.intent, "/request/name")?.to_owned(),
+            intent_sha256: self.intent_sha256()?.to_owned(),
+            completion_sha256: self.completion_sha256,
+            exit_code: Some(code),
+            success: code == 0,
+            stdout: channel_digest(&self.stdout),
+            stderr: channel_digest(&self.stderr),
+        })
     }
 
     fn intent_sha256(&self) -> Result<&str> {
@@ -1091,7 +1268,7 @@ impl CommandEvidence {
         parr(&self.intent, "/request/arguments")?
             .iter()
             .map(|argument| {
-                pstr(argument, "/display")
+                native_text(argument)
                     .map(str::to_owned)
                     .context("journaled argument is not representable as text")
             })
@@ -1099,7 +1276,11 @@ impl CommandEvidence {
     }
 
     fn program(&self) -> Result<&str> {
-        pstr(&self.intent, "/request/program/display")
+        native_text(pointer_value(&self.intent, "/request/program")?)
+    }
+
+    fn cwd(&self) -> Result<&Path> {
+        native_text(pointer_value(&self.intent, "/request/cwd")?).map(Path::new)
     }
 }
 
@@ -1122,6 +1303,17 @@ fn journal_entry(root: &Path, journal: &str, slot: usize) -> Result<std::path::P
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort();
+    let expected = if journal.is_empty() {
+        STARTER_PLAN.len()
+    } else {
+        1
+    };
+    if entries.len() != expected {
+        bail!(
+            "{label} journal contains {} entries, expected {expected}",
+            entries.len()
+        );
+    }
     let directory = entries
         .get(slot.saturating_sub(1))
         .with_context(|| format!("{label} journal is missing command {slot}"))?;
@@ -1196,32 +1388,54 @@ fn journaled_cargo_install(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if step.intent_sha256()? != pstr(&verified, "/intent_sha256")? {
         bail!("verified install build report does not bind the retained install intent");
     }
-    let stdout = fs::read(ctx.root.join("install/commands/00000001/stdout.bin"))?;
-    if sha256(&stdout) != pstr(&verified, "/stdout_sha256")? {
+    if sha256(&step.stdout) != pstr(&verified, "/stdout_sha256")? {
         bail!("retained install stdout no longer matches the verified build report");
     }
-    let lines = std::str::from_utf8(&stdout)
-        .context("install stdout is not UTF-8 Cargo JSON")?
-        .lines()
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>();
-    let finished = lines
-        .iter()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|message| message["reason"] == "build-finished")
-        .collect::<Vec<_>>();
-    if finished.len() != 1 || finished[0]["success"] != Value::Bool(true) {
-        bail!("retained install stdout has no single successful build-finished record");
-    }
-    let locked_metadata = sha256(
-        &fs::read(ctx.root.join("install-lock/metadata.json"))
-            .context("missing locked metadata projection")?,
-    );
-    if pstr(&verified, "/locked_metadata_sha256")? != locked_metadata {
+    let metadata = fs::read(ctx.root.join("install-lock/metadata.json"))
+        .context("missing locked metadata projection")?;
+    if pstr(&verified, "/locked_metadata_sha256")? != sha256(&metadata) {
         bail!("install build report does not bind the verified locked resolution");
     }
-    if pstr_and_map(&verified, "/verified_package_archives")? != served_archive_checksums(ctx)? {
+    let expected = install_archives(ctx, install_root)?.checksums;
+    if pstr_and_map(&verified, "/verified_package_archives")? != expected {
         bail!("install build report compiled different package bytes than the registry serves");
+    }
+    let build = crate::local_registry::parse_compiler_output(
+        &step.stdout,
+        &serde_json::from_slice(&metadata).context("reading locked install metadata")?,
+        ctx.install_index()?,
+        install_root,
+        version,
+        bin,
+        |name, relative, _| {
+            let checksum = expected
+                .get(name)
+                .with_context(|| format!("unexpected compiler input package {name}"))?;
+            let path = format!("registry/crates/{name}/{version}/download");
+            plain_relative(&path)?;
+            let archive = ctx.root.join(path);
+            if sha256_hex_file(&archive)? != *checksum {
+                bail!("served compiler input changed for {name}");
+            }
+            let members = archive_inventory(&archive, &format!("{name}-{version}"))?;
+            let member = relative
+                .to_str()
+                .context("non-UTF-8 Cargo target path")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if !members.contains_key(&member) {
+                bail!("compiler target {member} missing from the served archive for {name}");
+            }
+            Ok(())
+        },
+    )?;
+    if build.manifests.keys().ne(expected.keys()) {
+        bail!("compiler output omits a required CLI input");
+    }
+    if &build.root != pointer_value(&verified, "/binary_artifact")? {
+        bail!("install build report records a different binary compiler artifact");
+    }
+    if pointer_value(&verified, "/compiler_units")?.as_u64() != Some(u64::try_from(build.units)?) {
+        bail!("install build report records a different compiler unit count");
     }
     evidence.push("install/commands/00000001/intent.json".to_string());
     evidence.push("install/commands/00000001/completion.json".to_string());
@@ -1345,18 +1559,25 @@ fn compiler_image_matches_installed(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if relative != format!("bin/{bin}{}", std::env::consts::EXE_SUFFIX) {
         bail!("observed install path is not the recorded binary basename");
     }
-    if pointer_value(&verified, "/binary_artifact/executable")?.is_null() {
-        bail!("compiler artifact reports no executable for the installed binary");
-    }
-    let image = pstr(&verified, "/matching_deps_image")?;
-    let image_path = Path::new(image);
-    if image_path
+    let reported = Path::new(pstr(&verified, "/binary_artifact/executable")?);
+    let image_path = Path::new(pstr(&verified, "/matching_deps_image")?);
+    let deps = image_path
         .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        != Some("deps")
+        .context("missing compiler image parent")?;
+    if !image_path.is_absolute()
+        || deps.file_name() != Some(OsStr::new("deps"))
+        || image_path.extension() != reported.extension()
     {
         bail!("matching compiler image is not a retained dependency image");
+    }
+    if !same_recorded_directory(
+        deps.parent()
+            .context("missing compiler release directory")?,
+        reported
+            .parent()
+            .context("missing reported release directory")?,
+    ) {
+        bail!("reported executable and matching image have different release directories");
     }
     let stem = image_path
         .file_stem()
@@ -1376,6 +1597,27 @@ fn compiler_image_matches_installed(ctx: &Scope<'_>) -> Result<Vec<String>> {
 // Predicate 6: installed CLI execution and outside-checkout starter execution
 // ---------------------------------------------------------------------------
 
+// A live Windows command can use the verified plain spelling of a canonical
+// directory. The temporary trees are gone when the receipt is re-read.
+fn same_recorded_directory(expected: &Path, cwd: &Path) -> bool {
+    if expected == cwd {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(candidate) = expected
+        .to_str()
+        .and_then(crate::local_release_command::plain_windows_candidate)
+    {
+        return candidate == cwd
+            && candidate.components().all(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .is_some_and(|text| !text.ends_with(['.', ' ']))
+            });
+    }
+    false
+}
+
 fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     let provenance = ctx.provenance()?;
     let version = ctx.version;
@@ -1391,27 +1633,42 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     .context("installed CLI path is not under bin")?;
     let mut evidence = vec![PROVENANCE_RECEIPT.to_string()];
 
+    let install = CommandEvidence::load(ctx, "install", 1, "cargo-install-cli")?;
+    if install.exit_code()? != 0 {
+        bail!("whole-run receipt requires a successful CLI installation");
+    }
+    let cargo = install.program()?.to_owned();
+    let install_arguments = install.arguments()?;
+    let roots = argument_pairs(&install_arguments, "--root")?;
+    let [root] = roots.as_slice() else {
+        bail!("cargo install must supply exactly one --root");
+    };
+    let root = Path::new(root);
     let init = CommandEvidence::load(ctx, "init", 1, "installed-cli-init")?;
     if init.exit_code()? != 0 {
         bail!("installed CLI did not exit zero while generating the starter");
     }
-    let program = init.program()?;
-    let program_path = Path::new(program);
-    if program_path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        != Some("bin")
-        || program_path.file_name().and_then(|name| name.to_str()) != Some(bin)
+    if !root.is_absolute()
+        || Path::new(bin).file_name() != Some(OsStr::new(bin))
+        || Path::new(init.program()?) != root.join("bin").join(bin)
     {
         bail!("init was not executed from the installed binary path");
     }
     let init_arguments = init.arguments()?;
-    if init_arguments.first().map(String::as_str) != Some("init")
-        || !init_arguments.iter().any(|argument| argument == "--output")
+    let [action, project_name, flag, parent] = init_arguments.as_slice() else {
+        bail!("init argv does not match the installed CLI plan");
+    };
+    if action != "init"
+        || flag != "--output"
+        || !Path::new(parent).is_absolute()
+        || Path::new(project_name).file_name() != Some(OsStr::new(project_name))
     {
         bail!("init argv is not the recorded installed-CLI invocation");
     }
+    if !same_recorded_directory(Path::new(parent), init.cwd()?) {
+        bail!("init working directory is not the recorded starter parent");
+    }
+    let project = Path::new(parent).join(project_name);
     evidence.push("init/commands/00000001/intent.json".to_string());
     evidence.push("init/commands/00000001/completion.json".to_string());
 
@@ -1421,27 +1678,19 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     starter_manifest_is_isolated(manifest, &ordered, version)?;
     evidence.push("starter-inputs/effective-Cargo.toml".to_string());
 
-    let whole_run = read_json(&ctx.root.join("whole-run-receipt.json"))
-        .context("missing starter whole-run receipt")?;
-    let operations = parr(&whole_run, "/operations")?;
-    if operations.len() != STARTER_PLAN.len() {
-        bail!("starter whole-run receipt does not cover the three-command journey");
-    }
-    for (slot, (name, operation)) in STARTER_PLAN.iter().zip(operations).enumerate() {
-        if pstr(operation, "/name")? != *name {
-            bail!(
-                "starter whole-run receipt lists `{}` at slot {}",
-                pstr(operation, "/name")?,
-                slot + 1
-            );
-        }
+    // Install and init each own a one-command journal. The three starter
+    // commands use slots 1..=3 at the evidence root.
+    let mut operations = vec![
+        install.into_operation("install")?,
+        init.into_operation("init")?,
+    ];
+    evidence.push("install/commands/00000001/completion.json".to_owned());
+    let mut commands = Vec::with_capacity(STARTER_PLAN.len());
+    for (slot, (name, expected_args)) in STARTER_PLAN.into_iter().enumerate() {
         let step = CommandEvidence::load(ctx, "", slot + 1, name)?;
-        if pstr(operation, "/intent_sha256")? != step.intent_sha256()? {
-            bail!("starter whole-run receipt does not bind the `{name}` intent");
-        }
         let code = step.exit_code()?;
         if code
-            != if *name == "starter-parse-invalid" {
+            != if name == "starter-parse-invalid" {
                 1
             } else {
                 0
@@ -1449,41 +1698,33 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
         {
             bail!("starter command `{name}` exited {code}");
         }
-        let completion_sha = sha256(&fs::read(
-            journal_entry(ctx.root, "", slot + 1)?.join("completion.json"),
-        )?);
-        if pstr(operation, "/completion_sha256")? != completion_sha {
-            bail!("starter whole-run receipt does not bind the `{name}` completion");
+        if step.program()? != cargo {
+            bail!("starter command `{name}` used a different Cargo program");
         }
-        if pstr(&step.completion, "/stdout/sha256")? != pstr(operation, "/stdout/sha256")? {
-            bail!("starter whole-run receipt does not bind the `{name}` stdout bytes");
+        if !same_recorded_directory(&project, step.cwd()?) {
+            bail!("starter command `{name}` used a different working directory");
         }
-        if !step
-            .arguments()?
-            .first()
-            .is_some_and(|argument| argument == "test" || argument == "run")
-        {
-            bail!("starter command `{name}` is not a Cargo test/run invocation");
+        let arguments = step.arguments()?;
+        if arguments != expected_args {
+            bail!("starter command `{name}` arguments do not match the plan");
         }
+        commands.push(CapturedCommand {
+            name: name.to_owned(),
+            argv: std::iter::once(cargo.clone()).chain(arguments).collect(),
+            exit_code: i32::try_from(code)?,
+            stdout: std::str::from_utf8(&step.stdout)
+                .context("starter stdout is not UTF-8")?
+                .to_owned(),
+            stderr: std::str::from_utf8(&step.stderr)
+                .context("starter stderr is not UTF-8")?
+                .to_owned(),
+        });
+        operations.push(step.into_operation("starter")?);
         evidence.push(format!("commands/{:08}/completion.json", slot + 1));
     }
-
-    // The successful and rejected journeys must carry the documented output.
-    let tests = fs::read_to_string(ctx.root.join("commands/00000001/stdout.bin"))
-        .context("missing retained starter test output")?;
-    crate::local_release_receipt::validate_starter_tests(&tests)
-        .context("installed starter did not run the three generated tests")?;
-    let valid = fs::read_to_string(ctx.root.join("commands/00000002/stdout.bin"))
-        .context("missing retained starter parse output")?;
-    if !crate::local_release_receipt::parse_precedence_output_matches(&valid) {
-        bail!("installed starter did not print the expected precedence shape");
-    }
-    let invalid = fs::read(ctx.root.join("commands/00000003/stderr.bin"))
-        .context("missing retained starter diagnostic output")?;
-    let invalid = String::from_utf8_lossy(&invalid);
-    if crate::local_release_receipt::invalid_input_diagnostic(&invalid).is_none() {
-        bail!("installed starter did not report the expected invalid-input diagnostic");
-    }
+    verify_whole_run_operations(ctx.root, operations)?;
+    evidence.push("whole-run-receipt.json".to_owned());
+    crate::local_release_receipt::validate_starter_proof(&commands)?;
 
     let resolution = read_json(&ctx.root.join("starter-resolution/verified.json"))
         .context("missing verified starter resolution")?;
@@ -1492,17 +1733,20 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if resolution_step.exit_code()? != 0 {
         bail!("starter resolution did not exit zero");
     }
-    let resolution_arguments = resolution_step.arguments()?;
-    for required in ["metadata", "--locked"] {
-        if !resolution_arguments
-            .iter()
-            .any(|argument| argument == required)
-        {
-            bail!("starter resolution argv never requested `{required}`");
-        }
+    if resolution_step.program()? != cargo {
+        bail!("starter resolution used a different Cargo program");
+    }
+    if !same_recorded_directory(&project, resolution_step.cwd()?) {
+        bail!("starter resolution used a different working directory");
+    }
+    if resolution_step.arguments()? != ["metadata", "--locked", "--format-version", "1"] {
+        bail!("starter resolution arguments do not match the locked metadata plan");
     }
     if resolution_step.intent_sha256()? != pstr(&resolution, "/intent_sha256")? {
         bail!("starter resolution does not bind the retained journal intent");
+    }
+    if pstr(&resolution, "/metadata_sha256")? != sha256(&resolution_step.stdout) {
+        bail!("starter metadata does not match journaled stdout");
     }
     ctx.source()?
         .matches_source_record(pointer_value(&resolution, "/source")?, "starter resolution")?;
@@ -1533,15 +1777,19 @@ fn installed_cli_and_starter_execution(ctx: &Scope<'_>) -> Result<Vec<String>> {
     if resolved != expected_dependencies {
         bail!("starter resolution did not verify every selected dependency archive");
     }
-    let (project_name, project_version) = starter_project_identity(manifest)?;
+    let (package_name, project_version) = starter_project_identity(manifest)?;
+    if *project_name != package_name {
+        bail!("starter manifest name disagrees with the installed init request");
+    }
     let lock_text = fs::read_to_string(&retained_lock)?;
     verify_lock_rows(
         &lock_text,
-        &project_name,
+        &package_name,
         &project_version,
         version,
         ctx.install_index()?,
         &expected_dependencies,
+        &BTreeSet::new(),
     )?;
     // Third-party rows may legitimately come from crates.io; the selected
     // release rows must never do so.
@@ -1571,13 +1819,34 @@ fn starter_manifest_is_isolated(manifest: &str, ordered: &[String], version: &st
     let table = value
         .as_table()
         .context("starter manifest root is not a table")?;
-    for forbidden in ["patch", "replace", "workspace"] {
+    // The generated starter has an empty [workspace] to opt out of any
+    // ancestor checkout. Members and inherited workspace settings stay out.
+    if table.get("workspace").is_some_and(|entry| {
+        !entry
+            .as_table()
+            .is_some_and(|workspace| workspace.is_empty())
+    }) || table
+        .get("package")
+        .and_then(|package| package.get("workspace"))
+        .is_some()
+    {
+        bail!("effective starter manifest inherits or configures a workspace");
+    }
+    for forbidden in ["patch", "replace"] {
         if table.contains_key(forbidden) {
             bail!("effective starter manifest keeps a `[{forbidden}]` override");
         }
     }
     let check = |dependencies: &toml::map::Map<String, toml::Value>| -> Result<()> {
         for (name, spec) in dependencies {
+            if let Some(requirement) = spec.as_str() {
+                if ordered.contains(name) {
+                    bail!("starter dependency `{name}` lacks an isolated registry pin");
+                }
+                semver::VersionReq::parse(requirement)
+                    .with_context(|| format!("invalid version requirement for `{name}`"))?;
+                continue;
+            }
             let spec = spec
                 .as_table()
                 .with_context(|| format!("starter dependency `{name}` is not a table"))?;
@@ -1651,7 +1920,11 @@ fn starter_project_identity(manifest: &str) -> Result<(String, String)> {
 // Predicate 7: the aggregate is computed from the above, not declared
 // ---------------------------------------------------------------------------
 
-fn aggregate_receipt_derived(ctx: &Scope<'_>, raw: &[Predicate]) -> Result<Vec<String>> {
+fn aggregate_receipt_derived(
+    ctx: &Scope<'_>,
+    raw: &[Predicate],
+    phase: Phase,
+) -> Result<Vec<String>> {
     let provenance = ctx.provenance()?;
     let mut evidence = vec![PROVENANCE_RECEIPT.to_string()];
     let ids: BTreeSet<&str> = raw.iter().map(|predicate| predicate.id.as_str()).collect();
@@ -1661,40 +1934,122 @@ fn aggregate_receipt_derived(ctx: &Scope<'_>, raw: &[Predicate]) -> Result<Vec<S
     if raw.iter().any(|predicate| predicate.id == AGGREGATE) {
         bail!("aggregate predicate was evaluated before its inputs");
     }
-    for pointer in [
-        "/install_lock_artifacts",
-        "/install_build_artifacts",
-        "/starter_resolution_artifacts",
-        "/starter_journal_artifacts",
+    // The report must account for the complete input set, even when every
+    // file on disk still exists. A recorded path can satisfy only one role.
+    let resolution = read_json(&ctx.root.join("starter-resolution/verified.json"))?;
+    let digest = pstr(&resolution, "/lock_sha256")?;
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("invalid starter lock digest in the resolution report");
+    }
+    let lock_path = format!("starter-inputs/lock-{digest}.lock");
+    let starter = starter_journal_paths();
+    let mut seen = BTreeSet::new();
+    for (pointer, expected) in [
+        (
+            "/install_lock_artifacts",
+            vec![
+                "install-lock/original.Cargo.lock",
+                "install-lock/served.Cargo.lock",
+                "install-lock/commands/00000001/intent.json",
+                "install-lock/commands/00000001/stdout.bin",
+                "install-lock/commands/00000001/stderr.bin",
+                "install-lock/commands/00000001/completion.json",
+                "install-lock/metadata.json",
+                "install-lock/verified.json",
+            ],
+        ),
+        (
+            "/install_build_artifacts",
+            vec![
+                "install/compiler-image.bin",
+                "install/verified-build.json",
+                "install/cargo-tracking.json",
+                "install/commands/00000001/intent.json",
+                "install/commands/00000001/stdout.bin",
+                "install/commands/00000001/stderr.bin",
+                "install/commands/00000001/completion.json",
+            ],
+        ),
+        (
+            "/starter_resolution_artifacts",
+            vec![
+                "starter-resolution/verified.json",
+                "starter-inputs/effective-Cargo.toml",
+                lock_path.as_str(),
+                "starter-resolution/commands/00000001/intent.json",
+                "starter-resolution/commands/00000001/stdout.bin",
+                "starter-resolution/commands/00000001/stderr.bin",
+                "starter-resolution/commands/00000001/completion.json",
+            ],
+        ),
+        (
+            "/starter_journal_artifacts",
+            starter.iter().map(String::as_str).collect(),
+        ),
     ] {
-        let recorded = provenance
-            .pointer(pointer)
-            .and_then(Value::as_array)
-            .with_context(|| format!("retained field {pointer} must be an array"))?;
-        for artifact in recorded {
+        let mut missing = expected.into_iter().collect::<BTreeSet<_>>();
+        for artifact in parr(provenance, pointer)? {
             let path = pstr(artifact, "/path")?;
+            if !seen.insert(path) || !missing.remove(path) {
+                bail!("{pointer} contains an unexpected or duplicate path: {path}");
+            }
             verify_artifact(ctx.root, artifact, path)?;
             evidence.push(path.to_owned());
         }
+        if let Some(path) = missing.first() {
+            bail!("{pointer} omits required evidence: {path}");
+        }
     }
-    // The starter journey must be anchored to the same receipt, not only to
-    // its own journal.
-    let expected = starter_journal_paths();
-    let recorded = pstrs_at(provenance, "/starter_journal_artifacts")?;
-    if recorded != expected {
+    if pstrs_at(provenance, "/starter_journal_artifacts")? != starter {
         bail!("retained starter journal inventory does not match the journey plan");
     }
     let raw_all = raw.iter().all(|predicate| predicate.derived);
     let declared = pbool(provenance, "/package_first_qualified")?;
-    match provenance.get("qualification") {
-        None => {
+    // The first derivation precedes both writes. On every subsequent read
+    // the checkpoint and its standalone qualification must be the same record.
+    let copy = ctx.root.join(QUALIFICATION_FILE);
+    let status = pstr(provenance, "/harness_status")?;
+    if pstr(provenance, "/stage")? != "qualification"
+        || !pointer_value(provenance, "/error")?.is_null()
+    {
+        bail!("release harness did not reach qualification without error");
+    }
+    match phase {
+        Phase::BeforeWrite => {
             if declared {
                 bail!("receipt declares package-first qualification without a computed aggregate");
             }
+            if status != "in_progress"
+                || provenance.get("qualification").is_some()
+                || copy.try_exists()?
+            {
+                bail!("initial qualification requires a fresh, in-progress checkpoint");
+            }
         }
-        Some(stored) => {
-            let stored: Qualification = serde_json::from_value(stored.clone())
+        Phase::Retained => {
+            if !matches!(
+                (status, declared),
+                ("in_progress", _)
+                    | ("completed_qualified", true)
+                    | ("completed_unqualified", false)
+            ) {
+                bail!("release harness status contradicts the retained qualification");
+            }
+            let stored = pointer_value(provenance, "/qualification")?;
+            let metadata =
+                fs::symlink_metadata(&copy).context("missing standalone qualification")?;
+            if !metadata.is_file() || metadata.len() > ARTIFACT_LIMIT {
+                bail!("invalid standalone qualification file");
+            }
+            let standalone: Value = read_json(&copy)?;
+            if &standalone != stored {
+                bail!("standalone qualification differs from the retained aggregate");
+            }
+            let stored: Qualification = serde_json::from_value(standalone)
                 .context("retained qualification block is not a qualification record")?;
+            if !stored.well_formed() || !stored.derived(AGGREGATE) {
+                bail!("retained aggregate requires a complete, consistent qualification");
+            }
             if stored.selected_version != ctx.version {
                 bail!("retained aggregate was computed for a different selected version");
             }

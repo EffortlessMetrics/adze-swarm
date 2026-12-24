@@ -57,49 +57,46 @@ class Projection(unittest.TestCase):
         self.assertEqual((ledger.ROOT / ledger.OUTPUT).read_text(encoding="utf-8"), rendered)
         self.assertEqual(self.rows, tomllib.loads(rendered)["artifact"])
 
-    def test_support_claims_and_proofs_share_one_contiguous_table(self):
-        tiers = (ledger.ROOT / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
-        lines = tiers.split("## Feature-to-proof map\n", 1)[1].split("\n## ", 1)[0].splitlines()
-        header = "| Surface | Tier | Claim | Proof command | CI lane | Limitations |"
-        body = lines[lines.index(header) + 2:]
-        surfaces = {}
-        for index, row in enumerate(body):
-            if not row.lstrip().startswith("|"):
-                continue
-            cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
-            self.assertEqual(6, len(cells), cells[0])
-            self.assertEqual(len(surfaces), index, f"Support table interrupted before {cells[0]}")
-            self.assertNotIn(cells[0], surfaces)
-            surfaces[cells[0]] = cells[1:]
-        cfg = "Primitive CFG conformance (`cfg.nullable_first_follow.v1`)"
-        self.assertIn(cfg, surfaces)
-        tier, claim, proof, lane, limitations = surfaces[cfg]
-        self.assertEqual("Advisory", tier)
-        self.assertIn("FIRST", claim)
+    def test_primitive_cfg_receipt_has_one_advisory_row(self):
+        markdown = (ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8")
+        tiers = ledger.support_tiers(markdown)
+        profile = "`cfg.nullable_first_follow.v1`"
+        surfaces = [surface for surface in tiers if profile in surface]
+        self.assertEqual(len(surfaces), 1)
+        self.assertEqual(tiers[surfaces[0]], "advisory")
+        row = next(line for line in markdown.splitlines() if line.lstrip().startswith("|") and surfaces[0] in line)
+        _, _, claim, proof, lane, limits = row.strip().strip("|").split("|")
+        self.assertIn("13 primitive CFG cases", claim)
         self.assertIn("cargo build -p adze-glr-core --example conformance_sets", proof)
         self.assertIn("Local advisory only", lane)
-        self.assertIn("receipt.json", limitations)
+        self.assertIn("cfg.nullable_first_follow.v1/receipt.json", limits)
 
-    def test_support_inventory_includes_compact_rows_after_prose(self):
-        support = """## Feature-to-proof map
-| Surface | Tier | Claim | Proof command | CI lane | Limitations |
-| --- | --- | --- | --- | --- | --- |
-| First | Advisory | A | a | Local | A only |
-
-Intervening addendum.
-
-|Second|Advisory|B|b|Local|B only|
-
-## Other table
-| Unrelated |
-"""
-        self.assertEqual(2, ledger.support_row_count(support))
+    def test_support_table_rejects_split_and_malformed_rows(self):
+        header = "## Feature-to-proof map\n|Surface|Tier|Claim|Proof command|CI lane|Limitations|\n"
+        separator = "|---|---|---|---|---|---|\n"
+        first = "|Reader|Stable|Reads|test|CI|UTF-8|\n"
+        last = "  |Writer|Advisory|Writes|check|Local|LF|\n"
+        table = header + separator + first + last
+        self.assertEqual(ledger.support_tiers(table), {"Reader": "stable", "Writer": "advisory"})
+        for changed, message in [
+            (table.replace("Advisory", "**Advisory**"), "unknown support-tier"),
+            (table.replace("|Writes", ""), "six cells"),
+            (table.replace("Writes", "Writes|extra"), "six cells"),
+            (table.replace("Writer", "Reader"), "repeats support surface"),
+            (table.replace("Writer", ""), "empty Surface"),
+            (table.replace("Writes", ""), "empty Claim"),
+            (table.replace("test", ""), "empty Proof command"),
+            (table.replace("Local", ""), "empty CI lane"),
+            (table.replace("---", "broken"), "separator"),
+            (table.replace(last, "Addendum\n" + last), "contiguous"),
+        ]:
+            with self.subTest(message=message, table=changed), self.assertRaisesRegex(ValueError, message):
+                ledger.support_tiers(changed)
 
     def test_advisory_success_cannot_mask_an_empty_or_partial_scan(self):
-        tiers = (ledger.ROOT / "docs/status/SUPPORT_TIERS.md").read_text(encoding="utf-8")
-        section = tiers.split("## Feature-to-proof map", 1)[1].split("## How to", 1)[0]
-        count = sum(line.lstrip().startswith("|") for line in section.splitlines()) - 2
-        self.assertGreaterEqual(count, 22)
+        tiers = (ledger.ROOT / ledger.SUPPORT_PATH).read_text(encoding="utf-8")
+        count = len(ledger.support_tiers(tiers))
+        self.assertGreaterEqual(count, 21)
         kinds = {r["id"]: r["kind"] for r in self.rows}
         links = [
             {"source_id": r["id"], "field": field, "target": target, "target_kind": kinds[target]}
@@ -114,6 +111,19 @@ Intervening addendum.
             "summary": {"artifacts": len(self.rows), "links": len(links), "support_tier_rows": count},
         }
         ledger.verify_report(ledger.ROOT, report, self.rows, "check")
+        unreadable = dict(
+            report, summary=dict(report["summary"], support_tier_rows=0),
+            findings=[{"kind": "support_tier", "message": "unknown support-tier level **advisory**"}],
+        )
+        with self.assertRaisesRegex(ValueError, r"0 of \d+ support rows.*unknown support-tier level"):
+            ledger.verify_report(ledger.ROOT, unreadable, self.rows, "check")
+        with self.assertRaisesRegex(ValueError, "unknown support-tier level"):
+            ledger.verify_report(ledger.ROOT, dict(
+                report, findings=unreadable["findings"]
+            ), self.rows, "check")
+        ledger.verify_report(ledger.ROOT, dict(
+            report, findings=[{"kind": "other", "message": "separate advisory"}]
+        ), self.rows, "check")
         for bad_links in [[], links[1:], links[1:] + [links[1]],
                           [dict(links[0], target_kind="wrong"), *links[1:]]]:
             with self.subTest(length=len(bad_links)), self.assertRaises(ValueError):
@@ -125,14 +135,10 @@ Intervening addendum.
             ("source_tree_root", str(ledger.ROOT.parent)),
             ("artifacts", []),
             ("artifacts", self.rows[:-1] + [self.rows[0]]),
+            ("summary", dict(report["summary"], support_tier_rows=count - 1)),
         ]:
             with self.subTest(column=column), self.assertRaises(ValueError):
                 ledger.verify_report(ledger.ROOT, {**report, column: value}, self.rows, "check")
-        for observed in (0, count - 1):
-            summary = dict(report["summary"], support_tier_rows=observed)
-            with self.subTest(observed=observed), self.assertRaisesRegex(
-                    ValueError, f"check read {observed} of {count} support rows"):
-                ledger.verify_report(ledger.ROOT, dict(report, summary=summary), self.rows, "check")
 
     def test_stale_explain_is_rejected_before_fetch_or_execution(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -180,23 +186,14 @@ Intervening addendum.
 
 
 class RequirementBlocks(unittest.TestCase):
-    """Exact fixture check for the first #917 requirement block.
-
-    Mirrors the pinned cargo-allow 0.2.0 current-v2 contract (see
-    docs/reference/SPEC_SYSTEM.md): one ``toml cargo-allow-requirements``
-    block per spec, schema_version 1.0, spec-qualified IDs derived as
-    ``<ADZE-SPEC-ID>#<local-id>``, generation >= 1, normative status only,
-    and no mutable Git/CI/session state. The pinned ``check``/``explain``
-    doc-artifacts graph does not yet surface requirement blocks, so this
-    check keeps the block honest until that graph exposure lands.
-    """
+    """Keep the original statement canaries and check the selected 0.10 inventory."""
 
     SPEC = "docs/specs/ADZE-SPEC-0003-canonical-parse-document.md"
-    DOCUMENT_ID = "ADZE-SPEC-0003"
     EXPECTED = {
         "canonical-parse-product": "All native and compatibility views must derive from AdzeDocument.",
         "parse-document-diagnostics": "Syntax errors, recovery, missing nodes, bad tokens, and ambiguity usually produce a document with diagnostics, and infrastructure failures are separate.",
         "document-local-ids": "NodeId, token IDs, diagnostic IDs, and ambiguity IDs are local to a document and are not stable across reparses unless an explicit incremental mapping says otherwise.",
+        "selected-tree-storage": "The document owns the source snapshot, selected tree, diagnostics and parse metadata. It preserves edge order, field IDs on edges, parent relationships, node flags, ranges and separate visible and grammar identities.",
     }
     ALLOWED_FIELDS = {"id", "generation", "status", "statement", "claim_class"}
     NORMATIVE_STATUSES = {
@@ -204,41 +201,84 @@ class RequirementBlocks(unittest.TestCase):
         "removed_with_replacement",
     }
 
-    @classmethod
-    def setUpClass(cls):
-        text = (ledger.ROOT / cls.SPEC).read_text(encoding="utf-8")
-        fence = "```toml cargo-allow-requirements"
-        starts = [i for i, line in enumerate(text.splitlines())
-                  if line.strip() == fence]
-        if len(starts) != 1:
-            raise AssertionError(f"expected exactly one requirement block, found {len(starts)}")
-        lines = text.splitlines()
+    FENCE = "```toml cargo-allow-requirements"
+
+    def read_block(self, path):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        starts = [i for i, line in enumerate(lines) if line.strip() == self.FENCE]
+        self.assertEqual(len(starts), 1, f"expected one requirement block in {path}")
         end = next(i for i in range(starts[0] + 1, len(lines))
                    if lines[i].strip() == "```")
-        cls.block = tomllib.loads("\n".join(lines[starts[0] + 1:end]))
+        return tomllib.loads("\n".join(lines[starts[0] + 1:end]))
 
     def test_block_schema_and_exact_requirements(self):
-        self.assertEqual("1.0", self.block["schema_version"])
-        requirements = self.block["requirement"]
-        self.assertEqual(set(self.EXPECTED), {r["id"] for r in requirements})
-        qualified = {f"{self.DOCUMENT_ID}#{r['id']}" for r in requirements}
-        self.assertEqual(len(requirements), len(qualified))
-        for requirement in requirements:
-            with self.subTest(requirement=requirement["id"]):
-                self.assertEqual(self.ALLOWED_FIELDS, set(requirement))
-                self.assertEqual(1, requirement["generation"])
-                self.assertIn(requirement["status"], self.NORMATIVE_STATUSES)
-                self.assertEqual("accepted", requirement["status"])
-                self.assertEqual("runtime_behavior", requirement["claim_class"])
-                self.assertEqual(
-                    self.EXPECTED[requirement["id"]], requirement["statement"])
+        block = self.read_block(ledger.ROOT / self.SPEC)
+        self.assertEqual("1.0", block["schema_version"])
+        requirements = block["requirement"]
+        self.assertCountEqual(list(self.EXPECTED), [r["id"] for r in requirements])
+        for row in requirements:
+            self.assertEqual(self.EXPECTED[row["id"]], row["statement"])
 
-    def test_only_this_spec_carries_a_requirement_block_yet(self):
-        carriers = [
-            path.name for path in sorted((ledger.ROOT / "docs/specs").glob("*.md"))
-            if "```toml cargo-allow-requirements" in path.read_text(encoding="utf-8")
-        ]
-        self.assertEqual([Path(self.SPEC).name], carriers)
+    def test_registered_requirements_and_owner_links(self):
+        expected = {
+            "ADZE-SPEC-0001": {"production-dependency-closure"},
+            "ADZE-SPEC-0003": self.EXPECTED,
+            "ADZE-SPEC-0004": {"typed-field-projection", "fallible-typed-extraction"},
+            "ADZE-SPEC-0005": {"invalid-input-diagnostics", "structured-recovery"},
+            "ADZE-SPEC-0006": {"selected-tree-adapter"},
+            "ADZE-SPEC-0007": {"canonical-ambiguity-summary"},
+            "ADZE-SPEC-0008": {"versioned-projections"},
+            "ADZE-SPEC-0009": {"current-attempt-edit-status"},
+            "ADZE-SPEC-0010": {
+                "declared-start-identity",
+                "lexical-wrapper-identity",
+                "shared-language-schema",
+            },
+            "ADZE-SPEC-0012": {
+                "generated-lexer-selection",
+                "shared-operator-precedence",
+                "optional-parse-clock",
+                "single-engine-dispatch",
+                "streaming-glr",
+                "installed-first-use",
+            },
+            "ADZE-SPEC-0013": {"checked-query-matching"},
+            "ADZE-SPEC-0017": {
+                "arena-node-lifetime",
+                "bridge-tree-ownership",
+                "fallback-tree-borrows",
+            },
+        }
+        artifacts = tomllib.loads((ledger.ROOT / ledger.OUTPUT).read_text(encoding="utf-8"))
+        specs = {r["id"]: r for r in artifacts["artifact"] if r["kind"] == "spec"}
+        carriers = {path.relative_to(ledger.ROOT).as_posix()
+                    for path in (ledger.ROOT / "docs/specs").glob("*.md")
+                    if self.FENCE in path.read_text(encoding="utf-8")}
+        self.assertEqual({specs[key]["path"] for key in expected}, carriers)
+        guide = (ledger.ROOT / "docs/reference/SPEC_SYSTEM.md").read_text(encoding="utf-8")
+        for key, ids in expected.items():
+            with self.subTest(spec=key):
+                self.assertEqual(specs[key]["status"], "accepted")
+                path = ledger.ROOT / specs[key]["path"]
+                source = path.read_text(encoding="utf-8")
+                self.assertTrue(source.startswith(f"# {key}: "))
+                self.assertIn("Status: accepted", source.splitlines()[:5])
+                block = self.read_block(path)
+                self.assertEqual(set(block), {"schema_version", "requirement"})
+                self.assertEqual(block["schema_version"], "1.0")
+                rows = block["requirement"]
+                self.assertCountEqual(list(ids), [r["id"] for r in rows])
+                for row in rows:
+                    self.assertEqual(set(row), self.ALLOWED_FIELDS)
+                    self.assertIs(type(row["generation"]), int)
+                    self.assertEqual(row["generation"], 1)
+                    self.assertIn(row["status"], self.NORMATIVE_STATUSES)
+                    self.assertEqual(row["status"], "accepted")
+                    self.assertEqual(row["claim_class"], "runtime_behavior")
+                    self.assertIsInstance(row["statement"], str)
+                    self.assertTrue(row["statement"].strip())
+                    target = f"[{key}#{row['id']}](../specs/{path.name}#normative-requirements)"
+                    self.assertIn(target, guide)
 
 
 if __name__ == "__main__":

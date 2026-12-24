@@ -8,8 +8,9 @@ mod local_release_command;
 
 use local_release_command::{
     CapturePolicy, CommandJournal, CommandObservation, EnvironmentChange, JournalLimits,
-    ReleaseCommand, SourceBinding, reconcile_observations, verify_whole_run_receipt,
-    write_whole_run_receipt,
+    JournalSlice, ReleaseCommand, SourceBinding, reconcile_observations,
+    verify_multi_journal_whole_run_receipt, verify_whole_run_receipt,
+    write_multi_journal_whole_run_receipt, write_whole_run_receipt,
 };
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -838,4 +839,154 @@ fn test_whole_run_receipt_binds_cross_operation_non_utf8_channels() {
     )
     .unwrap();
     assert!(verify_whole_run_receipt(root.path(), "contract", &names, &observations).is_err());
+}
+
+fn journaled(
+    root: &Path,
+    ops: &[(&str, u32, &[u8], &[u8])],
+) -> Vec<local_release_command::RecordedObservation> {
+    fs::create_dir_all(root).unwrap();
+    let mut journal = CommandJournal::create(root, binding(), limits()).unwrap();
+    ops.iter()
+        .map(|(name, code, stdout, stderr)| {
+            let req = request(root);
+            let renamed = ReleaseCommand::new(
+                (*name).into(),
+                req.program().into(),
+                req.arguments().to_vec(),
+                req.cwd().into(),
+                vec![],
+                req.policy(),
+            )
+            .unwrap();
+            journal
+                .begin(renamed)
+                .unwrap()
+                .complete(CommandObservation::natural(
+                    status(*code),
+                    stdout.to_vec(),
+                    stderr.to_vec(),
+                ))
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn test_multi_journal_receipt_refuses_one_journal_under_two_names() {
+    let root = tempfile::tempdir().unwrap();
+    let observations = journaled(root.path(), &[("once", 0, b"ok", b"")]);
+    let first = JournalSlice {
+        name: "first",
+        root: root.path(),
+        ordered_names: &["once"],
+        observations: &observations,
+    };
+    let same_root = root.path().join("commands").join("..");
+    let second = JournalSlice {
+        name: "second",
+        root: &same_root,
+        ..first
+    };
+    let err = write_multi_journal_whole_run_receipt(root.path(), &[first, second])
+        .expect_err("one completed command cannot count twice");
+    assert!(
+        err.to_string().contains("duplicate journal root"),
+        "{err:#}"
+    );
+    assert!(!root.path().join("whole-run-receipt.json").exists());
+}
+
+#[test]
+fn test_multi_journal_whole_run_receipt_binds_install_init_starter_non_utf8() {
+    let base = tempfile::tempdir().unwrap();
+    let receipt_root = base.path().join("provenance");
+    fs::create_dir_all(&receipt_root).unwrap();
+    let install_root = receipt_root.join("install");
+    let init_root = receipt_root.join("init");
+    let starter_root = receipt_root.clone();
+    let install = journaled(
+        &install_root,
+        &[("cargo-install-cli", 0, b"\xff\x00install", b"ok")],
+    );
+    let init = journaled(
+        &init_root,
+        &[("installed-cli-init", 0, b"init", b"\xfeinit-err")],
+    );
+    let starter = journaled(
+        &starter_root,
+        &[
+            ("starter-cargo-test", 0, b"tested", b""),
+            ("starter-parse-valid", 7, b"\x80parsed", b"warn"),
+        ],
+    );
+    let journals = [
+        JournalSlice {
+            name: "install",
+            root: &install_root,
+            ordered_names: &["cargo-install-cli"],
+            observations: &install,
+        },
+        JournalSlice {
+            name: "init",
+            root: &init_root,
+            ordered_names: &["installed-cli-init"],
+            observations: &init,
+        },
+        JournalSlice {
+            name: "starter",
+            root: &starter_root,
+            ordered_names: &["starter-cargo-test", "starter-parse-valid"],
+            observations: &starter,
+        },
+    ];
+    // Empty and duplicate-journal plans are refused before any file is written.
+    assert!(write_multi_journal_whole_run_receipt(&receipt_root, &[]).is_err());
+    assert!(
+        write_multi_journal_whole_run_receipt(&receipt_root, &[journals[0], journals[0]]).is_err()
+    );
+    assert!(!receipt_root.join("whole-run-receipt.json").exists());
+
+    let path = write_multi_journal_whole_run_receipt(&receipt_root, &journals).unwrap();
+    assert_eq!(path, receipt_root.join("whole-run-receipt.json"));
+    // Exactly one receipt for the whole run: no per-journal receipts.
+    assert!(!install_root.join("whole-run-receipt.json").exists());
+    assert!(!init_root.join("whole-run-receipt.json").exists());
+    let receipt = read_json(&path);
+    assert_eq!(receipt["operation_count"], 4);
+    assert_eq!(receipt["package_first_qualified"], false);
+    assert_unknown(&receipt);
+    let labels: Vec<&str> = receipt["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["journal"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["install", "init", "starter", "starter"]);
+    let names: Vec<&str> = receipt["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "cargo-install-cli",
+            "installed-cli-init",
+            "starter-cargo-test",
+            "starter-parse-valid"
+        ]
+    );
+    assert_eq!(receipt["operations"][0]["stdout"]["utf8"], false);
+    assert_eq!(receipt["operations"][1]["stderr"]["utf8"], false);
+    assert_eq!(receipt["operations"][1]["stdout"]["utf8"], true);
+    assert_eq!(receipt["operations"][3]["stdout"]["utf8"], false);
+    assert_eq!(receipt["operations"][3]["exit_code"], 7);
+    verify_multi_journal_whole_run_receipt(&receipt_root, &journals).unwrap();
+    // Write-once: a second single receipt for the same run is refused.
+    assert!(write_multi_journal_whole_run_receipt(&receipt_root, &journals).is_err());
+    // Tampering a retained non-UTF8 channel in any journal breaks verification.
+    fs::write(init_root.join("commands/00000001/stderr.bin"), b"tampered!").unwrap();
+    assert!(verify_multi_journal_whole_run_receipt(&receipt_root, &journals).is_err());
 }

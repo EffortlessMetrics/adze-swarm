@@ -19,3 +19,8 @@ adze-tool = { path = "../../tool" }
 default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 serialization = ["adze/serialization"]
+query = ["adze/query"]
+
+[[example]]
+name = "query"
+required-features = ["query"]

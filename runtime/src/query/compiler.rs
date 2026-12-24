@@ -1,8 +1,8 @@
 // Query compiler - compiles query strings into Query objects
-use super::ast::Query;
+use super::ast::{PatternChild, PatternNode, Quantifier, Query, QueryError};
 use super::parser::QueryParser;
-use super::schema_identity::{bind_query, kind_name};
-use adze_ir::Grammar;
+use super::schema_identity::{QuerySchemaIdentity, bind_query, kind_name};
+use adze_ir::{Grammar, SymbolId};
 
 /// Compile a query string into a Query object.
 ///
@@ -11,10 +11,15 @@ use adze_ir::Grammar;
 /// reference, so a document-backed checked match can refuse a query/document
 /// schema mismatch instead of returning an empty capture list.
 pub fn compile_query(source: &str, grammar: &Grammar) -> Result<Query, super::QueryError> {
-    let parser = QueryParser::new(source, grammar);
-    let mut query = parser.parse()?;
-    bind_query(&mut query, grammar);
-    Ok(query)
+    let query = QueryParser::new(source, grammar).parse()?;
+    Ok(bind_grammar(query, grammar))
+}
+
+fn bind_grammar(mut query: Query, grammar: &Grammar) -> Query {
+    bind_query(&mut query, QuerySchemaIdentity::of_grammar(grammar), |id| {
+        kind_name(grammar, id)
+    });
+    query
 }
 
 /// Compile a query and validate it against the canonical schema.
@@ -24,120 +29,198 @@ pub fn compile_query(source: &str, grammar: &Grammar) -> Result<Query, super::Qu
 /// owner's `fields`/`children` (directly or through `subtypes`), and a
 /// `+`/`*`/`?` quantifier is accepted only where the corresponding field
 /// or child is a repeat/optional carrier (`multiple` / not `required`).
+/// Each node may have one capture and each child at most one quantifier.
+/// Quantifiers on the pattern root are unsupported.
 /// The permissive [`compile_query`] remains for legacy grammars whose
 /// patterns predate canonical child facts.
 pub fn compile_query_validated(
     source: &str,
     grammar: &Grammar,
 ) -> Result<Query, super::QueryError> {
-    let query = compile_query(source, grammar)?;
-    for pattern in &query.patterns {
-        validate_node(&pattern.root, grammar, &query)?;
-    }
+    let parsed = QueryParser::new(source, grammar).parse_checked_syntax()?;
+    let query = bind_grammar(parsed, grammar);
+    let fields = adze_tablegen::field_schema::field_semantics_for_grammar(grammar);
+    let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar);
+    validate(&query, |owner| {
+        children
+            .get(&owner)
+            .map(|facts| (None, facts))
+            .into_iter()
+            .chain(
+                fields
+                    .get(&owner)
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, facts)| (Some(name.as_str()), facts)),
+            )
+            .map(|(field, facts)| Carrier {
+                field,
+                targets: leaf_ids(&facts.targets),
+                required: facts.required,
+                multiple: facts.multiple,
+            })
+    })?;
     Ok(query)
 }
 
-fn leaf_ids(targets: &[adze_ir::Symbol]) -> Vec<adze_ir::SymbolId> {
-    targets
-        .iter()
-        .filter_map(|target| match target {
-            adze_ir::Symbol::Terminal(id)
-            | adze_ir::Symbol::NonTerminal(id)
-            | adze_ir::Symbol::External(id) => Some(*id),
-            _ => None,
-        })
-        .collect()
+/// Why a query could not be compiled for a document.
+#[cfg(feature = "query")]
+#[derive(Debug, thiserror::Error)]
+pub enum DocumentQueryError {
+    /// The language did not supply canonical schema information.
+    #[error(transparent)]
+    Schema(#[from] super::QuerySchemaError),
+    /// The pattern was malformed or disagrees with the language schema.
+    #[error(transparent)]
+    Query(#[from] QueryError),
 }
 
-fn admitted(candidate: adze_ir::SymbolId, targets: &[adze_ir::SymbolId], query: &Query) -> bool {
-    targets.iter().any(|target| {
-        candidate == *target
+/// Compile and validate a query using the language of a parsed document.
+///
+/// Use this for generated grammars. The document supplies symbol IDs,
+/// fields, child kinds, cardinality and subtypes. No IR grammar, separate
+/// source text or hand-built symbol table is required. ABI-only documents
+/// without canonical facts return [`DocumentQueryError::Schema`].
+///
+/// The returned query owns no references to the document. Call
+/// [`Query::matches_document`] on each new parse to verify the binding and
+/// match against that parse's own source.
+#[cfg(feature = "query")]
+pub fn compile_query_for_document(
+    source: &str,
+    document: &crate::document::AdzeDocument,
+) -> Result<Query, DocumentQueryError> {
+    let language = document.language();
+    let identity = QuerySchemaIdentity::of_language(language).ok_or_else(|| {
+        super::QuerySchemaError::SchemaUnavailable {
+            language: language.name().to_owned(),
+        }
+    })?;
+    let mut query = QueryParser::for_language(source, language).parse_checked_syntax()?;
+    bind_query(&mut query, identity, |id| {
+        language
+            .symbol_name(id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("symbol_{}", id.0))
+    });
+    validate(&query, |owner| {
+        language
+            .child_semantics(owner)
+            .map(|facts| (None, facts))
+            .into_iter()
+            .chain(language.fields().iter().filter_map(move |name| {
+                language
+                    .field_semantics(owner, name)
+                    .map(|facts| (Some(name.as_str()), facts))
+            }))
+            .map(|(field, facts)| Carrier {
+                field,
+                targets: facts.target_kinds.iter().copied(),
+                required: facts.required,
+                multiple: facts.multiple,
+            })
+    })?;
+    Ok(query)
+}
+
+// Grammar-based and generated queries share one validator. Only the source
+// of the canonical field and unfielded-child facts differs.
+struct Carrier<'a, T> {
+    field: Option<&'a str>,
+    targets: T,
+    required: bool,
+    multiple: bool,
+}
+
+fn leaf_ids(targets: &[adze_ir::Symbol]) -> impl Iterator<Item = SymbolId> {
+    targets.iter().filter_map(|target| match target {
+        adze_ir::Symbol::Terminal(id)
+        | adze_ir::Symbol::NonTerminal(id)
+        | adze_ir::Symbol::External(id) => Some(*id),
+        _ => None,
+    })
+}
+
+fn admitted(
+    candidate: SymbolId,
+    mut targets: impl Iterator<Item = SymbolId>,
+    query: &Query,
+) -> bool {
+    targets.any(|target| {
+        candidate == target
             || query
                 .subtype_targets
-                .get(target)
+                .get(&target)
                 .is_some_and(|subs| subs.contains(&candidate))
             || query
                 .subtype_targets
                 .get(&candidate)
-                .is_some_and(|subs| subs.contains(target))
+                .is_some_and(|subs| subs.contains(&target))
     })
 }
 
-fn check_quantifier(
-    owner: adze_ir::SymbolId,
-    child: &super::ast::PatternNode,
-    multiple: bool,
-    required: bool,
-    grammar: &Grammar,
-) -> Result<(), super::QueryError> {
-    use super::ast::Quantifier;
-    let (quantifier, ok) = match child.quantifier {
-        Quantifier::One => return Ok(()),
-        Quantifier::Optional => ("?", !required),
-        Quantifier::Plus => ("+", multiple),
-        Quantifier::Star => ("*", multiple),
+fn validate<'a, I, T>(query: &Query, carriers: impl Fn(SymbolId) -> I) -> Result<(), QueryError>
+where
+    I: Iterator<Item = Carrier<'a, T>>,
+    T: Iterator<Item = SymbolId>,
+{
+    let kind = |id: SymbolId| {
+        query
+            .kind_names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("symbol_{}", id.0))
     };
-    if ok {
-        Ok(())
-    } else {
-        Err(super::QueryError::InvalidQuantifier {
-            owner: kind_name(grammar, owner),
-            child: kind_name(grammar, child.symbol),
-            quantifier,
-        })
-    }
-}
-
-fn validate_node(
-    node: &super::ast::PatternNode,
-    grammar: &Grammar,
-    query: &Query,
-) -> Result<(), super::QueryError> {
-    use super::ast::PatternChild;
-    let fields = adze_tablegen::field_schema::field_semantics_for_grammar(grammar);
-    let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar);
-    for (field_name, child) in &node.fields {
-        let facts = fields
-            .get(&node.symbol)
-            .and_then(|owner_fields| owner_fields.get(field_name))
-            .ok_or_else(|| super::QueryError::InvalidField(field_name.clone()))?;
-        if !admitted(child.symbol, &leaf_ids(&facts.targets), query) {
-            return Err(super::QueryError::InvalidChild {
-                owner: kind_name(grammar, node.symbol),
-                child: kind_name(grammar, child.symbol),
-            });
-        }
-        check_quantifier(node.symbol, child, facts.multiple, facts.required, grammar)?;
-        validate_node(child, grammar, query)?;
-    }
-    for child in &node.children {
-        if let PatternChild::Node(child) = child {
-            // An unfielded child pattern matches a tree child regardless
-            // of whether that child also carries a field, so admission
-            // comes from the unfielded carriers or any field carrier.
-            let mut carriers: Vec<(bool, bool)> = Vec::new();
-            if let Some(facts) = children.get(&node.symbol)
-                && admitted(child.symbol, &leaf_ids(&facts.targets), query)
-            {
-                carriers.push((facts.multiple, facts.required));
-            }
-            if let Some(owner_fields) = fields.get(&node.symbol) {
-                for facts in owner_fields.values() {
-                    if admitted(child.symbol, &leaf_ids(&facts.targets), query) {
-                        carriers.push((facts.multiple, facts.required));
-                    }
+    let mut pending: Vec<&PatternNode> = query.patterns.iter().rev().map(|p| &p.root).collect();
+    while let Some(node) = pending.pop() {
+        for pattern in &node.children {
+            let (field, child) = match pattern {
+                PatternChild::Field { name, node } => (Some(name.as_str()), node.as_ref()),
+                PatternChild::Node(child) => (None, child),
+                PatternChild::Token(_) | PatternChild::Anchor => continue,
+            };
+            // An unfielded child may also match a field edge. A named field
+            // must be granted to this owner and admit the requested kind.
+            let mut granted = false;
+            let mut found = false;
+            let mut multiple = false;
+            let mut required = true;
+            for facts in carriers(node.symbol) {
+                if field.is_some() && facts.field != field {
+                    continue;
+                }
+                granted = true;
+                if admitted(child.symbol, facts.targets, query) {
+                    found = true;
+                    multiple |= facts.multiple;
+                    required &= facts.required;
                 }
             }
-            if carriers.is_empty() {
-                return Err(super::QueryError::InvalidChild {
-                    owner: kind_name(grammar, node.symbol),
-                    child: kind_name(grammar, child.symbol),
+            if let Some(name) = field
+                && !granted
+            {
+                return Err(QueryError::InvalidField(name.to_owned()));
+            }
+            if !found {
+                return Err(QueryError::InvalidChild {
+                    owner: kind(node.symbol),
+                    child: kind(child.symbol),
                 });
             }
-            let multiple = carriers.iter().any(|carrier| carrier.0);
-            let required = carriers.iter().all(|carrier| carrier.1);
-            check_quantifier(node.symbol, child, multiple, required, grammar)?;
-            validate_node(child, grammar, query)?;
+            let invalid = match child.quantifier {
+                Quantifier::Optional if required => Some("?"),
+                Quantifier::Plus if !multiple => Some("+"),
+                Quantifier::Star if !multiple => Some("*"),
+                _ => None,
+            };
+            if let Some(quantifier) = invalid {
+                return Err(QueryError::InvalidQuantifier {
+                    owner: kind(node.symbol),
+                    child: kind(child.symbol),
+                    quantifier,
+                });
+            }
+            pending.push(child);
         }
     }
     Ok(())
@@ -453,6 +536,26 @@ mod tests {
     }
 
     #[test]
+    fn validated_syntax_rejects_unsupported_modifiers_without_changing_legacy_queries() {
+        let grammar = consumer_grammar();
+        for (pattern, at) in [
+            ("(list)*", 6),
+            ("(item) (list)?", 13),
+            ("(list) @a @b", 10),
+            ("(list (item @a) @b)", 16),
+            ("(list (item)++)", 13),
+            ("(list (item+)*)", 13),
+        ] {
+            compile_query(pattern, &grammar).expect("legacy syntax stays permissive");
+            let error = compile_query_validated(pattern, &grammar).unwrap_err();
+            assert!(
+                matches!(error, QueryError::SyntaxError { position, .. } if position == at),
+                "{pattern}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn test_validated_query_accepts_repeat_carriers_and_subtypes() {
         let grammar = consumer_grammar();
         // Child repeat carrier: (item)+ under list.
@@ -467,6 +570,41 @@ mod tests {
             query.subtype_targets.get(&SymbolId(12)),
             Some(&vec![SymbolId(13), SymbolId(14)])
         );
+    }
+
+    #[cfg(feature = "query")]
+    #[test]
+    fn test_document_query_preserves_ir_repetitions_and_subtype_targets() {
+        use crate::document::AdzeDocument;
+        use crate::parser_v4::ParseNode;
+        let grammar = consumer_grammar();
+        let mut table = adze_glr_core::ParseTable::default();
+        table.field_names.push("items".to_owned());
+        let root = ParseNode {
+            symbol: SymbolId(14),
+            symbol_id: SymbolId(14),
+            children: Vec::new(),
+            start_byte: 0,
+            end_byte: 1,
+            field_name: None,
+            alias_symbol_id: None,
+        };
+        let doc = AdzeDocument::from_parse_result("a", root, 0, &grammar.name, &grammar, &table);
+        for pattern in [
+            "(list (item)+)",
+            "(bag items: (item)*)",
+            "(binary (leaf) (binary))",
+        ] {
+            compile_query_for_document(pattern, &doc).unwrap();
+        }
+        let query = compile_query_for_document("(expr) @e", &doc).unwrap();
+        assert_eq!(
+            query.kind_names.get(&SymbolId(14)).map(String::as_str),
+            Some("leaf")
+        );
+        let hits = query.matches_document(&doc).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].captures[0].node_id, doc.syntax().root_id());
     }
 
     #[test]

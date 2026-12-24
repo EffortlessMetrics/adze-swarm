@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.1128.wasm-entry-points.v1"
+generation = 1
+source_issue = "issue:1128"
+design_reference = "ADZE-SPEC-0008#versioned-projections"
+change_class = "behavior_change"
+claim_boundary = "Make the older checkout helpers build the runtime or delegate to the example using the existing document projection. Preserve caller files and fail on build errors without installing tools."
+non_goals = ["No runtime source, parser API, projection schema, support tier, installation, packaging or CI change."]
+return_conditions = ["Retest from outside the checkout with caller files present if the build scripts, output path, target, version checks or demo page change."]
+owned_seams = [
+    "runtime/build-wasm-demo.sh",
+    "runtime/build-wasm.sh",
+    "runtime/wasm-demo/index.html",
+    "scripts/test_wasm_entry_points.py",
+]
+shared_seams = [
+    "wasm-demo/README.md",
+    "wasm-demo/build.sh",
+    "policy/non-rust-allowlist.toml",
+    ".allow/spec-system/slices/adze-882-arithmetic-playground-v1.toml",
+]
+forbidden_seams = ["runtime/src", "runtime/Cargo.toml", "Cargo.lock", "wasm-demo/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0008#versioned-projections"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

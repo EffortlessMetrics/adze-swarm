@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.871.stable-rustdoc.v1"
+generation = 1
+source_issue = "issue:871"
+design_reference = "ADZE-SPEC-0001#production-dependency-closure"
+change_class = "spec_or_policy_change"
+claim_boundary = "Build the tablegen, GLR and runtime API pages on stable and beta without the nightly docs.rs flag. Require a fresh CLI page in its own output directory in the legacy documentation job."
+non_goals = ["No change to exposed APIs, docs.rs features, upload conditions, workflow triggers, required checks, support claims or publication."]
+return_conditions = ["Recheck Rustdoc flags, the library and CLI output paths and the action runtime when toolchains or package targets change."]
+owned_seams = [".github/workflows/ci.yml"]
+shared_seams = [
+    "CONTRIBUTING.md",
+    "glr-core/src/conflict_inspection.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "tablegen/src/field_projection.rs",
+]
+forbidden_seams = [
+    "cli/src",
+    "policy/release-graph.toml",
+    "docs/status/SUPPORT_TIERS.md",
+    ".github/workflows/product-proof.yml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

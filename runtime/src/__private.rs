@@ -203,6 +203,7 @@ impl<'a> TreeCursor<'a> {
     }
 }
 
+/// Start a generated constructor with the first child cursor and the starting byte of the node.
 #[cfg(not(feature = "pure-rust"))]
 pub fn extract_struct_or_variant<T>(
     node: tree_sitter::Node,
@@ -212,6 +213,7 @@ pub fn extract_struct_or_variant<T>(
     construct_expr(&mut cursor, &mut at)
 }
 
+/// Run a generated constructor and propagate its first extraction error.
 #[cfg(not(feature = "pure-rust"))]
 pub fn extract_struct_or_variant_try<T>(
     node: tree_sitter::Node,
@@ -262,6 +264,7 @@ fn extract_field_with<'tree, T, E>(
     }
 }
 
+/// Try to extract the requested field, passing a missing node to the extractor when absent.
 #[cfg(not(feature = "pure-rust"))]
 pub fn extract_field_try<LT: Extract<T>, T>(
     cursor_opt: &mut Option<tree_sitter::TreeCursor>,
@@ -275,6 +278,7 @@ pub fn extract_field_try<LT: Extract<T>, T>(
     })
 }
 
+/// Extract the requested field using the infallible conversion path.
 #[cfg(not(feature = "pure-rust"))]
 pub fn extract_field<LT: Extract<T>, T>(
     cursor_opt: &mut Option<tree_sitter::TreeCursor>,
@@ -290,6 +294,7 @@ pub fn extract_field<LT: Extract<T>, T>(
     value
 }
 
+/// Parse with the supplied language and extract the typed value from a clean tree.
 #[cfg(not(feature = "pure-rust"))]
 pub fn parse<T: Extract<T>>(
     input: &str,

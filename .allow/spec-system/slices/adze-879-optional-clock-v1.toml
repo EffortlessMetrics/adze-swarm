@@ -1,0 +1,40 @@
+schema_version = "2.0"
+id = "adze.slice.879.optional-clock.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#optional-parse-clock"
+change_class = "behavior_change"
+claim_boundary = "Make disabled timeouts independent of clock availability in the pure Rust parser and parser_v4. Keep native deadlines and refuse an explicit timeout on bare WebAssembly."
+non_goals = ["No changes to cancellation, work budgets, parser selection, field projection, JavaScript APIs or support tiers."]
+return_conditions = ["Recheck disabled, absent and native clocks and the generated arithmetic parser if the timeout API, supported targets or parse loops change."]
+owned_seams = ["runtime/src/pure_parser/timeout.rs"]
+shared_seams = [
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/parser_v4.rs",
+    "docs/specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md",
+    ".allow/spec-system/slices/adze-876-shared-minus-v1.toml",
+    "docs/reference/SPEC_SYSTEM.md",
+    "scripts/test_spec_system_ledger.py",
+]
+forbidden_seams = [
+    "runtime/src/document",
+    "runtime/src/document.rs",
+    "runtime/src/pure_parser/progress.rs",
+    "glr-core",
+    "wasm-demo",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#optional-parse-clock"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

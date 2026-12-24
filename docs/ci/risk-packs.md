@@ -16,8 +16,8 @@ should run when that surface is touched.
 | `description` | yes | one-line surface description |
 | `paths` | yes | glob list of file paths that imply this pack |
 | `keywords` | no | substring matches against changed file paths/names |
-| `lanes` | yes | lane ids run by default when the pack matches |
-| `deep_lanes` | yes | lane ids run when `full-ci` (or pack-specific) labels are present |
+| `lanes` | yes | lane IDs added to the estimate when the pack matches |
+| `deep_lanes` | yes | additional lane IDs for a matching pack when `full-ci` is present |
 | `labels` | yes | labels that opt into this pack regardless of paths |
 
 ## How packs are selected
@@ -28,10 +28,15 @@ PR Plan selects a pack when any of the following is true:
 2. a changed file's name contains any `keywords`,
 3. a PR label matches one of `labels`.
 
-A PR can match multiple packs. Selected lanes are the union (deduplicated)
-of every matched pack's `lanes`. `deep_lanes` are added only when the
-`full-ci` label is present, or when a pack-specific opt-in label
-(`ci:perf`, `ci:golden`, etc.) appears.
+A PR can match multiple packs. The planner counts each selected lane once,
+including its default lanes. A pack-specific label such as `ci:golden`
+selects the matching pack. Adding `full-ci` also includes the `deep_lanes`
+of matched packs.
+
+To isolate the effect of a label, compare the same commit to itself.
+`cargo xtask ci-plan --base HEAD --labels ci:golden` selects the
+`grammar_golden` pack and adds `golden-tests` to the forecast. Inspect
+`selection` in `target/ci/ci-plan.json` for the lanes and their reasons.
 
 ## Why packs and not directories
 
@@ -44,9 +49,12 @@ rather than filesystem layout.
 
 | Reader | Behavior |
 | --- | --- |
-| `scripts/ci/pr-plan.py` | mirrors a subset of packs as a static dict |
-| `xtask ci plan` (PR 09) | reads `ci-risk-packs.toml` directly |
-| Routing workflows (PRs 10–14) | gate jobs on pack hits, not on raw paths |
+| `cargo xtask ci-plan` (rollout PR 09) | reads `ci-risk-packs.toml` directly |
+| `scripts/ci/pr-plan.py` | approximates the packs for the Python fallback |
+
+Rollout PRs 10–14 described workflow routing. The
+[planner](./pr-plan.md) forecasts lanes. Each workflow's triggers and
+conditions determine which jobs actually run.
 
 ## Updating packs
 

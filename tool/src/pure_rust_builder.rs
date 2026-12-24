@@ -24,9 +24,39 @@ macro_rules! debug_trace {
     };
 }
 
-#[cfg(debug_assertions)]
-fn open_builder_debug_file(grammar_name: &str) -> Option<fs::File> {
-    fs::File::create(std::env::temp_dir().join(format!("adze_debug_{}.log", grammar_name))).ok()
+/// File diagnostics are best effort. Never use a grammar name as a path,
+/// overwrite another build's trace, or fall back to a shared temporary file.
+#[cfg(any(debug_assertions, feature = "build_parsers"))]
+pub(crate) fn open_builder_debug_file(out_dir: &str) -> Option<fs::File> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    if !matches!(
+        std::env::var("ADZE_DEBUG_FILE").as_deref(),
+        Ok("1" | "true")
+    ) {
+        return None;
+    }
+    let dir = Path::new(out_dir);
+    fs::create_dir_all(dir).ok()?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    // Process IDs can be reused across builds in the same output directory.
+    for _ in 0..32 {
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("adze-debug-{}-{index}.log", std::process::id()));
+        match options.open(path) {
+            Ok(file) => return Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => break,
+        }
+    }
+    None
 }
 
 #[cfg(debug_assertions)]
@@ -78,6 +108,7 @@ pub struct BuildResult {
     pub build_stats: BuildStats,
 }
 
+/// Size and conflict counts for the generated parse table.
 #[derive(Clone, Debug)]
 pub struct BuildStats {
     /// Number of states in the generated parse table
@@ -266,6 +297,46 @@ pub fn build_parser_from_grammar_js(
 pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result<Vec<BuildResult>> {
     let grammars = crate::generate_grammars(root_file)?;
     build_crate_grammars(root_file, grammars, options)
+}
+
+/// Build parsers from an already expanded Rust source file.
+///
+/// Callers resolve external modules and retain the source paths for diagnostics.
+/// This uses the same grammar checks as [`build_parser_for_crate`] without
+/// reopening the source tree. The root path labels generation errors.
+/// Every module in the item tree must have a body. An unresolved
+/// `mod child;` returns an error before the builder writes any parsers.
+/// This function does not evaluate Cargo features or expand macros.
+pub fn build_parser_from_expanded_file(
+    root_file: &Path,
+    file: &syn::File,
+    options: BuildOptions,
+) -> Result<Vec<BuildResult>> {
+    // Grammar collection follows module lists. An unresolved source can
+    // also be inside a function or const block, so check the whole syntax tree.
+    let mut missing = MissingModule(None);
+    syn::visit::Visit::visit_file(&mut missing, file);
+    if let Some(module) = missing.0 {
+        let error = syn::Error::new(
+            module.mod_token.span,
+            format!("expected an expanded body for module `{}`", module.ident),
+        );
+        return Err(crate::ToolError::from(error).into());
+    }
+    let grammars = crate::grammar_values(&file.items, None)?;
+    build_crate_grammars(root_file, grammars, options)
+}
+
+struct MissingModule<'a>(Option<&'a syn::ItemMod>);
+
+impl<'ast> syn::visit::Visit<'ast> for MissingModule<'ast> {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.content.is_none() {
+            self.0.get_or_insert(module);
+        } else if self.0.is_none() {
+            syn::visit::visit_item_mod(self, module);
+        }
+    }
 }
 
 #[cfg(feature = "build_parsers")]

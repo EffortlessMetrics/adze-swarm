@@ -1,7 +1,10 @@
 # Known red
 
-**Last updated:** 2026-11-29
-**Update scope:** Exclusion audit against actual `.github/workflows/`, `Cargo.toml`, `runtime/fuzz/Cargo.toml`, and `scripts/ci-supported.sh` at `d2791474`; stale fuzz, deployment, and manifest-warning rows corrected below. Primitive CFG conformance exclusion and regenerated 13-case receipt at `8b724ce4` (#973–#977, #873) also reconciled. Product canary rows were not requalified by this update.
+**Last updated:** 2026-12-20
+**Update scope:** Contributor checks and product test selection. The
+existing exclusions and historical results keep their original scope.
+
+**2026-11-29:** Exclusion audit against actual `.github/workflows/`, `Cargo.toml`, `runtime/fuzz/Cargo.toml`, and `scripts/ci-supported.sh` at `d2791474`; stale fuzz, deployment, and manifest-warning rows corrected below. Primitive CFG conformance exclusion and regenerated 13-case receipt at `8b724ce4` (#973–#977, #873) also reconciled. Product canary rows were not requalified by this update.
 
 This file tracks intentional exclusions from the supported lane:
 
@@ -38,6 +41,25 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
 - `cargo clippy` (supported crates, `-D warnings`)
 - `cargo test` (supported crates: lib, tests, bins)
 - `adze-glr-core` doctests with `serialization` feature
+- `cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling` before the
+  proof above (#867): unreceipted production panic-family debt may not exceed the
+  audited ceiling in `policy/no-panic-production-ceiling.toml`, and allowlist
+  receipts may not be stale or expired. Test-only and dev-only debt stay advisory.
+  This is a scoped static debt policy, not a panic-freedom claim; see
+  [`docs/NO_PANIC_POLICY.md`](../NO_PANIC_POLICY.md).
+- `just check-dev-tools` runs the [offline book check](../../CONTRIBUTING.md#check-the-book)
+  and its regression tests. It checks the golden reference helper with
+  temporary files and a stand-in for the Tree-sitter CLI. The language
+  comparisons remain advisory. It also checks the contributor guidance
+  and runs the xtask package preview and lint regressions with a dry run, stand-ins for
+  Cargo and Git, and a disposable Git repository. On POSIX with Make, the
+  guidance checks also exercise the Make recipes and sample pre-push hook
+  with stand-ins for Cargo and just. The seven core crates still run the
+  real Clippy command above. The preview installs no packages. The
+  [policy report tests](../../CONTRIBUTING.md#read-a-policy-report) use
+  temporary inputs to distinguish advisory findings from execution failures.
+  The [hook checks](../../CONTRIBUTING.md#git-hooks) use temporary Git
+  repositories to verify detection of disabled files before a build.
 - On merge groups that change the receipt implementation, its test targets, or their shared build and routing inputs, Supported Proof enumerates and executes the complete `executed_proof` and `proof_receipts` targets once each. It also runs both if the checkout cannot establish a distinct ancestor for the merge-group base.
 
 This lane is intentionally bounded so it stays reliable and fast enough for day-to-day work.
@@ -75,6 +97,41 @@ These are intentionally excluded for now because they are prototypes, platform-s
   `cargo run -q -p xtask -- check-package-boundary --release-gate`, which
   fails if a temporary owner-module migration target returns.
 
+### Manual feature matrix (#1485)
+
+**Manual evidence only.** Run `just matrix` from the repository root with
+Bash and Python 3.10+ when checking feature combinations or preparing a
+release. It calls [`scripts/test-matrix.sh`](../../scripts/test-matrix.sh).
+No workflow invokes this matrix. The feature jobs in `ci.yml` have different
+selections. Green required checks and `just ci-supported` leave the extended
+`parse_tree_snapshots` selection unproven.
+
+The matrix lists and runs package-wide suites, builds GLR twice and checks
+several runtime profiles. `--tests` includes library tests, so row counts
+overlap. Running every row on each PR would repeat expensive builds and test
+execution. Keeping it manual saves that cost but allows drift between runs.
+
+For a focused check of both GLR associations, run the same snapshot row alone.
+
+```bash
+python3 scripts/check-matrix-row.py --require snapshot_glr_forest_ambiguous_alternatives \
+  "runtime (extended grammar snapshots)" \
+  -p adze --features pure-rust,query,with-grammars,serialization,ts-compat \
+  --test parse_tree_snapshots
+```
+
+Each selected command must complete its listed harnesses with matching names,
+zero filtered tests and at least one pass. Ignored tests remain visible.
+`TS_BRIDGE_TESTS=1` adds the standalone `tools/ts-bridge/Cargo.toml` suite with
+`ts-ffi-raw` in a separate target directory to avoid reusing the runtime’s
+bridge library. Its grammar-dependent tests also need `with-grammars` and stay
+outside that row. `RUNTIME_E2E=1` adds the `runtime-e2e` profile.
+
+On Linux, run `python3 scripts/test_matrix.py` to check the guard itself.
+A future promotion could select just the snapshot row on merge groups that
+change its inputs, after measuring hosted cost and demonstrating failure
+on a broken selection. The other rows would still need their own evidence.
+
 ### Not in the supported lane (workflows)
 These may run as optional signal (nightly/manual/canary), but are not required for merge:
 
@@ -99,36 +156,18 @@ These may run as optional signal (nightly/manual/canary), but are not required f
 
 ## Product proof lanes
 
-A broad-surface advisory lane now exists as `.github/workflows/product-proof.yml` and runs `scripts/ci-product.sh` on schedule or manual dispatch with `lane=all`.
+`Product Proof Result` is a required aggregate check. A ready pull request
+runs path detection and a dry run of the canary plan. On the merge queue,
+a change to a listed product input selects the Linux and Windows jobs.
+Check the [event table and two real examples](PRODUCT_PROOF_MAP.md#read-a-product-proof-result)
+to see which tests actually ran.
 
-The broad `ci-product advisory canaries` lane is **not** part of required merge
-gates. It provides bounded canary proof across product surfaces that are outside
-`ci-supported`.
-
-`Product Proof Result` is now a required merge gate. It is an always-present
-aggregate context: a narrower `ci-product stable canaries` implementation job
-runs `just ci-product-stable` on selected stable-claim and claim-boundary PR
-surfaces, schedule, and stable-only manual dispatch. For unrelated PRs,
-`Product Proof Result` passes after path detection records the explicit skip
-reason. When Stable canaries are selected, the aggregate result fails if they do
-not pass.
-
-Current referenced hosted stable-product receipt:
-[`Product Proof` run 27025600278](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27025600278)
-passed on 2026-06-05 from `adze-swarm` PR #741 head `d8d24b34`. The
-path-selected `ci-product stable canaries` job `79764814421` passed in 3m44s,
-the broad advisory canaries skipped under the stable-only default, and the
-aggregate `Product Proof Result` job `79767362834` passed. Treat this as
-stable-product proof evidence for the current release-facing README
-claim-boundary state, not a support-tier promotion, release authorization,
-branch protection change, public promotion, or crates.io install receipt.
-Post-merge main
-[`CI Policy` run 27026436572](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/27026436572)
-passed on commit `95c41dc9`. Branch protection requires the aggregate
-`Product Proof Result` context rather than the path-selected implementation
-job. Status-only PRs can produce newer Product Proof runs; update this
-reference when selecting a new release-readable stable-product proof receipt,
-not merely to chase each subsequent docs/status run.
+The [workflow](../../.github/workflows/product-proof.yml) runs the broader
+advisory checks on the weekly schedule and on manual dispatch with
+`lane=all`. Those checks cover additional surfaces outside `ci-supported`
+and remain advisory. The [manual package-wide job](../../.github/workflows/package-wide-proof.yml)
+also runs separately. A passing aggregate does not imply that either
+advisory run took place.
 
 Current canaries:
 

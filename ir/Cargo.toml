@@ -6,7 +6,6 @@ rust-version = "1.95.0"
 description = "Grammar Intermediate Representation for pure-Rust Tree-sitter"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/effortlessmetrics/adze"
-homepage = "https://github.com/effortlessmetrics/adze"
 documentation = "https://docs.rs/adze-ir"
 readme = "README.md"
 publish = true
@@ -31,5 +30,7 @@ insta = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
-adze-glr-core = { version = "0.10.0", path = "../glr-core" }
+# Only checkout integration tests use GLR. Omit this dev dependency from
+# the archive so checking the package cannot pull in a second copy of IR.
+adze-glr-core = { path = "../glr-core" }
 indexmap = { workspace = true, features = ["serde"] }

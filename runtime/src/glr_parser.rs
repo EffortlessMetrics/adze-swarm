@@ -44,34 +44,41 @@
 //! for larger sets where duplicate stacks could impact performance.
 //! Default: 10. Override with env var ADZE_SAFE_DEDUP_N for testing.
 //!
-//! ## Example Usage
+//! ## Feeding tokens to the legacy parser
 //!
-//! ```rust,ignore
-//! use adze::glr_parser::GLRParser;
+//! This low-level path takes a grammar and a table built from the same
+//! rules. For an application using an annotated Rust grammar, call its
+//! generated `parse` or `parse_document` function instead.
+//!
+//! Here `adze-ir` defines a language accepting the single letter `a`.
+//! `adze-glr-core` constructs its table. Token offsets and the end of
+//! input are measured in bytes.
+//!
+//! ```
 //! use adze::glr_lexer::GLRLexer;
-//! use adze_ir::{Grammar, SymbolId};
-//! use adze_glr_core::ParseTable;
+//! use adze::glr_parser::GLRParser;
+//! use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+//! use adze_ir::builder::GrammarBuilder;
 //!
-//! // Create parser with grammar and parse table (grammar and parse_table provided by your app)
-//! # fn example(grammar: Grammar, parse_table: ParseTable) {
-//! let mut parser = GLRParser::new(parse_table, grammar);
+//! let mut grammar = GrammarBuilder::new("letter")
+//!     .token("a", "a")
+//!     .rule("start", vec!["a"])
+//!     .start("start")
+//!     .build();
+//! grammar.normalize();
+//! let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+//! let table = build_lr1_automaton(&grammar, &sets).unwrap();
 //!
-//! // Create lexer and tokenize input
-//! let mut lexer = GLRLexer::new(&grammar);
-//! let tokens = lexer.tokenize("1 + 2 * 3").unwrap();
-//!
-//! // Process each token
-//! for token in tokens {
-//!     parser.process_token(token.symbol, &token.text, token.start_byte);
+//! let input = "a";
+//! let mut lexer = GLRLexer::new(&grammar, input.to_owned()).unwrap();
+//! let mut parser = GLRParser::new(table, grammar);
+//! while let Some(token) = lexer.next_token() {
+//!     parser.process_token(token.symbol_id, &token.text, token.byte_offset);
 //! }
-//!
-//! // Process EOF and get result
-//! parser.process_eof();
-//! match parser.finish() {
-//!     Ok(tree) => println!("Parse successful!"),
-//!     Err(e) => println!("Parse failed: {}", e),
-//! }
-//! # }
+//! assert!(lexer.invalid_span().is_none());
+//! parser.process_eof(input.len());
+//! let tree = parser.finish().expect("the start rule accepts a");
+//! assert_eq!(tree.node.byte_range, 0..1);
 //! ```
 
 use crate::error_recovery::{ErrorRecoveryConfig, ErrorRecoveryState, RecoveryAction};

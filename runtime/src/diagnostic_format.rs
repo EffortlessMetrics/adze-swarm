@@ -53,13 +53,18 @@ pub(crate) fn write_with_source(
     // the displayed token. An insertion point remains a single marker.
     let start = source.floor_char_boundary(span.start);
     let (before, after) = source.split_at_checked(start).unwrap_or_default();
+    // Hide CR only when it belongs to a CRLF line ending. A lone CR
+    // occupies a byte on this line and append_source renders it as `\r`.
     let before = if after.starts_with('\n') {
         before.strip_suffix('\r').unwrap_or(before)
     } else {
         before
     };
-    let prefix = before.rsplit(['\r', '\n']).next().unwrap_or_default();
-    let rest = after.split(['\r', '\n']).next().unwrap_or_default();
+    let prefix = before.rsplit('\n').next().unwrap_or_default();
+    let rest = match after.split_once('\n') {
+        Some((line, _)) => line.strip_suffix('\r').unwrap_or(line),
+        None => after,
+    };
     let marked_bytes = if span.end > span.start {
         source
             .ceil_char_boundary(span.end)

@@ -9,13 +9,14 @@ use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};
 use crate::external_scanner::ExternalScannerRuntime;
 use crate::glr_forest::{ForestNode, GLRParserState, PackedNode};
 use crate::lexer::{GrammarLexer, Token as LexerToken};
+use crate::pure_parser::timeout::ParseTimeout;
 use crate::scanner_registry::DynExternalScanner;
+use crate::tree_node_data::TreeNodeData;
 use adze_glr_core::{Action, ParseRule, ParseTable, conflict_inspection::state_has_conflicts};
 use adze_ir::{Grammar, Rule, RuleId, StateId, SymbolId, TokenPattern};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::Instant;
 
 use crate::parser_v4_action_utils::action_priority as rank_action_priority;
 use crate::parser_v4_external_setup::build_external_scanner;
@@ -104,28 +105,62 @@ pub struct ParserState {
     pub position: usize,
 }
 
+/// Parser results borrow reusable storage. The forest adapter has no parser,
+/// so a converted tree must keep its own nodes alive.
+pub(crate) enum TreeStorage<'arena> {
+    Borrowed(&'arena TreeArena),
+    Owned(TreeArena),
+}
+
+impl std::ops::Deref for TreeStorage<'_> {
+    type Target = TreeArena;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(arena) => arena,
+            Self::Owned(arena) => arena,
+        }
+    }
+}
+
+impl std::fmt::Debug for TreeStorage<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        TreeArena::fmt(self, f)
+    }
+}
+
 /// Parse tree with arena-allocated nodes
-///
-/// Tree borrows the parser's arena, tying its lifetime to the parser.
-/// This prevents use-after-free while enabling efficient arena allocation.
 ///
 /// # Lifetime
 ///
-/// The `'arena` lifetime ties the tree to the parser's arena.
-/// Trees cannot outlive the parser that created them.
+/// [`Parser::parse`] borrows the parser's reusable arena. A tree from
+/// [`forest_to_v4_tree`](crate::tree_bridge::forest_to_v4_tree) owns its
+/// storage. In either case, keep the tree alive while using its nodes.
 ///
 /// # Example
 ///
-/// ```ignore
-/// let mut parser = Parser::new(grammar, parse_table, "example".to_string());
-/// let root = parser.parse_tree("1 + 2")?;
+/// A tree returned by [`Parser::parse`] borrows its parser. This example
+/// uses the single-letter grammar from [`Parser::with_arena_capacity`].
+/// Finish using the tree before parsing again.
+///
+/// ```
+/// # use adze::parser_v4::Parser;
+/// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+/// # use adze_ir::builder::GrammarBuilder;
+/// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+/// # grammar.normalize();
+/// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+/// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+/// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+/// let tree = parser.parse("a").unwrap();
+/// assert_eq!(tree.error_count, 0);
+/// assert_eq!(tree.root_node().byte_range(), (0, 1));
 /// ```
 #[derive(Debug)]
 pub struct Tree<'arena> {
     /// Root node handle
     pub(crate) root: NodeHandle,
-    /// Reference to parser's arena
-    pub(crate) arena: &'arena TreeArena,
+    pub(crate) arena: TreeStorage<'arena>,
     /// Number of errors encountered during parsing
     pub error_count: usize,
 }
@@ -133,24 +168,38 @@ pub struct Tree<'arena> {
 impl<'arena> Tree<'arena> {
     /// Get the root node
     ///
-    /// Returns a Node<'arena> wrapping the root handle.
+    /// The node borrows this tree. Keep the tree in scope while using the node.
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let root = tree.root_node();
-    /// println!("Root symbol: {}", root.symbol());
+    /// With the parser from [`Parser::with_arena_capacity`], inspect the root
+    /// without cloning any nodes.
+    ///
     /// ```
-    pub fn root_node(&self) -> crate::node::Node<'arena> {
-        crate::node::Node::new(self.root, self.arena)
+    /// # use adze::parser_v4::Parser;
+    /// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// # use adze_ir::builder::GrammarBuilder;
+    /// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+    /// # grammar.normalize();
+    /// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    /// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// let tree = parser.parse("a").unwrap();
+    /// let root = tree.root_node();
+    /// assert_eq!(root.children().count(), root.child_count());
+    /// assert_eq!(root.end_byte(), 1);
+    /// ```
+    pub fn root_node(&self) -> crate::node::Node<'_> {
+        crate::node::Node::new(self.root, &self.arena)
     }
 
-    /// Get node by handle
+    /// Borrow a node by a handle from this tree.
     ///
-    /// For advanced use cases that have a NodeHandle and need
-    /// to create a Node<'arena> wrapper.
-    pub fn get_node(&self, handle: NodeHandle) -> crate::node::Node<'arena> {
-        crate::node::Node::new(handle, self.arena)
+    /// This method wraps the handle without validating it. Reading the node's
+    /// data panics if the handle is out of bounds. A handle from another
+    /// tree may select a different node even if it is in bounds.
+    pub fn get_node(&self, handle: NodeHandle) -> crate::node::Node<'_> {
+        crate::node::Node::new(handle, &self.arena)
     }
 
     /// Get the number of errors in the tree
@@ -283,8 +332,26 @@ impl Parser {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let parser = Parser::with_arena_capacity(grammar, parse_table, "rust".to_string(), 2048);
+    /// Build a parser for the single letter `a` with room for at least 2,048
+    /// nodes. This low-level example also uses `adze-ir` and `adze-glr-core`.
+    ///
+    /// ```
+    /// use adze::parser_v4::Parser;
+    /// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// use adze_ir::builder::GrammarBuilder;
+    ///
+    /// let mut grammar = GrammarBuilder::new("letter")
+    ///     .token("a", "a")
+    ///     .rule("start", vec!["a"])
+    ///     .start("start")
+    ///     .build();
+    /// grammar.normalize();
+    /// let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    ///
+    /// let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// assert!(parser.arena_metrics().capacity() >= 2048);
+    /// assert_eq!(parser.parse("a").unwrap().error_count, 0);
     /// ```
     pub fn with_arena_capacity(
         grammar: Grammar,
@@ -311,6 +378,10 @@ impl Parser {
     }
 
     /// Sets the maximum time the parser may run in microseconds.
+    ///
+    /// Zero disables the clock. A nonzero limit on bare WebAssembly
+    /// (`wasm32-unknown-unknown`) returns an error before the parse loop
+    /// because the standard library has no clock there.
     pub fn set_timeout_micros(&mut self, timeout: u64) {
         self.timeout_micros = timeout;
     }
@@ -329,10 +400,24 @@ impl Parser {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let parser = Parser::new(grammar, parse_table, "rust".to_string());
+    /// For the parser in [`Parser::with_arena_capacity`], compare the arena
+    /// before and after building a tree.
+    ///
+    /// ```
+    /// # use adze::parser_v4::Parser;
+    /// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// # use adze_ir::builder::GrammarBuilder;
+    /// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+    /// # grammar.normalize();
+    /// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    /// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// assert!(parser.arena_metrics().is_empty());
+    /// let tree = parser.parse("a").unwrap();
+    /// assert_eq!(tree.error_count, 0);
     /// let metrics = parser.arena_metrics();
-    /// println!("Arena has {} nodes using {} bytes", metrics.len(), metrics.memory_usage());
+    /// assert!(metrics.len() > 0);
+    /// assert!(metrics.memory_usage() > 0);
     /// ```
     pub fn arena_metrics(&self) -> ArenaMetrics {
         self.arena.metrics()
@@ -435,47 +520,73 @@ impl Parser {
         ))
     }
 
-    /// Parse the input string and return minimal tree metadata
+    /// Parse the input into an arena-allocated tree.
     ///
-    /// Parse input and return arena-allocated tree
-    ///
-    /// # Lifetime
-    ///
-    /// The returned tree borrows the parser's arena. The tree is valid
-    /// until the next `parse()` call or parser drop.
+    /// The tree borrows the parser, so the borrow must end before the next
+    /// call that needs mutable access to the parser. Byte ranges use `u32`
+    /// offsets. The conversion returns an error if an offset does not fit.
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let mut parser = Parser::new(grammar, parse_table, "example".to_string());
-    /// let tree = parser.parse("1 + 2")?;
-    /// let root_node = parser.parse_tree("1 + 2")?;
+    /// Use the borrowed root while the tree is in scope. If you need to keep
+    /// a result across calls, [`Parser::parse_tree`] returns an owned [`ParseNode`].
+    /// Both calls below use the grammar from [`Parser::with_arena_capacity`].
+    ///
+    /// ```
+    /// # use adze::parser_v4::Parser;
+    /// # use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    /// # use adze_ir::builder::GrammarBuilder;
+    /// # let mut grammar = GrammarBuilder::new("letter").token("a", "a").rule("start", vec!["a"]).start("start").build();
+    /// # grammar.normalize();
+    /// # let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    /// # let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    /// # let mut parser = Parser::with_arena_capacity(grammar, table, "letter".to_owned(), 2048);
+    /// let range = {
+    ///     let tree = parser.parse("a").unwrap();
+    ///     tree.root_node().byte_range()
+    /// };
+    /// let owned = parser.parse_tree("a").unwrap();
+    /// assert_eq!(range, (0, 1));
+    /// assert_eq!(owned.start_byte..owned.end_byte, 0..1);
     /// ```
     pub fn parse<'a>(&'a mut self, input: &str) -> Result<Tree<'a>> {
         let (root_node, error_count) = self.parse_internal(input, true)?;
         self.arena.reset();
-        let root = self.allocate_tree_nodes(&root_node);
+        let root = self.allocate_tree_nodes(&root_node)?;
         Ok(Tree {
             root,
-            arena: &self.arena,
+            arena: TreeStorage::Borrowed(&self.arena),
             error_count,
         })
     }
 
-    /// Recursively allocate a `ParseNode` tree into the arena, returning the root handle.
-    fn allocate_tree_nodes(&mut self, node: &ParseNode) -> NodeHandle {
-        if node.children.is_empty() {
-            self.arena.alloc(TreeNode::leaf(node.symbol.0 as i32))
-        } else {
-            let child_handles: Vec<NodeHandle> = node
-                .children
-                .iter()
-                .map(|child| self.allocate_tree_nodes(child))
-                .collect();
-            self.arena.alloc(TreeNode::branch_with_symbol(
-                node.symbol.0 as i32,
-                child_handles,
+    /// Copy the selected tree in postorder. As in `ParseNode::clone`, use
+    /// explicit frames so a long left-associative chain fits on a small stack.
+    fn allocate_tree_nodes(&mut self, mut node: &ParseNode) -> Result<NodeHandle> {
+        fn metadata(node: &ParseNode) -> Result<TreeNodeData> {
+            Ok(TreeNodeData::new(
+                node.symbol.0,
+                u32::try_from(node.start_byte).context("arena node start byte exceeds u32::MAX")?,
+                u32::try_from(node.end_byte).context("arena node end byte exceeds u32::MAX")?,
             ))
+        }
+
+        let mut parents = Vec::new();
+        let mut data = metadata(node)?;
+        loop {
+            if let Some(child) = node.children.get(data.child_count()) {
+                parents.push((node, data));
+                node = child;
+                data = metadata(child)?;
+                continue;
+            }
+            let handle = self.arena.alloc(TreeNode::parsed(data));
+            let Some((parent, mut parent_data)) = parents.pop() else {
+                return Ok(handle);
+            };
+            parent_data.add_child(handle);
+            node = parent;
+            data = parent_data;
         }
     }
 
@@ -631,14 +742,14 @@ impl Parser {
         let mut loop_iterations = 0usize;
         const MAX_LOOP_ITERATIONS: usize = 1_000_000; // Prevent infinite loops
         const TIMEOUT_CHECK_INTERVAL: usize = 32; // Amortize time checks in hot loops
-        let start_time = Instant::now();
+        let timeout = ParseTimeout::start(self.timeout_micros);
+        if matches!(timeout, ParseTimeout::Unavailable) {
+            bail!("A parser timeout requires a clock, which is unavailable on this target");
+        }
 
         loop {
             // Periodically enforce time-based parse limits to avoid per-iteration overhead.
-            if self.timeout_micros > 0
-                && loop_iterations.is_multiple_of(TIMEOUT_CHECK_INTERVAL)
-                && start_time.elapsed().as_micros() as u64 > self.timeout_micros
-            {
+            if loop_iterations.is_multiple_of(TIMEOUT_CHECK_INTERVAL) && timeout.expired() {
                 bail!(
                     "Parser timed out after {} microseconds",
                     self.timeout_micros
@@ -1703,6 +1814,41 @@ mod tests {
     use crate::scanners::IndentationScanner;
     use std::cell::RefCell;
     use std::ffi::c_void;
+
+    #[test]
+    fn arena_copy_preserves_deep_zero_width_nodes() {
+        let mut parser = Parser::new(Grammar::default(), ParseTable::default(), "deep".into());
+        let mut node = Parser::synthetic_missing_node(7);
+        for _ in 0..32_768 {
+            let mut parent = Parser::synthetic_missing_node(7);
+            parent.children.push(node);
+            node = parent;
+        }
+        let root = parser.allocate_tree_nodes(&node).unwrap();
+        let mut view = crate::node::Node::new(root, &parser.arena);
+        for _ in 0..32_768 {
+            assert_eq!(view.byte_range(), (7, 7));
+            view = view.child(0).unwrap();
+        }
+        assert_eq!(view.byte_range(), (7, 7));
+        assert_eq!(view.child_count(), 0);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn arena_copy_rejects_unrepresentable_byte_ranges() {
+        let mut parser = Parser::new(Grammar::default(), ParseTable::default(), "large".into());
+        let mut node = Parser::synthetic_missing_node(u32::MAX as usize);
+        let handle = parser.allocate_tree_nodes(&node).unwrap();
+        let view = crate::node::Node::new(handle, &parser.arena);
+        assert_eq!(view.byte_range(), (u32::MAX, u32::MAX));
+        node.end_byte += 1;
+        let error = parser.allocate_tree_nodes(&node).unwrap_err();
+        assert!(error.to_string().contains("end byte exceeds u32::MAX"));
+        node.start_byte += 1;
+        let error = parser.allocate_tree_nodes(&node).unwrap_err();
+        assert!(error.to_string().contains("start byte exceeds u32::MAX"));
+    }
 
     #[test]
     fn missing_goto_cannot_borrow_a_terminal_shift() {

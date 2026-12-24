@@ -1,4 +1,9 @@
-use adze_tool::pure_rust_builder::{BuildOptions, BuildResult, build_parser_for_crate};
+//! Command-line tools for creating, building and inspecting Adze grammars.
+//!
+//! Run `adze --help` for the installed commands and `adze <command> --help`
+//! for the options and defaults of a specific command.
+
+use adze_tool::pure_rust_builder::{BuildOptions, BuildResult};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use colored::Colorize;
@@ -9,6 +14,9 @@ use walkdir::WalkDir;
 mod doctor;
 mod doctor_report;
 mod grammar_analysis;
+mod grammar_docs;
+mod grammar_output;
+mod grammar_source;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -38,7 +46,7 @@ use grammar_analysis::analyze_grammar_file;
 #[command(about = "Adze CLI - Tools for grammar development")]
 #[command(author, version, long_about = None)]
 pub(crate) struct Cli {
-    /// Enable verbose output
+    /// Write Adze debug logs to stderr unless RUST_LOG sets a filter
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
@@ -48,11 +56,11 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Commands {
-    /// Initialize a new adze grammar project
+    /// Initialize a new Adze grammar project
     Init {
         /// Name of the grammar (single directory name; existing non-empty directories are refused)
         name: String,
-        /// Output directory (defaults to current directory)
+        /// Parent directory for the new project (defaults to the current directory)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -64,7 +72,7 @@ pub(crate) enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Output directory for generated parser artifacts (defaults to
-        /// <project>/target/adze-build)
+        /// target/adze-build inside the project)
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Watch for changes and rebuild automatically
@@ -72,24 +80,24 @@ pub(crate) enum Commands {
         watch: bool,
     },
 
-    /// Parse a file using the grammar
+    /// Parse an input file with a Rust grammar
     Parse {
-        /// Grammar file to parse with (shared-library grammars are not supported)
+        /// Rust file declaring one top-level grammar, e.g. src/grammar.rs in a starter
         grammar: PathBuf,
         /// Input file to parse
         input: PathBuf,
-        /// Output format (alias --output). One of: tree (default), json, sexp, dot, document-json, tree-json, diagnostics-json, ambiguity-json. Note: json prints the full document envelope.
+        /// Choose the representation written to stdout
         #[arg(short, long, visible_alias = "output", default_value = "tree")]
         format: OutputFormat,
-        /// Dynamic parsing is unavailable and fails without loading anything (not implemented)
+        /// Dynamic parsing is unavailable. Requests fail before loading a library.
         #[arg(long)]
         dynamic: bool,
-        /// Optional exported symbol (default: "language")
+        /// Reserved for dynamic loading. Ignored during static parsing.
         #[arg(long, default_value = "language")]
         symbol: String,
     },
 
-    /// Test grammar against test files
+    /// Run cargo test in a grammar project
     Test {
         /// Path to the grammar project directory or its Cargo.toml (defaults to the current directory)
         #[arg(default_value = ".")]
@@ -99,24 +107,24 @@ pub(crate) enum Commands {
         update: bool,
     },
 
-    /// Generate grammar documentation
+    /// Render Markdown for validated Adze grammar modules
     Doc {
-        /// Path to grammar file
+        /// Rust grammar file or crate entry point (for example, src/lib.rs)
         grammar: PathBuf,
-        /// Output file (defaults to stdout)
+        /// Markdown file (creates parent directories, defaults to stdout)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
 
-    /// Validate grammar syntax
+    /// Check Rust grammar syntax and construct the parser without running Cargo
     Check {
-        /// Path to grammar file
+        /// Rust grammar file or crate entry point, e.g. src/lib.rs
         grammar: PathBuf,
     },
 
-    /// Show grammar statistics
+    /// Show state, symbol and conflict counts for each grammar
     Stats {
-        /// Path to grammar file
+        /// Rust grammar file or crate entry point, e.g. src/lib.rs
         grammar: PathBuf,
     },
 
@@ -136,22 +144,32 @@ pub(crate) enum Commands {
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 pub(crate) enum DoctorOutputFormat {
+    /// Human-readable checks and next steps
     Text,
+    /// Machine-readable setup report (adze.doctor.v1)
     Json,
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]
 pub(crate) enum OutputFormat {
+    /// Selected syntax tree for human inspection
     Tree,
+    /// Full document, equivalent to document-json
     Json,
+    /// Selected tree as an S-expression
     Sexp,
+    /// Selected tree as a Graphviz graph
     Dot,
+    /// Full document including outcome, tree and diagnostics (adze.document.v1)
     #[value(name = "document-json")]
     DocumentJson,
+    /// Selected tree (adze.tree.v1)
     #[value(name = "tree-json")]
     TreeJson,
+    /// Parse diagnostics (adze.diagnostics.v1)
     #[value(name = "diagnostics-json")]
     DiagnosticsJson,
+    /// Retained ambiguity summaries (adze.ambiguity.v1)
     #[value(name = "ambiguity-json")]
     AmbiguityJson,
 }
@@ -231,12 +249,20 @@ fn main() -> Result<()> {
 }
 
 fn run_cli() -> Result<()> {
-    env_logger::init();
     let cli = Cli::parse();
-
-    if cli.verbose {
-        log::set_max_level(log::LevelFilter::Debug);
-    }
+    // A higher log ceiling alone cannot enable messages filtered by env_logger.
+    let default_filter = if cli.verbose {
+        "error,adze=debug"
+    } else {
+        "error"
+    };
+    env_logger::init_from_env(env_logger::Env::default().default_filter_or(default_filter));
+    log::debug!(
+        "adze {} on {}-{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+    );
 
     match cli.command {
         Commands::Init { name, output } => init_grammar(&name, output)?,
@@ -248,7 +274,7 @@ fn run_cli() -> Result<()> {
             if watch {
                 watch_and_build(&path, output)?;
             } else {
-                build_grammar(&path, output.as_deref())?;
+                build_grammar(&path, output.as_deref(), None)?;
             }
         }
         Commands::Parse {
@@ -259,7 +285,7 @@ fn run_cli() -> Result<()> {
             symbol,
         } => parse_file(&grammar, &input, format, dynamic, &symbol)?,
         Commands::Test { path, update } => test_grammar(&path, update)?,
-        Commands::Doc { grammar, output } => generate_docs(&grammar, output)?,
+        Commands::Doc { grammar, output } => grammar_docs::generate(&grammar, output)?,
         Commands::Check { grammar } => check_grammar(&grammar)?,
         Commands::Stats { grammar } => show_stats(&grammar)?,
         Commands::Version => print_version(),
@@ -410,6 +436,31 @@ fn commit_staged_project(
     Ok(())
 }
 
+/// Keep the project path and the command to enter it in sync.
+fn init_location(dir: &Path, name: &str, project: &Path) -> (String, String) {
+    let path = scaffold_display_path(project);
+    // Never offer a command that changes the spelling or spans terminal
+    // lines. PowerShell also treats curly single quotes as delimiters.
+    if project.to_str().is_none()
+        || path.chars().any(char::is_control)
+        || (cfg!(windows) && path.contains(['‘', '’', '‚', '‛']))
+    {
+        return (
+            format!("{project:?}"),
+            format!("Open the {name} directory under the selected output directory."),
+        );
+    }
+    let command = if dir == Path::new(".") {
+        // A bare name can select an unrelated project through CDPATH.
+        format!("cd ./{name}")
+    } else if cfg!(windows) {
+        format!("Set-Location -LiteralPath '{}'", path.replace('\'', "''"))
+    } else {
+        format!("cd '{}'", path.replace('\'', r"'\''"))
+    };
+    (path, command)
+}
+
 fn init_grammar(name: &str, output: Option<PathBuf>) -> Result<()> {
     // Validate everything before any filesystem effect so a refusal can
     // never truncate or partially rewrite an existing project.
@@ -461,13 +512,14 @@ fn init_grammar(name: &str, output: Option<PathBuf>) -> Result<()> {
     }
     commit_staged_project(&staging_dir, &project_dir, preflight)?;
 
+    let (location, command) = init_location(&dir, name, &project_dir);
     println!(
         "{} Project created at {}",
         "✅".green(),
-        project_dir.display().to_string().bright_blue()
+        location.bright_blue()
     );
     println!("\n{}", "Next steps:".bright_yellow());
-    println!("  cd {}", name);
+    println!("  {command}");
     println!("  cargo test");
     println!("  cargo run --example parse -- \"1 + 2 * 3\"");
 
@@ -481,26 +533,43 @@ fn generate_project_files(name: &str, project_dir: &Path) -> Result<()> {
     fs::create_dir_all(project_dir.join("tests"))?;
     fs::create_dir_all(project_dir.join("examples"))?;
 
+    // The generator lowercases parser filenames. Use the same spelling
+    // in the grammar attribute even on case-insensitive filesystems.
+    let default_lib = name.replace('-', "_");
+    let grammar_name = default_lib.to_ascii_lowercase();
+    // Avoid shadowing Rust's implicit crates, the runtime dependency or
+    // the grammar module imported by the example and integration tests.
+    let crate_name = if matches!(
+        grammar_name.as_str(),
+        "std" | "core" | "test" | "adze" | "grammar"
+    ) || RESERVED_INIT_NAMES.contains(&grammar_name.as_str())
+    {
+        format!("{grammar_name}_parser")
+    } else {
+        grammar_name.clone()
+    };
+    let lib_section = if crate_name == default_lib {
+        String::new()
+    } else {
+        format!("[lib]\nname = \"{crate_name}\"\n\n")
+    };
+
     // Create Cargo.toml
     let dependency_block = scaffold_dependency_block()?;
     let cargo_toml = format!(
         r#"[package]
-name = "{}"
+name = "{name}"
 version = "0.1.0"
 edition = "2024"
 
-{}
+{lib_section}{dependency_block}
 
 [features]
 default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 
-[dev-dependencies]
-insta = "1.40"
-
 [workspace]
-"#,
-        name, dependency_block
+"#
     );
 
     fs::write(project_dir.join("Cargo.toml"), cargo_toml)?;
@@ -519,7 +588,6 @@ fn main() {
     fs::write(project_dir.join("build.rs"), build_rs)?;
 
     // Create example grammar
-    let grammar_name = name.replace('-', "_");
     let grammar_rs = format!(
         r#"//! {} grammar definition
 
@@ -529,10 +597,7 @@ pub mod grammar {{
     #[adze::language]
     #[derive(Debug, PartialEq)]
     pub enum Expr {{
-        Number(
-            #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
-            i32,
-        ),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
 
         #[adze::prec_left(1)]
         Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
@@ -565,7 +630,6 @@ pub use grammar_file::grammar;
     fs::write(project_dir.join("src/lib.rs"), lib_rs)?;
 
     // Create example test
-    let crate_name = name.replace('-', "_");
     let test_rs = format!(
         r#"use {}::grammar::{{self, Expr}};
 
@@ -610,7 +674,7 @@ fn test_bad_input_reports_diagnostics() {{
 #[test]
 fn test_parse_document_exposes_recovered_document() {{
     let document = grammar::parse_document("1 +")
-        .expect("parse_document should return partial document facts for recoverable input");
+        .expect("parse_document should include diagnostics for incomplete input");
 
     assert!(document.tree().has_errors());
     assert!(!document.diagnostics().is_empty());
@@ -649,8 +713,8 @@ fn main() {{
     let readme = format!(
         r#"# {}
 
-An Adze arithmetic grammar for {}. This starter project keeps the default
-user path small:
+An Adze arithmetic grammar for the `{}` package. Use `{crate_name}` as the
+Rust library name in your imports.
 
 ```text
 Rust grammar types -> generated parser -> grammar::parse(...) -> typed Expr
@@ -663,36 +727,79 @@ cargo test
 cargo run --example parse -- "1 + 2 * 3"
 ```
 
-## Which API Should I Use?
+The multiplication groups first. You should see the following value.
 
-Use the typed parser when your application wants Rust values:
-
-```rust
-let expr = {}::grammar::parse("1 + 2 * 3")?;
+```text
+Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
-Use the document parser when tooling needs diagnostics, ranges, syntax facts,
-or recoverable parse data:
+## Which API Should I Use?
+
+Use the typed parser when your application wants Rust values. Try the
+following snippets inside `fn main()` in an example.
 
 ```rust
-let document = {}::grammar::parse_document("1 +")?;
+let expr = {}::grammar::parse("1 + 2 * 3").expect("valid expression");
+println!("{{expr:?}}");
+```
+
+Use the document parser for diagnostics and syntax ranges. A document can
+contain errors even when `parse_document` returns `Ok`.
+
+```rust
+let document = {}::grammar::parse_document("1 +").expect("document with diagnostics");
 for diagnostic in document.diagnostics() {{
     eprintln!("{{diagnostic}}");
 }}
 ```
 
-The generated tests cover both paths:
-
-```bash
-cargo test
-```
-
 The generated example prints the typed parse result and renders parse errors
-with source excerpts:
+with source excerpts. The second command exits with code 1 and points at
+`@` (bytes 4..5).
 
 ```bash
 cargo run --example parse -- "1 + 2 * 3"
 cargo run --example parse -- "1 + @"
+```
+
+## Add subtraction
+
+Try `cargo run --example parse -- "9 - 3 - 1"`. The parser points at the first
+`-` because the grammar only accepts addition and multiplication.
+
+In `src/grammar.rs`, insert this variant between `Add` and `Mul` in `Expr`.
+
+```rust
+        #[adze::prec_left(1)]
+        Sub(Box<Expr>, #[adze::leaf(text = "-")] (), Box<Expr>),
+```
+
+Like addition, subtraction has precedence 1 and groups from the left.
+The unit value `()` matches the operator without storing its text.
+Append this test to `tests/parse.rs` to check that `9 - 3` groups first.
+
+```rust
+#[test]
+fn subtraction_groups_from_the_left() {{
+    use Expr::{{Number, Sub}};
+    let left = Sub(Box::new(Number(9)), (), Box::new(Number(3)));
+    let expr = grammar::parse("9 - 3 - 1").expect("subtraction");
+    assert_eq!(expr, Sub(Box::new(left), (), Box::new(Number(1))));
+}}
+```
+
+Cargo rebuilds the parser when you edit the grammar. Run both commands
+from the project directory.
+
+```bash
+cargo test
+cargo run --example parse -- "9 - 3 - 1"
+```
+
+All four tests should pass. The example should print the nested expression.
+
+```text
+Sub(Sub(Number(9), (), Number(3)), (), Number(1))
 ```
 
 ## Project Layout
@@ -781,29 +888,29 @@ fn resolve_build_roots(path: &Path) -> Result<(Vec<PathBuf>, PathBuf)> {
 /// pure-Rust builder. This is the ordinary-CLI boundary: it never consults
 /// Cargo build-script variables such as `OUT_DIR`, and internal generation
 /// panics are converted to contextual errors.
-fn build_one_grammar(root_file: &Path, output_dir: &Path) -> Result<Vec<BuildResult>> {
-    if !root_file.is_file() {
-        anyhow::bail!("Grammar file does not exist: {}", root_file.display());
-    }
-    let content = fs::read_to_string(root_file)
-        .with_context(|| format!("Could not read grammar file: {}", root_file.display()))?;
-    syn::parse_file(&content)
-        .with_context(|| format!("Grammar syntax is invalid: {}", root_file.display()))?;
-
+fn build_one_grammar(
+    source: &grammar_source::Source,
+    output_dir: &Path,
+) -> Result<Vec<BuildResult>> {
     let options = BuildOptions {
         out_dir: output_dir.to_string_lossy().into_owned(),
         emit_artifacts: false,
         compress_tables: true,
     };
-    let root = root_file.to_path_buf();
-    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        build_parser_for_crate(&root, options)
-    }))
-    .map_err(|_| anyhow::anyhow!("Grammar generation panicked for {}", root_file.display()))?;
+    let root_file = &source.path;
+    let built =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || source.build(options)))
+            .map_err(|_| {
+                anyhow::anyhow!("Grammar generation panicked for {}", root_file.display())
+            })?;
     built.with_context(|| format!("Failed to build grammar from {}", root_file.display()))
 }
 
-fn build_grammar(path: &Path, output: Option<&Path>) -> Result<()> {
+fn build_grammar(
+    path: &Path,
+    output: Option<&Path>,
+    mut watch: Option<&mut WatchBuild>,
+) -> Result<()> {
     let (roots, project_dir) = resolve_build_roots(path)?;
     let output_dir = match output {
         Some(output) => absolute_path(output)?,
@@ -816,62 +923,177 @@ fn build_grammar(path: &Path, output: Option<&Path>) -> Result<()> {
         );
     }
 
+    // Validate every discovered entry point before the first parser write.
+    let sources = roots
+        .iter()
+        .map(|path| grammar_source::Source::read(path))
+        .collect::<Result<Vec<_>>>()?;
+
     println!("{} Building grammar...", "🔨".blue());
     println!("  {} {}", "Output".bright_black(), output_dir.display());
-    let mut built = 0;
-    for root in &roots {
-        println!("  {} {}", "Building".bright_black(), root.display());
-        for result in build_one_grammar(root, &output_dir)? {
-            println!(
-                "  {} {} -> {}",
-                "Built".bright_black(),
-                result.grammar_name,
-                result.parser_path
+    // Later roots can fail during grammar lowering even after syntax checks.
+    // Finish generation in a private directory before replacing any parser.
+    let staging = match watch.as_deref_mut() {
+        Some(state) => {
+            state.parsers.clear();
+            tempfile::tempdir_in(state.staging.path())?
+        }
+        None => tempfile::tempdir()?,
+    };
+    let mut parsers = Vec::new();
+    let mut staged = std::collections::HashSet::new();
+    let mut destinations = std::collections::HashSet::new();
+    for source in &sources {
+        println!("  {} {}", "Building".bright_black(), source.path.display());
+        for result in build_one_grammar(source, staging.path())? {
+            let parser = PathBuf::from(result.parser_path);
+            let relative = parser.strip_prefix(staging.path())?;
+            anyhow::ensure!(
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+                "Unexpected generated parser path: {}",
+                relative.display()
             );
-            built += 1;
+            let destination = output_dir.join(relative);
+            anyhow::ensure!(
+                staged.insert(same_file::Handle::from_path(&parser)?)
+                    && destinations.insert(grammar_output::destination_key(&destination)?),
+                "Multiple grammars would write {}. Use a unique name for each grammar and check for directory links.",
+                destination.display()
+            );
+            parsers.push((result.grammar_name, parser, destination));
         }
     }
-    if built == 0 {
+    drop(staged);
+    if parsers.is_empty() {
         anyhow::bail!("No adze grammar definitions found in {}", path.display());
+    }
+    for (name, parser, destination) in parsers {
+        grammar_output::write(&destination, &sources, fs::File::open(parser)?)
+            .with_context(|| format!("Could not write parser to {}", destination.display()))?;
+        if let Some(state) = watch.as_deref_mut() {
+            // Resolve each installed path, including directory links. A later
+            // parser may fail to write while these events are already queued.
+            let key = grammar_output::destination_key(&destination)?;
+            state.parsers.insert(key, name.clone());
+        }
+        println!(
+            "  {} {} -> {}",
+            "Built".bright_black(),
+            name,
+            destination.display()
+        );
     }
     println!("{} Grammar built successfully!", "✅".green());
     Ok(())
 }
 
+struct WatchBuild {
+    staging: tempfile::TempDir,
+    parsers: std::collections::HashMap<PathBuf, String>,
+}
+
+impl WatchBuild {
+    fn emitted_parser(&self, path: &Path) -> bool {
+        use std::io::Read;
+
+        // An editor can replace a parser with a real source. Neither a
+        // parser-like name nor a shared --output src directory is enough.
+        let Ok(key) = grammar_output::destination_key(path) else {
+            return false;
+        };
+        let Some(grammar) = self.parsers.get(&key) else {
+            return false;
+        };
+        if !path.is_file() {
+            return false;
+        }
+        let header = format!(
+            "// Auto-generated parser for {grammar}\n// Generated by adze pure-Rust builder"
+        );
+        let mut prefix = vec![0; header.len()];
+        match fs::File::open(path) {
+            Ok(mut file) => file.read_exact(&mut prefix).is_ok() && prefix == header.as_bytes(),
+            // The writer preserves write-only permissions on an existing output.
+            Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+        }
+    }
+}
+
+fn in_staging(path: &Path, private_dir: &Path) -> bool {
+    // A notification can spell the watched tree through a directory link.
+    // Compare the persistent ancestor: the per-build child may be gone.
+    path.starts_with(private_dir)
+        || path.ancestors().any(|dir| {
+            dir.file_name() == private_dir.file_name()
+                && same_file::is_same_file(dir, private_dir).unwrap_or(false)
+        })
+}
+
 fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
-    use notify::{Event, RecursiveMode, Watcher};
+    use notify::event::{AccessKind, AccessMode};
+    use notify::{Event, EventKind, RecursiveMode, Watcher};
     use std::sync::mpsc::channel;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     println!("{} Watching for changes...", "👀".blue());
 
+    // Watch the source tree, not the file's inode. An editor may replace
+    // that inode on save, and a crate root can load sibling modules.
+    let target = path.canonicalize()?;
+    let directory = if target.is_file() {
+        target.parent().context("Grammar file has no parent")?
+    } else {
+        &target
+    };
+    // TMPDIR can be inside the watched tree. Exclude just this session's
+    // private directory, including events delivered after a build cleans up.
+    let mut state = WatchBuild {
+        staging: tempfile::tempdir()?,
+        parsers: std::collections::HashMap::new(),
+    };
+    let private_dir = state.staging.path().canonicalize()?;
     let (tx, rx) = channel();
-    let mut watcher = notify::recommended_watcher(move |res: Result<Event, _>| {
-        if let Ok(event) = res {
-            let _ = tx.send(event);
-        }
-    })?;
-
-    watcher.watch(path, RecursiveMode::Recursive)?;
-
-    // Initial build
-    build_grammar(path, output.as_deref())?;
-
-    loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(event) => {
-                if event
-                    .paths
-                    .iter()
-                    .any(|p| p.extension().is_some_and(|ext| ext == "rs"))
-                {
-                    println!("{} Change detected, rebuilding...", "🔄".yellow());
-                    if let Err(e) = build_grammar(path, output.as_deref()) {
-                        eprintln!("{} Build failed: {}", "❌".red(), e);
-                    }
-                }
+    let mut watcher = notify::recommended_watcher(move |mut result: notify::Result<Event>| {
+        if let Ok(event) = &mut result
+            && !event.need_rescan()
+        {
+            // Inotify reports our own reads of the grammar. Never enqueue them.
+            let change = !event.kind.is_access()
+                || matches!(
+                    event.kind,
+                    EventKind::Access(AccessKind::Close(AccessMode::Write))
+                );
+            event.paths.retain(|p| {
+                p.extension().is_some_and(|ext| ext == "rs") && !in_staging(p, &private_dir)
+            });
+            if !change || event.paths.is_empty() {
+                return;
             }
-            Err(_) => continue,
+        }
+        let _ = tx.send(result);
+    })?;
+    watcher.watch(directory, RecursiveMode::Recursive)?;
+
+    build_grammar(path, output.as_deref(), Some(&mut state))?;
+    loop {
+        let event = rx.recv().context("Grammar watcher disconnected")??;
+        if !event.need_rescan() && event.paths.iter().all(|p| state.emitted_parser(p)) {
+            continue;
+        }
+
+        // Coalesce a save's notifications *before* reading the inputs. Edits
+        // during the build must remain queued for the next build.
+        let deadline = Instant::now() + Duration::from_millis(50);
+        while let Some(wait) = deadline.checked_duration_since(Instant::now())
+            && let Ok(pending) = rx.recv_timeout(wait)
+        {
+            pending?;
+        }
+        println!("{} Change detected, rebuilding...", "🔄".yellow());
+        if let Err(error) = build_grammar(path, output.as_deref(), Some(&mut state)) {
+            eprintln!("{} Build failed: {error:#}", "❌".red());
         }
     }
 }
@@ -890,6 +1112,10 @@ fn parse_file(
         );
     }
 
+    log::debug!(
+        "requesting {} output from the static parser",
+        format.cli_name()
+    );
     if matches!(format, OutputFormat::Tree) {
         return parse_file_static_tree(grammar, input);
     }
@@ -1128,11 +1354,20 @@ fn run_static_parse_runner_uncached(
             output_format.into(),
             runner_protocol::request_token().into(),
         ],
-        environment: vec![("ADZE_USE_PURE_RUST".into(), "1".into())],
+        environment: vec![
+            ("ADZE_USE_PURE_RUST".into(), "1".into()),
+            // These Cargo diagnostics are parsed, never streamed to a terminal.
+            ("CARGO_TERM_COLOR".into(), "never".into()),
+        ],
     };
+    let started = std::time::Instant::now();
     let output = process
         .capture(&invocation)
         .with_context(|| format!("static runner process for {}", spec.grammar.display()))?;
+    log::debug!(
+        "temporary runner Cargo invocation took {:?}",
+        started.elapsed()
+    );
     admit_runner_output(spec.grammar, output_format, output)
 }
 
@@ -1210,14 +1445,11 @@ fn static_parse_runner_error(
 /// line, and panics. Warning and note lines are skipped, so unrelated
 /// runtime warnings never masquerade as (or bury) the root cause.
 fn runner_root_cause(output: &str) -> Option<String> {
-    let lines: Vec<&str> = output.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
+    let mut lines = output.lines();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim();
-        if trimmed.contains("panicked at") {
-            let detail = lines[index + 1..]
-                .iter()
-                .map(|next| next.trim())
-                .find(|next| !next.is_empty());
+        if trimmed.starts_with("thread '") && trimmed.contains("panicked at") {
+            let detail = lines.map(str::trim).find(|next| !next.is_empty());
             return Some(match detail {
                 Some(detail) => format!("{trimmed} {detail}"),
                 None => trimmed.to_string(),
@@ -1226,20 +1458,82 @@ fn runner_root_cause(output: &str) -> Option<String> {
         let is_error = trimmed.starts_with("Error:")
             || trimmed.starts_with("error:")
             || (trimmed.starts_with("error[") && trimmed.contains("]:"));
-        if is_error {
-            // Only the immediately following line can be this diagnostic's
-            // location; scanning further would borrow a later error's span.
-            let location = lines
-                .get(index + 1)
-                .map(|next| next.trim())
-                .filter(|next| next.starts_with("-->"));
-            return Some(match location {
-                Some(location) => format!("{trimmed} ({location})"),
-                None => trimmed.to_string(),
-            });
+        if !is_error {
+            continue;
         }
+        if trimmed
+            .starts_with("error: failed to run custom build command for `adze-cli-parse-runner-")
+            && let Some(cause) = grammar_build_cause(lines.clone())
+        {
+            return Some(format!(
+                "grammar generation failed: {cause}. Run `adze check` on the same grammar for details"
+            ));
+        }
+        if offline_dependency_error(trimmed, lines.clone()) {
+            return Some(format!(
+                "{trimmed}. Cargo is offline. Check the cache or vendor directory for the temporary parser's dependencies"
+            ));
+        }
+        // Only the immediately following line can be this diagnostic's
+        // location. Looking further can borrow a later diagnostic's span.
+        let location = lines
+            .next()
+            .map(str::trim)
+            .filter(|next| next.starts_with("-->"));
+        return Some(match location {
+            Some(location) => format!("{trimmed} ({location})"),
+            None => trimmed.to_string(),
+        });
     }
     None
+}
+
+// Cargo reports a missing index entry and a missing crate archive
+// differently. Keep the original error unless this diagnostic confirms why.
+fn offline_dependency_error<'a>(error: &str, lines: impl Iterator<Item = &'a str>) -> bool {
+    if error.starts_with("error: failed to download ") {
+        let mut cause = lines.map(str::trim).skip_while(|line| line.is_empty());
+        return cause.next() == Some("Caused by:")
+            && cause.next()
+                == Some("attempting to make an HTTP request, but --offline was specified");
+    }
+    (error.starts_with("error: no matching package named ")
+        || error.starts_with("error: failed to select a version for the requirement "))
+        && lines
+            .take_while(|line| !line.is_empty() && !line.starts_with("error"))
+            .any(|line| line.starts_with("As a reminder, you're using offline mode (--offline)"))
+}
+
+/// Cargo indents the failing build script's output. Read only our generator's
+/// stderr in this diagnostic, ending before any subsequent top-level error.
+fn grammar_build_cause<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut block =
+        lines.take_while(|line| line.is_empty() || line.starts_with(' ') || *line == "Caused by:");
+    block.by_ref().find(|line| line.trim() == "--- stderr")?;
+    let summary = block.by_ref().find_map(|line| {
+        line.trim()
+            .strip_prefix("Failed to build pure-Rust parser: ")
+    })?;
+    let mut cause = summary;
+    let mut regex = false;
+    // A pattern can contain literal line breaks. Its marker, source excerpt
+    // and final reason need not share a line with the cause.
+    for line in block.take_while(|line| line.starts_with("  ") && !line.starts_with("  thread '")) {
+        if let Some(next) = line.strip_prefix("    Caused by: ") {
+            cause = next;
+            regex = false;
+        }
+        if line.ends_with("regex parse error:") {
+            regex = true;
+        } else if regex
+            && let Some(reason) = line.strip_prefix("  error: ")
+            && reason.contains(" (pattern: ")
+        {
+            cause = reason;
+            regex = false;
+        }
+    }
+    Some(cause)
 }
 
 fn render_selected_tree(
@@ -1548,13 +1842,13 @@ fn rust_string_literal(value: &str) -> String {
     format!("{value:?}")
 }
 
-/// Render a canonicalized path for a generated `Cargo.toml`.
+/// Render a canonicalized path for the terminal and the generated manifest.
 ///
 /// Windows `canonicalize()` returns verbatim paths (`\\?\C:\...` or
 /// `\\?\UNC\server\share\...`). Those prefixes must not leak into a
 /// beginner's first project file, so strip them to the plain form Cargo
 /// and humans expect.
-fn scaffold_path_literal(path: &std::path::Path) -> String {
+fn scaffold_display_path(path: &Path) -> String {
     let rendered = path.display().to_string();
     let plain_candidate = if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
@@ -1571,12 +1865,15 @@ fn scaffold_path_literal(path: &std::path::Path) -> String {
         .ok()
         .as_deref()
         == Some(path);
-    let plain = if plain_candidate == rendered || resolves_same {
+    if plain_candidate == rendered || resolves_same {
         plain_candidate
     } else {
         rendered
-    };
-    toml_basic_string_literal(&plain)
+    }
+}
+
+fn scaffold_path_literal(path: &Path) -> String {
+    toml_basic_string_literal(&scaffold_display_path(path))
 }
 
 fn scaffold_dependency_block() -> Result<String> {
@@ -1724,46 +2021,6 @@ fn test_grammar(path: &Path, update: bool) -> Result<()> {
     Ok(())
 }
 
-fn generate_docs(grammar: &Path, output: Option<PathBuf>) -> Result<()> {
-    println!("{} Generating documentation...", "📚".blue());
-
-    // Validate before any write so invalid or non-grammar input exits
-    // nonzero and an existing output file is preserved untouched.
-    analyze_grammar_file(grammar, false)?;
-
-    if let Some(output_path) = &output
-        && output_path.exists()
-        && fs::canonicalize(output_path).ok() == fs::canonicalize(grammar).ok()
-    {
-        anyhow::bail!(
-            "refusing to write documentation to {}: it is the grammar file itself, which was preserved",
-            output_path.display()
-        );
-    }
-
-    let content = fs::read_to_string(grammar)?;
-
-    // Simple doc generation - extract doc comments
-    let mut docs = String::from("# Grammar Documentation\n\n");
-
-    for line in content.lines() {
-        let line = line.trim_start();
-        if line.starts_with("///") {
-            docs.push_str(line.trim_start_matches("///").trim());
-            docs.push('\n');
-        }
-    }
-
-    if let Some(output) = output {
-        fs::write(output, docs)?;
-        println!("{} Documentation written to file", "✅".green());
-    } else {
-        println!("{}", docs);
-    }
-
-    Ok(())
-}
-
 fn check_grammar(grammar: &Path) -> Result<()> {
     println!("{} Checking grammar syntax...", "🔍".blue());
 
@@ -1819,6 +2076,8 @@ fn print_version() {
     println!("adze {}", env!("CARGO_PKG_VERSION"));
 }
 
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod generated_runner_argv_tests;
 
@@ -2038,6 +2297,134 @@ mod tests {
             !text.contains("static parse failed"),
             "custody refusal became a parse outcome: {text}"
         );
+    }
+
+    #[test]
+    fn runner_root_cause_preserves_the_rule_from_the_generated_build_script() {
+        let output = r#"warning: an earlier build panicked at this call
+error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0 (/tmp/parser)`
+
+Caused by:
+  process didn't exit successfully: `build-script-build` (exit status: 101)
+  --- stdout
+  cargo:rerun-if-changed=grammar.rs
+
+  --- stderr
+  Failed to build pure-Rust parser: checking grammars in grammar.rs
+    Caused by: compiling the grammar
+    Caused by: grammar.rs:3:7: Expr::Number: invalid #[adze::leaf]: expected `,`
+
+  thread 'main' panicked at tool/src/build_parsers/pure_rust.rs:48:13
+  duplicate panic message
+"#;
+        for data in [output.to_owned(), output.replace('\n', "\r\n")] {
+            let cause = super::runner_root_cause(&data).unwrap();
+            assert!(
+                cause.contains("grammar.rs:3:7: Expr::Number: invalid #[adze::leaf]: expected `,`")
+            );
+            assert!(cause.contains("adze check"));
+            assert!(!cause.contains("build-script-build") && !cause.contains("panicked"));
+        }
+    }
+
+    #[test]
+    fn runner_root_cause_keeps_the_regex_diagnostic_inside_generator_stderr() {
+        let output = r#"error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0`
+  --- stderr
+  Failed to build pure-Rust parser: checking grammars in grammar.rs
+    Caused by: grammar 'calc' cannot emit a token (invalid regex: regex parse error:
+      [a
+      ^
+  error: unclosed character class (pattern: "[a"))
+    Caused by: unsupported lexical pattern for '/[a/': invalid regex: regex parse error:
+      [a
+      ^
+  error: unclosed character class (pattern: "[a")
+
+  thread 'main' panicked at tool/src/build_parsers/pure_rust.rs:48:13
+  error: duplicate
+error: another build"#;
+        for data in [output.to_owned(), output.replace('\n', "\r\n")] {
+            let cause = super::runner_root_cause(&data).unwrap();
+            assert!(cause.contains("unclosed character class"));
+            assert!(cause.contains(r#"(pattern: "[a")"#));
+            assert!(cause.contains("adze check"));
+            assert!(!cause.contains("duplicate") && !cause.contains("another build"));
+        }
+        let multiline = r#"error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0`
+  --- stderr
+  Failed to build pure-Rust parser: checking grammars in grammar.rs
+    Caused by: unsupported lexical pattern for '/ab
+  [cd/': invalid regex: regex parse error:
+  ~~~
+  1: ab
+  2: [cd
+     ^
+  ~~~
+  error: unclosed character class (pattern: "ab\n[cd")"#;
+        for data in [multiline.to_owned(), multiline.replace('\n', "\r\n")] {
+            let cause = super::runner_root_cause(&data).unwrap();
+            assert!(cause.contains(r#"unclosed character class (pattern: "ab\n[cd")"#));
+        }
+        let first = output.split("  error:").next().unwrap();
+        for unrelated in ["error: another build", "\n  error: duplicate"] {
+            let cause = super::runner_root_cause(&format!("{first}{unrelated}")).unwrap();
+            assert!(!cause.contains("duplicate") && !cause.contains("another build"));
+        }
+    }
+
+    #[test]
+    fn runner_root_cause_keeps_unrelated_build_errors_separate() {
+        let first =
+            "error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0`";
+        let other = "error: failed to run custom build command for `unrelated v1.0.0`";
+        let message = "  --- stderr\n  Failed to build pure-Rust parser: wrong build";
+        for output in [
+            format!("{first}\n  --- stdout\n  Failed to build pure-Rust parser: wrong stream"),
+            format!("{first}\n{other}\n{message}"),
+        ] {
+            assert_eq!(super::runner_root_cause(&output).as_deref(), Some(first));
+        }
+        assert_eq!(
+            super::runner_root_cause(&format!("{other}\n{message}")).as_deref(),
+            Some(other)
+        );
+    }
+
+    #[test]
+    fn runner_root_cause_explains_only_confirmed_offline_resolution_failures() {
+        let missing = "error: no matching package named `postcard` found";
+        let offline = "As a reminder, you're using offline mode (--offline) which can sometimes cause surprising resolution failures.";
+        let output = format!(
+            "{missing}\nlocation searched: registry\nrequired by package `parser`\n{offline}"
+        );
+        let reason = super::runner_root_cause(&output).unwrap();
+        assert!(reason.contains("postcard") && reason.contains("offline"));
+        assert!(reason.contains("temporary parser") && reason.contains("vendor"));
+        for output in [
+            missing.to_string(),
+            format!("{missing}\nerror: unrelated\n{offline}"),
+        ] {
+            assert_eq!(super::runner_root_cause(&output).as_deref(), Some(missing));
+        }
+    }
+
+    #[test]
+    fn runner_root_cause_distinguishes_offline_downloads_from_other_failures() {
+        let download = "error: failed to download `postcard v1.1.3`";
+        let offline = "  attempting to make an HTTP request, but --offline was specified";
+        let output = format!("{download}\n\nCaused by:\n{offline}");
+        for data in [output.to_owned(), output.replace('\n', "\r\n")] {
+            let reason = super::runner_root_cause(&data).unwrap();
+            assert!(reason.contains("postcard") && reason.contains("Cargo is offline"));
+        }
+        for data in [
+            format!("{download}\n\nCaused by:\n  connection timed out"),
+            format!("{download}\nerror: unrelated\n\nCaused by:\n{offline}"),
+            format!("{download}\n\nCaused by:\n  other error\n{offline}"),
+        ] {
+            assert_eq!(super::runner_root_cause(&data).as_deref(), Some(download));
+        }
     }
 
     #[test]

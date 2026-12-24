@@ -94,7 +94,6 @@ mod tests {
         let options = BuildParserOptions {
             out_dir: root.path().display().to_string(),
             emit_artifacts: true,
-            enable_debug_file: false,
             use_pure_rust: false,
         };
         for c_source in ["first generated C", "updated generated C"] {

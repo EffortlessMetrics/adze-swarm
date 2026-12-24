@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -29,13 +30,16 @@ mod starter;
 mod starter_inputs;
 
 use crate::local_release_command::{
-    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, RecordedObservation,
-    ReleaseCommand,
+    CapturePolicy, CommandJournal, EnvironmentChange, JournalLimits, JournalSlice,
+    RecordedObservation, ReleaseCommand,
 };
 use installed_image::InstalledImage;
 
+pub(crate) use install_lock::prepare as prepare_install_lock;
 /// Re-extract one retained package archive with the production archive helper.
 pub(crate) use provenance::extract_package_to;
+pub(crate) use provenance::parse_compiler_output;
+pub(crate) use starter::PLAN as STARTER_PLAN;
 
 pub const REGISTRY_NAME: &str = "adze-local";
 
@@ -49,7 +53,7 @@ pub struct LocalCliInstall {
     install_root: TempDir,
     binary_path: PathBuf,
     image: InstalledImage,
-    cargo: Option<RecordedObservation>,
+    cargo: Option<Arc<RecordedObservation>>,
 }
 
 impl LocalCliInstall {
@@ -65,6 +69,8 @@ impl LocalCliInstall {
 
 pub struct StarterProject {
     inputs: starter_inputs::StarterInputs,
+    install: Arc<RecordedObservation>,
+    init: RecordedObservation,
     pub _parent: TempDir,
     pub project_dir: PathBuf,
 }
@@ -235,7 +241,7 @@ impl IsolatedRegistry {
             bail!("selected release graph does not match the committed source snapshot");
         }
         self.evidence_stage("selected_version_preflight")?;
-        let metadata = load_cargo_metadata(&snapshot)?;
+        let metadata = load_cargo_metadata(&snapshot, self.target_dir.path())?;
         let expected_versions = expected_release_versions(&metadata, ordered_crates)?;
         check_selected_versions(&expected_versions, selected_version)?;
         let package_roots = ordered_crates
@@ -541,18 +547,10 @@ impl IsolatedRegistry {
                 None => EnvironmentChange::Remove(name.to_owned()),
             })
             .collect();
-        environment.extend([
-            EnvironmentChange::Set {
-                name: "CARGO_HOME".into(),
-                value: self.cargo_home.path().as_os_str().to_owned(),
-                record_value: true,
-            },
-            EnvironmentChange::Set {
-                name: "CARGO_TARGET_DIR".into(),
-                value: self.target_dir.path().as_os_str().to_owned(),
-                record_value: true,
-            },
-        ]);
+        environment.extend(cargo_environment(
+            self.cargo_home.path(),
+            self.target_dir.path(),
+        ));
         let cwd = match command.get_current_dir() {
             Some(cwd) => cwd.to_path_buf(),
             None => std::env::current_dir().context("binding install command cwd")?,
@@ -575,14 +573,16 @@ impl IsolatedRegistry {
                     .natural_status()
                     .context("install observation has no natural status")?;
                 reconcile_single(&artifact_root, "install", &observed)?;
-                (status, Some(observed))
+                (status, Some(Arc::new(observed)))
             }
             None => {
                 let appended = arguments.len() - command.get_args().len();
                 let status = command
                     .args(&arguments[arguments.len() - appended..])
-                    .env("CARGO_HOME", self.cargo_home.path())
-                    .env("CARGO_TARGET_DIR", self.target_dir.path())
+                    .envs(cargo_directories(
+                        self.cargo_home.path(),
+                        self.target_dir.path(),
+                    ))
                     .stdout(Stdio::inherit())
                     .stderr(Stdio::inherit())
                     .status()
@@ -637,11 +637,10 @@ impl IsolatedRegistry {
             .context("checking installed CLI image before init")?;
         let adze_binary = install.binary_path();
         let journal = self.command_journal("init")?;
-        let status = match journal {
+        let (status, init) = match journal {
             Some((artifact_root, mut journal)) => {
-                // The unjournaled path inherits the process cwd; record that
-                // effective cwd instead of moving execution to the parent.
-                let cwd = std::env::current_dir().context("binding init command cwd")?;
+                // Start the user journey in the owned parent, outside the checkout
+                // and its .cargo configuration, before the starter exists.
                 let request = ReleaseCommand::new(
                     "installed-cli-init".into(),
                     adze_binary.as_os_str().to_owned(),
@@ -651,7 +650,7 @@ impl IsolatedRegistry {
                         OsString::from("--output"),
                         parent_path.as_os_str().to_owned(),
                     ],
-                    cwd,
+                    parent_path.clone(),
                     vec![EnvironmentChange::Set {
                         name: "CARGO_HOME".into(),
                         value: self.cargo_home.path().as_os_str().to_owned(),
@@ -666,16 +665,20 @@ impl IsolatedRegistry {
                     .natural_status()
                     .context("init observation has no natural status")?;
                 reconcile_single(&artifact_root, "init", &observed)?;
-                status
+                (status, Some(observed))
             }
-            None => Command::new(adze_binary)
-                .args(["init", project_name, "--output"])
-                .arg(&parent_path)
-                .env("CARGO_HOME", self.cargo_home.path())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .status()
-                .with_context(|| format!("running `{}` init", adze_binary.display()))?,
+            None => (
+                Command::new(adze_binary)
+                    .current_dir(&parent_path)
+                    .args(["init", project_name, "--output"])
+                    .arg(&parent_path)
+                    .env("CARGO_HOME", self.cargo_home.path())
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .status()
+                    .with_context(|| format!("running `{}` init", adze_binary.display()))?,
+                None,
+            ),
         };
         if !status.success() {
             bail!(
@@ -739,6 +742,11 @@ impl IsolatedRegistry {
         inputs.expect_effective(pinned.as_bytes())?;
         Ok(StarterProject {
             inputs,
+            install: install
+                .cargo
+                .clone()
+                .context("starter requires a journaled install")?,
+            init: init.context("starter requires a journaled init")?,
             _parent: parent,
             project_dir,
         })
@@ -750,12 +758,39 @@ impl StarterProject {
         &mut self,
         registry: &mut IsolatedRegistry,
     ) -> Result<Vec<CapturedCommand>> {
+        if registry
+            .provenance
+            .as_ref()
+            .map(provenance::Provenance::root)
+            != Some(self.inputs.root.as_path())
+        {
+            bail!("starter provenance does not match the supplied registry");
+        }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
+        // The project retains the two original observations. The registry
+        // supplies the execution environment and cannot replace that history.
+        let install_root = self.inputs.root.join("install");
+        let init_root = self.inputs.root.join("init");
+        let prior = [
+            JournalSlice {
+                name: "install",
+                root: &install_root,
+                ordered_names: &["cargo-install-cli"],
+                observations: std::slice::from_ref(self.install.as_ref()),
+            },
+            JournalSlice {
+                name: "init",
+                root: &init_root,
+                ordered_names: &["installed-cli-init"],
+                observations: std::slice::from_ref(&self.init),
+            },
+        ];
         let commands = starter::run(
             &mut self.inputs,
             &cargo,
             registry.cargo_home.path(),
             registry.target_dir.path(),
+            &prior,
         )?;
         registry.verify_starter_resolution(&self.inputs, cargo)?;
         Ok(commands)
@@ -808,6 +843,32 @@ fn single_journal(
     Ok((artifact_root, journal))
 }
 
+// Cargo can put intermediates outside CARGO_TARGET_DIR. Bind both outputs so a
+// caller's build.build-dir cannot supply stale objects or retain fixture builds.
+fn cargo_build_dirs(target: &Path) -> [(&'static str, &Path); 2] {
+    [
+        ("CARGO_TARGET_DIR", target),
+        ("CARGO_BUILD_BUILD_DIR", target),
+    ]
+}
+
+fn cargo_directories<'a>(
+    home: &'a Path,
+    target: &'a Path,
+) -> impl Iterator<Item = (&'static str, &'a Path)> {
+    std::iter::once(("CARGO_HOME", home)).chain(cargo_build_dirs(target))
+}
+
+fn cargo_environment(home: &Path, target: &Path) -> Vec<EnvironmentChange> {
+    cargo_directories(home, target)
+        .map(|(name, path)| EnvironmentChange::Set {
+            name: name.into(),
+            value: path.as_os_str().into(),
+            record_value: true,
+        })
+        .collect()
+}
+
 /// Cargo interprets the install root using an explicit sparse index, and
 /// the starter using its generated manifest and existing registry config.
 fn locked_metadata_request(
@@ -826,19 +887,13 @@ fn locked_metadata_request(
         "starter-locked-metadata"
     };
     args.extend(["metadata", "--locked", "--format-version", "1"].map(OsString::from));
-    let env = [("CARGO_HOME", home), ("CARGO_TARGET_DIR", target)].map(|(name, path)| {
-        EnvironmentChange::Set {
-            name: name.into(),
-            value: path.as_os_str().into(),
-            record_value: true,
-        }
-    });
+    let env = cargo_environment(home, target);
     ReleaseCommand::new(
         name.into(),
         cargo,
         args,
         package.to_owned(),
-        env.to_vec(),
+        env,
         CapturePolicy {
             total_millis: 300_000,
             ..release_policy()
@@ -1460,8 +1515,7 @@ fn package_crate(
     command
         .args(["package", "-p", crate_name, "--allow-dirty", "--no-verify"])
         .current_dir(workspace_root)
-        .env("CARGO_HOME", cargo_home)
-        .env("CARGO_TARGET_DIR", target_dir);
+        .envs(cargo_directories(cargo_home, target_dir));
 
     for patch_arg in
         package_patch_config_args(workspace_root, crate_name, ordered_crates, metadata)?
@@ -1990,11 +2044,12 @@ struct CargoDependency {
     path: Option<String>,
 }
 
-fn load_cargo_metadata(workspace_root: &Path) -> Result<CargoMetadata> {
+fn load_cargo_metadata(workspace_root: &Path, target: &Path) -> Result<CargoMetadata> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsStr::new("cargo").to_owned());
     let output = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--locked"])
         .current_dir(workspace_root)
+        .envs(cargo_build_dirs(target))
         .output()
         .context("running cargo metadata --format-version 1 --locked")?;
     if !output.status.success() {
@@ -2038,8 +2093,7 @@ fn served_metadata_output(
         ])
         .arg(manifest)
         .current_dir(manifest.parent().context("served manifest has no parent")?)
-        .env("CARGO_HOME", cargo_home)
-        .env("CARGO_TARGET_DIR", target_dir)
+        .envs(cargo_directories(cargo_home, target_dir))
         .output()
         .context("interpreting exact served manifest with cargo metadata --no-deps")
 }
@@ -2275,6 +2329,21 @@ fn index_dependency(
 mod tests {
     use super::*;
 
+    pub(super) fn assert_cargo_intent(intent: &Value, home: &Path, target: &Path) {
+        let env = intent["request"]["environment"].as_array().unwrap();
+        assert_eq!(env.len(), 3);
+        for (entry, (name, path)) in env.iter().zip([
+            ("CARGO_HOME", home),
+            ("CARGO_TARGET_DIR", target),
+            ("CARGO_BUILD_BUILD_DIR", target),
+        ]) {
+            assert_eq!(entry["operation"], "set");
+            assert_eq!(entry["name"]["display"], name);
+            assert_eq!(entry["value"]["display"], path.to_string_lossy().as_ref());
+            assert_eq!(entry["value_redacted"], false);
+        }
+    }
+
     #[test]
     fn test_cli_install_executes_locked_request_with_isolated_roots() {
         let mut registry = IsolatedRegistry::new().expect("isolated registry");
@@ -2291,6 +2360,7 @@ args = sys.argv[1:]
 assert args[:-1] == ['install', '--locked', '--registry', 'adze-local', 'adze-cli', '--bin', 'adze fixture', '--version', '0.10.0', '--message-format=json', '--root'], args
 assert os.environ['CARGO_HOME'] == os.environ['EXPECTED_CARGO_HOME']
 assert os.environ['CARGO_TARGET_DIR'] == os.environ['EXPECTED_TARGET_DIR']
+assert os.environ['CARGO_BUILD_BUILD_DIR'] == os.environ['EXPECTED_TARGET_DIR']
 binary = pathlib.Path(args[-1]) / 'bin' / ('adze fixture.exe' if os.name == 'nt' else 'adze fixture')
 binary.parent.mkdir()
 binary.write_text('installed fixture')
@@ -2466,6 +2536,8 @@ script = b"""#!/bin/sh
 set -eu
 test "$1" = init
 test "$3" = --output
+pwd -P
+printf '%s\\n' "$CARGO_HOME"
 mkdir "$4/$2"
 printf '[package]\nname = "calc"\nversion = "0.1.0"\n' > "$4/$2/Cargo.toml"
 """
@@ -2660,13 +2732,34 @@ binary.write_text('installed fixture')
 
     #[cfg(unix)]
     #[test]
+    fn test_starter_rejects_an_unrelated_registry_before_journaling() {
+        let workspace = tempfile::tempdir().unwrap();
+        let evidence = tempfile::tempdir().unwrap();
+        let evidence_root = evidence.path().join("retained");
+        let (mut registry, install) =
+            fixture_installed_image_journey(workspace.path(), &evidence_root, false);
+        let mut starter = registry
+            .init_starter_project(&install, workspace.path(), "calc")
+            .unwrap();
+        let mut unrelated = IsolatedRegistry::new().unwrap();
+        let error = starter.run_starter_proof(&mut unrelated).unwrap_err();
+        assert!(!evidence_root.join("commands").exists(), "{error:#}");
+        assert!(!evidence_root.join("whole-run-receipt.json").exists());
+        assert!(
+            error.to_string().contains("starter provenance"),
+            "{error:#}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_init_is_journaled_with_exact_request_and_status() {
         let workspace = tempfile::tempdir().unwrap();
         let evidence = tempfile::tempdir().unwrap();
         let evidence_root = evidence.path().join("retained");
         let (mut registry, install) =
             fixture_installed_image_journey(workspace.path(), &evidence_root, false);
-        registry
+        let starter = registry
             .init_starter_project(&install, workspace.path(), "calc")
             .unwrap();
         let entry = evidence_root.join("init/commands/00000001");
@@ -2675,12 +2768,25 @@ binary.write_text('installed fixture')
         let completion: Value =
             serde_json::from_slice(&fs::read(entry.join("completion.json")).unwrap()).unwrap();
         assert_eq!(intent["request"]["name"], "installed-cli-init");
-        // The pre-journal init inherited the process cwd (no explicit
-        // current_dir); journaling must record that effective cwd, not
-        // silently move execution into the starter output parent.
+        // Verify the actual process location and Cargo home, independently of
+        // the request record. Init must not inherit the caller's checkout.
+        let parent = starter.project_dir.parent().unwrap();
+        assert!(!parent.starts_with(workspace.path()));
+        assert_ne!(parent, std::env::current_dir().unwrap());
+        assert_eq!(
+            fs::read_to_string(entry.join("stdout.bin")).unwrap(),
+            format!(
+                "{}\n{}\n",
+                parent.display(),
+                registry.cargo_home.path().display()
+            ),
+        );
         assert_eq!(
             intent["request"]["cwd"]["display"],
-            std::env::current_dir().unwrap().to_str().unwrap(),
+            parent.to_str().unwrap()
+        );
+        assert_eq!(
+            intent["request"]["cwd"], intent["request"]["arguments"][3],
             "{intent}"
         );
         assert_eq!(intent["package_first_qualified"], false);

@@ -45,7 +45,9 @@ tree-sitter-json = "0.24"
             output.status.success()
                 && stdout.contains("c_backend_enforces_the_same_depth_limit ... ok")
                 && stdout.contains("conversion_stays_distinct_from_depth ... ok")
-                && stdout.contains("2 passed; 0 failed; 0 ignored"),
+                && stdout
+                    .contains("c_backend_reports_the_invalid_leaf_before_typed_extraction ... ok")
+                && stdout.contains("3 passed; 0 failed; 0 ignored"),
             "{feature} consumer failed\n{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );

@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.1072.fallback-borrows.v1"
+generation = 1
+source_issue = "issue:1072"
+design_reference = "ADZE-SPEC-0017#fallback-tree-borrows"
+change_class = "behavior_change"
+claim_boundary = "Compile the runtime library with all backend features disabled, bind compatibility handles to their tree and check cursor traversal. Document the non-default extraction entry points for generated code."
+non_goals = ["No changes to parser selection, generated field behavior, the six snapshot baselines, backend support tiers or release policy."]
+return_conditions = ["Recheck the isolated library build, downstream borrow failures, traversal tests and six API profiles when changing feature selection, node lifetimes or extraction glue."]
+owned_seams = ["runtime/src/tree_sitter_compat.rs"]
+shared_seams = [
+    "runtime/src/__private.rs",
+    "justfile",
+    "CONTRIBUTING.md",
+    "docs/status/api-snapshot/README.md",
+    "docs/specs/ADZE-SPEC-0017-unsafe-invariant-contract.md",
+    "docs/reference/SPEC_SYSTEM.md",
+    "scripts/test_spec_system_ledger.py",
+]
+forbidden_seams = [
+    "runtime/src/document",
+    "runtime/src/document.rs",
+    "runtime/src/pure_parser",
+    "glr-core",
+    "tablegen/src",
+    "macro/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0017#fallback-tree-borrows"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

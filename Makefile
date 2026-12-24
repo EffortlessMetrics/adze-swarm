@@ -31,7 +31,7 @@ test-glr-asserts:
 
 # Run `just` with tmpdir workaround for permission errors
 just-%:
-	@source scripts/just-ensure-tmpdir.sh && just $*
+	@. ./scripts/just-ensure-tmpdir.sh && just "$*"
 
 # Clean
 clean:
@@ -40,8 +40,9 @@ clean:
 # Help
 help:
 	@echo "Available targets:"
-	@echo "  lint            - Run full lint suite"
-	@echo "  lint-fast       - Run fast lint on changed files only"
+	@echo "  lint            - Workspace lint with all features"
+	@echo "  lint-fast       - Lint core crates and check staged debug blocks"
+	@echo "  just-<recipe>   - Run a just recipe with the temporary directory helper"
 	@echo "  build           - Build debug"
 	@echo "  release         - Build release"
 	@echo "  test            - Run tests"

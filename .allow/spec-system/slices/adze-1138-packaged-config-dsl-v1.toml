@@ -1,0 +1,49 @@
+schema_version = "2.0"
+id = "adze.slice.1138.packaged-config-dsl.v1"
+generation = 1
+source_issue = "issue:1138"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Exercise typed policy values, syntax documents and the shared edit, break and repair cases against the offline candidate packages."
+non_goals = ["No change to the sample grammar, runtime, installed CLI behavior, release qualification or support tiers."]
+return_conditions = ["Recheck sample inputs, command selection, version-only dependencies and failure evidence if the shared oracle, installed CLI or package set changes."]
+owned_seams = [
+    "scripts/fixtures/package-starter/config.py",
+    "scripts/fixtures/package-starter/config-edit.rs",
+]
+shared_seams = [
+    "scripts/test_installed_config.py",
+    "scripts/check-installed-starter.py",
+    "scripts/fixtures/package-starter/README.md",
+    ".github/workflows/local-release-receipt.yml",
+    "docs/release/candidate-receipt-plan-0.10.0.md",
+    "samples/config-dsl/README.md",
+    "cli/README.md",
+    "book/src/reference/cli-reference.md",
+]
+forbidden_seams = [
+    "samples/config-dsl/src",
+    "samples/config-dsl/tests",
+    "cli/src",
+    "runtime/src",
+    "xtask/src",
+    "policy/release-graph.toml",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

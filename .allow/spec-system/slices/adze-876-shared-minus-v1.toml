@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.876.shared-minus.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "Resolve signed static precedence for a token used by prefix and infix operators in the generated pure-Rust grammar. Preserve equally ranked reductions and distinguish syntax rules that share a production ID."
+non_goals = ["No changes to grammar syntax, dynamic precedence, lexer selection, ABI, field extraction or support tiers."]
+return_conditions = ["Rerun the generated expression and action table tests when rule numbering, LR item construction, conflict resolution or table emission changes."]
+owned_seams = [
+    "glr-core/src/automaton/precedence.rs",
+    "example/src/test_precedence.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+shared_seams = [
+    "docs/specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md",
+    "glr-core/src/automaton/mod.rs",
+    ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
+    "docs/reference/SPEC_SYSTEM.md",
+    "scripts/test_spec_system_ledger.py",
+]
+forbidden_seams = [
+    "runtime/src",
+    "tablegen/src",
+    "macro/src",
+    "ir/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

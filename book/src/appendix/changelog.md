@@ -1,10 +1,17 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
-
-This appendix mirrors the root `CHANGELOG.md`; keep it in sync when cutting releases.
-
 ## [Unreleased]
+
+Read the [development changelog](https://github.com/EffortlessMetrics/adze-swarm/blob/main/CHANGELOG.md) for the current
+0.10.0 changes. The [upgrade guide](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/upgrade-a-parser.md)
+walks through updating the runtime and build tool together and checking
+the result with an existing grammar.
+
+## Earlier releases
+
+The entries below describe their original versions. For the current
+toolchain and features, use [installation](../getting-started/installation.md)
+and [known limitations](../reference/known-limitations.md).
 
 ## [0.8.0] - 2026-02-22
 

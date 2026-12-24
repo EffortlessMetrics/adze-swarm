@@ -164,11 +164,12 @@ Rules:
 - A requirement is never implementation completion, current evidence, a
   support promotion or a release authorization.
 
-ADZE-SPEC-0003 carries the first block. At the pinned cargo-allow revision the
-`check`/`explain` doc-artifacts graph does not expose requirement blocks, so the
-block is fixture-guarded by `scripts/test_spec_system_ledger.py` until #917/#919
-close that gap. See [the source-of-truth system](../reference/SPEC_SYSTEM.md)
-and the [0.10.0 governance parity audit](../reference/GOVERNANCE_PARITY_0.10.0.md).
+The [0.10 requirement index](../reference/SPEC_SYSTEM.md#selected-010-requirements)
+links each selected behavior to its owning spec and related work. Update the
+index and run `python3 scripts/test_spec_system_ledger.py` when adding a block.
+Keep generation changes explicit in the fixtures and check each affected
+slice against the new meaning. See the [governance parity audit](../reference/GOVERNANCE_PARITY_0.10.0.md)
+for the boundaries of each check.
 
 ## Duplication Rule
 

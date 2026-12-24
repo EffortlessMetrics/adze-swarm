@@ -2,8 +2,8 @@
 # Adze development shortcuts
 #
 # If you see: error: I/O error in runtime dir ... Permission denied
-# Run: source scripts/just-ensure-tmpdir.sh
-# Or:  JUST_TEMPDIR=/tmp/just just <recipe>
+# Run . ./scripts/just-ensure-tmpdir.sh in this shell and retry.
+# Or set JUST_TEMPDIR to a writable directory.
 
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 # Git for Windows installs Bash here, but does not always put it on PATH for
@@ -26,9 +26,34 @@ clippy:
 test:
     cargo test -p adze -p adze-glr-core -p adze-ir -p adze-tablegen --lib
 
+# Test the standalone and runtime cookbook recipes (advisory)
+cookbook:
+    @bash scripts/check-cookbook.sh
+
 # Fast check for iteration (uses dev-fast profile)
 check-fast:
     cargo check -p adze -p adze-ir -p adze-glr-core --profile dev-fast
+
+# Check book navigation and included source snippets offline
+check-book:
+    python3 -B scripts/check_book.py
+
+# Compare the six API snapshots and compile the runtime without backend features
+check-api:
+    cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
+    cargo check --locked -p adze --lib --no-default-features
+
+# Check contributor tools, book navigation, lint results and package preview
+check-dev-tools: check-book
+    python3 -B scripts/test_check_book.py -v
+    python3 scripts/test_review_guidance.py -v
+    python3 -B scripts/test_cleanup_worktrees.py -v
+    python3 -B scripts/test_golden_references.py -v
+    python3 scripts/run-required-test.py --label "xtask package preview" --expected-tests 1 -- cargo test --locked -p xtask --test cli_entrypoint_1098
+    python3 scripts/run-required-test.py --label "xtask lint process results" --expected-tests 3 -- cargo test --locked -p xtask --test lint_command
+    python3 scripts/run-required-test.py --label "xtask policy report" --expected-tests 6 -- cargo test --locked -p xtask --test policy_report
+    python3 -B scripts/test_disabled_tests.py -v
+    python3 scripts/run-required-test.py --label "xtask API snapshot controls" --expected-tests 18 -- cargo test --locked -p xtask --test api_snapshot
 
 # Run pre-commit checks
 pre:
@@ -38,9 +63,9 @@ pre:
 pre-tests:
     CLIPPY_TESTS=1 .githooks/pre-commit
 
-# Run pre-commit with strict docs enabled
-pre-docs:
-    STRICT_DOCS=1 .githooks/pre-commit
+# Check book sources, build Rustdoc and run examples without staging changes
+pre-docs: check-book
+    bash scripts/check-docs.sh
 
 # Run pre-commit with warnings as errors
 pre-warn:
@@ -74,7 +99,12 @@ snap:
 # Update docs/status/KNOWN_RED.md whenever ci-supported targets change.
 # Run formatting, strict Clippy and tests for the seven supported core crates
 ci-supported:
+    # #867: authoritative no-panic gate. Cheap static scan first so the
+    # supported proof and the required merge context fail on new unreceipted
+    # production panic-family debt without spending the full proof budget.
+    cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling
     ./scripts/ci-supported.sh
+    just check-dev-tools
     @if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then bash scripts/check-proof-receipt-targets.sh; fi
 
 # List the stable product checks without building or running them
@@ -163,21 +193,25 @@ worktree-prune-stale:
 
 # ----------------------------------------------------------------------------
 # Policy stack — see docs/CLIPPY_POLICY.md, NO_PANIC_POLICY.md, FILE_POLICY.md.
-# All checks run in advisory mode by default; flip with --mode blocking-allowlist
-# (or blocking-strict) once the baseline is committed.
+# The no-panic check defaults to its blocking mode; the other checks remain
+# advisory until their baselines are reviewed and committed.
 # ----------------------------------------------------------------------------
 
 # Run every policy check and emit target/policy/policy-report.md
 policy:
     cargo run -q -p xtask -- policy-report
 
-# Check unreceipted panic-family debt (advisory)
-policy-no-panic mode="advisory":
+# Check unreceipted panic-family debt (blocking by default; #867)
+policy-no-panic mode="blocking-ceiling":
     cargo run -q -p xtask -- check-no-panic-family --mode {{mode}}
 
 # Generate target/policy/no-panic-proposed.toml for review
 policy-no-panic-propose:
     cargo run -q -p xtask -- no-panic-propose
+
+# Regenerate policy/no-panic-production-ceiling.toml and print the delta
+policy-no-panic-generate-ceiling:
+    cargo run -q -p xtask -- generate-no-panic-ceiling
 
 # Check non-Rust files against policy/non-rust-allowlist.toml (advisory)
 policy-files mode="advisory":

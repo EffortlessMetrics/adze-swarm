@@ -486,6 +486,23 @@ pub fn assert_document_invariants_with_root(
             source.is_char_boundary(span.start) && source.is_char_boundary(span.end),
             "{label}: diagnostic span {span:?} on char boundaries"
         );
+        let points = diagnostic.point_range;
+        assert_eq!(
+            (points.start.row, points.start.column),
+            independent_point_at(source, span.start),
+            "{label}: diagnostic start {span:?}"
+        );
+        assert_eq!(
+            (points.end.row, points.end.column),
+            independent_point_at(source, span.end),
+            "{label}: diagnostic end {span:?}"
+        );
+        for &related in &diagnostic.related_nodes {
+            assert!(
+                tree.node(related).is_some(),
+                "{label}: diagnostic node {related:?}"
+            );
+        }
         if let Some(previous) = &previous {
             assert!(
                 previous.start <= span.start,

@@ -16,6 +16,8 @@
 //!   - Symbol count matches grammar
 //!   - Symbol table with special characters
 
+mod support;
+
 use adze_tool::generate_grammars;
 use proptest::prelude::*;
 use serde_json::Value;
@@ -139,55 +141,11 @@ fn grammar_name() -> impl Strategy<Value = String> {
 }
 
 fn type_name_strategy() -> impl Strategy<Value = String> {
-    "[A-Z][a-z]{1,8}".prop_filter("non-empty", |s| !s.is_empty())
+    support::rust_ident("[A-Z][a-z]{1,8}")
 }
 
 fn field_name_strategy() -> impl Strategy<Value = String> {
-    "[a-z][a-z0-9_]{0,8}".prop_filter("avoid keywords", |s| {
-        !matches!(
-            s.as_str(),
-            "type"
-                | "fn"
-                | "do"
-                | "let"
-                | "mut"
-                | "ref"
-                | "pub"
-                | "mod"
-                | "use"
-                | "self"
-                | "super"
-                | "crate"
-                | "struct"
-                | "enum"
-                | "impl"
-                | "trait"
-                | "where"
-                | "for"
-                | "loop"
-                | "while"
-                | "if"
-                | "else"
-                | "match"
-                | "return"
-                | "break"
-                | "continue"
-                | "as"
-                | "in"
-                | "move"
-                | "box"
-                | "dyn"
-                | "async"
-                | "await"
-                | "try"
-                | "yield"
-                | "macro"
-                | "const"
-                | "static"
-                | "unsafe"
-                | "extern"
-        )
-    })
+    support::rust_ident("[a-z][a-z0-9_]{0,8}")
 }
 
 fn src_enum(name: &str) -> String {

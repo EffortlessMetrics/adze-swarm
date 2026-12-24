@@ -74,25 +74,33 @@
 //!
 //! ## Validation Contract
 //!
-//! The `count_conflicts()` function validates these invariants via debug assertions:
-//!
-//! - State count matches action table length
-//! - All state and symbol indices are within bounds
-//! - Symbol metadata is available for referenced symbols
-//!
-//! These assertions catch table generation bugs during testing while
-//! having zero runtime cost in release builds.
+//! See [`crate::conflict_inspection::count_conflicts`] for
+//! the subset of structural invariants checked in debug builds.
 //!
 //! # Examples
 //!
-//! ```ignore
-//! use adze_glr_core::conflict_inspection::count_conflicts;
+//! Without a precedence or associativity rule, `n+n+n` has two possible
+//! groupings. The parser can shift the next plus or reduce the first sum.
 //!
-//! let grammar = load_ambiguous_grammar();
-//! let summary = count_conflicts(&grammar.parse_table);
+//! ```
+//! use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+//! use adze_glr_core::conflict_inspection::count_conflicts;
+//! use adze_ir::builder::GrammarBuilder;
+//!
+//! let grammar = GrammarBuilder::new("sum")
+//!     .token("n", "n")
+//!     .token("+", "+")
+//!     .rule("expr", vec!["expr", "+", "expr"])
+//!     .rule("expr", vec!["n"])
+//!     .start("expr")
+//!     .build();
+//! let sets = FirstFollowSets::compute(&grammar)?;
+//! let table = build_lr1_automaton(&grammar, &sets)?;
+//! let summary = count_conflicts(&table);
 //!
 //! assert_eq!(summary.shift_reduce, 1);
 //! assert_eq!(summary.reduce_reduce, 0);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use crate::{Action, ParseTable, StateId};
@@ -200,25 +208,36 @@ pub fn action_branch_count(action: &Action) -> usize {
 /// This function scans the entire action table and identifies
 /// all conflicted cells (GLR conflicts).
 ///
-/// # Invariant Validation
+/// # Panics
 ///
-/// This function validates ParseTable invariants via debug assertions:
-/// - State count matches action table length
-/// - All symbol indices are valid
-/// - Symbol metadata is properly sized
-///
-/// These checks have zero cost in release builds but catch bugs during testing.
+/// With debug assertions enabled, this panics if the action table is empty,
+/// its length differs from the state count, or a row is wider than a nonempty
+/// `index_to_symbol` mapping.
 ///
 /// # Examples
 ///
-/// ```ignore
+/// Both `name` and `label` can reduce the same token at end of input.
+///
+/// ```
+/// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
 /// use adze_glr_core::conflict_inspection::count_conflicts;
+/// use adze_ir::builder::GrammarBuilder;
 ///
-/// let grammar = load_ambiguous_grammar();
-/// let summary = count_conflicts(&grammar.parse_table);
+/// let grammar = GrammarBuilder::new("ambiguous_word")
+///     .token("word", "[a-z]+")
+///     .rule("root", vec!["name"])
+///     .rule("root", vec!["label"])
+///     .rule("name", vec!["word"])
+///     .rule("label", vec!["word"])
+///     .start("root")
+///     .build();
+/// let sets = FirstFollowSets::compute(&grammar)?;
+/// let table = build_lr1_automaton(&grammar, &sets)?;
+/// let summary = count_conflicts(&table);
 ///
-/// assert_eq!(summary.shift_reduce, 1);
-/// assert_eq!(summary.reduce_reduce, 0);
+/// assert_eq!(summary.shift_reduce, 0);
+/// assert_eq!(summary.reduce_reduce, 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn count_conflicts(table: &ParseTable) -> ConflictSummary {
     // Validate ParseTable invariants (debug builds only)

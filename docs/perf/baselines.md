@@ -68,27 +68,78 @@ dedicated fixtures and support-tier proof.
 
 ## Measured Receipt (`--run`, #869)
 
+### Measure twice
+
+Run this Bash example from the root of a clean checkout. It creates a
+fresh directory for the results, the Cargo target and intermediate builds.
+The second run uses the same build directories. The parentheses keep the
+environment changes local to these commands.
+
 ```bash
-cargo run -q -p xtask -- perf-receipt --profile product-smoke --run \
-  --output docs/perf/receipts/<name>.json --runner-class developer-workstation
-# Repeat run with advisory comparison (10% noise threshold, never blocking):
-cargo run -q -p xtask -- perf-receipt --profile product-smoke --run \
-  --output <new>.json --runner-class developer-workstation --compare docs/perf/receipts/<name>.json
+(
+  set -e
+  results=$(mktemp -d)
+  printf 'Results in %s\n' "$results"
+  export CARGO_TARGET_DIR="$results/target"
+  export CARGO_BUILD_BUILD_DIR="$results/target"
+  cargo run --locked -q -p xtask -- perf-receipt --profile product-smoke --run \
+    --output "$results/first.json" --runner-class developer-workstation
+  cargo run --locked -q -p xtask -- perf-receipt --profile product-smoke --run \
+    --output "$results/replay.json" --runner-class developer-workstation \
+    --compare "$results/first.json"
+)
 ```
 
-`--run` is correctness-first: it runs the arithmetic fixture oracle
-(`verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar`), then
-times `parse`, `parse_document`, typed AST and JSON projection through
-`benchmarks/src/bin/perf_runner.rs` (each fixture is re-validated — parse,
-document, zero diagnostics, typed AST, JSON schema+tree — before timing),
-then times the CLI starter as process spawn of the release `adze --version`
-(first spawn = cold, median of next 3 = warm; the build itself is not timed).
+Require both commands to succeed. Keep both files. A repeat at the same
+commit shows how much the measurements vary. The 10% comparison threshold
+is advisory. See [what the four parser measurements include](../how-to/optimize-performance.md#benchmarking)
+before comparing different revisions.
+
+Before timing, `--run` requires exactly one passing release-profile
+`verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar` test.
+It checks the three fixture sizes, SHA-256 digests, ordered products and
+tree values. The runner rechecks each document, diagnostics, typed AST and
+JSON schema and tree. The receipt requires all twelve combinations of the
+three fixtures and four surfaces (`parse`, `parse_document`, typed AST and
+JSON projection), each once with the requested sample and warmup counts.
+
+For CLI process startup, the harness uses the exact binary Cargo reports
+for `adze-cli`, including with a custom `CARGO_TARGET_DIR`. All four
+`adze --version` calls must report the manifest version. `cold_first_spawn_ns`
+is the first launch after the build, which can reuse an existing binary.
+`cargo_fresh` records whether Cargo reused its output. `warm_median_ns` is
+the median of the next three launches. The harness hashes the CLI after
+timing and records `cli_sha256`. Build and install time are excluded.
+
+The harness holds the Cargo image open throughout the launches and checks
+file identity, size and modification time around each one. A changed image
+invalidates the run. It trusts existing Cargo cache contents. Start candidate
+measurements in a fresh, isolated `CARGO_TARGET_DIR`, keep the build log
+and check `cli_sha256` across repeats before comparing results.
+
+A failed Git command or a change to HEAD, tree, tracked changes or lockfile
+during measurement prevents receipt generation. Local dirty runs record
+paths and a digest of the tracked diff. Use a clean checkout for the candidate.
+
+`--compare` requires an intact product-smoke receipt. The tool checks the
+baseline before timing, including fixture hashes, successful validation
+and consistent sample counts and timing summaries. It recognizes the
+original schema-1 receipts and the later locked receipts that added source
+identity and fixture facts. Current receipts also require the grammar, CLI
+digest, Cargo freshness and, for a dirty checkout, the tracked diff digest.
+The recorded oracle command identifies which fields must be present.
+
+The harness rejects output paths that alias the baseline, including
+symbolic links and hard links. It
+rechecks the reference before replacing the output. A difference in
+environment, runner class or settings makes the comparison advisory only.
+
 The JSON receipt records commit, OS/arch/CPU, Rust/Cargo versions, profile,
 features, fixture bytes/SHA-256, warmup/iterations, per-case
 min/median/mean/max, the full #869 manifest (every product path measured or
 with an explicit deferred reason), comparison policy and limitations.
 
-Committed baseline: `docs/perf/receipts/0.10.0-product-smoke-windows-x86_64.json`
+Historical baseline at `50ef3675` in `docs/perf/receipts/0.10.0-product-smoke-windows-x86_64.json`
 (developer workstation, Windows x86_64, Rust 1.95.0, release). Limitations of
 that baseline: it is **not** the named fixed-runner 0.10.0 baseline — that
 remains deferred until a CX53/scheduled-release runner run is recorded; no
@@ -105,6 +156,29 @@ Observed finding in that baseline (verified with a second 1-iteration run):
 receipt wall time at the default 30 iterations. This is recorded as a
 baseline fact only; no tuning is done here (correctness first, no
 optimization without its own oracle and owner).
+
+## Installed starter build and edit costs (#1128)
+
+Follow [Measure the starter edit loop](../../scripts/fixtures/package-starter/README.md#measure-the-starter-edit-loop)
+to add `--measure-starter RUNNER_CLASS` to the offline installed-package
+rehearsal. This is a separate advisory experiment from `product-smoke`.
+Compare the cold-target, no-change and single-grammar-edit builds separately.
+Check the reported artifact reuse and the actual parse results before
+comparing times. Each trial also records 30 in-process parses of the edited
+grammar after three warmups.
+
+For a native rehearsal, the [manual workflow](../release/candidate-receipt-plan-0.10.0.md)
+accepts `measure_starter` on Linux and Windows. Read the raw samples under
+`timing.repeated_parse` in `check/rehearsal.json`. The hosted runner label
+alone cannot establish repeatability on fixed hardware.
+
+Repeat at least three times with fresh output directories and the same
+source, packages, runner class, resource limits and toolchain. Report each
+build series with its range and median. Keep the parse samples and dispersion
+per trial. A single result cannot establish a threshold. The measurements
+exclude installation, dependency download, CLI process startup and
+incremental parsing. Keep the rehearsal and original installation receipts
+together when using a local registry installation.
 
 ## Receipt Fields
 
@@ -328,8 +402,9 @@ CLI starter (`adze --version` process spawn of the release binary):
 4. **Cold CLI is only meaningful after a relink.** The harness defines cold as
    the first spawn after the release build. A no-op build leaves the binary warm
    in the file cache: run3 measured 12.7 ms while run1/run2 (which followed a
-   full build and a forced relink) measured 246/233 ms. The harness cannot tell
-   the two apart; a fixed-runner receipt must record that the build relinked.
+   full build and a forced relink) measured 246/233 ms. The harness at
+   `0edea50b` lacked Cargo freshness data. Preserve the build log alongside
+   the receipt to establish any claim about relinking.
 
 5. **The committed 2026-11-29 receipt is not reproducible from `main`.**
    Its `commit` field (`50ef3675...`) is not an ancestor of `main`; it exists
@@ -343,7 +418,7 @@ CLI starter (`adze --version` process spawn of the release binary):
    receipts below (they were generated at `0edea50b` with the harness as of that
    commit, which is what makes them reproducible from `main`).
 
-6. **The plan's untimed oracle command crashes in the default profile.**
+6. **The 2026-12-14 untimed oracle crashed in the default profile.**
    `cargo test --locked -p adze-benchmarks --bench glr_performance_real -- --test
    '^arithmetic_parsing/parse/(small|medium|large)$'` validates `small` and
    `medium`, then dies validating `large` with exit `0xC00000fd`
@@ -404,7 +479,7 @@ C=$(git rev-parse HEAD)
 test -z "$(git status --porcelain --untracked-files=no)"
 cargo test --locked --release -p adze-benchmarks --bench glr_performance_real -- \
   --test '^arithmetic_parsing/parse/(small|medium|large)$'
-cargo run -q -p xtask -- perf-receipt --profile product-smoke --run \
+cargo run --locked -q -p xtask -- perf-receipt --profile product-smoke --run \
   --iterations 30 --warmup 3 --runner-class <registered-runner-class> \
   --output docs/perf/receipts/0.10.0-product-smoke-<runner>-<date>-run1.json
 # repeat twice, each with --compare <previous receipt>

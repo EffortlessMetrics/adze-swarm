@@ -6,7 +6,7 @@
 
 Common questions about adze, answered concisely.
 
-**Can't find your question?** Ask in [GitHub Discussions](https://github.com/EffortlessMetrics/adze/discussions) or [open an issue](https://github.com/EffortlessMetrics/adze/issues).
+**Can't find your question?** Search [public Adze issues](https://github.com/EffortlessMetrics/adze/issues) or follow the [support guide](./SUPPORT.md).
 
 ---
 
@@ -51,192 +51,132 @@ for the covered conflict shapes.
 
 ### How do I use Adze from a checkout?
 
-For an application next to an `adze-swarm/` checkout, add these paths to the
-application's `Cargo.toml`. Adjust them if your folders have different names.
+Use Rust 1.95.0 or newer. In a library next to an `adze-swarm` checkout,
+keep the `[package]` section and add these tables to `Cargo.toml`. Merge
+them with existing tables if necessary.
 
 ```toml
 [dependencies]
-adze = { path = "../adze-swarm/runtime" }
+adze = { path = "../adze-swarm/runtime", default-features = false }
 
 [build-dependencies]
 adze-tool = { path = "../adze-swarm/tool" }
+
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
 ```
 
-Follow [QUICK_START.md](./QUICK_START.md) to define a grammar and build the parser.
+The local `pure-rust` feature tells the build script which parser to
+generate. It also enables the corresponding runtime feature. Adjust the
+paths if the checkout is elsewhere. Add the
+[build script](./docs/tutorials/getting-started.md#installation) to generate
+a parser from `src/lib.rs`.
 
 ### Where are the examples?
 
-- **Quick Start**: [QUICK_START.md](./QUICK_START.md) - 5-minute calculator
-- **Full Examples**: [example/src/](./example/src/) - arithmetic, JSON, more
-- **Tutorial**: [docs/tutorials/getting-started.md](./docs/tutorials/getting-started.md)
+- [Build a calculator with the CLI](./docs/tutorials/quickstart-10-minutes.md)
+- [Add a grammar to a Rust crate](./docs/tutorials/getting-started.md)
+- [Browse runnable recipes](./docs/reference/parser-cookbook.md)
 
 ### What's the smallest example?
 
-```rust
-#[adze::grammar("tiny")]
-mod grammar {
-    #[adze::language]
-    pub struct Number {
-        #[adze::leaf(pattern = r"\d+")]
-        value: String,
-    }
-}
-
-fn main() {
-    let result = grammar::parse("42");
-    println!("{:?}", result);
-}
-```
-
-Don't forget `build.rs`:
-```rust
-fn main() {
-    adze_tool::build_parsers(&std::path::PathBuf::from("src/main.rs"));
-}
-```
-
----
+The [number parser](./docs/tutorials/getting-started.md#create-a-simple-grammar)
+has one module, one `Program` struct marked `#[adze::language]` and one
+`String` field. Run `cargo test --lib` in the library. Its test checks that
+`grammar::parse("42")` returns a program whose `number` field is `"42"`.
 
 ## Grammar Definition
 
+### How many types need `#[adze::language]`?
+
+Exactly one per grammar module. Choose the value that represents the whole
+input. Other types in the module describe its parts. In the
+[service list](./docs/tutorials/getting-started.md#parse-a-list-of-services),
+`Services` is the root and `Service` describes one item.
+
 ### How do I handle whitespace?
 
-Mark it as `#[adze::extra]`:
-
-```rust
-#[adze::extra]
-struct Whitespace {
-    #[adze::leaf(pattern = r"\s")]
-    _ws: (),
-}
-```
-
-This tells the parser to skip whitespace anywhere.
+Mark a whitespace type with `#[adze::extra]` inside the grammar module.
+The [service list](./docs/tutorials/getting-started.md#parse-a-list-of-services)
+uses `r"\s+"` so `api:80` and `api : 80` have the same typed value.
 
 ### How do I set operator precedence?
 
-Use `#[adze::prec_left(N)]` where higher N = tighter binding:
-
-```rust
-#[adze::prec_left(1)]  // Lowest precedence
-Add(Box<Expr>, #[leaf(text = "+")] (), Box<Expr>),
-
-#[adze::prec_left(2)]  // Higher precedence
-Mul(Box<Expr>, #[leaf(text = "*")] (), Box<Expr>),
-```
-
-This makes `2 + 3 * 4` parse as `2 + (3 * 4)`.
+The [arithmetic recipe](./docs/reference/parser-cookbook.md#arithmetic-with-precedence)
+uses `#[adze::prec_left(1)]` on addition and `#[adze::prec_left(2)]` on
+multiplication. A higher value binds more tightly. The parser groups
+`2 + 3 * 4` as `2 + (3 * 4)`. For a right-associative operator, see the
+[power grammar](./example/src/right_associative_power.rs).
 
 ### How do I handle optional elements?
 
-Use `Option<T>`:
-
-```rust
-pub struct FunctionCall {
-    name: String,
-    args: Option<Arguments>,  // Optional arguments
-}
-```
+Use `Option<T>`. In the [retry policy](./samples/config-dsl/src/lib.rs),
+`Option<Timeout>` groups an entire optional clause. The parser distinguishes
+no timeout from a timeout of zero seconds.
 
 ### How do I handle repetition (lists)?
 
-Use `Vec<T>`:
-
-```rust
-pub struct ArgumentList {
-    #[adze::repeat]
-    #[adze::delimited(#[leaf(text = ",")] ())]
-    args: Vec<Expression>,
-}
-```
+For a non-empty, comma-separated list, put `#[adze::repeat(non_empty = true)]`
+and `#[adze::delimited(#[adze::leaf(text = ",")] ())]` on a `Vec<T>` field.
+See [repetition and optionals](./docs/reference/grammar-examples.md#repetition-and-optionals).
 
 ### Can I transform matched text?
 
-Yes! Use the `transform` parameter:
-
-```rust
-Number(
-    #[adze::leaf(
-        pattern = r"\d+",
-        transform = |s| s.parse::<i32>().unwrap()
-    )]
-    i32
-)
-```
+Use `transform` to copy or map a value that cannot fail. When parsing a
+number, use `try_transform = |s| s.parse::<u16>()` in `#[adze::leaf(...)]`.
+An oversized value produces a [conversion diagnostic](./docs/reference/parser-cookbook.md#fallible-numeric-conversion)
+with a byte span.
 
 ### How do I handle comments?
 
-Mark them as `#[adze::extra]`:
-
-```rust
-#[adze::extra]
-struct Comment {
-    #[adze::leaf(pattern = r"//[^\n]*")]
-    _comment: (),
-}
-```
-
----
+In the [retry policy grammar](./samples/config-dsl/src/lib.rs), the `Comment`
+extra uses `r"#[^\r\n]*"`. It consumes the `#` and the rest of the line.
+The whitespace extra handles the line break.
 
 ## Build and Compilation
 
 ### Why does my build take so long?
 
-The first build includes parser generation.
-
-**Tips**:
-- Use `cargo build --release` only when needed
-- The parser generation happens in `build.rs`, not at runtime
+The first build compiles the dependencies and runs parser generation in
+`build.rs`. Use `cargo test --lib` for the edit cycle. Measure runtime
+performance separately with a release build.
 
 ### Where are the generated files?
 
-Set `ADZE_EMIT_ARTIFACTS=true` to see generated files:
+To inspect the pure Rust parser and its metadata in a debug build, run
+these commands in the example library on a Unix shell.
 
 ```bash
 ADZE_EMIT_ARTIFACTS=true cargo build
-ls target/debug/build/*/out/
+find "target/debug/build" -path '*/out/grammar_*/*'
 ```
 
-You'll see:
-- `grammar.json` - Tree-sitter grammar
-- `parser.c` - Generated parser (if using C backend)
-- Parse tables (if using pure-Rust backend)
+Each grammar has a directory under the crate's build output. For the service
+list, look for `grammar_services/parser_services.rs`, `grammar.ir.json` and
+`NODE_TYPES.json`. If you configured a different Cargo target directory, use
+its debug build directory.
 
 ### How do I debug grammar issues?
 
-1. **Enable artifact emission**:
-   ```bash
-   ADZE_EMIT_ARTIFACTS=true cargo build
-   ```
-
-2. **Check generated grammar**:
-   ```bash
-   cat target/debug/build/*/out/grammar.json
-   ```
-
-3. **Look for conflicts**: Build output shows shift/reduce conflicts
-
-4. **Use tests**: Write tests for grammar rules individually
+Read the first generation error. A duplicate language root points to two
+types in the same module. A rejected lexer pattern identifies the failing
+token. Fix that declaration and run `cargo test --lib` again. See
+[lexer generation errors](./docs/reference/diagnostics-and-recovery.md#lexer-errors-during-generation)
+for supported alternatives.
 
 ### Build fails with "conflict detected"
 
-The parser generator found a conflict. Start here:
-
-1. **Add precedence**: Use `#[prec_left]` or `#[prec_right]`
-2. **Restructure grammar**: Make it unambiguous
-3. **Check GLR coverage**: If the conflict is intentional, consult the [support tiers](./docs/status/SUPPORT_TIERS.md) before enabling `glr`
+Reduce the input to the operators or choices that overlap. If the grouping
+is intentional, specify precedence or associativity and check the exact
+tree. For intentional ambiguity, consult the [support tiers](./docs/status/SUPPORT_TIERS.md)
+before enabling `glr`.
 
 ### How do I see what the parser is doing?
 
-Enable logging:
-
-```bash
-RUST_LOG=debug cargo run
-```
-
-Or use the parse tree visitor.
-
----
+Start with `parse_document`. Inspect the outcome and diagnostics, then the
+tree and byte ranges. The [document tooling recipe](./docs/reference/parser-cookbook.md#document-tooling-path)
+shows how to get several views of one parse.
 
 ## Features and Capabilities
 
@@ -342,10 +282,8 @@ See [ROADMAP.md](./ROADMAP.md) for current status.
 
 ## Still Have Questions?
 
-- **Check**: [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
-- **Ask**: [GitHub Discussions](https://github.com/EffortlessMetrics/adze/discussions)
-- **Report Bugs**: [GitHub Issues](https://github.com/EffortlessMetrics/adze/issues)
+- [Search public Adze issues](https://github.com/EffortlessMetrics/adze/issues) before reporting a bug.
 - **Tutorial**: [docs/tutorials/getting-started.md](./docs/tutorials/getting-started.md)
 - **Examples**: [example/src/](./example/src/)
 
-**Can't find an answer?** Open a discussion - we'll add it to this FAQ!
+Before opening a new issue, check the [support guide](./SUPPORT.md).

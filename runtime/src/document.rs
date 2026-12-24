@@ -1776,7 +1776,45 @@ impl ParseDiagnostic {
         }
     }
 
+    // A hard GLR failure stores a complete native error in the message
+    // (and JSON). Recovery stores only a short summary. Recognize both
+    // exact renderings, reconstructing the reason from structured facts
+    // so neither the location nor the summary becomes the offending token.
+    fn native_error(&self) -> Option<crate::errors::ParseError> {
+        use crate::errors::{ParseError, ParseErrorReason};
+        if !self.message.starts_with("unexpected ") {
+            return None;
+        }
+        let found = self.found.as_ref()?;
+        let (reason, recovered) = if found == "end of input" {
+            (
+                ParseErrorReason::UnexpectedEof,
+                self.message == "unexpected end of input",
+            )
+        } else {
+            (
+                ParseErrorReason::UnexpectedToken(
+                    crate::diagnostic_format::unexpected_token_message(
+                        found.clone(),
+                        self.expected.clone(),
+                    ),
+                ),
+                self.message == format!("unexpected token {found:?}"),
+            )
+        };
+        let error = ParseError {
+            reason,
+            start: self.start_byte,
+            end: self.end_byte,
+            expected: self.expected.clone(),
+        };
+        (recovered || self.message == error.to_string()).then_some(error)
+    }
+
     fn to_parse_error(&self) -> crate::errors::ParseError {
+        if let Some(error) = self.native_error() {
+            return error;
+        }
         let reason = if self.found.as_deref() == Some("end of input") {
             crate::errors::ParseErrorReason::UnexpectedEof
         } else {
@@ -1793,10 +1831,14 @@ impl ParseDiagnostic {
 
 impl std::fmt::Display for ParseDiagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(error) = self.native_error() {
+            error.write_summary(f)?;
+        } else {
+            f.write_str(&self.message)?;
+        }
         write!(
             f,
-            "{} at {}:{} (bytes {}..{})",
-            self.message,
+            " at {}:{} (bytes {}..{})",
             self.point_range.start.row + 1,
             self.point_range.start.column + 1,
             self.start_byte,

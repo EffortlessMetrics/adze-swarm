@@ -1,59 +1,52 @@
-# Migration Guide for adze-tablegen
+# Migrate to the three-argument table compressor
 
-## Breaking Changes in Table Compression API
+If your code calls `compress(&table)`, pass two more arguments to
+`TableCompressor::compress`. The compressor needs the token columns and a
+flag that tells it whether the start rule can match empty input.
 
-The `TableCompressor::compress()` method signature has changed to properly handle nullable start symbols and GLR multi-action cells.
+## Compress and validate a table
 
-### Before (Old API)
+This example uses `adze-ir`, `adze-glr-core` and `adze-tablegen` from the
+same revision. It builds a grammar for a name, compresses its parse table
+and checks the compressed data against the original table.
+
 ```rust
-let compressor = TableCompressor::new();
-let compressed = compressor.compress(&parse_table)?;
+use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+use adze_ir::builder::GrammarBuilder;
+use adze_tablegen::{TableCompressor, collect_token_indices, eof_accepts_or_reduces};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let grammar = GrammarBuilder::new("demo")
+        .token("name", "[a-z]+")
+        .rule("module", vec!["name"])
+        .start("module")
+        .build();
+    let sets = FirstFollowSets::compute(&grammar)?;
+    let table = build_lr1_automaton(&grammar, &sets)?;
+    let columns = collect_token_indices(&grammar, &table);
+    let nullable = eof_accepts_or_reduces(&table);
+    let compressed = TableCompressor::new().compress(&table, &columns, nullable)?;
+    compressed.validate(&table)?;
+    Ok(())
+}
 ```
 
-### After (New API)
-```rust
-use adze_tablegen::helpers::collect_token_indices;
-use adze_ir::SymbolId;
-use adze_glr_core::Action;
+- `collect_token_indices` returns sorted, distinct column indices. It uses
+  `table.eof_symbol` to find the end-of-input column and skips symbols with
+  no mapping. Neither the symbol ID nor its column has to be zero.
+- `eof_accepts_or_reduces` looks for a direct accept or reduce action on
+  end of input in state zero. It returns `false` if that row or column is
+  missing. If you already know whether the start rule is nullable, pass
+  that value as the third argument.
 
-// Step 1: Collect token indices (includes EOF)
-let token_indices = collect_token_indices(&grammar, &parse_table);
+If you use `StaticLanguageGenerator::new(grammar, table)`, call
+`compress_tables()` on the mutable generator. It collects the columns
+and checks the end-of-input action when `start_can_be_empty` is `false`.
+On success, `generator.compressed_tables` contains the result.
 
-// Step 2: Determine if start symbol can be empty
-// Using the helper function (recommended):
-let start_can_be_empty = adze_tablegen::helpers::eof_accepts_or_reduces(&parse_table);
+From a source checkout, run the corresponding Rustdoc example and look
+for a passing test for `TableCompressor::compress`.
 
-// Or manually check EOF cell in state 0 for Accept/Reduce actions:
-// let eof_idx = *parse_table.symbol_to_index.get(&SymbolId(0)).unwrap();
-// let state0 = &parse_table.action_table[0];
-// let start_can_be_empty = state0[eof_idx].iter().any(|a| 
-//     matches!(a, Action::Accept | Action::Reduce(_))
-// );
-
-// Step 3: Call compress with new parameters
-let compressor = TableCompressor::new();
-let compressed = compressor.compress(&parse_table, &token_indices, start_can_be_empty)?;
-```
-
-### Why This Change?
-
-This change fixes the "State 0 bug" that prevented parsing files beginning with certain tokens in grammars with nullable start symbols (like Python's module rule that allows empty files). The GLR parser now correctly maintains multiple actions in state 0.
-
-### Key Points
-
-1. **`token_indices`**: A sorted list of column indices for all tokens, including EOF. Use the `collect_token_indices()` helper to generate this.
-
-2. **`start_can_be_empty`**: Whether the start symbol can derive the empty string. This is typically determined by checking if the EOF cell in state 0 has Accept or Reduce actions.
-
-3. **Helper Function**: The `collect_token_indices()` helper automatically includes EOF and handles all the column index mapping for you.
-
-### Simplified Migration
-
-If you don't need fine control over the parameters, you can use this pattern:
-
-```rust
-use adze_tablegen::TableGenerator;
-
-let mut gen = TableGenerator::new(grammar, parse_table);
-gen.compress_tables()?;  // Handles all parameters internally
+```sh
+cargo test --locked -p adze-tablegen --doc --features strict_docs compress::TableCompressor::compress
 ```

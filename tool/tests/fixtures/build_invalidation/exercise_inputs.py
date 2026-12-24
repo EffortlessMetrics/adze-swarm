@@ -6,10 +6,10 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
-import subprocess
 import tempfile
 import time
+
+from cargo_control import run_cargo
 
 
 def main():
@@ -18,6 +18,8 @@ def main():
     options = argparse.ArgumentParser()
     options.add_argument("--target-dir", type=Path, help="explicitly owned reusable target")
     args = options.parse_args()
+    if not __debug__:
+        options.error("run without -O or PYTHONOPTIMIZE so the control checks execute")
     template = Path(__file__).resolve().parent
     workspace = template.parents[3]
     receipt_dir = Path(tempfile.mkdtemp(prefix="adze-build-inputs-proof-"))
@@ -33,6 +35,7 @@ def main():
         env.pop(name, None)
     env.update(CARGO_BUILD_JOBS="2", CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_PROFILE_TEST_DEBUG="0", CARGO_TARGET_DIR=str(target),
+               CARGO_BUILD_BUILD_DIR=str(target),
                ADZE_TEST_BUILD_COUNT_FILE=str(counter), CARGO_LOG="cargo::core::compiler::fingerprint=info")
     cargo = env.get("CARGO", "cargo")
     base = [cargo, "run", "--offline", "--locked", "--quiet", "--message-format=json", "--manifest-path", str(manifest)]
@@ -50,10 +53,14 @@ fn main() {
                "per_run_timeout_seconds": 180,
                "total_timeout_seconds": 600, "source_production_hashes": {
                    name: hashlib.sha256((workspace/name).read_bytes()).hexdigest() for name in
-                   ["tool/src/lib.rs", "tool/src/pure_rust_builder.rs", "tool/src/build_parsers/pure_rust.rs"]}}
+                   ["tool/src/lib.rs", "tool/src/pure_rust_builder.rs",
+                    "tool/src/pure_rust_builder/build_pipeline.rs", "tool/src/build_parsers/mod.rs",
+                    "tool/src/build_parsers/artifacts.rs", "tool/src/build_parsers/pure_rust.rs"]}}
     deadline = time.monotonic() + 600
     expected_count = 0
-    problem = None
+    helper = Path(__file__).with_name("cargo_control.py")
+    receipt["process_helper_sha256"] = hashlib.sha256(helper.read_bytes()).hexdigest()
+    problem = "interrupted before all checks completed"
 
     def run(label, command):
         remaining = deadline - time.monotonic()
@@ -63,15 +70,9 @@ fn main() {
         files = [manifest, project/"Cargo.lock", project/"build.rs", *(project/"src").rglob("*.rs")]
         files += [path for path in [receipt_dir/"root.rs", receipt_dir/"authored.rs", receipt_dir/"external/authored.rs"] if path.exists()]
         inputs = {str(path.relative_to(receipt_dir)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
-        termination = "exit"
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            child = subprocess.Popen(command, cwd=project, env=env, stdout=stdout, stderr=stderr, start_new_session=True)
-            try:
-                code = child.wait(timeout=min(180, remaining))
-            except subprocess.TimeoutExpired:
-                termination = "timeout"
-                os.killpg(child.pid, signal.SIGKILL)
-                code = child.wait()
+            code, termination = run_cargo(command, cwd=project, env=env, stdout=stdout,
+                                          stderr=stderr, timeout=min(180, remaining))
         out, err = stdout_path.read_text(errors="replace"), stderr_path.read_text(errors="replace")
         count = int(counter.read_text()) if counter.exists() else 0
         row = {"label": label, "command": command, "exit_code": code, "termination": termination,
@@ -83,13 +84,17 @@ fn main() {
             except json.JSONDecodeError:
                 continue
             if message.get("reason") == "build-script-executed" and "adze-build-invalidation-fixture" in message.get("package_id", ""):
-                row["build_script_out_dir"] = message["out_dir"]
+                active = Path(message["out_dir"]).resolve()
+                assert active.is_relative_to(target.resolve()), f"unexpected build path: {active}"
+                assert "build_script_out_dir" not in row, "multiple fixture build scripts"
+                row["build_script_out_dir"] = str(active)
+                row["linked_libs"] = message["linked_libs"]
         receipt["runs"].append(row)
         print(json.dumps({key: row[key] for key in ["label", "exit_code", "correctness_marker", "build_script_invocations"]}), flush=True)
         assert termination == "exit", f"{label}: timeout is not qualification"
         return code, out, err, count
 
-    def parse_case(label, value="hello", *, rebuild=True, failure=None, flags=()):
+    def parse_case(label, value="hello", *, rebuild=True, failure=None, flags=(), links_c=False):
         nonlocal expected_count
         result = run(label, base + list(flags) + ["--", value])
         code, out, err, count = result
@@ -98,6 +103,9 @@ fn main() {
         assert count == expected_count, f"{label}: expected build count{expected_count}, got{count}"
         if failure is None:
             assert code == 0 and "tiny-fixture-ok" in out, f"{label}: correct parse not established: {err[-3000:]}"
+            actual = receipt["runs"][-1]["linked_libs"]
+            expected = ["static=tiny_build_invalidation"] if links_c else []
+            assert actual == expected, f"{label}: expected links {expected}, got {actual}"
         else:
             assert code != 0 and "tiny-fixture-ok" not in out and failure in out + err, f"{label}: expected explicit {failure} failure: {err[-3000:]}"
         return result
@@ -132,6 +140,28 @@ fn main() {
         external.write_text(external.read_text().replace('text = "world"', 'text = "hello"'))
         parse_case("external_child_changed")
         parse_case("external_unchanged", rebuild=False)
+
+        # Toggle only the logging switch. Reusing a target may leave older
+        # traces, so require a new build-script summary from this invocation.
+        out_dir = Path(receipt["runs"][-1]["build_script_out_dir"])
+
+        def logs():
+            return {p: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in out_dir.glob("adze-debug-*.log")}
+
+        before = logs()
+        env["ADZE_DEBUG_FILE"] = "1"
+        parse_case("file_logging_enabled")
+        recorded = logs()
+        assert before.items() <= recorded.items()
+        assert any("build_parsers called for: src/lib.rs" in p.read_text()
+                   for p in recorded.keys() - before.keys()), "missing new build summary"
+        parse_case("file_logging_unchanged", rebuild=False)
+        assert logs() == recorded
+        env.pop("ADZE_DEBUG_FILE")
+        parse_case("file_logging_disabled")
+        assert logs() == recorded, "disabling file logging changed a trace"
+
         env["ADZE_EMIT_ARTIFACTS"] = "true"
         parse_case("debug_option_changed")
         outputs = [Path(receipt["runs"][-1]["build_script_out_dir"]) / "grammar_tiny_build_invalidation/parser_tiny_build_invalidation.rs"]
@@ -158,12 +188,28 @@ fn main() {
         env["ADZE_USE_PURE_RUST"] = "0"  # Backend selector uses presence, not text.
         parse_case("consulted_backend_env_changed", flags=("--no-default-features",))
         parse_case("backend_env_unchanged", rebuild=False, flags=("--no-default-features",))
-        # Qualify the ordinary backend switch independently of the separately
-        # reproduced mixed-backend + debug-artifact deletion defect.
+        # Both backends write to this OUT_DIR. The runtime still needs
+        # the generated Rust module after the C backend emits its artifacts.
+        current = Path(receipt["runs"][-1]["build_script_out_dir"])
+        mixed = current / "grammar_tiny_build_invalidation"
+        assert mixed.is_dir() and not mixed.is_symlink()
+        files = [mixed / "parser_tiny_build_invalidation.rs", mixed / "parser.c"]
+        # Do not count an earlier parser or a reused target's C file as new.
+        for path in files:
+            if path.exists() or path.is_symlink():
+                assert path.is_file() and not path.is_symlink(), path
+                shutil.move(path, receipt_dir / ("before-mixed-" + path.name))
+        env.pop("ADZE_USE_PURE_RUST")
+        parse_case("mixed_backend_artifacts", flags=("--no-default-features",), links_c=True)
+        assert receipt["runs"][-1]["build_script_out_dir"] == str(current)
+        for path in files:
+            assert path.is_file() and not path.is_symlink() and path.stat().st_size > 0, path
+        env["ADZE_USE_PURE_RUST"] = "0"
+        parse_case("backend_env_restored_with_artifacts", flags=("--no-default-features",))
         env.pop("ADZE_EMIT_ARTIFACTS")
         parse_case("debug_option_disabled", flags=("--no-default-features",))
         env.pop("ADZE_USE_PURE_RUST")
-        parse_case("backend_env_removed_selects_legacy_c", flags=("--no-default-features",))
+        parse_case("backend_env_removed_selects_legacy_c", flags=("--no-default-features",), links_c=True)
         env["ADZE_USE_PURE_RUST"] = "1"
         parse_case("backend_env_restores_pure_rust", flags=("--no-default-features",))
         # An admitted external root can contain OUT_DIR in its parent tree.
@@ -180,8 +226,9 @@ fn main() {
         parse_case("overlap_conservative_rerun", flags=("--no-default-features",))
         build_outputs = [Path(receipt["runs"][-1]["build_script_out_dir"]).parent / "output"]
         assert any("source tracking is incomplete or overlaps output; retaining conservative regeneration" in path.read_text() for path in build_outputs)
+        problem = None
     except Exception as error:
-        problem = str(error)
+        problem = str(error) or type(error).__name__
     finally:
         receipt["result"] = "pass" if problem is None else "not_qualified"
         receipt["problem"] = problem

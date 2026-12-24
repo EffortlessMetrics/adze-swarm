@@ -1,0 +1,48 @@
+schema_version = "2.0"
+id = "adze.slice.871.bridge-storage.v1"
+generation = 1
+source_issue = "issue:871"
+design_reference = "ADZE-SPEC-0017#bridge-tree-ownership"
+change_class = "behavior_change"
+claim_boundary = "Make forest conversions own their arena and limit both experimental node accessors to the tree borrow. Record the 0.10.0 lifetime change in the runtime API matrix and the four affected profiles."
+non_goals = ["No change to generated parser entry points, ambiguity selection, source ranges, field projection, snapshot extraction or support tiers."]
+return_conditions = ["Recheck borrowed and owned trees, producer thread exit, rejected detached node examples, and all six API profiles after any change to the bridge or Tree lifetimes."]
+owned_seams = [
+    "runtime/src/tree_bridge.rs",
+    "runtime/tests/tree_bridge_comprehensive.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1072-documented-runtime-api-v1.toml",
+    ".allow/spec-system/slices/adze-879-node-metadata-v1.toml",
+    "runtime/src/parser_v4.rs",
+    "docs/specs/ADZE-SPEC-0017-unsafe-invariant-contract.md",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot/adze-default.json",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "docs/status/api-snapshot/adze-serialization.json",
+    "docs/status/api-snapshot/adze-ts-compat.json",
+    "docs/reference/SPEC_SYSTEM.md",
+    "scripts/test_spec_system_ledger.py",
+]
+forbidden_seams = [
+    "runtime/src/document",
+    "runtime/src/node.rs",
+    "runtime/src/glr_incremental.rs",
+    "runtime/src/glr_forest.rs",
+    "glr-core",
+    "xtask/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0017#bridge-tree-ownership"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

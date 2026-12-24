@@ -17,7 +17,7 @@ and [`docs/reference/known-limitations.md`](../docs/reference/known-limitations.
 | Crate | Role | Stability boundary |
 |-------|------|--------------------|
 | `adze-python` | External-scanner and indentation-sensitive fixture. | Advisory; external scanner API is experimental. |
-| `adze-javascript` | Larger grammar and GLR/golden-test fixture. | Advisory/stabilizing fixture; not full JavaScript ecosystem parity. |
+| `adze-javascript` | [Declarators and right-associative assignments](javascript/README.md#tested-syntax). | Advisory fixture with explicit semicolons and identifier targets. |
 | `adze-go` | Standard grammar-shape smoke fixture. | Advisory; see `grammars/go/STATUS.md` for current blockers. |
 | `adze-python-simple` | Small Python-like subset for parser experiments. | Advisory fixture only. |
 | `test-vec-wrapper` | Tiny parser smoke and recovery canary. | Canary-level proof; see `grammars/test-vec-wrapper/SMOKE_STATUS.md`. |

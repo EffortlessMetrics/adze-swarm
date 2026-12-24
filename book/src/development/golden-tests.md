@@ -1,248 +1,64 @@
-# Golden Tests: Compatibility Receipts
+# Golden tests
 
-Golden tests in Adze compare selected fixture outputs against Tree-sitter
-reference parser output. They are advisory compatibility receipts for specific
-grammar and projection surfaces; they are not a blanket full-parity guarantee.
+A golden test compares a result against an expectation saved in the
+repository. Adze has two kinds. The smallest one compares the contents of a
+generated JSON file. The language tests compare a projection of native syntax
+against a stored digest. Neither requires a Tree-sitter CLI installation.
 
-## What Are Golden Tests?
+## Start with the JSON example
 
-Golden tests (also called reference tests or regression tests) compare Adze
-output against "golden" reference files generated from Tree-sitter reference
-parsers. They validate the fixture-backed subset of:
+From the repository root, make sure `UPDATE_GOLDEN` is **unset**. In Bash
+use `unset UPDATE_GOLDEN`. In PowerShell use
+`Remove-Item Env:UPDATE_GOLDEN -ErrorAction SilentlyContinue`.
 
-- **Parse tree structure**: Expected node hierarchy and relationships
-- **Node types**: Expected named and anonymous node classifications
-- **Source mapping**: Correct byte ranges and text extraction
-- **Field assignments**: Proper field name mappings
-- **Error handling**: Documented error recovery behavior where covered
-
-## Tutorial: Running Your First Golden Test
-
-### Prerequisites
-
-Before running golden tests, ensure you have:
-
-```bash
-# 1. Install Tree-sitter CLI (for reference generation)
-npm install -g tree-sitter-cli
-
-# 2. Install language grammars (example: Python)
-git clone https://github.com/tree-sitter/tree-sitter-python
-cd tree-sitter-python
-tree-sitter generate
-cd ..
+```sh
+cargo test --locked -p adze-golden-tests --lib tests::minimal_json_grammar_node_types_golden -- --exact
 ```
 
-### Step 1: Generate Reference Files
+Look for one passing test. It builds the
+[minimal grammar](https://github.com/EffortlessMetrics/adze-swarm/blob/main/golden-tests/fixtures/minimal_json_grammar.json)
+in a temporary directory and compares the generated node types to the
+[expected JSON](https://github.com/EffortlessMetrics/adze-swarm/blob/main/golden-tests/expected/minimal_json_grammar.node_types.json).
+Both sides are parsed as JSON values. Changing indentation alone won't
+change the result.
 
-Golden tests require reference files generated from Tree-sitter references:
+## Follow a semicolon through the parser
 
-```bash
-# Navigate to golden-tests directory
-cd golden-tests
+The smallest [JavaScript fixture](https://github.com/EffortlessMetrics/adze-swarm/blob/main/golden-tests/javascript/fixtures/canary_expression.js)
+has two bytes, a semicolon and a newline. Run the two checks separately.
 
-# Generate references for all languages
-./generate_references.sh
+```sh
+cargo test --locked -p adze-golden-tests --lib --features javascript-grammar tests::javascript_canary_expression_golden -- --exact --nocapture
+cargo test --locked -p adze-golden-tests --lib --features javascript-grammar tests::javascript_canary_shape_and_ranges_witness -- --exact
 ```
 
-This creates reference files in the expected format:
-```
-golden-tests/
-├── python/
-│   ├── fixtures/simple_program.py     # Test source file
-│   └── expected/
-│       ├── simple_program.sexp        # Expected S-expression
-│       └── simple_program.sha256      # Hash for fast comparison
-└── javascript/
-    ├── fixtures/simple_program.js
-    └── expected/
-        ├── simple_program.sexp
-        └── simple_program.sha256
-```
+Expect **one pass per command**.
 
-### Step 2: Run Golden Tests
+1. The first test requires an error-free parse of the literal input, checks
+   the two token spans, then parses the fixture in strict mode. It compares
+   the hash of the resulting [S-expression](../reference/s-expression-format.md)
+   with the checked-in hash.
+2. The second checks the seven native nodes for that literal input, including
+   their names, flags, byte offsets and row and column positions. This catches
+   a shifted range even if the serialized text stayed the same.
 
-Test adze parsers against the references:
+The visible syntax omits the whitespace extra. The native tree still records
+it at `1..2`. To compare with another parser, feed both parsers the same bytes,
+record both grammar versions and independently build each tree. Specify
+which facts should agree before comparing the results.
 
-```bash
-# Test only Python grammar
-cargo test --features python-grammar
+## Read the result
 
-# Test only JavaScript grammar  
-cargo test --features javascript-grammar
+- A **strict** check fails on a parse error returned by the fixture parser,
+  a missing expected hash or a different hash. The JavaScript and Go examples
+  and the Python empty, simple and Unicode fixtures use this mode.
+- The Python cases for deep nesting, a long expression and a syntax error can
+  print `GOLDEN SKIP [parse-failed]` and return success. Run with
+  `--nocapture` and read those lines before counting a comparison. A
+  successfully parsed input still needs its expected hash.
+- `golden_disposition_summary` reports which fixtures parse and have a
+  hash file. Its `compared` count does not check the digest contents.
 
-# Current focused advisory canary
-cargo test -p adze-golden-tests javascript_canary_expression_golden --features javascript-grammar -- --nocapture
-```
-
-### Step 3: Understanding Test Results
-
-**Passing Test:**
-```
-test python_simple_golden ... ok
-```
-
-**Failing Test:**
-```
-test python_simple_golden ... FAILED
-
-Parse tree mismatch for simple_program.py:
-Expected hash: 4a2b8c9d...
-Actual hash:   7f3e1a5b...
-
-Expected S-expression saved to: python/expected/simple_program.sexp
-Actual S-expression saved to: python/expected/simple_program.actual.sexp
-
-To update golden files, run with UPDATE_GOLDEN=1
-```
-
-### Step 4: Debugging Differences
-
-When tests fail, examine the differences:
-
-```bash
-# View the expected output
-cat golden-tests/python/expected/simple_program.sexp
-
-# View the actual adze output  
-cat golden-tests/python/expected/simple_program.actual.sexp
-
-# Use diff tools for detailed comparison
-diff -u golden-tests/python/expected/simple_program.sexp \
-        golden-tests/python/expected/simple_program.actual.sexp
-```
-
-## S-Expression Format
-
-Golden tests use S-expression format for parse trees, matching Tree-sitter's output:
-
-```lisp
-(module
-  (expression_statement
-    (call
-      (identifier) "print"
-      (argument_list
-        (string "\"Hello, world!\"")))))
-```
-
-**Format Details:**
-- **Named nodes**: `(node_type ...)`
-- **Anonymous nodes**: `"literal_text"`
-- **Nested structure**: Reflects parent-child relationships
-- **Field mapping**: Not shown in basic S-expressions
-- **Source text**: Leaf nodes include quoted source text
-
-The runtime `ts_compat::Node::to_sexp()` API has a narrower named-node
-contract and includes field labels for named fielded children; these golden
-fixtures describe the broader corpus comparison format.
-
-## Working with Test Fixtures
-
-### Adding New Test Cases
-
-1. **Create fixture file**: Add source code to `{language}/fixtures/`
-2. **Generate reference**: Run `./generate_references.sh`  
-3. **Add test function**: Update `golden-tests/src/lib.rs`
-
-Example test addition:
-
-```rust
-#[test]
-#[cfg(feature = "python-grammar")]
-fn python_class_definition() -> Result<()> {
-    run_golden_test(GoldenTest {
-        language: "python",
-        fixture_name: "class_example.py",
-    })
-}
-```
-
-### Updating References
-
-When parser behavior changes intentionally:
-
-```bash
-# Update a focused golden reference set
-UPDATE_GOLDEN=1 cargo test --features python-grammar
-
-# Or regenerate with the script
-./generate_references.sh
-```
-
-## Integration with Continuous Integration
-
-Golden tests run automatically in CI to catch regressions:
-
-```yaml
-# .github/workflows/golden-tests.yml
-- name: Run Golden Tests
-  run: |
-    cd golden-tests
-    ./generate_references.sh
-    cargo test --features javascript-grammar
-```
-
-**Benefits for CI:**
-- **Fast feedback**: SHA256 hashes enable quick comparison
-- **Fixture coverage**: Tests selected real-world code patterns
-- **Regression prevention**: Catches parser changes that affect output
-- **Cross-platform validation**: Ensures consistent behavior
-
-## Feature Flags and Language Support
-
-Golden tests use feature flags for conditional compilation:
-
-```toml
-# Cargo.toml features
-[features]
-default = []
-python-grammar = ["adze-python", "adze"]
-javascript-grammar = ["adze-javascript", "adze"] 
-```
-
-**Fixture-backed Languages:**
-- **Python**: Selected grammar fixtures, including external-scanner-shaped cases
-- **JavaScript**: Selected ECMAScript fixture coverage
-- **Future languages**: Extensible framework for additional fixture-backed grammars
-
-## Troubleshooting Common Issues
-
-### "Grammar feature not enabled"
-```bash
-# Error: Python grammar feature not enabled
-# Solution: Enable the appropriate feature flag
-cargo test --features python-grammar
-```
-
-### "No golden reference found"
-```bash
-# Error: No golden reference found for simple_program.py
-# Solution: Generate references first
-cd golden-tests && ./generate_references.sh
-```
-
-### "Tree-sitter CLI not found"
-```bash
-# Error: tree-sitter CLI not found
-# Solution: Install Tree-sitter globally
-npm install -g tree-sitter-cli
-```
-
-### "Failed to parse with tree-sitter"
-```bash
-# Error: Failed to parse input_file.py with tree-sitter
-# Solution: Ensure grammar is installed and accessible
-cd /path/to/tree-sitter-python
-tree-sitter generate
-```
-
-## Next Steps
-
-- **Read the [Testing Guide](testing.md)** for comprehensive testing strategies
-- **Explore [S-Expression Reference](../reference/s-expression-format.md)** for format details
-- **See [Architecture Documentation](architecture.md)** for parser internals
-- **Review [Contributing Guide](contributing.md)** for adding new language support
-
-Golden tests are one part of reliable parser development. Product claims still
-graduate through `docs/status/SUPPORT_TIERS.md`, with explicit proof commands,
-known limitations, and support-tier posture.
+For a mismatch, [inspect the difference](../guide/golden-tests-maintenance.md)
+before updating anything. The [fixture README](https://github.com/EffortlessMetrics/adze-swarm/blob/main/golden-tests/README.md)
+lists the commands and their limits. These bundled language checks are advisory.

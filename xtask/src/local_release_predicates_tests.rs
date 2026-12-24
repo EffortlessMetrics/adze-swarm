@@ -5,6 +5,10 @@
 //! build, install or journey receipt.
 
 use super::*;
+use crate::local_release_command::{
+    CapturePolicy, CommandJournal, CommandObservation, JournalLimits, JournalSlice,
+    RecordedObservation, ReleaseCommand, SourceBinding, write_multi_journal_whole_run_receipt,
+};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +18,7 @@ const VERSION: &str = "0.10.0";
 const INDEX: &str = "sparse+http://127.0.0.1:5000/verified/index/";
 const COMMIT: &str = "1b3af6191a4ef65b79e2ea33e74dace586ddc10c";
 const TREE: &str = "5f9e65e78e45a49f42f7806cf12cb0d34041f454";
-const GRAPH: [&str; 2] = ["demo-dep", "demo-cli"];
+const GRAPH: [&str; 3] = ["demo-dep", "demo-runtime", "demo-cli"];
 const BIN: &str = "demo";
 
 fn graph() -> Vec<String> {
@@ -27,10 +31,6 @@ fn source() -> Value {
         "source_tree": TREE,
         "selected_version": VERSION,
     })
-}
-
-fn native(text: &str) -> Value {
-    json!({"encoding": "fixture", "units_hex": "00", "display": text})
 }
 
 fn write(path: &Path, bytes: impl AsRef<[u8]>) {
@@ -101,6 +101,26 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Journey {
+    Complete,
+    OtherInstallRoot,
+    CallerInitDirectory,
+    OtherCargo,
+    OtherProject,
+    OtherPostflight,
+    OtherInput,
+    InvalidValue,
+    NonUtf8Diagnostic,
+    MissingCompilerDependency,
+    UnlockedCompilerPackage,
+    MissingCompilerSource,
+    ExtraCompilerMessage,
+    MalformedCompilerMessage,
+    OtherCompilerImage,
+    OtherCompilerCount,
+}
+
 struct Fixture {
     _dir: TempDir,
     root: PathBuf,
@@ -123,7 +143,21 @@ impl Fixture {
 
     fn derive(&self) -> Qualification {
         let graph = graph();
-        derive(&self.root, Some(&graph), VERSION)
+        if self.provenance.get("qualification").is_some() {
+            derive(&self.root, Some(&graph), VERSION)
+        } else {
+            derive_initial(&self.root, Some(&graph), VERSION)
+        }
+    }
+
+    fn starter_predicate(&self) -> Result<Vec<String>> {
+        installed_cli_and_starter_execution(&Scope {
+            root: &self.root,
+            provenance: Some(&self.provenance),
+            source: Some(&SourceId::parse(&self.provenance)?),
+            graph: Some(&graph()),
+            version: VERSION,
+        })
     }
 
     /// Write the record the harness checkpoints, mirroring `Provenance`.
@@ -168,6 +202,23 @@ impl Fixture {
         self.set(pointer, Value::Array(artifacts));
     }
 
+    /// Change only whitespace, preserving valid JSON and every journal and
+    /// artifact digest. The metadata report should no longer bind the output.
+    fn change_metadata_stdout(&mut self, journal: &str, artifacts: &str) {
+        let slot = self.path(&format!("{journal}/commands/00000001"));
+        let channel = slot.join("stdout.bin");
+        let mut bytes = fs::read(&channel).expect("metadata stdout");
+        bytes.push(b'\n');
+        write(&channel, &bytes);
+        let path = slot.join("completion.json");
+        let mut completion = read_value(&path);
+        completion["stdout"]["observed_bytes"] = json!(bytes.len());
+        completion["stdout"]["retained_bytes"] = json!(bytes.len());
+        completion["stdout"]["sha256"] = json!(sha256(&bytes));
+        write_json(&path, &completion);
+        self.refresh_artifacts(artifacts);
+    }
+
     /// Rewrite one journaled intent and repair every cross-reference that names
     /// its bytes, so the mutation reaches the check under test.
     fn rewrite_intent(&mut self, journal: &str, mutate: impl FnOnce(&mut Value)) {
@@ -202,9 +253,20 @@ impl Fixture {
         }
     }
 
+    fn journey(journey: Journey) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        build(dir.path(), journey);
+        let root = dir.path().join("evidence");
+        Self {
+            _dir: dir,
+            provenance: read_value(&root.join(PROVENANCE_RECEIPT)),
+            root,
+        }
+    }
+
     fn new() -> Self {
         use std::sync::OnceLock;
-        // Packing four archives through Python dominates a fixture build, so
+        // Packing archives through Python dominates a fixture build, so
         // build once and copy the tree for each control.
         static TEMPLATE: OnceLock<TempDir> = OnceLock::new();
         let template = TEMPLATE.get_or_init(|| {
@@ -212,7 +274,7 @@ impl Fixture {
                 .prefix("adze-predicate-template-")
                 .tempdir()
                 .expect("template directory");
-            build(dir.path());
+            build(dir.path(), Journey::Complete);
             dir
         });
         let dir = tempfile::Builder::new()
@@ -230,8 +292,9 @@ impl Fixture {
     }
 }
 
-/// A complete retained chain for a two-crate release graph.
-fn build(dir: &Path) {
+/// The CLI uses only demo-dep. The generated project also needs demo-runtime,
+/// so no single lock or compiler report covers the entire release graph.
+fn build(dir: &Path, journey: Journey) {
     let root = dir.join("evidence");
     fs::create_dir_all(&root).expect("evidence root");
     let stage = dir.join("stage");
@@ -263,8 +326,26 @@ fn build(dir: &Path) {
     pack(&served_stage, &dep_download, &["demo-dep-0.10.0"]);
     let dep_checksum = file_sha256(&dep_download);
 
+    let runtime = stage.join("demo-runtime-0.10.0");
+    let runtime_manifest =
+        "[package]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\nedition = \"2024\"\n";
+    write(&runtime.join("Cargo.toml"), runtime_manifest);
+    write(&runtime.join("src/lib.rs"), "pub fn runtime() {}\n");
+    let runtime_members = file_inventory(&runtime).expect("runtime inventory");
+    let runtime_crate = root.join("original/demo-runtime-0.10.0.crate");
+    pack(&stage, &runtime_crate, &["demo-runtime-0.10.0"]);
+    let runtime_download = root.join("registry/crates/demo-runtime/0.10.0/download");
+    write(&runtime_download, fs::read(&runtime_crate).unwrap());
+    let runtime_checksum = file_sha256(&runtime_download);
+    for suffix in ["original", "served"] {
+        write(
+            &root.join(format!("metadata/demo-runtime-0.10.0/Cargo.toml.{suffix}")),
+            runtime_manifest,
+        );
+    }
+
     let cli = stage.join("demo-cli-0.10.0");
-    let original_lock = "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\n";
+    let original_lock = "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\n\n[[patch.unused]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\n";
     write(
         &cli.join("Cargo.toml"),
         "[package]\nname = \"demo-cli\"\nversion = \"0.10.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-dep = \"0.10.0\"\n",
@@ -279,7 +360,7 @@ fn build(dir: &Path) {
     );
 
     let served_lock = format!(
-        "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n"
+        "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n\n[[patch.unused]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\n"
     );
     let served_cli = served_stage.join("demo-cli-0.10.0");
     write(
@@ -296,6 +377,7 @@ fn build(dir: &Path) {
 
     for (name, members) in [
         ("demo-dep-0.10.0", &dep_original_members),
+        ("demo-runtime-0.10.0", &runtime_members),
         ("demo-cli-0.10.0", &cli_original_members),
     ] {
         write_json(
@@ -305,6 +387,7 @@ fn build(dir: &Path) {
     }
     for (name, members) in [
         ("demo-dep-0.10.0", &dep_served_members),
+        ("demo-runtime-0.10.0", &runtime_members),
         ("demo-cli-0.10.0", &cli_served_members),
     ] {
         write_json(
@@ -328,7 +411,11 @@ fn build(dir: &Path) {
         );
     }
 
-    for (name, checksum) in [("demo-dep", &dep_checksum), ("demo-cli", &cli_checksum)] {
+    for (name, checksum) in [
+        ("demo-dep", &dep_checksum),
+        ("demo-runtime", &runtime_checksum),
+        ("demo-cli", &cli_checksum),
+    ] {
         write_json(
             &root.join(index_row_path(name)),
             &json!({"name": name, "vers": VERSION, "cksum": checksum}),
@@ -346,13 +433,19 @@ fn build(dir: &Path) {
         &root.join("install-lock/served.Cargo.lock"),
         served_lock.as_bytes(),
     );
+    let cli_source = if journey == Journey::MissingCompilerSource {
+        "src/absent.rs"
+    } else {
+        "src/main.rs"
+    };
+    let dep_id = format!("{INDEX}#demo-dep@{VERSION}");
     let metadata = json!({
         "workspace_members": ["path+fixture#demo-cli@0.10.0"],
         "resolve": {
             "root": "path+fixture#demo-cli@0.10.0",
             "nodes": [
-                {"id": "path+fixture#demo-cli@0.10.0", "dependencies": ["registry#demo-dep@0.10.0"]},
-                {"id": "registry#demo-dep@0.10.0", "dependencies": []},
+                {"id": "path+fixture#demo-cli@0.10.0", "dependencies": [dep_id]},
+                {"id": dep_id, "dependencies": []},
             ],
         },
         "packages": [
@@ -361,13 +454,16 @@ fn build(dir: &Path) {
                 "version": VERSION,
                 "id": "path+fixture#demo-cli@0.10.0",
                 "source": Value::Null,
-                "manifest_path": cli.join("Cargo.toml").display().to_string(),
+                "manifest_path": cli.join("Cargo.toml"),
+                "targets": [{"kind": ["bin"], "name": BIN, "src_path": cli.join(cli_source)}],
             },
             {
                 "name": "demo-dep",
                 "version": VERSION,
-                "id": "registry#demo-dep@0.10.0",
+                "id": dep_id,
                 "source": INDEX,
+                "manifest_path": dep.join("Cargo.toml"),
+                "targets": [{"kind": ["lib"], "name": "demo_dep", "src_path": dep.join("src/lib.rs")}],
             },
         ],
     });
@@ -375,6 +471,7 @@ fn build(dir: &Path) {
     let metadata_bytes = fs::read(root.join("install-lock/metadata.json")).expect("metadata");
 
     let locked = command_record(
+        &mut journal(&root.join("install-lock")),
         "install-locked-metadata",
         "cargo",
         &[
@@ -387,15 +484,13 @@ fn build(dir: &Path) {
         ],
         &dir.join("checkout").display().to_string(),
         0,
-        b"{}",
-        b"",
+        [&metadata_bytes, b""],
     );
-    locked.write(&root.join("install-lock"), 1);
     write_json(
         &root.join("install-lock/verified.json"),
         &json!({
             "source": source(),
-            "intent_sha256": locked.intent_sha256,
+            "intent_sha256": locked.intent_sha256(),
             "root": "demo-cli",
             "version": VERSION,
             "external_root_archive_sha256": cli_checksum,
@@ -424,12 +519,58 @@ fn build(dir: &Path) {
     );
     let image = b"compiler produced demo binary bytes\n";
     write(&root.join("install/compiler-image.bin"), image);
-    let installed_stdout = format!(
-        "{}\n{}\n",
-        json!({"reason": "compiler-artifact", "package_id": format!("{INDEX}#demo-cli@{VERSION}"), "executable": "/tmp/target/release/demo"}),
-        json!({"reason": "build-finished", "success": true}),
-    );
+    // Cargo's installation home is disposable. The retained reader must use
+    // the archived files even when this absolute source path no longer exists.
+    let installed_dep = dir.join("expired-home/demo-dep");
+    let installed_cli = dir.join("expired-home/demo-cli");
+    let executable = dir
+        .join("target/release")
+        .join(format!("{BIN}{}", std::env::consts::EXE_SUFFIX));
+    let dep_artifact = json!({
+        "reason": "compiler-artifact", "package_id": dep_id,
+        "target": {"kind":["lib"],"name":"demo_dep","src_path":installed_dep.join("src/lib.rs")},
+        "manifest_path": installed_dep.join("Cargo.toml"), "profile":{"test":false},
+        "fresh":false,"executable":null,
+    });
+    let mut cli_artifact = json!({
+        "reason": "compiler-artifact", "package_id": format!("{INDEX}#demo-cli@{VERSION}"),
+        "target": {"kind":["bin"],"name":BIN,"src_path":installed_cli.join(cli_source)},
+        "manifest_path": installed_cli.join("Cargo.toml"), "profile":{"test":false},
+        "fresh":false,"executable":executable,"filenames":[executable],
+    });
+    let mut messages = Vec::new();
+    if journey != Journey::MissingCompilerDependency {
+        messages.push(dep_artifact);
+    }
+    if journey == Journey::UnlockedCompilerPackage {
+        messages.push(json!({
+            "reason":"compiler-artifact","package_id":format!("{INDEX}#demo-runtime@{VERSION}")
+        }));
+    }
+    messages.push(cli_artifact.clone());
+    messages.push(json!({"reason":"build-finished","success":true}));
+    if journey == Journey::ExtraCompilerMessage {
+        messages.push(json!({"reason":"compiler-message","package_id":dep_id}));
+    }
+    if journey == Journey::OtherCompilerImage {
+        cli_artifact["executable"] = json!("unrelated");
+    }
+    let mut installed_stdout = messages
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if journey == Journey::MalformedCompilerMessage {
+        installed_stdout.insert_str(0, "not JSON\n");
+    }
+    let install_root = dir.join("install-root");
+    let requested_root = if journey == Journey::OtherInstallRoot {
+        dir.join("unrelated")
+    } else {
+        install_root.clone()
+    };
     let install = command_record(
+        &mut journal(&root.join("install")),
         "cargo-install-cli",
         "cargo",
         &[
@@ -446,14 +587,12 @@ fn build(dir: &Path) {
             VERSION,
             "--message-format=json",
             "--root",
-            "/tmp/install-root",
+            requested_root.to_str().unwrap(),
         ],
         &dir.join("cargo-home").display().to_string(),
         0,
-        installed_stdout.as_bytes(),
-        b"",
+        [installed_stdout.as_bytes(), b""],
     );
-    install.write(&root.join("install"), 1);
     let artifact = |relative: &str| {
         let path = root.join(relative);
         let bytes = fs::read(&path).expect("fixture artifact");
@@ -463,30 +602,30 @@ fn build(dir: &Path) {
         &root.join("install/verified-build.json"),
         &json!({
             "source": source(),
-            "intent_sha256": install.intent_sha256,
-            "stdout_sha256": install.stdout_sha256,
+            "intent_sha256": install.intent_sha256(),
+            "stdout_sha256": sha256(install.stdout()),
             "locked_metadata_sha256": sha256(&metadata_bytes),
-            "compiler_units": 2,
+            "compiler_units": if journey == Journey::OtherCompilerCount { 3 } else { 2 },
             "verified_package_archives": {"demo-dep": dep_checksum, "demo-cli": cli_checksum},
-            "binary_artifact": {
-                "reason": "compiler-artifact",
-                "package_id": format!("{INDEX}#demo-cli@{VERSION}"),
-                "target": {"kind": ["bin"], "name": BIN},
-                "executable": "/tmp/target/release/demo",
-            },
+            "binary_artifact": cli_artifact,
             "installed_package": package_key,
             "tracking": tracking_record,
-            "matching_deps_image": format!("/tmp/target/release/deps/{BIN}-0123456789abcdef"),
+            "matching_deps_image": dir.join("target/release/deps").join(format!("{BIN}-0123456789abcdef{}", std::env::consts::EXE_SUFFIX)),
             "retained": artifact("install/compiler-image.bin"),
             "installed": {"size_bytes": image.len(), "sha256": sha256(image)},
             "scope": "fixture",
         }),
     );
 
-    let install_root = dir.join("install-root");
     let binary = install_root.join(format!("bin/{BIN}{}", std::env::consts::EXE_SUFFIX));
     let starter_parent = dir.join("starter-parent");
+    let init_cwd = if journey == Journey::CallerInitDirectory {
+        dir.join("checkout")
+    } else {
+        starter_parent.clone()
+    };
     let init = command_record(
+        &mut journal(&root.join("init")),
         "installed-cli-init",
         &binary.display().to_string(),
         &[
@@ -495,17 +634,15 @@ fn build(dir: &Path) {
             "--output",
             starter_parent.display().to_string().as_str(),
         ],
-        &dir.join("checkout").display().to_string(),
+        &init_cwd.display().to_string(),
         0,
-        b"",
-        b"",
+        [b"", b"\xffinit"],
     );
-    init.write(&root.join("init"), 1);
 
-    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }\n";
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndemo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }\ndemo-runtime = { version = \"=0.10.0\", registry = \"adze-local\" }\n";
     write(&root.join("starter-inputs/effective-Cargo.toml"), manifest);
     let starter_lock = format!(
-        "version = 4\n\n[[package]]\nname = \"calc\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n"
+        "version = 4\n\n[[package]]\nname = \"calc\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{dep_checksum}\"\n\n[[package]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{runtime_checksum}\"\n"
     );
     let lock_digest = sha256(starter_lock.as_bytes());
     write(
@@ -513,61 +650,68 @@ fn build(dir: &Path) {
         starter_lock.as_bytes(),
     );
     let project = starter_parent.join("calc").display().to_string();
-    let starter = starter_records(&project);
-    for (index, record) in starter.iter().enumerate() {
-        record.write(&root, index + 1);
-    }
-    let operations = starter
-            .iter()
-            .map(|record| {
-                json!({
-                    "name": record.name,
-                    "intent_sha256": record.intent_sha256,
-                    "completion_sha256": record.completion_sha256,
-                    "exit_code": record.exit,
-                    "success": record.exit == 0,
-                    "stdout": {"bytes": record.stdout.len(), "sha256": record.stdout_sha256, "utf8": true},
-                    "stderr": {"bytes": record.stderr.len(), "sha256": record.stderr_sha256, "utf8": true},
-                })
-            })
-            .collect::<Vec<_>>();
-    write_json(
-        &root.join("whole-run-receipt.json"),
-        &json!({
-            "schema_version": 1,
-            "kind": "local-release-whole-run",
-            "state": "reconciled",
-            "operation_count": operations.len(),
-            "operations": operations,
-            "whole_run_sha256": sha256(b"fixture"),
-            "launch_evidence": "unknown_pending_backend_report",
-            "custody_evidence": "unknown_pending_backend_report",
-            "package_first_qualified": false,
-        }),
+    // Hand the production journal and its actual receipt format to the
+    // qualification reader. The command outcomes themselves are synthetic.
+    let other = dir.join("other-project").display().to_string();
+    let starter = starter_records(
+        &root,
+        if journey == Journey::OtherProject {
+            &other
+        } else {
+            &project
+        },
+        journey,
     );
+    write_multi_journal_whole_run_receipt(
+        &root,
+        &[
+            JournalSlice {
+                name: "install",
+                root: &root.join("install"),
+                ordered_names: &["cargo-install-cli"],
+                observations: std::slice::from_ref(&install),
+            },
+            JournalSlice {
+                name: "init",
+                root: &root.join("init"),
+                ordered_names: &["installed-cli-init"],
+                observations: std::slice::from_ref(&init),
+            },
+            JournalSlice {
+                name: "starter",
+                root: &root,
+                ordered_names: &STARTER_PLAN.map(|(name, _)| name),
+                observations: &starter,
+            },
+        ],
+    )
+    .expect("whole-run receipt");
 
     let resolution = command_record(
+        &mut journal(&root.join("starter-resolution")),
         "starter-locked-metadata",
         "cargo",
         &["metadata", "--locked", "--format-version", "1"],
-        &project,
+        if journey == Journey::OtherPostflight {
+            &other
+        } else {
+            &project
+        },
         0,
-        b"{}",
-        b"",
+        [b"{}", b""],
     );
-    resolution.write(&root.join("starter-resolution"), 1);
     write_json(
         &root.join("starter-resolution/verified.json"),
         &json!({
             "source": source(),
-            "intent_sha256": resolution.intent_sha256,
-            "metadata_sha256": resolution.stdout_sha256,
+            "intent_sha256": resolution.intent_sha256(),
+            "metadata_sha256": sha256(resolution.stdout()),
             "manifest_sha256": sha256(manifest.as_bytes()),
             "lock_sha256": lock_digest,
             "registry": INDEX,
             "root": "path+fixture#calc@0.1.0",
-            "resolved_packages": 2,
-            "verified_package_archives": {"demo-dep": dep_checksum},
+            "resolved_packages": 3,
+            "verified_package_archives": {"demo-dep": dep_checksum, "demo-runtime": runtime_checksum},
             "installed_cli": "demo-cli",
             "package_first_qualified": false,
             "scope": "fixture",
@@ -630,7 +774,7 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
             "ignored_files": "excluded by git archive; no working-tree files copied",
             "gitlinks": [],
             "gitlinks_outside_selected_packages": true,
-            "selected_package_roots": {"demo-dep": "dep", "demo-cli": "cli"},
+            "selected_package_roots": {"demo-dep": "dep", "demo-runtime": "runtime", "demo-cli": "cli"},
             "archive": artifact(root, "source.tar"),
             "inventory": artifact(root, "source-files.json"),
             "checked_after_packaging": true,
@@ -641,6 +785,7 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
                 "metadata/demo-dep-0.10.0/Cargo.toml.original",
                 "metadata/demo-dep-0.10.0/Cargo.toml.served",
             )]),
+            archive("demo-runtime", vec![]),
             archive("demo-cli", vec![
                 manifest_change(
                     "Cargo.toml",
@@ -689,9 +834,14 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
         artifact(root, "install/commands/00000001/stderr.bin"),
         artifact(root, "install/commands/00000001/completion.json"),
     ]);
+    let resolution = read_value(&root.join("starter-resolution/verified.json"));
+    let digest = resolution["lock_sha256"]
+        .as_str()
+        .expect("starter lock digest");
     provenance["starter_resolution_artifacts"] = json!([
         artifact(root, "starter-resolution/verified.json"),
         artifact(root, "starter-inputs/effective-Cargo.toml"),
+        artifact(root, &format!("starter-inputs/lock-{digest}.lock")),
         artifact(root, "starter-resolution/commands/00000001/intent.json"),
         artifact(root, "starter-resolution/commands/00000001/stdout.bin"),
         artifact(root, "starter-resolution/commands/00000001/stderr.bin"),
@@ -706,124 +856,121 @@ fn build_provenance(root: &Path, _dep_checksum: &str, _cli_checksum: &str) -> Va
     provenance
 }
 
-struct CommandRecord {
-    name: String,
-    exit: i64,
-    intent_sha256: String,
-    completion_sha256: String,
-    stdout_sha256: String,
-    stderr_sha256: String,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    intent: Value,
-    completion: Value,
-}
-
-impl CommandRecord {
-    fn write(&self, journal: &Path, slot: usize) {
-        let slot = journal.join(format!("commands/{slot:08}"));
-        write_json(&slot.join("intent.json"), &self.intent);
-        write(&slot.join("stdout.bin"), &self.stdout);
-        write(&slot.join("stderr.bin"), &self.stderr);
-        write_json(&slot.join("completion.json"), &self.completion);
-    }
+fn journal(root: &Path) -> CommandJournal {
+    fs::create_dir_all(root).expect("journal root");
+    CommandJournal::create(
+        root,
+        SourceBinding {
+            source_commit: COMMIT.into(),
+            source_tree: TREE.into(),
+            selected_version: VERSION.into(),
+        },
+        JournalLimits {
+            commands: 3,
+            request_bytes: 64 * 1024,
+            completion_bytes: 64 * 1024,
+        },
+    )
+    .expect("new command journal")
 }
 
 fn command_record(
+    journal: &mut CommandJournal,
     name: &str,
     program: &str,
     arguments: &[&str],
     cwd: &str,
-    exit: i64,
-    stdout: &[u8],
-    stderr: &[u8],
-) -> CommandRecord {
-    let intent = json!({
-        "schema_version": 1,
-        "kind": "local-release-command",
-        "state": "intent_recorded",
-        "id": 1,
-        "source": source(),
-        "request": {
-            "name": name,
-            "program": native(program),
-            "arguments": arguments.iter().map(|argument| native(argument)).collect::<Vec<_>>(),
-            "cwd": native(cwd),
-            "environment_policy": "inherit_with_ordered_changes",
+    exit: u8,
+    [stdout, stderr]: [&[u8]; 2],
+) -> RecordedObservation {
+    let request = ReleaseCommand::new(
+        name.to_owned(),
+        program.into(),
+        arguments.iter().map(Into::into).collect(),
+        cwd.into(),
+        Vec::new(),
+        CapturePolicy {
+            stdout_bytes: 64 * 1024,
+            stderr_bytes: 64 * 1024,
+            total_millis: 100,
+            drain_millis: 20,
+            cleanup_millis: 20,
         },
-        "package_first_qualified": false,
-    });
-    let intent_sha256 = sha256(&serde_json::to_vec_pretty(&intent).expect("intent"));
-    let completion = json!({
-        "schema_version": 1,
-        "kind": "local-release-command",
-        "state": "observation_recorded",
-        "id": 1,
-        "intent_sha256": intent_sha256,
-        "natural_status": {"platform": "fixture", "code": exit},
-        "observed_failure": Value::Null,
-        "stdout": {
-            "path": "commands/00000001/stdout.bin",
-            "bytes": stdout.len(),
-            "sha256": sha256(stdout),
-            "capture_limit_exceeded": false,
-            "truncated_by_journal": false,
-        },
-        "stderr": {
-            "path": "commands/00000001/stderr.bin",
-            "bytes": stderr.len(),
-            "sha256": sha256(stderr),
-            "capture_limit_exceeded": false,
-            "truncated_by_journal": false,
-        },
-        "package_first_qualified": false,
-    });
-    let completion_sha256 = sha256(&serde_json::to_vec_pretty(&completion).expect("completion"));
-    CommandRecord {
-        name: name.to_owned(),
-        exit,
-        intent_sha256,
-        completion_sha256,
-        stdout_sha256: sha256(stdout),
-        stderr_sha256: sha256(stderr),
-        stdout: stdout.to_vec(),
-        stderr: stderr.to_vec(),
-        intent,
-        completion,
-    }
+    )
+    .expect("command");
+    #[cfg(unix)]
+    let status = {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(i32::from(exit) << 8)
+    };
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(u32::from(exit))
+    };
+    journal
+        .begin(request)
+        .expect("intent")
+        .complete(CommandObservation::natural(
+            status,
+            stdout.to_vec(),
+            stderr.to_vec(),
+        ))
+        .expect("completion")
 }
 
-fn starter_records(project: &str) -> [CommandRecord; 3] {
+fn starter_records(root: &Path, project: &str, journey: Journey) -> [RecordedObservation; 3] {
+    let mut commands = journal(root);
     let tests = "running 3 tests\ntest test_generated_parser_respects_precedence ... ok\ntest test_parse_document_exposes_recovered_document ... ok\ntest test_bad_input_reports_diagnostics ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n";
     let invalid =
         "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n";
+    let mut diagnostic = invalid.as_bytes().to_vec();
+    if journey == Journey::NonUtf8Diagnostic {
+        diagnostic.splice(..0, [0xff, b'\n']);
+    }
+    let expression = if journey == Journey::OtherInput {
+        "9"
+    } else {
+        "1 + 2 * 3"
+    };
     [
         command_record(
+            &mut commands,
             "starter-cargo-test",
-            "cargo",
+            if journey == Journey::OtherCargo {
+                "other-cargo"
+            } else {
+                "cargo"
+            },
             &["test"],
             project,
             0,
-            tests.as_bytes(),
-            b"",
+            [tests.as_bytes(), b""],
         ),
         command_record(
+            &mut commands,
             "starter-parse-valid",
             "cargo",
-            &["run", "--example", "parse", "--", "1 + 2 * 3"],
+            &["run", "--example", "parse", "--", expression],
             project,
             0,
-            b"Add(Number(1), (), Mul(Number(2), (), Number(3)))\n",
-            b"",
+            [b"Add(Number(1), (), Mul(Number(2), (), Number(3)))\n", b""],
         ),
         command_record(
+            &mut commands,
             "starter-parse-invalid",
             "cargo",
             &["run", "--example", "parse", "--", "1 + @"],
             project,
             1,
-            b"",
-            invalid.as_bytes(),
+            [
+                if journey == Journey::InvalidValue {
+                    b"Number(9)"
+                } else {
+                    b""
+                },
+                &diagnostic,
+            ],
         ),
     ]
 }
@@ -850,6 +997,11 @@ fn build_fixture_receipt(fixture: &Fixture) -> crate::local_release_receipt::Loc
             name: "demo-dep".into(),
             version: VERSION.into(),
             checksum: file_sha256(&fixture.path("registry/crates/demo-dep/0.10.0/download")),
+        },
+        crate::local_registry::PublishedCrate {
+            name: "demo-runtime".into(),
+            version: VERSION.into(),
+            checksum: file_sha256(&fixture.path("registry/crates/demo-runtime/0.10.0/download")),
         },
         crate::local_registry::PublishedCrate {
             name: "demo-cli".into(),
@@ -905,6 +1057,122 @@ fn test_complete_fixture_derives_every_predicate() {
         assert!(entry.derived, "{id}: {entry:#?}");
         assert!(!entry.evidence.is_empty(), "{id} cites no evidence");
     }
+}
+
+/// Write a fresh, internally consistent journal and receipt for every
+/// variant. A stale checksum must not mask a wrong command or parser result.
+#[test]
+fn test_whole_run_rejects_a_different_executable_project_or_starter_result() {
+    let mut accepted = Vec::new();
+    for (journey, reason) in [
+        (Journey::OtherInstallRoot, "installed binary path"),
+        (Journey::CallerInitDirectory, "init working directory"),
+        (Journey::OtherCargo, "Cargo program"),
+        (Journey::OtherProject, "working directory"),
+        (Journey::OtherPostflight, "working directory"),
+        (Journey::OtherInput, "arguments"),
+        (Journey::InvalidValue, "exit 1 and no value"),
+        (Journey::NonUtf8Diagnostic, "UTF-8"),
+    ] {
+        let fixture = Fixture::journey(journey);
+        match fixture.starter_predicate() {
+            Ok(_) => accepted.push(journey),
+            Err(error) => assert!(
+                format!("{error:#}").contains(reason),
+                "{journey:?}: {error:#}"
+            ),
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "qualified invalid journeys: {accepted:?}"
+    );
+}
+
+#[test]
+fn test_whole_run_requires_five_ordered_operations_and_their_digests() {
+    let fixture = Fixture::new();
+    let path = fixture.path("whole-run-receipt.json");
+    let receipt = read_value(&path);
+    fixture.starter_predicate().expect("complete journey");
+    assert_eq!(receipt["operation_count"], 5);
+    assert_eq!(receipt["operations"][1]["stderr"]["utf8"], false);
+    let mut reordered = receipt["operations"].clone();
+    reordered.as_array_mut().unwrap().swap(0, 1);
+    let starter_only = Value::Array(receipt["operations"].as_array().unwrap()[2..].to_vec());
+    for (pointer, value) in [
+        ("/operations", reordered),
+        ("/operations", starter_only),
+        ("/operation_count", json!(3)),
+        ("/operations/0/journal", json!("init")),
+        ("/operations/0/intent_sha256", json!("wrong")),
+        ("/operations/1/completion_sha256", json!("wrong")),
+        ("/operations/1/stderr/utf8", json!(true)),
+        ("/operations/2/stdout/bytes", json!(0)),
+        ("/operations/3/stdout/sha256", json!("wrong")),
+        ("/operations/4/stderr/sha256", json!("wrong")),
+        ("/operations/4/exit_code", json!(0)),
+        ("/operations/4/success", json!(true)),
+        ("/whole_run_sha256", json!("wrong")),
+        ("/package_first_qualified", json!(true)),
+    ] {
+        let mut changed = receipt.clone();
+        assert_ne!(changed.pointer(pointer), Some(&value), "{pointer}");
+        *changed.pointer_mut(pointer).unwrap() = value;
+        write_json(&path, &changed);
+        let error = fixture.starter_predicate().expect_err(pointer);
+        assert!(
+            error.to_string().contains("whole-run receipt"),
+            "{pointer}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn test_whole_run_refuses_incomplete_or_unplanned_journal_evidence() {
+    let fixture = Fixture::new();
+    let mut mismatched = Fixture::new();
+    mismatched.rewrite_intent("install", |intent| {
+        intent["request"]["program"]["units_hex"] = json!("00");
+    });
+    let error = mismatched
+        .starter_predicate()
+        .expect_err("forged Cargo display");
+    assert!(format!("{error:#}").contains("native units"), "{error:#}");
+
+    let path = fixture.path("init/commands/00000001/completion.json");
+    let completion = read_value(&path);
+    fixture.starter_predicate().expect("complete journey");
+    for (pointer, value, reason) in [
+        ("/id", json!(2), "journal ID"),
+        ("/stdout/path", json!("other.bin"), "stdout path"),
+        ("/stderr/observed_bytes", json!(6), "observed_bytes"),
+        ("/stderr/retained_bytes", json!(0), "retained_bytes"),
+        (
+            "/stderr/truncated_by_journal",
+            json!(true),
+            "incomplete stderr",
+        ),
+        (
+            "/stdout/capture_limit_exceeded",
+            json!(true),
+            "incomplete stdout",
+        ),
+    ] {
+        let mut changed = completion.clone();
+        assert_ne!(changed.pointer(pointer), Some(&value), "{pointer}");
+        *changed.pointer_mut(pointer).unwrap() = value;
+        write_json(&path, &changed);
+        let error = fixture.starter_predicate().expect_err(pointer);
+        assert!(error.to_string().contains(reason), "{pointer}: {error:#}");
+    }
+    write_json(&path, &completion);
+    fs::create_dir(fixture.path("commands/00000004")).unwrap();
+    let error = fixture.starter_predicate().expect_err("orphan slot");
+    assert!(
+        error.to_string().contains("journal contains 4 entries"),
+        "{error:#}"
+    );
 }
 
 /// A refusal must name the evidence that failed, not only report `false`.
@@ -1160,6 +1428,41 @@ fn test_declared_transformation_must_match_the_archives() {
 #[test]
 fn test_locked_resolution_defects_refuse_qualification() {
     let fixture = Fixture::new();
+    let mut graph = read_value(&fixture.path("install-lock/metadata.json"));
+    let deps = pstr_and_map(
+        &read_value(&fixture.path("install-lock/verified.json")),
+        "/dependency_checksums",
+    )
+    .unwrap();
+    graph["packages"].as_array_mut().unwrap().push(json!({
+        "name": "demo-runtime",
+        "version": VERSION,
+        "id": "registry#demo-runtime@0.10.0",
+        "source": INDEX
+    }));
+    let error = verify_locked_metadata(
+        &serde_json::to_vec(&graph).unwrap(),
+        "demo-cli",
+        VERSION,
+        INDEX,
+        &GRAPH.map(str::to_owned),
+        &deps,
+    )
+    .expect_err("starter-only release archive in CLI metadata");
+    assert!(
+        error.to_string().contains("outside the CLI lock"),
+        "{error:#}"
+    );
+
+    let mut fixture = Fixture::new();
+    fixture.change_metadata_stdout("install-lock", "/install_lock_artifacts");
+    assert_reason(
+        &assert_refused(&fixture, LOCKED_RESOLUTION),
+        LOCKED_RESOLUTION,
+        "install-lock metadata does not match journaled stdout",
+    );
+
+    let fixture = Fixture::new();
     let completion = fixture.path("install-lock/commands/00000001/completion.json");
     let mut record = read_value(&completion);
     record["natural_status"]["code"] = json!(1);
@@ -1180,6 +1483,29 @@ fn test_locked_resolution_defects_refuse_qualification() {
 
 #[test]
 fn test_served_lock_must_name_the_verified_registry() {
+    // A self-consistent checksum and a valid extra release package cannot
+    // justify widening the CLI lock beyond its original packaged inputs.
+    let fixture = Fixture::new();
+    let served = fixture.path("install-lock/served.Cargo.lock");
+    let text = fs::read_to_string(&served).expect("served lock");
+    let extra = file_sha256(&fixture.path("registry/crates/demo-runtime/0.10.0/download"));
+    write(
+        &served,
+        format!(
+            "{text}\n[[package]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{extra}\"\n"
+        ),
+    );
+    let path = fixture.path("install-lock/verified.json");
+    let mut report = read_value(&path);
+    report["served_lock_sha256"] = json!(file_sha256(&served));
+    report["dependency_checksums"]["demo-runtime"] = json!(extra);
+    write_json(&path, &report);
+    assert_reason(
+        &assert_refused(&fixture, LOCKED_RESOLUTION),
+        LOCKED_RESOLUTION,
+        "differs from the prepared original lock",
+    );
+
     let fixture = Fixture::new();
     let served = fixture.path("install-lock/served.Cargo.lock");
     let text = fs::read_to_string(&served).expect("served lock");
@@ -1207,6 +1533,65 @@ fn test_served_lock_must_name_the_verified_registry() {
 
 #[test]
 fn test_install_journal_defects_refuse_qualification() {
+    let mut accepted = Vec::new();
+    for (journey, reason) in [
+        (
+            Journey::MissingCompilerDependency,
+            "missing release package compiler artifacts",
+        ),
+        (Journey::UnlockedCompilerPackage, "compiler package absent"),
+        (
+            Journey::MissingCompilerSource,
+            "missing from the served archive",
+        ),
+        (
+            Journey::ExtraCompilerMessage,
+            "messages follow build-finished",
+        ),
+        (
+            Journey::OtherCompilerImage,
+            "different binary compiler artifact",
+        ),
+        (Journey::OtherCompilerCount, "different compiler unit count"),
+        (
+            Journey::MalformedCompilerMessage,
+            "parsing Cargo install JSON",
+        ),
+    ] {
+        let qualification = Fixture::journey(journey).derive();
+        if qualification.derived(INSTALL_JOURNAL) {
+            accepted.push(journey);
+        } else {
+            assert_reason(&qualification, INSTALL_JOURNAL, reason);
+            assert!(!qualification.package_first_qualified);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted bad compiler evidence: {accepted:?}"
+    );
+
+    for name in ["demo-dep", "demo-cli", "demo-runtime"] {
+        let mut fixture = Fixture::new();
+        let path = fixture.path("install/verified-build.json");
+        let mut report = read_value(&path);
+        let packages = report["verified_package_archives"].as_object_mut().unwrap();
+        if name == "demo-runtime" {
+            let checksum =
+                file_sha256(&fixture.path("registry/crates/demo-runtime/0.10.0/download"));
+            packages.insert(name.into(), json!(checksum));
+        } else {
+            packages.remove(name).expect("required CLI archive");
+        }
+        write_json(&path, &report);
+        fixture.refresh_artifacts("/install_build_artifacts");
+        assert_reason(
+            &assert_refused(&fixture, INSTALL_JOURNAL),
+            INSTALL_JOURNAL,
+            "compiled different package bytes",
+        );
+    }
+
     let fixture = Fixture::new();
     let completion = fixture.path("install/commands/00000001/completion.json");
     let mut record = read_value(&completion);
@@ -1245,6 +1630,21 @@ fn test_install_journal_defects_refuse_qualification() {
 #[test]
 fn test_compiler_image_defects_refuse_qualification() {
     let fixture = Fixture::new();
+    let verified = fixture.path("install/verified-build.json");
+    let mut report = read_value(&verified);
+    let unrelated = fixture
+        .path("other/release")
+        .join(format!("{BIN}{}", std::env::consts::EXE_SUFFIX));
+    report["binary_artifact"]["executable"] = json!(unrelated);
+    report["binary_artifact"]["filenames"] = json!([unrelated]);
+    write_json(&verified, &report);
+    assert_reason(
+        &assert_refused(&fixture, COMPILER_IMAGE),
+        COMPILER_IMAGE,
+        "different release directories",
+    );
+
+    let fixture = Fixture::new();
     write(
         &fixture.path("install/compiler-image.bin"),
         b"replaced bytes\n",
@@ -1268,6 +1668,30 @@ fn test_compiler_image_defects_refuse_qualification() {
 
 #[test]
 fn test_installed_starter_defects_refuse_qualification() {
+    let mut fixture = Fixture::new();
+    let path = fixture.path("starter-resolution/verified.json");
+    let mut report = read_value(&path);
+    report["verified_package_archives"]
+        .as_object_mut()
+        .unwrap()
+        .remove("demo-runtime")
+        .expect("starter-only archive");
+    write_json(&path, &report);
+    fixture.refresh_artifacts("/starter_resolution_artifacts");
+    assert_reason(
+        &assert_refused(&fixture, INSTALLED_STARTER),
+        INSTALLED_STARTER,
+        "did not verify every selected dependency archive",
+    );
+
+    let mut fixture = Fixture::new();
+    fixture.change_metadata_stdout("starter-resolution", "/starter_resolution_artifacts");
+    assert_reason(
+        &assert_refused(&fixture, INSTALLED_STARTER),
+        INSTALLED_STARTER,
+        "starter metadata does not match journaled stdout",
+    );
+
     let fixture = Fixture::new();
     let completion = fixture.path("commands/00000003/completion.json");
     let mut record = read_value(&completion);
@@ -1313,9 +1737,48 @@ fn test_declared_aggregate_without_derivation_refuses() {
     fixture.set("/package_first_qualified", json!(true));
     assert_refused(&fixture, AGGREGATE);
 
-    // Undeclaring it again does not change any raw predicate.
+    // The writer can evaluate fresh inputs before either copy is present.
+    // A receipt reader must never fall back to that path.
     fixture.set("/package_first_qualified", json!(false));
     assert!(fixture.derive().package_first_qualified);
+    let mut admitted = Vec::new();
+    if build_fixture_receipt(&fixture).package_first_qualified {
+        admitted.push("persisted read without either copy");
+    }
+    for status in ["completed_qualified", "completed_unqualified", "failed"] {
+        fixture.set("/harness_status", json!(status));
+        if fixture.derive().derived(AGGREGATE) {
+            admitted.push(status);
+        }
+    }
+    fixture.set("/harness_status", json!("in_progress"));
+    fixture.qualify();
+    fixture.set("/harness_status", json!("completed_qualified"));
+    assert!(fixture.derive().package_first_qualified);
+    for (pointer, wrong, original) in [
+        ("/stage", json!("archives_prepared"), json!("qualification")),
+        ("/error", json!("failed"), Value::Null),
+        (
+            "/harness_status",
+            json!("completed_unqualified"),
+            json!("completed_qualified"),
+        ),
+        (
+            "/harness_status",
+            json!("failed"),
+            json!("completed_qualified"),
+        ),
+    ] {
+        fixture.set(pointer, wrong);
+        if fixture.derive().derived(AGGREGATE) {
+            admitted.push(pointer);
+        }
+        fixture.set(pointer, original);
+    }
+    assert!(
+        admitted.is_empty(),
+        "accepted invalid release states: {admitted:?}"
+    );
 }
 
 #[test]
@@ -1336,10 +1799,121 @@ fn test_retained_aggregate_must_match_current_evidence() {
     fixture.qualify();
     fixture.set("/qualification/package_first_qualified", json!(false));
     assert_refused(&fixture, AGGREGATE);
+
+    // Change both retained copies together to exercise the verdict itself,
+    // independently of the check that the two copies agree.
+    let mut fixture = Fixture::new();
+    fixture.qualify();
+    let path = fixture.path(QUALIFICATION_FILE);
+    let valid: Qualification = read_json_from(&path);
+    let mut admitted = Vec::new();
+    let mut probe = |name: &'static str, edit: fn(&mut Qualification)| {
+        let mut altered = valid.clone();
+        edit(&mut altered);
+        let block = serde_json::to_value(&altered).unwrap();
+        write_json(&path, &block);
+        fixture.set("/qualification", block);
+        let current = fixture.derive();
+        if current.derived(AGGREGATE)
+            || current.package_first_qualified
+            || valid.agrees_with(&altered)
+            || altered.agrees_with(&valid)
+        {
+            admitted.push(name);
+        }
+    };
+    probe("schema", |q| q.schema_version += 1);
+    probe("kind", |q| q.kind = "unrelated".into());
+    probe("authority", |q| {
+        q.release_graph_authority = "other.toml".into()
+    });
+    probe("missing aggregate", |q| {
+        q.predicates.retain(|p| p.id != AGGREGATE)
+    });
+    probe("contradictory aggregate", |q| {
+        let row = q.predicates.iter_mut().find(|p| p.id == AGGREGATE).unwrap();
+        row.derived = false;
+        row.reason = Some("refused".into());
+    });
+    probe("duplicate", |q| {
+        let row = q.predicates.first().unwrap().clone();
+        q.predicates.push(row);
+    });
+    probe("unexpected", |q| {
+        let mut row = q.predicates.first().unwrap().clone();
+        row.id = "other".into();
+        q.predicates.push(row);
+    });
+    probe("contradictory reason", |q| {
+        q.predicates.first_mut().unwrap().reason = Some("refused".into());
+    });
+
+    let valid_block = serde_json::to_value(&valid).unwrap();
+    fixture.set("/qualification", valid_block.clone());
+    if fixture.derive().derived(AGGREGATE) {
+        admitted.push("different standalone copy");
+    }
+    fs::remove_file(&path).unwrap();
+    if fixture.derive().derived(AGGREGATE) {
+        admitted.push("missing standalone copy");
+    }
+    write_json(&path, &valid_block);
+    fixture
+        .provenance
+        .as_object_mut()
+        .unwrap()
+        .remove("qualification");
+    fixture.set("/package_first_qualified", json!(false));
+    if fixture.derive().derived(AGGREGATE) {
+        admitted.push("missing provenance block");
+    }
+    fs::remove_file(&path).unwrap();
+    assert!(fixture.derive().package_first_qualified);
+    assert!(
+        admitted.is_empty(),
+        "accepted malformed verdicts: {admitted:?}"
+    );
 }
 
 #[test]
 fn test_changed_recorded_artifact_refuses_aggregate() {
+    let mut accepted = Vec::new();
+    for pointer in [
+        "/install_lock_artifacts",
+        "/install_build_artifacts",
+        "/starter_resolution_artifacts",
+        "/starter_journal_artifacts",
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.qualify();
+        let inventory = parr(&fixture.provenance, pointer).unwrap().to_vec();
+        let mut duplicate = inventory.clone();
+        duplicate[1] = duplicate[0].clone();
+        let mut foreign = inventory.clone();
+        foreign[1] = fixture.artifact("source.tar");
+        let mut extra = inventory.clone();
+        extra.push(fixture.artifact("source.tar"));
+        for (kind, records) in [
+            ("empty", Vec::new()),
+            ("missing", inventory[1..].to_vec()),
+            ("duplicate", duplicate),
+            ("wrong path", foreign),
+            ("extra", extra),
+        ] {
+            fixture.set(pointer, Value::Array(records));
+            let qualification = fixture.derive();
+            if qualification.derived(AGGREGATE) {
+                accepted.push((pointer, kind));
+            } else {
+                assert!(!qualification.package_first_qualified);
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted bad inventories: {accepted:?}"
+    );
+
     let mut fixture = Fixture::new();
     fixture.qualify();
     fixture.set("/install_lock_artifacts/0/sha256", json!("6".repeat(64)));
@@ -1353,8 +1927,32 @@ fn test_verify_lock_rows_refuses_unpinned_dependencies() {
         "version = 4\n\n[[package]]\nname = \"demo-cli\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"demo-dep\"\nversion = \"0.10.0\"\nsource = \"{INDEX}\"\nchecksum = \"{}\"\n",
         "a".repeat(64)
     );
-    verify_lock_rows(&good, "demo-cli", VERSION, VERSION, INDEX, &expected).expect("valid rows");
+    let unused = BTreeSet::from(["demo-runtime"]);
+    let verify = |lock: &str, allowed: &BTreeSet<&str>| {
+        verify_lock_rows(
+            lock, "demo-cli", VERSION, VERSION, INDEX, &expected, allowed,
+        )
+    };
+    verify(&good, &unused).expect("valid rows without unused patches");
+    let row = "\n[[patch.unused]]\nname = \"demo-runtime\"\nversion = \"0.10.0\"\n";
+    let recorded = format!("{good}{row}");
+    verify(&recorded, &unused).expect("exact unused starter-only entry");
+    assert!(
+        verify(&recorded, &BTreeSet::new()).is_err(),
+        "starter patch"
+    );
+    let missing = BTreeSet::from(["demo-runtime", "another"]);
+    assert!(verify(&recorded, &missing).is_err(), "partial unused set");
     for broken in [
+        format!("{good}\n[patch]\n"),
+        format!("{good}\n[patch.crates-io]\nother = {{ path = \"local\" }}\n"),
+        format!("{recorded}path = \"local\"\n"),
+        format!("{recorded}source = \"{INDEX}\"\n"),
+        format!("{recorded}{row}"),
+        recorded.replace("demo-runtime", "demo-cli"),
+        recorded.replace("demo-runtime", "demo-dep"),
+        recorded.replace("demo-runtime", "unlisted"),
+        format!("{good}{}", row.replace(VERSION, "0.11.0")),
         good.replace(
             INDEX,
             "registry+https://github.com/rust-lang/crates.io-index",
@@ -1367,10 +1965,7 @@ fn test_verify_lock_rows_refuses_unpinned_dependencies() {
         format!("{good}\n[[package]]\nname = \"local\"\nversion = \"1.0.0\"\n"),
         good.replace("version = 4", "version = 3"),
     ] {
-        assert!(
-            verify_lock_rows(&broken, "demo-cli", VERSION, VERSION, INDEX, &expected).is_err(),
-            "accepted {broken}"
-        );
+        assert!(verify(&broken, &unused).is_err(), "accepted {broken}");
     }
 }
 
@@ -1379,6 +1974,8 @@ fn test_starter_manifest_isolation_rejects_checkout_edges() {
     let ordered = graph();
     let good = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\n\n[dependencies]\ndemo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }\n";
     starter_manifest_is_isolated(good, &ordered, VERSION).expect("isolated manifest");
+    let generated = format!("{good}\n[dev-dependencies]\ninsta = \"1.40\"\n\n[workspace]\n");
+    starter_manifest_is_isolated(&generated, &ordered, VERSION).expect("generated starter");
     for broken in [
         good.replace(
             "demo-dep = { version = \"=0.10.0\", registry = \"adze-local\" }",
@@ -1394,6 +1991,13 @@ fn test_starter_manifest_isolation_rejects_checkout_edges() {
         ),
         format!("{good}\n[patch.crates-io]\ndemo-dep = {{ path = \"../demo-dep\" }}\n"),
         good.replace("=0.10.0", "=0.11.0"),
+        format!("{generated}members = [\"other\"]\n"),
+        format!("{good}\n[dev-dependencies]\ndemo-dep = \"0.10.0\"\n"),
+        format!(
+            "{good}\n[dev-dependencies]\ninsta = {{ git = \"https://example.invalid/repo\" }}\n"
+        ),
+        format!("{good}\n[dev-dependencies]\ninsta = \"../checkout\"\n"),
+        good.replace("[package]", "[package]\nworkspace = \"..\""),
     ] {
         assert!(
             starter_manifest_is_isolated(&broken, &ordered, VERSION).is_err(),

@@ -51,6 +51,13 @@ shared compiler/runtime/CLI interfaces; waiting CI or a baseline worker does not
 serialize unrelated useful work. Research answers a named question with a
 bounded output; it is not a recurring permission request.
 
+For behavior changes, follow the [slice guide](docs/reference/SPEC_SYSTEM.md#scope-a-change-with-an-implementation-slice).
+Match the issue to a requirement and generation. Inspect the other slices with
+`scripts/spec-system.sh explain '<qualified-id>'`. Compare the diff to owned,
+shared and forbidden paths. Coordinate shared changes and run
+`scripts/spec-system.sh` before claiming structural coverage. A passing graph
+can still list outstanding behavior and evidence.
+
 Use focused red/green tests, substantive review and repair before integration
 qualification. A previous clean review never suppresses a new finding. Fix a
 coherent defect in its owning PR, or link a separate durable owner. Do not change
@@ -97,6 +104,11 @@ supersedes October's #1070 workaround. Check current effective protection,
 workflow producers and authorization before acting. The audit leaves inherited
 protection and revocation checks open. Never relax protection, manufacture
 success or retire a required producer before its replacement works.
+
+When another change lands during review, compare the actual merged tree with
+both parents. For a shared workflow, verify that each parent's intended tests
+still run. Recheck the merged commands and their failure paths, including
+platform-specific steps. See [combined changes](docs/reference/verification.md#review-combined-changes).
 
 Record source/build identity, features, full command, exit status and actual
 selected/executed/ignored counts. Zero selected tests, an ignored-only run, absent

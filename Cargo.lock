@@ -98,7 +98,9 @@ dependencies = [
  "log",
  "notify",
  "predicates",
+ "proc-macro2",
  "rustix",
+ "same-file",
  "semver 1.0.28",
  "serde",
  "serde_json",
@@ -106,6 +108,8 @@ dependencies = [
  "syn 2.0.117",
  "tempfile",
  "toml 0.8.23",
+ "unicode-ident",
+ "unicode-normalization",
  "walkdir",
  "windows-sys 0.61.2",
 ]
@@ -269,16 +273,18 @@ name = "adze-playground"
 version = "0.1.0"
 dependencies = [
  "adze",
- "adze-glr-core",
  "adze-ir",
  "anyhow",
  "axum",
  "clap",
  "colored",
+ "downstream-demo",
+ "hyper",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
- "tower-http",
+ "tower",
 ]
 
 [[package]]
@@ -383,11 +389,11 @@ dependencies = [
 name = "adze-wasm-demo"
 version = "0.1.0"
 dependencies = [
+ "adze",
  "adze-example",
- "adze-python",
  "console_error_panic_hook",
+ "serde_json",
  "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
@@ -1237,12 +1243,6 @@ dependencies = [
  "http",
  "pin-project-lite",
 ]
-
-[[package]]
-name = "http-range-header"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "add0ab9360ddbd88cfeb3bd9574a1d85cfdfa14db10b3e21d3700dbc4328758f"
 
 [[package]]
 name = "httparse"
@@ -2514,6 +2514,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb4ebadaa0af04fab11ae01eb5f9fdb5f9c5b875506e210e71c07873528baa7f"
+dependencies = [
+ "tinyvec_macros",
+]
+
+[[package]]
+name = "tinyvec_macros"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
+
+[[package]]
 name = "tokio"
 version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2641,24 +2656,6 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
-]
-
-[[package]]
-name = "tower-http"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c5bb1d698276a2443e5ecfabc1008bf15a36c12e6a7176e7bf089ea9131140"
-dependencies = [
- "bitflags 2.11.1",
- "bytes",
- "futures-core",
- "futures-util",
- "http",
- "http-body",
- "http-range-header",
- "pin-project-lite",
- "tower-layer",
- "tower-service",
 ]
 
 [[package]]
@@ -2828,6 +2825,15 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-width"
@@ -3353,6 +3359,7 @@ dependencies = [
  "quote",
  "regex",
  "rustix",
+ "same-file",
  "semver 1.0.28",
  "serde",
  "serde_json",

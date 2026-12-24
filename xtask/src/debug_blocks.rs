@@ -24,6 +24,24 @@ pub fn run(options: DebugBlockOptions) -> Result<()> {
     let files = discover_files(&options)?;
 
     if options.fix {
+        // A repair writes the working copy. Validate the entire selection
+        // first, including stage zero for unresolved or explicitly named paths.
+        for path in &files {
+            if options.changed_only {
+                read_index(path).with_context(|| format!("read staged {}", path.display()))?;
+            }
+            if let Some(link) = path.ancestors().find(|part| part.is_symlink()) {
+                bail!("refusing to repair through symlink {}", link.display());
+            }
+            if !path.try_exists()? {
+                if options.changed_only {
+                    bail!("no working copy to repair for {}", path.display());
+                }
+            } else if !path.is_file() {
+                bail!("expected a regular file for {}", path.display());
+            }
+        }
+
         let mut changed_any = false;
         for path in &files {
             if path.exists() && fix_file(path)? {
@@ -74,31 +92,35 @@ fn discover_files(options: &DebugBlockOptions) -> Result<Vec<PathBuf>> {
         git_output(&[
             "diff",
             "--name-only",
+            "-z",
+            "--relative",
             "--cached",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRTU",
             "--",
-            "*.rs",
         ])
     } else if let Some(since) = &options.since {
+        if since.is_empty() || since.starts_with('-') {
+            bail!("expected a Git revision for --since");
+        }
         git_output(&[
             "diff",
             "--name-only",
+            "-z",
+            "--relative",
+            "--diff-filter=ACMRTU",
             &format!("{since}...HEAD"),
             "--",
-            "*.rs",
         ])
     } else {
-        git_output(&["ls-files", "*.rs"])
+        git_output(&["ls-files", "-z", "--"])
     };
 
     match output {
-        Ok(stdout) => Ok(stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(PathBuf::from)
-            .collect()),
-        Err(_) => {
+        Ok(bytes) => crate::lint::rust_paths(&bytes),
+        // A failed scoped query cannot be answered by scanning runtime/src.
+        Err(error) if options.changed_only || options.since.is_some() => Err(error),
+        Err(error) => {
+            eprintln!("warning: {error}. Checking debug blocks only under runtime/src.");
             let mut fallback = Vec::new();
             collect_runtime_rs(Path::new("runtime/src"), &mut fallback)?;
             Ok(fallback)
@@ -114,7 +136,7 @@ fn collect_runtime_rs(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        if entry.file_type()?.is_dir() {
             collect_runtime_rs(&path, files)?;
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             files.push(path);
@@ -126,7 +148,8 @@ fn collect_runtime_rs(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 fn collect_violations(files: &[PathBuf], prefer_index: bool) -> Result<Vec<Violation>> {
     let mut violations = Vec::new();
     for path in files {
-        if !path.exists() {
+        // A staged file can be absent from the working tree.
+        if !prefer_index && !path.exists() {
             continue;
         }
         violations.extend(find_violations(path, prefer_index)?);
@@ -136,7 +159,7 @@ fn collect_violations(files: &[PathBuf], prefer_index: bool) -> Result<Vec<Viola
 
 pub fn find_violations(path: &Path, prefer_index: bool) -> Result<Vec<Violation>> {
     let text = if prefer_index {
-        read_index(path).unwrap_or_else(|_| read_worktree_lossy(path).unwrap_or_default())
+        read_index(path).with_context(|| format!("read staged {}", path.display()))?
     } else {
         read_worktree_lossy(path)?
     };
@@ -198,7 +221,7 @@ fn find_violations_in_text(path: &Path, text: &str) -> Vec<Violation> {
 }
 
 pub fn fix_file(path: &Path) -> Result<bool> {
-    let text = read_worktree_lossy(path)?;
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut i = 0;
@@ -335,16 +358,19 @@ fn read_index(path: &Path) -> Result<String> {
     let rel = rel
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/");
-    let stdout = git_output(&["show", &format!(":{rel}")])?;
-    Ok(stdout)
+    git_text(&["show", &format!(":0:{rel}")])
 }
 
 fn repo_root() -> Result<PathBuf> {
-    let root = git_output(&["rev-parse", "--show-toplevel"])?;
-    Ok(PathBuf::from(root.trim()))
+    let root = git_text(&["rev-parse", "--show-toplevel"])?;
+    Ok(PathBuf::from(root.trim_end_matches(['\r', '\n'])))
 }
 
-fn git_output(args: &[&str]) -> Result<String> {
+fn git_text(args: &[&str]) -> Result<String> {
+    String::from_utf8(git_output(args)?).context("non-UTF-8 Git output")
+}
+
+fn git_output(args: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .args(args)
         .output()
@@ -356,7 +382,7 @@ fn git_output(args: &[&str]) -> Result<String> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
 }
 
 #[cfg(test)]

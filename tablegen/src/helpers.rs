@@ -21,29 +21,29 @@ macro_rules! debug_trace {
     };
 }
 
-/// Collect all token column indices from a parse table
+/// Collect the sorted, distinct columns for grammar tokens and end of input.
 ///
-/// Returns a sorted, deduplicated list of column indices for all tokens.
-/// **Note:** This function ALWAYS includes the EOF token (symbol 0) in the returned indices.
-///
-/// # Parameters
-/// - `grammar`: The grammar containing token definitions
-/// - `parse_table`: The parse table with symbol-to-index mappings
-///
-/// # Returns
-/// A sorted vector of column indices for all tokens, including EOF
+/// The table supplies both the EOF symbol and its column. Neither has to be
+/// zero. A symbol without a column mapping is skipped, including EOF.
 ///
 /// # Examples
 ///
-/// ```ignore
-/// # use adze_ir::Grammar;
-/// # use adze_glr_core::ParseTable;
-/// # use adze_tablegen::helpers::collect_token_indices;
-/// # let grammar = Grammar::new("my_grammar".to_string());
-/// # let parse_table = ParseTable::default();
-/// let token_indices = collect_token_indices(&grammar, &parse_table);
-/// // token_indices will include the EOF column and all grammar tokens
-/// // EOF column is always included (but not necessarily at index 0)
+/// ```
+/// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+/// use adze_ir::builder::GrammarBuilder;
+/// use adze_tablegen::collect_token_indices;
+///
+/// let grammar = GrammarBuilder::new("word")
+///     .token("name", "[a-z]+")
+///     .rule("root", vec!["name"])
+///     .start("root")
+///     .build();
+/// let sets = FirstFollowSets::compute(&grammar)?;
+/// let table = build_lr1_automaton(&grammar, &sets)?;
+/// let columns = collect_token_indices(&grammar, &table);
+/// assert_eq!(columns.len(), 2);
+/// assert!(columns.contains(&table.symbol_to_index[&table.eof_symbol]));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn collect_token_indices(grammar: &Grammar, parse_table: &ParseTable) -> Vec<usize> {
@@ -82,23 +82,25 @@ pub fn collect_token_indices(grammar: &Grammar, parse_table: &ParseTable) -> Vec
 
 /// Returns `true` if state 0 has an **Accept** or **Reduce** action in the EOF column.
 ///
-/// This is a convenience for deriving `start_can_be_empty` from a `ParseTable`.
-/// It only inspects the EOF cell of state 0.
-///
-/// This is used to detect nullable start symbols in GLR grammars.
-/// Returns true if state 0 can accept or reduce on EOF, indicating
-/// that the start symbol can be empty (nullable).
+/// Use this to supply `start_can_be_empty` to [`crate::TableCompressor::compress`].
+/// The check only considers direct actions in that cell. A missing row or
+/// missing EOF column returns `false`.
 ///
 /// # Examples
 ///
-/// ```ignore
-/// # use adze_glr_core::ParseTable;
-/// # use adze_tablegen::helpers::eof_accepts_or_reduces;
-/// # let parse_table = ParseTable::default();
-/// let start_can_be_empty = eof_accepts_or_reduces(&parse_table);
-/// if start_can_be_empty {
-///     println!("Grammar has a nullable start symbol");
-/// }
+/// ```
+/// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+/// use adze_ir::builder::GrammarBuilder;
+/// use adze_tablegen::eof_accepts_or_reduces;
+///
+/// let grammar = GrammarBuilder::new("empty")
+///     .rule("root", vec![])
+///     .start("root")
+///     .build();
+/// let sets = FirstFollowSets::compute(&grammar)?;
+/// let table = build_lr1_automaton(&grammar, &sets)?;
+/// assert!(eof_accepts_or_reduces(&table));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn eof_accepts_or_reduces(parse_table: &ParseTable) -> bool {

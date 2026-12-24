@@ -8,23 +8,11 @@
 Run the `glr_ambiguity` example commands on this page from the repository root.
 The example uses workspace grammar dependencies.
 
-For most users, GLR does not change the first-use path:
-
-```rust
-let ast = grammar::parse(source)?;
-```
-
-Use the generated document path when you need GLR facts for tooling:
-
-```rust
-let document = grammar::parse_document(source)?;
-let ambiguities = document.ambiguities();
-let diagnostics = document.diagnostics();
-```
-
-`AdzeDocument` remains the one parse truth. Typed AST, generic CST, typed CST,
-diagnostics, ambiguity summaries, Tree-sitter-compatible output, JSON, CLI, and
-future WASM/editor views are projections from the generated document path.
+Call `grammar::parse(source)` for the selected typed value. If a tool also
+needs diagnostics or alternative parses, call `grammar::parse_document(source)`
+and inspect `document.diagnostics()` and `document.ambiguities()`. The
+typed value, syntax nodes and compatibility views all come from the same
+selected tree. The [walkthrough](#ambiguity-walkthrough) shows both paths.
 
 ## When GLR Matters
 
@@ -57,69 +45,83 @@ as stable.
 
 ## Minimal Generated GLR Shape
 
-An ambiguous grammar still starts as Rust types:
+The [walkthrough grammar](../../example/src/ambiguous_expr.rs) deliberately
+omits precedence and associativity. In `1 + 2 * 3`, the parser can shift `*`
+to build `1 + (2 * 3)` or reduce `1 + 2` first to build `(1 + 2) * 3`.
+To make `*` bind more tightly than `+`, see the
+[grammar with explicit precedence](../../example/src/fielded_precedence_typed_cst_contract.rs).
 
 ```rust
-#[adze::grammar("expr")]
+#[adze::grammar("ambiguous_expr")]
 pub mod grammar {
     #[adze::language]
-    #[derive(Debug, PartialEq)]
+    #[derive(PartialEq, Eq, Debug, Clone)]
     pub enum Expr {
-        Number(
-            #[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())]
-            i32,
+        Binary(
+            Box<Expr>,
+            #[adze::leaf(pattern = r"[-+*/]")] String,
+            Box<Expr>,
         ),
 
-        #[adze::prec_left(1)]
-        Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
-
-        #[adze::prec_left(2)]
-        Mul(Box<Expr>, #[adze::leaf(text = "*")] (), Box<Expr>),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<i32>())] i32),
     }
 
     #[adze::extra]
-    #[allow(dead_code)]
-    struct Whitespace {
-        #[adze::leaf(pattern = r"\s+")]
-        _ws: (),
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
     }
 }
 ```
 
-Use `parse()` when you only need the typed result:
+Enable the `glr` feature on the `adze` runtime alongside the default
+`pure-rust` feature for this test. The example command below enables both.
+With only the defaults, this input produces a typed value but the list of
+ambiguity summaries is empty.
+
+This test uses the workspace grammar. In your own project, import your
+grammar module in place of `adze_example::ambiguous_expr::grammar`.
 
 ```rust
-let ast = grammar::parse("1 + 2 * 3")?;
-```
+use adze_example::ambiguous_expr::grammar::{self, Expr};
 
-Use `parse_document()` when the application needs document facts:
+let source = "1 + 2 + 3";
+let document = grammar::parse_document(source).expect("valid expression");
+assert!(document.diagnostics().is_empty());
+let summary = document
+    .ambiguities()
+    .first()
+    .expect("enable the adze glr feature for this ambiguity example");
+assert_eq!(summary.span, 0..source.len());
+assert_eq!(summary.alternatives.len(), 2);
+let selected = document.ast::<Expr>().expect("all operands fit in i32");
 
-```rust
-let document = grammar::parse_document("1 + 2 * 3")?;
-
-println!("diagnostics: {}", document.diagnostics().len());
-println!("ambiguities: {}", document.ambiguities().len());
-println!("root: {:?}", document.tree().root().kind_name());
+// Compare the two entry points in a test. An application needs only one.
+assert_eq!(selected, grammar::parse(source).expect("valid expression"));
 ```
 
 ## Ambiguity Walkthrough
 
-The runnable walkthrough is:
+Run the example from the repository root.
 
 ```bash
 cargo run -p adze --features "pure-rust,glr" --example glr_ambiguity
 ```
 
-It uses the generated `ambiguous_expr` grammar and demonstrates the supported
-product boundary:
+Compare the three inputs and their results.
 
 1. `grammar::parse(source)` returns the selected typed AST.
 2. `grammar::parse_document(source)` returns an `AdzeDocument` backed by the
    same selected tree.
 3. `document.ambiguities()` reports where the GLR runtime retained multiple
    alternatives, which alternative was selected, and the summary-level reason.
-4. Diagnostics for bad ambiguous input remain document facts.
-5. Tree-sitter-shaped projections expose the selected tree only.
+4. In `2 * 2147483648 + 3`, the syntax is complete. The document has no
+   syntax diagnostics. Both `parse()` and `document.ast::<Expr>()` report
+   `ConversionFailed` at bytes `4..14` because the operand exceeds `i32::MAX`.
+   Tooling can still inspect the document.
+5. In `1 + @`, the `@` is a syntax error. Use the document diagnostics to
+   highlight it.
+6. Tree-sitter-shaped projections expose the selected tree only.
 
 The selected typed AST and `document.ast()` should agree for the same source.
 That is the main adoption rule: use `parse()` for the ordinary typed value, and
@@ -175,12 +177,14 @@ Use focused GLR and tablegen proof before relying on serialized table behavior:
 
 ```bash
 cargo run -p adze --features "pure-rust,glr" --example glr_ambiguity
-cargo test -p adze --features "pure-rust,glr,ts-compat" cookbook -- --nocapture
-cargo test -p adze-glr-core conflict ambiguity -- --nocapture
-cargo test -p adze-tablegen --all-features
-cargo test -p adze --features "pure-rust,glr,runtime-e2e" --test test_e2e_ambiguous_grammar_glr -- --nocapture
+cargo test --locked --manifest-path example/Cargo.toml --features adze/glr --test number_conversion
+cargo test --locked -p adze --features "pure-rust,glr,ts-compat" --test cookbook
+cargo test --locked -p adze-glr-core --test conflict_detection_comprehensive --test ambiguity_detection_comprehensive
+cargo test --locked -p adze-tablegen --all-features --test conflict_abi_roundtrip --test test_parsetable_writer
+cargo test --locked -p adze --features "pure-rust,glr,runtime-e2e" --test test_e2e_ambiguous_grammar_glr
 ```
 
+For broader table generator coverage, run `cargo test --locked -p adze-tablegen --all-features`.
 Use the repository-supported gate before submitting product changes:
 
 ```bash
@@ -200,6 +204,12 @@ just ci-supported
 - Full performance claims require benchmark receipts, not example prose.
 
 ## Troubleshooting
+
+If the parser reports `active stack limit`, the number of alternatives
+grew too large. Try a shorter chain of operators. If the language has a
+fixed evaluation order, add precedence and associativity rules. See the
+[streaming GLR tests](../../runtime/tests/reliability_streaming_glr.rs)
+for examples of how a document records this failure.
 
 If table artifacts fail to decode or behave unexpectedly:
 

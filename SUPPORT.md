@@ -2,10 +2,13 @@
 
 ## Public Adze Users
 
-Use public `EffortlessMetrics/adze` for released-user support:
+For a suspected security vulnerability, follow the
+[private reporting instructions](SECURITY.md#reporting-a-vulnerability).
+
+Use public `EffortlessMetrics/adze` for other released-user support requests.
 
 - **Bug reports**: [Open a public Adze issue](https://github.com/EffortlessMetrics/adze/issues/new?template=bug_report.yml)
-- **Questions and discussion**: [GitHub Discussions](https://github.com/EffortlessMetrics/adze/discussions)
+- For questions, check the [FAQ](./FAQ.md) and [search public issues](https://github.com/EffortlessMetrics/adze/issues). If you still need help, [open a public issue](https://github.com/EffortlessMetrics/adze/issues/new).
 - **Feature requests**: [Open a public Adze feature request](https://github.com/EffortlessMetrics/adze/issues/new?template=feature_request.yml)
 
 ## adze-swarm Work
@@ -28,6 +31,11 @@ claim boundary, and include proof commands or the next evidence needed.
 2. Check the support tiers and proof commands in [`docs/status/SUPPORT_TIERS.md`](docs/status/SUPPORT_TIERS.md).
 3. Try to create a minimal reproduction or a concrete research question.
 
+For setup problems, run `adze doctor --path <package> --format json` if the
+CLI is available. See [Troubleshooting](book/src/guide/troubleshooting.md)
+for the next step. Include the exit code and relevant check after removing
+private package names and paths. Omit credentials and environment dumps.
+
 ## Release And Install Claims
 
 `adze-swarm` does not authorize release, publish, signing, Cargo-token use, or
@@ -36,4 +44,5 @@ tracked through #325 or its successor.
 
 ## Security Issues
 
-Please **do not** open public issues for security vulnerabilities. See [SECURITY.md](SECURITY.md) for reporting instructions.
+Report security issues [privately by email](SECURITY.md#reporting-a-vulnerability).
+Keep reproduction steps and logs out of public issues.

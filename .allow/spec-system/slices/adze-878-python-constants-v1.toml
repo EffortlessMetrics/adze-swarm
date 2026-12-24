@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.878.python-constants.v1"
+generation = 1
+source_issue = "issue:878"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Use the generated lexer's tie rule in the advisory Python grammar. Select constant literal nodes on assignment right-hand sides while keeping longer XID names intact."
+non_goals = ["No change to shared token selection, keyword validity in every context, Unicode conformance, reference trees, grammar tier or release status."]
+return_conditions = ["Recheck exact names, longer names and native byte spans if the grammar, generated symbol order or lexer selection changes."]
+owned_seams = ["grammars/python/src/lib.rs", "grammars/python/tests/smoke_test.rs"]
+shared_seams = []
+forbidden_seams = ["runtime", "tablegen", "tool", "golden-tests", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

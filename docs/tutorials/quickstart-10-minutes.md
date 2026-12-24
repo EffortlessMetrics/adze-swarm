@@ -8,7 +8,7 @@ pins Rust 1.95.0. If `calc` already exists, choose an unused project name.
 
 ```bash
 cargo run -p adze-cli -- init calc
-cd calc
+cd ./calc
 cargo test
 cargo run --quiet --example parse -- "1 + 2 * 3"
 ```
@@ -22,6 +22,28 @@ Add(Number(1), (), Mul(Number(2), (), Number(3)))
 
 The generated project depends on the local checkout. This walkthrough does not
 require a published CLI or published Adze crates.
+
+### Put the project outside the checkout
+
+To create `calc` next to the checkout, start at the checkout root and use
+this sequence instead. Make sure `../calc` is unused. The
+[`--output` option](../../cli/README.md#common-commands) names the parent,
+so passing `..` creates `../calc`.
+
+```sh
+cargo run --locked -p adze-cli -- init calc --output ..
+cd ../calc
+cargo +1.95.0 test
+cargo +1.95.0 run --quiet --example parse -- "1 + 2 * 3"
+```
+
+The sibling directory does not inherit the checkout's toolchain file.
+With rustup, use `cargo +1.95.0` there, including in the diagnostic example
+below. You can omit `+1.95.0` if Cargo already uses Rust 1.95.0 or newer.
+Keep the checkout in place. The new project still depends on its runtime
+and build tool.
+
+### Check the files
 
 The generated project contains:
 

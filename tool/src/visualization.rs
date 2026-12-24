@@ -28,6 +28,7 @@ pub struct GrammarVisualizer {
 }
 
 impl GrammarVisualizer {
+    /// Take ownership of a grammar for rendering in one or more formats.
     pub fn new(grammar: Grammar) -> Self {
         Self { grammar }
     }

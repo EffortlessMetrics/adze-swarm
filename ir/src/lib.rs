@@ -9,6 +9,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::num::Saturating;
 
 /// Error types and Result alias for IR operations.
 pub mod error;
@@ -907,29 +908,34 @@ impl Grammar {
         }
     }
 
-    /// Exact helper-symbol demand normalization will allocate: one per
+    /// Helper-symbol demand: one per
     /// `Optional`/`Repeat`/`Choice` node, while a `RepeatOne` node needs
     /// one helper plus its inner demand twice, because the rewrite copies
     /// the inner symbol into both the recursive and the base helper rule
     /// and each copy expands on a later pass (#1059).
-    fn count_complex_symbols(symbols: &[Symbol]) -> usize {
+    /// Both demand counters saturate, including sums across rules. They
+    /// stay exact for all admissible inputs. Once a count exceeds usize,
+    /// it already exceeds the available u16 domain.
+    fn count_complex_symbols(symbols: &[Symbol]) -> Saturating<usize> {
         symbols
             .iter()
             .map(|symbol| match symbol {
                 Symbol::Optional(inner) | Symbol::Repeat(inner) => {
-                    1 + Self::count_complex_symbols(std::slice::from_ref(&**inner))
+                    Saturating(1) + Self::count_complex_symbols(std::slice::from_ref(&**inner))
                 }
                 Symbol::RepeatOne(inner) => {
-                    1 + 2 * Self::count_complex_symbols(std::slice::from_ref(&**inner))
+                    Saturating(1)
+                        + Saturating(2)
+                            * Self::count_complex_symbols(std::slice::from_ref(&**inner))
                 }
                 Symbol::Choice(choices) | Symbol::Sequence(choices) => {
                     Self::count_complex_symbols(choices)
-                        + usize::from(matches!(symbol, Symbol::Choice(_)))
+                        + Saturating(usize::from(matches!(symbol, Symbol::Choice(_))))
                 }
                 Symbol::Terminal(_)
                 | Symbol::NonTerminal(_)
                 | Symbol::External(_)
-                | Symbol::Epsilon => 0,
+                | Symbol::Epsilon => Saturating(0),
             })
             .sum()
     }
@@ -941,22 +947,26 @@ impl Grammar {
     /// expanded on a later pass. A `RepeatOne` helper carries its inner
     /// symbol in both alternatives, so its nested cost counts twice.
     /// Sequences flatten for free.
-    fn count_production_slots(symbols: &[Symbol]) -> usize {
+    fn count_production_slots(symbols: &[Symbol]) -> Saturating<usize> {
         symbols
             .iter()
             .map(|symbol| match symbol {
                 Symbol::Optional(inner) | Symbol::Repeat(inner) => {
-                    2 + Self::count_production_slots(std::slice::from_ref(&**inner))
+                    Saturating(2) + Self::count_production_slots(std::slice::from_ref(&**inner))
                 }
                 Symbol::RepeatOne(inner) => {
-                    2 + 2 * Self::count_production_slots(std::slice::from_ref(&**inner))
+                    Saturating(2)
+                        + Saturating(2)
+                            * Self::count_production_slots(std::slice::from_ref(&**inner))
                 }
-                Symbol::Choice(choices) => choices.len() + Self::count_production_slots(choices),
+                Symbol::Choice(choices) => {
+                    Saturating(choices.len()) + Self::count_production_slots(choices)
+                }
                 Symbol::Sequence(seq) => Self::count_production_slots(seq),
                 Symbol::Terminal(_)
                 | Symbol::NonTerminal(_)
                 | Symbol::External(_)
-                | Symbol::Epsilon => 0,
+                | Symbol::Epsilon => Saturating(0),
             })
             .sum()
     }
@@ -1050,16 +1060,12 @@ impl Grammar {
         if self.all_rules().count() > usize::from(u16::MAX) + 1 {
             return Err(GrammarError::RuleSpaceExhausted);
         }
-        let helpers_needed: usize = self
-            .rules
-            .values()
-            .flat_map(|rules| rules.iter())
+        let helpers_needed: Saturating<usize> = self
+            .all_rules()
             .map(|rule| Self::count_complex_symbols(&rule.rhs))
             .sum();
-        let production_slots_needed: usize = self
-            .rules
-            .values()
-            .flat_map(|rules| rules.iter())
+        let production_slots_needed: Saturating<usize> = self
+            .all_rules()
             .map(|rule| Self::count_production_slots(&rule.rhs))
             .sum();
         // The allocator below never reuses a slot: fresh production IDs
@@ -1068,14 +1074,14 @@ impl Grammar {
         // grammar has no rules yet.
         let max_production_id = self.all_rules().map(|rule| rule.production_id.0).max();
         let free = occupied.iter().filter(|taken| !**taken).count();
-        if helpers_needed > free {
+        if helpers_needed.0 > free {
             return Err(GrammarError::SymbolSpaceExhausted);
         }
         let free_production_slots: usize = match max_production_id {
             Some(max) => usize::from(u16::MAX - max),
             None => usize::from(u16::MAX) + 1,
         };
-        if production_slots_needed > free_production_slots {
+        if production_slots_needed.0 > free_production_slots {
             return Err(GrammarError::ProductionSpaceExhausted);
         }
         // Note: a pre-existing grammar may assign one numeric ID to both
@@ -1568,7 +1574,7 @@ pub enum GrammarError {
     ///
     /// Carries the same fail-closed semantics as [`GrammarError::UnresolvedSymbol`];
     /// only the diagnostic content is richer. Source spans are not carried:
-    /// [`Rule`](crate::Rule) retains no source location, so file/line
+    /// [`Rule`] retains no source location, so file/line
     /// resolution needs a wider IR change (tracked follow-up).
     #[error("{message}")]
     UnresolvedSymbolInRule {

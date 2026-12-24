@@ -106,12 +106,49 @@ def render(root: Path) -> str:
     return "\n".join(out) + "\n"
 
 
-def support_row_count(markdown: str) -> int:
-    """Count every authored row, even after prose stops the pinned scanner."""
-    section = markdown.split("## Feature-to-proof map\n", 1)[1].split("\n## ", 1)[0]
-    # Skip the header and separator. Spaces around cell boundaries are optional.
-    rows = [line for line in section.splitlines() if line.lstrip().startswith("|")]
-    return len(rows[2:])
+SUPPORT_PATH = "docs/status/SUPPORT_TIERS.md"
+SUPPORT_COLUMNS = ["Surface", "Tier", "Claim", "Proof command", "CI lane", "Limitations"]
+SUPPORT_LEVELS = {"stable", "stabilizing", "experimental", "compatibility", "advisory", "not included"}
+
+
+def support_tiers(markdown: str) -> dict[str, str]:
+    """Check Adze's six-column table against the pinned reader's Markdown subset."""
+    _, marker, section = markdown.partition("## Feature-to-proof map\n")
+    if not marker:
+        raise ValueError(f"{SUPPORT_PATH} is missing the feature-to-proof map")
+    # The reader trims lines and splits on literal pipes, even in code spans.
+    # Count the entire section so a paragraph cannot hide later entries.
+    lines = section.split("\n## ", 1)[0].splitlines()
+    rows = [(i, line.strip()) for i, line in enumerate(lines) if line.strip().startswith("|")]
+    if len(rows) < 3 or rows[-1][0] - rows[0][0] + 1 != len(rows):
+        raise ValueError(f"{SUPPORT_PATH} needs one contiguous, nonempty support table")
+
+    def cells(line: str) -> list[str]:
+        content = line.removeprefix("|").removesuffix("|")
+        return [item.strip().strip("`").strip() for item in content.split("|")]
+
+    if cells(rows[0][1]) != SUPPORT_COLUMNS:
+        raise ValueError(f"{SUPPORT_PATH} has an unexpected support table header")
+    separator = cells(rows[1][1])
+    if len(separator) != len(SUPPORT_COLUMNS) or not all(re.fullmatch(r":?-+:?", c) for c in separator):
+        raise ValueError(f"{SUPPORT_PATH} has an invalid support table separator")
+
+    tiers = {}
+    for _, line in rows[2:]:
+        fields = cells(line)
+        surface = fields[0]
+        if len(fields) != len(SUPPORT_COLUMNS):
+            raise ValueError(f"{SUPPORT_PATH} expected six cells for {surface!r}, found {len(fields)}")
+        for name, value in zip(SUPPORT_COLUMNS, fields):
+            if not value:
+                raise ValueError(f"{SUPPORT_PATH} has an empty {name} cell for {surface!r}")
+        level = fields[1].lower()
+        if level not in SUPPORT_LEVELS:
+            raise ValueError(f"{SUPPORT_PATH} has an unknown support-tier level {level!r} for {surface!r}")
+        if surface in tiers:
+            raise ValueError(f"{SUPPORT_PATH} repeats support surface {surface!r}")
+        tiers[surface] = level
+    return tiers
 
 
 def verify_report(root: Path, report: dict, rows: list[dict], command: str) -> None:
@@ -142,15 +179,23 @@ def verify_report(root: Path, report: dict, rows: list[dict], command: str) -> N
     )
     if observed != expected:
         raise ValueError(f"{command} did not read the expected artifact relationships")
-    support = root / "docs/status/SUPPORT_TIERS.md"
-    count = support_row_count(support.read_text(encoding="utf-8"))
-    scanned = summary["support_tier_rows"]
-    if not count or scanned != count:
+    observed_count = summary["support_tier_rows"]
+    # The scanner can count a row and still reject its claim or proof.
+    reason = next((
+        finding.get("message") or "Invalid support table"
+        for finding in report.get("findings", []) if finding.get("kind") == "support_tier"
+    ), None)
+    try:
+        surfaces = support_tiers((root / SUPPORT_PATH).read_text(encoding="utf-8"))
+    except ValueError as error:
+        detail = f" {reason}." if reason else ""
+        raise ValueError(f"{command} read {observed_count} support rows.{detail} {error}") from error
+    if reason or observed_count != len(surfaces):
         raise ValueError(
-            f"{command} read {scanned} of {count} support rows in docs/status/SUPPORT_TIERS.md. "
-            "Check doctor.txt for invalid cells and keep all rows in one contiguous table."
+            f"{command} read {observed_count} of {len(surfaces)} support rows "
+            f"in {SUPPORT_PATH}. {reason or 'Check that the support table is contiguous.'}"
         )
-    print(f"{command} scanned {len(rows)} current artifacts, {len(expected)} links and {count} support rows")
+    print(f"{command} scanned {len(rows)} current artifacts, {len(expected)} links and {len(surfaces)} support rows")
 
 
 def main() -> int:

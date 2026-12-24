@@ -1,0 +1,32 @@
+schema_version = "2.0"
+id = "adze.slice.870.query-captures.v1"
+generation = 1
+source_issue = "issue:870"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "Compare checked queries on a generated document with independently parsed upstream captures for the common grammar subset."
+non_goals = ["No general Tree-sitter parity or behavior for unsupported nested objects."]
+return_conditions = ["Recheck the byte map and predicates when the grammar, capture order or range semantics change."]
+owned_seams = [
+    "runtime/tests/upstream_query_independent_matrix.rs",
+    "runtime/tests/query_document.rs",
+]
+shared_seams = ["runtime/src/document.rs", "runtime/src/lib.rs"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

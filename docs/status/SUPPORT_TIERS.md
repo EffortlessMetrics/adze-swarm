@@ -66,7 +66,7 @@ This is not a stable CLI/WASM `adze-json` contract.
 | Grammars (`grammars/*`) | Advisory | Example grammar integration checks | `cargo test -p adze-python test_python_language_exists -- --exact --nocapture` and peer grammar smokes | Product-proof advisory lane | Valuable examples/integration surfaces, but not yet a stable published support contract. The adze-python package-wide smoke previously listed 1 test during compiled enumeration; see the package-wide enumeration addendum (#1058). |
 | Golden tests | Advisory | Selected parity fixtures | `cargo test -p adze-golden-tests javascript_canary_expression_golden --features javascript-grammar -- --nocapture` | Product-proof advisory; `golden-tests / golden-tests`, `pure-rust-ci / golden-tests` | High-value parity signal, but intentionally non-blocking for merges. The javascript-canary package-wide row previously listed 1 test during compiled enumeration; see the package-wide enumeration addendum (#1058). |
 | Benchmarks | Advisory | Benchmark fixture and inventory checks | `cargo run -q -p xtask -- perf-receipt --profile product-smoke`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_parse_bench_uses_real_parser_workload -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_benchmark_fixture_families_are_documented -- --exact --nocapture`; `cargo test -p adze-benchmarks --test verify_fixture_parsing verify_benchmark_inventory_is_exhaustive -- --exact --nocapture`; `cargo bench -p adze-benchmarks --bench parse_bench --no-run`; `cargo bench -p adze-benchmarks --bench document_projection --no-run`; `cargo bench -p adze-benchmarks --no-run` | Product-proof advisory; `criterion-smoke / benchmark`; manual/full-CI benchmark compile checks | The product-smoke receipt prints the current advisory benchmark proof set and its non-claims. Fixture-validity, fixture-family, benchmark-inventory, and parser-workload canaries prove benchmark inventory is tied to documented arithmetic fixtures, `parse_bench` uses valid arithmetic input and calls the generated parser, and `document_projection` compile-checks advisory `parse_document`, typed AST projection, and JSON projection benchmark surfaces named by `docs/specs/ADZE-SPEC-0014-performance-and-regression.md` and `docs/perf/baselines.md`. Benchmark execution and performance result collection remain explicit manual/scheduled evidence and are never treated as merge-blocking proof of parser correctness. |
-| Primitive CFG conformance (`cfg.nullable_first_follow.v1`) | Advisory | Nullable, FIRST and FOLLOW agreement on the 13 retained primitive CFG cases | `cargo build -p adze-glr-core --example conformance_sets`; `python -m unittest discover -s reference/python/tests` (Python >= 3.11); `python -m unittest discover -s conformance/comparator/tests`; `python conformance/comparator/comparator.py --corpus conformance/cases/cfg.nullable_first_follow.v1/corpus.json --pyref reference/python --rust-checkout . --out-dir conformance/receipts/cfg.nullable_first_follow.v1` | Local advisory only; no CI workflow, not in `Rust Small Result`, `Product Proof Result`, or `just ci-supported` | Independent Python nullable/FIRST/FOLLOW reference and the candidate-built Rust `conformance_sets` driver agreed on all 13 required primitive-CFG cases at `8b724ce425fe4f353bf81b0ea59e7dfbedb1c2b8` (CPython 3.13.18, rustc 1.95.0): selected=13, executed=13, ok=13, failed=0, missing=0 per engine; retained receipt is `conformance/receipts/cfg.nullable_first_follow.v1/receipt.json` (semantic digest `b3081433cd4972ba2b5164d3e2a3c31b0e533737f484571bcb1ab79bb3443f62`). This proves only primitive-input nullable/FIRST/FOLLOW agreement. It does not prove `Grammar::normalize()`, generated-parser semantics, normalization/full-language equivalence, or any Stable claim; the bounded observer was not part of this receipt and hosted receipt admission remains incomplete (#977). Before this row, the checked-in receipt named pre-merge component commits and engine version `0.9.0`, so it did not prove current source. |
+| Primitive CFG conformance (`cfg.nullable_first_follow.v1`) | Advisory | Agreement on nullable, FIRST and FOLLOW sets for the 13 primitive CFG cases in the retained receipt | `cargo build -p adze-glr-core --example conformance_sets`; `python -m unittest discover -s reference/python/tests` (Python >= 3.11); `python -m unittest discover -s conformance/comparator/tests`; `python conformance/comparator/comparator.py --corpus conformance/cases/cfg.nullable_first_follow.v1/corpus.json --pyref reference/python --rust-checkout . --out-dir conformance/receipts/cfg.nullable_first_follow.v1` | Local advisory only; no CI workflow, not in `Rust Small Result`, `Product Proof Result`, or `just ci-supported` | Independent Python nullable/FIRST/FOLLOW reference and the candidate-built Rust `conformance_sets` driver agreed on all 13 required primitive-CFG cases at `8b724ce425fe4f353bf81b0ea59e7dfbedb1c2b8` (CPython 3.13.18, rustc 1.95.0): selected=13, executed=13, ok=13, failed=0, missing=0 per engine; retained receipt is `conformance/receipts/cfg.nullable_first_follow.v1/receipt.json` (semantic digest `b3081433cd4972ba2b5164d3e2a3c31b0e533737f484571bcb1ab79bb3443f62`). This proves only primitive-input nullable/FIRST/FOLLOW agreement. It does not prove `Grammar::normalize()`, generated-parser semantics, normalization/full-language equivalence, or any Stable claim; the bounded observer was not part of this receipt and hosted receipt admission remains incomplete (#977). Before this row, the checked-in receipt named pre-merge component commits and engine version `0.9.0`, so it did not prove current source. |
 
 Tree-sitter compatibility node-types addendum: `cargo test -p adze --features "pure-rust,ts-compat" --test ts_compat_node_types -- --nocapture` supports the selected-tree compatibility promotion with advisory `node-types.json` projection from grammar metadata, including field metadata and an explicit alias-visible parity gap. Full Tree-sitter node-types parity remains future work.
 
@@ -105,6 +105,23 @@ so ledger rows in those forms are runner-executable. Execution remains
 batch-scoped: see the executed addendum below; unexecuted rows stay
 quarantined.
 
+For one proof command, specify at most one package (`-p` or `--package`),
+one `--manifest-path`, one `--profile` and one explicit target (`--lib` or
+`--test NAME`). Use separate proof commands and fresh output directories for
+multiple targets or packages. Repeated `--features` values accumulate. After
+`--`, use `--exact` and `--nocapture` at most once each. The static screen
+accepts separate flag and value tokens. For a named package, it recognizes
+the workspace root manifest and that package’s own manifest. The runner also
+accepts long options with `=` and resolves package and manifest together
+through Cargo. Without `-p`, the runner checks features on the single
+package Cargo selects for that manifest. If Cargo selects zero or multiple
+default members, name one package with `-p`.
+
+For package-wide proof, the runner checks every executable that Cargo marks
+as a test, including binary unit tests. A named integration target selects
+only its test harness. A regular application with the same name is excluded.
+Doctests still require a separate proof.
+
 Executed proof forwards the requested harness arguments and inherits
 `RUST_TEST_NOCAPTURE`. Each new raw run section stores the process exit
 code and stderr in a single JSON metadata line followed by stdout. An
@@ -133,8 +150,10 @@ to require a retained pre-run ignored listing and selected ignored IDs for each
 executable. A historical receipt missing either must be regenerated with
 `cargo xtask proof run --command "<original cargo test command>" --out <fresh-dir>`
 for strict validation. A valid legacy single-target
-receipt can still pass default validation. Revalidation checks consistency
-of retained local evidence.
+receipt can still pass default validation. Both modes check that the recorded
+feature list and explicit profile agree with the saved command. Before reusing
+a result, independently check the source, toolchain and executable identities
+against the candidate.
 
 Executed addendum (#1058 Gate A2, Batch 1): the executed suite (xtask test
 package_wide_executed, test_batch1_package_wide_rows_execute_with_nonzero_counts)

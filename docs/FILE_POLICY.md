@@ -38,16 +38,26 @@ Each `[[allow]]` entry must include:
 
 ## Workflow
 
-```bash
-# Fail-fast check — reports any non-Rust file outside the allowlist.
-cargo xtask check-file-policy
+Run the check from the repository root. In a Git checkout it reads the
+tracked paths from `git ls-files`, so stage a new file before checking
+its registration. The ledger itself is read from the working tree.
+In an unpacked source archive, the checker walks the files on disk.
+The report requires UTF-8 file names. File contents can contain arbitrary
+bytes. On Unix, a literal backslash belongs to the file name.
 
-# Reports also include unused entries; use that to keep the registry clean.
-```
+| Command | When a finding makes the command fail |
+|---|---|
+| `cargo xtask check-file-policy` | Advisory by default. Read the report even after a successful exit. |
+| `cargo xtask check-file-policy --mode blocking-allowlist` | A tracked non-Rust file has no matching entry. |
+| `cargo xtask check-file-policy --mode blocking-strict` | A file is unregistered or an active entry matches no file. |
 
-The check runs in **advisory** mode for now: it writes
-`target/policy/file-policy.md` and `target/policy/file-policy.json` but does
-not fail CI. Once the baseline is settled, this will flip to blocking.
+A complete scan writes `target/policy/file-policy.md` and
+`target/policy/file-policy.json`, including when a blocking mode reports
+findings. A missing ledger counts as an empty allowlist. If the checker
+cannot read or parse an existing ledger, or cannot enumerate files, it
+exits before updating these reports. Resolve the terminal error and rerun
+the check before using any earlier report. For a missing match, check the
+path against the ledger. For an unused entry, check whether its files moved.
 
 The same report includes a **Rust migration candidates** section. These are
 non-Rust files that are executable repository logic, production grammar
@@ -63,7 +73,9 @@ migration targets.
 2. If a non-Rust file is genuinely required (platform constraint, fixture
    input, generated artifact), add a `[[allow]]` entry to
    `policy/non-rust-allowlist.toml` with all required fields.
-3. Run `cargo xtask check-file-policy` to verify it matches.
+3. Run `cargo xtask check-file-policy --mode blocking-strict` and inspect
+   the report. For byte-sensitive fixtures, also compare the bytes in a
+   fresh checkout with the original inputs.
 
 ## Generated artifacts
 

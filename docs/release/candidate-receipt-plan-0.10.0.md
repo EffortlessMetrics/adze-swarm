@@ -1,29 +1,55 @@
 # 0.10.0 Candidate Receipt Plan (exact, frozen-commit)
 
-> Docs slice only. This plan does **not** select a candidate, authorize
-> promotion/publication, or claim any gate passes. #1125 = Full #853;
-> #325 Option B = audit-only (no public mutation/publish). All 20
-> Gate A/B/C checkboxes in #853 are unproved at gate scope until executed
-> on the frozen candidate below (see gate-evidence-map lane).
+> This plan covers all 20 rows of [Full #853](https://github.com/EffortlessMetrics/adze-swarm/issues/853)
+> as selected in #1125. Each row needs evidence for one frozen source.
+> This document selects no candidate and records no gate result.
+> Under #325 Option B the handoff is read-only. Publication, tagging,
+> signing and changes to the public repository require a separate decision.
 
 ## 1. Freeze (do once, record verbatim)
 
+Start in a clean clone of [adze-swarm](https://github.com/EffortlessMetrics/adze-swarm)
+with that repository as `origin`. Use a fresh Bash session (Git Bash on
+Windows) and a new worktree for each candidate. Capture the fetched branch
+directly so an old remote-tracking ref cannot select the source.
+
 ```bash
-# Linux bash / Windows Git-Bash or PowerShell equivalent for git lines
-git fetch origin
-C=$(git rev-parse origin/main)          # freeze candidate; example at plan authoring: d2791474733d8202fe74e2aee01c6a4903371f20
-T=$(git rev-parse "$C^{tree}")          # example: e56e1dd85e00a906389ca89e68f936fa8064f88d
-git worktree add --detach ../adze-candidate-$C $C
-cd ../adze-candidate-$C
-git status --porcelain                  # must be empty
-rustc --version; cargo --version        # must be 1.95.0 (rust-toolchain.toml)
-sha256sum Cargo.lock                    # Windows: (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLower()
+set -euo pipefail
+unset UPDATE_GOLDEN INSTA_FORCE_UPDATE INSTA_FORCE_UPDATE_SNAPSHOTS
+export INSTA_UPDATE=no INSTA_FORCE_PASS=0
+git fetch --no-tags origin refs/heads/main
+C=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+T=$(git rev-parse --verify "$C^{tree}")
+git worktree add --detach "../adze-candidate-$C" "$C"
+cd "../adze-candidate-$C"
+state=$(git status --porcelain --untracked-files=all)
+[[ -z "$state" ]] || { printf '%s\n' "$state" >&2; exit 1; }
+printf 'candidate=%s\ntree=%s\n' "$C" "$T"
+git rev-parse --verify "$C:policy/release-graph.toml"
+git show "$C:Cargo.lock" | sha256sum
+rustc -Vv
+cargo --version
 ```
 
-Receipt header for every artifact: `C, T, OS/arch, rustc, command, exit,
-selected/executed/ignored counts`. Zero selected, ignored-only, or a count
-of `test result:` lines is not proof (AGENTS.md). Retain failures; do not
-re-run a gate on a different commit and merge receipts.
+The environment settings put [fixture and snapshot tests](../../book/src/testing.md#running-the-test-suite)
+in comparison mode. Apply the PowerShell settings in that guide if you
+switch shells.
+
+Check the two tool versions against `rust-toolchain.toml` (1.95.0) and
+record the host, release graph blob and lock digest. Hash the committed
+lock bytes so checkout line endings cannot change the result. Save logs
+outside this worktree. Stop at the first failed command. On Windows, the Bash recipes
+call `python3` internally. Make sure that name resolves to Python 3.10 or
+newer in Git Bash. For direct PowerShell commands use `python` for the
+same interpreter and check `$LASTEXITCODE` after each native command.
+After each group check for a clean tree again. Investigate drift on a
+separate branch and freeze a new candidate if the source needs a fix.
+
+Include `C, T, OS/arch, rustc, features, command, exit, selected/executed/ignored counts`
+with every artifact. Check the names and counts for each intended suite.
+A successful command can select zero tests or only ignored tests. Counting
+summary lines misses both cases. Retain failures and keep different
+commits' results separate.
 
 Platforms: Linux = `ubuntu-latest` (hosted) + fixed runner (§5);
 Windows = `windows-2022 / x86_64-pc-windows-msvc / Rust 1.95` only —
@@ -33,25 +59,77 @@ no broader platform claim (#1137 contract).
 
 | # | Gate row (#853) | Exact command at $C | Platform | Evidence artifact |
 |---|---|---|---|---|
-| A1 | Cheap H admission + actual-G qualification/landing, negative/refusal | PR on $C: required contexts `Rust Small Result`, `Product Proof Result`; `python3 scripts/evaluate-required-result.py` (via workflows) | Linux hosted | H/G/M SHAs + both result job IDs/URLs in PR landing comment |
-| A2 | Selected proof nonzero, terminal outcomes (#995/#998/#1058) | `cargo test --locked -p xtask --test executed_proof --test support_tier_proof_commands -- --nocapture` then `python3 scripts/test_support_tier_qualification.py` | Linux+Win | `run-required-test.py` labels with passed>0 |
-| A3 | Ordinary init/build/test, file preservation (#997/#1073/#874) | `just ci-supported` (=`./scripts/ci-supported.sh`); `cargo test --locked -p adze-cli --test cli_test -- --nocapture` | Linux+Win | ci-supported log: fmt+clippy `-D warnings`+7-crate tests+GLR doctests |
-| A4 | Invalid input, no prefix parse, one-time fallible conversion | `cargo test --locked -p adze --features pure-rust --test typed_ast_contract -- --nocapture` | Linux+Win | exact-test names/counts |
+| A1 | Cheap H admission, actual G qualification and landing, refusal paths | Trace the PR that produced the selected main revision through §7. Check `Rust Small Result` and `Product Proof Result` against their workflow producers and use the refusal tests in A7. | Linux hosted | H, PR test merge, G, M and both result job URLs for each required phase |
+| A2 | Nonempty selections and terminal outcomes (#995/#998/#1058) | `cargo test --locked -p xtask --test executed_proof --test proof_receipts --test proof_negative_controls --test support_tier_proof_commands -- --nocapture` then `python3 -B scripts/test_support_tier_qualification.py` | Linux+Win | Separate summaries for all four Rust targets and the Python suite, plus selected labels and executed counts from the proof jobs |
+| A3 | Init/build/test and file preservation (#997/#1073/#874) | `just ci-supported` then `cargo test --locked -p adze-cli --test cli_test -- --nocapture` | Linux+Win | Panic ceiling, formatting, strict Clippy, seven core crates, GLR doctests, developer checks and CLI results. The merge group also checks proof receipt targets. |
+| A4 | Invalid input, no prefix parse and one-time fallible conversion | `cargo test --locked -p adze --features pure-rust --test typed_ast_contract --test fallible_transforms -- --nocapture` then `cargo test --locked -p adze --features pure-rust,glr --test engine_convergence_dispatch parser_selection_conversion_failure_runs_exactly_once -- --exact --nocapture` | Linux+Win | Both suites and one exact conversion result |
 | A5 | Package-first first-hour, no checkout leakage | §4 install journey | Linux+Win | `receipt.json` + `adze-release-evidence` in the per-run temp directory |
-| A6 | Ambiguity/projection rows, independent semantics | `cargo test --locked -p adze-glr-core --test ambiguity_detection_comprehensive test_precedence_resolves_add_mul -- --exact --nocapture` + stable canaries `scripts/ci-product-stable.sh` | Linux | ci-product-stable log (dry-run first: `--dry-run`) |
-| A7 | Source/version/platform receipts support advertised claims | `python3 scripts/test_evaluate_required_result.py; cargo test --locked -p adze-cli readme_stable_claims_are_in_stable_product_lane -- --exact --nocapture` | Linux | SUPPORT_TIERS.md row↔command mapping, no stale rows |
+| A6 | Ambiguity, projections and independent semantics | `cargo test --locked -p adze-glr-core --test ambiguity_detection_comprehensive test_precedence_resolves_add_mul -- --exact --nocapture` then `just ci-product-plan` and `just ci-product-stable` | Linux | Retain the selected list and the separate execution log with one or more passes per intended test label and nonempty output from the demo binary |
+| A7 | Source, version and platform claims | `python3 -B scripts/test_evaluate_required_result.py` then `cargo test --locked -p adze-cli --test readme_quickstart readme_stable_claims_are_in_stable_product_lane -- --exact --nocapture` | Linux | Record the refusal controls and the single README result separately. Reconcile [support tiers](../status/SUPPORT_TIERS.md) against the actual jobs. |
 
 ## 3. Gate B — full architecture freeze (7 rows)
 
 | # | Gate row | Exact command at $C | Platform |
 |---|---|---|---|
-| B1 | One deterministic + one streaming owner, central selection | `cargo test --locked -p adze --lib --tests --bins -- --nocapture` (in ci-supported) + owner-named focused tests recorded per owner issue | Linux+Win |
+| B1 | One deterministic + one streaming owner, central selection | `cargo test --locked -p adze --lib --tests --bins -- --nocapture` and the owner-specific tests recorded for each issue | Linux+Win |
 | B2 | Compiler semantics/identities/normalization/origins/emission | `cargo test --locked -p adze-ir -p adze-common -p adze-glr-core --lib --tests -- --nocapture` | Linux+Win |
-| B3 | One canonical flat document, bounded clone/drop, adapters | `cargo test --locked -p adze --features "pure-rust,serialization,glr" --test adze_document_json -- --nocapture` | Linux+Win |
-| B4 | Canonical generated/runtime schema, one query impl, ts-compat equivalence | `cargo test --locked -p adze --features "pure-rust,serialization" --test adze_document_json -- --nocapture`; golden: `./scripts/ci-product.sh --dry-run` then advisory run | Linux |
-| B5 | Grammar/diagnostics/GLR/compat boundaries, fallible extraction | `cargo test --locked -p adze-glr-core --features serialization --doc`; `cargo test --locked -p adze --features pure-rust --test typed_ast_contract -- --nocapture` | Linux+Win |
-| B6 | No-panic scope, reliability, per-profile API, downstream compat | `cargo run -q -p xtask -- policy-report`; `cargo run -q -p xtask -- check-no-panic-family --mode advisory`; `cargo test --locked -p downstream-demo -- --nocapture; cargo run -p downstream-demo --quiet` | Linux |
-| B7 | Developer journeys + compiled recipes | `cargo test --locked -p adze-cli -- readme_arithmetic_quickstart_builds_and_runs getting_started_quickstart_builds_parses_and_reports_diagnostics book_quickstart_builds_parses_and_reports_diagnostics --exact --nocapture` (exact names as in SUPPORT_TIERS) | Linux+Win |
+| B3 | Canonical flat document, bounded clone/drop and adapters | `cargo test --locked -p adze --features pure-rust,glr,serialization --test adze_document_json -- --nocapture` plus the owners' depth and adapter checks | Linux+Win |
+| B4 | Generated/runtime schema, query and ts-compat equivalence | Run the combined projection checks below. Record [advisory golden comparisons](../../book/src/testing.md) separately. | Linux |
+| B5 | Grammar, diagnostics, GLR and compatibility boundaries, fallible extraction | `cargo test --locked -p adze-glr-core --features serialization --doc` and both A4 results | Linux+Win |
+| B6 | Panic policy, reliability, per-profile API and downstream compatibility | Retain the blocking ceiling in A3 and the individual policy checks below. Check [all six API profiles](../status/api-snapshot/README.md#compare-the-six-profiles) and run the consumer checks below. | Linux |
+| B7 | Developer journeys and compiled recipes | `just cookbook` and the executed examples in C5. Run the checkout journey below and compare with the installed CLI in §4. | Linux+Win |
+
+For B4, compile all three targets with the same features. The query test
+for trailing whitespace contains assertions that only run with serialization
+and ts-compat enabled. Look for
+`matrix_trailing_extra_does_not_extend_last_entry_span` and
+`parse_document_json_emits_alias_visible_kind_distinct_from_grammar_kind`,
+plus the selected-tree comparisons. Check each target's summary.
+
+```bash
+cargo test --locked -p adze \
+  --features pure-rust,glr,serialization,ts-compat,query,with-grammars \
+  --test adze_document_json --test upstream_query_independent_matrix \
+  --test ts_compat_selected_tree -- --nocapture
+```
+
+For B6, save the blocking panic check from `just ci-supported` and copy
+`target/policy/no-panic.md` and `target/policy/no-panic.json` to the evidence
+directory before running any advisory checks. The same paths are reused.
+The blocking command is
+`cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling`.
+Run each remaining policy command below and retain its exit status and
+fresh output. A combined advisory report cannot establish that these
+checks passed.
+
+```bash
+set -euo pipefail
+cargo run --locked -q -p xtask -- check-file-policy --mode blocking-strict
+cargo run --locked -q -p xtask -- check-lint-policy --mode blocking-strict
+cargo run --locked -q -p xtask -- check-ci-lane-whitelist --mode blocking-strict
+cargo run --locked -q -p xtask -- check-doc-artifacts --mode blocking
+```
+
+Keep the named API contracts, downstream tests and actual binary run as
+three results. With no arguments the demo must return an addition of 1
+and the product of 2 and 3.
+
+```bash
+set -euo pipefail
+cargo test --locked -p adze --test downstream_api_compat --test extract_open_contract --test api_profile_inventory
+cargo test --locked -p downstream-demo --lib --test demo_cli -- --nocapture
+cargo run --locked -p downstream-demo --quiet
+```
+
+For B7 this test scaffolds a project with path dependencies. It exercises
+build, test, parse, query and diagnostic output from the checkout. Require
+one named pass. Keep this log separate from A5.
+
+```bash
+python3 -B scripts/run-required-test.py --label "Checkout first hour" -- \
+  cargo test --locked -p adze-cli --test first_hour_journey \
+  checkout_first_hour_journey_init_build_test_parse_query_diagnostics -- --exact --nocapture
+```
 
 Any row whose owner issue (#1261/#1267 validator, #1270 journal wiring,
 #1187/#1066 custody, #880, #869, #915–#920) is still open at freeze stays
@@ -62,27 +140,75 @@ relabeled as gate proof.
 
 | # | Gate row | Exact command at $C | Platform |
 |---|---|---|---|
-| C1 | Release graph + source/archive/install/binary provenance | `just check-release-graph; just check-publishable; just check-publish-stance; just publish-order` | Linux |
+| C1 | Release graph and source/archive/install/binary provenance | `just check-release-graph check-publishable check-publish-stance publish-order` then `cargo run --locked -q -p xtask -- check-package-boundary --mode blocking-strict --release-gate`. Retain the graph, package list, policy and order. Verify provenance separately below. | Linux |
 | C2 | Linux/Windows package-first receipts + fixed-runner perf | §4 + §5 | Linux+Win+fixed |
-| C3 | Honest CLI protocol/cache, bounded dynamic-loading claim | `cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc --test runner_windows_process_contract --test runner_windows_output_contract --test runner_windows_protocol_contract -- --nocapture` (Win); Linux equivalents in product-proof.yml stable lane | Linux+Win |
-| C4 | Current-v2 requirements/slice graph, retire obsolete after parity | `cargo run -q -p xtask -- policy-report` + governance owner checks from #915–#920 (named in receipt; not inferred) | Linux |
-| C5 | Docs/support/known-gap reconciliation, read-only public handoff | `just pre-docs` (`STRICT_DOCS=1 .githooks/pre-commit`); diff `docs/status/KNOWN_RED.md`,`SUPPORT_TIERS.md` vs A7 output | Linux |
+| C3 | CLI protocol, disabled cache and dynamic-loading limits | Follow the native process, output, private framing and cache commands in [product-proof.yml](../../.github/workflows/product-proof.yml) for each platform, including Linux signal and warden checks. Retain the per-target labels and the Windows `--target x86_64-pc-windows-msvc` argument. | Linux+Win |
+| C4 | Current-v2 requirements and slice graph, retirement after parity | `bash scripts/spec-system.sh` with Python 3.11+ and the individual checks in B6 plus the named owner checks from #915–#920. Record both findings and outstanding work items. A clean scan alone cannot establish parity. | Linux |
+| C5 | Docs, support, known gaps and read-only handoff | Run [`just pre-docs`](../../CONTRIBUTING.md#check-api-documentation). Retain the [book source check](../../CONTRIBUTING.md#check-the-book), both strict Rustdoc builds and three nonempty rows for table generation, runtime and quickstarts. Reconcile [known gaps](../status/KNOWN_RED.md) and support tiers against A7. | Linux |
 | C6 | Separate maintainer release decision | No command. Record #325 decision link; absent = packet stays evidence-only | — |
+
+### Native process checks (C3)
+
+These focused reproductions run one suite at a time so an empty target
+cannot borrow a passing summary from a different target. Keep the full
+workflow checks too, including the generated output and signal assertions.
+
+On Linux, run the following from the checkout root.
+
+```bash
+set -euo pipefail
+for suite in runner_process_contract runner_linux_signal_contract \
+    runner_warden_contract runner_output_contract runner_protocol_contract \
+    runner_cache_process_contract
+do
+  python3 -B scripts/run-required-test.py --label "$suite" -- \
+    cargo test --locked -p adze-cli --test "$suite" -- --nocapture --test-threads=1
+done
+```
+
+On Windows, use a native MSVC toolchain in PowerShell.
+
+```powershell
+foreach ($suite in @(
+    'runner_windows_process_contract',
+    'runner_windows_output_contract',
+    'runner_windows_protocol_contract',
+    'runner_cache_process_contract'
+)) {
+    python -B scripts/run-required-test.py --label $suite -- `
+        cargo test --locked -p adze-cli --target x86_64-pc-windows-msvc `
+        --test $suite -- --nocapture
+    if ($LASTEXITCODE -ne 0) { throw "Failed $suite" }
+}
+```
 
 ### Install journey (A5/C1/C2, both OS)
 
+Preview the twelve packages and proposed commands without installing them.
+
 ```bash
-# plan only (nonzero-safe, no registry mutation):
-cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 --dry-run
 just verify-local-release-install 0.10.0
-# actual isolated local-registry receipt (hosted workflow_dispatch: .github/workflows/local-release-receipt.yml):
-# Use a temporary parent outside this checkout; /tmp is the Unix example.
+```
+
+The recipe invokes `verify-local-release-install --version 0.10.0 --dry-run`.
+For the actual isolated registry run, use the hosted workflow below or run
+one of the following platform commands. Use a fresh temporary parent
+outside the checkout.
+
+On Linux, use Bash.
+
+```bash
+set -euo pipefail
 evidence_parent=$(mktemp -d /tmp/adze-release.XXXXXXXX) || exit 1
-cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 \
+cargo run --locked -q -p xtask -- verify-local-release-install --version 0.10.0 \
   --receipt-out "$evidence_parent/receipt.json" \
   --artifacts-out "$evidence_parent/adze-release-evidence"
-# actual Cargo-lock fixture already wired in product-proof:
-python3 scripts/run-required-test.py --label "Cargo lock and offline install assumptions" -- \
+```
+
+Run the Linux lock and offline install fixture separately.
+
+```bash
+python3 -B scripts/run-required-test.py --label "Cargo lock and offline install assumptions" -- \
   cargo test --locked -p xtask --bin xtask \
   local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install -- --exact --nocapture
 ```
@@ -93,32 +219,28 @@ The system temp directory must be outside the checkout.
 ```powershell
 $evidenceParent = Join-Path ([System.IO.Path]::GetTempPath()) ("adze-release." + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $evidenceParent -ErrorAction Stop | Out-Null
-cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 `
+cargo run --locked -q -p xtask -- verify-local-release-install --version 0.10.0 `
   --receipt-out (Join-Path $evidenceParent "receipt.json") `
   --artifacts-out (Join-Path $evidenceParent "adze-release-evidence")
+if ($LASTEXITCODE -ne 0) { throw "Local release install failed" }
 ```
 
-Run the Windows lock-assumption fixture separately. It checks Cargo's lock
-and offline install behavior, not the full Adze package journey:
+Run the Windows lock and offline install fixture separately. Both lock
+fixtures check Cargo behavior. Neither exercises the full Adze journey.
 
 ```powershell
-python scripts/run-required-test.py --label "Windows Cargo lock and offline install assumptions" `
+python -B scripts/run-required-test.py --label "Windows Cargo lock and offline install assumptions" `
   -- cargo test --locked -p xtask --target x86_64-pc-windows-msvc --bin xtask `
   local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install -- --exact --nocapture
+if ($LASTEXITCODE -ne 0) { throw "Windows lock fixture failed" }
 ```
 
-Use a new temp parent for each execution so both output paths are new and
-earlier results stay intact. Success requires the receipt JSON, installed
-binary identity, and a successful starter parse. A dry run does not
-exercise installation (#1255).
-
-For a hosted run, select **Local Release Receipt** in Actions. The workflow
-must exist on the default branch. The selected dispatch branch supplies the
-workflow definition and must include the platform selector. Choose `windows`,
-enter the full reviewed commit ID in `candidate_sha`, and select version
-`0.10.0`. Linux is the default and uses the dispatch commit when this field
-is empty. Supply the same `candidate_sha` for both platform receipts. The log
-records the workflow revision and the actual candidate checkout separately.
+For hosted evidence, run [Local Release Receipt](../../.github/workflows/local-release-receipt.yml)
+on the default branch once per platform. Select `linux` and `windows`
+in separate dispatches. Enter the same full `candidate_sha` from §1,
+set `version` to `0.10.0` and leave `dry_run` off for both. Record the
+workflow revision, actual checkout and run attempt. A dry run cannot
+supply package evidence (#1255).
 
 Download these artifacts from the same real run and attempt:
 
@@ -128,11 +250,43 @@ Download these artifacts from the same real run and attempt:
 | Linux | `local-release-receipt-0.10.0-linux-export-<run-id>-<attempt>` | `receipt.json` at the root |
 | Windows | `local-release-receipt-0.10.0-windows-<run-id>-<attempt>` | `receipt.json` and `adze-release-evidence/journey-observations.json`, alongside the other files under `adze-release-evidence/` |
 
-On success, the exported receipt and retained journey observation match byte for
-byte. Inspect the qualification fields in that receipt. On failure, inspect the
-job log and any files the harness wrote. A failure before export leaves the
-Linux export artifact absent. A dry run prints the plan and produces no receipt
-artifact.
+Compare `receipt.json` and `journey-observations.json` byte for byte.
+Check `source_commit`, version, target, Rust version, crate order and
+checksums against §1 and C1. Inspect the installed binary and starter parse.
+The [verifier](../../xtask/src/local_release_install.rs) can export a
+diagnostic receipt and exit successfully even when qualification is false.
+Require `package_first_qualified` at both the top level and inside
+`qualification` to be true. Match the seven distinct IDs in
+`qualification.predicates` against [REQUIRED](../../xtask/src/local_release_predicates.rs)
+and require `derived` to be true for each one. Retain any failed row
+and its reason. Missing artifacts, a failed job or an unqualified receipt
+leave the platform outstanding. A failure before export can leave the
+Linux export artifact absent.
+
+Optionally select `exercise_starter` for both hosts to run the
+[extended starter rehearsal](../../scripts/fixtures/package-starter/README.md#exercise-the-exact-cli-from-a-local-registry-run)
+on the same installed CLI and original package archives. This requires a
+qualified local receipt. It writes a separate `starter-rehearsal-<OS>-<run-id>-<attempt>`
+artifact and leaves the registry predicates unchanged. Dry runs skip it.
+The artifact also contains the [configuration example](../../scripts/fixtures/package-starter/README.md#try-the-configuration-example)
+in `check/rehearsal.json` under `config_dsl`. Compare the typed overflow
+failure with the complete syntax document, then verify the four edit phases.
+An unchanged parser cannot pass the final `delay` case.
+
+For an advisory timing trial, select `measure_starter` on the same form.
+This includes the extended starter and configuration checks even when
+`exercise_starter` is unchecked. Dry runs skip both. The selected commit
+must contain the [timing helper](../../scripts/fixtures/package-starter/README.md#measure-the-starter-edit-loop).
+In the starter artifact, check `timing` in `check/rehearsal.json` against
+the command logs under `check/timing-*/` and the edited sources under
+`check/timing/calc/`. Hosted machines can vary between runs. Keep this
+trial separate from fixed-runner evidence and package qualification.
+
+Inspect each Cargo request in `intent.json`. The recorded `CARGO_BUILD_BUILD_DIR`
+and `CARGO_TARGET_DIR` must point to the same temporary directory for that
+request. This keeps intermediate files out of a developer's shared build
+directory. The installation uses a fresh target after packaging. The
+installed CLI's `init` command does not run Cargo.
 
 Before installation, check the CLI resolution under
 `install-lock/commands/00000001/`. The journal records the real native
@@ -191,7 +345,7 @@ cases and still exit successfully. Retain the oracle output including SHA-256.
 
 ```bash
 filter='^arithmetic_parsing/parse/(small|medium|large)$'
-cargo test --locked -p adze-benchmarks --bench glr_performance_real -- --test "$filter"
+cargo test --locked --release -p adze-benchmarks --bench glr_performance_real -- --test "$filter"
 ```
 
 Only for an authorized measurement on one named fixed machine, in the same
@@ -236,52 +390,94 @@ the packet's [`Receipt` format](../../xtask/src/promotion_packet.rs). Supply
 `name`, the executed `command`, numeric `exit_code`, `executed_counts`
 (for example, counts keyed by `passed`, `failed` and `ignored`), the exact
 `source_commit` (`$C`), the run's RFC 3339 `timestamp_utc`, and `artifact`.
-`kind` is optional. Record the actual counts. An accepted test receipt has
-exit code zero, at least one executed test and zero failures.
+Use `"kind": "journey"` when attaching a package journey. The raw
+`receipt.json` from §4 is the artifact behind that packet entry.
+Record actual counts. An accepted test receipt has
+exit code zero, at least one executed test and zero failures. Use a positive
+integer or an object of nonnegative integer counts. A successful run has
+equal `passed` and `executed` counts when both are present. The optional
+`selected` count equals `executed` plus `ignored`. A supplied `total`
+also includes any `ignored`, `skipped`, `filtered_out` and `measured` cases.
+Keep durations and other metadata in the artifact.
 
 `artifact` identifies the underlying evidence, such as a ci-supported log or
 the install verifier's §4 JSON. Use a tracked checkout-relative artifact path
-or a durable CI run/job URL. The file passed to `--receipt` is the packet
+or a durable CI run/job URL. Stage the final, nonempty evidence file before
+generation. The packet records the SHA-256 of its Git blob. If the receipt
+supplies `artifact_sha256`, it must agree. The tool validates the structure
+of remote artifact links offline and preserves supplied digests.
+The reviewer must check the linked run and its contents. Packet generation
+and check mode may fetch missing commits from the swarm or public
+repository.
+
+The file passed to `--receipt` is the packet
 receipt itself. Commit it alongside the packet under
 `docs/release/receipts/<source-commit>/` so a fresh checkout can read it.
 Use paths without spaces or shell metacharacters because the generator prints
 each argument verbatim in the regeneration commands.
 
-From the checkout root, list the actual receipt paths once, in order. This
-Bash example assumes a receipt for the typed extraction test.
+Prepare the packet in a separate worktree based on `$C` so the
+candidate worktree stays clean. From the packet worktree root, list each
+real receipt once in order. In this Bash example the typed extraction
+receipt is already present. Supply `P` as the full public commit reviewed
+for this handoff. Compare it to the public default branch read-only and
+review any drift before continuing. A failed graph check requires a source
+fix and a new freeze. Never regenerate that graph to make the check pass.
 
 ```bash
-receipt_args=(--receipt "docs/release/receipts/$C/typed-extraction.json")
-cargo run -q -p xtask -- generate-release-graph
+set -euo pipefail
+: "${C:?Set the frozen source commit from section 1}"
+: "${P:?Set the reviewed public commit for this handoff}"
+head=$(git rev-parse --verify HEAD)
+[[ "$head" == "$C" ]] || { echo "Packet worktree must start at C" >&2; exit 1; }
+public_tip=$(git ls-remote --exit-code https://github.com/EffortlessMetrics/adze.git HEAD | cut -f1)
+[[ "$P" =~ ^[0-9a-f]{40}$ && "$P" == "$public_tip" ]] || { echo "Review public drift" >&2; exit 1; }
 just check-release-graph
-cargo run -q -p xtask -- promotion-packet --source $C \
-  --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 \
-  --version 0.10.0 --output docs/release "${receipt_args[@]}"
-cargo run -q -p xtask -- promotion-packet --source $C \
-  --public-target 6263c6a80046d13fb98e3ad319dfe726f32f1010 \
-  --version 0.10.0 --check "${receipt_args[@]}"
+receipt_args=(--receipt "docs/release/receipts/$C/typed-extraction.json")
+cargo run --locked -q -p xtask -- promotion-packet --source "$C" \
+  --public-target "$P" --version 0.10.0 --output docs/release "${receipt_args[@]}"
+cargo run --locked -q -p xtask -- promotion-packet --source "$C" \
+  --public-target "$P" --version 0.10.0 --check "${receipt_args[@]}"
 git status --short -- docs/release/
 ```
 
-A packet with no receipts attached cannot satisfy C1/C2.
+A packet with no receipts attached cannot satisfy C1/C2. A successful
+`--check` confirms that the two files match regeneration. Empty and partial
+packets retain the incomplete status and uncomputed counts.
 
 ## 7. Landing sequence (parent executes, #1028)
 
-`focused proof (§2–§6) → review/repair → exact H=$C → conditional landing
-authorization → cheap admission (Rust Small/Product Proof Result) →
-actual G qualified once → protected M → cheap acceptance readback`.
-H, test-merge subject, G, M are distinct identities; changed head or new
-finding invalidates eligibility. No synthetic statuses, no protection
-relaxation, no public promotion/tag/publish in this plan (#325 audit-only).
+For each source PR, review the exact head `H` after focused tests.
+Record the separate PR test merge and cheap admission results. A changed
+head, revoked authorization or a new finding invalidates eligibility.
+After conditional authorization and admission, check the actual merge
+group `G` once and read back the protected main commit `M` and its tree.
+Preserve the identities and membership even if some hashes coincide.
+
+Freeze the selected main commit as `C` in §1. A PR adding the later
+packet and receipts has its own head, checks and landing. Its source field
+still identifies `C`. Keep protections and required checks intact.
+#325 remains a separate decision.
 
 ## 8. Focused proof for this docs slice
 
-From the checkout root, run the `--check` command in the committed packet's
+Check the preflight, receipt validation and packet failure paths from the
+checkout root. Keep a separate nonempty summary for each target.
+
+```bash
+set -euo pipefail
+cargo test --locked -p xtask --test release_preflight -- --nocapture
+cargo test --locked -p xtask --test promotion_packet -- --nocapture
+cargo test --locked -p xtask --bin xtask promotion_packet:: -- --nocapture
+```
+
+Then run the `--check` command in the committed packet's
 [Regeneration section](promotion-packet-0.10.0.md#regeneration). It includes
 the swarm source, public target and any receipt arguments used for that packet.
-The check rereads those receipt files and compares the regenerated Markdown
-and JSON as text. It normalizes CRLF/LF line endings and masks lines
-containing the packet-generation commit marker before comparison.
+The check rereads those receipts. Both saved files must record the same
+nonzero 40-digit hexadecimal packet commit. Only that field may differ
+from regeneration. Everything else must match byte for byte, including
+line endings and any similar wording inside a receipt.
 
 ```bash
 ./scripts/fmt-workspace.sh --check   # docs-only: expect no Rust fmt delta

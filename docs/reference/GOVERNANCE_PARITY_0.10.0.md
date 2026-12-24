@@ -8,11 +8,6 @@ Linked issues: #853, #915, #916, #917, #918, #919, #920, #1029
 Linked source-of-truth system: [SPEC_SYSTEM.md](SPEC_SYSTEM.md)
 Linked operating model: [adze-swarm-operating-model.md](adze-swarm-operating-model.md)
 
-The inventory and original receipts describe the base above. The
-[support table recheck](#support-table-recheck) on 2026-12-15 supersedes
-the earlier row counts for #919. The local wrapper now passes. CI parity
-and retirement remain open.
-
 ## Claim boundary
 
 This document records structural facts, file/line evidence and local command
@@ -150,27 +145,18 @@ cleanup error (`WinError 32`) in `test_stale_explain_is_rejected_before_fetch_or
 a clean rerun passed all 9 tests. It is an environment flake, not a failed
 assertion.
 
-### Support table recheck
+### The live coverage failure
 
-The 21-row result above came from an addendum between the table and the
-`Primitive CFG conformance` row. #1465 moved the row into the table. A
-fresh Linux build at the same cargo-allow pin with Rust 1.95.0 exposed a
-second problem on Adze `f5f39f91`. Both JSON reports said `passed` while
-doctor reported `Ready: false`. The final wrapper guard caught the gap.
+`docs/status/SUPPORT_TIERS.md` has 22 data rows, but the last one
+(`Primitive CFG conformance`, line 74) is separated from the main table by the
+node-types and CLI addenda (lines 70-72). The pinned scanner reads one
+contiguous table and reports 21 rows; the wrapper's guard counts 22 and fails
+by design. The row was added on 2026-12-13 by `b8b047ff8`.
 
-| Input to `scripts/spec-system.sh` | Support rows | Doctor finding | Wrapper exit |
-| --- | ---: | --- | ---: |
-| `f5f39f91` with the bold tier label | 0/22 | `unknown support-tier level **advisory**` | 1 |
-| Plain `Advisory` with five cells | 0/22 | `support-tier claims row missing notes cell` | 1 |
-| Plain `Advisory` with the claim in its own cell | 22/22 | None | 0 |
-| Same six cells with prose reinserted before the last row | 21/22 | None | 1 |
-
-The repaired [support map](../status/SUPPORT_TIERS.md) retains the original
-commands, CI lane and limitations. Its claim covers only nullable, FIRST and
-FOLLOW agreement on the 13 retained primitive CFG cases. The local check and
-worklist each reported 89 current artifacts, 227 links, 22 support rows, zero
-findings and zero work items. The native registry has 128 entries including
-39 historical goals. The audit did not run the listed proof commands.
+Consequence: `scripts/spec-system.sh` is red on `origin/main`, so there is no
+green local spec-system receipt for #919 even though the graph itself has zero
+findings. The fix is to restore table contiguity in the claim-owning document
+or to change the scanner/guard contract; both are outside this lane.
 
 ## 5. #917 normative requirement audit
 
@@ -198,9 +184,10 @@ matter with `id:`; ADZE specs use a Markdown heading plus `Status:`/`Owner:`
 lines. The adapter accepts an externally supplied document id, but
 `check --profile spec-system` does not call it. So the #917 acceptance that
 `check` and `explain <spec-or-requirement-id>` expose the graph is **not met**
-at this revision. The `RequirementBlocks` fixture in
-`scripts/test_spec_system_ledger.py` checks the exact block and statements
-and verifies that no second spec carries one.
+at this revision, and the block is guarded only by
+`scripts/test_spec_system_ledger.py:140-199`. That guard is correct as far as it
+goes: it asserts the exact block, the exact statements and that no second spec
+carries one.
 
 Also unmet at this readback: "at least one requirement is referenced by two
 concurrent non-overlapping implementation slices" — no slices exist (#918).
@@ -241,7 +228,7 @@ CI lane ledger, `.allow/**`, `policy/**` or `AGENTS.md`/`CLAUDE.md`.
 | Update the CI lane ledger | `policy/ci-lane-whitelist.toml:363-382` still records `check-active-goal` in `proof_obligation`/`evidence`. The ledger is CI-owned. | CI lane (4/8) |
 | Remove 39 goal records and 73 `active.toml` link targets | Both `policy/doc-artifacts.toml` and `.allow/artifacts/doc-artifacts.toml` contain 39 `goal` artifacts and 73 `links_to` references to `.adze/goals/active.toml`. `check-spec-system` requires the two registries to stay identical, and `check-doc-artifacts` checks goal paths, so a partial edit fails. `.allow/**` and `policy/**` are outside this lane. | registry owner + this lane in a dedicated #920 cutover |
 | Remove single-lane prose | `AGENTS.md`/`CLAUDE.md` are owned by #1029; `docs/proposals/README.md`, `docs/adr/README.md`, `plans/README.md`, `docs/README.md`, `docs/reference/RELEASE_CANDIDATE_BUNDLE.md` and historical closeouts are owned by their artifact lanes. | #1029 + artifact owners |
-| Demonstrate advisory parity | The local support scan passes. CI still needs to run the pinned tool and retain its reports on success and failure. | #919 |
+| Demonstrate advisory parity | No CI job invokes cargo-allow; no workflow uploads its artifacts; the local wrapper currently exits 1 on the support-row guard. | #919 |
 
 Additional sequencing facts:
 
@@ -255,33 +242,30 @@ Additional sequencing facts:
 
 ## 8. Shadow check specification
 
-Run steps 1–5 on a clean tree. Record the actual counts at the tested revision
-and compare both reports with the checked-in ledger. #919 still owns the
-two clean shadow runs in CI before any #920 deletion.
+The parity control is needed but cannot be implemented in this lane: a script
+would touch `scripts/**`, and a checker would touch Rust. Until #919 installs
+it in CI, run this sequence on a clean tree and require all of it to pass twice
+before any #920 deletion:
 
 ```bash
 # 1. Pin identity and clean checkout
-git rev-parse HEAD HEAD^{tree}
-git status --short
-python3 scripts/spec_system_ledger.py
-python3 scripts/test_spec_system_ledger.py
+git rev-parse HEAD
+python3 scripts/spec_system_ledger.py                 # exit 0; 88 current artifacts
 
 # 2. Full shadow run (pinned source, no ambient install)
-scripts/spec-system.sh
+scripts/spec-system.sh                                # exit 0
+#    doctor: artifacts 88, links 226, support rows 22, findings 0
+#    final line: check scanned 88 current artifacts, 226 links and 22 support rows
+#                worklist scanned 88 current artifacts, 226 links and 22 support rows
 
 # 3. Bootstrap parity guard
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking   # 0 errors
 
-# 4. Inspect the two pinned reports produced by step 2
-python3 - <<'PY'
-import json
-from pathlib import Path
-for name in ("spec-system.json", "spec-system-worklist.json"):
-    report = json.loads((Path("target/cargo-allow") / name).read_text(encoding="utf-8"))
-    assert report["artifacts"]
-    assert not any(a["path"].startswith(".adze/goals/") for a in report["artifacts"])
-    print(name, report["summary"])
-PY
+# 4. Legacy graph is excluded from the current view
+cargo-allow check --profile spec-system --mode audit --format json \
+  --output target/cargo-allow/spec-system.json
+python -c "import json;d=json.load(open('target/cargo-allow/spec-system.json'));print([a['id'] for a in d['artifacts'] if a['path'].startswith('.adze/goals')])"
+#    expected: []
 
 # 5. No live goal mechanism in the current-v2 layout
 python3 - <<'PY'
@@ -299,13 +283,13 @@ rg -n "check-active-goal" .github justfile scripts xtask policy
 test ! -f .adze/goals/active.toml
 ```
 
-Step 2 now passes locally. Step 6 applies only after #920 retires the legacy
-machinery and is expected to find it until then.
+Step 2 currently fails at the final guard; steps 1, 3, 4 and 5 pass. Step 6 is
+the post-retirement assertion and must stay red until #920 actually runs.
 
 ## 9. Ordered retirement checklist (after #919 parity)
 
-1. Local support coverage is restored. Keep the contiguous six-column table
-   and recheck both reports in §8.
+1. Make the support-tier table contiguous (or renegotiate the guard) so step 2
+   of §8 is green on a clean tree. Owner: claim document's lane.
 2. Add the cargo-allow job/recipe, artifact upload and pinned identity log
    (#919). Keep it advisory/shadow until two clean runs.
 3. Land a single #920 cutover that, in one change: removes the `goal` records
@@ -363,7 +347,7 @@ scripts/spec-system.sh
 cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
 cargo run -q --locked -p xtask -- check-active-goal --mode blocking
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking
-scripts/spec-system.sh explain ADZE-SPEC-0003
+cargo-allow explain ADZE-SPEC-0003 --profile spec-system --format json
 git diff --check
 ```
 
