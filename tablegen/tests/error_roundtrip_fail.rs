@@ -1,5 +1,5 @@
-use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
-use adze_ir::Grammar;
+use adze_glr_core::{FirstFollowSets, GLRError, build_lr1_automaton};
+use adze_ir::{Grammar, GrammarError, SymbolId};
 
 #[test]
 fn error_roundtrip_propagates_failure() {
@@ -21,5 +21,9 @@ fn error_roundtrip_propagates_failure() {
     let adze_tablegen::TableGenError::Glr(cause) = err else {
         panic!("expected the original GLR construction failure: {err}");
     };
+    assert!(matches!(
+        cause,
+        GLRError::GrammarError(GrammarError::UnresolvedSymbol(SymbolId(0)))
+    ));
     assert_eq!(cause.to_string(), original);
 }

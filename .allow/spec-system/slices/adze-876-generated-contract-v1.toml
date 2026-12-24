@@ -6,8 +6,9 @@ design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
 change_class = "behavior_change"
 claim_boundary = "Retain mapped external token columns alongside ordinary tokens and EOF when checking generated tables. Exercise external-only initial shifts through the emitted parser, with supplied tokens, and verify exact empty roots for nullable starts."
 non_goals = ["No scanner callbacks, branch state, lexer priority, runtime, ABI, feature-tier or release changes. External scanners remain Experimental."]
-return_conditions = ["Replay the external-first downstream grammar, nullable and empty roots, GLR error propagation and the column mapping controls after changes to table compression, symbol identities or start-state validation."]
+return_conditions = ["Replay the external-first downstream grammar, typed empty and nullable lists, empty roots, GLR error propagation and the column mapping controls after changes to table compression, symbol identities or start-state validation."]
 owned_seams = [
+    "runtime/tests/generated_grammar_matrix.rs",
     "tablegen/tests/error_roundtrip_fail.rs",
     "tablegen/tests/external_scanner_integration.rs",
     "tablegen/tests/fixtures/lex_mode_lookahead/build.rs",
@@ -23,7 +24,11 @@ shared_seams = [
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     ".allow/spec-system/slices/adze-876-shared-minus-v1.toml",
 ]
-forbidden_seams = ["glr-core", "runtime", "ir", "tablegen/src/abi.rs", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["glr-core", "runtime/src", "ir", "tablegen/src/abi.rs", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
