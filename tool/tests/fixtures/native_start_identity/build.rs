@@ -43,7 +43,7 @@ fn main() {
         };
         let js = format!(
             r#"module.exports = grammar({{
-            name:'{name}', word:$=>$.id, extras:$=>[/\s+/],
+            name:'{name}', word /* declaration */ : $ => $.id, extras:$=>[/\s+/],
             rules:{{entry:$=>seq({token}, $.id),id:$=>/[a-z]+/{extra}}}
         }});"#
         );

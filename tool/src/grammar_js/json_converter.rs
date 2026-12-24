@@ -29,10 +29,12 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     let mut grammar_js = GrammarJs::new(name);
 
     // Parse word token
-    if let Some(word) = obj.get("word")
-        && let Some(word_str) = word.as_str()
-    {
-        grammar_js.word = Some(word_str.to_string());
+    if let Some(word) = obj.get("word").filter(|word| !word.is_null()) {
+        let name = word
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .context("word must be a nonempty rule name or null")?;
+        grammar_js.word = Some(name.to_owned());
     }
 
     // Parse inline rules

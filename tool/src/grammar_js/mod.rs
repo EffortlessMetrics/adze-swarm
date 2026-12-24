@@ -33,7 +33,9 @@ pub struct GrammarJs {
     /// The name of the language
     pub name: String,
 
-    /// The word token (typically identifier)
+    /// The word token (typically an identifier). Point this at the
+    /// lexical declaration itself. A syntax rule with several alternatives
+    /// or a nonterminal alias cannot supply a single keyword boundary.
     pub word: Option<String>,
 
     /// Rules that should be made inline

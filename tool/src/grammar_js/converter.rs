@@ -361,6 +361,14 @@ impl GrammarJsConverter {
             grammar.document_start_symbol = Some(symbol);
         }
 
+        // The generated lexer needs a single actual word terminal. A
+        // syntax alias or multi-arm declaration has no unique unit binding.
+        if let (Some(name), Some(id)) = (&self.grammar_js.word, grammar.word_token) {
+            anyhow::ensure!(
+                Self::unit_terminal(grammar, id).is_some(),
+                "word rule '{name}' must bind one terminal. Point word directly at the lexical rule"
+            );
+        }
         for (wrapper_name, token_key) in &self.grammar_js.wrapper_token_relations {
             let wrapper_id = self
                 .symbol_names
@@ -374,14 +382,7 @@ impl GrammarJsConverter {
                 })?;
             // A wrapper binds its own unit terminal. Finding exactly one
             // token with this spelling elsewhere cannot prove ownership.
-            let token_id = grammar.rules.get(&wrapper_id)
-                .and_then(|rules| match rules.as_slice() {
-                    [unit] => match unit.rhs.as_slice() {
-                        [Symbol::Terminal(id)] => Some(*id),
-                        _ => None,
-                    },
-                    _ => None,
-                })
+            let token_id = Self::unit_terminal(grammar, wrapper_id)
                 .filter(|id| grammar.tokens.get(id).is_some_and(|token| token.name == *token_key))
                 .with_context(||format!(
                     "wrapper_token_relations token '{token_key}' does not name the unit terminal of wrapper '{wrapper_name}'"
@@ -390,6 +391,17 @@ impl GrammarJsConverter {
         }
         Ok(())
     }
+
+    fn unit_terminal(grammar: &Grammar, wrapper: SymbolId) -> Option<SymbolId> {
+        let [rule] = grammar.rules.get(&wrapper)?.as_slice() else {
+            return None;
+        };
+        let [Symbol::Terminal(id)] = rule.rhs.as_slice() else {
+            return None;
+        };
+        grammar.tokens.contains_key(id).then_some(*id)
+    }
+
     fn collect_symbols(&mut self, grammar: &mut Grammar) -> Result<()> {
         // Add all rule names as non-terminals
         let rule_names: Vec<String> = self.grammar_js.rules.keys().cloned().collect();

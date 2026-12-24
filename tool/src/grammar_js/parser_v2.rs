@@ -115,6 +115,32 @@ fn reference_matcher() -> Result<&'static Regex> {
     SYMBOL.as_ref().context("Compiling symbol matcher")
 }
 
+pub(super) fn grammar_name(body: &str) -> Result<String> {
+    let name = property(body, "name")?.context("Could not find grammar name")?;
+    let name = ImprovedGrammarJsParser::quoted_value(name).context("Invalid grammar name")?;
+    if name.is_empty() {
+        bail!("Expected a nonempty grammar name")
+    }
+    Ok(name)
+}
+
+pub(super) fn word_token(body: &str) -> Result<Option<String>> {
+    let Some(word) = property(body, "word")? else {
+        return Ok(None);
+    };
+    let reference = word
+        .strip_prefix('$')
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix("=>"))
+        .map(str::trim_start)
+        .context("word must be a $ => $.rule declaration")?;
+    let name = reference_matcher()?
+        .captures(reference)
+        .and_then(|captures| captures.get(1))
+        .context("word must reference exactly one named rule ($ => $.rule)")?;
+    Ok(Some(name.as_str().to_owned()))
+}
+
 pub(super) fn rules(
     content: &str,
     parse: impl Fn(&str) -> Result<Rule>,
@@ -242,10 +268,10 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         let mut grammar = GrammarJs::new("".to_string());
 
         // Extract name
-        grammar.name = self.extract_grammar_name(content)?;
+        grammar.name = grammar_name(content)?;
 
         // Extract word
-        grammar.word = self.extract_word_token(content);
+        grammar.word = word_token(content)?;
 
         // Extract inline rules
         grammar.inline = self.extract_inline_rules(content);
@@ -270,22 +296,6 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         super::infer_imported_compiler_identity(&mut grammar);
 
         Ok(grammar)
-    }
-
-    fn extract_grammar_name(&self, content: &str) -> Result<String> {
-        let name_regex = Regex::new(r#"name:\s*['"]([^'"]+)['"]"#)?;
-
-        if let Some(caps) = name_regex.captures(content) {
-            Ok(caps[1].to_string())
-        } else {
-            bail!("Could not find grammar name")
-        }
-    }
-
-    fn extract_word_token(&self, content: &str) -> Option<String> {
-        let word_regex = Regex::new(r#"word:\s*\$\s*=>\s*\$\.(\w+)"#).ok()?;
-
-        word_regex.captures(content).map(|caps| caps[1].to_string())
     }
 
     fn extract_inline_rules(&self, content: &str) -> Vec<String> {

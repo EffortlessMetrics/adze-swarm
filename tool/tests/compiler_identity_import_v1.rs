@@ -872,6 +872,72 @@ fn test_compound_token_retains_priority_and_adjacency_in_both_parsers() {
 }
 
 #[test]
+fn test_only_complete_word_declarations_on_the_export_are_authoritative() {
+    for (member, expected) in [
+        ("", None),
+        ("word /* declaration */ : $ => $.$id,", Some("$id")),
+        ("'word' : $ => $.id$,", Some("id$")),
+    ] {
+        let source = format!(
+            r#"module.exports = grammar({{
+                note:"name:'wrong', word: $ => $.decoy", name /* grammar */ : 'lexical', {member}
+                rules:{{keyword:$=>$.id,word:$=>$.id,id:$=>/[a-z]+/,$id:$=>/[A-Z]+/,id$:$=>/[a-z]+/}}
+            }});"#
+        );
+        for parsed in [
+            GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+        ] {
+            assert_eq!(parsed.name, "lexical");
+            assert_eq!(parsed.word.as_deref(), expected);
+            let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+            assert_eq!(
+                grammar.word_token,
+                expected.map(|name| grammar.find_symbol_by_name(name).unwrap()),
+            );
+        }
+    }
+    for member in ["word:$=>$.id()", "word:$=>$.id, word:$=>$.id", "word:42"] {
+        let source =
+            format!("module.exports = grammar({{name:'bad',{member},rules:{{id:$=>/[a-z]+/}}}});");
+        for result in [
+            GrammarJsParserV3::new(source.clone()).parse(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source),
+        ] {
+            let err = result.expect_err("unsupported word declaration");
+            assert!(format!("{err:#}").contains("word"), "{err:#}");
+        }
+    }
+}
+
+#[test]
+fn test_word_requires_an_actual_lexer_terminal() {
+    for rule in ["$.letters", "choice('a','b')", "seq($.letters, $.letters)"] {
+        let source = format!(
+            "module.exports = grammar({{name:'bad',word:$=>$.id,rules:{{entry:$=>seq('if',$.id),id:$=>{rule},letters:$=>/[a-z]+/}}}});"
+        );
+        for parsed in [
+            GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+        ] {
+            let err = GrammarJsConverter::new(parsed).convert().unwrap_err();
+            assert!(format!("{err:#}").contains("word rule 'id'"), "{err:#}");
+        }
+    }
+}
+
+#[test]
+fn test_json_word_cannot_disappear_on_bad_input() {
+    let mut value =
+        json!({"name":"word", "word":null, "rules":{"id":{"type":"PATTERN","value":"[a-z]+"}}});
+    assert_eq!(from_json(&value).unwrap().word, None);
+    for word in [json!(1), json!([]), json!({}), json!("")] {
+        value["word"] = word;
+        assert!(from_json(&value).unwrap_err().to_string().contains("word"));
+    }
+}
+
+#[test]
 fn test_keyword_choice_keeps_literal_flags_and_field_position_with_a_word_rule() {
     for (wrapper, immediate, priority) in [
         ("token.immediate", true, 0),

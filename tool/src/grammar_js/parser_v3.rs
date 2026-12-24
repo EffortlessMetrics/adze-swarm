@@ -73,10 +73,10 @@ impl GrammarJsParserV3 {
         };
 
         // Extract name
-        grammar.name = self.extract_grammar_name(content)?;
+        grammar.name = super::parser_v2::grammar_name(content)?;
 
         // Extract word token
-        grammar.word = self.extract_word_token(content);
+        grammar.word = super::parser_v2::word_token(content)?;
 
         // Extract extras
         grammar.extras = self.extract_extras(content)?;
@@ -146,22 +146,6 @@ impl GrammarJsParserV3 {
 
     fn find_matching_brace(&self, content: &str) -> Result<usize> {
         self.find_matching_bracket(content, '{', '}')
-    }
-
-    fn extract_grammar_name(&self, content: &str) -> Result<String> {
-        let name_regex = Regex::new(r#"name:\s*['"]([^'"]+)['"]"#)?;
-
-        if let Some(caps) = name_regex.captures(content) {
-            Ok(caps[1].to_string())
-        } else {
-            bail!("Could not find grammar name")
-        }
-    }
-
-    fn extract_word_token(&self, content: &str) -> Option<String> {
-        let word_regex = Regex::new(r#"word:\s*\$\s*=>\s*\$\.(\w+)"#).ok()?;
-
-        word_regex.captures(content).map(|caps| caps[1].to_string())
     }
 
     fn extract_extras(&self, content: &str) -> Result<Vec<Rule>> {
