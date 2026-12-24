@@ -133,6 +133,66 @@ class RealInventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "another source tree"):
             review.comparison(ROOT, self.out, self.revision)
 
+    def test_count_preserving_changes_do_not_override_the_pinned_graph(self):
+        graph = json.loads(self.reports["spec-graph.json"])
+        work = json.loads(self.reports["spec-graph-worklist.json"])
+        graph["graph"]["diagnostics"] = [{"message": "stale graph"}]
+        work["work_items"] = work["work_items"][:1] * len(work["work_items"])
+        for name, data in (
+            ("spec-graph.json", graph),
+            ("spec-graph-worklist.json", work),
+            ("spec-graph.json", dict(json.loads(self.reports["spec-graph.json"]), documents=[])),
+        ):
+            with self.subTest(name=name):
+                (self.out / name).write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    review.comparison(ROOT, self.out, self.revision)
+                (self.out / name).write_bytes(self.reports[name])
+
+    def test_bad_json_shapes_and_unready_tool_keep_the_operator_receipt(self):
+        doctor = self.reports["doctor.txt"]
+        graph = json.loads(self.reports["spec-graph.json"])
+        cases = (
+            ("doctor.txt", doctor.replace(b"Ready: `true`", b"Ready: `false`")),
+            ("doctor.txt", b"missing readiness\n"),
+            ("spec-system.json", b"null"),
+            ("spec-system-worklist.json", b"null"),
+            ("spec-graph.json", json.dumps(dict(graph, slices=None)).encode()),
+            ("spec-graph-worklist.json", b"null"),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            raw = Path(folder)
+            source = {"clean": True, "commit": "fixture", "tree": "fixture"}
+
+            def replay(root, command, path):
+                if command == review.NATIVE:
+                    records = review.tomllib.loads((root / review.ledger.LEGACY).read_text())["artifact"]
+                    path.write_text(f"doc-artifacts: {len(records)} artifacts registered\n"
+                                    "doc-artifacts: all checks passed (0 warnings)\n")
+                else:
+                    path.write_text(f"cargo-allow source {self.revision}\ncargo-allow 0.2.0\n")
+                    for name, data in outputs.items():
+                        (raw / name).write_bytes(data)
+                return 0
+
+            for i, (name, data) in enumerate(((None, None), *cases)):
+                with self.subTest(report=name, case=i):
+                    outputs = self.reports.copy()
+                    if name:
+                        outputs[name] = data
+                    out = self.out / str(i)
+                    out.mkdir()
+                    with patch.object(review.spec_graph, "REPORTS", raw), \
+                            patch.object(review, "identify", return_value=source), \
+                            patch.object(review, "run", side_effect=replay), redirect_stdout(io.StringIO()):
+                        result = review.collect(ROOT, out)
+                    self.assertEqual(result, int(bool(name)))
+                    repairs = json.loads((out / "review-worklist.json").read_text())
+                    self.assertEqual(bool(repairs["work_items"]), bool(name))
+                    self.assertTrue((out / "review.md").is_file())
+                    if name:
+                        self.assertEqual((out / name).read_bytes(), data)
+
 
 if __name__ == "__main__":
     unittest.main()

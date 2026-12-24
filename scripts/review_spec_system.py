@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -43,7 +42,10 @@ def run(root: Path, command: list[str], log: Path) -> int | None:
 def comparison(root: Path, out: Path, revision: str) -> dict:
     """Require real coverage even when an audit exits zero."""
     def read(name):
-        return json.loads((out / name).read_text(encoding="utf-8"))
+        report = json.loads((out / name).read_text(encoding="utf-8"))
+        if not isinstance(report, dict):
+            raise ValueError(f"Expected a JSON object in {name}")
+        return report
 
     native = tomllib.loads((root / ledger.LEGACY).read_text(encoding="utf-8"))["artifact"]
     rows = tomllib.loads(ledger.render(root))["artifact"]
@@ -67,19 +69,15 @@ def comparison(root: Path, out: Path, revision: str) -> dict:
     view = graph["cargo_allow_revision"], graph["source_view"], Path(graph["source_tree_root"]).resolve()
     if view != (revision, "working_tree", root):
         raise ValueError("Graph belongs to a different tool or source")
-    docs, slices, inputs, errors = spec_graph.sources(root)
-    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-    if errors or inputs != graph["inputs"] or graph["inputs_sha256"] != digest:
-        raise ValueError("Graph inputs differ from this source")
-    compiled = graph["graph"]
-    ids = sorted(item["id"] for item in graph["slices"].values())
-    if (not docs or not compiled["requirements"] or set(slices) != set(graph["slices"])
-            or ids != sorted(compiled["slices"]) or graph["snapshot_id"] != compiled["snapshot_id"]):
+    # Counts and input digests alone cannot detect a dropped document, a
+    # substituted work item or diagnostics missing from one representation.
+    expected = spec_graph.inspect(root, root / spec_graph.ADAPTER, revision)
+    if json.dumps((graph, tasks), sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise ValueError("Graph or worklist differs from a fresh inspection of this source")
+    summary = graph["summary"]
+    ids = sorted(graph["graph"]["slices"])
+    if not summary["documents"] or not summary["requirements"] or not ids:
         raise ValueError("Incomplete working-tree graph")
-    summary = dict(documents=len(docs), requirements=len(compiled["requirements"]), slices=len(ids),
-                   findings=len(graph["findings"]), work_items=len(tasks["work_items"]))
-    if graph["summary"] != summary:
-        raise ValueError("Graph counts disagree with its declarations or worklist")
 
     # Multiple named relationship fields can have the same endpoints.
     original = {(item["id"], link) for item in native for link in item["links_to"]}
@@ -90,7 +88,7 @@ def comparison(root: Path, out: Path, revision: str) -> dict:
         "native_only_pairs": sorted(original - projected), "pinned_only_pairs": sorted(projected - original),
         "pinned_link_pairs": len(projected), "audit": check["summary"], "graph": summary,
         "audit_failed": any(item["failed"] or item["status"] != "passed" for item in (check, work)),
-        "graph_status": graph["status"], "snapshot_id": graph["snapshot_id"], "inputs_sha256": digest,
+        "graph_status": graph["status"], "snapshot_id": graph["snapshot_id"], "inputs_sha256": graph["inputs_sha256"],
         "slice_ids": ids,
     }
 
@@ -177,6 +175,12 @@ def collect(root: Path, out: Path) -> int:
         if missing:
             repairs.append("Missing fresh reports. Check spec-system.log for " + ", ".join(missing))
         else:
+            doctor = (out / "doctor.txt").read_text(encoding="utf-8").splitlines()
+            for label, expected in (("Source tree root", root), ("Profile", "spec-system"),
+                                    ("Status", "passed"), ("Ready", "true")):
+                if [line for line in doctor if line.startswith(label + ":")] != [f"{label}: `{expected}`"]:
+                    repairs.append(f"Verify {label} in doctor.txt and restore any missing profile inputs "
+                                   "such as docs/templates or .allow/imports.")
             info = comparison(root, out, pins[0])
             report["inventory"] = info
             native = (out / "native.log").read_text(encoding="utf-8", errors="replace").splitlines()
@@ -188,7 +192,7 @@ def collect(root: Path, out: Path) -> int:
                 repairs.append("Review the pinned inventory findings in spec-system-worklist.json.")
             if info["graph_status"] != "passed" or info["graph"]["findings"]:
                 repairs.append("Review the structural findings in spec-graph-worklist.json.")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.SubprocessError) as error:
         repairs.append(f"Source comparison incomplete. {error}")
     save(out, report)
     return int(bool(repairs))

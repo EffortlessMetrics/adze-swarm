@@ -215,7 +215,10 @@ per checkout because the wrapper also refreshes `target/cargo-allow/`.
 
 1. Read `review.md` for the commit, tree, pin, observed tool version and
    both exit codes. `observed` requires clean source, a complete comparison
-   and no outstanding checker findings. It allows outstanding product work.
+   and no outstanding checker findings. The doctor must report a ready
+   spec-system profile at this checkout. Both graph files must match a fresh
+   inspection with the same pinned adapter, including the documents,
+   diagnostics and individual work items. Outstanding product work is allowed.
 2. For `review`, read `review-worklist.json`, `native.log` and
    `spec-system.log`. The collector reruns the native ledger command
    independently, even when the legacy workflow steps already ran.
