@@ -111,7 +111,10 @@ impl<'a> AbiLanguageBuilder<'a> {
     ///
     /// Returns [`crate::TableGenError::InvalidTable`] if the alias row width
     /// or a row start exceeds 65,535 cells, or if a production ID needs
-    /// more than 65,535 metadata slots (including gaps).
+    /// more than 65,535 metadata slots (including gaps). Native table
+    /// counts, columns, field offsets, field counts and child positions are
+    /// checked before emission. Each field must refer to a declared field
+    /// ID and an existing syntax child.
     ///
     /// The generated library exports `tree_sitter_<name>` with C calling
     /// convention. It returns Adze's native `TSLanguage`. Each export must
@@ -158,6 +161,11 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Embedded modules keep Rust symbol mangling to avoid collisions.
         let export = export_symbol.then(|| quote! { #[unsafe(no_mangle)] });
 
+        // Retain the more specific alias diagnostics before general bounds
+        // checks. Validate dimensions before allocating the generated tables.
+        let aliases = self.generate_alias_tables()?;
+        crate::abi_limits::check_native_indices(self.grammar, self.parse_table)?;
+
         // Generate lexer function with symbol mapping
         let lexer_code = crate::lexer_gen::try_generate_lexer_with_table(
             self.grammar,
@@ -171,8 +179,6 @@ impl<'a> AbiLanguageBuilder<'a> {
             self.log_state0_actions();
         }
 
-        // Check the alias layout before the independent u8 syntax RHS limit.
-        let aliases = self.generate_alias_tables()?;
         let counts = self.calculate_counts();
         // Sparse IDs can require more slots than there are syntax rules.
         // The native ABI advertises the same dense allocation in both
@@ -194,13 +200,13 @@ impl<'a> AbiLanguageBuilder<'a> {
         let (parse_table_data, small_parse_table_map) = self.generate_parse_tables();
         let parse_actions = self.generate_parse_actions()?;
         let lex_modes = self.generate_lex_modes();
-        let (field_map_slices, field_map_entries) = self.generate_field_maps();
+        let (field_map_slices, field_map_entries) = self.generate_field_maps()?;
         let public_symbol_map = self.generate_public_symbol_map();
         let primary_state_ids = self.generate_primary_state_ids();
         let production_id_map = self.generate_production_id_map();
         let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
-        let variant_symbol_map = self.generate_variant_symbol_map();
+        let variant_symbol_map = self.generate_variant_symbol_map()?;
 
         // Build conditional fragments via the SRP-decomposed helpers.
         let (external_scanner_code, external_scanner_struct) = self.build_external_scanner_pieces();
@@ -373,6 +379,162 @@ mod tests {
 
     fn token_stream_u16(token: &TokenStream) -> u16 {
         token.to_string().trim_end_matches("u16").parse().unwrap()
+    }
+
+    fn assert_invalid<T>(result: crate::Result<T>, expected: &str) -> String {
+        match result {
+            Err(crate::TableGenError::InvalidTable(message)) => {
+                assert!(message.contains(expected), "{message}");
+                message
+            }
+            Err(error) => panic!("expected InvalidTable containing {expected}, got {error}"),
+            Ok(_) => panic!("expected InvalidTable containing {expected}, got success"),
+        }
+    }
+
+    #[test]
+    fn abi_bounds_non_alias_columns_are_checked_in_both_builders() {
+        for nonterminal in [false, true] {
+            let grammar = Grammar::new("column_bounds".into());
+            let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            let columns = if nonterminal {
+                &mut table.nonterminal_to_index
+            } else {
+                &mut table.symbol_to_index
+            };
+            columns.insert(SymbolId(9), 65_536);
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                "65536",
+            );
+            let direct = assert_invalid(
+                crate::LanguageBuilder::new(grammar, table).generate_language(),
+                "65536",
+            );
+            assert_eq!(generated, direct);
+            assert!(generated.contains("column_bounds") && generated.contains("symbol 9"));
+        }
+    }
+
+    fn field_layout(start: SymbolId, widths: impl IntoIterator<Item = usize>) -> Grammar {
+        let mut grammar = Grammar::new("field_bounds".into());
+        grammar.fields.insert(FieldId(0), "value".into());
+        for (id, width) in (0..=u16::MAX).zip(widths) {
+            grammar.add_rule(Rule {
+                lhs: start,
+                rhs: vec![Symbol::Terminal(SymbolId(1)); width],
+                precedence: None,
+                associativity: None,
+                fields: (0..width).map(|pos| (FieldId(0), pos)).collect(),
+                production_id: ProductionId(id),
+            });
+        }
+        grammar
+    }
+
+    #[test]
+    fn abi_bounds_accept_last_field_row_at_65535_with_a_trailing_empty_slot() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let grammar = field_layout(table.start_symbol, [255; 258].into_iter().chain([0]));
+        let (slices, entries) = AbiLanguageBuilder::new(&grammar, &table)
+            .generate_field_maps()
+            .unwrap();
+        let end = &slices[257 * 2..];
+        assert_eq!(
+            end.iter().map(token_stream_u16).collect::<Vec<_>>(),
+            [65535, 255, 0, 0]
+        );
+        assert_eq!(entries.len(), (65535 + 255) * 2);
+        assert_eq!(token_stream_u16(entries.last().unwrap()), 254);
+    }
+
+    #[test]
+    fn abi_bounds_match_at_the_reader_count_boundary() {
+        for domain in ["symbol", "state", "token", "external token"] {
+            let grammar = Grammar::new("reader_bounds".into());
+            let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            let set_count = |table: &mut adze_glr_core::ParseTable, count| match domain {
+                "symbol" => table.symbol_count = count,
+                "state" => table.state_count = count,
+                "token" => table.token_count = count,
+                _ => table.external_token_count = count,
+            };
+            set_count(&mut table, 65_535);
+            crate::abi_limits::check_native_indices(&grammar, &table).unwrap();
+            set_count(&mut table, 65_536);
+            let expected = format!("{domain} count 65536");
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                &expected,
+            );
+            let direct = assert_invalid(
+                crate::LanguageBuilder::new(grammar, table).generate_language(),
+                &expected,
+            );
+            assert_eq!(generated, direct);
+        }
+    }
+
+    #[test]
+    fn abi_bounds_reject_unknown_fields_instead_of_naming_an_unrelated_field() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.fields.clear();
+        grammar.fields.insert(FieldId(9), "unrelated".into());
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "undeclared field 0",
+        );
+        assert!(error.contains("production 0"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_field_past_the_end_of_the_production() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.rules[&table.start_symbol][0].fields[0].1 = 1;
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field 0 at child position 1",
+        );
+        assert!(error.contains("production 0"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_wrapped_field_map_row_start() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        // 257 full rows of 255 entries end at 65,535. One more entry makes
+        // the next nonempty row point back at production zero if narrowed.
+        let grammar = field_layout(table.start_symbol, [255; 257].into_iter().chain([1, 1]));
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field-map offset 65536",
+        );
+        assert!(error.contains("field_bounds") && error.contains("production 258"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_wrapped_field_map_entry_count() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.rules[&table.start_symbol][0].fields = vec![(FieldId(0), 0); 65_536];
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field-map length 65536",
+        );
+        assert!(error.contains("production 0"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_wrapped_field_child_position() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.rules[&table.start_symbol][0].fields[0].1 = 256;
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field 0 at child position 256",
+        );
+        assert!(error.contains("production 0"));
     }
 
     /// One grammar, both authorities: an out-of-range alias-map offset must
@@ -1124,7 +1286,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (slices, entries) = builder.generate_field_maps();
+        let (slices, entries) = builder.generate_field_maps().unwrap();
         let slices: Vec<String> = slices.iter().map(ToString::to_string).collect();
 
         assert_eq!(
@@ -1180,12 +1342,12 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (_, entries) = builder.generate_field_maps();
-        let entries: Vec<String> = entries.iter().map(ToString::to_string).collect();
+        let (_, entries) = builder.generate_field_maps().unwrap();
 
         assert_eq!(
-            entries[0], "3u32 as u16",
-            "field map entries must use the FIELD_NAME_PTRS ABI index for value"
+            entries.iter().map(token_stream_u16).collect::<Vec<_>>(),
+            [3, 0],
+            "the ABI field name index for value is 3 and its child index is 0"
         );
     }
 
@@ -1215,7 +1377,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (slices, entries) = builder.generate_field_maps();
+        let (slices, entries) = builder.generate_field_maps().unwrap();
         let slices: Vec<String> = slices.iter().map(ToString::to_string).collect();
         let entries: Vec<String> = entries.iter().map(ToString::to_string).collect();
 

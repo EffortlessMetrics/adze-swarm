@@ -42,10 +42,10 @@ impl<'a> AbiLanguageBuilder<'a> {
                 // Then, add goto entries for this state (encode as shifts for Tree-sitter compat)
                 // Skip symbols that already have action entries to avoid duplicates
                 if state_idx < self.parse_table.goto_table.len() {
-                    for (symbol_idx, &goto_state) in
-                        self.parse_table.goto_table[state_idx].iter().enumerate()
+                    // The common native limits check covers this entire row.
+                    for (symbol, &goto_state) in
+                        (0..=u16::MAX).zip(&self.parse_table.goto_table[state_idx])
                     {
-                        let symbol = symbol_idx as u16;
                         if goto_state.0 > 0 && !action_symbols.contains(&symbol) {
                             // This is a valid goto transition without a conflicting action
                             let encoded_shift = goto_state.0; // Shift actions are encoded as state_id
@@ -83,7 +83,8 @@ impl<'a> AbiLanguageBuilder<'a> {
 
                 let mut non_error_actions = Vec::new();
 
-                for symbol_idx in 0..self.parse_table.symbol_count {
+                for column in (0..=u16::MAX).take(self.parse_table.symbol_count) {
+                    let symbol_idx = usize::from(column);
                     let symbol_id = self
                         .parse_table
                         .symbol_to_index
@@ -103,7 +104,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                             .any(|e| e.symbol_id == symbol_id)
                         || symbol_id == self.parse_table.eof_symbol;
 
-                    let mut record_action = |symbol_idx: usize, action: &Action| match action {
+                    let mut record_action = |symbol_idx: u16, action: &Action| match action {
                         Action::Error => {}
                         _ => {
                             non_error_actions.push((symbol_idx, action.clone()));
@@ -116,7 +117,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         {
                             let actions = &self.parse_table.action_table[state_idx][symbol_idx];
                             for action in abi_leaf_actions(actions) {
-                                non_error_actions.push((symbol_idx, action));
+                                non_error_actions.push((column, action));
                             }
                         }
                     } else if state_idx < self.parse_table.goto_table.len()
@@ -124,14 +125,14 @@ impl<'a> AbiLanguageBuilder<'a> {
                     {
                         let goto_state = self.parse_table.goto_table[state_idx][symbol_idx];
                         if goto_state.0 > 0 {
-                            record_action(symbol_idx, &Action::Shift(goto_state));
+                            record_action(column, &Action::Shift(goto_state));
                         }
                     }
                 }
 
                 for (symbol_idx, action) in non_error_actions {
                     if let Ok(encoded) = self.encode_action(&action) {
-                        entries.push((symbol_idx as u16, encoded));
+                        entries.push((symbol_idx, encoded));
                     }
                 }
 

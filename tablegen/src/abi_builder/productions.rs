@@ -61,15 +61,8 @@ impl<'a> AbiLanguageBuilder<'a> {
                     ))
                 })?;
 
-            // Guard rail: production LHS must be a non-terminal column
-            debug_assert!(
-                (lhs_idx as u32) >= self.parse_table.token_count as u32,
-                "production LHS must be a non-terminal column (lhs_idx={}, token_count={})",
-                lhs_idx,
-                self.parse_table.token_count
-            );
+            let lhs_index = self.checked_lhs_column(rule, lhs_idx)?;
 
-            let lhs_index = lhs_idx as u16;
             let production_index = rule.production_id.0 as usize;
             if production_index < lhs_indices.len() {
                 lhs_indices[production_index] = quote! { #lhs_index };
@@ -78,6 +71,23 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         Ok(lhs_indices)
     }
+    fn checked_lhs_column(&self, rule: &adze_ir::Rule, lhs: usize) -> crate::Result<u16> {
+        let column = u16::try_from(lhs).map_err(|_| {
+            crate::TableGenError::InvalidTable(format!(
+                "grammar '{}' rule LHS symbol {} (production {}) has table column {}, which exceeds the generated ABI symbol domain",
+                self.grammar.name, rule.lhs.0, rule.production_id.0, lhs
+            ))
+        })?;
+        let allowed = self.parse_table.token_count..self.parse_table.symbol_count;
+        if !allowed.contains(&lhs) {
+            return Err(crate::TableGenError::InvalidTable(format!(
+                "grammar '{}' rule LHS symbol {} (production {}) has table column {} outside the nonterminal range {:?}",
+                self.grammar.name, rule.lhs.0, rule.production_id.0, lhs, allowed,
+            )));
+        }
+        Ok(column)
+    }
+
     pub(super) fn generate_ts_rules(&self) -> crate::Result<Vec<TokenStream>> {
         // Syntax facts cannot be stored in shareable metadata slots: two
         // rules sharing fields/aliases may have different LHS or RHS length.
@@ -99,12 +109,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         self.grammar.name, symbol_id.0, rule.production_id.0
                     ))
                 })?;
-            let lhs = u16::try_from(lhs).map_err(|_| {
-                crate::TableGenError::InvalidTable(format!(
-                    "grammar '{}' rule LHS symbol {} (production {}) has table column {}, which exceeds the generated ABI symbol domain",
-                    self.grammar.name, symbol_id.0, rule.production_id.0, lhs
-                ))
-            })?;
+            let lhs = self.checked_lhs_column(rule, lhs)?;
             let rhs_len = self.checked_rhs_len(rule)?;
             ts_rules.push(quote! {
                 TSRule {
@@ -155,12 +160,14 @@ mod tests {
     #[test]
     fn test_production_id_map_keeps_rules_beyond_production_slot_count() {
         let mut grammar = Grammar::new("more_rules_than_slots".to_string());
-        let start = SymbolId(1);
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        // Symbol 1 is a terminal in this fixture. Use the actual nonterminal
+        // so both syntax rows and the shared-production map are valid.
+        let start = table.start_symbol;
         grammar.add_rule(rule(start, ProductionId(0)));
         grammar.add_rule(rule(start, ProductionId(1)));
         grammar.add_rule(rule(start, ProductionId(0)));
 
-        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
         let map = builder.generate_production_id_map();
         let values: Vec<u16> = map.iter().map(map_value).collect();
@@ -302,14 +309,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn abi_bounds_reject_terminal_and_outside_lhs_columns_in_both_tables() {
+        let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = Grammar::new("lhs_columns".into());
+        grammar.add_rule(rule(table.start_symbol, ProductionId(2)));
+        for column in [0, table.symbol_count] {
+            table.symbol_to_index.insert(table.start_symbol, column);
+            table
+                .nonterminal_to_index
+                .insert(table.start_symbol, column);
+            let builder = AbiLanguageBuilder::new(&grammar, &table);
+            for result in [
+                builder.generate_production_lhs_index(),
+                builder.generate_ts_rules(),
+            ] {
+                let Err(crate::TableGenError::InvalidTable(message)) = result else {
+                    panic!("invalid rule LHS column {column} must be refused")
+                };
+                assert!(
+                    message.contains("production 2")
+                        && message.contains(&format!("column {column}")),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn abi_bounds_production_lhs_column_cannot_wrap_to_zero() {
+        let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = Grammar::new("lhs_bounds".to_owned());
+        grammar.add_rule(rule(table.start_symbol, ProductionId(2)));
+        table.symbol_to_index.insert(table.start_symbol, 65_536);
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        let Err(crate::TableGenError::InvalidTable(message)) =
+            builder.generate_production_lhs_index()
+        else {
+            panic!("expected a structured LHS overflow error");
+        };
+        assert!(
+            message.contains("production 2") && message.contains("65536"),
+            "{message}"
+        );
+    }
+
     /// A grammar/table skew (rule LHS with no table column) must fail closed.
-    ///
     /// Codegen pairs a grammar with the table built from it, so every rule
-    /// LHS has a symbol-to-index column. When the pair is skewed, the old
-    /// `panic!` ("LHS symbol 9 not found in symbol_to_index for production
-    /// 0") aborted codegen; the fail-closed contract returns
-    /// [`crate::TableGenError::InvalidTable`] naming the LHS and production.
-    /// Part of the #879 panic-path sweep (Gate B6).
+    /// LHS has a symbol-to-index column. The error names the LHS and
+    /// production instead of aborting codegen (#879, Gate B6).
     #[test]
     fn test_production_lhs_index_skewed_pair_returns_structured_error() {
         let mut grammar = Grammar::new("skewed".to_string());

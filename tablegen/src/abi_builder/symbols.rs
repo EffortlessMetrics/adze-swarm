@@ -75,24 +75,25 @@ impl<'a> AbiLanguageBuilder<'a> {
             }
         }
 
-        (0..symbol_count)
-            .map(|index| {
-                let public_symbol =
-                    index_to_symbol[index].unwrap_or(SymbolId(index as u16)).0 as usize;
-                quote! { #public_symbol as u16 }
+        (0..=u16::MAX)
+            .zip(index_to_symbol)
+            .map(|(column, symbol)| {
+                let public_symbol = symbol.unwrap_or(SymbolId(column)).0;
+                quote! { #public_symbol }
             })
             .collect()
     }
     /// Generate primary state IDs
     pub(super) fn generate_primary_state_ids(&self) -> Vec<TokenStream> {
-        (0..self.parse_table.state_count)
+        (0..=u16::MAX)
+            .take(self.parse_table.state_count)
             .map(|i| {
-                quote! { #i as u16 }
+                quote! { #i }
             })
             .collect()
     }
     /// Generate variant to symbol ID mapping for Extract trait
-    pub(super) fn generate_variant_symbol_map(&self) -> TokenStream {
+    pub(super) fn generate_variant_symbol_map(&self) -> crate::Result<TokenStream> {
         // For now, just generate the complete symbol-to-index mapping
         // that the macro can use to fix enum variant extraction
         let mut symbol_entries = Vec::new();
@@ -110,7 +111,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Generate entries for the mapping
         for (index, symbol_id) in &index_to_symbol {
             let symbol_id_val = symbol_id.0 as u32;
-            let index_val = *index as u16;
+            let index_val = crate::abi_limits::checked_column(self.grammar, *symbol_id, *index)?;
 
             // Also include the symbol name for debugging
             let _symbol_name = if *symbol_id == self.parse_table.eof_symbol {
@@ -140,7 +141,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             }
         }
 
-        quote! {
+        Ok(quote! {
             // Complete symbol ID to parse table index mapping
             // This is used by the Extract trait to correctly identify symbols
             pub const SYMBOL_ID_TO_INDEX: &[(u32, u16)] = &[
@@ -166,6 +167,6 @@ impl<'a> AbiLanguageBuilder<'a> {
             pub fn get_symbol_id(symbol_index: u16) -> u16 {
                 SYMBOL_INDEX_TO_ID[symbol_index as usize]
             }
-        }
+        })
     }
 }

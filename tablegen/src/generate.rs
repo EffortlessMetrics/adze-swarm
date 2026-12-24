@@ -44,6 +44,8 @@ impl LanguageBuilder {
     ///   reverse mapping would identify a different symbol.
     /// - [`crate::TableGenError::InvalidTable`] when the alias row width or
     ///   a row start exceeds 65,535 cells.
+    /// - [`crate::TableGenError::InvalidTable`] when native table dimensions
+    ///   or symbol columns exceed the reader's representation.
     /// - [`crate::TableGenError::TableGeneration`] when a token, external or
     ///   rule name cannot be represented as a NUL-terminated C string.
     #[must_use = "generation result must be checked"]
@@ -80,6 +82,7 @@ impl LanguageBuilder {
             &self.parse_table,
             production_count,
         )?;
+        crate::abi_limits::check_native_indices(&self.grammar, &self.parse_table)?;
 
         // Build symbol names array
         let symbol_names = self.build_symbol_names()?;
@@ -155,13 +158,14 @@ impl LanguageBuilder {
 
         let mut names = Vec::with_capacity(self.parse_table.symbol_count);
 
-        for index in 0..self.parse_table.symbol_count {
+        for column in (0..=u16::MAX).take(self.parse_table.symbol_count) {
+            let index = usize::from(column);
             let symbol_id = self
                 .parse_table
                 .index_to_symbol
                 .get(index)
                 .copied()
-                .unwrap_or(SymbolId(index as u16));
+                .unwrap_or(SymbolId(column));
             let (name, kind) = self.symbol_name_for_index(index, symbol_id);
             names.push(Self::leak_c_string(kind, name)?);
         }
@@ -255,14 +259,16 @@ impl LanguageBuilder {
     }
 
     fn build_symbol_metadata(&self) -> Vec<crate::validation::TSSymbolMetadata> {
-        (0..self.parse_table.symbol_count)
-            .map(|index| {
+        (0..=u16::MAX)
+            .take(self.parse_table.symbol_count)
+            .map(|column| {
+                let index = usize::from(column);
                 let symbol_id = self
                     .parse_table
                     .index_to_symbol
                     .get(index)
                     .copied()
-                    .unwrap_or(SymbolId(index as u16));
+                    .unwrap_or(SymbolId(column));
                 self.symbol_metadata_for_index(index, symbol_id)
             })
             .collect()
