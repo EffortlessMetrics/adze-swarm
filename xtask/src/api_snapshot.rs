@@ -813,6 +813,12 @@ pub fn check_all(root: &Path) -> Result<()> {
     // A missing nightly or a workspace error may affect every profile.
     // Print shared diagnostics once and keep every distinct diff.
     let mut seen = std::collections::HashSet::new();
+    // The classification reads the checked-in baselines, so report it even
+    // when the pinned compiler is unavailable.
+    if let Err(error) = crate::api_facade::check(root) {
+        eprintln!("api-snapshot: classification: {error:#}");
+        failures.push("classification");
+    }
     for &profile in Profile::ALL {
         if let Err(error) = run(root, profile, None, true) {
             let message = format!("{error:#}");
@@ -824,9 +830,9 @@ pub fn check_all(root: &Path) -> Result<()> {
     }
     if !failures.is_empty() {
         bail!(
-            "API snapshot checks failed for {} of {} profiles: {}",
+            "API snapshot checks failed for {} of {} checks: {}",
             failures.len(),
-            Profile::ALL.len(),
+            Profile::ALL.len() + 1,
             failures.join(", ")
         );
     }

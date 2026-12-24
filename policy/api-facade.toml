@@ -1,0 +1,530 @@
+# Classification of the `adze` public facade for the 0.10.0 freeze (#871, #1072).
+#
+# Each entry covers its path and every item below it, unless a longer entry
+# covers that item. The crate root entry covers only root lines, so a new root
+# module or re-export fails the check until it is classified here.
+#
+# `class` records how the item is exposed today. `desired` records where it
+# should stand at the 0.10.0 freeze and is a reviewed proposal: an entry does
+# not change visibility, promote a support tier or make an item Stable.
+# `owner` is the issue that decides the move.
+#
+# Check with `cargo xtask api-snapshot --classification`.
+# See docs/status/api-snapshot/README.md#classify-the-facade.
+
+schema_version = 1
+krate = "adze"
+
+[[surface]]
+path = "adze"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Root module and the `adze_macro::*` grammar attribute re-export."
+
+[[surface]]
+path = "adze::Extract"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::ExtractDefault"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::WithLeaf"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::WithTryLeaf"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::Spanned"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::SpanError"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::SpanErrorReason"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::SymbolId"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Typed extraction contract and span types."
+
+[[surface]]
+path = "adze::errors"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Parse errors, diagnostics and the typed extraction depth limit."
+
+[[surface]]
+path = "adze::extract_budget"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Parse errors, diagnostics and the typed extraction depth limit."
+
+[[surface]]
+path = "adze::error_recovery"
+class = "intended"
+desired = "intended"
+owner = "#871"
+
+[[surface]]
+path = "adze::error_reporting"
+class = "intended"
+desired = "intended"
+owner = "#871"
+
+[[surface]]
+path = "adze::visitor"
+class = "intended"
+desired = "intended"
+owner = "#871"
+
+[[surface]]
+path = "adze::linecol"
+class = "intended"
+desired = "intended"
+owner = "#871"
+
+[[surface]]
+path = "adze::external_scanner"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "External scanner authoring and registration."
+
+[[surface]]
+path = "adze::scanners"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "External scanner authoring and registration."
+
+[[surface]]
+path = "adze::scanner_registry"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "External scanner authoring and registration."
+
+[[surface]]
+path = "adze::document"
+class = "experimental"
+desired = "intended"
+owner = "#859"
+note = "Experimental today. #871 names the document and node handles as the centre of the 0.10.0 facade once #859 settles its outcomes."
+
+[[surface]]
+path = "adze::query"
+class = "experimental"
+desired = "experimental"
+owner = "#871"
+note = "Reachable for experimentation. Keep behind an explicit scope and do not describe as Stable."
+
+[[surface]]
+path = "adze::decoder"
+class = "experimental"
+desired = "experimental"
+owner = "#871"
+note = "Reachable for experimentation. Keep behind an explicit scope and do not describe as Stable."
+
+[[surface]]
+path = "adze::grammar_json"
+class = "experimental"
+desired = "experimental"
+owner = "#871"
+note = "Reachable for experimentation. Keep behind an explicit scope and do not describe as Stable."
+
+[[surface]]
+path = "adze::serialization"
+class = "experimental"
+desired = "experimental"
+owner = "#871"
+note = "Only present with the `serialization` feature. #871 keeps it as an explicitly scoped API."
+
+[[surface]]
+path = "adze::glr_forest"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine prototype. Engine retirement and convergence belong to #897 and #858."
+
+[[surface]]
+path = "adze::glr_incremental"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine prototype. Engine retirement and convergence belong to #897 and #858."
+
+[[surface]]
+path = "adze::glr_query"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine prototype. Engine retirement and convergence belong to #897 and #858."
+
+[[surface]]
+path = "adze::pure_incremental"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine prototype. Engine retirement and convergence belong to #897 and #858."
+
+[[surface]]
+path = "adze::parser_v4"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine prototype. Engine retirement and convergence belong to #897 and #858."
+
+[[surface]]
+path = "adze::tree_bridge"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine prototype. Engine retirement and convergence belong to #897 and #858."
+
+[[surface]]
+path = "adze::Edit"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Root re-export of the experimental `glr_incremental` prototype."
+
+[[surface]]
+path = "adze::GLRToken"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Root re-export of the experimental `glr_incremental` prototype."
+
+[[surface]]
+path = "adze::IncrementalGLRParser"
+class = "experimental"
+desired = "not-public"
+owner = "#897"
+note = "Root re-export of the experimental `glr_incremental` prototype."
+
+[[surface]]
+path = "adze::simd_lexer"
+class = "experimental"
+desired = "not-public"
+owner = "#871"
+note = "Lexer experiment with no generated-code caller."
+
+[[surface]]
+path = "adze::simd_lexer_v2"
+class = "experimental"
+desired = "not-public"
+owner = "#871"
+note = "Lexer experiment with no generated-code caller."
+
+[[surface]]
+path = "adze::ffi"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "C-shaped ABI layouts that generated tables and scanners name."
+
+[[surface]]
+path = "adze::external_scanner_ffi"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "C-shaped ABI layouts that generated tables and scanners name."
+
+[[surface]]
+path = "adze::ts_format"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "C-shaped ABI layouts that generated tables and scanners name."
+
+[[surface]]
+path = "adze::TSSymbol"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "C-shaped ABI layouts that generated tables and scanners name."
+
+[[surface]]
+path = "adze::tree_sitter"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "Backend alias. Its target differs for each backend profile."
+
+[[surface]]
+path = "adze::ts_compat"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "Only present with the `ts-compat` feature. A scoped compatibility boundary and not the primary facade."
+
+[[surface]]
+path = "adze::adze_glr_core"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "Only present with the `ts-compat` feature. A scoped compatibility boundary and not the primary facade."
+
+[[surface]]
+path = "adze::adze_ir"
+class = "compat"
+desired = "compat"
+owner = "#871"
+note = "Only present with the `ts-compat` feature. A scoped compatibility boundary and not the primary facade."
+
+[[surface]]
+path = "adze::parser"
+class = "compat"
+desired = "not-public"
+owner = "#897"
+note = "Alias of the experimental `parser_v4` kept so existing source compiles."
+
+[[surface]]
+path = "adze::sealed"
+class = "compat"
+desired = "not-public"
+owner = "#871"
+note = "Deprecated marker module that stays until its announced pre-1.0 removal."
+
+[[surface]]
+path = "adze::__private"
+class = "macro-only"
+desired = "macro-only"
+owner = "#871"
+note = "Generated code names these paths across the crate boundary. They carry no user contract."
+
+[[surface]]
+path = "adze::generated_schema"
+class = "macro-only"
+desired = "macro-only"
+owner = "#871"
+note = "Generated code names these paths across the crate boundary. They carry no user contract."
+
+[[surface]]
+path = "adze::generated_identity"
+class = "macro-only"
+desired = "macro-only"
+owner = "#871"
+note = "Generated code names these paths across the crate boundary. They carry no user contract."
+
+[[surface]]
+path = "adze::pure_parser"
+class = "macro-only"
+desired = "macro-only"
+owner = "#897"
+note = "Generated language tables name these engine types. Hide them without breaking macro expansion."
+
+[[surface]]
+path = "adze::lex"
+class = "macro-only"
+desired = "macro-only"
+owner = "#897"
+note = "Generated language tables name these engine types. Hide them without breaking macro expansion."
+
+[[surface]]
+path = "adze::glr_parser"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::glr_lexer"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::glr_tree_bridge"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::glr_validation"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::lexer"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::glr_streaming_internal_lexer"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::glr_streaming_lex_contract"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::glr_streaming_runtime"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::node"
+class = "accidental"
+desired = "not-public"
+owner = "#901"
+note = "Tree storage internals that belong behind the node and document handles."
+
+[[surface]]
+path = "adze::subtree"
+class = "accidental"
+desired = "not-public"
+owner = "#901"
+note = "Tree storage internals that belong behind the node and document handles."
+
+[[surface]]
+path = "adze::tree_node_data"
+class = "accidental"
+desired = "not-public"
+owner = "#901"
+note = "Tree storage internals that belong behind the node and document handles."
+
+[[surface]]
+path = "adze::field_tree"
+class = "accidental"
+desired = "not-public"
+owner = "#901"
+note = "Tree storage internals that belong behind the node and document handles."
+
+[[surface]]
+path = "adze::arena_allocator"
+class = "accidental"
+desired = "not-public"
+owner = "#901"
+note = "Tree storage internals that belong behind the node and document handles."
+
+[[surface]]
+path = "adze::pool"
+class = "accidental"
+desired = "not-public"
+owner = "#901"
+note = "Tree storage internals that belong behind the node and document handles."
+
+[[surface]]
+path = "adze::stack_pool"
+class = "accidental"
+desired = "not-public"
+owner = "#901"
+note = "Tree storage internals that belong behind the node and document handles."
+
+[[surface]]
+path = "adze::optimizations"
+class = "accidental"
+desired = "not-public"
+owner = "#871"
+note = "Implementation plumbing that became reachable through the crate split."
+
+[[surface]]
+path = "adze::concurrency_caps"
+class = "accidental"
+desired = "not-public"
+owner = "#871"
+note = "Implementation plumbing that became reachable through the crate split."
+
+[[surface]]
+path = "adze::ParserBackend"
+class = "accidental"
+desired = "intended"
+owner = "#871"
+note = "Profile selection API. #871 keeps the intentionally public part in the facade, and that part still needs to be chosen."
+
+[[surface]]
+path = "adze::ParserFeatureProfile"
+class = "accidental"
+desired = "intended"
+owner = "#871"
+note = "Profile selection API. #871 keeps the intentionally public part in the facade, and that part still needs to be chosen."
+
+[[surface]]
+path = "adze::current_backend_for"
+class = "accidental"
+desired = "intended"
+owner = "#871"
+note = "Profile selection API. #871 keeps the intentionally public part in the facade, and that part still needs to be chosen."
+
+[[surface]]
+path = "adze::parser_feature_profile_for_runtime"
+class = "accidental"
+desired = "intended"
+owner = "#871"
+note = "Profile selection API. #871 keeps the intentionally public part in the facade, and that part still needs to be chosen."
+
+[[surface]]
+path = "adze::parser_selection"
+class = "accidental"
+desired = "not-public"
+owner = "#871"
+note = "Governance reporting and the glob re-export of `adze-bdd-governance-core`."
+
+[[surface]]
+path = "adze::bdd_progress_report_for_current_profile"
+class = "accidental"
+desired = "not-public"
+owner = "#871"
+note = "Governance reporting and the glob re-export of `adze-bdd-governance-core`."
+
+[[surface]]
+path = "adze::bdd_status_line_for_current_profile"
+class = "accidental"
+desired = "not-public"
+owner = "#871"
+note = "Governance reporting and the glob re-export of `adze-bdd-governance-core`."
+
+[[surface]]
+path = "adze::runtime_governance_snapshot"
+class = "accidental"
+desired = "not-public"
+owner = "#871"
+note = "Governance reporting and the glob re-export of `adze-bdd-governance-core`."

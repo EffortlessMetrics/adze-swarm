@@ -98,10 +98,12 @@ cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
 cargo check --locked -p adze --lib --no-default-features
 ```
 
-The first command runs rustdoc separately for each profile. It prints the item count
-for each match and continues after a difference or an extraction error.
-The command exits unsuccessfully if any profile fails. Review the listed
-profiles and the individual errors above the summary.
+The first command starts with the [facade classification](#classify-the-facade)
+of the checked-in files. It then runs rustdoc separately for each profile,
+prints the item count for each match and continues after a difference or
+an extraction error. The command exits unsuccessfully if the classification
+or any profile fails. Review the listed checks and the individual errors
+above the summary.
 
 The second command compiles the compatibility module used when the
 runtime has no backend features. Checking the library alone matters
@@ -171,6 +173,43 @@ These files cover the documented runtime API. The
 [package inventory](../API_SURFACE_0.10.0.md) has a separate source and
 scope. The [stability matrix](../API_STABILITY.md) and
 [support tiers](../SUPPORT_TIERS.md) still govern the corresponding claims.
+
+## Classify the facade
+
+[`policy/api-facade.toml`](../../../policy/api-facade.toml) gives every line
+of the six files a class, a desired 0.10.0 disposition and an owning issue.
+The check reads the checked-in files and needs no nightly compiler.
+
+```bash
+cargo xtask api-snapshot --classification
+cargo test --locked -p xtask --test api_facade
+```
+
+The command prints the line count of each class for each profile. It fails
+for a public path with no entry and for an entry that decides no line in
+any profile. An entry covers its path and everything below it unless a
+longer entry covers the item. The entry for the crate root covers root
+lines alone, so a new root module or re-export needs its own entry in the
+same change that adds it to a snapshot.
+
+| `class` | Exposure today | Allowed `desired` |
+| --- | --- | --- |
+| `intended` | A published entry point that users are expected to name | `intended` |
+| `experimental` | Deliberately reachable experimentation | `intended`, `experimental`, `not-public` |
+| `compat` | Kept so existing source and C-shaped layouts keep working | `compat`, `not-public` |
+| `macro-only` | Public because generated code names it across the crate boundary | `macro-only` |
+| `accidental` | Reachable with no user contract and no expected caller | `intended`, `experimental`, `macro-only`, `not-public` |
+
+`desired` records a reviewed proposal for the [0.10.0 facade](https://github.com/EffortlessMetrics/adze-swarm/issues/871).
+An entry changes no visibility, promotes no support tier and makes no
+item Stable. The owning issue decides each move. Entries with a class
+other than `intended` carry a note with the reason.
+
+The manifest separates `macro-only` from `accidental`. The
+[package inventory](../API_SURFACE_0.10.0.md#31-class-definitions-applied-identically-to-every-package)
+counted both as accidental, and it counted names once where these files
+count every member line. The two sets of counts are therefore not comparable.
+Hidden items stay outside the snapshots and outside this manifest.
 
 ## Historical `tree-sitter-standard` baseline
 
