@@ -199,6 +199,15 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 | `tree_sitter` (external crate) | Deprecated | `tree-sitter-standard` | — |
 | `tree_sitter_c2rust` | Deprecated | `tree-sitter-c2rust` | — |
 
+> **Node path for handwritten `Extract` in 0.10.0 (#871)**
+> In the pure-Rust profiles the crate root re-exports `ParsedNode` and
+> `ParsedNodeBuilder`. Import them as `adze::{ParsedNode, ParsedNodeBuilder}`
+> when implementing `Extract` or a visitor by hand. The
+> `pure_parser::ParsedNode` and `tree_sitter::Node` paths name the same type
+> and existing code needs no change. The backend profiles keep
+> `adze::tree_sitter::Node`. This adds a path. It changes no stability level
+> or support tier.
+
 > **Per-profile inventory (#871/#1072):** `runtime/tests/api_profile_inventory.rs`
 > is the checked downstream inventory for separately run profiles. `ts-compat`
 > declares `pure-rust` because `ts_compat` is built over the document/`parser_v4`

@@ -911,6 +911,8 @@
     "reexport adze::Edit -> glr_incremental::Edit",
     "reexport adze::GLRToken -> glr_incremental::GLRToken",
     "reexport adze::IncrementalGLRParser -> glr_incremental::IncrementalGLRParser",
+    "reexport adze::ParsedNode -> pure_parser::ParsedNode",
+    "reexport adze::ParsedNodeBuilder -> pure_parser::ParsedNodeBuilder",
     "reexport adze::ParserBackend -> parser_selection::ParserBackend",
     "reexport adze::ParserFeatureProfile -> parser_selection::ParserFeatureProfile",
     "reexport adze::TSSymbol -> ffi::TSSymbol",

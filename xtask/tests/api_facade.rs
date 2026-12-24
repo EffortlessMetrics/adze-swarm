@@ -450,11 +450,26 @@ fn checked_in_exceptions_are_each_load_bearing() {
             removed.names
         );
     }
-    // The open Extract trait names the engine node type in the pure-Rust profiles.
+    // The open Extract trait takes a node with a facade path, so it needs
+    // no exception.
+    assert!(
+        !manifest
+            .signature_exception
+            .iter()
+            .any(|e| e.item.starts_with("adze::Extract"))
+    );
+    let class = |path: &str| manifest.classify(path).unwrap().class;
+    assert_eq!(class("adze::ParsedNode"), Class::Intended);
+    assert_eq!(
+        class("adze::pure_parser::types::ParsedNode::kind"),
+        Class::Intended
+    );
+    assert_eq!(class("adze::pure_parser::Parser"), Class::MacroOnly);
+    // Without the definition rule, Extract names an engine type again.
     let mut without = manifest.clone();
     without
-        .signature_exception
-        .retain(|e| e.item != "adze::Extract");
+        .surface
+        .retain(|e| e.path != "adze::pure_parser::types::ParsedNode");
     let report = classify_snapshots(&without, &snapshots).unwrap();
     let leak = "adze::Extract::extract -> adze::pure_parser::types::ParsedNode (macro-only)";
     let profiles: Vec<_> = report.leaks[leak].iter().map(String::as_str).collect();

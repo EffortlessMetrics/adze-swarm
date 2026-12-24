@@ -169,6 +169,11 @@ Within each profile, all re-export lines stayed the same. The changes fall into 
   `RecursionLimit { depth, limit }` variant to the non-exhaustive
   `ParseErrorReason`.
 
+The four pure-Rust profiles later gained two root re-export lines each,
+`adze::ParsedNode` and `adze::ParsedNodeBuilder`. They give handwritten
+`Extract` implementations a [node path outside `pure_parser`](../API_STABILITY.md#feature-gated-re-exports).
+The two backend profiles stayed at 1,254 lines.
+
 These files cover the documented runtime API. The
 [package inventory](../API_SURFACE_0.10.0.md) has a separate source and
 scope. The [stability matrix](../API_STABILITY.md) and
@@ -211,8 +216,7 @@ type too. The check reads the crate-local definition paths in each
 intended line. It fails for a named type of another class unless a
 `[[signature_exception]]` entry covers the pair with an owning issue and
 a note. An exception that excuses nothing also fails. The current entries
-record existing cases, such as the open `Extract` trait taking the
-`pure_parser` node type. Types from other crates and re-export targets
+record existing cases, such as error reporting taking the GLR engine type. Types from other crates and re-export targets
 stay outside this check.
 
 The manifest separates `macro-only` from `accidental`. The

@@ -529,28 +529,38 @@ desired = "not-public"
 owner = "#871"
 note = "Governance reporting and the glob re-export of `adze-bdd-governance-core`."
 
+[[surface]]
+path = "adze::ParsedNode"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Facade path of the node that `Extract` and the visitors receive in the pure-Rust profiles."
+
+[[surface]]
+path = "adze::ParsedNodeBuilder"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Builds a node for tests of handwritten `Extract` implementations."
+
+[[surface]]
+path = "adze::pure_parser::types::ParsedNode"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Definition behind `adze::ParsedNode`. The `pure_parser` path to it stays macro-only."
+
+[[surface]]
+path = "adze::pure_parser::types::ParsedNodeBuilder"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Definition behind `adze::ParsedNodeBuilder`."
+
 # An intended item must not name a type outside the intended facade in its
 # signature, because a user who names the item then has to name that type.
 # Each entry below records one such case that exists today. The check fails
 # for a new case and for an entry that no longer excuses anything.
-
-[[signature_exception]]
-item = "adze::Extract"
-names = "adze::pure_parser::types::ParsedNode"
-owner = "#871"
-note = "The open `Extract` trait takes this node type, so a handwritten implementation has to name it. Give it a facade path before `pure_parser` is hidden."
-
-[[signature_exception]]
-item = "adze::visitor"
-names = "adze::pure_parser::types::ParsedNode"
-owner = "#871"
-note = "Visitors and walkers traverse the engine node type. They need the same facade node path as `Extract`."
-
-[[signature_exception]]
-item = "adze::errors::collect_parsing_errors"
-names = "adze::pure_parser::types::ParsedNode"
-owner = "#871"
-note = "Walks the engine node type to collect errors."
 
 [[signature_exception]]
 item = "adze::errors::ParseErrorReason::InvalidLanguageIdentity"
@@ -581,3 +591,21 @@ item = "adze::error_reporting"
 names = "adze::subtree::Subtree"
 owner = "#901"
 note = "`ErrorReportingExt::parse_with_errors` returns the storage subtree."
+
+[[signature_exception]]
+item = "adze::pure_parser::types"
+names = "adze::pure_parser::Point"
+owner = "#871"
+note = "Node positions use the engine point type. `adze::tree_sitter::Point` names it today, and it has no facade path of its own."
+
+[[signature_exception]]
+item = "adze::pure_parser::types"
+names = "adze::pure_parser::TSSymbol"
+owner = "#871"
+note = "Node symbols use the engine's symbol alias. Settle it together with `SymbolId`."
+
+[[signature_exception]]
+item = "adze::pure_parser::types::ParsedNode::walk"
+names = "adze::pure_parser::ChildWalker"
+owner = "#871"
+note = "The child cursor is returned by value and has no facade path."
