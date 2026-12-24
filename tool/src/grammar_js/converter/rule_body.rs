@@ -95,13 +95,12 @@ impl GrammarJsConverter {
         let &symbol_id = self.symbol_names.get(name).ok_or_else(|| {
             anyhow::anyhow!("Symbol '{name}' referenced but not found in grammar rules")
         })?;
-        self.add_rule(
-            grammar,
-            lhs,
-            vec![Symbol::NonTerminal(symbol_id)],
-            None,
-            None,
-        );
+        let symbol = if self.grammar_js.is_external(name) {
+            Symbol::External(symbol_id)
+        } else {
+            Symbol::NonTerminal(symbol_id)
+        };
+        self.add_rule(grammar, lhs, vec![symbol], None, None);
         Ok(())
     }
 

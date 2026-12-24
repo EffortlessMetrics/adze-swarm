@@ -320,6 +320,47 @@ fn test_external_declarations_stay_distinct_from_same_spelling_literals() {
 }
 
 #[test]
+fn test_json_scanner_ordinals_include_literal_and_pattern_rows() {
+    let source = json!({"name":"external", "externals":[
+        {"type":"SYMBOL","name":"begin"},
+        {"type":"STRING","value":"::"},
+        {"type":"STRING","value":"\n"},
+        {"type":"PATTERN","value":"[a-z]+"},
+        {"name":"end"}
+    ], "rules":{"root":{"type":"SEQ","members":[
+        {"type":"SYMBOL","name":"begin"},
+        {"type":"STRING","value":"::"},
+        {"type":"SYMBOL","name":"end"}
+    ]}}});
+    let parsed = from_json(&source).expect("all scanner rows are present");
+    let names = ["begin", "::", "\n", "[a-z]+", "end"];
+    assert_eq!(parsed.externals.len(), names.len());
+    for (index, external) in parsed.externals.iter().enumerate() {
+        assert_eq!(external.name, names[index]);
+        assert_eq!(external.symbol, format!("external_{index}"));
+    }
+    let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+    assert_eq!(grammar.externals.len(), names.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for (external, name) in grammar.externals.iter().zip(names) {
+        assert_eq!(external.name, name);
+        assert!(seen.insert(external.symbol_id));
+        assert!(!grammar.tokens.contains_key(&external.symbol_id));
+        assert!(!grammar.rules.contains_key(&external.symbol_id));
+    }
+    let rule = &grammar.rules[&grammar.explicit_start_symbol().unwrap()][0];
+    assert!(
+        matches!(&rule.rhs[..],
+            [Symbol::External(first), Symbol::Terminal(middle), Symbol::External(last)]
+            if *first == grammar.externals[0].symbol_id && !seen.contains(middle)
+                && *last == grammar.externals[4].symbol_id
+        ),
+        "{:?}",
+        rule.rhs
+    );
+}
+
+#[test]
 fn test_malformed_external_declarations_cannot_disappear_or_change_ordinal() {
     let mut source = json!({"name":"external","rules":{"root":{"type":"STRING","value":"x"}}});
     for bad in [
@@ -328,6 +369,13 @@ fn test_malformed_external_declarations_cannot_disappear_or_change_ordinal() {
         json!({}),
         json!({"name":""}),
         json!({"name":7}),
+        json!({"type":"SYMBOL","value":"x"}),
+        json!({"type":"STRING","value":""}),
+        json!({"type":"STRING","value":false}),
+        json!({"type":"PATTERN","value":null}),
+        json!({"type":"UNKNOWN","value":"scanner"}),
+        json!({"type":17,"name":"scanner"}),
+        json!({"type":"STRING","name":"scanner","value":"x"}),
         json!({"type":"PATTERN","name":"scanner","value":"a+"}),
     ] {
         source["externals"] = json!([{"name":"first"}, bad, {"name":"third"}]);
@@ -802,6 +850,8 @@ fn test_external_reference_uses_the_declared_identifier_spelling() {
             );
             let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
             assert_eq!(grammar.externals[0].name, name);
+            let rule = &grammar.rules[&grammar.explicit_start_symbol().unwrap()][0];
+            assert_eq!(rule.rhs, [Symbol::External(grammar.externals[0].symbol_id)]);
         }
     }
 }

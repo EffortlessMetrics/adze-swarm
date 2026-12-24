@@ -214,16 +214,6 @@ impl GrammarJsConverter {
             }
         }
 
-        // Handle externals
-        for external in &self.grammar_js.externals {
-            if let Some(&symbol_id) = self.symbol_names.get(&external.name) {
-                grammar.externals.push(ExternalToken {
-                    name: external.name.clone(),
-                    symbol_id,
-                });
-            }
-        }
-
         // Handle conflicts
         for conflict_set in &self.grammar_js.conflicts {
             let mut symbols = Vec::new();
@@ -450,6 +440,10 @@ impl GrammarJsConverter {
             );
             let symbol_id = self.alloc_symbol_id();
             self.symbol_names.insert(external_name.clone(), symbol_id);
+            grammar.externals.push(ExternalToken {
+                name: external_name.clone(),
+                symbol_id,
+            });
         }
 
         Ok(())
@@ -527,7 +521,9 @@ impl GrammarJsConverter {
         eprintln!("Debug: Checking for symbols without rules...");
         #[cfg(debug_assertions)]
         for (name, &symbol_id) in &self.symbol_names {
-            if !grammar.rules.contains_key(&symbol_id) || grammar.rules[&symbol_id].is_empty() {
+            if !self.grammar_js.is_external(name)
+                && grammar.rules.get(&symbol_id).is_none_or(Vec::is_empty)
+            {
                 eprintln!(
                     "  WARNING: Symbol '{}' (SymbolId({})) has no rules!",
                     name, symbol_id.0
@@ -654,7 +650,9 @@ impl GrammarJsConverter {
                 let &id = self.symbol_names.get(name).with_context(|| {
                     format!("Symbol '{name}' referenced but not found in grammar rules")
                 })?;
-                if let Some(token_id) = self.token_for_wrapped_rule(grammar, id, name)? {
+                if self.grammar_js.is_external(name) {
+                    Ok(Symbol::External(id))
+                } else if let Some(token_id) = self.token_for_wrapped_rule(grammar, id, name)? {
                     Ok(Symbol::Terminal(token_id))
                 } else {
                     Ok(Symbol::NonTerminal(id))

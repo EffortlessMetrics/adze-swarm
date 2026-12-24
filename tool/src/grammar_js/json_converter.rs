@@ -10,9 +10,11 @@ use serde_json::Value;
 
 /// Convert Tree-sitter JSON format to GrammarJs.
 ///
-/// Declare each external as an object with a nonempty `name` and optional
-/// `"type": "SYMBOL"`. Ordinals follow the array order. A malformed row
-/// returns its index so the caller can fix it without shifting the others.
+/// A SYMBOL (including legacy untyped declarations) carries a `name`.
+/// STRING and PATTERN externals carry the scanner's spelling in `value`.
+/// Keep each spelling verbatim, including literal whitespace. These rows
+/// describe scanner ordinals, so they do not synthesize lexer rules.
+/// A malformed row returns its index without shifting subsequent ordinals.
 pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     let obj = value
         .as_object()
@@ -77,16 +79,31 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     if let Some(externals) = obj.get("externals") {
         let rows = externals
             .as_array()
-            .context("externals must be an array of named symbols")?;
+            .context("externals must be an array of scanner declarations")?;
         for (i, external) in rows.iter().enumerate() {
-            let name = external
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|name| !name.trim().is_empty())
-                .filter(|_| external.get("type").is_none_or(|kind| kind == "SYMBOL"))
-                .with_context(|| {
-                    format!("externals[{i}] must be a SYMBOL object with a nonempty name")
-                })?;
+            let name = match external.get("type") {
+                kind if kind.is_none_or(|kind| kind == "SYMBOL")
+                    && external.get("value").is_none() =>
+                {
+                    external
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                }
+                Some(kind)
+                    if (kind == "STRING" || kind == "PATTERN")
+                        && external.get("name").is_none() =>
+                {
+                    external
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                }
+                _ => None,
+            }
+            .with_context(|| {
+                format!("externals[{i}] requires a nonempty SYMBOL name or STRING/PATTERN value")
+            })?;
             grammar_js.externals.push(ExternalToken {
                 name: name.to_string(),
                 symbol: format!("external_{i}"),
