@@ -207,6 +207,60 @@ mod grammar {{
 }
 
 #[test]
+fn nested_delimiters_cannot_blame_an_unrelated_literal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("nested.rs");
+    for depth in [2, 3, 4, 8] {
+        let mut inner = format!(r#"#[adze::leaf(pattern = r"{BAD}")] ()"#);
+        for _ in 1..depth {
+            inner = format!(r#"#[adze::leaf(text=",")] #[adze::delimited({inner})] Vec<()>"#);
+        }
+        let delimiter = format!("   #[adze::delimited({inner})]");
+        let column = delimiter.find("r\"").unwrap() + 1;
+        for suffix in [
+            String::new(),
+            format!(r#"#[adze::leaf(text="{BAD}")] suffix: ()"#),
+        ] {
+            fs::write(
+                &root,
+                format!(
+                    r##"#[adze::grammar("items")]
+mod grammar {{
+ #[adze::language]
+ struct List {{
+   #[adze::leaf(pattern = r"\d+")]
+{delimiter}
+   items: Vec<String>,
+   {suffix}
+ }}
+}}"##
+                ),
+            )?;
+            let error = build_parser_for_crate(&root, options(dir.path(), true)).unwrap_err();
+            let cause = format!("{error:#}");
+            assert!(
+                cause.contains(BAD) && cause.contains("unsupported lexical pattern"),
+                "{cause}"
+            );
+            assert!(!cause.contains("field `suffix`"), "{cause}");
+            if suffix.is_empty() {
+                assert!(
+                    cause.contains(&format!("nested.rs:6:{column}:"))
+                        && cause.contains("field `items`"),
+                    "{cause}"
+                );
+            } else {
+                assert!(
+                    !cause.contains("field `items`"),
+                    "ambiguous literal: {cause}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_spelling_of_a_rejected_value_cannot_point_to_another_variant() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("syntax.rs");

@@ -59,6 +59,13 @@ fn leaf_parameters(
         .transpose()
 }
 
+fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
+    attrs
+        .iter()
+        .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
+        .and_then(|attr| attr.parse_args_with(FieldThenParams::parse).ok())
+}
+
 fn gen_field(
     path: String,
     leaf_type: Type,
@@ -215,12 +222,7 @@ fn gen_field(
             lexical,
         )?;
 
-        let delimited_attr = leaf_attrs
-            .iter()
-            .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited));
-
-        let delimited_params =
-            delimited_attr.and_then(|a| a.parse_args_with(FieldThenParams::parse).ok());
+        let delimited_params = delimiter_field(&leaf_attrs);
 
         // A named delimiter is a real grammar child. Promoting it would
         // require a corresponding unfielded child grant on the source owner.
@@ -968,28 +970,27 @@ pub(crate) fn pattern_location<'a>(
 ) -> Option<ToolError> {
     let (_, items) = module.content.as_ref()?;
     let mut site = None;
-    let mut visit =
-        |declaration, attrs: &[Attribute], fields: &'a Fields, owner: std::fmt::Arguments<'_>| {
-            for attrs in
-                std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
+    let mut visit = |declaration,
+                     attrs: &[Attribute],
+                     fields: &'a Fields,
+                     owner: std::fmt::Arguments<'_>| {
+        for attrs in std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
+        {
+            // A delimiter can itself be a delimited vector. Include
+            // every nested leaf before deciding whether a match is unique.
+            let delimiters =
+                std::iter::successors(delimiter_field(attrs), |d| delimiter_field(&d.field.attrs));
+            for span in matching_literals(attrs, pattern)
+                .chain(delimiters.flat_map(|d| matching_literals(&d.field.attrs, pattern)))
             {
-                let delimiter = attrs
-                    .iter()
-                    .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
-                    .and_then(|attr| attr.parse_args_with(FieldThenParams::parse).ok());
-                for span in matching_literals(attrs, pattern).chain(
-                    delimiter
-                        .iter()
-                        .flat_map(|d| matching_literals(&d.field.attrs, pattern)),
-                ) {
-                    if site.is_some() {
-                        return None;
-                    }
-                    site = Some((span, declaration, fields, owner.to_string()));
+                if site.is_some() {
+                    return None;
                 }
+                site = Some((span, declaration, fields, owner.to_string()));
             }
-            Some(())
-        };
+        }
+        Some(())
+    };
     for item in items {
         match item {
             Item::Struct(s) => visit(s.span(), &s.attrs, &s.fields, format_args!("`{}`", s.ident))?,
