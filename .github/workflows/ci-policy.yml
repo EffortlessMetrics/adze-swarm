@@ -163,6 +163,33 @@ jobs:
             echo '```';
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Compare pinned spec-system and native ledgers (advisory)
+        id: spec_review
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          directory=$(mktemp -d "$RUNNER_TEMP/adze-spec-review-XXXXXXXX")
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+          python3 -B scripts/review_spec_system.py --out "$directory"
+      - name: Upload advisory source comparison
+        if: ${{ always() && steps.spec_review.outputs.directory != '' }}
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: spec-system-review
+          path: ${{ steps.spec_review.outputs.directory }}
+          if-no-files-found: error
+      - name: Summarize advisory source comparison
+        if: always()
+        env:
+          REVIEW: ${{ steps.spec_review.outputs.directory }}
+        run: |
+          if [[ -n "$REVIEW" && -s "$REVIEW/review.md" ]]; then
+            cat "$REVIEW/review.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Spec-system comparison unavailable. Inspect the advisory step log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   glr-invariants:
     name: GLR Invariants
     needs: source-of-truth

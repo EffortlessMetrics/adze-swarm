@@ -24,7 +24,7 @@ See `adze-rollout-status.md` for status of each item.
 | `pr-plan.yml` | Reusable; computes LEM/band/docs_only from `xtask ci-plan` | Active reusable/dispatch only; no direct PR trigger |
 | `pr-gate.yml` | Optional plan + selected docs-only workspace formatting → `PR Planning Result`, with `ci-actuals` | Active on `merge_group`/dispatch only (#1027); supported core qualification runs once in the required routed workflow |
 | `ci.yml` | Legacy public full-CI support lane; schedule/dispatch in swarm | Active scheduled/manual; already had no PR trigger at #1027 base |
-| `ci-policy.yml` | CI lane whitelist advisory lint | Active on push to `main`/dispatch only (#1027); no PR trigger |
+| `ci-policy.yml` | Lane whitelist, production panic ceiling, native ledger and active-goal checks, advisory pinned spec-system comparison, GLR invariants | Push to `main` and manual dispatch only (#1027). Download `spec-system-review` from Source of Truth for #919. |
 | `ripr.yml` | ripr advisory with workspace MSRV install and stub fallback | Dispatch only (#1027); no PR trigger |
 | `pure-rust-ci.yml` | Matrix-setup: ubuntu/stable on code-path PRs; full matrix on labels/dispatch | Dispatch only (#1027); no PR trigger |
 | `ts-bridge-smoke.yml` | Path-routed bridge smoke; Linux by default, full OS matrix on labels/dispatch | Active on push to `main` (path-routed)/dispatch only (#1027); no PR trigger |

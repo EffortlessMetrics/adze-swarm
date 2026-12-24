@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.919.advisory-graph.v1"
+generation = 1
+source_issue = "issue:919"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Record the clean working-tree graph, including the concurrent query and diagnostic slices for the canonical parse product. Compare native and pinned source inventories in the existing advisory policy job."
+non_goals = ["No changes to parser behavior, required checks, ceilings, support tiers, compiler profile, evidence promotion or release authority. Leave retirement of the legacy checks to a separate parity decision."]
+return_conditions = ["Replay clean, disagreement, unavailable tool and stale-output cases when the pin, report format, source view or CI job changes."]
+owned_seams = [
+    ".github/workflows/ci-policy.yml",
+    "scripts/review_spec_system.py",
+    "scripts/test_review_spec_system.py",
+    "docs/reference/GOVERNANCE_PARITY_0.10.0.md",
+    "docs/ci/inventory.md",
+]
+shared_seams = ["docs/reference/SPEC_SYSTEM.md", "policy/ci-lane-whitelist.toml"]
+forbidden_seams = ["runtime", "tool", "tablegen", ".adze/goals", "policy/no-panic-production-ceiling.toml", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

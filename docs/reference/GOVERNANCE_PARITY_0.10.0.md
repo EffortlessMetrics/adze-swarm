@@ -8,6 +8,46 @@ Linked issues: #853, #915, #916, #917, #918, #919, #920, #1029
 Linked source-of-truth system: [SPEC_SYSTEM.md](SPEC_SYSTEM.md)
 Linked operating model: [adze-swarm-operating-model.md](adze-swarm-operating-model.md)
 
+## Current comparison and retirement criteria
+
+The numbered sections below record the December 14 audit at its stated
+source. The support inventory, requirement compiler and CI wiring have since
+changed. Use a [fresh advisory comparison](SPEC_SYSTEM.md#review-the-advisory-comparison)
+for the commit under review. On the December 24 source containing the
+#919 collector, the native ledger has 128 records and 717 distinct directed
+link pairs. Excluding 39 goal records leaves 89 current artifacts. The
+pinned tool reads 227 named links across 225 pairs and 22 support rows.
+There are 492 native-only pairs and no pinned-only pairs on this input.
+The machine report enumerates those differences. Counts can change.
+
+The one-link-per-kind projection retains the first eligible link. Additional
+links, original lifecycle terms, milestones and `source_of_truth_for` stay
+with the native ledger. The ledger checker also enforces native file and
+header rules. The requirement graph adds generation, evidence-state and
+seam validation. Its worklist can include unimplemented requirements on a
+clean scan. The active-goal check has no equivalent in the new graph.
+
+For a future change to blocking enforcement under #919, require all of the
+following before moving each structural check.
+
+- Compare clean main and an independent manual run at identified revisions.
+  Require complete inventories, matching audit and worklist counts, the
+  expected pin, the same graph snapshot across outputs and no unexplained
+  differences. Include concurrent slices for one requirement.
+- Rehearse at least one invalid input per promoted rule. Retain its named
+  repair, nonzero exit, and the successful replay after correction. Cover a
+  missing tool and partial reports separately. A missing receipt cannot
+  establish parity.
+- Keep lifecycle, claim completeness, support proof and freshness judgments
+  advisory. Promote only deterministic schema, identity, link, generation,
+  reference, claim-transition and ownership checks with passing controls.
+- Retain each uncovered native rule or move it explicitly to another
+  tested checker. Verify the hosted upload before retiring any owner.
+  #920 removes the active-goal check and its live manifest together without
+  imposing a single-issue rule on the new graph.
+
+The advisory comparison has no authority to retire an existing check.
+
 ## Claim boundary
 
 This document records structural facts, file/line evidence and local command

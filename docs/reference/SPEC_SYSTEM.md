@@ -119,24 +119,26 @@ checkout's `[workspace.package] version` is `0.2.0` and the built binary reports
 crates.io release the script could install by version.
 
 The local entry point requires Bash, Git, Python 3.11+ and the Rust toolchain in
-`rust-toolchain.toml`. Run from the repository root. There is no CI job for this
-profile yet: no workflow or `just` recipe invokes `scripts/spec-system.sh`, and
-#919 owns wiring it and publishing its artifacts.
+`rust-toolchain.toml`. Run from the repository root. The Source of Truth
+job in CI Policy runs the [advisory comparison](#review-the-advisory-comparison)
+on pushes to main and on manual dispatch. It uses this same source pin.
 
 ```bash
 python3 scripts/test_spec_system_ledger.py
 scripts/spec-system.sh
 scripts/spec-system.sh explain ADZE-SPEC-0011
 python3 scripts/test_spec_graph.py
+python3 -B scripts/test_review_spec_system.py
+python3 -B scripts/review_spec_system.py
 cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
 cargo run -q --locked -p xtask -- check-active-goal --mode blocking
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking
 ```
 
-Those three `xtask` checks are separate controls, not steps inside
-`scripts/spec-system.sh`. At this readback `check-doc-artifacts` and
-`check-active-goal` run only in the push-to-main/dispatch `Source of Truth` job
-in `.github/workflows/ci-policy.yml`, and `check-spec-system` is local-only.
+The native controls run independently of `scripts/spec-system.sh`.
+The job retains the existing blocking `check-doc-artifacts` and
+`check-active-goal` commands. The additional `check-spec-system` command
+remains a local check.
 
 The script fetches the fixed revision into `target/cargo-allow/` and builds
 the binary with `cargo build --locked -p cargo-allow --bin cargo-allow`.
@@ -203,6 +205,37 @@ A failure in either inventory makes the full check fail even if the other
 report is complete. If bootstrap fails, check the command status and logs
 before reading output. The graph does not execute runtime proof commands.
 
+### Review the advisory comparison
+
+Run `python3 -B scripts/review_spec_system.py` in a clean checkout, or
+download the **spec-system-review** artifact from the Source of Truth job.
+The local command prints a fresh directory under `target/`. Use `--out`
+with an existing empty directory to choose its location. Run one writer
+per checkout because the wrapper also refreshes `target/cargo-allow/`.
+
+1. Read `review.md` for the commit, tree, pin, observed tool version and
+   both exit codes. `observed` requires clean source, a complete comparison
+   and no outstanding checker findings. The doctor must report a ready
+   spec-system profile at this checkout. Both graph files must match a fresh
+   inspection with the same pinned adapter, including the documents,
+   diagnostics and individual work items. Outstanding product work is allowed.
+2. For `review`, read `review-worklist.json`, `native.log` and
+   `spec-system.log`. The collector reruns the native ledger command
+   independently, even when the legacy workflow steps already ran.
+   The local command returns nonzero when the comparison needs attention.
+   CI continues past this advisory result and attempts the upload on failure.
+3. Inspect `review.json` for every goal ID excluded from the current view
+   and each directed link pair unique to either inventory. Several named
+   relationship fields can connect the same two artifacts.
+4. Inspect `doctor.txt`, the Markdown audit, both JSON reports and their
+   two worklists for the original findings. Only fresh outputs are copied.
+   A bootstrap failure can leave some or all six unavailable. The collector
+   names the missing reports and preserves the command logs. A terminated
+   runner or absent upload leaves qualification outstanding.
+
+Review the [parity criteria](GOVERNANCE_PARITY_0.10.0.md#current-comparison-and-retirement-criteria)
+before changing either gate. No artifact here runs product proof.
+
 ### Registering an artifact
 
 1. Update the native `policy/doc-artifacts.toml` registry and its lossless
@@ -217,10 +250,10 @@ before reading output. The graph does not execute runtime proof commands.
    milestones, owners, claims and original statuses.
 3. Run the checks above. The profile is advisory. Review every finding and
    repair item. The existing xtask controls stay enforced pending verified
-   parity and the #920 cutover: `check-doc-artifacts` validates the native
-   registry (127 artifacts today, including 39 legacy goals);
+   parity and the #920 cutover. `check-doc-artifacts` validates the native
+   registry, including its historical goals.
    `check-spec-system` checks the derived view against that registry and
-   rejects mutable work state; `check-active-goal` intentionally has no
+   rejects mutable work state. `check-active-goal` intentionally has no
    cargo-allow equivalent because its singleton premise is being removed. The
    audit reads document structure only. Product proof still needs the recorded
    commands and their outcomes.
