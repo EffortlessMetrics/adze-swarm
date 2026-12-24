@@ -44,6 +44,7 @@ use crate::runner_invocation::{
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, TryLockError};
@@ -330,7 +331,7 @@ fn candidate_hasher(spec: &RunnerSpec<'_>) -> Option<Sha256> {
     }
 
     let mut hasher = Sha256::new();
-    hasher.update(b"adze-runner-candidate-v2\0");
+    hasher.update(b"adze-runner-candidate-v3\0");
     hasher.update(RUNNER_PROTOCOL_VERSION.to_le_bytes());
     hasher.update(b"profile=debug\0features=serialization,glr\0");
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
@@ -353,12 +354,55 @@ fn candidate_hasher(spec: &RunnerSpec<'_>) -> Option<Sha256> {
 }
 
 /// Finish the same partial key with an explicitly acquired fingerprint.
-fn finish_candidate_key(mut hasher: Sha256, toolchain: &str) -> String {
+fn finish_candidate_key(hasher: Sha256, toolchain: &str) -> String {
+    finish_candidate_key_in(hasher, toolchain, std::env::vars_os())
+}
+
+fn finish_candidate_key_in(
+    mut hasher: Sha256,
+    toolchain: &str,
+    environment: impl Iterator<Item = (OsString, OsString)>,
+) -> String {
     hasher.update(b"\0rustc=");
     hasher.update(toolchain.as_bytes());
-    hash_opt_env(&mut hasher, "RUSTFLAGS");
-    hash_opt_env(&mut hasher, "CARGO_BUILD_TARGET");
+    // Cargo reads compiler, flag, profile and target selection from these
+    // variables. Environment values cannot contain NUL, so it delimits them.
+    let mut selected: Vec<(String, OsString)> = environment
+        .filter_map(|(name, value)| Some((build_environment_name(&name)?, value)))
+        .collect();
+    selected.sort();
+    for (name, value) in selected {
+        hasher.update(b"\0env=");
+        hasher.update(name.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(value.as_encoded_bytes());
+    }
     hex_digest(hasher.finalize())
+}
+
+/// Name the variables that select the compiler or change what Cargo builds.
+/// This is still a partial list: config files and build-script inputs are not
+/// identified here, which is one reason production admission stays disabled.
+fn build_environment_name(name: &OsStr) -> Option<String> {
+    let name = name.to_str()?;
+    // Windows environment names are case-insensitive.
+    let name = if cfg!(windows) {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_owned()
+    };
+    let exact = [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTC_BOOTSTRAP",
+        "RUSTUP_TOOLCHAIN",
+    ];
+    let prefixes = ["CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_"];
+    (exact.contains(&name.as_str()) || prefixes.iter().any(|prefix| name.starts_with(prefix)))
+        .then_some(name)
 }
 
 /// Parsed Rust sources and raw-hashed files are tracked separately so a
@@ -712,16 +756,24 @@ pub(crate) fn rustc_fingerprint(process: &ProcessRunner) -> anyhow::Result<Optio
             // not a process refusal, and cannot enable production cache reuse.
             return Ok(None);
         }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut selected = String::new();
-        for line in text.lines() {
-            if line.starts_with("release:") || line.starts_with("host:") {
-                selected.push_str(line.trim());
-                selected.push('\n');
-            }
-        }
-        Ok((!selected.is_empty()).then_some(selected))
+        Ok(toolchain_fingerprint(&output.stdout))
     })
+}
+
+/// Keep every `rustc -vV` line. Two compilers can share a release and host
+/// and still differ by commit or LLVM, which nightly and local builds do.
+/// Output without both anchor lines, or not UTF-8, is not a fingerprint.
+fn toolchain_fingerprint(stdout: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    let mut selected = String::new();
+    let (mut release, mut host) = (false, false);
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        release |= line.starts_with("release:");
+        host |= line.starts_with("host:");
+        selected.push_str(line);
+        selected.push('\n');
+    }
+    (release && host).then_some(selected)
 }
 
 fn memoized_fingerprint(
@@ -997,18 +1049,6 @@ fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hasher.finalize().into()
-}
-
-fn hash_opt_env(hasher: &mut Sha256, name: &str) {
-    hasher.update(b"\0env=");
-    hasher.update(name.as_bytes());
-    hasher.update(b"=");
-    if let Ok(value) = std::env::var(name) {
-        hasher.update(b"1\0");
-        hasher.update(value.as_bytes());
-    } else {
-        hasher.update(b"0\0");
-    }
 }
 
 fn hex_digest(digest: impl AsRef<[u8]>) -> String {
@@ -1551,6 +1591,93 @@ mod tests {
             "plain-edited modrs-edited data-edited"
         );
         assert!(super::build_key(&test_spec(&dir.join("control.rs"), "fixture")).is_none());
+    }
+
+    #[test]
+    fn test_toolchain_fingerprint_distinguishes_commit_and_llvm() {
+        let stable = "rustc 1.95.0 (abc 2026-04-01)\nbinary: rustc\ncommit-hash: aaaa\n\
+                      commit-date: 2026-04-01\nhost: x86_64-unknown-linux-gnu\n\
+                      release: 1.95.0\nLLVM version: 21.1.0\n";
+        let fingerprint = |text: &str| super::toolchain_fingerprint(text.as_bytes());
+        let base = fingerprint(stable).expect("complete output");
+        assert_eq!(
+            fingerprint(&stable.replace('\n', "\r\n")),
+            Some(base.clone())
+        );
+        for (from, to) in [
+            ("commit-hash: aaaa", "commit-hash: bbbb"),
+            ("LLVM version: 21.1.0", "LLVM version: 21.1.1"),
+            ("release: 1.95.0", "release: 1.95.1"),
+            (
+                "host: x86_64-unknown-linux-gnu",
+                "host: aarch64-unknown-linux-gnu",
+            ),
+        ] {
+            let changed = fingerprint(&stable.replace(from, to)).expect("complete output");
+            assert_ne!(base, changed, "{from}");
+        }
+        for incomplete in [
+            "",
+            "release: 1.95.0\n",
+            "host: x86_64-unknown-linux-gnu\n",
+            "rustc 1.95.0\n",
+        ] {
+            assert_eq!(fingerprint(incomplete), None, "{incomplete:?}");
+        }
+        assert_eq!(
+            super::toolchain_fingerprint(b"release: 1\nhost: \xff\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_candidate_key_follows_compiler_selecting_environment_only() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let grammar = write_grammar(temp.path(), "grammar.rs", SINGLE);
+        let spec = test_spec(&grammar, "grammar");
+        let key = |environment: &[(&str, &str)]| {
+            super::finish_candidate_key_in(
+                super::candidate_hasher(&spec).expect("candidate"),
+                "release: fixture\nhost: fixture\n",
+                environment
+                    .iter()
+                    .map(|(name, value)| (name.into(), value.into())),
+            )
+        };
+        let base = key(&[]);
+        assert_eq!(
+            base,
+            key(&[("HOME", "/elsewhere"), ("CARGO_HOME", "/cargo")])
+        );
+        let mut distinct = std::collections::HashSet::from([base.clone()]);
+        for name in [
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_BOOTSTRAP",
+            "RUSTUP_TOOLCHAIN",
+            "CARGO_BUILD_TARGET",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_PROFILE_DEV_OPT_LEVEL",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+        ] {
+            assert!(distinct.insert(key(&[(name, "value")])), "{name}");
+            assert!(distinct.insert(key(&[(name, "other")])), "{name} value");
+            // An empty value is still a different selection from unset.
+            assert!(distinct.insert(key(&[(name, "")])), "{name} empty");
+        }
+        // Order of the process environment does not change the identity, and
+        // a value cannot be re-split into a neighbouring variable.
+        assert_eq!(
+            key(&[("RUSTC", "a"), ("RUSTFLAGS", "b")]),
+            key(&[("RUSTFLAGS", "b"), ("RUSTC", "a")])
+        );
+        assert_ne!(
+            key(&[("RUSTC", "a"), ("RUSTFLAGS", "b")]),
+            key(&[("RUSTC", "b"), ("RUSTFLAGS", "a")])
+        );
     }
 
     #[test]

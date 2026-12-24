@@ -396,7 +396,10 @@ a supported zero-Cargo warm-hit path. Candidate scanning handles ordinary and
 inline modules and literal raw-data includes. Explicit or conditional module
 paths, modules declared inside a block, Rust `include!` fragments, opaque macro
 invocations, attribute arguments that name an include macro and syntax the
-scanner cannot parse require Cargo validation. Production admission requires complete dependency and
+scanner cannot parse require Cargo validation. A candidate key covers the full
+`rustc -vV` output and the `RUSTFLAGS`, `RUSTC*`, `RUSTUP_TOOLCHAIN`,
+`CARGO_BUILD_*`, `CARGO_PROFILE_*` and `CARGO_TARGET_*` variables, not Cargo
+configuration files or build-script inputs. Production admission requires complete dependency and
 configuration evidence.
 
 Cache-root handling requires a private owned directory with trusted ancestors
