@@ -67,18 +67,29 @@ fn item_path_is_the_second_word_of_every_line_shape() {
 fn longest_rule_decides_and_counts_follow_it() {
     let manifest = parse_manifest(&small_manifest()).unwrap();
     let nested = manifest
-        .classify("adze::document::storage::Arena::alloc")
+        .classify(Profile::Default, "adze::document::storage::Arena::alloc")
         .unwrap();
     assert_eq!(nested.class, Class::Accidental);
     assert_eq!(nested.desired, Desired::NotPublic);
     assert_eq!(nested.owner, "#901");
     assert_eq!(
-        manifest.classify("adze::document::Document").unwrap().class,
+        manifest
+            .classify(Profile::Default, "adze::document::Document")
+            .unwrap()
+            .class,
         Class::Experimental
     );
     // A name that merely starts with a classified name is a different item.
-    assert!(manifest.classify("adze::document_v2").is_none());
-    assert!(manifest.classify("adze::errorsx::E").is_none());
+    assert!(
+        manifest
+            .classify(Profile::Default, "adze::document_v2")
+            .is_none()
+    );
+    assert!(
+        manifest
+            .classify(Profile::Default, "adze::errorsx::E")
+            .is_none()
+    );
 
     let report = classify_snapshots(&manifest, &[snap(Profile::Default, CLASSIFIED)]).unwrap();
     assert!(report.is_clean(), "{report}");
@@ -147,6 +158,14 @@ fn rejected(manifest: &str) -> String {
 #[test]
 fn manifest_rejects_entries_that_cannot_be_reviewed() {
     let base = small_manifest();
+    for target in ["", "types::", "other value"] {
+        let invalid = format!("{base}reexport_target = \"{target}\"\n");
+        assert!(rejected(&invalid).contains("re-export target"));
+    }
+    for profiles in [r#"[]"#, r#"["default", "default"]"#, r#"["not-a-profile"]"#] {
+        let invalid = format!("{base}profiles = {profiles}\n");
+        assert!(rejected(&invalid).contains("profile"));
+    }
     assert!(rejected(&base.replace("schema_version = 1", "schema_version = 2")).contains("schema"));
     assert!(rejected(HEADER).contains("no surface entries"));
     assert!(
@@ -238,6 +257,171 @@ fn snapshot_of_another_crate_is_refused() {
     assert!(format!("{error:#}").contains("cannot be classified"));
 }
 
+#[test]
+fn node_facade_requires_the_profile_to_expose_the_root_alias() {
+    let manifest =
+        parse_manifest(&std::fs::read_to_string(manifest_path(workspace_root())).unwrap()).unwrap();
+    for &profile in Profile::ALL {
+        for ty in ["ParsedNode", "ParsedNodeBuilder"] {
+            let root = manifest.classify(profile, &format!("adze::{ty}"));
+            let definition = manifest
+                .classify(profile, &format!("adze::pure_parser::types::{ty}"))
+                .unwrap();
+            if matches!(
+                profile,
+                Profile::TreeSitterStandard | Profile::TreeSitterC2rust
+            ) {
+                assert!(root.is_none());
+                assert_eq!(definition.class, Class::MacroOnly);
+                assert_eq!(definition.desired, Desired::MacroOnly);
+            } else {
+                assert_eq!(root.unwrap().class, Class::Intended);
+                assert_eq!(definition.class, Class::Intended);
+            }
+        }
+    }
+}
+
+#[test]
+fn node_alias_must_reach_its_definition_in_each_profile() {
+    let root = workspace_root();
+    let manifest = parse_manifest(&std::fs::read_to_string(manifest_path(root)).unwrap()).unwrap();
+    let snapshots = Profile::ALL
+        .iter()
+        .map(|&p| {
+            parse_snapshot(&std::fs::read_to_string(baseline_path(root, p)).unwrap()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        classify_snapshots(&manifest, &snapshots)
+            .unwrap()
+            .is_clean()
+    );
+    // Keep the other five real snapshots intact. Their rules cannot
+    // compensate for a missing export in this profile.
+    let index = snapshots
+        .iter()
+        .position(|s| s.profile == Profile::NativeGlr)
+        .unwrap();
+    for ty in ["ParsedNode", "ParsedNodeBuilder"] {
+        for (path, target) in [
+            (format!("adze::{ty}"), format!("pure_parser::{ty}")),
+            (format!("adze::pure_parser::{ty}"), format!("types::{ty}")),
+        ] {
+            let expected = format!("reexport {path} -> {target}");
+            let slot = snapshots[index]
+                .items
+                .iter()
+                .position(|l| l == &expected)
+                .unwrap();
+            for action in ["remove", "redirect", "second target"] {
+                let mut changed = snapshots.clone();
+                let items = &mut changed[index].items;
+                let wrong = format!("reexport {path} -> pure_parser::Parser");
+                match action {
+                    "remove" => {
+                        items.remove(slot);
+                    }
+                    "redirect" => items[slot] = wrong,
+                    _ => items.push(wrong),
+                }
+                let error = classify_snapshots(&manifest, &changed)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains("native-glr") && error.contains(&path),
+                    "{action} {error}"
+                );
+            }
+        }
+        let path = format!("adze::pure_parser::types::{ty}");
+        let mut changed = snapshots.clone();
+        changed[index]
+            .items
+            .retain(|line| !line.starts_with(&format!("struct {path} ")));
+        let error = classify_snapshots(&manifest, &changed)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("native-glr") && error.contains(&path),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn repeated_lines_cannot_inflate_counts_but_distinct_same_path_items_survive() {
+    let manifest = parse_manifest(&small_manifest()).unwrap();
+    let mut items = CLASSIFIED.to_vec();
+    let line = "function adze::errors::Info::children {}";
+    items.extend([line, "struct_field adze::errors::Info::children {}"]);
+    let mut snapshot = snap(Profile::NativeGlr, &items);
+    assert!(
+        classify_snapshots(&manifest, std::slice::from_ref(&snapshot))
+            .unwrap()
+            .is_clean()
+    );
+    snapshot.items.push(line.to_owned());
+    let rendered = xtask::api_snapshot::render_snapshot(&snapshot).unwrap();
+    for error in [
+        parse_snapshot(&rendered).unwrap_err(),
+        classify_snapshots(&manifest, &[snapshot]).unwrap_err(),
+    ] {
+        let detail = error.to_string();
+        assert!(
+            detail.contains("duplicate")
+                && detail.contains("native-glr")
+                && detail.contains("children"),
+            "{detail}"
+        );
+    }
+}
+
+#[test]
+fn standalone_classifier_refuses_a_swapped_profile_file() {
+    let root = workspace_root();
+    let fixture = tempfile::tempdir().unwrap();
+    let copy = |source: &Path, target: &Path| {
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(source, target).unwrap();
+    };
+    copy(&manifest_path(root), &manifest_path(fixture.path()));
+    for &profile in Profile::ALL {
+        copy(
+            &baseline_path(root, profile),
+            &baseline_path(fixture.path(), profile),
+        );
+    }
+    xtask::api_facade::check(fixture.path()).unwrap();
+    copy(
+        &baseline_path(root, Profile::TsCompat),
+        &baseline_path(fixture.path(), Profile::Default),
+    );
+    let error = xtask::api_facade::check(fixture.path())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("adze-default.json") && error.contains("ts-compat"),
+        "{error}"
+    );
+}
+
+#[test]
+fn repeated_profile_is_not_another_baseline() {
+    let manifest = parse_manifest(&small_manifest()).unwrap();
+    let snapshots = [
+        snap(Profile::Default, CLASSIFIED),
+        snap(Profile::Default, CLASSIFIED),
+    ];
+    let error = classify_snapshots(&manifest, &snapshots)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("default") && error.contains("duplicate"),
+        "{error}"
+    );
+}
+
 /// The checked-in manifest classifies every line of all six checked-in
 /// baselines and holds no stale rule.
 #[test]
@@ -258,7 +442,11 @@ fn checked_in_manifest_classifies_all_six_baselines() {
         assert_eq!(classified, snapshot.items.len(), "{}", counts.name());
     }
     // The backend profiles do not expose the document layer.
-    assert!(manifest.classify("adze::document::AdzeDocument").is_some());
+    assert!(
+        manifest
+            .classify(Profile::Default, "adze::document::AdzeDocument")
+            .is_some()
+    );
     let c2rust = &snapshots[Profile::ALL
         .iter()
         .position(|&p| p == Profile::TreeSitterC2rust)
@@ -458,7 +646,7 @@ fn checked_in_exceptions_are_each_load_bearing() {
             .iter()
             .any(|e| e.item.starts_with("adze::Extract"))
     );
-    let class = |path: &str| manifest.classify(path).unwrap().class;
+    let class = |path: &str| manifest.classify(Profile::Default, path).unwrap().class;
     assert_eq!(class("adze::ParsedNode"), Class::Intended);
     assert_eq!(
         class("adze::pure_parser::types::ParsedNode::kind"),

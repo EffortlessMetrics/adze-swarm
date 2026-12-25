@@ -89,6 +89,11 @@ impl Desired {
 pub struct Surface {
     /// Canonical path as the snapshots spell it, such as `adze::document`.
     pub path: String,
+    /// Restrict this rule to the listed profiles. Other profiles inherit
+    /// the nearest applicable parent, if any.
+    pub profiles: Option<Vec<Profile>>,
+    /// Exact source spelling required for a re-export in each covered profile.
+    pub reexport_target: Option<String>,
     /// Current exposure.
     pub class: Class,
     /// Disposition at the 0.10.0 freeze.
@@ -166,6 +171,23 @@ pub fn parse_manifest(text: &str) -> Result<Manifest> {
         }
         if !seen.insert(path) {
             bail!("surface `{path}` is classified more than once");
+        }
+        if let Some(target) = &entry.reexport_target
+            && target
+                .split("::")
+                .any(|p| p.is_empty() || p.contains(char::is_whitespace))
+        {
+            bail!("surface `{path}` has an invalid re-export target");
+        }
+        if let Some(profiles) = &entry.profiles {
+            if profiles.is_empty() {
+                bail!("surface `{path}` has an empty profile list");
+            }
+            for (i, profile) in profiles.iter().enumerate() {
+                if profiles[..i].contains(profile) {
+                    bail!("surface `{path}` has duplicate profile {}", profile.name());
+                }
+            }
         }
         check_owner("surface", path, &entry.owner)?;
         let allowed: &[Desired] = match entry.class {
@@ -269,9 +291,15 @@ impl Manifest {
     /// The rule for `path`. The crate root rule covers only root lines, such
     /// as the root module and its glob re-exports. A new root item therefore
     /// needs its own entry.
-    pub fn classify(&self, path: &str) -> Option<&Surface> {
+    pub fn classify(&self, profile: Profile, path: &str) -> Option<&Surface> {
         self.surface
             .iter()
+            .filter(|entry| {
+                entry
+                    .profiles
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&profile))
+            })
             .filter(|entry| {
                 let rule = entry.path.as_str();
                 path == rule || (rule != self.krate && covers(rule, path))
@@ -346,6 +374,42 @@ impl fmt::Display for Report {
     }
 }
 
+/// A live rule in another profile cannot witness this profile's export.
+/// Check the exact item rather than any method or field below its path.
+fn check_profile_bindings(manifest: &Manifest, snapshot: &Snapshot) -> Result<()> {
+    let profile = snapshot.profile;
+    for entry in &manifest.surface {
+        if entry
+            .profiles
+            .as_ref()
+            .is_some_and(|profiles| !profiles.contains(&profile))
+            || (entry.profiles.is_none() && entry.reexport_target.is_none())
+        {
+            continue;
+        }
+        let path = &entry.path;
+        let mut exact = snapshot
+            .items
+            .iter()
+            .filter(|line| line.split(' ').nth(1) == Some(path.as_str()));
+        if let Some(target) = &entry.reexport_target {
+            let expected = format!("reexport {path} -> {target}");
+            if exact.next() != Some(&expected) || exact.next().is_some() {
+                bail!(
+                    "profile {} must expose exactly `{expected}` at this path",
+                    profile.name()
+                );
+            }
+        } else if exact.next().is_none() {
+            bail!(
+                "profile {} is missing the declared surface `{path}`",
+                profile.name()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Classify every item line of `snapshots`.
 pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result<Report> {
     let mut report = Report::default();
@@ -359,13 +423,18 @@ pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result
                 manifest.krate
             );
         }
-        let counts = report
-            .counts
-            .entry(snapshot.profile.name().to_owned())
-            .or_default();
+        let profile = snapshot.profile;
+        let std::collections::btree_map::Entry::Vacant(slot) =
+            report.counts.entry(profile.name().to_owned())
+        else {
+            bail!("duplicate API profile {}", profile.name());
+        };
+        let counts = slot.insert(BTreeMap::new());
+        snapshot.check_unique_items()?;
+        check_profile_bindings(manifest, snapshot)?;
         for line in &snapshot.items {
             let path = item_path(line)?;
-            match manifest.classify(path) {
+            match manifest.classify(profile, path) {
                 Some(entry) => {
                     *counts.entry(entry.class).or_default() += 1;
                     used.insert(entry.path.as_str());
@@ -375,7 +444,7 @@ pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result
                     // A user who names this item must also be able to name
                     // every type in its signature.
                     for named in signature_paths(&manifest.krate, line) {
-                        let class = manifest.classify(named).map(|target| target.class);
+                        let class = manifest.classify(profile, named).map(|target| target.class);
                         if class == Some(Class::Intended) {
                             continue;
                         }
@@ -440,7 +509,17 @@ pub fn check(root: &Path) -> Result<()> {
         let baseline = baseline_path(root, profile);
         let text = std::fs::read_to_string(&baseline)
             .with_context(|| format!("reading baseline {}", baseline.display()))?;
-        snapshots.push(parse_snapshot(&text)?);
+        let snapshot = parse_snapshot(&text)
+            .with_context(|| format!("checking baseline {}", baseline.display()))?;
+        if snapshot.profile != profile {
+            bail!(
+                "baseline {} declares profile {} instead of {}",
+                baseline.display(),
+                snapshot.profile.name(),
+                profile.name()
+            );
+        }
+        snapshots.push(snapshot);
     }
     let report = classify_snapshots(&manifest, &snapshots)?;
     print!("{report}");

@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.1072.profile-bound-facade.v1"
+generation = 1
+source_issue = "issue:1072"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Bind each API baseline to its declared feature profile, reject duplicates, and scope the intended node alias classification to the profiles exposing those aliases."
+non_goals = ["No runtime or extractor changes, API removals, new baselines, support tier changes or release authorization."]
+return_conditions = ["Recheck profile identity, rule inheritance, and backend alias classification when a profile or node export changes."]
+owned_seams = ["xtask/src/api_facade.rs", "xtask/tests/api_facade.rs", "policy/api-facade.toml"]
+shared_seams = [
+    "docs/status/api-snapshot/README.md",
+    "xtask/src/api_snapshot.rs",
+    ".allow/spec-system/slices/adze-1072-check-api-profiles-v1.toml",
+]
+forbidden_seams = ["runtime/src", "macro/src", "tool/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
