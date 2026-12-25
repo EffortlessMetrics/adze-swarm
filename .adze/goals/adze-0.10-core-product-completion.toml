@@ -1,6 +1,10 @@
+# Historical record. This was `.adze/goals/active.toml` until #920 retired the
+# active-goal file and its checker on 2026-12-24. GitHub issues, accepted
+# requirements and PR-local slices now identify work (#915). Nothing here can
+# authorize work, mutation, proof, support or release.
 id = "adze-0.10-core-product-completion"
 title = "Adze 0.10.0 Core Product Completion"
-status = "active"
+status = "superseded"
 owner = "release/product"
 created = "2026-07-19"
 
@@ -41,8 +45,19 @@ bounded implementation slice at a time.
 
 After #883 lands, activate #854 Stable Product Proof correction as the sole
 implementation slice. #854 and #855 (#904–#907, PR5 docs) are merged.
-#856 package-first local-registry harness is now the sole active implementation
-slice. Do not mark multiple overlapping implementation issues active
+#856 package-first local-registry harness PR1–PR4 are merged (#909, #910, #911, #912).
+The scheduled/manual Linux full-receipt run has now landed: #970 (merged)
+serves the isolated registry over a loopback HTTP sparse index, and Local
+Release Receipt run 38348098908 succeeded on Linux at version 0.9.0. Issue
+#856 stays open only for the exact-version 0.10.0 receipt, which remains
+blocked on #325. #986 fixed the routed-gate fallback so PRs can use the
+GitHub-hosted lane while #598 runner capacity is constrained.
+#857 GLR streaming lexing and #877 dangling-else are closed. No implementation
+slice is currently selected as active: per the direction recorded on #857,
+work is selected per-issue rather than by a single global active slice.
+#892 remains open (streaming projection equivalence closeout). #874
+first-hour journey is unblocked by the #857 closeout and is ready for
+selection. Do not mark multiple overlapping implementation issues active
 simultaneously. Refresh the open PR queue before starting each slice.
 Release, publish, signing, Cargo-token, public promotion, and crates.io install
 work remain blocked on explicit human authorization in #325. Runner
@@ -144,7 +159,7 @@ blocked_by = ["release-crate-graph"]
 commands = [
   "cargo run -q -p xtask -- check-release-graph",
   "cargo run -q -p xtask -- verify-local-release-install --version 0.10.0 --dry-run",
-  "cargo test -p xtask local_release_install -- --nocapture",
+  "cargo test -p xtask local_release -- --nocapture",
   "git diff --check",
 ]
 
