@@ -118,7 +118,8 @@ hand-built subtrees leaves an unresolved alias absent.
 | `grammar::parse_document` | canonical production | Checked descriptor and start identity. Projects the selected tree and diagnostics into `AdzeDocument`. |
 | Raw `__private::parse` and `__private::parse_document` | compatibility adapters | Older callers can supply a raw language without the checked start identity. |
 | `ts_compat::Parser::parse` | compatibility adapter | A native language uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
-| `adze_python::parse` and raw parser consumers in `golden-tests` | advisory LR callers | Python's handwritten entry returns a raw node and separately checks newline boundaries. Use `adze_python::grammar` for generated typed and document tests. |
+| `adze_python::parse` and Python in `golden-tests` | advisory syntax adapter | Uses generated start identity and dispatch. Returns the selected raw node and checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
+| JavaScript and Go in `golden-tests` | advisory LR callers | These fixture readers still call the raw LR parser. |
 | `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
 | `adze_glr_core::Driver` (`parse_streaming`) | canonical GLR engine | The one streaming GLR engine for conflicted tables. |
 | `glr_streaming_runtime` | canonical adapter | Lex-mode preparation, forest materialization, native error projection for the streaming driver. |
@@ -207,7 +208,44 @@ when reverting a change and reopen the corresponding acceptance item.
 | #1548 and #1640 preserved selected fields and emitted modes | Review vector and enum identity separately from mode preservation. Recheck optional carriers, repeated fields and operators after either revert. |
 | #896 and #1030 added scoped execution tests and native refusal facts | Keep the driver query, runtime reason, document projection and native API snapshot consistent. Reverting restores false token reports for resource and configuration failures. |
 | #1060 carries reductions to the selected tree | Keep driver history and projection together. Reverting can assign one rule's fields to a different alternative of equal width. |
-| Remaining #897 migrations | First preserve the raw-node Python caller's newline checks and the compatibility adapter's document facts. Migrate each caller separately before retiring its implementation. Keep the synthetic no-lexer route explicit while its callers remain. |
+| Python syntax and edit callers (#897, #879) | Revert the standalone feature default, syntax adapter and Python golden caller together. Keep the raw-node newline check. The fixed-token verifier is independent of generated dispatch. |
+| Remaining #897 migrations | Preserve the compatibility adapter's document facts. Migrate each caller separately before retiring its implementation. Keep the synthetic no-lexer route explicit while its callers remain. |
+
+### Python syntax and edits
+
+The standalone `adze-python` crate enables GLR by default. Its conflicted
+table can keep both interpretations of the semicolon in
+`def hello(): pass;\n`. The selected inline suite has one statement and
+a trailing semicolon. A pure-Rust build without GLR returns the LR error
+at bytes `17..18`. A runtime dev-dependency leaves the profile choice to
+the runtime tests. Cargo can unify features across workspace members, so
+run the single-package commands below separately.
+
+The advisory grammar allows a missing final newline. The syntax adapter
+also checks that a simple statement inside the file ends at a newline.
+Its extra check reports the missing newline before intervening spaces.
+The generated typed and document APIs alone can still read `pass pass`
+as two statements. These examples do not qualify Python syntax in general
+or the indentation scanner.
+
+The edit examples obtain terminal kinds and byte ranges from complete
+generated documents. Each document is a fresh parse. The separate
+experimental `IncrementalGLRParser` checks the whole token stream and can
+reuse its own forest when kinds and ranges stay fixed. An empty reduction
+at the lookahead consumes no token. An implicit zero-width terminal still
+consumes one. Changing a token kind or moving its range requires a full
+parse. The tests compare edited results, including all alternatives,
+with a fresh fixed-token parser.
+
+```bash
+cargo test --locked -p adze-python --test inline_suite_test --test syntax_route --test incremental_glr_test --test smoke_test
+cargo test --locked -p adze-python --no-default-features --features pure-rust --test syntax_route --test incremental_glr_test --test smoke_test
+cargo test --locked -p adze --no-default-features --features pure-rust,glr,incremental_glr --test glr_edit_oracle
+cargo test --locked -p adze-golden-tests --lib --features python-grammar python_
+```
+
+Only the [three saved Python projections](../../golden-tests/README.md#inspect-python-fixture-coverage)
+are strict goldens. Legacy parse skips do not count as successful parses.
 
 ## Proof
 

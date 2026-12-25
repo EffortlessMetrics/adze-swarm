@@ -1,15 +1,9 @@
-//! Witness for single-line suites (`def hello(): pass`).
+//! Generated metadata and executable witnesses for single-line suites.
 //!
-//! Grammar-representation claim only: the generated language must contain a
-//! `Suite` choice whose `Inline` form is a `;`-separated list of simple
-//! statements on the same line as the `:`, alongside the newline-led block
-//! form used by `def hello():\n    pass\n`.
-//!
-//! Exact non-claim: end-to-end parsing of any Python source (including the
-//! indented form) is not claimed here. It remains blocked by GH-74 — the
-//! pure parser currently fails even `pass\n` at EOF (`expected [..], found 0`)
-//! and `parser_v4` refuses this conflicted table. The ignored test below pins
-//! that non-claim until GH-74 is fixed, at which point it should be enabled.
+//! The streaming profile can keep the trailing-semicolon alternative.
+//! The LR-only failure and the selected physical engine for both profiles
+//! are checked separately in `syntax_route`. These examples do not test
+//! arbitrary indentation or external scanner state.
 
 fn symbol_names() -> Vec<String> {
     let lang = adze_python::get_language();
@@ -66,7 +60,7 @@ fn test_inline_suite_represented_in_generated_language() {
 }
 
 #[test]
-#[ignore = "non-claim: end-to-end Python parsing blocked by GH-74 (EOF/parser_v4 conflict); enable when GH-74 fixed"]
+#[cfg(feature = "glr")]
 fn test_inline_suite_parses_end_to_end() {
     let trailing =
         adze_python::parse("def hello(): pass;\n").expect("parse trailing-semicolon suite");
