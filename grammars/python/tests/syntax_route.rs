@@ -91,6 +91,8 @@ fn syntax_reports_the_missing_newline_at_the_insertion_point() {
     for (source, offset) in [
         ("pass pass\n", 4),
         ("pass \t  pass\n", 4),
+        ("pass\x0bpass\n", 4),
+        ("pass\x0cpass\n", 4),
         ("x = 1 y = 2\n", 5),
         ("π = 1 λ = 2\n", 6),
         ("pass def hello(): pass\n", 4),
@@ -103,6 +105,63 @@ fn syntax_reports_the_missing_newline_at_the_insertion_point() {
         assert_eq!(native.byte_span(), offset..offset, "{source:?} {native}");
         assert_eq!(native.expected, ["newline"], "{source:?} {native}");
     }
+}
+
+#[test]
+fn selected_syntax_uses_the_grammar_whitespace_set() {
+    for source in [
+        "pass ",
+        "pass\x0c",
+        "pass\n\x0cpass\n",
+        "pass\x0b",
+        "pass\n\x0bpass\n",
+        "pass\r\n",
+        "pass\t",
+    ] {
+        let raw = selected(|| parse(source)).unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        assert!(!raw.has_error());
+        let document = selected(|| py::parse_document(source)).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete, "{source:?}");
+        assert_eq!(document.source_bytes(), source.as_bytes());
+        let expected = if source.matches("pass").count() == 2 {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            selected(|| py::parse(source)).unwrap().statements.len(),
+            expected
+        );
+        assert_eq!(
+            document.ast::<py::Module>().unwrap().statements.len(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn raw_syntax_keeps_the_selected_engines_extra_policy() {
+    let source = "  x = 1  ";
+    let raw = selected(|| parse(source)).unwrap();
+    let mut pending = vec![&raw];
+    let mut spaces = Vec::new();
+    while let Some(node) = pending.pop() {
+        if node.is_extra() {
+            spaces.push(node.start_byte()..node.end_byte());
+        }
+        pending.extend(node.children().iter().rev());
+    }
+    let span = raw.start_byte()..raw.end_byte();
+    if engine_dispatch_for_language(get_language()) == EngineDispatch::DeterministicLr {
+        assert_eq!(span, 0..9);
+        assert_eq!(spaces, [0..1, 1..2, 3..4, 5..6, 7..8, 8..9]);
+    } else {
+        assert_eq!(span, 2..7);
+        assert!(spaces.is_empty());
+    }
+    let document = selected(|| py::parse_document(source)).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    assert_eq!(document.source_bytes(), source.as_bytes());
 }
 
 #[test]

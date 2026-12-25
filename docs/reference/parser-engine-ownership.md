@@ -221,9 +221,15 @@ at bytes `17..18`. A runtime dev-dependency leaves the profile choice to
 the runtime tests. Cargo can unify features across workspace members, so
 run the single-package commands below separately.
 
+The raw syntax tree keeps the selected engine's whitespace policy. For
+`"  x = 1  "` the LR root spans bytes `0..9` and includes six extras.
+Streaming GLR skips the extras and returns the semantic span `2..7`.
+Use `document.source_bytes()` to retain the full input in both profiles.
+
 The advisory grammar allows a missing final newline. The syntax adapter
 also checks that a simple statement inside the file ends at a newline.
-Its extra check reports the missing newline before intervening spaces.
+Its extra check reports the missing newline before intervening spaces,
+tabs, carriage returns, form feeds or vertical tabs.
 The generated typed and document APIs alone can still read `pass pass`
 as two statements. These examples do not qualify Python syntax in general
 or the indentation scanner.

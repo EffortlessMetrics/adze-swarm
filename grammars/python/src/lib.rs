@@ -18,10 +18,13 @@ pub mod grammar_python {
 /// The generated identity chooses the same engine as the grammar's typed
 /// and document entry points. Syntax failures carry the first native
 /// [`adze::errors::ParseError`] through the existing boxed error return.
+/// Streaming GLR skips whitespace extras, so the raw root may exclude
+/// leading and trailing spaces. LR keeps those extras as nodes. For the
+/// whole input use [`grammar::parse_document`] and `source_bytes()`.
 pub fn parse(source: &str) -> Result<adze::pure_parser::ParsedNode, Box<dyn std::error::Error>> {
     use adze::pure_parser::ParsedNode;
 
-    // Keep the complete syntax shape, including delimiters and extras.
+    // Keep the selected engine's delimiters and any retained extras.
     // Projecting a Rust vector from the document would first flatten its
     // separators. ParsedNode::clone and drop use explicit work stacks.
     struct Syntax(Option<ParsedNode>);
@@ -55,7 +58,9 @@ pub fn parse(source: &str) -> Result<adze::pure_parser::ParsedNode, Box<dyn std:
             let (before, after) = source
                 .split_at_checked(node.end_byte())
                 .ok_or("Invalid Python statement range")?;
-            let separator = [' ', '\t', '\r'];
+            // The grammar's single ASCII whitespace matcher includes
+            // vertical tab and form feed. Only LF ends a statement.
+            let separator = [' ', '\t', '\r', '\x0b', '\x0c'];
             let before = before.trim_end_matches(separator);
             let after = after.trim_start_matches(separator);
             if !after.is_empty() && !after.starts_with('\n') && !before.ends_with('\n') {
