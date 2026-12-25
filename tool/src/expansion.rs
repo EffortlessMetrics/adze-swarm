@@ -238,13 +238,16 @@ fn gen_field(
                             // duplicate or invalid Rust type in those cases.
                             // An ASCII name is its own normal form, so an
                             // unrelated Unicode declaration is not a spelling
-                            // of it.
+                            // of it. U+212A KELVIN SIGN is the one identifier
+                            // character that normalizes to ASCII (`K`).
                             if name == "Self"
                                 || name.starts_with("r#")
                                 || !name.is_ascii()
-                                || declared
-                                    .iter()
-                                    .any(|ty| ty.strip_prefix("r#") == Some(&name))
+                                || declared.iter().any(|ty| {
+                                    ty.strip_prefix("r#") == Some(&name)
+                                        || (ty.contains('\u{212A}')
+                                            && ty.replace('\u{212A}', "K") == name)
+                                })
                             {
                                 return Err(syn::Error::new(
                                     segment.ident.span(),
@@ -1608,6 +1611,38 @@ mod tests {
             &module,
             "type `MissingBackoff` is not declared in this grammar module",
         );
+    }
+
+    #[test]
+    fn test_kelvin_sign_twin_of_an_ascii_type_is_a_spelling_error() {
+        // U+212A KELVIN SIGN normalizes to ASCII `K`, so Rust treats the
+        // two names as one. Declaring the ASCII name would be a duplicate.
+        let module: syn::ItemMod = syn::parse_str(
+            "#[adze::grammar(\"policy\")]
+            mod grammar {
+                #[adze::language]
+                pub struct Policy {
+                    pub unit: K,
+                }
+                pub struct \u{212A} {
+                    #[adze::leaf(text = \"kelvin\")]
+                    _keyword: (),
+                }
+            }",
+        )
+        .expect("module parses");
+        match generate_grammar(&module) {
+            Err(ToolError::SynError { syn_error }) => {
+                let message = syn_error.to_string();
+                assert!(
+                    message.contains("cannot resolve grammar type `K`")
+                        && !message.contains("not declared"),
+                    "{message}"
+                );
+            }
+            Err(other) => panic!("expected a located error, got: {other}"),
+            Ok(_) => panic!("a differently spelled type expanded"),
+        }
     }
 
     #[test]
