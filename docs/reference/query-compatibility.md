@@ -32,6 +32,8 @@ shows how to turn captured node IDs into byte ranges.
 | Named node patterns | Supported subset | Unknown node kinds should fail during compilation. |
 | Captures | Supported subset | Captures are returned by capture index. |
 | Child sequences | Supported subset | Ordered child patterns are matched. |
+| Match enumeration | Divergent | An unquantified child or field pattern binds the first child that satisfies it, so each parent yields one match. Tree-sitter yields one match per satisfying child. Quantify the child with `+` to capture every one in a single match. |
+| Wildcard, `ERROR` and `MISSING` patterns | Not supported | `(_)`, `(ERROR)` and `(MISSING)` are refused at compile time as unknown node kinds. |
 | Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
 | Anonymous token patterns | Source-aware only | Literal text must match a terminal. Missing source or terminal metadata yields no match. |
 | Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. |
@@ -226,6 +228,8 @@ cargo test -p adze --features query --example query_highlighting -- --nocapture
 These features are not product claims yet:
 
 - full Tree-sitter query parity;
+- one match per satisfying child for unquantified child and field patterns;
+- wildcard, `ERROR` and `MISSING` node patterns;
 - directive-driven highlighting and injection semantics;
 - alternation parity across imported grammar fixtures;
 - query matching over every GLR forest alternative;
