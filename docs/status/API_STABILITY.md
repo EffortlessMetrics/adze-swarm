@@ -156,6 +156,16 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > the open `Extract` trait has a default. Existing handwritten implementations
 > require no source change and remain responsible for their own recursion.
 
+> **Generated LR lexer failures in 0.10.0 (#875)**
+> With `pure-rust`, the non-exhaustive `errors::ParseErrorReason` gains
+> `InvalidLexerResult(&'static str)`. A successful callback with a bad
+> terminal or range stops typed parsing and document construction.
+> Both return `Err` with a zero-width byte checkpoint after any earlier
+> syntax errors. Match the variant to identify a lexer failure. The
+> explanatory wording may change. Ordinary no-match still produces a
+> source diagnostic. A scanner or grammar can use raw byte parsing for
+> binary input.
+
 > **Generated streaming failures in 0.10.0 (#896, #1030)**
 > With `pure-rust` and `glr`, the non-exhaustive `errors::ParseErrorReason`
 > gains `GlrStackLimit { limit: usize }`, `UnsupportedConflictedTable`

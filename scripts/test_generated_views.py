@@ -41,6 +41,15 @@ class GeneratedSelection(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stdout)
                 self.assertIn(b"missing:", result.stdout)
 
+    def test_both_profiles_require_lr_callback_refusal(self) -> None:
+        case = "test_lr_generated_lexer_success_requires_a_valid_terminal_range"
+        for suite in ("generated-lr", "generated-glr"):
+            with self.subTest(suite=suite):
+                names = [name for name in self.suites[suite] if name != case]
+                result = synthetic(output(names), suite=suite)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(case.encode(), result.stdout)
+
     def test_require_named_passes_and_allow_growth(self) -> None:
         for suite, names in self.suites.items():
             with self.subTest(suite=suite):
