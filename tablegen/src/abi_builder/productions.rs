@@ -229,9 +229,14 @@ impl<'a> AbiLanguageBuilder<'a> {
     /// still relies on the same per-state lookaheads in the action grid
     /// and in any independently supplied compressed stream.
     pub(super) fn binds_action_grid(&self) -> bool {
-        self.parse_table.grammar.all_rules().next().is_some()
-            || self.parse_table.external_token_count != 0
-            || !self.grammar.externals.is_empty()
+        let table = self.parse_table;
+        // Metadata-only builders can declare scanner names without any
+        // syntax rules or executable scanner slots (even with an EOF
+        // accept sentinel). A missing count on a syntax table is stale.
+        table.grammar.all_rules().next().is_some()
+            || table.external_token_count != 0
+            || (!self.grammar.externals.is_empty()
+                && (!table.rules.is_empty() || self.grammar.all_rules().next().is_some()))
     }
 
     /// RuleId is positional. The syntax snapshot carried by the automaton

@@ -38,6 +38,23 @@ fn both_writers_bind_the_reduction_to_its_external_slot() {
             let builder = AbiLanguageBuilder::new(&grammar, &table);
             builder.try_generate().unwrap();
             builder.try_generate_for_module().unwrap();
+            // A missing count cannot turn a syntax table into a
+            // declaration-only builder, even without a rule snapshot.
+            let mut stale = table.clone();
+            stale.external_token_count = 0;
+            let builder = AbiLanguageBuilder::new(&grammar, &stale);
+            for result in [builder.try_generate(), builder.try_generate_for_module()] {
+                match result {
+                    Ok(_) => admitted.push((fork, snapshot, "missing scanner count")),
+                    Err(TableGenError::InvalidTable(message)) => {
+                        assert!(
+                            message.contains("boundary") && message.contains("external"),
+                            "{message}"
+                        );
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
             // The emitter may receive packed actions independently. A
             // valid reduction in the wrong column changes the scanner
             // contract without changing any slot in the unpacked grid.
