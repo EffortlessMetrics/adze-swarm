@@ -318,6 +318,10 @@ struct ChildSearch<'a> {
     consumed: &'a [usize],
     // A failed suffix at this cursor cannot succeed with different captures.
     failed: HashSet<(usize, usize, bool)>,
+    // After backtracking past an occurrence, every nonempty continuation
+    // from it in the same run has failed. This includes anchored runs that
+    // cannot mark the entire remaining child sequence as exhausted.
+    failed_occurrences: HashSet<(usize, usize)>,
     // A failed unanchored search has exhausted every nonempty start from
     // its cursor to the end. Empty choices must still use their own cursor.
     exhausted_from: Vec<usize>,
@@ -874,6 +878,7 @@ impl<'a> QueryMatcher<'a> {
         let mut search = ChildSearch {
             consumed,
             failed: HashSet::new(),
+            failed_occurrences: HashSet::new(),
             exhausted_from: vec![parent.child_count(); pattern_children.len()],
         };
         if let Some(next_state) = self.match_child_sequence_from(
@@ -1222,7 +1227,8 @@ impl<'a> QueryMatcher<'a> {
                 field_name,
                 parent,
                 start..limit,
-                search.consumed,
+                pattern_idx,
+                search,
             );
             if let Some(&(end, _)) = run.last() {
                 next_start = end;
@@ -1244,6 +1250,7 @@ impl<'a> QueryMatcher<'a> {
                     accepted.append(suffix);
                     return Some(accepted);
                 }
+                search.failed_occurrences.insert((pattern_idx, end - 1));
                 run.pop();
             }
         }
@@ -1308,7 +1315,8 @@ impl<'a> QueryMatcher<'a> {
         field_name: Option<&str>,
         parent: V,
         range: Range<usize>,
-        consumed: &[usize],
+        pattern_idx: usize,
+        search: &ChildSearch<'_>,
     ) -> Vec<(usize, MatchState<V>)>
     where
         V: ViewNode<'s>,
@@ -1318,10 +1326,13 @@ impl<'a> QueryMatcher<'a> {
         let mut single = pattern.clone();
         single.quantifier = Quantifier::One;
         for index in range {
+            if search.failed_occurrences.contains(&(pattern_idx, index)) {
+                break;
+            }
             let Some(child) = parent.child(index) else {
                 break;
             };
-            if consumed.contains(&index) || self.node_is_extra(child) {
+            if search.consumed.contains(&index) || self.node_is_extra(child) {
                 continue;
             }
             let mut delta = MatchState::empty();

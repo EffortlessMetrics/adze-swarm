@@ -226,6 +226,27 @@ fn backtracking_keeps_only_accepted_occurrences_in_order() {
 }
 
 #[test]
+fn overlapping_anchored_runs_keep_the_initial_empty_choice() {
+    let n = 1024;
+    let tree = root(
+        std::iter::once(node(2, 0, 1))
+            .chain((1..=n).map(|i| node(1, i, i + 1)))
+            .collect(),
+        n + 1,
+    );
+    let source = format!("1{}", "a".repeat(n));
+    let metadata = metadata();
+    for anchor in [".", ""] {
+        let pattern = format!("(root (identifier @id)* . (identifier @id)* {anchor} (number @n))");
+        let query = compile_query(&pattern, &grammar()).unwrap();
+        let found = QueryMatcher::new(&query, &source, &metadata).matches(&tree);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].captures.len(), 1);
+        assert_eq!(found[0].captures[0].node.start_byte, 0);
+    }
+}
+
+#[test]
 fn overlapping_repetitions_do_not_leak_on_a_missing_suffix() {
     let n = 512;
     let tree = root((0..n).map(|i| node(1, i, i + 1)).collect(), n);
