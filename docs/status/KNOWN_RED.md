@@ -1,6 +1,6 @@
 # Known red
 
-**Last updated:** 2026-12-20
+**Last updated:** 2026-12-25
 **Update scope:** Contributor checks and product test selection. The
 existing exclusions and historical results keep their original scope.
 
@@ -11,6 +11,14 @@ This file tracks intentional exclusions from the supported lane:
 - Required `adze-swarm` PR gates: `Rust Small Result` and `Product Proof Result` in GitHub checks
 - Supported local/product proof: `just ci-supported`
 - Lane classification: [CI_LANES.md](../../.github/CI_LANES.md)
+
+`just ci-supported` also runs
+[`scripts/check-generated-views.sh`](../../scripts/check-generated-views.sh).
+It requires separate named passes for the generated LR-only and GLR-enabled
+entry points, streaming depth, and native failure projections including JSON
+(#896, #898, #1030). These opt-in executables can select zero tests in the
+default workspace run. The 2,048-case generated mutation replay remains a
+separate command under #1071.
 
 Rule: if something is excluded from the supported lane, it must be listed here with:
 - what is excluded

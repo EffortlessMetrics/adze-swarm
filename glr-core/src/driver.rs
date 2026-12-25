@@ -166,8 +166,8 @@ pub struct Driver<'t> {
     /// LR tables used by the driver
     #[allow(dead_code)]
     tables: &'t ParseTable,
-    /// End of the last token-stream token, for EOF failure positions
-    /// when the forest carries no source text.
+    /// Last committed input boundary. Also used for token-stream EOF
+    /// failure positions when the forest carries no source text.
     last_token_end: usize,
     // Kept per invocation so the public GlrError::Parse(String) contract
     // can remain intact without making downstream adapters parse prose.
@@ -359,6 +359,15 @@ impl<'t> Driver<'t> {
             .map(|byte| (byte, Self::MAX_ACTIVE_STACKS))
     }
 
+    /// Last byte boundary committed by this invocation, before any
+    /// uncommitted lookahead. This is a progress checkpoint for driver
+    /// failures, distinct from an offending token's own source range.
+    /// Both streaming and token parsing reset it at entry.
+    #[must_use]
+    pub fn input_checkpoint(&self) -> usize {
+        self.last_token_end
+    }
+
     /// Terminals with a real action on at least one of the given stack
     /// tops. Extras are excluded: they are always lexable and listing them
     /// as expected tokens would mislead diagnostics.
@@ -525,6 +534,7 @@ impl<'t> Driver<'t> {
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !state.stacks.is_empty() {
+            self.last_token_end = pos;
             let mut branch_posts: std::collections::HashMap<
                 usize,
                 (crate::ts_lexer::NextToken, ExternalScannerSnapshot),
@@ -685,6 +695,9 @@ impl<'t> Driver<'t> {
                 && token_start > pos
             {
                 pos = token_start;
+                // Reductions can fail before the EOF acceptance check.
+                // The trailing extras have already been consumed here.
+                self.last_token_end = pos;
                 inserts_at_pos = 0;
             }
 

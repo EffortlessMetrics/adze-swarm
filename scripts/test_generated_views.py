@@ -1,0 +1,55 @@
+"""Synthetic controls for generated profile selection, separate from native proof."""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+if __package__:
+    from .test_run_required_test import PASS, WRAPPER, synthetic
+else:
+    from test_run_required_test import PASS, WRAPPER, synthetic
+
+
+def output(names: list[str], filtered: int = 0) -> bytes:
+    rows = [f"running {len(names)} tests", *(f"test {name} ... ok" for name in names)]
+    summary = PASS.replace(b"1 passed", f"{len(names)} passed".encode())
+    return ("\n".join(rows) + "\n").encode() + summary.replace(
+        b"0 filtered", f"{filtered} filtered".encode()
+    )
+
+
+class GeneratedSelection(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cases = json.loads(WRAPPER.with_name("required-test-suites.json").read_bytes())
+        cls.suites = {
+            "generated-lr": cases["generated-engines"] + cases["generated-lr-only"],
+            "generated-glr": cases["generated-engines"] + cases["generated-glr-only"],
+            "streaming-depth": cases["streaming-depth"],
+            "streaming-failures": cases["streaming-failures"],
+        }
+
+    def test_another_profile_cannot_stand_in(self) -> None:
+        for required, observed in [
+            ("generated-lr", "generated-glr"),
+            ("generated-glr", "generated-lr"),
+            ("streaming-failures", "streaming-depth"),
+        ]:
+            with self.subTest(required=required, observed=observed):
+                result = synthetic(output(self.suites[observed]), suite=required)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(b"missing:", result.stdout)
+
+    def test_require_named_passes_and_allow_growth(self) -> None:
+        for suite, names in self.suites.items():
+            with self.subTest(suite=suite):
+                result = synthetic(output([*reversed(names), "new_case"]), suite=suite)
+                self.assertEqual(0, result.returncode, result.stdout)
+                for missing in (output([]), output(names, 1), output([*names[1:], "renamed"])):
+                    result = synthetic(missing, suite=suite)
+                    self.assertEqual(1, result.returncode, result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

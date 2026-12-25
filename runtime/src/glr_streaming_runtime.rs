@@ -7,7 +7,9 @@ use crate::glr_parser::{
     AlternativeSummary, AmbiguitySummary, SelectionReason, canonicalize_alternatives,
     subtree_selection_key,
 };
-use crate::glr_streaming_internal_lexer::make_generated_internal_streaming_lexer;
+use crate::glr_streaming_internal_lexer::{
+    CandidateError, StreamingInternalLexError, driver_candidate,
+};
 use crate::glr_streaming_lex_contract::{
     fixed_mode_bridge_uses_only_state_zero_lex_mode,
     grammar_requires_stack_aware_streaming_lex_contract,
@@ -175,33 +177,41 @@ pub fn parse_with_streaming_driver(
     parse_table: ParseTable,
     grammar: &Grammar,
 ) -> Result<StreamingGlrParseResult, GlrError> {
-    parse_streaming_inner(input, language, parse_table, grammar, &mut None)
+    parse_streaming_inner(
+        input,
+        language,
+        parse_table,
+        grammar,
+        &mut FailureContext::default(),
+    )
 }
 
-/// Project a selected generated parse exactly once. The raw driver still
-/// exposes the original GlrError. Capture its structured capacity fact
-/// while the driver lives, before any conversion to a token diagnostic.
+#[derive(Default)]
+struct FailureContext {
+    checkpoint: usize,
+    stack_limit: Option<(usize, usize)>,
+}
+
+/// Keep the found token separate from its rendering. The public error's
+/// reason may contain arbitrary user token text, including punctuation
+/// that is also used to introduce the expected-token list.
+#[derive(Debug)]
+pub(crate) struct StreamingFailure {
+    pub(crate) error: crate::errors::ParseError,
+    pub(crate) found: Option<String>,
+}
+
+/// Project a selected generated parse exactly once. Public driver callers
+/// still receive GlrError. Capture progress and capacity while it lives.
 pub(crate) fn parse_generated_streaming(
     input: &str,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
     grammar: &Grammar,
-) -> Result<StreamingGlrParseResult, Vec<crate::errors::ParseError>> {
-    let mut stack_limit = None;
-    parse_streaming_inner(
-        input,
-        language,
-        parse_table.clone(),
-        grammar,
-        &mut stack_limit,
-    )
-    .map_err(|error| match stack_limit {
-        Some((byte, limit)) => vec![crate::errors::ParseError::glr_stack_limit(
-            input.floor_char_boundary(byte.min(input.len())),
-            limit,
-        )],
-        None => glr_error_to_parse_errors(input, error, language, parse_table),
-    })
+) -> Result<StreamingGlrParseResult, StreamingFailure> {
+    let mut failure = FailureContext::default();
+    parse_streaming_inner(input, language, parse_table.clone(), grammar, &mut failure)
+        .map_err(|error| project_failure(input, error, language, parse_table, failure))
 }
 
 fn parse_streaming_inner(
@@ -209,7 +219,7 @@ fn parse_streaming_inner(
     language: &'static TSLanguage,
     parse_table: ParseTable,
     grammar: &Grammar,
-    stack_limit: &mut Option<(usize, usize)>,
+    failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     if language.lex_fn.is_none() {
         return Err(GlrError::Lex(
@@ -222,44 +232,51 @@ fn parse_streaming_inner(
     parse_table.grammar = grammar.clone();
     let parse_table = prepare_streaming_parse_table(language, parse_table);
     let mut driver = Driver::new(&parse_table);
-    let (mut internal_lexer, lex_failure_pos) = make_generated_internal_streaming_lexer(language);
+    let mut lex_failure_pos = None;
+    let mut invalid_candidate = None;
+    let internal_lexer = |source: &str, pos, mode| {
+        // An ordinary no-match in one mode can be superseded by another
+        // candidate. Invalid ABI output cannot establish trustworthy
+        // syntax, even if a different mode or scanner could proceed.
+        if invalid_candidate.is_some() {
+            return None;
+        }
+        match driver_candidate(language, source, pos, mode) {
+            Ok(token) => {
+                lex_failure_pos = None;
+                Some(token)
+            }
+            Err(CandidateError::Lex(StreamingInternalLexError::NoProgress { pos })) => {
+                lex_failure_pos = Some(pos);
+                None
+            }
+            Err(error) => {
+                invalid_candidate = Some(error);
+                None
+            }
+        }
+    };
 
     #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
     crate::__private::engine_observation::record(
         crate::__private::engine_observation::Event::StreamingInput,
     );
-    let forest = match parse_with_optional_external_scanner(
-        &mut driver,
-        input,
-        language,
-        &mut internal_lexer,
-    ) {
+    let result = parse_with_optional_external_scanner(&mut driver, input, language, internal_lexer);
+    failure.checkpoint = driver.input_checkpoint();
+    if let Some(error) = invalid_candidate {
+        return Err(GlrError::Lex(error.to_string()));
+    }
+    let forest = match result {
         Ok(forest) => forest,
         Err(error) => {
-            *stack_limit = driver.active_stack_limit_failure();
-            // The driver reports a cannot-lex failure at the position before
-            // grammar extras were skipped; the lexer adapter recorded the
-            // exact stall byte. Surface the structured error so diagnostics
-            // point at the offending byte, not the preceding extra.
-            if let GlrError::Parse(message) = &error
-                && message.starts_with("cannot lex at byte")
-                && let Some(stall) = lex_failure_pos.get()
-            {
-                return Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
-                    byte_start: stall,
-                    byte_end: stall,
-                    found: None,
-                    found_is_eof: stall >= input.len(),
-                    expected: Vec::new(),
-                })));
-            }
+            failure.stack_limit = driver.active_stack_limit_failure();
             // Cannot-lex failures from the driver now arrive structured
             // with the ACTION-row expected set for the surviving stack
             // tops; only the byte needs correcting to the lexer's exact
             // stall position (the driver position precedes skipped extras).
             if let GlrError::UnexpectedToken(unexpected) = &error
                 && unexpected.found.is_none()
-                && let Some(stall) = lex_failure_pos.get()
+                && let Some(stall) = lex_failure_pos
             {
                 return Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
                     byte_start: stall,
@@ -739,87 +756,86 @@ fn fields_for_production(
     fields
 }
 
-pub(crate) fn glr_error_to_parse_errors(
+fn project_failure(
     input: &str,
     error: GlrError,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
-) -> Vec<crate::errors::ParseError> {
-    let source_len = input.len();
-    if let GlrError::UnexpectedToken(unexpected) = &error {
-        let start = unexpected.byte_start.min(source_len);
-        let end = if unexpected.byte_end > start {
-            unexpected.byte_end.min(source_len)
-        } else if start < source_len {
-            diagnostic_end_for_byte(input.as_bytes(), start)
-        } else {
-            source_len
+    failure: FailureContext,
+) -> StreamingFailure {
+    use crate::errors::{ParseError, ParseErrorReason};
+    let bounded = |byte: usize| input.floor_char_boundary(byte.min(input.len()));
+    if let Some((byte, limit)) = failure.stack_limit {
+        return StreamingFailure {
+            error: ParseError::glr_stack_limit(bounded(byte), limit),
+            found: None,
         };
-        let mut expected = glr_expected_token_names(language, &unexpected.expected);
-        if expected.is_empty() && start == 0 {
-            // Native table metadata (#1030): a failure at the first byte
-            // happened in the initial state, whose ACTION row names the
-            // expected terminals. No other engine is consulted.
-            let mut table = parse_table.clone();
-            crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut table);
-            let initial = crate::__private::initial_state_expected_names(language, &table);
-            if !initial.is_empty() {
-                expected = initial;
-            }
+    }
+    // No trustworthy input token exists for a bad table, reduction
+    // invariant or materialization error. Never infer one from its text.
+    let runtime_failure = |message| {
+        let byte = bounded(failure.checkpoint);
+        StreamingFailure {
+            error: ParseError {
+                reason: ParseErrorReason::GlrRuntimeFailure(message),
+                start: byte,
+                end: byte,
+                expected: Vec::new(),
+            },
+            found: None,
         }
-        let found_name = match unexpected.found {
-            Some(found) => glr_found_token_name(language, found),
-            None if start < source_len => input
-                .get(start..)
-                .and_then(|rest| rest.chars().next())
-                .map(|ch| ch.to_string())
-                .unwrap_or_else(|| "end of input".to_string()),
-            None => "end of input".to_string(),
-        };
-        let reason = if unexpected.found_is_eof || found_name == "end of input" {
-            crate::errors::ParseErrorReason::UnexpectedEof
+    };
+    let GlrError::UnexpectedToken(unexpected) = error else {
+        return runtime_failure(error.to_string());
+    };
+    let start = unexpected.byte_start;
+    let mut end = unexpected.byte_end;
+    let eof = unexpected.found_is_eof;
+    if input.get(start..end).is_none()
+        || (eof && start != input.len())
+        || unexpected
+            .found
+            .is_some_and(|id| (id.0 == language.eof_symbol) != eof)
+    {
+        return runtime_failure(format!(
+            "invalid unexpected-token facts at bytes {start}..{end}"
+        ));
+    }
+    let mut expected = glr_expected_token_names(language, &unexpected.expected);
+    if expected.is_empty() && start == 0 {
+        // Native initial-state metadata is available only at the first
+        // byte. Do not ask a second engine to reproduce this error.
+        let mut table = parse_table.clone();
+        crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut table);
+        expected = crate::__private::initial_state_expected_names(language, &table);
+    }
+    let (reason, found) = if eof {
+        (ParseErrorReason::UnexpectedEof, "end of input".to_owned())
+    } else {
+        let found = if let Some(id) = unexpected.found {
+            glr_symbol_name(language, id)
+        } else if let Some(ch) = input.get(start..).and_then(|rest| rest.chars().next()) {
+            // An unlexable scalar has no terminal ID. The driver provides
+            // the exact stall byte, including any skipped grammar extras.
+            end = start + ch.len_utf8();
+            ch.to_string()
         } else {
-            crate::errors::ParseErrorReason::UnexpectedToken(
-                crate::diagnostic_format::unexpected_token_message(found_name, expected.clone()),
-            )
+            return runtime_failure("missing token at a non-EOF checkpoint".into());
         };
-        return vec![crate::errors::ParseError {
+        let message =
+            crate::diagnostic_format::unexpected_token_message(found.clone(), expected.clone());
+        (ParseErrorReason::UnexpectedToken(message), found)
+    };
+    StreamingFailure {
+        error: ParseError {
             reason,
             start,
             end,
             expected,
-        }];
+        },
+        found: Some(found),
     }
-
-    let (start, message) = match error {
-        GlrError::Lex(message) | GlrError::Parse(message) | GlrError::Other(message) => (
-            extract_byte_offset(&message).unwrap_or(0).min(source_len),
-            message,
-        ),
-        GlrError::UnexpectedToken(_) => unreachable!("handled above"),
-    };
-    let end = if start < source_len {
-        diagnostic_end_for_byte(input.as_bytes(), start)
-    } else {
-        source_len
-    };
-    vec![crate::errors::ParseError {
-        reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-        start,
-        end,
-        expected: vec![],
-    }]
 }
-
-/// Generated name for a structured GLR failure symbol, with the EOF
-/// symbol rendered as `end of input` like the LR diagnostics.
-fn glr_found_token_name(language: &'static TSLanguage, found: SymbolId) -> String {
-    if found.0 == language.eof_symbol {
-        return "end of input".to_string();
-    }
-    glr_symbol_name(language, found)
-}
-
 /// Sorted, deduplicated diagnostic names for structured GLR expected
 /// terminals, mirroring the LR expected-name contract.
 fn glr_expected_token_names(language: &'static TSLanguage, expected: &[SymbolId]) -> Vec<String> {
@@ -852,31 +868,104 @@ fn glr_symbol_name(language: &'static TSLanguage, symbol: SymbolId) -> String {
     crate::diagnostic_format::diagnostic_symbol_name(raw_name)
 }
 
-fn extract_byte_offset(message: &str) -> Option<usize> {
-    message
-        .split("byte ")
-        .nth(1)
-        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
-        .and_then(|digits| digits.parse().ok())
-}
-
-fn diagnostic_end_for_byte(source: &[u8], start: usize) -> usize {
-    if start >= source.len() {
-        return source.len();
-    }
-
-    std::str::from_utf8(&source[start..])
-        .ok()
-        .and_then(|tail| tail.chars().next())
-        .map(|ch| start + ch.len_utf8())
-        .unwrap_or_else(|| (start + 1).min(source.len()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use adze_glr_core::ParseRule;
     use adze_ir::{ProductionId, Rule, RuleId, Symbol};
+
+    #[test]
+    fn failure_projection_validates_utf8_bounds_and_never_parses_driver_text() {
+        use crate::errors::ParseErrorReason;
+        let lang = crate::pure_parser::work_budget_tests::eof_unwind_language();
+        let table = crate::decoder::decode_parse_table(lang);
+        let project = |error| {
+            project_failure(
+                "a🦀",
+                error,
+                lang,
+                &table,
+                FailureContext {
+                    checkpoint: 1,
+                    stack_limit: None,
+                },
+            )
+        };
+        let unexpected = |start, end, eof| {
+            GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
+                byte_start: start,
+                byte_end: end,
+                found_is_eof: eof,
+                found: None,
+                expected: vec![SymbolId(1)],
+            }))
+        };
+
+        let stall = project(unexpected(1, 1, false));
+        assert_eq!(stall.found.as_deref(), Some("🦀"));
+        assert_eq!(stall.error.byte_span(), 1..5);
+        assert_eq!(stall.error.expected, ["a"]);
+        let eof = project(unexpected(5, 5, true));
+        assert_eq!(eof.error.byte_span(), 5..5);
+        assert!(matches!(eof.error.reason, ParseErrorReason::UnexpectedEof));
+
+        for failure in [
+            unexpected(2, 2, false),
+            unexpected(1, 4, false),
+            unexpected(5, 1, false),
+            unexpected(5, 6, false),
+            unexpected(usize::MAX, usize::MAX, true),
+            unexpected(1, 1, true),
+            unexpected(5, 5, false),
+            GlrError::Parse("cannot lex at byte 4".into()),
+            GlrError::Lex("driver refused token at byte 999".into()),
+            GlrError::Other("forest unavailable".into()),
+        ] {
+            let projected = project(failure);
+            assert!(matches!(
+                projected.error.reason,
+                ParseErrorReason::GlrRuntimeFailure(_)
+            ));
+            assert_eq!(projected.error.byte_span(), 1..1);
+            assert_eq!(projected.found, None);
+            assert!(projected.error.expected.is_empty());
+        }
+    }
+
+    #[test]
+    fn token_text_is_not_the_failure_transport() {
+        use crate::errors::ParseErrorReason;
+        let mut raw = *crate::pure_parser::work_budget_tests::eof_unwind_language();
+        let names = [
+            c"end".as_ptr().cast::<u8>(),
+            c"foo; expected bar".as_ptr().cast(),
+            c"sequence".as_ptr().cast(),
+        ];
+        assert_eq!(raw.symbol_count as usize, names.len());
+        raw.symbol_names = Box::leak(Box::new(names)).as_ptr();
+        let lang = Box::leak(Box::new(raw));
+        let table = crate::decoder::decode_parse_table(lang);
+        let failure = project_failure(
+            "a",
+            GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
+                byte_start: 0,
+                byte_end: 1,
+                found: Some(SymbolId(1)),
+                found_is_eof: false,
+                expected: vec![SymbolId(0)],
+            })),
+            lang,
+            &table,
+            FailureContext::default(),
+        );
+        assert!(matches!(
+            failure.error.reason,
+            ParseErrorReason::UnexpectedToken(_)
+        ));
+        assert_eq!(failure.found.as_deref(), Some("foo; expected bar"));
+        assert_eq!(failure.error.expected, ["end"]);
+        assert_eq!(failure.error.byte_span(), 0..1);
+    }
 
     /// Grammar where two `A` alternatives share one production slot (#1060):
     /// RuleId(0): S -> A (prod 5); RuleId(1): A -> a (prod 0);
