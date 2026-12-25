@@ -72,6 +72,44 @@ Streaming GLR refuses at byte 15 without running a converter.
 until the next parse starts on that driver. The raw driver keeps its
 existing `GlrError` variants.
 
+### Streaming rule identity and selected roots
+
+Two rules can have the same left side and width while giving their
+children different field names and aliases. Each driver reduction carries
+its syntax `RuleId` into the forest. The streaming adapter uses that rule
+and the driving table's symbol columns to read the selected metadata.
+A skipped input chunk consumes no grammar slot. An inserted terminal
+occupies its slot but receives no display alias. An empty field row
+remains empty, even if an earlier row has invalid production metadata.
+
+The selected child edge retains the field and display identity. Direct
+typed extraction sees the grammar symbol and its field. A document also
+exposes the display alias through `node.identity().alias_symbol_id()`.
+This holds for both forest-to-document conversion and conversion through
+the selected tree. Legacy GLR without a generated lexer retains the
+accepted reduction's alias column until document conversion.
+
+The streaming adapter prefers a complete root, then a clean tree, lower
+recovery cost and higher dynamic precedence. When the supplied table
+has `dynamic_prec_by_rule` scores, each reduction contributes its signed
+value once. Generated native tables currently decode with no scores.
+The final tie uses the structural key,
+including display aliases in edge order after syntax and fields.
+The summary records the selected alternative's canonical index. The
+canonical sort itself does not select a winner.
+
+The document wraps its selected root in the declared start when needed.
+The streaming ambiguity summary counts the bare tree and reports its
+execution symbol. A legacy summary can include the augmented start.
+Use the document node's grammar identity for public symbol comparisons,
+as described in [the ambiguity contract](../specs/ADZE-SPEC-0007-glr-ambiguity-summary.md#b6-alternative-ordering-and-deduplication-are-canonical).
+
+Constructed test forests have no driver history. Materialization can use
+a unique matching rule or equivalent projections. If the possible
+projections disagree and syntax cannot distinguish them, it returns a
+missing reduction identity error. The older infallible adapter for
+hand-built subtrees leaves an unresolved alias absent.
+
 ## Entry-point inventory
 
 | Entry point | Owner/status | Notes |
@@ -168,9 +206,19 @@ when reverting a change and reopen the corresponding acceptance item.
 | #1495 projected one native failure per frontier | Preserve physical EOF, token spans and expected sets. Reverting reopens the duplicate frontier failure under #1030. |
 | #1548 and #1640 preserved selected fields and emitted modes | Review vector and enum identity separately from mode preservation. Recheck optional carriers, repeated fields and operators after either revert. |
 | #896 and #1030 added scoped execution tests and native refusal facts | Keep the driver query, runtime reason, document projection and native API snapshot consistent. Reverting restores false token reports for resource and configuration failures. |
+| #1060 carries reductions to the selected tree | Keep driver history and projection together. Reverting can assign one rule's fields to a different alternative of equal width. |
 | Remaining #897 migrations | First preserve the raw-node Python caller's newline checks and the compatibility adapter's document facts. Migrate each caller separately before retiring its implementation. Keep the synthetic no-lexer route explicit while its callers remain. |
 
 ## Proof
+
+Exercise streaming rule identity through the driver, both document
+adapters and generated downstream grammars in both declaration orders.
+
+```sh
+cargo test --locked -p adze-glr-core --features test-api --test parser_driver_tests --test streaming_lexer_comprehensive
+cargo test --locked -p adze --features pure-rust,glr --test streaming_forest_document
+cargo test --locked -p adze-tool --test native_start_identity -- --nocapture
+```
 
 The opt-in `runtime-e2e` observer records the decision and physical LR,
 streaming or legacy entry on the current thread. Nested observations

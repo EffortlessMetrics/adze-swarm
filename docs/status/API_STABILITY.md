@@ -171,6 +171,16 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > `active_stack_limit_failure()` query returns the byte and bound for
 > the latest attempt. The next attempt clears this record.
 
+> **Streaming field and alias identity in 0.10.0 (#1060)**
+> The already non-exhaustive `subtree::ChildEdge` retains the display
+> alias selected by the streaming reduction in a private field with
+> `pure-rust` and `glr`. The native GLR snapshot records a hidden field.
+> Its public fields and both constructors are unchanged. Use a document
+> node's `identity().alias_symbol_id()` to read the display alias. The
+> driver records reduction and column metadata for the runtime adapter.
+> Constructed test forests with conflicting projections can return
+> a missing reduction identity error.
+
 > **0.10.0 scoped addition (#1211):** The existing non-exhaustive
 > `errors::ParseErrorReason` gains `ParserWorkLimit(errors::ParserWorkLimit)`.
 > Its payload records the LR loop-body limit and the completed bodies since

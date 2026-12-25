@@ -332,6 +332,243 @@ mod sparse_ambiguous {
     include!(concat!(env!("OUT_DIR"), "/sparse_ambiguous.rs"));
 }
 
+#[cfg(feature = "glr")]
+mod branch_xy {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/grammar_branch_xy/parser_branch_xy.rs"
+    ));
+}
+#[cfg(feature = "glr")]
+mod branch_yx {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/grammar_branch_yx/parser_branch_yx.rs"
+    ));
+}
+
+#[cfg(feature = "glr")]
+mod rule_identity {
+    use super::{branch_xy, branch_yx};
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    use adze::document::{AdzeDocument, ParseOutcome};
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Atoms(
+        Vec<(usize, usize, String, String)>,
+        Vec<std::ops::Range<usize>>,
+    );
+
+    impl adze::Extract<Atoms> for Atoms {
+        type LeafFn = ();
+        fn extract(
+            node: Option<&adze::pure_parser::ParsedNode>,
+            _: &[u8],
+            _: usize,
+            _: Option<&()>,
+        ) -> Self {
+            let mut pending = vec![node.unwrap()];
+            let mut out = Vec::new();
+            let mut groups = Vec::new();
+            while let Some(node) = pending.pop() {
+                if node.kind() == "sum" && node.children.len() == 3 {
+                    groups.push(node.start_byte()..node.end_byte());
+                }
+                if matches!(node.kind(), "letter_x" | "letter_y") {
+                    out.push((
+                        node.start_byte(),
+                        node.end_byte(),
+                        node.kind().into(),
+                        node.field_name().unwrap_or_default().into(),
+                    ));
+                }
+                pending.extend(node.children.iter().rev());
+            }
+            Self(out, groups)
+        }
+    }
+    fn expected(input: &str) -> Atoms {
+        Atoms(
+            input
+                .char_indices()
+                .filter(|(_, c)| *c != '+')
+                .map(|(i, c)| (i, i + 1, format!("letter_{c}"), format!("char_{c}")))
+                .collect(),
+            // The canonical smaller left child selects x + (y + x).
+            (0..input.len().saturating_sub(1))
+                .step_by(2)
+                .map(|start| start..input.len())
+                .collect(),
+        )
+    }
+    #[test]
+    fn test_legacy_documents_keep_the_alias_from_their_own_reduction() {
+        for (mut raw, mut identity) in [
+            (branch_xy::LANGUAGE, branch_xy::START_IDENTITY),
+            (branch_yx::LANGUAGE, branch_yx::START_IDENTITY),
+        ] {
+            raw.lex_fn = None;
+            let language = Box::leak(Box::new(raw));
+            identity.language = language;
+            let table = identity.decode_for(language).unwrap();
+            assert_eq!(
+                adze::__private::engine_dispatch_for_table(language, &table),
+                EngineDispatch::LegacyGlrWithoutLexFn
+            );
+            // The no-lexer adapter reads the decoded token names.
+            for (input, syntax, field, alias) in [
+                ("letter_x", 99, "char_x", 17),
+                ("letter_y", 150, "char_y", 48),
+            ] {
+                let doc = adze::__private::parse_document_with_identity(
+                    input,
+                    language,
+                    Some(&identity),
+                    "legacy",
+                )
+                .unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete, "{doc:?}");
+                let value = doc.tree().root().child_by_field_name("value").unwrap();
+                let leaf = value.child_by_field_name(field).unwrap();
+                assert_eq!(leaf.grammar_id().0, syntax);
+                assert_eq!(leaf.byte_range(), 0..input.len());
+                assert_eq!(
+                    leaf.identity().alias_symbol_id().map(|id| id.0),
+                    Some(alias)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_streaming_typed_uses_selected_rule() {
+        for identity in [&branch_xy::START_IDENTITY, &branch_yx::START_IDENTITY] {
+            assert_eq!(
+                engine_dispatch_for_language(identity.language),
+                EngineDispatch::StreamingGlr
+            );
+            for input in ["x", "y", "x+y", "y+x+y", "x+y+x", "x"] {
+                let direct = adze::__private::parse_with_identity::<Atoms>(
+                    input,
+                    identity.language,
+                    Some(identity),
+                )
+                .unwrap();
+                assert_eq!(direct, expected(input), "{input}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_streaming_document_uses_selected_rule() {
+        type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
+        for (parse, identity) in [
+            (
+                branch_xy::parse_document as Parse,
+                &branch_xy::START_IDENTITY,
+            ),
+            (branch_yx::parse_document, &branch_yx::START_IDENTITY),
+        ] {
+            let table = adze::decoder::decode_parse_table(identity.language);
+            for input in ["x", "y", "x+y", "y+x+y", "x+y+x", "y"] {
+                let doc = parse(input).unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete, "{input} {doc:?}");
+                assert_eq!(!doc.ambiguities().is_empty(), input.len() == 5);
+                let root = doc.tree().root();
+                assert_eq!(root.grammar_id().0, 48);
+                let expr = root.child_by_field_name("value").unwrap();
+                // Independent public targets from the authored grammar.
+                // Neither the alias nor a dense execution column is a
+                // valid replacement for a syntax symbol here.
+                for (owner, field, target, required) in [
+                    (root.grammar_id(), "value", 17, true),
+                    (expr.grammar_id(), "char_x", 99, false),
+                    (expr.grammar_id(), "char_y", 150, false),
+                    (expr.grammar_id(), "left", 17, false),
+                    (expr.grammar_id(), "right", 17, false),
+                ] {
+                    let fact = doc
+                        .language()
+                        .checked_field_semantics(owner, field)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(fact.required, required, "{field}");
+                    assert!(!fact.multiple, "{field}");
+                    assert_eq!(
+                        fact.target_kinds.iter().map(|id| id.0).collect::<Vec<_>>(),
+                        [target],
+                        "{field}"
+                    );
+                }
+                assert_eq!(doc.validate_fields(), Ok(()));
+                assert_eq!(doc.validate_fields_strict_at(root.node_id()), Ok(()));
+                if input.len() == 5 {
+                    let [summary] = doc.ambiguities() else {
+                        panic!("one ambiguity expected")
+                    };
+                    assert_eq!(summary.span, 0..5);
+                    assert_eq!(summary.selected, Some(0));
+                    assert_eq!(summary.alternatives.len(), 2);
+                    for alternative in &summary.alternatives {
+                        assert_eq!(
+                            table.index_to_symbol[usize::from(alternative.root_symbol.0)].0,
+                            48
+                        );
+                        assert_eq!(alternative.node_count, 11);
+                        assert_eq!(alternative.span, 0..5);
+                    }
+                }
+                let mut pending = vec![expr];
+                let mut seen = Vec::new();
+                let mut groups = Vec::new();
+                while let Some(node) = pending.pop() {
+                    assert_eq!(node.grammar_id().0, 17);
+                    assert_eq!(doc.validate_fields_strict_at(node.node_id()), Ok(()));
+                    if node.child_count() == 3 {
+                        groups.push(node.byte_range());
+                        pending.push(node.child_by_field_name("right").unwrap());
+                        pending.push(node.child_by_field_name("left").unwrap());
+                        continue;
+                    }
+                    assert_eq!(node.child_count(), 1);
+                    let leaf = node.child(0).unwrap();
+                    let (id, name, alias, label) = match leaf.utf8_text().unwrap() {
+                        "x" => (99, "letter_x", 17, "char_x"),
+                        "y" => (150, "letter_y", 48, "char_y"),
+                        other => panic!("wrong terminal {other}"),
+                    };
+                    assert_eq!(leaf.grammar_id().0, id);
+                    assert_eq!(leaf.grammar_name(), Some(name));
+                    assert_eq!(leaf.field_name(), Some(label), "{input}");
+                    assert_eq!(
+                        leaf.identity().alias_symbol_id().map(|s| s.0),
+                        Some(alias),
+                        "{input}"
+                    );
+                    seen.push((
+                        leaf.byte_range().start,
+                        leaf.byte_range().end,
+                        name.to_owned(),
+                        label.to_owned(),
+                    ));
+                }
+                assert_eq!(Atoms(seen, groups), expected(input));
+                assert_eq!(doc.ast::<Atoms>().unwrap(), expected(input));
+                assert_eq!(
+                    doc.ast_from_node::<Atoms>(root.node_id()).unwrap().value(),
+                    &expected(input)
+                );
+                let bad = parse(&format!("{input}λ")).unwrap();
+                assert_ne!(bad.outcome(), ParseOutcome::Complete);
+                assert_eq!(
+                    bad.diagnostics()[0].byte_span(),
+                    input.len()..input.len() + 2
+                );
+            }
+        }
+    }
+}
+
 mod sparse {
     include!(concat!(env!("OUT_DIR"), "/sparse.rs"));
 }

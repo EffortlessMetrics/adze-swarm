@@ -60,12 +60,13 @@ fn decode_alias_sequences(
             };
             row.iter()
                 .map(|&raw| {
-                    (raw != 0).then(|| {
-                        index_to_symbol
-                            .get(usize::from(raw))
-                            .copied()
-                            .unwrap_or(SymbolId(raw))
-                    })
+                    // Cells are columns. An invalid column can collide
+                    // with a real public ID in a sparse language.
+                    if raw == 0 {
+                        None
+                    } else {
+                        index_to_symbol.get(usize::from(raw)).copied()
+                    }
                 })
                 .collect()
         })
@@ -126,7 +127,7 @@ fn decode_parse_table_inner(
     let nonterminal_to_index = build_nonterminal_to_index(&index_to_symbol, tcols);
     let eof_symbol = decode_eof_symbol(lang, &index_to_symbol);
     let extras: Vec<SymbolId> = extras_set.into_iter().collect();
-    let field_map = build_field_map(&grammar);
+    let field_map = build_field_map(lang, &grammar);
     let lex_modes = decode_lex_modes(lang);
     let field_names: Vec<String> = grammar.fields.values().cloned().collect();
     grammar.extras = extras.clone();
@@ -529,8 +530,23 @@ fn decode_eof_symbol(lang: &TSLanguage, index_to_symbol: &[SymbolId]) -> SymbolI
         .unwrap_or(SymbolId(0))
 }
 
-fn build_field_map(grammar: &adze_ir::Grammar) -> BTreeMap<(RuleId, u16), u16> {
+fn build_field_map(lang: &TSLanguage, grammar: &adze_ir::Grammar) -> BTreeMap<(RuleId, u16), u16> {
     let mut field_map = BTreeMap::new();
+    // Grammar reconstruction groups rules by LHS and can omit an invalid
+    // production. Neither operation may renumber a later syntax rule.
+    if !lang.rules.is_null() && lang.rule_count > 0 {
+        for index in 0..lang.rule_count {
+            let Some(slot) = lang.production_for_rule(usize::from(index)) else {
+                continue;
+            };
+            for (field, position) in super::fields::decode_rule_fields(lang, usize::from(slot)) {
+                if let Ok(child) = u16::try_from(position) {
+                    field_map.insert((RuleId(index), child), field.0);
+                }
+            }
+        }
+        return field_map;
+    }
     for (rule_index, rule) in grammar.all_rules().enumerate() {
         for (fid, pos) in &rule.fields {
             field_map.insert((RuleId(rule_index as u16), *pos as u16), fid.0);
