@@ -235,7 +235,7 @@ impl Phase {
 const GENERATOR_HEADER: &str =
     "error: failed to run custom build command for `edit-debug-probe v0.0.0 (";
 const GENERATOR_PREFIX: &str = "  Failed to build pure-Rust parser: ";
-const GENERATOR_CAUSE: &str = "grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token";
+const GENERATOR_CAUSE: &str = "grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared as a struct or enum in this grammar module. Use the exact name of a grammar struct or enum, or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token";
 const RUSTC_MISSING: &str = "error[E0412]: cannot find type `MissingBackoffType1138` in this scope";
 const RUSTC_SUMMARY: &str =
     "error: could not compile `edit-debug-probe` (lib) due to 1 previous error";
@@ -508,7 +508,7 @@ mod tests {
         "  cargo::rerun-if-changed=src/lib.rs\n",
         "\n",
         "  --- stderr\n",
-        "  Failed to build pure-Rust parser: src/lib.rs:33:29: grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token\n",
+        "  Failed to build pure-Rust parser: src/lib.rs:33:29: grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared as a struct or enum in this grammar module. Use the exact name of a grammar struct or enum, or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token\n",
     );
     const RUSTC: &str = concat!(
         "error[E0412]: cannot find type `MissingBackoffType1138` in this scope\n",
@@ -561,7 +561,10 @@ mod tests {
 
     #[test]
     fn test_break_oracle_accepts_only_the_checked_grammar_source() {
-        let checked = GENERATOR.replace("cargo::rerun-if-changed=src/lib.rs", "cargo::rerun-if-changed");
+        let checked = GENERATOR.replace(
+            "cargo::rerun-if-changed=src/lib.rs",
+            "cargo::rerun-if-changed",
+        );
         for path in ["src/lib.rs", r"src\lib.rs"] {
             let output = checked.replace("src/lib.rs", path);
             assert!(
@@ -575,7 +578,10 @@ mod tests {
             checked.replace("src/lib.rs:33:29:", "src/lib.rs:"),
             checked.replace("src/lib.rs:33:29:", "src/lib.rs:0:29:"),
             checked.replace("field `backoff`", "field `timeout`"),
-            checked.replace("is not declared in this grammar module", "unrelated failure"),
+            checked.replace(
+                "is not declared as a struct or enum in this grammar module",
+                "unrelated failure",
+            ),
             checked.replace("MissingBackoffType1138", "AnotherType"),
         ] {
             assert!(
@@ -588,7 +594,7 @@ mod tests {
 
     #[test]
     fn test_break_oracle_with_unrelated_cargo_error_rejects_excerpt() {
-        let fake = "error: failed to download adze\nnote: pasted old output: type `MissingBackoffType1138` is not declared in this grammar module\n";
+        let fake = "error: failed to download adze\nnote: pasted old output: type `MissingBackoffType1138` is not declared as a struct or enum in this grammar module\n";
         let wrong_context = GENERATOR.replace("edit-debug-probe", "unrelated");
         let located = format!("{GENERATOR_PREFIX}src/lib.rs:33:29: {GENERATOR_CAUSE}");
         let moved_cause = GENERATOR

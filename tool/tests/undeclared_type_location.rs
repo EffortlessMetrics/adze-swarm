@@ -76,6 +76,50 @@ fn legacy_text_capture_still_requires_a_pattern_matcher() -> anyhow::Result<()> 
 }
 
 #[test]
+fn type_aliases_and_imports_do_not_get_duplicate_declaration_advice() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("policy.rs");
+    let out = dir.path().join("output");
+    fs::write(&root, VALID)?;
+    let built = build_parser_for_crate(&root, options(&out))?;
+    let original = fs::read(&built[0].parser_path)?;
+    for declaration in [
+        "type Delay = Backoff;",
+        "use self::Backoff as Delay;",
+        "use self::{Backoff as Delay};",
+    ] {
+        let source = VALID
+            .replace(
+                "pub enum Mode",
+                &format!("{declaration}\n    pub enum Mode"),
+            )
+            .replace("Option<Backoff>", "Option<Delay>");
+        fs::write(&root, &source)?;
+        let error = build_parser_for_crate(&root, options(&out)).unwrap_err();
+        let message = format!("{error:#}");
+        for expected in [
+            "policy.rs:8:29:",
+            "grammar `policy`, `Policy`, field `backoff`",
+            "type `Delay` is not declared as a struct or enum in this grammar module",
+            "Use the exact name of a grammar struct or enum",
+            "set `text` or `pattern`",
+        ] {
+            assert!(message.contains(expected), "{declaration}: {message}");
+        }
+        assert!(
+            !message.contains("declare a struct or enum named"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&built[0].parser_path)?, original);
+        assert_eq!(fs::read_to_string(&root)?, source);
+        fs::write(&root, source.replace("Option<Delay>", "Option<Backoff>"))?;
+        build_parser_for_crate(&root, options(&out))?;
+        assert_eq!(fs::read(&built[0].parser_path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn test_undeclared_field_type_reports_file_line_column_and_owner() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("lib.rs");
@@ -118,7 +162,7 @@ fn test_undeclared_field_type_reports_file_line_column_and_owner() -> anyhow::Re
             location.as_str(),
             "grammar `policy`",
             owner,
-            "type `MissingBackoff` is not declared in this grammar module",
+            "type `MissingBackoff` is not declared as a struct or enum in this grammar module",
         ] {
             assert!(message.contains(part), "missing {part:?} from {message:?}");
         }

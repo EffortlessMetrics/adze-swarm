@@ -267,8 +267,8 @@ fn gen_field(
                             return Err(syn::Error::new(
                                 segment.ident.span(),
                                 format!(
-                                    "type `{name}` is not declared in this grammar module; \
-                                     declare a struct or enum named `{name}` inside the module, \
+                                    "type `{name}` is not declared as a struct or enum in this grammar module. \
+                                     Use the exact name of a grammar struct or enum, \
                                      or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token"
                                 ),
                             )
@@ -1500,7 +1500,7 @@ mod tests {
                 Err(ToolError::SynError { syn_error }) => {
                     let message = syn_error.to_string();
                     assert!(
-                        message.contains("`MissingType` is not declared in this grammar module"),
+                        message.contains("`MissingType` is not declared as a struct or enum in this grammar module"),
                         "{message}"
                     );
                 }
@@ -1528,7 +1528,7 @@ mod tests {
         };
         expect_syn_error(
             &module,
-            "`Elsewhere` is not declared in this grammar module",
+            "`Elsewhere` is not declared as a struct or enum in this grammar module",
         );
     }
 
@@ -1618,7 +1618,7 @@ mod tests {
         };
         expect_syn_error(
             &module,
-            "type `MissingBackoff` is not declared in this grammar module",
+            "type `MissingBackoff` is not declared as a struct or enum in this grammar module",
         );
     }
 

@@ -142,8 +142,8 @@ class StarterTests(unittest.TestCase):
         cause = (
             "  --- stderr\n"
             "  Failed to build pure-Rust parser: src/grammar.rs:15:17: grammar `calc`, "
-            "`Expr::Sub`: type `MissingOperand880` is not declared in this grammar module; "
-            "declare a struct or enum named `MissingOperand880` inside the module, "
+            "`Expr::Sub`: type `MissingOperand880` is not declared as a struct or enum in this grammar module. "
+            "Use the exact name of a grammar struct or enum, "
             "or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token"
         )
         check = proof["expected_break"]
@@ -164,7 +164,7 @@ class StarterTests(unittest.TestCase):
             f"{header}\n{cause.replace('Expr::Sub', 'Expr::Add')}",
             f"{header}\n{cause.replace('  --- stderr', '  --- stdout')}",
             f"{header}\n{cause.replace('src/grammar.rs:15:17', 'src/lib.rs')}",
-            f"{header}\n{cause.replace('is not declared in this grammar module', 'unrelated')}",
+            f"{header}\n{cause.replace('is not declared as a struct or enum in this grammar module', 'unrelated')}",
             f"{header}\n{cause.replace('MissingOperand880', 'OtherType')}",
         ]:
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
