@@ -219,7 +219,10 @@ The dot constrains the first, last or consecutive **named** children.
 It ignores extras and anonymous punctuation, so the opening brace in a
 JSON-like object does not prevent a leading anchor from finding its first
 entry. A pattern may still match the brace explicitly as a quoted token.
-Legacy nodes without namedness metadata keep strict adjacency.
+On the recursive compatibility path, a metadata row belongs to its symbol
+ID even if the automaton emitted the rows in declaration order. A named
+alias counts as a named sibling. Legacy nodes without namedness metadata
+keep strict adjacency.
 
 The independent JSON matrix compares these cases with Tree-sitter. Other
 grammars and general parity remain outside this comparison.

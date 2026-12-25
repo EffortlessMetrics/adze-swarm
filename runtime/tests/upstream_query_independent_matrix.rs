@@ -284,6 +284,32 @@ fn matrix_entry_anchors_ignore_braces_and_commas_but_never_skip_a_named_sibling(
 }
 
 #[test]
+fn checked_repeated_fields_reconsider_the_original_delimiter_after_failed_suffixes() {
+    // Each entry is a separate run. The brace is reachable only if all
+    // three repetitions commit zero captures at the original cursor.
+    let source = format!("{{{}}}", [r#""a":1"#; 64].join(","));
+    let doc = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    let stars = "entries: (Entry @e)* ".repeat(3);
+    let pattern = format!("(Object {stars}\"{{\")");
+    let q = compile_query_for_document(&pattern, &doc).unwrap();
+    let found = q.matches_document(&doc).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].captures.is_empty());
+
+    let pattern = format!("(Object {stars}.)");
+    let q = compile_query_for_document(&pattern, &doc).unwrap();
+    let found = q.matches_document(&doc).unwrap();
+    assert_eq!(found.len(), 1);
+    let starts = found[0]
+        .captures
+        .iter()
+        .map(|cap| doc.tree().node(cap.node_id).unwrap().byte_range().start)
+        .collect::<Vec<_>>();
+    assert_eq!(starts, [1, 7, 379]);
+}
+
+#[test]
 fn matrix_empty_object_has_no_entries_and_no_captures_both_sides() {
     // Adze side: hard-coded facts first.
     let document = adze_example::json_like::grammar::parse_document(EMPTY_SOURCE)

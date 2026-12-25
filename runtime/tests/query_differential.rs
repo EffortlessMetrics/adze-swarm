@@ -130,9 +130,119 @@ fn metadata() -> Vec<SymbolMetadata> {
     ]
 }
 
+fn assert_metadata_anchors(metadata: &[SymbolMetadata]) {
+    let cases = [
+        (
+            "(root . (identifier @id))",
+            "1 a",
+            vec![node(2, 0, 1), node(1, 2, 3)],
+            0,
+        ),
+        (
+            "(root (identifier @id) .)",
+            "a 1",
+            vec![node(1, 0, 1), node(2, 2, 3)],
+            0,
+        ),
+        (
+            "(root . (identifier @id))",
+            "+ a",
+            vec![node(3, 0, 1), node(1, 2, 3)],
+            1,
+        ),
+        (
+            "(root (identifier @id) .)",
+            "a +",
+            vec![node(1, 0, 1), node(3, 2, 3)],
+            1,
+        ),
+        (
+            r#"(root . "+" . (identifier @id))"#,
+            "+ a",
+            vec![node(3, 0, 1), node(1, 2, 3)],
+            1,
+        ),
+    ];
+    for (pattern, source, children, expected) in cases {
+        let q = compile_query(pattern, &grammar()).unwrap();
+        let tree = root(children, source.len());
+        let found = QueryMatcher::new(&q, source, metadata).matches(&tree);
+        assert_eq!(found.len(), expected, "{pattern} on {source:?}");
+    }
+}
+
+#[test]
+fn named_anchors_use_symbol_identity_even_in_automaton_order() {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::Symbol;
+    let mut g = grammar();
+    g.rules.get_mut(&SymbolId(0)).unwrap()[0].rhs =
+        vec![Symbol::Terminal(SymbolId(2)), Symbol::Terminal(SymbolId(1))];
+    g.set_start_symbol(SymbolId(0));
+    let sets = FirstFollowSets::compute(&g).unwrap();
+    let table = build_lr1_automaton(&g, &sets).unwrap();
+    assert_metadata_anchors(&table.symbol_metadata);
+
+    let mut m = metadata();
+    m[3].is_named = false;
+    m.swap(2, 3);
+    assert_metadata_anchors(&m);
+}
+
+#[test]
+fn named_aliases_block_anchors_even_on_anonymous_terminals() {
+    let mut m = metadata();
+    m[3].is_named = false;
+    let mut alias = node(3, 0, 1);
+    alias.alias_symbol_id = Some(SymbolId(2));
+    let tree = root(vec![alias, node(1, 2, 3)], 3);
+    let q = compile_query("(root . (identifier @id))", &grammar()).unwrap();
+    assert!(QueryMatcher::new(&q, "+ a", &m).matches(&tree).is_empty());
+    // With no metadata, adjacency stays strict even for a literal.
+    let raw = root(vec![node(3, 0, 1), node(1, 2, 3)], 3);
+    assert!(QueryMatcher::new(&q, "+ a", &[]).matches(&raw).is_empty());
+}
+
+#[test]
+fn moved_extra_metadata_never_hides_a_real_token() {
+    let mut m = metadata();
+    m.push(SymbolMetadata {
+        name: "space".into(),
+        is_extra: true,
+        symbol_id: SymbolId(42),
+        ..m[1].clone()
+    });
+    m.swap(2, 4);
+    let q = compile_query("(root . (number @n) . (identifier @id) .)", &grammar()).unwrap();
+    let tree = root(vec![node(2, 0, 1), node(42, 1, 2), node(1, 2, 3)], 3);
+    let found = QueryMatcher::new(&q, "1 a", &m).matches(&tree);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].captures.len(), 2);
+}
+
 #[test]
 fn backtracking_keeps_only_accepted_occurrences_in_order() {
     check_repeated_capture_order(2048);
+}
+
+#[test]
+fn overlapping_repetitions_do_not_leak_on_a_missing_suffix() {
+    let n = 512;
+    let tree = root((0..n).map(|i| node(1, i, i + 1)).collect(), n);
+    let source = "a".repeat(n);
+    let metadata = metadata();
+    for op in ["+", "*"] {
+        let pattern = format!(
+            "(root {} (number))",
+            format!("(identifier @id){op} ").repeat(4)
+        );
+        let query = compile_query(&pattern, &grammar()).unwrap();
+        assert!(
+            QueryMatcher::new(&query, &source, &metadata)
+                .matches(&tree)
+                .is_empty()
+        );
+    }
 }
 
 fn check_repeated_capture_order(n: usize) {
