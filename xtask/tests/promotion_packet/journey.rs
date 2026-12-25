@@ -1,0 +1,389 @@
+//! Synthetic two-crate reports for the real packet CLI. These tests do
+//! not install a CLI or stand in for a native qualification.
+use super::*;
+
+const BASE: &str = "docs/release/linux/adze-release-evidence";
+const EXPORT: &str = "docs/release/linux/receipt.json";
+const WRAPPER: &str = "docs/release/linux.json";
+const AUTHORITY: &str = "policy/release-graph.toml";
+const VERSION: &str = "0.10.0";
+const TARGET: &str = "x86_64-unknown-linux-gnu";
+const REGISTRY: &str = "sparse+http://127.0.0.1:4957/verified/index/";
+const TESTS: &str = concat!(
+    "running 3 tests\n",
+    "test test_generated_parser_respects_precedence ... ok\n",
+    "test test_parse_document_exposes_recovered_document ... ok\n",
+    "test test_bad_input_reports_diagnostics ... ok\n",
+    "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+);
+const VALID: &str = "Add(Number(1), (), Mul(Number(2), (), Number(3)))";
+const INVALID: &str = concat!(
+    "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n",
+    "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^"
+);
+
+fn hash(bytes: &str) -> String {
+    format!("{:x}", sha2::Sha256::digest(bytes.as_bytes()))
+}
+
+fn entry(path: &str, content: &str) -> Value {
+    json!({"path":path, "bytes":content.len(), "sha256":hash(content)})
+}
+
+fn reports(root: &Path) {
+    let cli = "adze-cli";
+    fs::create_dir(root.join("cli")).unwrap();
+    fs::write(
+        root.join("cli/Cargo.toml"),
+        "[package]\nname='adze-cli'\nversion='0.10.0'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(AUTHORITY),
+        "ordered_crates=['fixture','adze-cli']\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("policy/package-boundary.toml"),
+        "[[package]]\nname='fixture'\npath='.'\n[[package]]\nname='adze-cli'\npath='cli'\n",
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "include CLI in release graph"]);
+    let commit = git(root, &["rev-parse", "HEAD"]);
+    let tree = git(root, &["rev-parse", "HEAD^{tree}"]);
+    let source = json!({"source_commit":commit,"source_tree":tree,"selected_version":VERSION});
+    let write = |path: &str, content: &str| {
+        let file = root.join(BASE).join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+        entry(path, content)
+    };
+    let rows = [
+        "clean_source_and_release_graph",
+        "original_and_served_archives",
+        "locked_dependency_resolution",
+        "journaled_cargo_install",
+        "compiler_image_matches_installed",
+        "installed_cli_and_starter_execution",
+        "aggregate_receipt_derived",
+    ]
+    .map(|id| json!({"id":id,"derived":true,"evidence":["retained"]}));
+    let verdict = json!({"schema_version":1,"kind":"local-release-qualification",
+        "selected_version":VERSION,"release_graph_authority":AUTHORITY,
+        "package_first_qualified":true,"predicates":rows});
+    write("qualification.json", &verdict.to_string());
+    let packages = ["fixture", cli];
+    let checksum = |name: &str| hash(&format!("{name} served"));
+    let archives = packages.map(|name| json!({"name":name,"version":VERSION,
+        "state":"indexed_from_served_manifest",
+        "original":entry(&format!("original/{name}-{VERSION}.crate"),&format!("{name} original")),
+        "served":entry(&format!("registry/crates/{name}/{VERSION}/download"),&format!("{name} served")),
+        "sparse_index":entry(&format!("registry/index/{}/{name}",if name==cli {"ad/ze"} else {"fi/xt"}),name)}));
+    let installed = json!({"size_bytes":5,"sha256":hash("image")});
+    let retained = entry("install/compiler-image.bin", "image");
+    let verified = json!({
+        "source":source, "installed":installed, "retained":retained,
+        "intent_sha256":hash("install intent"),"stdout_sha256":hash("compiler output"),
+        "tracking":{"target":TARGET,"rustc":format!("rustc 1.95.0\nhost: {TARGET}\n")},
+        "installed_package":format!("{cli} {VERSION} ({REGISTRY})"),"locked_metadata_sha256":hash("metadata"),
+        "verified_package_archives":{"fixture":checksum("fixture"),"adze-cli":checksum(cli)}
+    });
+    let lock = json!({"source":source,"intent_sha256":hash("lock intent"),"root":cli,"version":VERSION,"registry":REGISTRY,
+        "original_lock_sha256":hash("original"),"served_lock_sha256":hash("served"),
+        "external_root_archive_sha256":checksum(cli),"dependency_checksums":{"fixture":checksum("fixture")},
+        "locked_metadata_sha256":hash("metadata")});
+    let starter = json!({"source":source,"registry":REGISTRY,"installed_cli":cli,
+        "intent_sha256":hash("starter intent"),"metadata_sha256":hash("starter metadata"),
+        "lock_sha256":hash("starter lock"),"manifest_sha256":hash("manifest"),
+        "verified_package_archives":{"fixture":checksum("fixture")}});
+    let report = json!({
+        "schema_version":"3", "kind":"local-release-archive-preparation",
+        "harness_status":"completed_qualified","stage":"qualification","error":null,
+        "package_first_qualified":true,"qualification":verdict,"archive_preparation_complete":true,
+        "selected_version":VERSION, "release_graph_authority":AUTHORITY,"ordered_crates":packages,
+        "source":{"commit":commit,"tree":tree,"clean_tracked_and_untracked":true,
+            "checked_after_packaging":true,"gitlinks_outside_selected_packages":true},
+        "archives":archives, "verified_install_index":REGISTRY,
+        "installed_image_observation":{"requested_package":cli,"requested_version":VERSION,
+            "matched_after_init_exit_zero":true,"observed_image":installed},
+        "install_lock_artifacts":[entry("install-lock/original.Cargo.lock","original"),
+            entry("install-lock/served.Cargo.lock","served"),entry("install-lock/metadata.json","metadata"),
+            entry("install-lock/commands/00000001/intent.json","lock intent"),
+            entry("install-lock/commands/00000001/stdout.bin","metadata"),
+            write("install-lock/verified.json",&lock.to_string())],
+        "install_build_artifacts":[retained, write("install/verified-build.json",&verified.to_string()),
+            entry("install/commands/00000001/intent.json","install intent"),
+            entry("install/commands/00000001/stdout.bin","compiler output")],
+        "starter_resolution_artifacts":[
+            write("starter-resolution/verified.json",&starter.to_string()),
+            entry("starter-resolution/commands/00000001/intent.json","starter intent"),
+            entry("starter-resolution/commands/00000001/stdout.bin","starter metadata"),
+            entry("starter-inputs/effective-Cargo.toml","manifest"),
+            entry(&format!("starter-inputs/lock-{}.lock",hash("starter lock")),"starter lock")],
+        "starter_journal_artifacts":[write("commands/00000001/stdout.bin",TESTS),
+            write("commands/00000002/stdout.bin",&format!("{VALID}\n")),
+            entry("commands/00000003/stdout.bin",""),
+            write("commands/00000003/stderr.bin",&format!("{INVALID}\n").replace('\n',"\r\n"))],
+    });
+    write("archive-provenance.json", &report.to_string());
+    let crates: Vec<_> = packages
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            json!({
+        "name":name,"version":VERSION,"publish_order":i+1,"checksum":checksum(name)})
+        })
+        .collect();
+    let export = json!({
+        "schema_version":"3","kind":"local-registry-package-first","claim_boundary":"fixture",
+        "source_commit":commit,"artifact_directory":"never-follow-this","archive_provenance":"archive-provenance.json",
+        "package_first_qualified":true,"qualification":verdict, "crates":crates,
+        "target":TARGET,"version":VERSION,"rust_version":"rustc 1.95.0",
+        "authority":AUTHORITY,"registry":"adze-local","starter_project":"never-follow-this",
+        "commands":[
+            {"name":"starter-cargo-test","argv":["cargo","test"],"exit_code":0,"success":true,"stdout_excerpt":format!("{}…",&TESTS[..240])},
+            {"name":"starter-parse-valid","argv":["cargo","run","--example","parse","--","1 + 2 * 3"],"exit_code":0,"success":true,"stdout_excerpt":VALID},
+            {"name":"starter-parse-invalid","argv":["cargo","run","--quiet","--example","parse","--","1 + @"],"exit_code":1,"success":false,"stderr_excerpt":INVALID},
+        ]
+    });
+    fs::write(root.join(EXPORT), export.to_string()).unwrap();
+    let wrapper = json!({"name":"Installed starter", "kind":"journey",
+        "command":"cargo xtask verify-local-release-install --version 0.10.0",
+        "exit_code":0, "executed_counts":{"passed":3}, "source_commit":commit,
+        "timestamp_utc":git(root, &["log","-1","--format=%cI"]), "artifact":EXPORT});
+    fs::write(root.join(WRAPPER), wrapper.to_string()).unwrap();
+    git(root, &["add", "-f", "docs/release"]);
+}
+
+fn run(root: &Path, check: bool, reason: Option<&str>) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    cmd.current_dir(root).args([
+        "promotion-packet",
+        "--source",
+        "HEAD",
+        "--public-target",
+        "HEAD^",
+        "--receipt",
+        WRAPPER,
+    ]);
+    if check {
+        cmd.arg("--check");
+    } else {
+        cmd.args(["--output", "docs/release"]);
+    }
+    let result = cmd.output().unwrap();
+    assert_eq!(
+        result.status.success(),
+        reason.is_none(),
+        "{cmd:?}: {result:?}"
+    );
+    if let Some(needle) = reason {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(needle), "expected {needle:?} in {stderr:?}");
+    }
+}
+
+#[test]
+fn reports_install_hashes_in_both_formats_and_detects_companion_drift() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    run(root, false, None);
+    run(root, true, None);
+    let json = fs::read_to_string(root.join(JSON)).unwrap();
+    let md = fs::read_to_string(root.join(MARKDOWN)).unwrap();
+    for digest in [
+        "fixture original",
+        "fixture served",
+        "adze-cli original",
+        "adze-cli served",
+        "image",
+        "original",
+        "served",
+        "starter lock",
+        "manifest",
+    ] {
+        assert!(json.contains(&hash(digest)) && md.contains(&hash(digest)));
+    }
+    assert!(md.contains("same-candidate Linux and Windows qualification"));
+    let path = format!("{BASE}/archive-provenance.json");
+    let file = root.join(&path);
+    let original = fs::read_to_string(&file).unwrap();
+    fs::write(
+        &file,
+        original.replace(&hash("fixture original"), &hash("another crate")),
+    )
+    .unwrap();
+    run(root, true, Some("unstaged changes"));
+    git(root, &["add", &path]);
+    run(root, true, Some("committed packet differs"));
+    fs::remove_file(root.join(BASE).join("qualification.json")).unwrap();
+    run(root, false, Some("qualification.json"));
+}
+
+#[test]
+fn a_current_wrapper_cannot_relabel_a_different_installation() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    let provenance = format!("{BASE}/archive-provenance.json");
+    for (path, key, replacement, error) in [
+        (
+            EXPORT,
+            "/source_commit",
+            json!(git(root, &["rev-parse", "HEAD^"])),
+            "receipt source",
+        ),
+        (
+            EXPORT,
+            "/package_first_qualified",
+            json!(false),
+            "unqualified",
+        ),
+        (
+            EXPORT,
+            "/qualification/predicates/1/derived",
+            json!(false),
+            "qualification",
+        ),
+        (
+            EXPORT,
+            "/crates/0/checksum",
+            json!(hash("wrong")),
+            "checksum",
+        ),
+        (
+            EXPORT,
+            "/target",
+            json!("x86_64-pc-windows-msvc"),
+            "host mismatch",
+        ),
+        (
+            EXPORT,
+            "/commands/2/stderr_excerpt",
+            json!("partial"),
+            "parse results",
+        ),
+        (
+            WRAPPER,
+            "/executed_counts/passed",
+            json!(1),
+            "starter test count",
+        ),
+        (
+            &provenance,
+            "/source/tree",
+            json!("9".repeat(40)),
+            "archive source",
+        ),
+        (
+            &provenance,
+            "/installed_image_observation/observed_image/sha256",
+            json!(hash("other")),
+            "image mismatch",
+        ),
+        (
+            &provenance,
+            "/harness_status",
+            json!("unqualified"),
+            "qualification",
+        ),
+        (
+            &provenance,
+            "/install_lock_artifacts/0/sha256",
+            json!(hash("other")),
+            "lock mismatch",
+        ),
+        (
+            &provenance,
+            "/starter_resolution_artifacts/4/sha256",
+            json!(hash("other")),
+            "starter resolution",
+        ),
+        (
+            &provenance,
+            "/install_build_artifacts/3/sha256",
+            json!(hash("other")),
+            "compiler output",
+        ),
+        (
+            EXPORT,
+            "/commands/0/stdout_excerpt",
+            json!("running 0 tests"),
+            "test summary",
+        ),
+        (
+            EXPORT,
+            "/commands/1/argv/5",
+            json!("9 - 2"),
+            "starter command",
+        ),
+        (
+            WRAPPER,
+            "/executed_counts",
+            json!({"passed":3,"ignored":1}),
+            "starter test count",
+        ),
+        (
+            EXPORT,
+            "/commands/2/argv/4",
+            json!("another-example"),
+            "starter command",
+        ),
+    ] {
+        let original = fs::read(root.join(path)).unwrap();
+        let mut data: Value = serde_json::from_slice(&original).unwrap();
+        *data.pointer_mut(key).unwrap() = replacement;
+        fs::write(root.join(path), data.to_string()).unwrap();
+        git(root, &["add", path]);
+        run(root, false, Some(error));
+        run(root, true, Some(error));
+        assert!(!root.join(JSON).exists() && !root.join(MARKDOWN).exists());
+        fs::write(root.join(path), original).unwrap();
+        git(root, &["add", path]);
+    }
+    run(root, false, None);
+}
+
+#[test]
+fn remote_journeys_are_labelled_as_unverified_references() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    let file = root.join(WRAPPER);
+    let mut wrapper: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    wrapper["artifact"] = json!(JOB);
+    fs::write(file, wrapper.to_string()).unwrap();
+    run(root, false, None);
+    run(root, true, None);
+    let json = fs::read_to_string(root.join(JSON)).unwrap();
+    assert!(!json.contains("local_journeys"));
+    for path in [JSON, MARKDOWN] {
+        assert!(
+            fs::read_to_string(root.join(path))
+                .unwrap()
+                .contains("not verified offline")
+        );
+    }
+}
+
+#[test]
+fn rejects_incomplete_starter_even_when_the_new_report_digest_matches() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    let provenance = root.join(BASE).join("archive-provenance.json");
+    let path = "starter-resolution/verified.json";
+    let file = root.join(BASE).join(path);
+    let mut resolution: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    resolution["verified_package_archives"] = json!({});
+    let changed = resolution.to_string();
+    fs::write(file, &changed).unwrap();
+    let mut record: Value = serde_json::from_slice(&fs::read(&provenance).unwrap()).unwrap();
+    record["starter_resolution_artifacts"][0] = entry(path, &changed);
+    fs::write(provenance, record.to_string()).unwrap();
+    git(root, &["add", BASE]);
+    run(root, false, Some("starter packages"));
+    run(root, true, Some("starter packages"));
+}

@@ -410,6 +410,47 @@ The reviewer must check the linked run and its contents. Packet generation
 and check mode may fetch missing commits from the swarm or public
 repository.
 
+For a local `journey`, give each native run its own directory. Point
+`artifact` at its `receipt.json`. Use the three generated starter tests
+as the executed count. Stage these small files beside the export, preserving
+their exact bytes and paths from §4. For example, in a separate packet
+checkout with `$run` pointing at a trusted local run and `$C` set to
+the tested commit, prepare the Linux entry as follows.
+
+```bash
+set -euo pipefail
+dest="docs/release/receipts/$C/linux"
+mkdir -p "$(dirname "$dest")"
+mkdir "$dest"
+cp "$run/receipt.json" "$dest/"
+for report in archive-provenance.json qualification.json install/verified-build.json \
+    install-lock/verified.json starter-resolution/verified.json \
+    commands/00000001/stdout.bin \
+    commands/00000002/stdout.bin commands/00000003/stderr.bin; do
+  file="adze-release-evidence/$report"
+  mkdir -p "$dest/$(dirname "$file")"
+  cp "$run/$file" "$dest/$file"
+done
+git -c core.autocrlf=false add -- "$dest"
+```
+
+Use a separate `windows` directory for the matching Windows run. Review
+the staged paths before committing. Keep the full native archives,
+executables and journals with their original evidence. Only the three
+listed text streams from the starter belong in this compact copy.
+
+Generation and `--check` both compare the source commit and tree, graph
+order, qualification, build host, installer locks, package checksums and
+starter results. The CLI build can use a subset of the packages. The
+starter must resolve all the served packages except the CLI, using its
+own retained manifest and lock. Both packet formats show the reported
+digests. The packet reads the staged files in place and never follows
+temporary paths from the receipt. A partial export, missing companion
+or unstaged edit fails. Keep older, unqualified runs as historical
+evidence. Treat remote links as references requiring a separate audit.
+This check cannot rederive the full native run or certify custody of an
+executable.
+
 The file passed to `--receipt` is the packet
 receipt itself. Commit it alongside the packet under
 `docs/release/receipts/<source-commit>/` so a fresh checkout can read it.

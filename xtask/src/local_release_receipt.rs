@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::local_registry::{CapturedCommand, PublishedCrate};
 
@@ -19,7 +19,7 @@ pub struct SourceBinding<'a> {
     pub artifacts_dir: &'a Path,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct LocalReleaseReceipt {
     pub schema_version: String,
     pub kind: String,
@@ -40,7 +40,7 @@ pub struct LocalReleaseReceipt {
     pub commands: Vec<ReceiptCommand>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReceiptCrate {
     pub publish_order: usize,
     pub name: String,
@@ -48,7 +48,7 @@ pub struct ReceiptCrate {
     pub checksum: String,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReceiptCommand {
     pub name: String,
     pub argv: Vec<String>,
@@ -315,7 +315,7 @@ fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
     }
 }
 
-fn excerpt_option(text: &str) -> Option<String> {
+pub(crate) fn excerpt_option(text: &str) -> Option<String> {
     if text.trim().is_empty() {
         None
     } else {
