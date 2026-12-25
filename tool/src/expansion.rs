@@ -46,6 +46,8 @@ macro_rules! debug_trace {
     };
 }
 
+const MISSING_MATCHER: &str = "this #[adze::leaf] needs a string literal for `text` or `pattern`";
+
 // A present but malformed leaf cannot be treated like an unannotated
 // field. That fallback turns the Rust type (e.g. i32) into a rule name.
 fn leaf_parameters(
@@ -63,6 +65,9 @@ fn leaf_parameters(
         .map_err(|error| {
             syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}"))
         })?;
+    if params.is_empty() {
+        return Err(syn::Error::new_spanned(attr, MISSING_MATCHER).into());
+    }
     // An outer annotation on a tuple variant and a field annotation
     // both describe a token. A malformed matcher must not fall through
     // to the branch that resolves a non-leaf Rust type.
@@ -103,13 +108,7 @@ fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
     let attr = attrs
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))?;
-    Some(
-        syn::Error::new_spanned(
-            attr,
-            "this #[adze::leaf] needs a string literal for `text` or `pattern`",
-        )
-        .into(),
-    )
+    Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
 }
 
 fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
@@ -234,11 +233,6 @@ fn gen_field(
                         if let Some(declared) = &lexical.declared_types
                             && !declared.contains(&name)
                         {
-                            // This branch has no matcher. A leaf here names
-                            // a Rust type, not a grammar type.
-                            if let Some(error) = missing_matcher_error(&leaf_attrs) {
-                                return Err(error);
-                            }
                             // Expansion matches authored grammar names exactly.
                             // Rust also understands Self, raw identifiers and
                             // Unicode-equivalent spellings. Avoid suggesting a
@@ -254,6 +248,11 @@ fn gen_field(
                                     segment.ident.span(),
                                     format!("cannot resolve grammar type `{name}`. Use the exact spelling of a struct or enum in this grammar module"),
                                 ).into());
+                            }
+                            // Check Rust-equivalent spellings before treating
+                            // a conversion as a leaf missing its matcher.
+                            if let Some(error) = missing_matcher_error(&leaf_attrs) {
+                                return Err(error);
                             }
                             return Err(syn::Error::new(
                                 segment.ident.span(),
@@ -273,6 +272,9 @@ fn gen_field(
                     }
                 }
                 Type::Tuple(t) if t.elems.is_empty() => {
+                    if let Some(error) = missing_matcher_error(&leaf_attrs) {
+                        return Err(error);
+                    }
                     // Unit type () - generate a synthetic name
                     format!("{path}_unit")
                 }
@@ -652,7 +654,7 @@ fn repeated_field_labels(fields: &Fields) -> Vec<String> {
 fn gen_struct_or_variant(
     path: String,
     attrs: Vec<Attribute>,
-    fields: Fields,
+    mut fields: Fields,
     out: &mut Map<String, Value>,
     word_rule: &mut Option<String>,
     inline: bool, // If true, return rule instead of inserting into out
@@ -662,10 +664,19 @@ fn gen_struct_or_variant(
     let precedence = Precedence::from_attrs(&attrs)?;
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
-    if let Fields::Unnamed(fields_unnamed) = &fields
+    if let Fields::Unnamed(fields_unnamed) = &mut fields
         && fields_unnamed.unnamed.len() == 1
     {
-        let field = &fields_unnamed.unnamed[0];
+        let field = &mut fields_unnamed.unnamed[0];
+        // As in macro expansion the field annotation takes precedence.
+        // Preserve the outer attribute's span for gen_field when only a
+        // conversion was specified and the grammar type must be resolved.
+        let is_leaf = |attr: &Attribute| attr.path() == &syn::parse_quote!(adze::leaf);
+        if !field.attrs.iter().any(is_leaf)
+            && let Some(outer) = attrs.iter().find(|attr| is_leaf(attr))
+        {
+            field.attrs.push(outer.clone());
+        }
         let inline_leaf = |leaf: Value| -> ToolResult<Option<Value>> {
             let label = declared_field_name(&field.attrs)?;
             Ok(Some(match label {
@@ -676,69 +687,56 @@ fn gen_struct_or_variant(
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
-        for (on_variant, candidate) in [(false, &field.attrs), (true, &attrs)] {
-            if let Some(params) = leaf_parameters(candidate, &mut lexical.validation)? {
-                // The variant's own annotation is its only token source.
-                if on_variant
-                    && !params
-                        .iter()
-                        .any(|param| param.path == "text" || param.path == "pattern")
-                    && let Some(error) = missing_matcher_error(candidate)
-                {
-                    return Err(error);
-                }
-                if let Some(pattern) = params
-                    .iter()
-                    .find(|param| param.path == "pattern")
-                    .map(|p| p.expr.clone())
-                {
-                    if let Expr::Lit(ExprLit {
-                        lit: Lit::Str(s), ..
-                    }) = pattern
-                    {
-                        // For single-leaf variants with pattern
-                        let pattern_rule = json!({
-                            "type": "PATTERN",
-                            "value": s.value(),
-                        });
-
-                        if inline {
-                            return inline_leaf(pattern_rule);
-                        } else {
-                            // Not inline: create named rule
-                            out.insert(path.clone(), pattern_rule);
-                            record_wrapper_token_relation(
-                                lexical,
-                                &path,
-                                &hidden_pattern_token_name(&s.value()),
-                            );
-                            return Ok(None);
-                        }
-                    }
-                } else if let Some(Expr::Lit(ExprLit {
+        if let Some(params) = leaf_parameters(&field.attrs, &mut lexical.validation)? {
+            if let Some(pattern) = params
+                .iter()
+                .find(|param| param.path == "pattern")
+                .map(|p| p.expr.clone())
+            {
+                if let Expr::Lit(ExprLit {
                     lit: Lit::Str(s), ..
-                })) = params
-                    .iter()
-                    .find(|param| param.path == "text")
-                    .map(|p| p.expr.clone())
+                }) = pattern
                 {
-                    // For single-leaf variants with text
-                    let string_rule = json!({
-                        "type": "STRING",
+                    // For single-leaf variants with pattern
+                    let pattern_rule = json!({
+                        "type": "PATTERN",
                         "value": s.value(),
                     });
 
                     if inline {
-                        return inline_leaf(string_rule);
+                        return inline_leaf(pattern_rule);
                     } else {
                         // Not inline: create named rule
-                        out.insert(path.clone(), string_rule);
-                        record_wrapper_token_relation(lexical, &path, &s.value());
+                        out.insert(path.clone(), pattern_rule);
+                        record_wrapper_token_relation(
+                            lexical,
+                            &path,
+                            &hidden_pattern_token_name(&s.value()),
+                        );
                         return Ok(None);
                     }
                 }
-                // A field annotation takes precedence over the variant.
-                break;
+            } else if let Some(Expr::Lit(ExprLit {
+                lit: Lit::Str(s), ..
+            })) = params
+                .iter()
+                .find(|param| param.path == "text")
+                .map(|p| p.expr.clone())
+            {
+                // For single-leaf variants with text
+                let string_rule = json!({
+                    "type": "STRING",
+                    "value": s.value(),
+                });
+
+                if inline {
+                    return inline_leaf(string_rule);
+                } else {
+                    // Not inline: create named rule
+                    out.insert(path.clone(), string_rule);
+                    record_wrapper_token_relation(lexical, &path, &s.value());
+                    return Ok(None);
+                }
             }
         }
     }

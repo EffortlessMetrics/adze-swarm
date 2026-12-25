@@ -219,6 +219,10 @@ fn transform_only_errors_do_not_recommend_another_leaf() -> anyhow::Result<()> {
         "pub struct Expr { #[adze::leaf(transform = |v| v.to_owned())] value: String }",
         "pub enum Expr { #[adze::leaf(try_transform = |v| v.parse())] Num(i32) }",
         "pub enum Expr { Num(#[adze::leaf(transform = |v| v.parse())] i32) }",
+        "pub enum Expr { #[adze::leaf()] End }",
+        "pub enum Expr { #[adze::leaf(transform = |v| ())] End }",
+        "pub struct Expr { #[adze::leaf()] end: () }",
+        "pub struct Expr { #[adze::leaf(try_transform = |v| Ok(()))] end: () }",
     ] {
         fs::write(
             &root,
@@ -230,7 +234,8 @@ fn transform_only_errors_do_not_recommend_another_leaf() -> anyhow::Result<()> {
             panic!("missing matcher admitted for {declaration}");
         };
         let message = format!("{error:#}");
-        if message.contains("or add")
+        if !message.contains(&format!("{}:1:", root.display()))
+            || message.contains("or add")
             || !message.contains("`text` or `pattern`")
             || !message.contains("grammar `sample`")
         {
@@ -260,6 +265,57 @@ fn transforms_without_a_matcher_keep_declared_type_fields() -> anyhow::Result<()
         fs::write(&root, source)?;
         let rebuilt = build_parser_for_crate(&root, options(&out))?;
         assert_eq!(fs::read(&rebuilt[0].parser_path)?, original);
+
+        // ADR-0003 inlines leaf variants. Compare the two placements with
+        // each other and check the declared target in the grammar itself.
+        let mut field_parser = None;
+        for source in [
+            VALID.replace(
+                "Fixed(Box<Backoff>)",
+                &format!("Fixed(#[adze::leaf({transform})] Box<Backoff>)"),
+            ),
+            VALID.replace(
+                "Fixed(Box<Backoff>)",
+                &format!("#[adze::leaf({transform})] Fixed(Box<Backoff>)"),
+            ),
+        ] {
+            fs::write(&root, source)?;
+            let grammars = adze_tool::generate_grammars(&root)?;
+            let fixed = &grammars[0]["rules"]["Mode"]["members"][0];
+            assert_eq!(fixed["content"]["name"], "Backoff", "{fixed}");
+            let rebuilt = build_parser_for_crate(&root, options(&out))?;
+            let parser = fs::read(&rebuilt[0].parser_path)?;
+            if let Some(ref expected) = field_parser {
+                assert!(&parser == expected, "variant changed the generated parser");
+            }
+            field_parser = Some(parser);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn conversion_only_preserves_type_spelling_diagnostics() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("lib.rs");
+    let out = dir.path().join("output");
+    for (ty, name) in [("r#Backoff", "Backoff"), ("Cafe\u{301}", "Café")] {
+        let line = format!("        #[adze::leaf(transform = |v| v)] pub backoff: Option<{ty}>,");
+        let source = VALID
+            .replace("        pub backoff: Option<Backoff>,", &line)
+            .replace("struct Backoff", &format!("struct {name}"))
+            .replace("Fixed(Box<Backoff>)", &format!("Fixed(Box<{name}>)"));
+        fs::write(&root, source)?;
+        let Err(error) = build_parser_for_crate(&root, options(&out)) else {
+            panic!("accepted {line}");
+        };
+        let message = format!("{error:#}");
+        let col = line.find(ty).unwrap() + 1;
+        assert!(
+            message.contains("exact spelling")
+                && message.contains(&format!("{}:8:{col}:", root.display())),
+            "{message}"
+        );
     }
     Ok(())
 }
