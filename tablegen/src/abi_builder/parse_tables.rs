@@ -5,150 +5,119 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 impl<'a> AbiLanguageBuilder<'a> {
-    /// Generate compressed parse tables
-    pub(super) fn generate_parse_tables(&self) -> (Vec<TokenStream>, Vec<TokenStream>) {
+    /// Both inputs emit the same native stream of (symbol column, action) pairs.
+    pub(super) fn generate_parse_tables(
+        &self,
+    ) -> crate::Result<(Vec<TokenStream>, Vec<TokenStream>)> {
+        let table = self.parse_table;
         if let Some(compressed) = self.compressed_tables {
-            // Generate compressed table data
-            let mut table_data = Vec::new();
-            let mut map_data = Vec::new();
-
-            // Encode both action and goto table entries combined
-            // Tree-sitter format: each state's row contains both actions (for terminals)
-            // and gotos (for non-terminals) as (symbol, value) pairs
-
-            for state_idx in 0..self.parse_table.state_count {
-                // Record the starting offset for this state (in u16 array indices, not pairs)
-                let current_offset = table_data.len();
-                map_data.push(quote! { #current_offset as u32 });
-
-                // Track which symbols already have action entries to avoid duplicates
-                let mut action_symbols = std::collections::HashSet::new();
-
-                // First, add action entries for this state
-                let action_start = compressed.action_table.row_offsets[state_idx] as usize;
-                let action_end = compressed.action_table.row_offsets[state_idx + 1] as usize;
-
-                for entry in &compressed.action_table.data[action_start..action_end] {
-                    let symbol = entry.symbol;
-                    action_symbols.insert(symbol);
-                    for action in abi_leaf_actions(std::slice::from_ref(&entry.action)) {
-                        table_data.push(quote! { #symbol });
-                        if let Ok(encoded) = encode_leaf_action(&action) {
-                            table_data.push(quote! { #encoded });
-                        }
-                    }
-                }
-
-                // Then, add goto entries for this state (encode as shifts for Tree-sitter compat)
-                // Skip symbols that already have action entries to avoid duplicates
-                if state_idx < self.parse_table.goto_table.len() {
-                    for (symbol_idx, &goto_state) in
-                        self.parse_table.goto_table[state_idx].iter().enumerate()
-                    {
-                        let symbol = symbol_idx as u16;
-                        if goto_state.0 > 0 && !action_symbols.contains(&symbol) {
-                            // This is a valid goto transition without a conflicting action
-                            let encoded_shift = goto_state.0; // Shift actions are encoded as state_id
-                            table_data.push(quote! { #symbol });
-                            table_data.push(quote! { #encoded_shift });
-                        }
-                    }
-                }
+            let actions = &compressed.action_table;
+            let offsets = &actions.row_offsets;
+            if offsets.len() != table.state_count + 1
+                || offsets.first() != Some(&0)
+                || offsets.last().copied().map(usize::from) != Some(actions.data.len())
+            {
+                return Err(crate::TableGenError::InvalidTable(format!(
+                    "grammar '{}' compressed action offsets must span all {} entries in {} states",
+                    self.grammar.name,
+                    actions.data.len(),
+                    table.state_count,
+                )));
             }
-
-            // Add final offset (end of table, in u16 array indices)
-            let final_offset = table_data.len();
-            map_data.push(quote! { #final_offset as u32 });
-
-            (table_data, map_data)
-        } else {
-            // Fallback: generate compressed table format without proper compression
-            // This stores only non-error entries as (symbol, action) pairs
-            let mut table_data = Vec::new();
-            let mut map_data = Vec::new();
-            let mut current_offset = 0u32;
-
-            debug_trace!(
-                "DEBUG: goto_table.len() = {}, state_count = {}",
-                self.parse_table.goto_table.len(),
-                self.parse_table.state_count
-            );
-
-            for state_idx in 0..self.parse_table.state_count {
-                // Record the starting offset for this state
-                map_data.push(quote! { #current_offset });
-
-                // We need to know the count before we start pushing
-                let mut entries = Vec::new();
-
-                let mut non_error_actions = Vec::new();
-
-                for symbol_idx in 0..self.parse_table.symbol_count {
-                    let symbol_id = self
-                        .parse_table
-                        .symbol_to_index
-                        .iter()
-                        .find(|&(_, &idx)| idx == symbol_idx)
-                        .map(|(id, _)| *id);
-
-                    let Some(symbol_id) = symbol_id else {
-                        continue;
-                    };
-
-                    let is_terminal = self.grammar.tokens.contains_key(&symbol_id)
-                        || self
-                            .grammar
-                            .externals
-                            .iter()
-                            .any(|e| e.symbol_id == symbol_id)
-                        || symbol_id == self.parse_table.eof_symbol;
-
-                    let mut record_action = |symbol_idx: usize, action: &Action| match action {
-                        Action::Error => {}
-                        _ => {
-                            non_error_actions.push((symbol_idx, action.clone()));
-                        }
-                    };
-
-                    if is_terminal {
-                        if state_idx < self.parse_table.action_table.len()
-                            && symbol_idx < self.parse_table.action_table[state_idx].len()
-                        {
-                            let actions = &self.parse_table.action_table[state_idx][symbol_idx];
-                            for action in abi_leaf_actions(actions) {
-                                non_error_actions.push((symbol_idx, action));
-                            }
-                        }
-                    } else if state_idx < self.parse_table.goto_table.len()
-                        && symbol_idx < self.parse_table.goto_table[state_idx].len()
-                    {
-                        let goto_state = self.parse_table.goto_table[state_idx][symbol_idx];
-                        if goto_state.0 > 0 {
-                            record_action(symbol_idx, &Action::Shift(goto_state));
-                        }
-                    }
-                }
-
-                for (symbol_idx, action) in non_error_actions {
-                    if let Ok(encoded) = self.encode_action(&action) {
-                        entries.push((symbol_idx as u16, encoded));
-                    }
-                }
-
-                for (sym, val) in entries {
-                    table_data.push(quote! { #sym });
-                    table_data.push(quote! { #val });
-                    current_offset += 2;
-                }
-            }
-
-            // Add final offset for end of table
-            debug_trace!("DEBUG: Final offset: {}", current_offset);
-            map_data.push(quote! { #current_offset });
-
-            (table_data, map_data)
         }
+        let mut terminals = Vec::new();
+        let mut nonterminals = Vec::new();
+        for (&symbol, &index) in &table.symbol_to_index {
+            let column = crate::abi_limits::checked_column(self.grammar, table, symbol, index)?;
+            if crate::abi_limits::is_terminal(self.grammar, table, symbol) {
+                terminals.push(column);
+            } else {
+                nonterminals.push((column, symbol));
+            }
+        }
+        terminals.sort_unstable();
+        nonterminals.sort_unstable();
+
+        let mut table_data = Vec::new();
+        let mut map_data = Vec::new();
+        let mut push_offset = |words: usize| -> crate::Result<()> {
+            let offset = u32::try_from(words).map_err(|_| {
+                crate::TableGenError::InvalidTable(format!(
+                    "grammar '{}' small table offset {words} exceeds the native u32 domain",
+                    self.grammar.name,
+                ))
+            })?;
+            map_data.push(quote! { #offset });
+            Ok(())
+        };
+        for state in (0..=u16::MAX).take(table.state_count) {
+            // Offsets count u16 words, not pairs.
+            push_offset(table_data.len())?;
+            let state_idx = usize::from(state);
+            let mut emit = |column: u16, action: &Action| -> crate::Result<()> {
+                let value = self.encode_action(action).map_err(|reason| {
+                    crate::TableGenError::InvalidTable(format!(
+                        "grammar '{}' state {state} column {column}: {reason}",
+                        self.grammar.name,
+                    ))
+                })?;
+                table_data.push(quote! { #column });
+                table_data.push(quote! { #value });
+                Ok(())
+            };
+            let mut action_columns = std::collections::HashSet::new();
+            if let Some(compressed) = self.compressed_tables {
+                let actions = &compressed.action_table;
+                let entries = actions
+                    .row_offsets
+                    .get(state_idx..=state_idx + 1)
+                    .and_then(|bounds| match bounds {
+                        [start, end] => actions.data.get(usize::from(*start)..usize::from(*end)),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        crate::TableGenError::InvalidTable(format!(
+                            "grammar '{}' state {state} has invalid compressed action offsets",
+                            self.grammar.name,
+                        ))
+                    })?;
+                for entry in entries {
+                    if usize::from(entry.symbol) >= table.symbol_count {
+                        return Err(crate::TableGenError::InvalidTable(format!(
+                            "grammar '{}' state {state} action column {} outside the native table ({} columns)",
+                            self.grammar.name, entry.symbol, table.symbol_count,
+                        )));
+                    }
+                    action_columns.insert(entry.symbol);
+                    for action in abi_leaf_actions(std::slice::from_ref(&entry.action)) {
+                        emit(entry.symbol, &action)?;
+                    }
+                }
+            } else if let Some(row) = table.action_table.get(state_idx) {
+                for &column in &terminals {
+                    if let Some(cell) = row.get(usize::from(column)) {
+                        for action in abi_leaf_actions(cell) {
+                            emit(column, &action)?;
+                        }
+                    }
+                }
+            }
+            // Read through the declared GOTO indexing mode. Sparse direct
+            // SymbolIds are storage offsets and must never be emitted as
+            // native columns. ParseTable::goto also removes the MAX sentinel.
+            for &(column, symbol) in &nonterminals {
+                if !action_columns.contains(&column)
+                    && let Some(target) = table.goto(adze_ir::StateId(state), symbol)
+                    && target.0 != 0
+                {
+                    emit(column, &Action::Shift(target))?;
+                }
+            }
+        }
+        push_offset(table_data.len())?;
+        Ok((table_data, map_data))
     }
+
     /// Encode an action as u16
     pub(super) fn encode_action(&self, action: &Action) -> Result<u16, String> {
         encode_leaf_action(action)

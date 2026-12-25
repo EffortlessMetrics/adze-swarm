@@ -3,14 +3,21 @@ use super::*;
 /// Document-local ids related to one diagnostic, derived from canonical
 /// flat records.
 ///
-/// Error-flagged nodes whose range touches the diagnostic win; otherwise the
-/// smallest covering node is returned. Flat records are numbered in preorder,
-/// so the selected ids match the historical recursive numbering exactly.
+/// Error-flagged nodes whose range touches the diagnostic win. Otherwise the
+/// smallest covering node that contains an error is returned: a diagnostic
+/// reported on a valid token (a trailing delimiter before a missing element)
+/// then names the recovered construct holding both, not the clean token. Only
+/// a tree without any covering error falls back to the smallest covering
+/// node. Flat records are numbered in preorder, so ties keep the outermost
+/// node and the selected ids match the historical numbering.
 pub(super) fn related_nodes_for_diagnostic(
     tree: &SyntaxTree,
     diagnostic: &ParseDiagnostic,
 ) -> Vec<NodeId> {
     let mut related_errors = Vec::new();
+    // Smallest covering record, tracked separately for records that contain
+    // an error and for all records.
+    let mut best_with_error: Option<(NodeId, usize)> = None;
     let mut best: Option<(NodeId, usize)> = None;
     for (index, record) in tree.nodes.iter().enumerate() {
         let id = NodeId::new(index);
@@ -18,13 +25,18 @@ pub(super) fn related_nodes_for_diagnostic(
             related_errors.push(id);
         } else if related_errors.is_empty() && record_covers_diagnostic(record, diagnostic) {
             let width = record.byte_range().len();
+            if record.flags().has_error()
+                && best_with_error.is_none_or(|(_, previous)| width < previous)
+            {
+                best_with_error = Some((id, width));
+            }
             if best.is_none_or(|(_, previous)| width < previous) {
                 best = Some((id, width));
             }
         }
     }
     if related_errors.is_empty()
-        && let Some((id, _)) = best
+        && let Some((id, _)) = best_with_error.or(best)
     {
         related_errors.push(id);
     }
@@ -140,5 +152,37 @@ mod tests {
             vec![NodeId::new(2)],
             "smallest covering record wins when nothing is an error"
         );
+    }
+
+    #[test]
+    fn test_related_nodes_prefers_covering_record_that_contains_the_error() {
+        // list(0..3) > [item(0..1), tail(1..3) > [comma(1..2), missing(3..3)]].
+        // A diagnostic presented on the valid comma touches no error record;
+        // it must name the recovered tail, not the clean comma token.
+        let tail = ParseNode {
+            symbol: SymbolId(2),
+            symbol_id: SymbolId(2),
+            start_byte: 1,
+            end_byte: 3,
+            field_name: None,
+            alias_symbol_id: None,
+            children: vec![leaf(3, 1, 2), leaf(0, 3, 3)],
+        };
+        let root = ParseNode {
+            symbol: SymbolId(1),
+            symbol_id: SymbolId(1),
+            start_byte: 0,
+            end_byte: 3,
+            field_name: None,
+            alias_symbol_id: None,
+            children: vec![leaf(1, 0, 1), tail],
+        };
+        let language = flat_language();
+        let tree = build_flat_tree(&root, "a, ", &language, 1);
+        assert!(!tree.nodes[3].flags().has_error(), "the comma is clean");
+
+        let related = related_nodes_for_diagnostic(&tree, &diagnostic_for(1, 2));
+        assert_eq!(related, vec![NodeId::new(2)], "smallest covering error");
+        assert!(tree.nodes[2].flags().has_error());
     }
 }

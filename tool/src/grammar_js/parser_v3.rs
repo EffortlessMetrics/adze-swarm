@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use super::helpers::HelperFunctions;
-use super::{ExternalToken, GrammarJs, Rule};
+use super::{GrammarJs, Rule};
 use crate::grammar_js::infer_imported_compiler_identity;
 
 #[cfg(not(debug_assertions))]
@@ -28,16 +28,6 @@ macro_rules! eprintln {
 
 mod function_block;
 mod lexing;
-
-/// Check if a string is a symbol reference like $.identifier
-fn is_symbol_ref(s: &str) -> bool {
-    let trimmed = s.trim();
-    trimmed.starts_with("$.")
-        && trimmed.len() > 2
-        && trimmed[2..]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
 
 /// A more robust parser for grammar.js files
 pub struct GrammarJsParserV3 {
@@ -62,22 +52,9 @@ impl GrammarJsParserV3 {
         // First, extract any JavaScript constants like PREC
         self.extract_js_constants()?;
 
-        // Then find the module.exports pattern
-        let exports_regex = Regex::new(r"module\.exports\s*=\s*grammar\s*\(")?;
-
-        let grammar_content = if let Some(mat) = exports_regex.find(&self.content) {
-            // Found the start, now find the matching closing parenthesis
-            let start = mat.end();
-            let end = self.find_matching_paren(&self.content[start..])?;
-            self.content[start..start + end].to_string()
-        } else {
-            bail!("Could not find module.exports = grammar(...) pattern")
-        };
-
-        // Parse the grammar content
-        self.parse_grammar_content(&grammar_content)
+        let body = super::parser_v2::grammar_body(&self.content)?.into_owned();
+        self.parse_grammar_content(&body)
     }
-
     fn parse_grammar_content(&mut self, content: &str) -> Result<GrammarJs> {
         let mut grammar = GrammarJs {
             name: String::new(),
@@ -96,16 +73,16 @@ impl GrammarJsParserV3 {
         };
 
         // Extract name
-        grammar.name = self.extract_grammar_name(content)?;
+        grammar.name = super::parser_v2::grammar_name(content)?;
 
         // Extract word token
-        grammar.word = self.extract_word_token(content);
+        grammar.word = super::parser_v2::word_token(content)?;
 
         // Extract extras
         grammar.extras = self.extract_extras(content)?;
 
         // Extract externals
-        grammar.externals = self.extract_externals(content)?;
+        grammar.externals = super::parser_v2::externals(content)?;
 
         // Extract conflicts
         grammar.conflicts = self.extract_conflicts(content)?;
@@ -121,7 +98,7 @@ impl GrammarJsParserV3 {
         self.build_precedence_map(&grammar.precedences);
 
         // Extract rules
-        grammar.rules = self.extract_rules(content)?;
+        grammar.rules = super::parser_v2::rules(content, |body| self.parse_rule(body))?;
 
         infer_imported_compiler_identity(&mut grammar);
 
@@ -171,22 +148,6 @@ impl GrammarJsParserV3 {
         self.find_matching_bracket(content, '{', '}')
     }
 
-    fn extract_grammar_name(&self, content: &str) -> Result<String> {
-        let name_regex = Regex::new(r#"name:\s*['"]([^'"]+)['"]"#)?;
-
-        if let Some(caps) = name_regex.captures(content) {
-            Ok(caps[1].to_string())
-        } else {
-            bail!("Could not find grammar name")
-        }
-    }
-
-    fn extract_word_token(&self, content: &str) -> Option<String> {
-        let word_regex = Regex::new(r#"word:\s*\$\s*=>\s*\$\.(\w+)"#).ok()?;
-
-        word_regex.captures(content).map(|caps| caps[1].to_string())
-    }
-
     fn extract_extras(&self, content: &str) -> Result<Vec<Rule>> {
         // Find extras: $ => [
         if let Some(extras_start) = content.find("extras:") {
@@ -208,97 +169,6 @@ impl GrammarJsParserV3 {
         Ok(vec![])
     }
 
-    fn extract_rules(&self, content: &str) -> Result<IndexMap<String, Rule>> {
-        let mut rules = IndexMap::new();
-
-        // Find the rules: section
-        if let Some(rules_start) = content.find("rules:") {
-            let after_rules = &content[rules_start + 6..]; // Skip "rules:"
-
-            // Skip whitespace and find the opening brace
-            let trimmed = after_rules.trim_start();
-            if !trimmed.starts_with('{') {
-                bail!("Expected '{{' after 'rules:'");
-            }
-
-            // Extract the rules object content by matching braces
-            let rules_content = self.extract_balanced_delim(&trimmed[1..], '{', '}')?;
-
-            eprintln!(
-                "Debug: Found rules content of length {}",
-                rules_content.len()
-            );
-
-            // Parse individual rules using a more robust approach
-            self.parse_rules_object(&rules_content, &mut rules)?;
-        }
-
-        Ok(rules)
-    }
-
-    fn parse_rules_object(&self, content: &str, rules: &mut IndexMap<String, Rule>) -> Result<()> {
-        // Use regex to find all rule definitions
-        let rule_regex = Regex::new(r"(\w+):\s*\$\s*=>\s*")?;
-
-        let mut _last_end = 0;
-        for mat in rule_regex.find_iter(content) {
-            // Extract rule name
-            let rule_name = content[mat.start()..mat.end()]
-                .split(':')
-                .next()
-                .unwrap()
-                .trim()
-                .to_string();
-
-            // Find the end of this rule by looking for the next rule or end of object
-            let rule_start = mat.end();
-            let mut rule_end = content.len();
-
-            // Look for the next rule
-            if let Some(next_match) = rule_regex.find_at(content, rule_start) {
-                // Back up to find the comma before the next rule.
-                // Byte-oriented scan: ',' is ASCII (0x2C) and can never
-                // appear inside a multi-byte UTF-8 sequence, so a matching
-                // comma index is always a valid split point.
-                let mut pos = next_match.start();
-                while pos > rule_start {
-                    pos -= 1;
-                    if content.as_bytes().get(pos) == Some(&b',') {
-                        rule_end = pos;
-                        break;
-                    }
-                }
-            }
-
-            let rule_def = content
-                .get(rule_start..rule_end)
-                .with_context(|| {
-                    format!(
-                        "Rule body range [{rule_start}..{rule_end}] is not a valid string slice"
-                    )
-                })?
-                .trim();
-            let rule_def = rule_def.trim_end_matches(',');
-
-            // Keep preview work inside the gated trace and never split UTF-8.
-            eprintln!(
-                "Debug: Parsing rule '{}' with definition: {}{}",
-                rule_name,
-                &rule_def[..rule_def.floor_char_boundary(50)],
-                if rule_def.len() > 50 { "..." } else { "" }
-            );
-
-            let rule = self
-                .parse_rule(rule_def)
-                .with_context(|| format!("Failed to parse rule '{}'", rule_name))?;
-
-            rules.insert(rule_name, rule);
-            _last_end = rule_end;
-        }
-
-        Ok(())
-    }
-
     fn extract_balanced_delim(&self, content: &str, open: char, close: char) -> Result<String> {
         eprintln!(
             "Debug: extract_balanced_delim called with open='{}' close='{}', content length={}",
@@ -310,16 +180,10 @@ impl GrammarJsParserV3 {
         lexing::extract_balanced_delim(content, open, close)
     }
 
-    fn find_matching_paren(&self, content: &str) -> Result<usize> {
-        self.extract_balanced_delim(content, '(', ')')
-            .map(|s| s.len() + 1)
-    }
-
     fn parse_rule(&self, rule_def: &str) -> Result<Rule> {
-        // Strip arrow function callbacks (we don't need JS callbacks for code generation)
-        let rule_def = rule_def.split("=>").next().unwrap_or(rule_def).trim();
-        let trimmed = rule_def;
-
+        // The declaration arrow was consumed at the object boundary. A
+        // second arrow in a quoted leaf or regex is part of that leaf.
+        let trimmed = rule_def.trim();
         // Handle different rule patterns
         if trimmed.starts_with("prec.left(") {
             self.parse_prec_left(trimmed)
@@ -343,60 +207,32 @@ impl GrammarJsParserV3 {
             self.parse_field(trimmed)
         } else if trimmed.starts_with("alias(") {
             self.parse_alias(trimmed)
+        } else if trimmed.starts_with("token.immediate(") {
+            let value = self.extract_function_args(trimmed, "token.immediate")?;
+            Ok(Rule::ImmediateToken {
+                content: Box::new(self.parse_rule(&value)?),
+            })
         } else if trimmed.starts_with("token(") {
             self.parse_token(trimmed)
-        } else if trimmed.starts_with("$") {
-            // Symbol reference
-            Ok(Rule::Symbol {
-                name: trimmed[1..].trim_start_matches('.').to_string(),
-            })
-        } else if trimmed.starts_with("'") || trimmed.starts_with("\"") {
-            // String literal
-            let quote = &trimmed[0..1];
-            if let Some(end) = trimmed[1..].find(quote) {
-                Ok(Rule::String {
-                    value: trimmed[1..end + 1].to_string(),
-                })
-            } else {
-                bail!("Unterminated string literal")
-            }
-        } else if trimmed.starts_with("/") {
-            // Regex pattern
-            if let Some(end) = trimmed[1..].find('/') {
-                Ok(Rule::Pattern {
-                    value: trimmed[1..end + 1].to_string(),
-                })
-            } else {
-                bail!("Unterminated regex pattern")
-            }
+        } else if trimmed.starts_with(['$', '\'', '"', '/']) {
+            super::parser_v2::leaf(trimmed)
         } else if trimmed.starts_with("{") {
             // Function block - extract the return statement or parse const/table-based definitions
             self.parse_function_block(trimmed)
-        } else if trimmed.contains('(') {
-            // Could be a helper function call
-            if let Some(paren_pos) = trimmed.find('(') {
-                let func_name = trimmed[..paren_pos].trim();
-                if HelperFunctions::is_helper_function(func_name) {
-                    self.parse_helper_call(trimmed)
-                } else {
-                    eprintln!("Warning: Unknown function call: {}", trimmed);
-                    Ok(Rule::Seq { members: vec![] })
-                }
-            } else {
-                eprintln!("Warning: Unknown rule pattern: {}", trimmed);
-                Ok(Rule::Seq { members: vec![] })
-            }
+        } else if trimmed == "blank()" {
+            Ok(Rule::Blank)
+        } else if let Some((name, _)) = trimmed.split_once('(')
+            && HelperFunctions::is_helper_function(name.trim())
+        {
+            self.parse_helper_call(trimmed)
         } else {
-            // Unknown pattern - for now return a placeholder
-            eprintln!("Warning: Unknown rule pattern: {}", trimmed);
-            Ok(Rule::Seq { members: vec![] })
+            bail!("Unsupported grammar rule: {trimmed}")
         }
     }
-
     fn parse_function_block(&self, block: &str) -> Result<Rule> {
         match function_block::parse(block)? {
             function_block::ParsedFunctionBlock::PlaceholderChoice => {
-                Ok(Rule::Choice { members: vec![] })
+                bail!("table-driven JavaScript rule requires an explicit grammar declaration")
             }
             function_block::ParsedFunctionBlock::ReturnExpression(return_expr) => {
                 self.parse_rule(&return_expr)
@@ -429,7 +265,7 @@ impl GrammarJsParserV3 {
         for arg in args {
             let trimmed = arg.trim();
             if !trimmed.is_empty() {
-                rules.push(self.parse_arg(trimmed)?);
+                rules.push(self.parse_rule(trimmed)?);
             }
         }
 
@@ -450,23 +286,6 @@ impl GrammarJsParserV3 {
                 }
             }
             value -= 1;
-        }
-    }
-
-    /// Parse any argument that could be a symbol reference, string literal, or nested rule
-    fn parse_arg(&self, text: &str) -> Result<Rule> {
-        let trimmed = text.trim();
-        if is_symbol_ref(trimmed) {
-            Ok(Rule::Symbol {
-                name: trimmed[2..].to_string(),
-            })
-        } else if trimmed.starts_with("'") || trimmed.starts_with('"') {
-            Ok(Rule::String {
-                value: self.extract_string_literal(trimmed)?,
-            })
-        } else {
-            // nested rule expression - recurse
-            self.parse_rule(trimmed)
         }
     }
 
@@ -573,58 +392,34 @@ impl GrammarJsParserV3 {
         Ok(Rule::PrecDynamic { value, content })
     }
 
-    // Parse other functions
     fn parse_seq(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "seq")?;
-
-        // Handle spread operators
-        if content.contains("...") {
-            eprintln!(
-                "Warning: Spread operator in seq not fully supported yet: {}",
-                content
-            );
-            // Try to parse what we can
-            let members = self.parse_arg_list(&content)?;
-            Ok(Rule::Seq { members })
-        } else {
-            let members = self.parse_arg_list(&content)?;
-            Ok(Rule::Seq { members })
-        }
+        Ok(Rule::Seq {
+            members: self.parse_rule_list(&content)?,
+        })
     }
 
     fn parse_choice(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "choice")?;
-
-        // Handle spread operators (...array)
-        if content.trim().starts_with("...") {
-            // For now, we'll just parse it as an empty choice
-            // In a full implementation, we'd need to evaluate the JavaScript expression
-            eprintln!(
-                "Warning: Spread operator in choice not fully supported yet: {}",
-                content
-            );
-            Ok(Rule::Choice { members: vec![] })
-        } else {
-            let members = self.parse_arg_list(&content)?;
-            Ok(Rule::Choice { members })
-        }
+        Ok(Rule::Choice {
+            members: self.parse_rule_list(&content)?,
+        })
     }
-
     fn parse_repeat(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "repeat")?;
-        let content = Box::new(self.parse_arg(&content)?);
+        let content = Box::new(self.parse_rule(&content)?);
         Ok(Rule::Repeat { content })
     }
 
     fn parse_repeat1(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "repeat1")?;
-        let content = Box::new(self.parse_arg(&content)?);
+        let content = Box::new(self.parse_rule(&content)?);
         Ok(Rule::Repeat1 { content })
     }
 
     fn parse_optional(&self, rule_def: &str) -> Result<Rule> {
         let content = self.extract_function_args(rule_def, "optional")?;
-        let value = Box::new(self.parse_arg(&content)?);
+        let value = Box::new(self.parse_rule(&content)?);
         Ok(Rule::Optional { value })
     }
 
@@ -634,7 +429,7 @@ impl GrammarJsParserV3 {
         let parts = self.split_args(&content, 2)?;
 
         let name = self.extract_string_literal(&parts[0])?;
-        let content = Box::new(self.parse_arg(&parts[1])?);
+        let content = Box::new(self.parse_rule(&parts[1])?);
 
         Ok(Rule::Field { name, content })
     }
@@ -681,16 +476,8 @@ impl GrammarJsParserV3 {
 
     // Helper methods
     fn extract_function_args(&self, rule_def: &str, func_name: &str) -> Result<String> {
-        let start = func_name.len() + 1; // Skip function name and opening paren
-        if !rule_def[..start - 1].starts_with(func_name) || !rule_def[start - 1..].starts_with('(')
-        {
-            bail!("Expected {}(...) but got: {}", func_name, rule_def);
-        }
-
-        let content = &rule_def[start..];
-        self.extract_balanced_delim(content, '(', ')')
+        super::parser_v2::arguments(rule_def, func_name).map(str::to_owned)
     }
-
     fn split_args(&self, content: &str, expected: i32) -> Result<Vec<String>> {
         lexing::split_args(content, expected)
     }
@@ -706,58 +493,12 @@ impl GrammarJsParserV3 {
         Ok(rules)
     }
 
-    fn parse_arg_list(&self, content: &str) -> Result<Vec<Rule>> {
-        let args = self.split_args(content, -1)?;
-        let mut rules = Vec::new();
-
-        for arg in args {
-            rules.push(self.parse_arg(&arg)?);
-        }
-
-        Ok(rules)
+    fn extract_string_literal(&self, text: &str) -> Result<String> {
+        let Rule::String { value } = super::parser_v2::leaf(text.trim())? else {
+            bail!("Expected a quoted string, got: {text}");
+        };
+        Ok(value)
     }
-
-    fn extract_string_literal(&self, s: &str) -> Result<String> {
-        let trimmed = s.trim();
-        if (trimmed.starts_with('\'') && trimmed.ends_with('\''))
-            || (trimmed.starts_with('"') && trimmed.ends_with('"'))
-        {
-            Ok(trimmed[1..trimmed.len() - 1].to_string())
-        } else {
-            bail!("Expected string literal, got: {}", s)
-        }
-    }
-
-    fn extract_externals(&self, content: &str) -> Result<Vec<ExternalToken>> {
-        // Look for externals: $ => [...]
-        let externals_regex = Regex::new(r#"externals:\s*\$\s*=>\s*\["#)?;
-
-        if let Some(mat) = externals_regex.find(content) {
-            let start = mat.end();
-            let end = self.find_matching_bracket(&content[start..], '[', ']')?;
-            let externals_content = &content[start..start + end];
-
-            // Parse the array of external tokens
-            let args = self.split_args(externals_content, -1)?;
-            let mut externals = Vec::new();
-
-            for arg in args {
-                let trimmed = arg.trim();
-                if trimmed.starts_with("$.") {
-                    let name = trimmed[2..].to_string();
-                    externals.push(ExternalToken {
-                        name: name.clone(),
-                        symbol: name,
-                    });
-                }
-            }
-
-            Ok(externals)
-        } else {
-            Ok(Vec::new())
-        }
-    }
-
     fn extract_conflicts(&self, content: &str) -> Result<Vec<Vec<String>>> {
         // Look for conflicts: $ => [[...], [...]]
         let conflicts_regex = Regex::new(r#"conflicts:\s*\$\s*=>\s*\["#)?;
