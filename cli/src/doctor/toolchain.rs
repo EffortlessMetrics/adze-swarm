@@ -28,17 +28,40 @@ const ENV: [(&str, &str); 3] = [
     ("RUSTUP_NO_UPDATE_CHECK", "1"),
 ];
 
+/// rustup gives this variable priority over the project's own toolchain file.
+/// Anything started by a rustup-proxied parent, `cargo run` included, inherits it.
+#[cfg(any(target_os = "linux", windows))]
+const SELECTION_OVERRIDE: &str = "RUSTUP_TOOLCHAIN";
+
+/// Which toolchain selection a probe observes.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    /// What the project directory selects without the inherited override.
+    Project,
+    /// What this process's environment selects, override included.
+    Inherited,
+}
+
 #[cfg(target_os = "linux")]
 fn capture(
     program: &Path,
     dir: &Path,
     bootstrap: &Path,
+    selection: Selection,
 ) -> anyhow::Result<crate::runner_warden::WardenOutput> {
+    let mut env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = ENV
+        .into_iter()
+        .map(|(k, v)| (k.into(), Some(v.into())))
+        .collect();
+    if selection == Selection::Project {
+        env.push((SELECTION_OVERRIDE.into(), None));
+    }
     let request = crate::runner_warden::WardenRequest {
         program: program.into(),
         args: vec!["--version".into()],
         cwd: Some(dir.to_owned()),
-        env: ENV.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+        env,
     };
     crate::runner_invocation::capture_warden(&request, POLICY, bootstrap)
 }
@@ -48,17 +71,22 @@ fn capture(
     program: &Path,
     dir: &Path,
     bootstrap: &Path,
+    selection: Selection,
 ) -> Result<std::process::Output, native::CaptureError> {
     use crate::runner_windows_request::{EnvironmentChange, EnvironmentPolicy, RunnerRequest};
+    let mut changes: Vec<_> = ENV
+        .into_iter()
+        .map(|(k, v)| EnvironmentChange::Set(k.into(), v.into()))
+        .collect();
+    if selection == Selection::Project {
+        changes.push(EnvironmentChange::Remove(SELECTION_OVERRIDE.into()));
+    }
     let request = RunnerRequest {
         program: program.into(),
         args: vec!["--version".into()],
         cwd: Some(dir.to_owned()),
         environment: EnvironmentPolicy::Inherit,
-        changes: ENV
-            .into_iter()
-            .map(|(k, v)| EnvironmentChange::Set(k.into(), v.into()))
-            .collect(),
+        changes,
     };
     // The doctor process must use the same bootstrap as the runner, never
     // a project-provided program or an unbounded Command::output fallback.
@@ -256,64 +284,104 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
         };
         minimum = minimum.max(required);
     }
+    let project = match probe(dir, &bootstrap, &minimum, Selection::Project)? {
+        Ok(seen) => seen,
+        Err(finding) => return Ok(finding),
+    };
+    if std::env::var_os(SELECTION_OVERRIDE).is_none_or(|value| value.is_empty()) {
+        return Ok(passed(format!(
+            "{project} on PATH in the selected project meet the minimum {minimum}"
+        )));
+    }
+    // The override does not belong to the project, but commands started from
+    // this environment will use it. Report both selections, never one as the other.
+    let action = format!(
+        "Unset {SELECTION_OVERRIDE} or point it at stable Rust {minimum} or newer, then rerun 'adze doctor'. Commands started through 'cargo run' or 'cargo +toolchain' set it."
+    );
+    Ok(
+        match probe(dir, &bootstrap, &minimum, Selection::Inherited)? {
+            Ok(inherited) if inherited == project => passed(format!(
+                "{project} on PATH in the selected project meet the minimum {minimum}"
+            )),
+            Ok(inherited) => passed(format!(
+                "{project} selected by the project meet the minimum {minimum}. This environment's {SELECTION_OVERRIDE} override selects {inherited}, which also meet it"
+            )),
+            Err(finding) => problem(
+                Status::Unknown,
+                format!(
+                    "{project} selected by the project meet the minimum {minimum}, but this environment's {SELECTION_OVERRIDE} override selects a different toolchain: {}",
+                    finding.message
+                ),
+                action,
+            ),
+        },
+    )
+}
+
+/// Probe rustc and cargo under one selection. The inner error is a finished
+/// finding for that selection; the outer error is a cancellation to relay.
+#[cfg(any(target_os = "linux", windows))]
+fn probe(
+    dir: &Path,
+    bootstrap: &Path,
+    minimum: &Version,
+    selection: Selection,
+) -> anyhow::Result<Result<String, Finding>> {
     let mut seen = Vec::new();
     for program in ["rustc", "cargo"] {
         let Some(executable) = executable(program) else {
-            return Ok(problem(
+            return Ok(Err(problem(
                 Status::Blocked,
                 format!("{program} was not found on PATH"),
                 "Install the required stable Rust toolchain and check PATH.",
-            ));
+            )));
         };
-        let output = match capture(&executable, dir, &bootstrap) {
+        let output = match capture(&executable, dir, bootstrap, selection) {
             Ok(output) => output,
-            Err(error) => return refusal(program, error),
+            Err(error) => return refusal(program, error).map(Err),
         };
         let action = format!(
             "Check {program} --version in the project directory and select stable Rust {minimum} or newer."
         );
         if !output.status.success() {
-            return Ok(problem(
+            return Ok(Err(problem(
                 Status::Unknown,
                 format!("{program} --version exited with {}", output.status),
                 action,
-            ));
+            )));
         }
         #[cfg(target_os = "linux")]
         {
             // A version probe should finish its own work. Even a clean
             // leader can leave a process holding files after pipe EOF.
             let Some(receipt) = output.owned_cleanup_receipt() else {
-                return Ok(supervision_problem(program));
+                return Ok(Err(supervision_problem(program)));
             };
             if receipt.reaped_descendants() != 0 {
-                return Ok(probe_problem(
+                return Ok(Err(probe_problem(
                     program,
                     Status::Unknown,
                     "left child processes for cleanup",
-                ));
+                )));
             }
         }
         let Some(version) = stable_version(program, &output.stdout) else {
-            return Ok(problem(
+            return Ok(Err(problem(
                 Status::Unknown,
                 format!("{program} did not return a recognized stable version"),
                 action,
-            ));
+            )));
         };
-        if version < minimum {
-            return Ok(problem(
+        if version < *minimum {
+            return Ok(Err(problem(
                 Status::Blocked,
                 format!("{program} {version} is older than the required {minimum}"),
                 action,
-            ));
+            )));
         }
         seen.push(format!("{program} {version}"));
     }
-    Ok(passed(format!(
-        "{} on PATH in the selected project meet the minimum {minimum}",
-        seen.join(" and ")
-    )))
+    Ok(Ok(seen.join(" and ")))
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

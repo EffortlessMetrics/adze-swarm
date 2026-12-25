@@ -47,14 +47,28 @@ fn read_text(path: &Path, limit: u64) -> Option<String> {
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 
 fn selected(requested: &Path) -> Result<(PathBuf, toml::Table), Finding> {
-    let unreadable = || {
+    // Say which selection failed without echoing the path itself.
+    let blocked = |message: &str| {
         problem(
             Status::Blocked,
-            "Selected path does not resolve to a readable Cargo.toml of at most 1 MiB",
+            message,
             "Pass a project directory or its Cargo.toml to 'adze doctor --path'",
         )
     };
-    let path = crate::resolve_project_manifest(requested).map_err(|_| unreadable())?;
+    let unreadable = || blocked("Selected Cargo.toml is not a readable file of at most 1 MiB");
+    let path = crate::resolve_project_manifest(requested).map_err(|_| {
+        blocked(match requested.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                "Selected path does not exist"
+            }
+            Err(_) => "Selected path could not be inspected",
+            Ok(_) if requested.is_dir() => "Selected directory does not contain a Cargo.toml",
+            Ok(_) if requested.is_file() => {
+                "Selected file is not named Cargo.toml; pass the manifest or its directory"
+            }
+            Ok(_) => "Selected path is not a directory or a Cargo.toml",
+        })
+    })?;
     let dir = path
         .parent()
         .and_then(|p| p.canonicalize().ok())

@@ -177,6 +177,39 @@ fn test_doctor_missing_manifest_is_blocked_not_success() {
 }
 
 #[test]
+fn test_doctor_blocked_project_row_names_which_selection_failed() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let other = temp.path().join("notes.txt");
+    fs::write(&other, "not a manifest").expect("other file");
+    let empty = temp.path().join("empty");
+    fs::create_dir(&empty).expect("empty dir");
+    let large = temp.path().join("large");
+    fs::create_dir(&large).expect("large dir");
+    fs::write(large.join("Cargo.toml"), vec![b'#'; 1024 * 1024 + 1]).expect("large manifest");
+    for (selected, expected) in [
+        (temp.path().join("missing"), "Selected path does not exist"),
+        (empty, "Selected directory does not contain a Cargo.toml"),
+        (
+            other,
+            "Selected file is not named Cargo.toml; pass the manifest or its directory",
+        ),
+        (
+            large,
+            "Selected Cargo.toml is not a readable file of at most 1 MiB",
+        ),
+    ] {
+        let (json, output) = doctor_json(&selected);
+        assert_eq!(output.status.code(), Some(1), "{expected}: {json}");
+        let row = check(&json, "project");
+        assert_eq!(row["status"], "blocked");
+        assert_eq!(row["message"], expected);
+        // The report never echoes the selected location.
+        assert!(!json.to_string().contains(temp.path().to_str().unwrap()));
+        assert_eq!(check(&json, "toolchain")["status"], "not_run");
+    }
+}
+
+#[test]
 fn test_doctor_without_lockfile_is_incomplete_and_creates_nothing() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("calc");
@@ -785,6 +818,82 @@ mod native {
             let text = String::from_utf8(text.stdout).unwrap();
             assert!(text.contains(&format!("[{status}] toolchain:")), "{text}");
             assert!(!text.contains("sensitive-canary"));
+            assert_eq!(snapshot(&target), before);
+        }
+    }
+
+    #[test]
+    fn inherited_toolchain_override_is_never_reported_as_the_project_selection() {
+        let (_root, target) = fixture();
+        let project = "rustc 1.95.0 and cargo 1.95.0";
+        for (inherited, code, status, expected) in [
+            (
+                None,
+                0,
+                "passed",
+                format!("{project} on PATH in the selected project meet the minimum 1.95.0"),
+            ),
+            (
+                Some("newer"),
+                0,
+                "passed",
+                format!(
+                    "{project} selected by the project meet the minimum 1.95.0. This environment's RUSTUP_TOOLCHAIN override selects rustc 1.96.0 and cargo 1.96.0, which also meet it"
+                ),
+            ),
+            (
+                Some("old"),
+                2,
+                "unknown",
+                format!(
+                    "{project} selected by the project meet the minimum 1.95.0, but this environment's RUSTUP_TOOLCHAIN override selects a different toolchain: rustc 1.42.0 is older than the required 1.95.0"
+                ),
+            ),
+            (
+                Some("broken"),
+                2,
+                "unknown",
+                format!(
+                    "{project} selected by the project meet the minimum 1.95.0, but this environment's RUSTUP_TOOLCHAIN override selects a different toolchain: rustc --version exited with exit status: 13"
+                ),
+            ),
+            // An empty value does not select a toolchain.
+            (
+                Some(""),
+                0,
+                "passed",
+                format!("{project} on PATH in the selected project meet the minimum 1.95.0"),
+            ),
+        ] {
+            // Building a command writes the scenario marker into the fixture.
+            drop(command(&target, "override", "json"));
+            let before = snapshot(&target);
+            let run = |format: &str| {
+                let mut cmd = command(&target, "override", format);
+                match inherited {
+                    Some(value) => cmd.env("RUSTUP_TOOLCHAIN", value),
+                    None => cmd.env_remove("RUSTUP_TOOLCHAIN"),
+                };
+                bounded(cmd.spawn().unwrap())
+            };
+            let output = run("json");
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(code), "{inherited:?}: {json}");
+            let row = check(&json, "toolchain");
+            assert_eq!(row["status"], status, "{inherited:?}: {json}");
+            assert_eq!(row["message"], expected.as_str(), "{inherited:?}");
+            assert_eq!(
+                row["next_action"].is_null(),
+                code == 0,
+                "{inherited:?}: {json}"
+            );
+            let text = run("text");
+            assert_eq!(text.status.code(), Some(code));
+            let text = String::from_utf8(text.stdout).unwrap();
+            assert!(
+                text.contains(&format!("[{status}] toolchain: {expected}")),
+                "{text}"
+            );
             assert_eq!(snapshot(&target), before);
         }
     }
