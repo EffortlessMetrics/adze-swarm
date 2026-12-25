@@ -146,6 +146,31 @@ impl CaptureError {
     pub(crate) fn cancellation(&self) -> Option<Cancellation> {
         self.cancellation
     }
+
+    /// A timeout or spawn error can be primary while cleanup or console
+    /// restoration also failed. Consumers must check both before retrying.
+    pub(crate) fn supervision_failures(&self) -> (Option<&str>, Option<&io::Error>) {
+        (self.cleanup.problem.as_deref(), self.restore_error.as_ref())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn version_probe_deadline_preserves_secondary_supervision_failure() {
+    let mut failure = CaptureError::before_spawn(CaptureCause::Deadline);
+    *failure.cleanup = Cleanup {
+        job_terminated: true,
+        leader_closed: true,
+        active_processes: Some(0),
+        problem: None,
+    };
+    assert!(matches!(failure.supervision_failures(), (None, None)));
+    failure.cleanup.problem = Some("job observation failed".into());
+    assert!(matches!(failure.supervision_failures(), (Some(_), None)));
+    failure.cleanup.problem = None;
+    failure.restore_error = Some(io::Error::other("handler removal failed"));
+    assert!(matches!(failure.supervision_failures(), (None, Some(_))));
+    assert!(matches!(failure.cause, CaptureCause::Deadline));
 }
 
 impl fmt::Debug for CaptureError {
@@ -205,10 +230,11 @@ impl fmt::Display for CaptureError {
         if let Some(event) = self.cancellation {
             write!(f, "; cancellation: {event}")?;
         }
-        if let Some(problem) = &self.cleanup.problem {
+        let (cleanup, restore) = self.supervision_failures();
+        if let Some(problem) = cleanup {
             write!(f, "; cleanup: {problem}")?;
         }
-        if let Some(error) = &self.restore_error {
+        if let Some(error) = restore {
             write!(f, "; handler removal: {error}")?;
         }
         if !self.stderr.is_empty() {

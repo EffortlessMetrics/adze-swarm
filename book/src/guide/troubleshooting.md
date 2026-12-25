@@ -71,6 +71,13 @@ whether all packages are available.
   1.95.0. A compiler override, an included Cargo configuration, an unrecognized
   version banner or a probe timeout can prevent verification. Check your
   project settings before changing shared Cargo configuration.
+- Running doctor through `cargo run` in the checkout sets `RUSTUP_TOOLCHAIN`
+  to the checkout's toolchain. Doctor reports the selected package's own
+  toolchain and checks the override separately. When the project selects
+  an old version, update its toolchain first. If only the override is too
+  old, unset the variable or run the built `adze` binary directly.
+  An unknown version means the probe could not confirm the version.
+  Check `rustc --version` and `cargo --version` in the selected directory.
 - The starter forwards `default` to `pure-rust` and `pure-rust` to
   `adze/pure-rust`. A different profile, inherited workspace values or
   membership inferred from globs can be outside the check. Use the tests for

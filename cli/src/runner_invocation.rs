@@ -129,7 +129,7 @@ const _: fn(
 /// Relay an owned signal only after run_cli unwinds all temporary resources.
 #[cfg(target_os = "linux")]
 pub(crate) fn capture_warden(
-    request: &crate::runner_warden::WardenRequest,
+    request: &crate::runner_warden::WardenRequest<impl crate::runner_warden::EnvironmentValue>,
     policy: crate::runner_process::CapturePolicy,
     bootstrap: &std::path::Path,
 ) -> Result<crate::runner_warden::WardenOutput> {
