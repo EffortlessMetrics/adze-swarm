@@ -1262,6 +1262,457 @@ fn test_ceiling_requires_an_audited_head_and_rejects_future_audits() {
     }
 }
 
+fn classify(dir: &Path, log: &str) -> Output {
+    std::fs::write(dir.join("replay.log"), log).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["no-panic-classify-log", "replay.log"])
+        .current_dir(dir)
+        .output()
+        .expect("run xtask binary")
+}
+
+fn sites_json(dir: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(dir.join("target/policy/no-panic-sites.json"))
+        .expect("site report must always be written");
+    serde_json::from_str(&text).unwrap()
+}
+
+const PANIC_SITES: &str = "pub fn first(v: &[i32]) -> i32 {\n    v[0]\n}\npub fn legacy(x: Option<i32>) -> i32 {\n    x.unwrap()\n}\npub fn checked(a: u8) -> u8 {\n    assert!(a < 9);\n    a\n}\n#[cfg(test)]\nmod tests {\n    fn helper(x: Option<i32>) -> i32 { x.unwrap() }\n}\n";
+
+#[test]
+fn test_replay_panic_in_production_code_is_linked_to_the_ledger_and_fails() {
+    let dir = fixture_root("classify-production");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    write_allowlist(
+        &dir,
+        &format!(
+            "schema_version = \"0.3\"\n\n{}",
+            allow_entry("panic-0007", "legacy", "x", "2099-01-01")
+        ),
+    );
+    let root = dir.display();
+    let log = format!(
+        "case=0 hex=31\n\
+         thread 'main' (7) panicked at runtime/src/lib.rs:2:5:\n\
+         index out of bounds: the len is 0 but the index is 0\n\
+         case=1 hex=32\n\
+         thread 'main' (8) panicked at runtime/src/lib.rs:2:5:\n\
+         index out of bounds: the len is 0 but the index is 0\n\
+         thread 'worker' panicked at {root}/runtime/src/lib.rs:5:7:\n\
+         called `Option::unwrap()` on a `None` value\n\
+         thread 'main' panicked at runtime\\src\\lib.rs:8:5:\n\
+         assertion failed: a < 9\n\
+         thread 'old' panicked at 'explicit message, with a comma', runtime/src/lib.rs:8:5\n"
+    );
+    let output = classify(&dir, &log);
+    let text = combined(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("3 production panic site(s)"), "{text}");
+
+    let report = sites_json(&dir);
+    assert_eq!(report["panic_reports"], 5);
+    assert_eq!(report["production_sites"], 3);
+    let sites = report["sites"].as_array().unwrap();
+    assert_eq!(sites.len(), 3, "{sites:#?}");
+
+    assert_eq!(sites[0]["path"], "runtime/src/lib.rs");
+    assert_eq!(sites[0]["line"], 2);
+    assert_eq!(sites[0]["occurrences"], 2);
+    assert_eq!(sites[0]["scope"], "production");
+    assert_eq!(sites[0]["ledger"], "ceiling_debt");
+    assert_eq!(sites[0]["findings"][0]["family"], "indexing");
+    assert_eq!(sites[0]["findings"][0]["selector"]["container"], "first");
+
+    assert_eq!(sites[1]["line"], 5);
+    assert_eq!(sites[1]["ledger"], "receipted");
+    assert_eq!(sites[1]["receipt"], "panic-0007");
+
+    assert_eq!(sites[2]["line"], 8);
+    assert_eq!(sites[2]["occurrences"], 2);
+    assert_eq!(sites[2]["ledger"], "unscanned_family");
+    assert!(sites[2]["findings"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn test_replay_panic_outside_production_is_classified_without_failing() {
+    let dir = fixture_root("classify-other");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    write_file(
+        &dir,
+        "tooling/src/main.rs",
+        "fn main() { let x: Option<i32> = None; x.unwrap(); }\n",
+    );
+    let log = "thread 'tests::helper' panicked at runtime/src/lib.rs:13:42:\nboom\n\
+               thread 'main' panicked at tooling/src/main.rs:1:42:\nboom\n\
+               thread 'main' panicked at /rustc/59807616e/library/core/src/option.rs:2175:5:\nboom\n\
+               thread 'main' panicked at /home/u/.cargo/registry/src/index/dep-1.0/src/lib.rs:9:1:\nboom\n";
+    let output = classify(&dir, log);
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    let report = sites_json(&dir);
+    assert_eq!(report["production_sites"], 0);
+    let by_path = |needle: &str| {
+        report["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|site| site["path"].as_str().unwrap().contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing from {text}"))
+            .clone()
+    };
+    assert_eq!(by_path("runtime/src/lib.rs")["scope"], "test_only");
+    assert_eq!(by_path("tooling/")["scope"], "out_of_scope");
+    assert_eq!(by_path("/rustc/")["scope"], "external");
+    assert_eq!(by_path("dep-1.0")["scope"], "external");
+}
+
+#[test]
+fn test_replay_macro_sites_and_nested_packages_follow_the_static_gate() {
+    let dir = fixture_root("classify-macro-scope");
+    let source = "pub fn show(v: &[i32]) { println!(\"{}\", v[0]); }\n";
+    write_file(&dir, "runtime/src/lib.rs", source);
+    write_file(
+        &dir,
+        "runtime/fuzz/Cargo.toml",
+        "[package]\nname = \"prod-fuzz\"\nversion = \"0.0.0\"\n",
+    );
+    write_file(&dir, "runtime/fuzz/src/lib.rs", source);
+    let advisory = classify(
+        &dir,
+        "thread 'main' panicked at runtime/fuzz/src/lib.rs:1:41:\n",
+    );
+    assert!(advisory.status.success(), "{}", combined(&advisory));
+    let report = sites_json(&dir);
+    assert_eq!(report["sites"][0]["scope"], "out_of_scope");
+    assert_eq!(report["sites"][0]["ledger"], "advisory");
+    assert_eq!(report["sites"][0]["findings"][0]["family"], "indexing");
+    let production = classify(&dir, "thread 'main' panicked at runtime/src/lib.rs:1:41:\n");
+    assert_eq!(
+        production.status.code(),
+        Some(1),
+        "{}",
+        combined(&production)
+    );
+    let report = sites_json(&dir);
+    assert_eq!(report["sites"][0]["scope"], "production");
+    assert_eq!(report["sites"][0]["ledger"], "ceiling_debt");
+    assert_eq!(report["sites"][0]["findings"][0]["family"], "indexing");
+}
+
+#[test]
+fn test_replay_workspace_relative_paths_share_one_production_site() {
+    let dir = fixture_root("classify-path");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    let log = "thread 'a' panicked at ./runtime/src/lib.rs:2:5:\n\
+               thread 'b' panicked at .\\runtime\\.\\src\\lib.rs:2:5:\n";
+    let output = classify(&dir, log);
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    let report = sites_json(&dir);
+    assert_eq!(report["production_sites"], 1);
+    assert_eq!(report["sites"][0]["path"], "runtime/src/lib.rs");
+    assert_eq!(report["sites"][0]["occurrences"], 2);
+}
+
+#[test]
+fn test_replay_unknown_source_positions_require_reconciliation() {
+    let dir = fixture_root("classify-bounds");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    for location in [
+        "runtime/src/lib.rs:0:5",
+        "runtime/src/lib.rs:2:0",
+        "runtime/src/lib.rs:2:1024",
+        "runtime/../runtime/src/lib.rs:2:5",
+    ] {
+        let output = classify(&dir, &format!("thread 'main' panicked at {location}:\n"));
+        assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+        assert_eq!(
+            sites_json(&dir)["sites"][0]["ledger"],
+            "unresolved_source",
+            "{location}"
+        );
+    }
+}
+
+#[test]
+fn test_replay_keeps_rustc_display_columns_separate_from_ledger_columns() {
+    let dir = fixture_root("classify-display");
+    // rustc 1.95.0 Location::caller() for each indexing expression.
+    let cases = [
+        (
+            "pub fn aligned(v: &[i32]) -> i32 { let _ = \"🦀λ\"; v[0] }",
+            51,
+        ),
+        ("pub fn tabbed(v: &[i32]) -> i32 {\tv[0] }", 38),
+        (
+            "pub fn composed(v: &[i32]) -> i32 { let _ = \"e\u{301}\"; v[0] }",
+            50,
+        ),
+        (
+            "pub fn joined(v: &[i32]) -> i32 { let _ = \"👩‍🚀\"; v[0] }",
+            51,
+        ),
+        ("\t\t\t\tpub fn first(v: &[i32]) -> i32 { v[0] }", 50),
+    ];
+    for (source, column) in cases {
+        write_file(&dir, "runtime/src/lib.rs", source);
+        let output = classify(
+            &dir,
+            &format!("thread 'main' panicked at runtime/src/lib.rs:1:{column}:\n"),
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+        let site = &sites_json(&dir)["sites"][0];
+        assert_eq!(site["ledger"], "ceiling_debt", "{source} {site}");
+        assert_eq!(site["column"], column);
+        let original = source.split_once("v[0]").unwrap().0.chars().count() + 1;
+        assert_eq!(site["findings"][0]["last_seen"]["column"], original);
+    }
+}
+
+#[test]
+fn test_replay_does_not_attach_an_adjacent_receipt_to_an_assertion() {
+    let dir = fixture_root("classify-columns");
+    write_file(
+        &dir,
+        "runtime/src/lib.rs",
+        "pub fn paired(x: Option<i32>, valid: bool) { assert!(valid); let _ = x.unwrap(); }\n",
+    );
+    write_allowlist(
+        &dir,
+        &format!(
+            "schema_version = \"0.3\"\n\n{}",
+            allow_entry("panic-0007", "paired", "x", "2099-01-01")
+        ),
+    );
+    let log = "thread 'main' panicked at runtime/src/lib.rs:1:46:\n\
+               thread 'main' panicked at runtime/src/lib.rs:1:72:\n";
+    let output = classify(&dir, log);
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    let report = sites_json(&dir);
+    assert_eq!(report["production_sites"], 2);
+    let sites = report["sites"].as_array().unwrap();
+    assert_eq!(sites[0]["ledger"], "unscanned_family");
+    assert!(sites[0].get("receipt").is_none());
+    assert_eq!(sites[1]["ledger"], "receipted");
+    assert_eq!(sites[1]["receipt"], "panic-0007");
+}
+
+#[test]
+fn test_replay_incomplete_locations_are_visible_even_among_resolved_reports() {
+    let dir = fixture_root("classify-unparsed");
+    let log = "thread 'main' panicked at runtime/src/lib.rs:1:\n\
+               thread 'worker' panicked at runtime/src/lib.rs:two:3:\n\
+               thread 'old' panicked at 'truncated message'\n";
+    for external in [
+        "",
+        "thread 'main' panicked at /rustc/59807616e/library/src/lib.rs:1:8:\n",
+    ] {
+        let output = classify(&dir, &format!("{log}{external}"));
+        assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+        let report = sites_json(&dir);
+        assert_eq!(report["malformed_reports"], 3);
+        assert_eq!(
+            report["panic_reports"],
+            if external.is_empty() { 3 } else { 4 }
+        );
+        assert!(combined(&output).contains("3 malformed"));
+    }
+}
+
+#[test]
+fn test_unscanned_calls_use_their_own_cfg_region_on_a_shared_line() {
+    let dir = fixture_root("classify-test-range");
+    let cases = [
+        "#[cfg(test)] fn helper() { assert!(false); } pub fn run() { assert!(false); }",
+        "struct T; impl T { #[cfg(test)] fn foo() { assert!(false); } fn bar() { assert!(false); } }",
+        "trait T { #[cfg(test)] fn foo() { assert!(false); } fn bar() { assert!(false); } }",
+        "#[cfg(all(test, unix))] mod tests {\nfn helper(){assert!(false);} } fn run(){assert!(false);}",
+    ];
+    for source in cases {
+        write_file(&dir, "runtime/src/lib.rs", source);
+        let line = source.lines().count();
+        let last = source.lines().last().unwrap();
+        let run = |offset| {
+            classify(
+                &dir,
+                &format!("thread 'main' panicked at runtime/src/lib.rs:{line}:{offset}:\n"),
+            )
+        };
+        let test = run(last.find("assert!").unwrap() + 1);
+        assert!(test.status.success(), "{}", combined(&test));
+        assert_eq!(sites_json(&dir)["sites"][0]["scope"], "test_only");
+        let production = run(last.rfind("assert!").unwrap() + 1);
+        assert_eq!(
+            production.status.code(),
+            Some(1),
+            "{}",
+            combined(&production)
+        );
+        assert_eq!(sites_json(&dir)["sites"][0]["scope"], "production");
+    }
+}
+
+#[test]
+fn test_header_delimiter_inside_thread_name_or_legacy_message_is_data() {
+    let dir = fixture_root("classify-delimiter");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    let log = "thread 'worker panicked at startup' (7) panicked at runtime/src/lib.rs:2:5:\n\
+               thread 'worker's task' panicked at 'a second panicked at string', runtime/src/lib.rs:2:5\n\
+               2026-12-23T09:00:00Z stderr: thread 'a' (112) panicked at runtime/src/lib.rs:2:5:\n";
+    let output = classify(&dir, log);
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    let report = sites_json(&dir);
+    assert_eq!(report["panic_reports"], 3);
+    assert_eq!(report["malformed_reports"], 0);
+    assert_eq!(report["sites"][0]["occurrences"], 3);
+    assert_eq!(report["production_sites"], 1);
+}
+
+#[test]
+fn test_quoted_header_payload_is_not_an_executed_report() {
+    let dir = fixture_root("classify-payload");
+    let output = classify(
+        &dir,
+        "  left: \"thread 'main' (7) panicked at runtime/src/lib.rs:2:5:\"\n",
+    );
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(sites_json(&dir)["panic_reports"], 0);
+}
+
+#[test]
+fn test_replay_accepts_only_headers_and_reports_an_abrupt_end() {
+    let dir = fixture_root("classify-headers");
+    let output = classify(
+        &dir,
+        "assertion failed: stderr.contains(\"panicked at \")\n",
+    );
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(sites_json(&dir)["panic_reports"], 0);
+    for log in [
+        "thread 'main' (7) panicked at",
+        "stderr: thread 'worker' panicked at\n",
+        "panicked at\r\n",
+    ] {
+        let output = classify(&dir, log);
+        assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+        assert_eq!(sites_json(&dir)["malformed_reports"], 1);
+    }
+}
+
+#[test]
+fn test_replay_foreign_checkout_markers_are_not_dependency_roots() {
+    let dir = fixture_root("classify-foreign");
+    for path in [
+        "/tmp/rustc/adze",
+        "/tmp/rustlib/adze",
+        "/tmp/git/checkouts/adze",
+        "/tmp/registry/src/adze",
+        "C:\\work\\rustc\\adze",
+    ] {
+        let log = format!("thread 'main' panicked at {path}/runtime/src/lib.rs:2:5:\n");
+        let output = classify(&dir, &log);
+        assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+        assert_eq!(sites_json(&dir)["sites"][0]["ledger"], "unresolved_source");
+    }
+    for path in [
+        "/home/u/.cargo/git/checkouts/lib-1234567890abcdef/1acdb81/src/lib.rs",
+        "/home/u/.rustup/toolchains/stable/lib/rustlib/src/rust/library/std/src/lib.rs",
+        "C:\\Users\\u\\.cargo\\registry\\src\\index\\hello-0.2.0\\src\\lib.rs",
+    ] {
+        let log = format!("thread 'main' panicked at {path}:2:5:\n");
+        let output = classify(&dir, &log);
+        assert!(output.status.success(), "{}", combined(&output));
+        assert_eq!(sites_json(&dir)["sites"][0]["scope"], "external");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_replay_alias_cannot_relabel_production_as_development() {
+    let dir = fixture_root("classify-relabel");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    std::fs::create_dir(dir.join("tooling")).unwrap();
+    std::os::unix::fs::symlink("../runtime/src/lib.rs", dir.join("tooling/alias.rs")).unwrap();
+    std::os::unix::fs::symlink("../runtime", dir.join("tooling/linked")).unwrap();
+    for rel in ["tooling/alias.rs", "tooling/linked/src/lib.rs"] {
+        let output = classify(&dir, &format!("thread 'main' panicked at {rel}:2:5:\n"));
+        assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+        assert_eq!(sites_json(&dir)["unresolved_sites"], 1);
+    }
+}
+
+#[test]
+fn test_replay_preserves_input_but_clears_a_stale_report_on_path_errors() {
+    let dir = fixture_root("classify-input");
+    let output = classify(&dir, "test result: ok.\n");
+    assert!(output.status.success());
+    let run = |path: &str| {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(["no-panic-classify-log", path])
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let prior = sites_json(&dir);
+    assert!(!run("target/policy/./no-panic-sites.json").status.success());
+    assert_eq!(prior, sites_json(&dir));
+    assert!(!run(&"a".repeat(1024)).status.success());
+    assert!(!dir.join("target/policy/no-panic-sites.json").exists());
+}
+
+#[test]
+fn test_classify_log_never_reads_a_clean_or_unresolvable_log_as_proof() {
+    let dir = fixture_root("classify-edge");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+
+    let output = classify(&dir, "test result: ok. 1 passed; 0 failed\n");
+    let text = combined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("no panic location"), "{text}");
+    assert_eq!(sites_json(&dir)["panic_reports"], 0);
+
+    // A location the checkout cannot resolve is not an external dependency.
+    let output = classify(
+        &dir,
+        "thread 'main' panicked at runtime/src/gone.rs:3:9:\nboom\n",
+    );
+    let text = combined(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert_eq!(sites_json(&dir)["sites"][0]["ledger"], "unresolved_source");
+
+    // A line past the end of the file means the log is from another revision.
+    let output = classify(
+        &dir,
+        "thread 'main' panicked at runtime/src/lib.rs:999:1:\nboom\n",
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    assert_eq!(sites_json(&dir)["sites"][0]["ledger"], "unresolved_source");
+
+    // An absolute path under another checkout root (a CI runner, a symlinked
+    // root) is not a dependency. Only toolchain and registry paths are external.
+    for foreign in [
+        "/home/runner/work/adze/adze/runtime/src/lib.rs:2:5",
+        "D:\\a\\adze\\adze\\runtime\\src\\lib.rs:2:5",
+    ] {
+        let output = classify(
+            &dir,
+            &format!("thread 'main' panicked at {foreign}:\nboom\n"),
+        );
+        let text = combined(&output);
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        let report = sites_json(&dir);
+        assert_eq!(report["sites"][0]["ledger"], "unresolved_source", "{text}");
+        assert_eq!(report["unresolved_sites"], 1);
+    }
+
+    let missing = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["no-panic-classify-log", "absent.log"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(!dir.join("target/policy/no-panic-sites.json").exists());
+}
+
 #[test]
 fn test_ceiling_mode_fails_on_a_finding_written_inside_macro_arguments() {
     let dir = fixture_root("ceiling-macro-arguments");
