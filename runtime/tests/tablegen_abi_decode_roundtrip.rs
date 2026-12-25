@@ -461,6 +461,38 @@ fn legacy_external_declarations_use_the_validated_column_map() {
 }
 
 #[test]
+fn callback_scanner_declarations_skip_the_reserved_slot() {
+    use std::ffi::c_void;
+    unsafe extern "C" fn scan(_: *mut c_void, lexer: *mut c_void, valid: *const bool) -> bool {
+        // SAFETY: the scanner adapter provides one live TsLexer and the
+        // reserved slot plus one valid-symbol entry for this language.
+        unsafe {
+            if !*valid.add(1) {
+                return false;
+            }
+            (*lexer.cast::<adze::lex::TsLexer>()).result_symbol = 1;
+        }
+        true
+    }
+    static CALLBACK_MAP: [u16; 2] = [0, 2];
+    let language = Box::leak(Box::new(TSLanguage {
+        external_scanner: ExternalScanner {
+            symbol_map: CALLBACK_MAP.as_ptr(),
+            scan: Some(scan),
+            ..LANGUAGE_WITH_EXTERNAL.external_scanner
+        },
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let table = decode_parse_table(language);
+    let standalone = decode_grammar(language);
+    for grammar in [&standalone, &table.grammar] {
+        assert_eq!(grammar.externals.len(), 1);
+        assert_eq!(grammar.externals[0].name, "indent");
+        assert_eq!(grammar.externals[0].symbol_id, SymbolId(8));
+    }
+}
+
+#[test]
 fn compressed_tslanguage_decode_preserves_public_symbol_map() {
     let decoded = decode_parse_table(&LANGUAGE);
 
@@ -523,6 +555,14 @@ fn compressed_tslanguage_decode_preserves_external_token_metadata() {
 #[test]
 fn combined_tslanguage_decode_preserves_metadata_fields_aliases_externals_and_lex_modes() {
     let decoded = decode_parse_table(&LANGUAGE_COMBINED_ABI);
+    let standalone = decode_grammar(&LANGUAGE_COMBINED_ABI);
+    for grammar in [&standalone, &decoded.grammar] {
+        assert_eq!(
+            grammar.rule_by_id(RuleId(0)).unwrap().rhs,
+            [adze_ir::Symbol::External(SymbolId(8))]
+        );
+        grammar.validate().expect("every alias target resolves");
+    }
 
     assert_eq!(decoded.symbol_count, 4);
     assert_eq!(decoded.token_count, 2);
@@ -870,6 +910,11 @@ fn test_shared_production_alias_reads_stay_within_advertised_row() {
         .rule_by_id(RuleId(0))
         .expect("long syntax alternative");
     assert_eq!(long.rhs.len(), 5);
+    assert_eq!(
+        long.rhs[0],
+        adze_ir::Symbol::NonTerminal(SymbolId(0)),
+        "a zero alias cell does not target EOF"
+    );
     for symbol in &long.rhs[1..] {
         assert_eq!(
             *symbol,

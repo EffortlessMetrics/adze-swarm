@@ -19,6 +19,8 @@ owned_seams = [
 shared_seams = [
     ".allow/spec-system/slices/adze-1060-streaming-rule-transport-v1.toml",
     "runtime/src/decoder/parse_table.rs",
+    "runtime/src/decoder/productions.rs",
+    "runtime/src/pure_parser/mod.rs",
 ]
 forbidden_seams = ["tablegen", "tool", "ir", "glr-core", "grammars/python/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 

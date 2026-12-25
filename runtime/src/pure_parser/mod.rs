@@ -202,6 +202,10 @@ pub type ParseAction = TSParseAction;
 #[derive(Debug, Copy, Clone)]
 pub struct ExternalScanner {
     pub states: *const u8,
+    /// Native symbol columns. A non-null map with a scan callback has
+    /// `external_token_count + 1` entries, with index zero reserved.
+    /// Without a callback the generator stores exactly `external_token_count`
+    /// entries, starting at index zero.
     pub symbol_map: *const TSSymbol,
     pub create: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub destroy: Option<unsafe extern "C" fn(*mut c_void)>,

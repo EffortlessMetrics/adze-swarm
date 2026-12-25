@@ -17,11 +17,15 @@ pub(super) fn decode_external_tokens(
         return externals;
     }
 
-    // SAFETY: `lang.external_scanner.symbol_map` is non-null (branch guard) and
-    // `external_count` equals `lang.external_token_count`. TSLanguage contract
-    // guarantees the symbol_map array has this many elements.
-    let external_symbol_map =
-        unsafe { std::slice::from_raw_parts(lang.external_scanner.symbol_map, external_count) };
+    // Generated declaration-only maps are packed. A scanner callback
+    // uses result symbols 1..=external_count, with index zero reserved.
+    // Select the layout from the callback contract, never a cell value.
+    let first = usize::from(lang.external_scanner.scan.is_some());
+    // SAFETY: the non-null symbol_map provides external_count columns
+    // following the optional reserved slot documented by ExternalScanner.
+    let external_symbol_map = unsafe {
+        std::slice::from_raw_parts(lang.external_scanner.symbol_map.add(first), external_count)
+    };
 
     for (i, &symbol_col) in external_symbol_map.iter().enumerate() {
         let Some(&symbol_id) = index_to_symbol.get(usize::from(symbol_col)) else {
