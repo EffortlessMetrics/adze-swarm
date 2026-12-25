@@ -511,6 +511,61 @@ fn callback_scanner_without_map_uses_identity_columns() {
 }
 
 #[test]
+fn scanner_declarations_preserve_mask_slots_or_reject_the_whole_map() {
+    static MASKS: [bool; 4] = [false, true, true, false];
+    static PACKED: [u16; 2] = [2, 1];
+    static PADDED: [u16; 3] = [0, 2, 1];
+    static EOF: [u16; 2] = [0, 1];
+    static ORDINARY: [u16; 3] = [0, 1, 2];
+    static NONTERMINAL: [u16; 2] = [3, 2];
+    static INVALID: [u16; 3] = [0, u16::MAX, 2];
+    for (tokens, callback, map, expected) in [
+        (1, false, PACKED.as_ptr(), vec![SymbolId(8), SymbolId(5)]),
+        (1, true, PADDED.as_ptr(), vec![SymbolId(8), SymbolId(5)]),
+        (1, true, ptr::null(), vec![SymbolId(5), SymbolId(8)]),
+        (2, true, ptr::null(), vec![]),
+        (2, true, ORDINARY.as_ptr(), vec![]),
+        (1, false, EOF.as_ptr(), vec![]),
+        (1, false, NONTERMINAL.as_ptr(), vec![]),
+        (1, true, INVALID.as_ptr(), vec![]),
+    ] {
+        let language = Box::leak(Box::new(TSLanguage {
+            token_count: tokens,
+            external_token_count: 2,
+            external_scanner: ExternalScanner {
+                symbol_map: map,
+                states: MASKS.as_ptr().cast(),
+                scan: if callback {
+                    Some(scan_external_one)
+                } else {
+                    None
+                },
+                ..LANGUAGE_WITH_EXTERNAL.external_scanner
+            },
+            ..LANGUAGE_WITH_EXTERNAL
+        }));
+        let table = decode_parse_table(language);
+        let standalone = decode_grammar(language);
+        let patterned = decode_grammar_with_patterns(language, &Default::default());
+        assert_eq!(
+            table.external_scanner_states,
+            [vec![false, true], vec![true, false]]
+        );
+        for grammar in [&standalone, &patterned, &table.grammar] {
+            let actual: Vec<_> = grammar
+                .externals
+                .iter()
+                .map(|token| token.symbol_id)
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "token_count={tokens}, callback={callback}"
+            );
+        }
+    }
+}
+
+#[test]
 fn callback_scanner_declarations_skip_the_reserved_slot() {
     static CALLBACK_MAP: [u16; 2] = [0, 2];
     let language = Box::leak(Box::new(TSLanguage {

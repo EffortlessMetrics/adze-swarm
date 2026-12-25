@@ -13,7 +13,9 @@ pub(super) fn decode_external_tokens(
     }
 
     let external_count = lang.external_token_count as usize;
-    if external_count > index_to_symbol.len() {
+    let start = lang.token_count as usize;
+    let end = start.saturating_add(external_count);
+    if end > index_to_symbol.len() {
         return externals;
     }
 
@@ -37,14 +39,16 @@ pub(super) fn decode_external_tokens(
 
     for i in 0..external_count {
         // Without a map, both runtime adapters use the 1-based result
-        // symbol directly. Never turn an ordinary token into an external.
-        let column = match external_symbol_map.and_then(|map| map.get(i)) {
-            Some(&column) => usize::from(column),
-            None if i + 1 >= lang.token_count as usize => i + 1,
-            None => continue,
-        };
+        // symbol directly. The bitmap is indexed by scanner slot. Dropping
+        // just one declaration would apply its mask to the next token.
+        let column = external_symbol_map
+            .and_then(|map| map.get(i))
+            .map_or(i + 1, |&column| usize::from(column));
+        if !(start..end).contains(&column) || column == usize::from(lang.eof_symbol) {
+            return Vec::new();
+        }
         let Some(&symbol_id) = index_to_symbol.get(column) else {
-            continue;
+            return Vec::new();
         };
 
         let name = symbol_names
