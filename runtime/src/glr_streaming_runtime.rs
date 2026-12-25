@@ -5,7 +5,7 @@
 use crate::decoder::decode_rule_fields;
 use crate::glr_parser::{
     AlternativeSummary, AmbiguitySummary, SelectionReason, canonicalize_alternatives,
-    subtree_node_count, subtree_selection_key,
+    subtree_selection_key,
 };
 use crate::glr_streaming_internal_lexer::make_generated_internal_streaming_lexer;
 use crate::glr_streaming_lex_contract::{
@@ -303,16 +303,17 @@ pub fn materialize_streaming_forest(
     let mut alternatives = Vec::with_capacity(roots.len());
     let mut subtrees = Vec::with_capacity(roots.len());
     for (index, &root_id) in roots.iter().enumerate() {
-        let subtree = forest_view_to_subtree(forest, root_id, language, parse_table, grammar)?;
+        let (subtree, recovery) =
+            forest_view_to_subtree(forest, root_id, language, parse_table, grammar)?;
         let span = view.span(root_id);
         alternatives.push(AlternativeSummary {
             index,
             root_symbol: subtree.node.symbol_id,
             span: span.start as usize..span.end as usize,
             dynamic_precedence: subtree.dynamic_prec,
-            in_error: subtree.node.is_error,
-            cost: 0,
-            node_count: subtree_node_count(&subtree),
+            in_error: recovery.in_error,
+            cost: recovery.cost,
+            node_count: recovery.node_count,
         });
         subtrees.push(subtree);
     }
@@ -328,12 +329,35 @@ pub fn materialize_streaming_forest(
             .iter()
             .map(|tree| subtree_selection_key(tree))
             .collect();
-        let selected_index = structural_keys
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, key)| *key)
-            .map(|(index, _)| index)
+        // Prefer a complete root, then the cleanest parse and highest
+        // signed score. A display alias breaks only a structural tie.
+        let selected_index = (0..alternatives.len())
+            .min_by_key(|&i| {
+                let alt = &alternatives[i];
+                (
+                    subtrees[i].node.is_error,
+                    alt.in_error,
+                    alt.cost,
+                    std::cmp::Reverse(alt.dynamic_precedence),
+                    &structural_keys[i],
+                )
+            })
             .ok_or_else(|| GlrError::Parse("missing forest alternatives".into()))?;
+        let best = &alternatives[selected_index];
+        let mut selection_reason = SelectionReason::ErrorCost;
+        for other in &alternatives {
+            if subtrees[other.index].node.is_error
+                || (other.in_error, other.cost) != (best.in_error, best.cost)
+            {
+                continue;
+            }
+            if other.dynamic_precedence != best.dynamic_precedence {
+                selection_reason = SelectionReason::DynamicPrecedence;
+            } else if structural_keys[other.index] != structural_keys[selected_index] {
+                selection_reason = SelectionReason::StableStructuralTieBreak;
+                break;
+            }
+        }
         let (alternatives, selected) =
             canonicalize_alternatives(alternatives, structural_keys, Some(selected_index));
         // Distinct roots can still describe the same parse; that is not an
@@ -342,7 +366,7 @@ pub fn materialize_streaming_forest(
             span: span_start..span_end,
             alternatives,
             selected,
-            selection_reason: SelectionReason::StableStructuralTieBreak,
+            selection_reason,
         });
         (selected_index, summary)
     } else {
@@ -482,13 +506,20 @@ where
     )
 }
 
+#[derive(Default)]
+struct ForestStats {
+    in_error: bool,
+    cost: usize,
+    node_count: usize,
+}
+
 fn forest_view_to_subtree(
     forest: &Forest,
     node_id: u32,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
     grammar: &Grammar,
-) -> Result<Arc<Subtree>, GlrError> {
+) -> Result<(Arc<Subtree>, ForestStats), GlrError> {
     #[derive(Clone, Copy)]
     struct PendingNode {
         id: u32,
@@ -503,13 +534,17 @@ fn forest_view_to_subtree(
             language,
             parse_table,
             root,
-            view.best_children(node_id).len(),
+            view.best_children(node_id)
+                .iter()
+                .filter(|&&id| !view.error_meta(id).is_error)
+                .count(),
         );
     let mut pending = vec![PendingNode {
         id: node_id,
         expanded: false,
     }];
     let mut built: Vec<Arc<Subtree>> = Vec::new();
+    let mut stats = ForestStats::default();
 
     while let Some(node) = pending.pop() {
         if !node.expanded {
@@ -587,7 +622,13 @@ fn forest_view_to_subtree(
                 parse_table,
                 grammar,
                 symbol,
-                child_subtrees.iter().map(|child| child.node.symbol_id),
+                child_subtrees
+                    .iter()
+                    .zip(child_ids)
+                    .filter(|&(_, &id)| !view.error_meta(id).is_error)
+                    .map(|(child, _)| child.node.symbol_id)
+                    .collect::<Vec<_>>()
+                    .into_iter(),
             )?
         };
         let dynamic_prec = rule_id
@@ -644,26 +685,36 @@ fn forest_view_to_subtree(
         };
 
         let is_error = symbol == ERROR_SYMBOL || error_meta.is_error || error_meta.missing;
+        stats.node_count += 1;
+        stats.in_error |= is_error;
+        stats.cost = stats.cost.saturating_add(error_meta.cost as usize);
         let byte_range = if error_meta.missing {
             let pos = span.start as usize;
             pos..pos
         } else {
             span.start as usize..span.end as usize
         };
-        let subtree = Arc::new(Subtree::with_dynamic_prec_and_fields(
-            SubtreeNode {
+        // Legacy constructors propagate a nonnegative maximum. A driver
+        // reduction contributes its signed precedence exactly once.
+        let score = children.iter().fold(dynamic_prec, |total, edge| {
+            total.saturating_add(edge.subtree.dynamic_prec)
+        });
+        let subtree = Arc::new(Subtree {
+            node: SubtreeNode {
                 symbol_id: symbol,
                 is_error,
                 byte_range,
             },
             children,
-            dynamic_prec,
-        ));
+            dynamic_prec: score,
+            alternatives: Default::default(),
+        });
         built.push(subtree);
     }
 
     built
         .pop()
+        .map(|tree| (tree, stats))
         .ok_or_else(|| GlrError::Parse("missing selected forest root".into()))
 }
 
@@ -676,7 +727,9 @@ fn fields_for_production(
         .into_iter()
         .map(|(field_id, position)| (field_id.0, position))
         .collect::<Vec<_>>();
+    // An explicit ABI row is authoritative even when it is empty.
     if fields.is_empty()
+        && (language.rules.is_null() || language.field_map_slices.is_null())
         && let Ok(id) = u16::try_from(rule_id)
     {
         let rule = adze_ir::RuleId(id);

@@ -2315,6 +2315,13 @@ fn convert_subtree_to_document_node(
             continue;
         }
         let (node, mut children) = frames.pop().expect("completed frame exists");
+        // A skipped input fragment has no grammar position. An inserted
+        // terminal has an empty range and still occupies its parent's slot.
+        let syntax_slot = |edge: &crate::subtree::ChildEdge| {
+            let child = &edge.subtree.node;
+            child.symbol_id != adze_glr_core::parse_forest::ERROR_SYMBOL
+                && (!child.is_error || child.byte_range.is_empty())
+        };
         if !parse_table.alias_sequences.is_empty()
             && node
                 .children
@@ -2327,12 +2334,19 @@ fn convert_subtree_to_document_node(
                 node.node.symbol_id,
                 node.children
                     .iter()
-                    .map(|child| child.subtree.node.symbol_id),
+                    .filter(|edge| syntax_slot(edge))
+                    .map(|child| child.subtree.node.symbol_id)
+                    .collect::<Vec<_>>()
+                    .into_iter(),
             )
             && let Some(alias_sequence) = parse_table.alias_sequences.get(rule_id)
         {
-            for ((edge, child), alias) in
-                node.children.iter().zip(&mut children).zip(alias_sequence)
+            for ((edge, child), alias) in node
+                .children
+                .iter()
+                .zip(&mut children)
+                .filter(|(edge, _)| syntax_slot(edge))
+                .zip(alias_sequence)
             {
                 if matches!(edge.alias, crate::subtree::EdgeAlias::Unresolved)
                     && !edge.subtree.node.is_error
@@ -2359,7 +2373,12 @@ fn convert_subtree_to_document_node(
         };
         if let Some((parent, siblings)) = frames.last_mut() {
             let edge = &parent.children[siblings.len()];
-            converted.alias_symbol_id = edge.display_alias();
+            converted.alias_symbol_id = match edge.alias {
+                crate::subtree::EdgeAlias::Column(column) => {
+                    Some(public_symbol_id_for_index(language, column.0))
+                }
+                _ => edge.display_alias(),
+            };
             converted.field_name = if edge.field_id == crate::subtree::FIELD_NONE {
                 None
             } else {

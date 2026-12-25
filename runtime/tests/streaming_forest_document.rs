@@ -224,6 +224,10 @@ fn symbol_by_name(parse_table: &ParseTable, name: &str) -> SymbolId {
 
 /// Two complete roots with distinct structural keys so selection is forced.
 fn constructed_ambiguous_forest(grammar: Grammar) -> Forest {
+    ambiguous_with_recovery(grammar, ErrorMeta::default(), ErrorMeta::default())
+}
+
+fn ambiguous_with_recovery(grammar: Grammar, left: ErrorMeta, right: ErrorMeta) -> Forest {
     let start = grammar.start_symbol().expect("start symbol");
     let token_a = grammar.find_symbol_by_name("a").expect("token a");
 
@@ -242,8 +246,10 @@ fn constructed_ambiguous_forest(grammar: Grammar) -> Forest {
         alternatives: vec![ForestAlternative { children: vec![3] }],
         error_meta: ErrorMeta::default(),
     };
-    let child0 = leaf(2, token_a, (0, 1));
-    let child1 = leaf(3, token_a, (0, 2));
+    let mut child0 = leaf(2, token_a, (0, 1));
+    let mut child1 = leaf(3, token_a, (0, 2));
+    child0.error_meta = left;
+    child1.error_meta = right;
 
     let mut nodes = HashMap::new();
     nodes.insert(0, root0.clone());
@@ -525,6 +531,30 @@ fn test_materialize_streaming_forest_constructed_roots_selects_deterministically
     assert_eq!(first.root.node.byte_range, 0..1);
     assert_eq!(second.root.node.byte_range, first.root.node.byte_range);
     assert_eq!(second.root.node.symbol_id, first.root.node.symbol_id);
+}
+
+#[test]
+fn test_clean_or_cheaper_root_wins_before_structural_order() {
+    let grammar = tiny_grammar();
+    let table = empty_parse_table(grammar.clone());
+    let skipped = ErrorMeta {
+        is_error: true,
+        cost: 3,
+        ..Default::default()
+    };
+    for right in [ErrorMeta::default(), ErrorMeta { cost: 1, ..skipped }] {
+        let forest = ambiguous_with_recovery(grammar.clone(), skipped, right);
+        let parsed =
+            materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &grammar).unwrap();
+        assert_eq!(parsed.root.node.byte_range, 0..2);
+        let summary = parsed.ambiguities.unwrap();
+        assert_eq!(summary.selection_reason, SelectionReason::ErrorCost);
+        assert_eq!(summary.selected, Some(1));
+        assert!(summary.alternatives[0].in_error);
+        assert_eq!(summary.alternatives[0].cost, 3);
+        assert_eq!(summary.alternatives[1].in_error, right.is_error);
+        assert_eq!(summary.alternatives[1].cost, right.cost as usize);
+    }
 }
 
 #[test]
@@ -1349,30 +1379,57 @@ fn test_driver_recovery_keeps_fields_and_aliases_on_the_real_slots() {
                 None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
             )
             .unwrap();
-        let doc = materialize_streaming_forest_document(
-            input, &forest, &LANGUAGE, "repaired", &grammar, &table,
-        )
-        .unwrap();
-        let root = doc.tree().root();
-        let last = if input == "4λ2" {
-            let skipped = root.child(1).unwrap();
-            assert_eq!(skipped.byte_range(), 1..3);
-            assert!(skipped.is_error());
-            assert_eq!(skipped.field_name(), None);
-            assert_eq!(skipped.identity().alias_symbol_id(), None);
-            2
-        } else {
-            1
-        };
-        let value = root.child(last).unwrap();
-        assert_eq!(value.field_name(), Some("value"));
-        assert_eq!(value.is_missing(), input == "4");
-        if input == "4" {
-            assert_eq!(value.byte_range(), 1..1);
-            assert_eq!(value.identity().alias_symbol_id(), None);
-        } else {
-            assert_eq!(value.utf8_text().unwrap(), "2");
-            assert_eq!(value.identity().alias_symbol_id(), Some(SymbolId(9)));
+        // Recreate the selected one-level forest without the driver history.
+        let view = forest.view();
+        let id = view.roots()[0];
+        let mut nodes = HashMap::new();
+        let mut parent = leaf(0, SymbolId(2), (0, input.len()));
+        for &child in view.best_children(id) {
+            let next = nodes.len() + 1;
+            let span = view.span(child);
+            let mut copy = leaf(
+                next,
+                SymbolId(view.kind(child) as u16),
+                (span.start as usize, span.end as usize),
+            );
+            copy.error_meta = view.error_meta(child);
+            nodes.insert(next, copy);
+            parent.alternatives[0].children.push(next);
+        }
+        nodes.insert(0, parent.clone());
+        let detached = Forest::from_parse_forest_for_test(ParseForest {
+            roots: vec![parent],
+            next_node_id: nodes.len(),
+            nodes,
+            grammar: grammar.clone(),
+            source: input.to_owned(),
+        });
+        for candidate in [&forest, &detached] {
+            let doc = materialize_streaming_forest_document(
+                input, candidate, &LANGUAGE, "repaired", &grammar, &table,
+            )
+            .unwrap();
+            let root = doc.tree().root();
+            let last = if input == "4λ2" {
+                let skipped = root.child(1).unwrap();
+                assert_eq!(skipped.byte_range(), 1..3);
+                assert!(skipped.is_error());
+                assert_eq!(skipped.field_name(), None);
+                assert_eq!(skipped.identity().alias_symbol_id(), None);
+                2
+            } else {
+                1
+            };
+            let value = root.child(last).unwrap();
+            assert_eq!(value.field_name(), Some("value"));
+            assert_eq!(value.is_missing(), input == "4");
+            if input == "4" {
+                assert_eq!(value.byte_range(), 1..1);
+                assert_eq!(value.identity().alias_symbol_id(), None);
+            } else {
+                assert_eq!(value.utf8_text().unwrap(), "2");
+                assert_eq!(value.identity().alias_symbol_id(), Some(SymbolId(9)));
+            }
         }
     }
 }
@@ -1419,6 +1476,54 @@ fn test_driver_symbol_columns_survive_decoded_and_aligned_table_pairs() {
             assert_eq!(child.identity().alias_symbol_id(), Some(SymbolId(9)));
         }
     }
+}
+
+#[test]
+fn test_empty_field_row_is_authoritative_after_a_malformed_production() {
+    use adze_glr_core::{Action, Driver};
+    use adze_ir::RuleId;
+    const UNARY: TSRule = TSRule {
+        lhs: 2,
+        rhs_len: 1,
+        _pad: 0,
+    };
+    const BINARY: TSRule = TSRule {
+        lhs: 2,
+        rhs_len: 2,
+        _pad: 0,
+    };
+    static LANGUAGE: TSLanguage = TSLanguage {
+        production_id_count: 2,
+        production_count: 2,
+        rule_count: 3,
+        rules: [BINARY, UNARY, BINARY].as_ptr(),
+        production_id_map: [u16::MAX, 0, 1].as_ptr(),
+        production_lhs_index: [2u16, 2].as_ptr(),
+        alias_map: [0u16, 1].as_ptr(),
+        alias_sequences: [0u16, 0].as_ptr(),
+        field_map_slices: [0u16, 0, 0, 1].as_ptr(),
+        parse_actions: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    let (grammar, mut table) = aligned_parse_table(&LANGUAGE);
+    assert!(!table.field_map.contains_key(&(RuleId(1), 0)));
+    assert_eq!(table.field_map.get(&(RuleId(2), 0)), Some(&0));
+    // Even if the caller supplied a stale reconstruction, the explicit
+    // empty metadata row must remain empty.
+    table.field_map.insert((RuleId(1), 0), 0);
+    table.initial_state = StateId(0);
+    table.start_symbol = SymbolId(2);
+    table.action_table = vec![vec![vec![]; 3]; 3];
+    table.action_table[0][1] = vec![Action::Shift(StateId(1))];
+    table.action_table[1][0] = vec![Action::Reduce(RuleId(1))];
+    table.action_table[2][0] = vec![Action::Accept];
+    table.goto_table = vec![vec![StateId(u16::MAX); 3]; 3];
+    table.goto_table[0][2] = StateId(2);
+    let forest = Driver::new(&table).parse_tokens([(1, 0, 2)]).unwrap();
+    let doc =
+        materialize_streaming_forest_document("42", &forest, &LANGUAGE, "empty", &grammar, &table)
+            .unwrap();
+    assert_eq!(doc.tree().root().child(0).unwrap().field_name(), None);
 }
 
 #[test]
@@ -1504,6 +1609,30 @@ fn test_driver_keeps_alias_distinct_reductions_with_equal_child_symbols() {
             .err()
             .expect("stale syntax table");
         assert!(error.to_string().contains("reduction 0"), "{error}");
+    }
+    // With equal structural keys, the retained action order cannot decide
+    // which dynamic precedence is selected. Aliases cannot outrank it.
+    for (earlier, later) in [(1, 9), (-9, -1)] {
+        table.dynamic_prec_by_rule = vec![earlier, later];
+        for second in [1, 2] {
+            table.alias_sequences[1][0] = Some(SymbolId(second));
+            for order in [[0, 1], [1, 0]] {
+                table.action_table[1][0] = order
+                    .into_iter()
+                    .map(|id| Action::Reduce(RuleId(id)))
+                    .collect();
+                let forest = Driver::new(&table).parse_tokens([(1, 0, 2)]).unwrap();
+                let parsed =
+                    materialize_streaming_forest(&forest, &LANGUAGE, &table, &grammar).unwrap();
+                assert_eq!(parsed.root.dynamic_prec, i32::from(later));
+                let summary = parsed.ambiguities.unwrap();
+                assert_eq!(summary.selection_reason, SelectionReason::DynamicPrecedence);
+                assert_eq!(
+                    summary.alternatives[summary.selected.unwrap()].dynamic_precedence,
+                    i32::from(later)
+                );
+            }
+        }
     }
 }
 

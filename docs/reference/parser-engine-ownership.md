@@ -79,14 +79,22 @@ children different field names and aliases. Each driver reduction carries
 its syntax `RuleId` into the forest. The streaming adapter uses that rule
 and the driving table's symbol columns to read the selected metadata.
 A skipped input chunk consumes no grammar slot. An inserted terminal
-occupies its slot but receives no display alias.
+occupies its slot but receives no display alias. An empty field row
+remains empty, even if an earlier row has invalid production metadata.
 
 The selected child edge retains the field and display identity. Direct
 typed extraction sees the grammar symbol and its field. A document also
 exposes the display alias through `node.identity().alias_symbol_id()`.
 This holds for both forest-to-document conversion and conversion through
-the selected tree. When two complete alternatives have identical syntax
-and fields, the structural key compares display aliases in edge order.
+the selected tree. Legacy GLR without a generated lexer retains the
+accepted reduction's alias column until document conversion.
+
+The streaming adapter prefers a complete root, then a clean tree, lower
+recovery cost and higher dynamic precedence. Each reduction contributes
+its signed precedence once. The final tie uses the structural key,
+including display aliases in edge order after syntax and fields.
+The summary records the selected alternative's canonical index. The
+canonical sort itself does not select a winner.
 
 The document wraps its selected root in the declared start when needed.
 The streaming ambiguity summary counts the bare tree and reports its

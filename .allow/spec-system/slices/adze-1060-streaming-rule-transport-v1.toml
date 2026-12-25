@@ -4,13 +4,15 @@ generation = 1
 source_issue = "issue:1060"
 design_reference = "ADZE-SPEC-0012#streaming-glr"
 change_class = "behavior_change"
-claim_boundary = "Carry each driver reduction and its symbol columns to the selected tree. Use the exact syntax rule for fields, display aliases and precedence. Preserve alias-distinct alternatives and refuse an ambiguous constructed projection."
+claim_boundary = "Carry each driver reduction and its symbol columns to the selected tree. Use the exact syntax rule for fields, display aliases and signed precedence. Keep rule indices when a metadata slot is absent, preserve legacy GLR aliases, rank complete roots by recovery and precedence before structural ties, and refuse an ambiguous constructed projection."
 non_goals = ["No changes to GLR dispatch, conflict resolution, stack limits, lexer, generated ABI, support tiers or legacy extraction signatures."]
 return_conditions = ["Recheck the two generated declaration orders, equal-shape reductions, recovery, detached projection, table namespaces and ambiguity summaries after changing the driver or streaming adapters."]
 owned_seams = [
     "glr-core/src/forest_view.rs",
     "glr-core/tests/streaming_lexer_comprehensive.rs",
+    "runtime/src/decoder/parse_table.rs",
     "runtime/src/glr_parser/ambiguity.rs",
+    "runtime/src/glr_parser/reductions.rs",
     "runtime/src/glr_streaming_runtime/forest_symbols.rs",
     "runtime/src/glr_tree_bridge.rs",
     "runtime/src/subtree.rs",

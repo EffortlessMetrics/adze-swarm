@@ -402,6 +402,45 @@ mod rule_identity {
         )
     }
     #[test]
+    fn test_legacy_documents_keep_the_alias_from_their_own_reduction() {
+        for (mut raw, mut identity) in [
+            (branch_xy::LANGUAGE, branch_xy::START_IDENTITY),
+            (branch_yx::LANGUAGE, branch_yx::START_IDENTITY),
+        ] {
+            raw.lex_fn = None;
+            let language = Box::leak(Box::new(raw));
+            identity.language = language;
+            let table = identity.decode_for(language).unwrap();
+            assert_eq!(
+                adze::__private::engine_dispatch_for_table(language, &table),
+                EngineDispatch::LegacyGlrWithoutLexFn
+            );
+            // The no-lexer adapter reads the decoded token names.
+            for (input, syntax, field, alias) in [
+                ("letter_x", 99, "char_x", 17),
+                ("letter_y", 150, "char_y", 48),
+            ] {
+                let doc = adze::__private::parse_document_with_identity(
+                    input,
+                    language,
+                    Some(&identity),
+                    "legacy",
+                )
+                .unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete, "{doc:?}");
+                let value = doc.tree().root().child_by_field_name("value").unwrap();
+                let leaf = value.child_by_field_name(field).unwrap();
+                assert_eq!(leaf.grammar_id().0, syntax);
+                assert_eq!(leaf.byte_range(), 0..input.len());
+                assert_eq!(
+                    leaf.identity().alias_symbol_id().map(|id| id.0),
+                    Some(alias)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_streaming_typed_uses_selected_rule() {
         for identity in [&branch_xy::START_IDENTITY, &branch_yx::START_IDENTITY] {
             assert_eq!(

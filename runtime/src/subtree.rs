@@ -42,6 +42,9 @@ pub struct ChildEdge {
 pub(crate) enum EdgeAlias {
     Unresolved,
     Resolved(Option<SymbolId>),
+    // The legacy parser executes in table columns. It sees the language's
+    // public symbol map only when its selected tree becomes a document.
+    Column(SymbolId),
 }
 
 /// Constant representing "no field" for a child edge
@@ -65,9 +68,12 @@ impl ChildEdge {
 
     pub(crate) fn display_alias(&self) -> Option<SymbolId> {
         #[cfg(all(feature = "glr", feature = "pure-rust"))]
-        if let EdgeAlias::Resolved(alias) = self.alias {
-            return alias;
+        match self.alias {
+            EdgeAlias::Resolved(alias) => alias,
+            EdgeAlias::Column(column) => Some(column),
+            EdgeAlias::Unresolved => None,
         }
+        #[cfg(not(all(feature = "glr", feature = "pure-rust")))]
         None
     }
 }
