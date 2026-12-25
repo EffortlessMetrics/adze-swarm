@@ -23,4 +23,22 @@ fn main() {
         external.parser_code,
     )
     .unwrap();
+    let grammar = adze_ir::builder::GrammarBuilder::new("boundary")
+        .token("a", "a")
+        .external("unused")
+        .external("end")
+        .rule("root", vec!["prefix", "end"])
+        .rule("prefix", vec!["a"])
+        .start("root")
+        .build();
+    let result = adze_tool::pure_rust_builder::build_parser(
+        grammar,
+        adze_tool::pure_rust_builder::BuildOptions::default(),
+    )
+    .expect("generate a parser that requires external lookahead before reducing a prefix");
+    std::fs::write(
+        std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("boundary.rs"),
+        result.parser_code,
+    )
+    .unwrap();
 }

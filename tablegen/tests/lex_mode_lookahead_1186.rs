@@ -73,8 +73,11 @@ adze-ir = {{ path = {:?} }}
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        stdout.contains("6 passed; 0 failed; 0 ignored"),
-        "all six native controls must execute: {stdout}"
+        stdout.contains("7 passed; 0 failed; 0 ignored")
+            && stdout.contains(
+                "test tests::external_lookahead_enables_a_reduction_before_the_shift ... ok"
+            ),
+        "all seven native controls must execute: {stdout}"
     );
     println!("{stdout}");
     std::fs::remove_dir_all(path)?;
