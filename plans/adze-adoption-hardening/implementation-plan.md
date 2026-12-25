@@ -1,9 +1,14 @@
 # Adze Adoption Hardening Plan
 
 Artifact ID: `plans/adze-adoption-hardening/implementation-plan.md`
-Status: active
+Status: complete
 Owner: runtime/product
 Created: 2026-05-29
+
+See the [campaign closeout](./closeout.md) for the result. References to
+the [retired goal model](../../docs/reference/SPEC_SYSTEM.md#retired-active-goal-model)
+and its checker record the procedure used during this campaign.
+
 Linked proposals:
 - ../../docs/proposals/ADZE-PROP-0004-toolkit-excellence.md
 - ../../docs/proposals/ADZE-PROP-0006-user-experience-hardening.md
