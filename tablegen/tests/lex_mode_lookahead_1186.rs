@@ -28,35 +28,47 @@ fn both_writers_bind_the_reduction_to_its_external_slot() {
             baseline.action_table[state][column] =
                 vec![Action::Fork(good.action_table[state][column].clone())];
         }
-        let builder = AbiLanguageBuilder::new(&grammar, &baseline);
-        builder.try_generate().unwrap();
-        builder.try_generate_for_module().unwrap();
-        for clear_mode in [false, true] {
-            let mut stale = baseline.clone();
-            if clear_mode {
-                stale.lex_modes[state].external_lex_state = 1;
-            } else {
-                stale.external_scanner_states[state][1] = false;
+        for snapshot in ["full", "declarations only", "absent"] {
+            let mut table = baseline.clone();
+            match snapshot {
+                "declarations only" => table.grammar.rules.clear(),
+                "absent" => table.grammar = Default::default(),
+                _ => {}
             }
-            let builder = AbiLanguageBuilder::new(&grammar, &stale);
-            for result in [builder.try_generate(), builder.try_generate_for_module()] {
-                match result {
-                    Ok(_) => admitted.push((fork, clear_mode)),
-                    Err(TableGenError::InvalidTable(message)) => assert!(
-                        message.contains("boundary")
-                            && message.contains(&format!("state {state}"))
-                            && message.contains("'end'")
-                            && message.contains("slot 1"),
-                        "{message}"
-                    ),
-                    Err(error) => panic!("{error}"),
+            let builder = AbiLanguageBuilder::new(&grammar, &table);
+            builder.try_generate().unwrap();
+            builder.try_generate_for_module().unwrap();
+            for (case, mode, mask, diagnostic) in [
+                ("missing mode", 0, [false, true], "'end'"),
+                ("missing mask", 2, [false, false], "'end'"),
+                ("surplus mode", 3, [false, true], "'unused'"),
+                ("surplus mask", 2, [true, true], "'unused'"),
+                ("both surplus", 3, [true, true], "'unused'"),
+                ("padding", 6, [false, true], "undeclared"),
+            ] {
+                let mut stale = table.clone();
+                stale.lex_modes[state].external_lex_state = mode;
+                stale.external_scanner_states[state] = mask.to_vec();
+                let builder = AbiLanguageBuilder::new(&grammar, &stale);
+                for result in [builder.try_generate(), builder.try_generate_for_module()] {
+                    match result {
+                        Ok(_) => admitted.push((fork, snapshot, case)),
+                        Err(TableGenError::InvalidTable(message)) => assert!(
+                            message.contains("boundary")
+                                && message.contains(&format!("state {state}"))
+                                && message.contains(diagnostic)
+                                && message.contains("slot"),
+                            "{case}: {message}"
+                        ),
+                        Err(error) => panic!("{error}"),
+                    }
                 }
             }
         }
     }
     assert!(
         admitted.is_empty(),
-        "admitted stale reductions (fork, disabled mode): {admitted:?}"
+        "admitted stale reductions (fork, snapshot, case): {admitted:?}"
     );
 }
 
@@ -121,8 +133,9 @@ adze-ir = {{ path = {:?} }}
         .unwrap_or_else(|| repository.join("target"))
         .join("native-mode-lookahead-consumer");
     let output = std::process::Command::new(env!("CARGO"))
-        .args(["test", "--offline", "--manifest-path"])
+        .args(["test", "--offline", "--lib", "--manifest-path"])
         .arg(path.join("Cargo.toml"))
+        .args(["--", "--format", "pretty"])
         .current_dir(&path)
         .env("CARGO_TARGET_DIR", target)
         .output()?;
@@ -133,12 +146,29 @@ adze-ir = {{ path = {:?} }}
         path.display(),
         String::from_utf8_lossy(&output.stderr)
     );
+    let cases = [
+        "external_lookahead_enables_a_reduction_before_the_shift",
+        "native_external_first_grammar_keeps_distinct_columns_and_masks",
+        "test_canonical_and_abi_modes_separate_distinct_usable_lookahead",
+        "test_emitted_mode_does_not_leak_overlapping_reduction_token",
+        "test_native_and_document_overlap_keep_numeric_shift_value",
+        "test_reduction_only_word_lookahead_remains_usable",
+        "test_streaming_driver_executes_generated_abi_modes",
+    ];
+    for case in cases {
+        let record = format!("test tests::{case} ... ok");
+        assert_eq!(
+            stdout.lines().filter(|line| *line == record).count(),
+            1,
+            "{stdout}"
+        );
+    }
     assert!(
-        stdout.contains("7 passed; 0 failed; 0 ignored")
-            && stdout.contains(
-                "test tests::external_lookahead_enables_a_reduction_before_the_shift ... ok"
-            ),
-        "all seven native controls must execute: {stdout}"
+        stdout.contains(&format!(
+            "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
+            cases.len()
+        )),
+        "all native controls must execute: {stdout}"
     );
     println!("{stdout}");
     std::fs::remove_dir_all(path)?;
