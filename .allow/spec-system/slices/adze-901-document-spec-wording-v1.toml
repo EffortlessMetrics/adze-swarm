@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.901.document-spec-wording.v1"
+generation = 1
+source_issue = "issue:901"
+design_reference = "ADZE-SPEC-0003#selected-tree-storage"
+change_class = "spec_or_policy_change"
+claim_boundary = "Bring the test mapping and open questions of the canonical parse document spec up to the implemented flat, shared document store. The requirement block and its generations stay as they are."
+non_goals = ["No change to a normative requirement, runtime behavior, the document API, support tiers or release policy."]
+return_conditions = ["Re-read the settled statements against runtime/src/document.rs and its tree builder when document construction, source retention or the parse outcome changes."]
+owned_seams = ["docs/specs/ADZE-SPEC-0003-canonical-parse-document.md"]
+shared_seams = []
+forbidden_seams = ["runtime/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#selected-tree-storage"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
