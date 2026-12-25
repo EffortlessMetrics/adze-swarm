@@ -244,21 +244,27 @@ fail. Run `python3 -B scripts/rehearse_spec_system.py` in a clean checkout,
 or download **spec-system-rehearsal** from the Source of Truth job. The
 command builds the pinned tool through `scripts/spec-system.sh`, copies the
 committed source into a scratch repository and sets only that copy's
-profile to blocking. The checked-in profile stays advisory.
+profile to blocking. The checked-in profile stays advisory. Run outside
+Git hooks or operations that redirect a repository or index. Before editing,
+the collector compares the archive to every tracked file's name, mode and
+blob ID, including files matched by ignore rules. Submodule contents are
+outside this check.
 
 Each case injects one fault for a rule listed in #919. The pinned check
 covers profile and ledger syntax, duplicate IDs, missing paths, kind and
 status vocabulary, unknown links and a file without its ID. The graph
-adapter covers requirement and slice schema, unknown requirements, claim
-transitions and two slices owning one path. A case counts when the check
-exits nonzero, reports the expected finding, and passes again after the
-fault is reverted. An absent tool is recorded separately and never counts
-as a pass.
+command covers requirement and slice schema, unknown requirements, claim
+transitions and two slices owning one path. Both commands must first pass
+on clean inputs. Each fault must produce a real exit of 1, a fresh report
+with the expected diagnostic and a clean exit of 0 with fresh evidence
+after restoration. The collector verifies the clean pinned inventory and
+compares both graph reports to a separate inspection. An absent tool is
+recorded separately and never counts as a pass.
 
 Read `rehearsal.md` for the commit, the pin and one row per case with its
 exit status, finding and replay. `rehearsed` means every case was named,
 failed and cleared. For `review`, read the listed repairs and
-`bootstrap.log`. `rehearsal.json` adds the first diagnostic line and the
+`bootstrap.log`. `rehearsal.json` adds the matched diagnostic line and the
 named repair for each case. A moved anchor stops the run instead of
 rehearsing nothing. Run `python3 -B scripts/test_rehearse_spec_system.py`
 for the offline checks of the harness itself.

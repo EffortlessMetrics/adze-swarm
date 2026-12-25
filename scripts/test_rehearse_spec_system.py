@@ -1,10 +1,13 @@
 """Check the rule rehearsal offline. No pinned tool or network is needed."""
 from contextlib import redirect_stdout
 import io
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import rehearse_spec_system as rehearsal
 
@@ -36,6 +39,7 @@ class PolicyJob(unittest.TestCase):
         self.assertIn("scripts/rehearse_spec_system.py --out", step[0])
         self.assertIn("path: ${{ steps.spec_rehearsal.outputs.directory }}", step[1])
         self.assertIn("if-no-files-found: error", step[1])
+        self.assertEqual(step[1].count("continue-on-error: true"), 2)
         # Rehearsing must not switch the checked-in profile to enforcement.
         self.assertNotIn("spec-system.toml", job)
 
@@ -85,6 +89,31 @@ class Scratch(unittest.TestCase):
                 self.assertEqual(1, len(self.changed()), self.changed())
                 rehearsal.restore(self.tree)
                 self.assertEqual([], self.changed())
+
+    def test_tracked_ignored_files_survive_replay(self):
+        ignored = subprocess.check_output(
+            ["git", "ls-files", "-ci", "--exclude-standard", "-z"], cwd=ROOT).split(b"\0")
+        original = {name for name in ignored if name}
+        rehearsal.restore(self.tree)
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=self.tree).split(b"\0")
+        self.assertEqual(set(), original.difference(tracked))
+
+    def test_repository_overrides_are_refused_before_running_git(self):
+        with mock.patch("subprocess.run") as run:
+            for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]:
+                with self.subTest(name=name), mock.patch.dict(os.environ, {name: "/unused"}):
+                    with self.assertRaisesRegex(ValueError, name):
+                        rehearsal.restore(self.tree)
+            run.assert_not_called()
+
+    def test_restore_requires_a_rehearsal_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tree = Path(folder) / "tree"
+            tree.mkdir()
+            with mock.patch("subprocess.run") as run:
+                with self.assertRaisesRegex(ValueError, "scratch"):
+                    rehearsal.restore(tree)
+                run.assert_not_called()
 
     def test_status_fault_leaves_the_ledger_header_alone(self):
         before = (self.tree / rehearsal.DERIVED).read_text().partition("[[artifact]]")[0]
@@ -148,12 +177,91 @@ class Verdicts(unittest.TestCase):
         self.assertFalse(rows[0]["detected"])
         self.assertTrue(repairs)
 
+    def test_exit_signal_or_empty_message_is_not_a_named_detection(self):
+        for status, message in [(2, "fault"), (-9, "fault"), (1, "  ")]:
+            with self.subTest(status=status):
+                rows, _ = self.run_with((status, [{"code": "rule_code", "message": message}]))
+                self.assertFalse(rows[0]["detected"])
+
+    def test_report_quotes_the_expected_finding(self):
+        rows, _ = self.run_with((1, [{"code": "other", "message": "unrelated"},
+                                     {"code": "rule_code", "message": "expected"}]))
+        self.assertEqual("expected", rows[0]["message"])
+
+    def test_failing_baseline_cannot_credit_later_detection(self):
+        results = iter([(1, []), (1, [{"code": "rule_code", "message": "fault"}]), (0, [])])
+        rows, repairs = rehearsal.rehearse(self.tree, {"graph": lambda tree: next(results)}, self.case())
+        self.assertIn("baseline", repairs[0])
+        self.assertFalse(any(row["detected"] for row in rows))
+
+
     def test_dirty_baseline_or_replay_is_reported(self):
         stuck = (1, [{"code": "rule_code", "message": "m"}])
         rows, repairs = self.run_with(stuck, clean=stuck)
         self.assertFalse(rows[0]["detected"])
         self.assertIn("baseline", repairs[0])
 
+
+class Reports(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tree = Path(folder.name).resolve() / "tree"
+        self.tree.mkdir()
+        self.adapter = self.tree.parent / "adapter"
+        self.adapter.write_bytes(b"adapter")
+
+    def test_zero_exit_requires_a_new_complete_pinned_report(self):
+        path = self.tree.parent / "check.json"
+        valid = {"schema_version": 1, "profile": "spec-system", "command": "check",
+                 "tool": "cargo-allow", "mode": "blocking", "status": "passed",
+                 "failed": False, "source_tree_root": str(self.tree), "findings": [],
+                 "summary": {"findings": 0, "blocking_eligible_findings": 0,
+                             "advisory_findings": 0}, "artifacts": [], "links": []}
+        for fresh in [None, "{", json.dumps(valid),
+                      json.dumps(dict(valid, source_tree_root=str(self.tree.parent))),
+                      json.dumps(dict(valid, command="worklist"))]:
+            with self.subTest(fresh=fresh):
+                path.write_text(json.dumps(valid))
+
+                def command(*args, **kwargs):
+                    self.assertFalse(path.exists())
+                    if fresh is not None:
+                        path.write_text(fresh)
+                    return subprocess.CompletedProcess([], 0)
+
+                with mock.patch("subprocess.run", command):
+                    with self.assertRaises(ValueError):
+                        rehearsal.pinned(Path("fake-tool"), self.tree)
+
+    def test_graph_uses_actual_exit_and_both_fresh_outputs(self):
+        pair = ({"findings": [{"code": "rule", "message": "problem"}]}, {"work": ["rule"]})
+        out = self.tree / rehearsal.spec_graph.REPORTS
+        out.mkdir(parents=True)
+        files = [out / "spec-graph.json", out / "spec-graph-worklist.json"]
+        for status, count, corrupt in [(1, 2, False), (0, 2, False), (2, 2, False),
+                                       (1, 1, False), (1, 2, True)]:
+            with self.subTest(status=status, count=count, corrupt=corrupt):
+                for path, data in zip(files, pair):
+                    path.write_text(json.dumps(data))
+
+                def command(args, cwd, **kwargs):
+                    self.assertEqual(self.tree, cwd)
+                    self.assertIn("scripts/spec_graph.py", args)
+                    self.assertFalse(any(path.exists() for path in files))
+                    for path, data in zip(files[:count], pair):
+                        path.write_text(json.dumps({} if corrupt else data))
+                    return subprocess.CompletedProcess(args, status)
+
+                with mock.patch("subprocess.run", side_effect=command) as ran, \
+                     mock.patch.object(rehearsal.spec_graph, "inspect", return_value=pair):
+                    if status == 1 and count == 2 and not corrupt:
+                        self.assertEqual((1, pair[0]["findings"]),
+                                         rehearsal.graph(self.adapter, self.tree, "revision"))
+                    else:
+                        with self.assertRaises(ValueError):
+                            rehearsal.graph(self.adapter, self.tree, "revision")
+                    ran.assert_called_once()
 
 class Collection(unittest.TestCase):
     def test_nonempty_destination_is_never_reused(self):
@@ -179,7 +287,7 @@ class Collection(unittest.TestCase):
             report["work_items"].clear()
             with redirect_stdout(io.StringIO()):
                 rehearsal.save(out, report)
-            self.assertIn("(rehearsed)", (out / "rehearsal.md").read_text())
+            self.assertIn("(review)", (out / "rehearsal.md").read_text())
 
 
 if __name__ == "__main__":

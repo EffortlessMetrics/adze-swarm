@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 
 import spec_graph
 import spec_system_ledger as ledger
@@ -75,7 +76,6 @@ def hide_identity(root: Path) -> None:
 
 def second_owner(root: Path) -> None:
     """Give a second slice sole ownership of a path the first already owns."""
-    import tomllib
     owned = tomllib.loads((root / SLICE).read_text(encoding="utf-8"))["owned_seams"][0]
     edit(PEER, "owned_seams = [", f'owned_seams = [\n    "{owned}",')(root)
 
@@ -126,9 +126,38 @@ CASES = [
 ]
 
 
+def check_environment() -> None:
+    """Inherited repository overrides defeat isolation even with an explicit cwd."""
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_IMPLICIT_WORK_TREE",
+                "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE",
+                "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG"):
+        if key in os.environ:
+            raise ValueError(f"Run the rehearsal outside a Git operation. Unset {key}.")
+
+
+def blobs(root: Path, revision: str) -> list[bytes]:
+    """Compare names, modes and blob IDs. git archive excludes submodule contents."""
+    entries = subprocess.check_output(["git", "ls-tree", "-rz", revision], cwd=root).split(b"\0")
+    return [entry for entry in entries if entry and not entry.startswith(b"160000 ")]
+
+
+def check_scratch(tree: Path) -> None:
+    check_environment()
+    marker = tree.parent / "scratch-root"
+    if tree.name != "tree" or tree != tree.resolve() or not marker.is_file() or not (tree / ".git").is_dir():
+        raise ValueError("Expected an isolated scratch repository")
+    top, git_dir = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel", "--absolute-git-dir"], cwd=tree, text=True).splitlines()
+    if (Path(top).resolve() != tree or Path(git_dir).resolve() != tree / ".git"
+            or marker.read_text(encoding="utf-8") != str(tree)):
+        raise ValueError("Git did not select the scratch repository")
+
+
 def scratch(root: Path, folder: Path) -> Path:
     """Materialize HEAD as its own repository so no fault can reach the checkout."""
-    tree = folder / "tree"
+    check_environment()
+    tree = folder.resolve() / "tree"
     tree.mkdir()
     archive = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=root,
                              stdout=subprocess.PIPE, check=True).stdout
@@ -137,17 +166,37 @@ def scratch(root: Path, folder: Path) -> Path:
     git = ["git", "-c", "user.name=rehearsal", "-c", "user.email=rehearsal@example.invalid",
            "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
     subprocess.run([*git, "init", "--quiet"], cwd=tree, check=True)
+    with (tree.parent / "scratch-root").open("x", encoding="utf-8") as marker:
+        marker.write(str(tree))
+    check_scratch(tree)
+    # Force staging only in the newly created archive. Some committed
+    # sources also match today's ignore rules and must survive cleanup.
+    subprocess.run([*git, "add", "--force", "--all"], cwd=tree, check=True)
+    staged = subprocess.check_output([*git, "write-tree"], cwd=tree, text=True).strip()
+    if blobs(tree, staged) != blobs(root, "HEAD"):
+        raise ValueError("The scratch archive differs from committed source files")
     edit(PROFILE, 'mode = "advisory"', 'mode = "blocking"')(tree)
-    subprocess.run([*git, "add", "--all"], cwd=tree, check=True)
+    subprocess.run([*git, "add", "--", PROFILE], cwd=tree, check=True)
     subprocess.run([*git, "commit", "--quiet", "--no-verify", "-m", "rehearsal baseline"], cwd=tree, check=True)
     return tree.resolve()
 
 
 def restore(tree: Path) -> None:
+    check_scratch(tree)
     subprocess.run(["git", "checkout", "--quiet", "--", "."], cwd=tree, check=True)
     subprocess.run(["git", "clean", "--quiet", "-fdx"], cwd=tree, check=True)
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=tree):
         raise ValueError("The scratch tree did not return to its baseline")
+
+
+def read_report(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    raise ValueError(f"Missing or unreadable fresh report {path.name}")
 
 
 def pinned(tool: Path, tree: Path) -> tuple[int | None, list[dict]]:
@@ -160,28 +209,56 @@ def pinned(tool: Path, tree: Path) -> tuple[int | None, list[dict]]:
             cwd=tree, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     except OSError:
         return None, []
-    try:
-        data = json.loads(report.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return code, []
-    if Path(data["source_tree_root"]).resolve() != tree:
-        raise ValueError("The pinned check read a different source tree")
-    if bool(code) != bool(data["failed"]):
-        raise ValueError("The pinned exit status disagrees with its report")
+    data = read_report(report)
+    if (code not in (0, 1) or data["failed"] is not bool(code)
+            or data["status"] != ("failed" if code else "passed")
+            or data["schema_version"] != 1 or data["tool"] != "cargo-allow"
+            or (data["profile"], data["command"]) != ("spec-system", "check")
+            or Path(data["source_tree_root"]).resolve() != tree):
+        raise ValueError("The pinned check, exit status or scratch source disagrees with its report")
+    findings = data["findings"]
+    eligible = [{"code": f.get("blocking_reason") or f["kind"], "message": f["message"]}
+                for f in findings if f["blocking_eligible"] is True]
+    summary = data["summary"]
+    if (summary["findings"] != len(findings)
+            or summary["blocking_eligible_findings"] != len(eligible)
+            or summary["advisory_findings"] != len(findings) - len(eligible)
+            or bool(code) != bool(eligible) or (not code and findings)):
+        raise ValueError("The pinned check has inconsistent findings or totals")
     # An unreadable profile reports the default mode and still fails.
-    if not code and data.get("mode") != "blocking":
-        raise ValueError("The pinned check passed without the scratch blocking mode")
-    return code, [{"code": f.get("blocking_reason") or f["kind"], "message": f["message"]}
-                  for f in data["findings"] if f.get("blocking_eligible")]
+    bad_profile = any(item["code"] == "profile_config_parse_failure" for item in eligible)
+    if data["mode"] != ("advisory" if bad_profile else "blocking"):
+        raise ValueError("The pinned check did not use the scratch profile mode")
+    if not code:
+        # Syntax faults may prevent loading the ledger. Every clean baseline
+        # and replay must have read the complete current graph and support rows.
+        try:
+            rows = tomllib.loads(ledger.render(tree))["artifact"]
+            ledger.verify_report(tree, data, rows, "check")
+        except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise ValueError(f"Incomplete clean pinned report. {exc}") from exc
+    return code, eligible
 
 
-def graph(adapter: Path, tree: Path, revision: str) -> tuple[int | None, list[dict]]:
-    try:
-        report, _ = spec_graph.inspect(tree, adapter, revision)
-    except OSError:
-        return None, []
+def graph(adapter: Path, tree: Path, revision: str) -> tuple[int, list[dict]]:
+    """Record the command's own exit, then verify both fresh reports with the pinned adapter."""
+    local = tree / spec_graph.ADAPTER
+    local.parent.mkdir(exist_ok=True, parents=True)
+    shutil.copy2(adapter, local)
+    paths = [local.parent / name for name in ("spec-graph.json", "spec-graph-worklist.json")]
+    for path in paths:
+        path.unlink(missing_ok=True)
+    code = subprocess.run(
+        [sys.executable, "-B", "scripts/spec_graph.py", revision], cwd=tree,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    report, worklist = map(read_report, paths)
+    expected = spec_graph.inspect(tree, adapter, revision)
+    if json.dumps((report, worklist), sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise ValueError("Graph reports differ from a fresh inspection of the scratch source")
     found = [{"code": f["code"], "message": f["message"]} for f in report["findings"]]
-    return int(bool(found)), found
+    if code not in (0, 1) or bool(code) != bool(found):
+        raise ValueError("The graph exit status disagrees with its reports")
+    return code, found
 
 
 def rehearse(tree: Path, checks: dict, cases=CASES) -> tuple[list[dict], list[str]]:
@@ -190,18 +267,20 @@ def rehearse(tree: Path, checks: dict, cases=CASES) -> tuple[list[dict], list[st
         code, found = check(tree)
         if code != 0 or found:
             repairs.append(f"The {layer} baseline is not clean. Fix the source before rehearsing.")
+    baseline_clean = not repairs
     for name, layer, rule, fault, expected, repair in cases:
         fault(tree)
         code, found = checks[layer](tree)
         codes = sorted({item["code"] for item in found})
+        message = next((item["message"].strip() for item in found if item["code"] == expected), "")
         restore(tree)
         replay, after = checks[layer](tree)
         row = {
             "case": name, "layer": layer, "rule": rule, "exit": code, "expected": expected, "codes": codes,
-            "message": found[0]["message"].strip().splitlines()[0] if found else None,
+            "message": message.splitlines()[0] if message else None,
             "repair": repair, "replay_exit": replay, "replay_findings": len(after),
         }
-        row["detected"] = bool(code) and expected in codes and replay == 0 and not after
+        row["detected"] = baseline_clean and code == 1 and bool(message) and replay == 0 and not after
         if not row["detected"]:
             repairs.append(f"{name} was not detected, named and cleared. Inspect rehearsal.json.")
         results.append(row)
@@ -209,6 +288,20 @@ def rehearse(tree: Path, checks: dict, cases=CASES) -> tuple[list[dict], list[st
 
 
 def save(out: Path, report: dict) -> None:
+    if not report["work_items"]:
+        complete = (
+            report["source"] and report["source"]["clean"] and report["revision"] and report.get("version")
+            and report.get("missing_tool") == {"exit": None, "findings": 0}
+            and len(report["cases"]) == len(CASES) > 0
+            and all(
+                row["case"] == name and row["layer"] == layer and row["detected"]
+                and row["exit"] == 1 and expected in row["codes"] and row["message"]
+                and row["replay_exit"] == 0 and row["replay_findings"] == 0
+                for row, (name, layer, _, _, expected, _) in zip(report["cases"], CASES)
+            )
+        )
+        if not complete:
+            report["work_items"].append("The rehearsal lacks a complete set of verified cases and controls.")
     report["status"] = "review" if report["work_items"] else "rehearsed"
     report["schema"] = "adze.spec-system-rehearsal.v1"
     (out / "rehearsal.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -241,6 +334,7 @@ def collect(root: Path, out: Path) -> int:
     repairs: list[str] = []
     report = {"claim_boundary": BOUNDARY, "source": None, "revision": None, "cases": [], "work_items": repairs}
     try:
+        check_environment()
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
         commit, tree_id = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()

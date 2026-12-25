@@ -204,6 +204,7 @@ jobs:
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
           python3 -B scripts/rehearse_spec_system.py --out "$directory"
       - name: Upload rule rehearsal
+        continue-on-error: true
         if: ${{ always() && steps.spec_rehearsal.outputs.directory != '' }}
         uses: actions/upload-artifact@v7.0.0
         with:
@@ -211,6 +212,7 @@ jobs:
           path: ${{ steps.spec_rehearsal.outputs.directory }}
           if-no-files-found: error
       - name: Summarize rule rehearsal
+        continue-on-error: true
         if: always()
         env:
           REHEARSAL: ${{ steps.spec_rehearsal.outputs.directory }}

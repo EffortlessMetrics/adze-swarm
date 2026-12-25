@@ -99,11 +99,12 @@ now validate together with the 52 others.
 ## Rule rehearsal record
 
 The criteria above ask for one rehearsed invalid input per promoted rule.
-[The rehearsal](SPEC_SYSTEM.md#rehearse-the-candidate-blocking-rules) now
-supplies that for the ten blocking candidates in #919. A local run on source
-tree `7b96b769` with the pin at `0d7c1778` (cargo-allow 0.2.0, Rust 1.95.0,
-Linux) ended `rehearsed` with exit 0. All 13 cases exited 1 with the
-expected finding and passed on replay.
+[The rehearsal](SPEC_SYSTEM.md#rehearse-the-candidate-blocking-rules)
+exercises 13 cases across the ten proposed rules in #919. An earlier local
+run on source tree `7b96b769` with pin `0d7c1778` observed eight pinned
+process failures. It inferred the five graph statuses from findings and
+could accept a replay without a report. Use a fresh receipt from the
+corrected collector for process and replay evidence.
 
 | Rule | Check | Finding |
 | --- | --- | --- |
