@@ -1348,7 +1348,11 @@ fn run_static_parse_runner_uncached(
     fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
     fs::write(src_dir.join("main.rs"), &spec.main_rs)?;
 
-    eprintln!("compiling temporary parse runner (first run may take a while)...");
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "compiling temporary parse runner (first run may take a while)..."
+    );
     let invocation = runner_invocation::RunnerInvocation {
         program: "cargo".into(),
         args: vec![

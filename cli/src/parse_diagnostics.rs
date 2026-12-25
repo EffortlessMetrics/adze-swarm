@@ -13,8 +13,8 @@ struct Metadata<'a> {
 
 #[derive(Deserialize)]
 struct Point {
-    row: u32,
-    column: u32,
+    row: u64,
+    column: u64,
 }
 
 impl std::fmt::Display for Point {
@@ -23,8 +23,8 @@ impl std::fmt::Display for Point {
         write!(
             f,
             "{}:{}",
-            u64::from(self.row) + 1,
-            u64::from(self.column) + 1
+            u128::from(self.row) + 1,
+            u128::from(self.column) + 1
         )
     }
 }
@@ -46,6 +46,28 @@ struct Diagnostic<'a> {
     message: &'a str,
 }
 
+impl std::fmt::Display for Diagnostic<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "  bytes {}..{} ({} to {})",
+            self.start_byte, self.end_byte, self.point_range.start, self.point_range.end
+        )?;
+        // Token text can contain line breaks, NUL or terminal controls.
+        // Use quoted facts, never a second parse of the rendered message.
+        if let Some(found) = self.found {
+            write!(f, "  found {found:?}")?;
+        }
+        if !self.expected.is_empty() {
+            write!(f, "  expected {:?}", self.expected)?;
+        }
+        if self.found.is_none() && self.expected.is_empty() {
+            write!(f, "  {:?}", self.message)?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn write_tree_diagnostics(document: &Value, mut output: impl Write) -> Result<()> {
     let Metadata {
         outcome,
@@ -65,31 +87,50 @@ pub(super) fn write_tree_diagnostics(document: &Value, mut output: impl Write) -
     }
 
     // A parser can report more errors than the number of retained diagnostics.
-    writeln!(
+    // The tree remains usable if the reader of stderr has gone away.
+    // Continue decoding every admitted fact even after a write fails.
+    let _ = writeln!(
         output,
         "Parse {outcome}, {error_count} error{}, {count} diagnostic{}",
         if error_count == 1 { "" } else { "s" },
         if count == 1 { "" } else { "s" }
-    )?;
+    );
     for raw in diagnostics {
         let d = Diagnostic::deserialize(raw)?;
-        write!(
-            output,
-            "  bytes {}..{} ({} to {})",
-            d.start_byte, d.end_byte, d.point_range.start, d.point_range.end
-        )?;
-        // Token text can contain line breaks, NUL or terminal controls.
-        // Use quoted facts, never a second parse of the rendered message.
-        if let Some(found) = d.found {
-            write!(output, "  found {found:?}")?;
-        }
-        if !d.expected.is_empty() {
-            write!(output, "  expected {:?}", d.expected)?;
-        }
-        if d.found.is_none() && d.expected.is_empty() {
-            write!(output, "  {:?}", d.message)?;
-        }
-        writeln!(output)?;
+        let _ = writeln!(output, "{d}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Disconnected;
+
+    impl Write for Disconnected {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn disconnected_stderr_does_not_block_the_tree_or_hide_malformed_data() {
+        let mut document = json!({
+            "metadata": {"outcome":"failed", "error_count":1},
+            "diagnostics":[{
+                "start_byte":3, "end_byte":3,
+                "point_range":{"start":{"row":0,"column":3},"end":{"row":0,"column":3}},
+                "found":null, "expected":["number"], "message":"missing number"
+            }]
+        });
+        write_tree_diagnostics(&document, Disconnected).unwrap();
+        document["diagnostics"][0]["start_byte"] = Value::Null;
+        assert!(write_tree_diagnostics(&document, Disconnected).is_err());
+    }
 }

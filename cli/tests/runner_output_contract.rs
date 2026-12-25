@@ -271,7 +271,9 @@ fn test_tree_reports_retained_diagnostics_without_polluting_other_views() {
         "start_byte": 0, "end_byte": 1, "point_range":{"start":{"row":0,"column":0},"end":{"row":0,"column":1}},
         "found":"\0\n\u{1b}", "expected":["a\tb","word"], "related_nodes":[0], "message":"message is not the token"
     }, {
-        "start_byte": 5, "end_byte": 5, "point_range":{"start":{"row":0,"column":5},"end":{"row":0,"column":5}},
+        "start_byte": 5, "end_byte": 5, "point_range":{
+            "start":{"row":0,"column":5},"end":{"row":4294967296u64,"column":u64::MAX}
+        },
         "found":null,"expected":[],"related_nodes":[],"message":"no frontier\navailable"
     }]);
     let payload = serde_json::to_vec(&doc).unwrap();
@@ -283,7 +285,7 @@ fn test_tree_reports_retained_diagnostics_without_polluting_other_views() {
         err.ends_with(concat!(
             "Parse recovered, 3 errors, 2 diagnostics\n",
             "  bytes 0..1 (1:1 to 1:2)  found \"\\0\\n\\u{1b}\"  expected [\"a\\tb\", \"word\"]\n",
-            "  bytes 5..5 (1:6 to 1:6)  \"no frontier\\navailable\"\n"
+            "  bytes 5..5 (1:6 to 4294967297:18446744073709551616)  \"no frontier\\navailable\"\n"
         )),
         "{err:?}"
     );

@@ -279,7 +279,8 @@ emit the named projection verbatim. `--format` and `--output` are aliases.
 
 With the default `tree` format, the tree goes to stdout. When the document
 reports a problem, stderr includes its outcome, error and diagnostic counts,
-and the retained diagnostics in order. The displayed line and byte column
+and the retained diagnostics in order. Closing stderr does not suppress
+the tree or change the command status. The displayed line and byte column
 start at one. Byte ranges are zero-based and exclude the end. A successful
 command can report recovered or failed syntax. Use `document-json` for
 structured checks.
