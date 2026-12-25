@@ -83,7 +83,8 @@ pub fn lex_generated_internal_at(
     pos: usize,
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
-    checked_internal_at(language, input, pos, mode).map_err(CandidateError::public_error)
+    checked_internal_at(language, input, pos, mode, language.symbol_count)
+        .map_err(CandidateError::public_error)
 }
 
 fn checked_internal_at(
@@ -91,6 +92,7 @@ fn checked_internal_at(
     input: &str,
     pos: usize,
     mode: LexMode,
+    symbol_limit: u32,
 ) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
         .lex_fn
@@ -114,7 +116,7 @@ fn checked_internal_at(
         else {
             return Err(StreamingInternalLexError::NoProgress { pos: start }.into());
         };
-        if symbol == u16::MAX || u32::from(symbol) >= language.symbol_count {
+        if symbol == u16::MAX || u32::from(symbol) >= symbol_limit {
             return Err(CandidateError::Invalid {
                 pos: start,
                 reason: "symbol",
@@ -152,7 +154,7 @@ fn lex_once(
     struct Backing<'a> {
         input: &'a [u8],
         pos: usize,
-        mark: usize,
+        mark: Option<usize>,
     }
 
     unsafe extern "C" fn lookahead(lex: *mut TsLexer) -> u32 {
@@ -187,14 +189,14 @@ fn lex_once(
                 return;
             }
             let backing = &mut *((*lex).data as *mut Backing);
-            backing.mark = backing.pos;
+            backing.mark = Some(backing.pos);
         }
     }
 
     let mut backing = Backing {
         input: source,
         pos,
-        mark: pos,
+        mark: None,
     };
     let mut ts_lexer = TsLexer {
         lookahead,
@@ -211,11 +213,9 @@ fn lex_once(
         return None;
     }
 
-    let end = if backing.mark > pos {
-        backing.mark
-    } else {
-        backing.pos
-    };
+    // A lexer can look ahead beyond a marked end. Even a mark exactly
+    // at the start is authoritative and must trigger zero-width refusal.
+    let end = backing.mark.unwrap_or(backing.pos);
 
     Some((ts_lexer.result_symbol, end))
 }
@@ -228,7 +228,19 @@ pub(crate) fn driver_candidate(
     pos: usize,
     mode: LexMode,
 ) -> Result<NextToken, CandidateError> {
-    let token = checked_internal_at(language, input, pos, mode)?;
+    // Validate before skipping extras. The generated driver's terminal
+    // namespace ends before the first GOTO column. A nonterminal cannot
+    // be a token even when its metadata identifies a named extra.
+    let terminals = language
+        .token_count
+        .saturating_add(language.external_token_count);
+    let token = checked_internal_at(
+        language,
+        input,
+        pos,
+        mode,
+        terminals.min(language.symbol_count),
+    )?;
     let end = input.len() as u32; // checked_internal_at checked the full range
     Ok(token.unwrap_or(NextToken {
         kind: u32::from(language.eof_symbol),

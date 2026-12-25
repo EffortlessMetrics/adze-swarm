@@ -246,17 +246,32 @@ fn streaming_invalid_lexer_success_is_not_a_source_token() {
     use adze::pure_parser::TSLexState;
     use core::ffi::c_void;
 
-    unsafe extern "C" fn malformed(ptr: *mut c_void, _: TSLexState) -> bool {
+    unsafe extern "C" fn ignore_later_marks(_: *mut TsLexer) {}
+
+    unsafe extern "C" fn malformed(ptr: *mut c_void, mode: TSLexState) -> bool {
         // SAFETY: the streaming adapter passes its live TsLexer and callbacks.
         unsafe {
             let lex = ptr.cast::<TsLexer>();
             let byte = ((*lex).lookahead)(lex) as u8;
+            if byte == b'4' {
+                // Mark an empty token, then let the real number lexer
+                // read ahead and supply an otherwise valid terminal ID.
+                ((*lex).mark_end)(lex);
+                (*lex).mark_end = ignore_later_marks;
+                return grammar::language()
+                    .lex_fn
+                    .is_some_and(|scan| scan(ptr, mode));
+            }
             if byte != b'1' {
                 ((*lex).advance)(lex, false);
             }
             (*lex).result_symbol = match byte {
                 b'2' => u16::MAX - 1,
                 b'3' => u16::MAX,
+                b'5' => {
+                    let language = grammar::language();
+                    (language.token_count + language.external_token_count) as u16
+                }
                 _ => 1,
             };
         }
@@ -265,6 +280,7 @@ fn streaming_invalid_lexer_success_is_not_a_source_token() {
     let _guard = lock_calls();
     reset_calls();
     let mut language = *grammar::language();
+    assert!(language.token_count + language.external_token_count < language.symbol_count);
     language.lex_fn = Some(malformed);
     let language = Box::leak(Box::new(language));
     let mut identity = grammar::START_IDENTITY;
@@ -273,6 +289,8 @@ fn streaming_invalid_lexer_success_is_not_a_source_token() {
         ("1", "zero-width"),
         ("2", "symbol"),
         ("3", "symbol"),
+        ("4", "zero-width"),
+        ("5", "symbol"),
         ("λ", "range"),
     ] {
         let err = parse_with_identity::<Expr>(source, language, Some(&identity)).unwrap_err();
