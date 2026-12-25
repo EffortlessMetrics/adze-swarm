@@ -1,6 +1,6 @@
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "ts-compat"))]
 
-use adze::decoder::decode_parse_table;
+use adze::decoder::{decode_grammar, decode_grammar_with_patterns, decode_parse_table};
 use adze::pure_parser::{ExternalScanner, TSLanguage, TSLexState, TSParseAction, TSRule};
 use adze_glr_core::Action;
 use adze_glr_core::conflict_inspection::{cell_has_conflict, count_conflicts};
@@ -416,6 +416,48 @@ fn compressed_tslanguage_decode_preserves_multi_action_conflict_cell() {
     assert_eq!(summary.shift_reduce, 1);
     assert_eq!(summary.reduce_reduce, 0);
     assert_eq!(summary.states_with_conflicts, vec![StateId(0)]);
+}
+
+#[test]
+fn metadata_flags_follow_public_symbols_in_both_decoders() {
+    // Auxiliary marks an immediate token, whereas a supertype is bit 4.
+    static FLAGS: [u8; 4] = [0, 0x0b, 0x04, 0x13];
+    let language = Box::leak(Box::new(TSLanguage {
+        symbol_metadata: FLAGS.as_ptr(),
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let standalone = decode_grammar(language);
+    let patterned = decode_grammar_with_patterns(language, &Default::default());
+    let table = decode_parse_table(language);
+    assert_eq!(table.extras, [SymbolId(8)]);
+    for grammar in [&standalone, &patterned, &table.grammar] {
+        assert_eq!(grammar.extras, [SymbolId(8)]);
+        assert_eq!(grammar.supertypes, [SymbolId(9)]);
+        assert!(grammar.lexical_metadata_for(SymbolId(5)).immediate);
+        assert!(!grammar.lexical_metadata_for(SymbolId(1)).immediate);
+        assert!(!grammar.tokens.contains_key(&SymbolId(9)));
+    }
+    assert!(!table.symbol_metadata[1].is_supertype);
+    assert!(table.symbol_metadata[2].is_extra);
+    assert!(table.symbol_metadata[3].is_supertype);
+}
+
+#[test]
+fn legacy_external_declarations_use_the_validated_column_map() {
+    // A duplicate makes the compatibility decoder keep dense IDs. An
+    // external declaration must not independently consume the rejected map.
+    static DUPLICATE: [u16; 4] = [0, 7, 8, 7];
+    let language = Box::leak(Box::new(TSLanguage {
+        public_symbol_map: DUPLICATE.as_ptr(),
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let standalone = decode_grammar(language);
+    let table = decode_parse_table(language);
+    assert_eq!(table.index_to_symbol[2], SymbolId(2));
+    for grammar in [&standalone, &table.grammar] {
+        assert_eq!(grammar.externals[0].name, "indent");
+        assert_eq!(grammar.externals[0].symbol_id, table.index_to_symbol[2]);
+    }
 }
 
 #[test]

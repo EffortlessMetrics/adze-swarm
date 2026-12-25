@@ -10,7 +10,6 @@ return_conditions = ["Recheck the two generated declaration orders, equal-shape 
 owned_seams = [
     "glr-core/src/forest_view.rs",
     "glr-core/tests/streaming_lexer_comprehensive.rs",
-    "runtime/src/decoder/parse_table.rs",
     "runtime/src/decoder/productions.rs",
     "runtime/src/glr_parser/ambiguity.rs",
     "runtime/src/glr_parser/reductions.rs",
@@ -22,6 +21,7 @@ owned_seams = [
     "runtime/tests/test_decoder_rules.rs",
 ]
 shared_seams = [
+    "runtime/src/decoder/parse_table.rs",
     ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
     ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
     "docs/reference/parser-engine-ownership.md",

@@ -5,6 +5,7 @@ use crate::pure_parser::TSLanguage;
 pub(super) fn decode_external_tokens(
     lang: &TSLanguage,
     symbol_names: &[String],
+    index_to_symbol: &[SymbolId],
 ) -> Vec<ExternalToken> {
     let mut externals = Vec::new();
     if lang.external_token_count == 0 || lang.external_scanner.symbol_map.is_null() {
@@ -23,25 +24,15 @@ pub(super) fn decode_external_tokens(
         unsafe { std::slice::from_raw_parts(lang.external_scanner.symbol_map, external_count) };
 
     for (i, &symbol_col) in external_symbol_map.iter().enumerate() {
-        if (symbol_col as u32) >= lang.symbol_count {
+        let Some(&symbol_id) = index_to_symbol.get(usize::from(symbol_col)) else {
             continue;
-        }
+        };
 
         let name = symbol_names
             .get(symbol_col as usize)
             .cloned()
             .unwrap_or_else(|| format!("external_{}", i));
-        let public_symbol = if !lang.public_symbol_map.is_null() {
-            // SAFETY: `symbol_col < symbol_count` is checked above, and
-            // TSLanguage guarantees one public map entry per symbol.
-            unsafe { *lang.public_symbol_map.add(symbol_col as usize) }
-        } else {
-            symbol_col
-        };
-        externals.push(ExternalToken {
-            name,
-            symbol_id: SymbolId(public_symbol),
-        });
+        externals.push(ExternalToken { name, symbol_id });
     }
 
     externals
