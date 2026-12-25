@@ -80,15 +80,30 @@ impl Source {
         build_parser_from_expanded_file(&self.path, &self.file, options).map_err(|error| {
             // Spans from different parse_file calls cannot join. Keep the
             // original declaration location without a second filesystem walk.
-            if let Some(adze_tool::ToolError::SynError { syn_error }) = error.downcast_ref()
+            let location =
+                error
+                    .downcast_ref::<syn::Error>()
+                    .or_else(|| match error.downcast_ref() {
+                        Some(adze_tool::ToolError::SynError { syn_error }) => Some(syn_error),
+                        _ => None,
+                    });
+            if let Some(syn_error) = location
                 && let Some(input) = self
                     .inputs
                     .iter()
                     .find(|input| input.span.join(syn_error.span()).is_some())
             {
                 let start = syn_error.span().start();
+                // The declaration already names the grammar and owner. Show
+                // the underlying reason once, without intermediate build paths.
+                let mut message = syn_error.to_string();
+                let reason = error.root_cause().to_string();
+                if reason != message {
+                    message.push_str(": ");
+                    message.push_str(&reason);
+                }
                 return anyhow!(
-                    "{}:{}:{}: {error}",
+                    "{}:{}:{}: {message}",
                     input.path.display(),
                     start.line,
                     start.column + 1

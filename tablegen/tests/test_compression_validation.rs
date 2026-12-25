@@ -224,7 +224,6 @@ fn test_goto_table_compression_round_trip() {
 }
 
 #[test]
-#[ignore = "Grammar structure doesn't support multiple rules with same LHS yet"]
 fn test_compression_with_fork_actions() {
     // Create a grammar with conflicts that generate Fork actions
     let mut grammar = Grammar::new("ambiguous".to_string());
@@ -625,34 +624,105 @@ fn test_compression_with_fork_actions() {
     }
 }
 
+fn packing_input(table: &adze_glr_core::ParseTable) -> Vec<Vec<Action>> {
+    table
+        .action_table
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| match cell.as_slice() {
+                    [] => Action::Error,
+                    [action] => action.clone(),
+                    _ => Action::Fork(cell.clone()),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn bit_packed_keeps_tied_syntax_rules_sharing_sparse_metadata() {
+    use Symbol::{NonTerminal as Nt, Terminal as T};
+    use adze_ir::{Associativity, PrecedenceKind, RuleId};
+
+    let [minus, n, x, y, s, e, b, c] = [1, 2, 3, 4, 5, 6, 7, 8].map(SymbolId);
+    let mut grammar = Grammar::new("packed_tie".into());
+    for (id, text) in [(minus, "-"), (n, "n"), (x, "x"), (y, "y")] {
+        grammar.tokens.insert(
+            id,
+            Token {
+                name: text.into(),
+                pattern: TokenPattern::String(text.into()),
+                fragile: false,
+            },
+        );
+    }
+    // B and C outrank subtraction, but only a later token distinguishes
+    // them. Their empty production metadata also fits the prefix rule,
+    // which consumes two symbols instead of one.
+    for (lhs, rhs, level, pid) in [
+        (s, vec![Nt(e)], None, 0),
+        (s, vec![Nt(b), T(minus), T(x)], None, 1),
+        (s, vec![Nt(c), T(minus), T(y)], None, 2),
+        (e, vec![Nt(e), T(minus), Nt(e)], Some(1), 3),
+        (e, vec![T(minus), Nt(e)], Some(3), 37),
+        (e, vec![T(n)], None, 5),
+        (b, vec![Nt(e)], Some(2), 37),
+        (c, vec![Nt(e)], Some(2), 37),
+    ] {
+        grammar.add_rule(Rule {
+            lhs,
+            rhs,
+            precedence: level.map(PrecedenceKind::Static),
+            associativity: level.map(|_| Associativity::Left),
+            fields: vec![],
+            production_id: ProductionId(pid),
+        });
+    }
+    grammar.refresh_production_ids().unwrap();
+    let table =
+        build_lr1_automaton(&grammar, &FirstFollowSets::compute(&grammar).unwrap()).unwrap();
+    assert_eq!(
+        table
+            .grammar
+            .rule_ids_for_production(ProductionId(37))
+            .collect::<Vec<_>>(),
+        [RuleId(4), RuleId(6), RuleId(7)]
+    );
+    assert_eq!(table.rules[4].rhs_len, 2);
+    assert_eq!((table.rules[6].lhs, table.rules[7].lhs), (b, c));
+    let state = table.goto(table.initial_state, e).unwrap();
+    let reductions = table.actions(state, minus);
+    assert_eq!(reductions.len(), 2);
+    for id in [6, 7] {
+        assert!(reductions.contains(&Action::Reduce(RuleId(id))));
+    }
+    let rows = packing_input(&table);
+    let packed = BitPackedActionTable::from_table(&rows);
+    assert_eq!(
+        packed.decompress(usize::from(state.0), table.symbol_to_index[&minus]),
+        Action::Fork(reductions.to_vec())
+    );
+    let mut prefix = false;
+    for (state, row) in rows.iter().enumerate() {
+        for (column, action) in row.iter().enumerate() {
+            let actual = packed.decompress(state, column);
+            assert_eq!(&actual, action, "state {state}, column {column}");
+            prefix |= actual == Action::Reduce(RuleId(4));
+        }
+    }
+    assert!(prefix, "expected a separate two-symbol reduction");
+}
+
 /// Test bit-packed compression with all action types
 #[test]
-#[ignore = "BitPackedActionTable has pre-existing bugs with decompression - needs separate fix"]
 fn test_bit_packed_round_trip() {
     let grammar = create_conflict_grammar(); // Grammar with Fork actions
     let first_follow = FirstFollowSets::compute(&grammar).unwrap();
     let parse_table = build_lr1_automaton(&grammar, &first_follow).unwrap();
 
     // Convert GLR action table to legacy format for BitPackedActionTable
-    let legacy_action_table: Vec<Vec<Action>> = parse_table
-        .action_table
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|action_cell| {
-                    // Convert ActionCell (Vec<Action>) to single Action
-                    if action_cell.is_empty() {
-                        Action::Error
-                    } else if action_cell.len() == 1 {
-                        action_cell[0].clone()
-                    } else {
-                        // Multi-action cell - create Fork action
-                        Action::Fork(action_cell.clone())
-                    }
-                })
-                .collect()
-        })
-        .collect();
+    let legacy_action_table = packing_input(&parse_table);
 
     // Create bit-packed representation
     let bit_packed = BitPackedActionTable::from_table(&legacy_action_table);
@@ -704,10 +774,8 @@ fn test_bit_packed_round_trip() {
     assert!(error_count > 0, "No Error actions found");
     assert!(shift_count > 0, "No Shift actions found");
     assert!(reduce_count > 0, "No Reduce actions found");
-    // Accept actions may not be present in all grammars
-    if accept_count == 0 {
-        println!("Note: No Accept actions found (this is okay for some grammars)");
-    }
+    assert!(accept_count > 0, "No Accept actions found");
+    assert!(fork_count > 0, "Expected the dangling-else conflict");
 }
 
 /// Test compression with large grammar

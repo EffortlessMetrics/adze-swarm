@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.1071.generated-mutations.v1"
+generation = 1
+source_issue = "issue:1071"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Separately exercise deterministic and streaming generated documents with bounded, reproducible input mutations. Distinguish invalid UTF-8 byte runs and require one native test result per selected input."
+non_goals = ["No runtime change, unbounded campaign, new workflow, sanitizer claim, coverage-guidance claim or tier change."]
+return_conditions = ["Recheck limits, route witnesses, failure accounting and single-case replay when changing the generated fixtures, test guard or Cargo artifact selection."]
+owned_seams = [
+    "fuzz/replay_generated.py",
+    "fuzz/test_replay_generated.py",
+    "runtime/tests/generated_mutations_1071.rs",
+    "runtime/tests/support/generated_corpus.rs",
+]
+shared_seams = ["docs/reference/verification.md"]
+forbidden_seams = ["runtime/src", "tool/src", "glr-core", "tablegen", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

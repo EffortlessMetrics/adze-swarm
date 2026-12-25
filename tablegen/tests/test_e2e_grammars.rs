@@ -1,13 +1,28 @@
 //! End-to-end tests for full grammar processing pipeline
 //! Tests nullable start (Python-like) and non-nullable (JavaScript-like) grammars
 
-use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+use adze_glr_core::{Driver, FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_tablegen::TableCompressor;
 use adze_tablegen::helpers::{collect_token_indices, eof_accepts_or_reduces};
 
+fn assert_empty_start(table: &ParseTable, name: &str) {
+    let forest = Driver::new(table).parse_tokens([]).unwrap();
+    let view = forest.view();
+    let [root] = view.roots() else {
+        panic!("expected a single empty {name}")
+    };
+    let span = view.span(*root);
+    let meta = view.error_meta(*root);
+    assert_eq!(table.grammar.rule_names[&table.start_symbol], name);
+    assert_eq!(view.kind(*root), u32::from(table.start_symbol.0));
+    assert_eq!((span.start, span.end), (0, 0));
+    assert!(view.best_children(*root).is_empty());
+    assert!(!meta.missing && !meta.is_error);
+    assert_eq!(meta.cost, 0);
+}
+
 #[test]
-#[ignore = "eof_accepts_or_reduces helper needs fix to properly detect nullable start symbols"]
 fn test_python_like_nullable_start() {
     // Create a Python-like grammar with nullable start symbol
     let grammar = GrammarBuilder::python_like();
@@ -22,6 +37,7 @@ fn test_python_like_nullable_start() {
         eof_accepts_or_reduces(&parse_table),
         "Python-like grammar should have nullable start symbol"
     );
+    assert_empty_start(&parse_table, "module");
 
     // Compress the table
     let compressor = TableCompressor::new();
@@ -35,7 +51,12 @@ fn test_python_like_nullable_start() {
     assert!(!compressed.goto_table.data.is_empty());
 
     // Check EOF handling
-    assert!(token_indices.contains(&0), "EOF column should be included");
+    let eof = parse_table.symbol_to_index[&parse_table.eof_symbol];
+    assert_eq!(eof, 0);
+    assert!(
+        token_indices.contains(&eof),
+        "EOF column should be included"
+    );
 }
 
 #[test]
@@ -134,7 +155,6 @@ fn test_precedence_handling() {
 }
 
 #[test]
-#[ignore = "Grammar with zero tokens causes panic in build_lr1_automaton - token_count must be positive"]
 fn test_empty_grammar_handling() {
     // Test a minimal grammar with just an empty start rule
     let grammar = GrammarBuilder::new("empty")
@@ -152,10 +172,15 @@ fn test_empty_grammar_handling() {
         eof_accepts_or_reduces(&parse_table),
         "Empty grammar should have nullable start"
     );
+    assert_empty_start(&parse_table, "start");
 
     // Compress the table
     let compressor = TableCompressor::new();
     let token_indices = collect_token_indices(&grammar, &parse_table);
+    assert_eq!(
+        token_indices,
+        [parse_table.symbol_to_index[&parse_table.eof_symbol]]
+    );
     let start_can_be_empty = eof_accepts_or_reduces(&parse_table);
     let compressed = compressor
         .compress(&parse_table, &token_indices, start_can_be_empty)

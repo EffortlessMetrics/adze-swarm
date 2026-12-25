@@ -44,6 +44,10 @@ adze-ir = {{ path = {:?} }}
         include_str!("fixtures/lex_mode_lookahead/grammar.rs"),
     )?;
     std::fs::write(
+        path.join("external_grammar.rs"),
+        include_str!("fixtures/lex_mode_lookahead/external_grammar.rs"),
+    )?;
+    std::fs::write(
         path.join("build.rs"),
         include_str!("fixtures/lex_mode_lookahead/build.rs"),
     )?;
@@ -69,8 +73,8 @@ adze-ir = {{ path = {:?} }}
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        stdout.contains("5 passed; 0 failed; 0 ignored"),
-        "all five native controls must execute: {stdout}"
+        stdout.contains("6 passed; 0 failed; 0 ignored"),
+        "all six native controls must execute: {stdout}"
     );
     println!("{stdout}");
     std::fs::remove_dir_all(path)?;

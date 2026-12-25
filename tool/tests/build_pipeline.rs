@@ -184,10 +184,12 @@ fn json_rules_key_contains_entries() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[should_panic]
-fn nonexistent_file_panics() {
-    // syn-inline-mod panics on missing files; verify we propagate that
-    let _ = adze_tool::generate_grammars(std::path::Path::new("/no/such/file.rs"));
+fn nonexistent_file_returns_the_io_error() {
+    let dir = TempDir::new().unwrap();
+    let error = adze_tool::generate_grammars(&dir.path().join("absent.rs")).unwrap_err();
+    assert!(
+        matches!(error, adze_tool::ToolError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound)
+    );
 }
 
 #[test]

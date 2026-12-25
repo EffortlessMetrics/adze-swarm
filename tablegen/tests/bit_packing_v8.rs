@@ -661,8 +661,7 @@ fn bp_v8_dim_5x5_all_error() {
 #[test]
 fn bp_v8_dim_10x10_shift_diagonal() {
     let mut rows = vec![vec![Action::Error; 10]; 10];
-    // Only cells on the diagonal are shifts; shifts come before reduces
-    // since there are NO reduces, the heuristic works fine.
+    // Only cells on the diagonal are shifts.
     for (i, row) in rows.iter_mut().enumerate() {
         row[i] = Action::Shift(StateId(i as u16));
     }

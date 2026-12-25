@@ -306,6 +306,66 @@ fn test_undelimited_repetition_exact_values() {
     }
 }
 
+/// A nullable list may be empty. Once its first element exists, an empty
+/// slot is an ordered None with a zero-width span at that delimiter.
+#[test]
+fn test_nullable_list_empty_and_missing_entries() {
+    use adze::document::ParseOutcome;
+    use adze::errors::ParseErrorReason;
+    use adze_example::repetitions::grammar3::{NumberList, parse, parse_document};
+
+    for (source, values) in [
+        ("", vec![]),
+        ("1,", vec![(Some(1), (0, 1)), (None, (2, 2))]),
+        (
+            "1,, 2,",
+            vec![
+                (Some(1), (0, 1)),
+                (None, (2, 2)),
+                (Some(2), (4, 5)),
+                (None, (6, 6)),
+            ],
+        ),
+    ] {
+        let document = parse_document(source).expect("list document");
+        assert_eq!(document.outcome(), ParseOutcome::Complete, "{source:?}");
+        assert!(document.diagnostics().is_empty(), "{source:?}");
+        assert_eq!(document.validate_children(), Ok(()), "{source:?}");
+        for list in [
+            parse(source).expect("typed list"),
+            document.ast::<NumberList>().expect("document list"),
+        ] {
+            assert_eq!(list.metadata, 123);
+            assert_eq!(list.numbers.span, (0, source.len()), "{source:?}");
+            let items: Vec<_> = list
+                .numbers
+                .value
+                .iter()
+                .map(|item| (item.value, item.span))
+                .collect();
+            assert_eq!(items, values, "{source:?}");
+        }
+    }
+
+    assert!(parse(",1").is_err(), "a leading blank is not a tail slot");
+    let source = "1,, 2147483648";
+    let document = parse_document(source).expect("syntactically valid overflow");
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    for errors in [
+        parse(source).expect_err("overflow must not become None"),
+        document
+            .ast::<NumberList>()
+            .expect_err("overflow in a selected slot"),
+    ] {
+        let first = errors.first().expect("conversion failure");
+        assert!(matches!(
+            first.reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(first.byte_span(), 4..14);
+    }
+}
+
 /// Row: keyword-versus-identifier word tokens (#876). A literal keyword plus
 /// a `#[adze::word]` leaf keeps the keyword boundary: `if` followed by a
 /// word parses with the exact word value, while the glued `ifhello` and

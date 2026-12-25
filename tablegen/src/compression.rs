@@ -44,17 +44,21 @@ pub fn compress_action_table(table: &[Vec<Vec<Action>>]) -> CompressedActionTabl
     }
 }
 
-/// Decompress a single action from compressed table
-/// For GLR tables with multiple actions per cell, returns the first action
+/// Return the first action in a deduplicated cell. An absent row, missing
+/// column, invalid row mapping or empty cell yields an error action.
 pub fn decompress_action(
     compressed: &CompressedActionTable,
     state: usize,
     symbol: usize,
 ) -> Action {
-    let row_index = compressed.state_to_row[state];
-    let action_cell = &compressed.unique_rows[row_index][symbol];
-    // For GLR, return the first action in the cell, or Error if empty
-    action_cell.first().cloned().unwrap_or(Action::Error)
+    compressed
+        .state_to_row
+        .get(state)
+        .and_then(|&index| compressed.unique_rows.get(index))
+        .and_then(|row| row.get(symbol))
+        .and_then(|cell| cell.first())
+        .cloned()
+        .unwrap_or(Action::Error)
 }
 
 /// Compress goto table using sparse representation
@@ -81,126 +85,106 @@ pub fn decompress_goto(
     compressed.entries.get(&(state, symbol)).copied()
 }
 
-/// Advanced compression using bit-packing for common patterns
-pub struct BitPackedActionTable {
-    // Pack common actions into fewer bits
-    error_mask: Vec<u64>,  // 1 bit per cell for Error actions
-    shift_data: Vec<u32>,  // State IDs for shift actions
-    reduce_data: Vec<u32>, // Rule IDs for reduce actions
-    fork_data: HashMap<(usize, usize), Vec<Action>>, // Full data for fork actions
+/// One occupancy bit per cell and a prefix count per 64-cell word.
+/// A lookup needs one population count, regardless of the row number.
+#[derive(Default)]
+struct Occupancy {
+    mask: u64,
+    base: usize,
+}
 
-    symbol_count: usize,
+/// Keep the tag alongside its full-width ID. Syntax rule numbers and state
+/// numbers can overlap, and either can use the entire u16 range.
+enum PackedAction {
+    Shift(StateId),
+    Reduce(adze_ir::RuleId),
+    Accept,
+    Other,
+}
+
+/// Sparse representation of a single action per cell. The row boundaries
+/// permit empty and unequal rows. A top-level recovery action continues to
+/// read as an error. Explicit forks preserve their ordered actions verbatim.
+pub struct BitPackedActionTable {
+    offsets: Vec<usize>,
+    words: Vec<Occupancy>,
+    values: Vec<PackedAction>,
+    other: HashMap<usize, Action>,
 }
 
 impl BitPackedActionTable {
+    /// Pack occupied cells in row order, including their action kind.
     pub fn from_table(table: &[Vec<Action>]) -> Self {
-        let state_count = table.len();
-        let symbol_count = if state_count > 0 { table[0].len() } else { 0 };
+        let mut offsets = vec![0];
+        let mut words = Vec::new();
+        let mut values = Vec::new();
+        let mut other = HashMap::new();
+        let mut word = Occupancy::default();
+        let mut cell = 0usize;
 
-        // Calculate bits needed
-        let total_cells = state_count * symbol_count;
-        let mask_words = total_cells.div_ceil(64);
-
-        let mut error_mask = vec![0u64; mask_words];
-        let mut shift_data = Vec::new();
-        let mut reduce_data = Vec::new();
-        let mut fork_data = HashMap::new();
-
-        for (state_idx, row) in table.iter().enumerate() {
-            for (symbol_idx, action) in row.iter().enumerate() {
-                let cell_idx = state_idx * symbol_count + symbol_idx;
-
-                match action {
-                    Action::Error => {
-                        // Set bit in error mask
-                        let word_idx = cell_idx / 64;
-                        let bit_idx = cell_idx % 64;
-                        error_mask[word_idx] |= 1 << bit_idx;
-                    }
-                    Action::Shift(state) => {
-                        shift_data.push(state.0 as u32);
-                    }
-                    Action::Reduce(rule) => {
-                        reduce_data.push(rule.0 as u32);
-                    }
-                    Action::Accept => {
-                        // Accept is rare, can be stored as special reduce
-                        reduce_data.push(u32::MAX);
-                    }
-                    Action::Recover => {
-                        // Treat Recover as error for now
-                        let word_idx = cell_idx / 64;
-                        let bit_idx = cell_idx % 64;
-                        error_mask[word_idx] |= 1 << bit_idx;
-                    }
-                    Action::Fork(actions) => {
-                        fork_data.insert((state_idx, symbol_idx), actions.clone());
-                    }
-                    _ => {
-                        // Unknown action type // Expected: V for Recover
-                        let word_idx = cell_idx / 64;
-                        let bit_idx = cell_idx % 64;
-                        error_mask[word_idx] |= 1 << bit_idx;
-                    }
+        for row in table {
+            for action in row {
+                if cell != 0 && cell.is_multiple_of(64) {
+                    words.push(word);
+                    word = Occupancy {
+                        mask: 0,
+                        base: values.len(),
+                    };
                 }
+                let bit = 1u64 << (cell % 64);
+                cell += 1;
+                let value = match action {
+                    Action::Error | Action::Recover => continue,
+                    Action::Shift(state) => PackedAction::Shift(*state),
+                    Action::Reduce(rule) => PackedAction::Reduce(*rule),
+                    Action::Accept => PackedAction::Accept,
+                    // Keep variable-size forks out of the common payload.
+                    // This also preserves future action kinds losslessly.
+                    action => {
+                        other.insert(values.len(), action.clone());
+                        PackedAction::Other
+                    }
+                };
+                word.mask |= bit;
+                values.push(value);
             }
+            offsets.push(cell);
         }
-
-        BitPackedActionTable {
-            error_mask,
-            shift_data,
-            reduce_data,
-            fork_data,
-            symbol_count,
+        if cell != 0 {
+            words.push(word);
+        }
+        Self {
+            offsets,
+            words,
+            values,
+            other,
         }
     }
 
+    /// Read a cell. Absent rows and out-of-row columns return an error
+    /// action, including when a later row starts at that linear offset.
     pub fn decompress(&self, state: usize, symbol: usize) -> Action {
-        let cell_idx = state * self.symbol_count + symbol;
-        let word_idx = cell_idx / 64;
-        let bit_idx = cell_idx % 64;
-
-        // Check error mask first
-        if (self.error_mask[word_idx] >> bit_idx) & 1 == 1 {
+        let Some(&[start, end, ..]) = self.offsets.get(state..) else {
+            return Action::Error;
+        };
+        let Some(cell) = start.checked_add(symbol).filter(|&cell| cell < end) else {
+            return Action::Error;
+        };
+        let Some(word) = self.words.get(cell / 64) else {
+            return Action::Error;
+        };
+        let bit = 1u64 << (cell % 64);
+        if word.mask & bit == 0 {
             return Action::Error;
         }
-
-        // Check for fork action
-        if let Some(actions) = self.fork_data.get(&(state, symbol)) {
-            return Action::Fork(actions.clone());
-        }
-
-        // Count non-error actions before this cell to find data index
-        let mut data_idx = 0;
-        for i in 0..cell_idx {
-            let w_idx = i / 64;
-            let b_idx = i % 64;
-            if (self.error_mask[w_idx] >> b_idx) & 1 == 0 {
-                // Check if it's not a fork action
-                let s_idx = i / self.symbol_count;
-                let sym_idx = i % self.symbol_count;
-                if !self.fork_data.contains_key(&(s_idx, sym_idx)) {
-                    data_idx += 1;
-                }
-            }
-        }
-
-        // Determine if this is shift or reduce based on position
-        // This is a simplified heuristic - real implementation would need more metadata
-        if data_idx < self.shift_data.len() {
-            Action::Shift(StateId(self.shift_data[data_idx] as u16))
-        } else {
-            let reduce_idx = data_idx - self.shift_data.len();
-            if reduce_idx < self.reduce_data.len() {
-                let rule_id = self.reduce_data[reduce_idx];
-                if rule_id == u32::MAX {
-                    Action::Accept
-                } else {
-                    Action::Reduce(adze_ir::RuleId(rule_id as u16))
-                }
-            } else {
-                Action::Error // Fallback
-            }
+        // Count only occupied cells strictly before this bit in its word.
+        let index = word.base + (word.mask & (bit - 1)).count_ones() as usize;
+        match self.values.get(index) {
+            Some(PackedAction::Shift(state)) => Action::Shift(*state),
+            Some(PackedAction::Reduce(rule)) => Action::Reduce(*rule),
+            Some(PackedAction::Accept) => Action::Accept,
+            Some(PackedAction::Other) => self.other.get(&index).cloned().unwrap_or(Action::Error),
+            None => Action::Error,
         }
     }
 }
@@ -343,10 +327,10 @@ mod tests {
     }
 
     #[test]
-    fn bit_packed_table_empty_table_has_zero_symbols() {
+    fn bit_packed_empty_table_has_no_cells() {
         let table: Vec<Vec<Action>> = Vec::new();
         let packed = BitPackedActionTable::from_table(&table);
-        // No cells exist; the symbol count is zero.
-        assert_eq!(packed.symbol_count, 0);
+        assert_eq!(packed.decompress(0, 0), Action::Error);
+        assert_eq!(packed.decompress(usize::MAX, usize::MAX), Action::Error);
     }
 }

@@ -1,5 +1,9 @@
 const GRAMMAR_NAME: &str = "mode_lookahead";
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+mod external {
+    const GRAMMAR_NAME: &str = "shell";
+    include!(concat!(env!("OUT_DIR"), "/external.rs"));
+}
 #[cfg(test)]
 mod tests {
     mod fixture {
@@ -13,6 +17,82 @@ mod tests {
         Action, Driver, FirstFollowSets, LexMode, ParseTable, build_lr1_automaton,
     };
     use adze_ir::SymbolId;
+
+    #[test]
+    fn native_external_first_grammar_keeps_distinct_columns_and_masks() {
+        let language = &super::external::LANGUAGE;
+        let table = super::external::START_IDENTITY
+            .decode_for(language)
+            .unwrap();
+        assert_eq!(language.external_token_count, 2);
+        let [body, template] = table.grammar.externals.as_slice() else {
+            panic!("expected both scanner symbols")
+        };
+        assert_eq!(
+            (body.name.as_str(), template.name.as_str()),
+            ("HEREDOC_BODY", "TEMPLATE_STRING")
+        );
+        assert_eq!(
+            (body.symbol_id, template.symbol_id),
+            (SymbolId(100), SymbolId(101))
+        );
+        assert_eq!(
+            [body.symbol_id, template.symbol_id].map(|id| table.symbol_to_index[&id]),
+            [1, 2]
+        );
+        assert_eq!(table.start_symbol, SymbolId(5));
+        let root = &table.symbol_metadata[table.symbol_to_index[&table.start_symbol]];
+        assert_eq!(root.name, "document");
+        assert_eq!(root.symbol_id, table.start_symbol);
+        let initial = table.initial_state;
+        let [Action::Shift(after_body)] = table.actions(initial, body.symbol_id) else {
+            panic!("missing body shift")
+        };
+        let [Action::Shift(after_both)] = table.actions(*after_body, template.symbol_id) else {
+            panic!("missing template shift")
+        };
+        assert_eq!(
+            table.external_scanner_states[usize::from(initial.0)],
+            [true, false]
+        );
+        assert_eq!(
+            table.external_scanner_states[usize::from(after_body.0)],
+            [false, true]
+        );
+        assert_eq!(
+            table.external_scanner_states[usize::from(after_both.0)],
+            [false, false]
+        );
+        assert_eq!(table.lex_mode(initial).external_lex_state, 1);
+        assert_eq!(table.lex_mode(*after_body).external_lex_state, 2);
+        assert_eq!(table.lex_mode(*after_both).external_lex_state, 0);
+        // Supply exact tokens. This witness exercises the generated table
+        // and driver without claiming a scanner implementation.
+        let tokens = [
+            (u32::from(body.symbol_id.0), 0, 3),
+            (u32::from(template.symbol_id.0), 3, 5),
+        ];
+        let forest = Driver::new(&table).parse_tokens(tokens).unwrap();
+        let view = forest.view();
+        let [root] = view.roots() else {
+            panic!("expected exactly one document")
+        };
+        let fact = |id| {
+            let span = view.span(id);
+            let meta = view.error_meta(id);
+            assert!(!meta.missing && !meta.is_error);
+            assert_eq!(meta.cost, 0);
+            (view.kind(id), span.start, span.end)
+        };
+        assert_eq!(fact(*root), (u32::from(table.start_symbol.0), 0, 5));
+        let children = view.best_children(*root);
+        assert_eq!(children.len(), tokens.len());
+        for (&id, expected) in children.iter().zip(tokens) {
+            assert_eq!(fact(id), expected);
+            assert!(view.best_children(id).is_empty());
+        }
+    }
+
     fn table() -> ParseTable {
         let grammar = fixture::grammar();
         let sets = FirstFollowSets::compute(&grammar).unwrap();

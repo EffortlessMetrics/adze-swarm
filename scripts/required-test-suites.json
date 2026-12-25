@@ -115,8 +115,10 @@
   ],
   "leaf-diagnostics": [
     "test_ambiguous_inlined_declarations_never_guess_a_filename",
+    "test_lexer_rejections_name_the_field_or_variant_and_explain_the_reason_once",
     "test_malformed_operator_leaf_cannot_become_an_ordinary_field",
-    "test_missing_leaf_comma_reports_the_starter_declaration_and_preserves_the_parser"
+    "test_missing_leaf_comma_reports_the_starter_declaration_and_preserves_the_parser",
+    "test_unsupported_starter_pattern_points_to_the_literal_and_preserves_the_parser"
   ],
   "build-watch": [
     "test_watch_explicit_crate_root_sees_sibling_grammar",

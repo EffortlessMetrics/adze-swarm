@@ -107,6 +107,31 @@ fn check<T: adze::Extract<T> + std::fmt::Debug + PartialEq>(
 }
 
 #[test]
+fn invalid_fixture_fails_before_accepting_bytes() {
+    let mut broken = *addition::language();
+    broken.version = 0;
+    let mut parser = Parser::new();
+    let error = parser
+        .set_language(Box::leak(Box::new(broken)))
+        .unwrap_err();
+    assert!(error.contains("Incompatible language version"));
+    assert!(parser.language().is_none());
+}
+
+#[test]
+#[should_panic(expected = "corrupt-value: parse")]
+fn oracle_rejects_wrong_value_even_when_both_projections_agree() {
+    check(
+        "corrupt-value",
+        "42",
+        engine_dispatch_for_language(lr::language()),
+        lr::parse_document("42").unwrap(),
+        lr::parse("42"),
+        Expected::Clean(lr::Expression::Number(43)),
+    );
+}
+
+#[test]
 fn original_bytes_reach_generated_engines_and_documents() {
     let seeds = original_corpus();
     let lr_route = engine_dispatch_for_language(lr::language());

@@ -572,9 +572,15 @@ fn skip_attribute_excludes_field_from_grammar() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[should_panic]
-fn missing_file_panics() {
-    let _ = adze_tool::generate_grammars(std::path::Path::new("/nonexistent/path.rs"));
+fn missing_file_returns_a_typed_error_and_is_repairable() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("lib.rs");
+    let error = adze_tool::generate_grammars(&root).unwrap_err();
+    assert!(
+        matches!(error, adze_tool::ToolError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound)
+    );
+    std::fs::write(&root, "pub mod helpers {}").unwrap();
+    assert!(adze_tool::generate_grammars(&root).unwrap().is_empty());
 }
 
 #[test]
