@@ -1,99 +1,58 @@
-# Dynamic Loading Design Sketch
+# Dynamic Loading
 
-This guide records the current boundary around `adze parse --dynamic`.
+`adze parse --dynamic` is unavailable. The CLI refuses the request before it
+reads the grammar or input path, loads a shared library or looks up a symbol.
+This page records that boundary. It is not a workflow.
 
-> **Current status:** dynamic loading is not a supported parse-output path in
-> the current CLI. `adze parse --dynamic ...` can be compiled behind the
-> `dynamic` feature and can attempt to load a shared-library symbol, but it
-> still exits with `dynamic parse mode is currently unimplemented` after the
-> load boundary. Treat this page as a design sketch, not a supported workflow.
-
-## What Works Today
-
-The checked-out CLI can be built with the experimental dynamic feature:
+## What happens today
 
 ```bash
-cargo build -p adze-cli --features dynamic
+adze parse --dynamic libexample.so input.txt
 ```
 
-Without that feature, `adze parse --dynamic` fails before attempting to load a
-library and tells the user to rebuild with `--features dynamic`.
-
-With that feature, the CLI validates the input file, checks that the dynamic
-grammar path exists, opens the library, looks up the requested symbol, and then
-stops at the current implementation boundary.
-
-The current boundary is intentional:
+The command is rejected. It exits with status 1, writes nothing to stdout and
+prints this message on stderr:
 
 ```text
-dynamic library load: experimental
-dynamic parse output: not implemented
-stable CLI/WASM schema: not claimed
-crates.io install receipt: not claimed
+Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.
 ```
 
-## Current Boundary Checks
+The result is the same when the paths do not exist, when `--symbol` names
+another symbol and when the CLI is built with `--features dynamic`. That Cargo
+feature enables no loader. It is kept so that an existing build command still
+works and shows the same refusal.
 
-Expected failure without the feature:
+`--symbol` is reserved. Static parsing ignores it.
+
+## What to use instead
+
+Parse with a Rust grammar file:
 
 ```bash
-cargo run -p adze-cli -- parse grammar.so input.txt --dynamic
+adze parse src/grammar.rs input.txt
+adze parse src/grammar.rs input.txt --format document-json
 ```
 
-Expected result:
+In an application, use the generated parser: `grammar::parse(...)` for typed
+values and `grammar::parse_document(...)` for syntax, ranges and diagnostics.
 
-```text
-Dynamic parse mode is experimental and requires building adze-cli with --features dynamic.
-```
+## What a future dynamic mode would have to define
 
-Expected failure with a missing grammar library:
+Dynamic parsing needs its own accepted contract before the flag can do
+anything. That contract has to answer these questions:
 
-```bash
-cargo run -p adze-cli --features dynamic -- parse missing.so input.txt --dynamic
-```
-
-Expected result:
-
-```text
-dynamic grammar not found: missing.so
-```
-
-Expected boundary after a successful load:
-
-```text
-dynamic parse mode is currently unimplemented
-```
-
-The exact loader error for a non-library file is platform-specific and should
-not be treated as a portable product receipt.
-
-## Future Target
-
-A future implementation may support existing Tree-sitter grammar libraries or
-Adze-generated dynamic parser libraries. That work needs its own behavior
-contract before it can be promoted.
-
-Future dynamic output must answer these questions explicitly:
-
-- Which library ABI is accepted?
+- Which library ABI and version are accepted, and how are they validated
+  before any call into the library?
 - Which exported symbol names are supported?
-- Does the output come from `AdzeDocument`, Tree-sitter selected-tree data, or
-  another compatibility layer?
-- Which output formats are available?
-- Which schemas are versioned and tested?
-- How are errors, missing nodes, ranges, and diagnostics represented?
-- Which proof commands move the surface out of Experimental?
+- Does the output come from `AdzeDocument` or from a compatibility layer?
+- Which output formats and versioned schemas are available?
+- How are a missing file, a missing symbol, a null result and malformed
+  metadata reported?
+- Which platforms and proof commands qualify the mode?
 
-## Non-Claims
+## Not claimed
 
-This guide does not claim:
-
-- `cargo install adze-cli` works from crates.io before an explicit
-  release-surface install receipt exists;
-- dynamic parse output works today;
-- Tree-sitter dynamic parsing is supported;
-- JSON output from dynamic parse has a stable schema;
-- dynamic loading is part of the required `just ci-supported` lane.
-
-Use generated Rust parsers, `grammar::parse(...)`, and
-`grammar::parse_document(...)` for the current product parsing path.
+- Loading Tree-sitter or Adze shared libraries from the CLI.
+- A plugin ABI, library validation or sandboxing of native code.
+- Any dynamic output format or schema.
+- Coverage of dynamic loading by the supported proof lane.
