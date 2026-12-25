@@ -158,7 +158,8 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 
 > **Generated streaming failures in 0.10.0 (#896, #1030)**
 > With `pure-rust` and `glr`, the non-exhaustive `errors::ParseErrorReason`
-> gains `GlrStackLimit { limit: usize }` and `UnsupportedConflictedTable`.
+> gains `GlrStackLimit { limit: usize }`, `UnsupportedConflictedTable`
+> and `GlrRuntimeFailure(String)`.
 > A capacity refusal preserves the failed document. Its single diagnostic
 > records a zero-width cursor, no found token and no expected tokens.
 > Typed parsing and extraction from that document return the same reason.
@@ -170,6 +171,15 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > bound as `Driver::MAX_ACTIVE_STACKS`. The new
 > `active_stack_limit_failure()` query returns the byte and bound for
 > the latest attempt. The next attempt clears this record.
+>
+> If an invalid native rule, lexer contract or forest prevents the driver
+> from establishing syntax, both generated entry points return
+> `Err` with `GlrRuntimeFailure`. The detail explains the failure.
+> The empty span marks parser progress. For example, a reduction failure
+> after consuming `42` in `42+7` has span `2..2`. No token is blamed and
+> no document or typed value is constructed. The underlying
+> `adze_glr_core::Driver::input_checkpoint()` returns the last committed
+> input boundary and resets on each parse.
 
 > **Streaming field and alias identity in 0.10.0 (#1060)**
 > The already non-exhaustive `subtree::ChildEdge` retains the display

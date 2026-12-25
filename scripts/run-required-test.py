@@ -31,9 +31,13 @@ SUMMARY = re.compile(
 )
 
 
-# CLI targets run in full. Only the starter selection is a namespace
+# CLI and generated parser targets run in full. Only the starter selection is a namespace
 # within a larger xtask binary, so it can report unrelated filtered tests.
 SUITES = {
+    "generated-lr": ("generated-engines", "generated-lr-only"),
+    "generated-glr": ("generated-engines", "generated-glr-only"),
+    "streaming-depth": ("streaming-depth",),
+    "streaming-failures": ("streaming-failures",),
     "linux-doctor-cli": ("doctor-cli",),
     "windows-doctor-cli": ("doctor-cli", "windows-doctor-extra"),
     "doctor-report": ("doctor-report",),

@@ -856,11 +856,13 @@ fn token_end_cannot_leak_into_an_empty_streaming_failure() {
     table.start_symbol = SymbolId(2);
     let mut driver = Driver::new(&table);
     let first = driver.parse_tokens([(1, 0, 7)]);
+    assert_eq!(driver.input_checkpoint(), 7);
     assert!(
         matches!(first, Err(GlrError::UnexpectedToken(failure)) if failure.found_is_eof && failure.byte_start == 7 && failure.byte_end == 7)
     );
     let second =
         driver.parse_streaming("", |_, _, _| None, None::<fn(&str, usize, &[bool], _) -> _>);
+    assert_eq!(driver.input_checkpoint(), 0);
     assert!(
         matches!(second, Err(GlrError::UnexpectedToken(failure)) if failure.found_is_eof && failure.byte_start == 0 && failure.byte_end == 0)
     );

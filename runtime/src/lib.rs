@@ -1836,6 +1836,11 @@ pub mod errors {
         /// configuration. No parser was started and no input was consumed.
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         UnsupportedConflictedTable,
+        /// The streaming lexer, driver or forest could not produce a
+        /// trustworthy syntax result. The zero-width span marks the last
+        /// input checkpoint. The source itself may be valid.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        GlrRuntimeFailure(String),
         /// Constructing the next generated value would exceed the typed
         /// [depth limit](crate::extract_budget). The syntax may still be valid.
         RecursionLimit {
@@ -1989,6 +1994,10 @@ pub mod errors {
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 ParseErrorReason::UnsupportedConflictedTable => {
                     f.write_str("conflicted generated grammar requires a compatible streaming lexer configuration")
+                }
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::GlrRuntimeFailure(detail) => {
+                    write!(f, "streaming GLR failed: {detail}")
                 }
                 #[cfg(feature = "pure-rust")]
                 ParseErrorReason::InvalidLanguageIdentity(error) => {

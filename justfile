@@ -104,6 +104,7 @@ ci-supported:
     # production panic-family debt without spending the full proof budget.
     cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling
     ./scripts/ci-supported.sh
+    bash scripts/check-generated-views.sh
     just check-dev-tools
     @if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then bash scripts/check-proof-receipt-targets.sh; fi
 

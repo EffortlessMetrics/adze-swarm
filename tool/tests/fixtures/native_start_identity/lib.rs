@@ -1,3 +1,109 @@
+#[cfg(all(test, feature = "glr"))]
+mod candidate_fault {
+    mod fork_modes {
+        include!(concat!(
+            env!("OUT_DIR"),
+            "/grammar_fork_modes/parser_fork_modes.rs"
+        ));
+    }
+    use adze::__private::{
+        EngineDispatch, engine_dispatch_for_language, parse_document_with_identity,
+        parse_with_identity,
+    };
+    use adze::errors::ParseErrorReason;
+    use adze::lex::TsLexer;
+    use adze::pure_parser::TSLexState;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    static FAULTS: AtomicUsize = AtomicUsize::new(0);
+    static EXTRACTIONS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug)]
+    struct Counted;
+    impl adze::Extract<Counted> for Counted {
+        type LeafFn = ();
+        fn extract(
+            _: Option<&adze::pure_parser::ParsedNode>,
+            _: &[u8],
+            _: usize,
+            _: Option<&()>,
+        ) -> Self {
+            EXTRACTIONS.fetch_add(1, SeqCst);
+            Self
+        }
+    }
+
+    unsafe extern "C" fn early_eof(ptr: *mut core::ffi::c_void, mode: TSLexState) -> bool {
+        let original = fork_modes::START_IDENTITY.language;
+        let Some(scan) = original.lex_fn else {
+            return false;
+        };
+        // SAFETY: generated parsing supplies a live lexer to this callback.
+        unsafe {
+            let lex = ptr.cast::<TsLexer>();
+            let byte = ((*lex).lookahead)(lex);
+            if scan(ptr, mode) {
+                return true;
+            }
+            if byte == u32::from(b'q') || byte == u32::from(b'r') {
+                // Only the opposite branch rejects this byte. Inject an invalid
+                // one-byte EOF competing with the longer valid "qq" or "rr".
+                FAULTS.fetch_add(1, SeqCst);
+                ((*lex).advance)(lex, false);
+                ((*lex).mark_end)(lex);
+                (*lex).result_symbol = original.eof_symbol;
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn test_other_mode_cannot_hide_an_early_eof() {
+        let mut id = fork_modes::START_IDENTITY;
+        let original = id.language;
+        assert_eq!(
+            engine_dispatch_for_language(original),
+            EngineDispatch::StreamingGlr
+        );
+        for input in ["xaqq", "xarr"] {
+            assert_eq!(
+                fork_modes::parse_document(input).unwrap().outcome(),
+                adze::document::ParseOutcome::Complete
+            );
+            parse_with_identity::<Counted>(input, original, Some(&id)).unwrap();
+        }
+        assert_eq!(EXTRACTIONS.swap(0, SeqCst), 2);
+        let mut raw = *original;
+        raw.lex_fn = Some(early_eof);
+        let lang = Box::leak(Box::new(raw));
+        id.language = lang;
+        // Swap which candidate succeeds without changing the prefix or the
+        // reachable modes. The first fault location must survive either order.
+        for input in ["xaqq", "xarr"] {
+            let typed = parse_with_identity::<Counted>(input, lang, Some(&id));
+            let retained = parse_document_with_identity(input, lang, Some(&id), "fork_modes");
+            assert_eq!(FAULTS.swap(0, SeqCst), 2);
+            assert_eq!(EXTRACTIONS.load(SeqCst), 0);
+            let Err(doc_errors) = retained else {
+                panic!("unexpected document")
+            };
+            for errors in [typed.unwrap_err(), doc_errors] {
+                let [error] = errors.as_slice() else {
+                    panic!("one failure expected")
+                };
+                assert!(
+                    matches!(&error.reason,ParseErrorReason::GlrRuntimeFailure(detail) if detail.contains("EOF"))
+                );
+                assert_eq!(error.byte_span(), 2..2);
+                assert!(error.expected.is_empty());
+            }
+        }
+        parse_with_identity::<Counted>("xaqq", original, Some(&fork_modes::START_IDENTITY))
+            .unwrap();
+        assert_eq!(EXTRACTIONS.load(SeqCst), 1);
+    }
+}
+
 macro_rules! imported {
     ($module:ident, $file:literal) => {
         mod $module {

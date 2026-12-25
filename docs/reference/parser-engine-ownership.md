@@ -35,15 +35,15 @@ For generated pure-Rust calls with valid language identity
   make a parser reject an operator that it lists as expected. Raw table
   preparation can still reconstruct scanner masks. A reconstructed mask
   alone cannot authorize checked execution without the emitted modes.
-- Streaming failures project the GLR driver's own structured
-  `GlrUnexpectedToken` facts (found/expected symbol names, bounded
-  spans) through `glr_error_to_parse_errors`. No LR observer reparse
-  is retained (#1030 remainder, removed with this dispatch).
-- Native expected-token metadata has exactly three GLR/table sources,
-  never another engine: the driver's structured expected set; a
-  recovery-inserted missing terminal's own symbol (its generated name
-  is a token the GLR engine expected at that byte); and, for a failure
-  at byte 0, the decoded table's initial-state ACTION row. The #1097
+- The streaming adapter carries the GLR driver's `GlrUnexpectedToken`
+  facts into both views. It keeps the found symbol name or unlexable
+  scalar separate from the formatted message. A literal NUL is input.
+  Only the physical end of the source can have an EOF diagnostic.
+- Expected names come from the driver's structured set, a missing
+  terminal's symbol, or the decoded table. The adapter consults the
+  initial ACTION row only at byte zero. For a recovered chunk farther
+  into the input it can replay the selected terminal prefix against the
+  GLR table. No LR observer reparse is retained. The #1097
   trailing-delimiter presentation (delimiter span, only `end`
   expected) is applied to those native facts on both surfaces.
 - A selected-tree conversion failure runs typed extraction exactly
@@ -61,6 +61,7 @@ ends the attempt. A diagnostic must never require a second parser.
 | --- | --- | --- |
 | Wrong or missing generated identity | `InvalidLanguageIdentity` at `0..0` | Same hard error before dispatch |
 | Conflicting generated table without compatible streaming configuration | `UnsupportedConflictedTable` at `0..0` | Same hard error before any engine reads input |
+| Streaming driver invariant failure or invalid token range | `GlrRuntimeFailure` at a bounded input checkpoint | Same hard error before document construction |
 | GLR active stack limit | `GlrStackLimit { limit }` at the refused stack's byte cursor | `Failed`, one zero-width diagnostic, no found token or expected tokens. Both retained extraction paths report the same reason. |
 | Generated typed depth exceeded after a complete parse | `RecursionLimit` | `Complete` syntax stays available. The typed projection refuses at the same depth. |
 
@@ -71,6 +72,25 @@ Streaming GLR refuses at byte 15 without running a converter.
 `Driver::active_stack_limit_failure()` returns the checkpoint and bound
 until the next parse starts on that driver. The raw driver keeps its
 existing `GlrError` variants.
+
+If the driver reports an inconsistent reduction, verify that the rules
+and actions came from the same language build. `Driver::input_checkpoint()`
+reports progress for the current invocation. A runtime failure points
+to this boundary with a zero-width span and no expected tokens. The
+message is for diagnosis. Applications can match the error variant.
+
+Each generated lexer mode must return a valid terminal that consumes
+whole input characters. An invalid symbol, a zero-width match or an EOF
+token before exhaustion fails at that mode's byte offset, even if another
+mode matches a longer token. Ordinary no-match still allows other modes
+to proceed. Once recognized extras consume the rest of the input, the
+adapter supplies EOF at the physical end.
+
+Run `just ci-supported` to exercise generated LR-only and GLR-enabled
+parsing in separate Cargo invocations, plus streaming depth and native
+failure tests. To rerun those checks alone, use
+`bash scripts/check-generated-views.sh`. Each suite requires its named
+passes, including the LR-only control and serialized GLR diagnostics.
 
 ### Streaming rule identity and selected roots
 
