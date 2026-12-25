@@ -197,6 +197,14 @@ longer entry covers the item. The entry for the crate root covers root
 lines alone, so a new root module or re-export needs its own entry in the
 same change that adds it to a snapshot.
 
+Each file must declare the profile selected by its filename. The checker
+rejects duplicate profiles. A rule with a `profiles` list applies only to
+those profiles. Elsewhere, the closest matching parent applies. For example,
+the four pure-Rust profiles expose `adze::ParsedNode` and
+`adze::ParsedNodeBuilder`. In the two backend-only profiles those root
+aliases are absent. Their engine definitions inherit the macro-only
+`pure_parser` classification.
+
 | `class` | Exposure today | Allowed `desired` |
 | --- | --- | --- |
 | `intended` | A published entry point that users are expected to name | `intended` |
