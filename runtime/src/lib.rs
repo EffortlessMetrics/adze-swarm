@@ -135,6 +135,39 @@ pub use parser_selection::{
 #[cfg(feature = "pure-rust")]
 pub use glr_incremental::{Edit, GLRToken, IncrementalGLRParser};
 
+/// The syntax node that [`Extract`] and the [`visitor`] traits receive in
+/// the pure-Rust profiles, and a builder for constructing one in tests.
+///
+/// Import these from the crate root when you implement [`Extract`] by hand.
+/// `pure_parser::ParsedNode` and `tree_sitter::Node` name the same type and
+/// keep working.
+///
+/// ```
+/// use adze::{Extract, ParsedNode, ParsedNodeBuilder};
+///
+/// struct Number;
+///
+/// impl Extract<u32> for Number {
+///     type LeafFn = ();
+///
+///     fn extract(
+///         node: Option<&ParsedNode>,
+///         source: &[u8],
+///         _last_idx: usize,
+///         _leaf_fn: Option<&Self::LeafFn>,
+///     ) -> u32 {
+///         node.and_then(|node| node.utf8_text(source).ok())
+///             .and_then(|text| text.parse().ok())
+///             .unwrap_or_default()
+///     }
+/// }
+///
+/// let node = ParsedNodeBuilder::new(1, Vec::new(), 4, 6).build();
+/// assert_eq!(Number::extract(Some(&node), b"1 + 42", 0, None), 42);
+/// ```
+#[cfg(feature = "pure-rust")]
+pub use pure_parser::{ParsedNode, ParsedNodeBuilder};
+
 // Additional stable re-exports can be added here as needed
 // DO NOT move or remove existing re-exports
 

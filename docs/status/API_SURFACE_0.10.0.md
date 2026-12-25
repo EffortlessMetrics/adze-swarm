@@ -193,6 +193,16 @@ reclassification is reviewable:
 5. `adze-cli` gets a CLI-surface inventory (flags/subcommands) instead of a
    Rust item count.
 
+### 3.4 Checked classification of the `adze` runtime
+
+The module-level decisions in section 3.2 and the deltas in section 3.3
+now live in [`policy/api-facade.toml`](../../policy/api-facade.toml).
+`cargo xtask api-snapshot --classification` checks that file against
+[all six profile snapshots](api-snapshot/README.md#classify-the-facade).
+A public path without a class, a desired disposition and an owning issue
+fails the check. The manifest covers the `adze` runtime. The other release
+packages still rely on the table above.
+
 ## 4. Downstream compatibility checks
 
 These commands ran at [`520429a6`](https://github.com/EffortlessMetrics/adze-swarm/commit/520429a6b02d396895697037f120a3b7e02edb44)

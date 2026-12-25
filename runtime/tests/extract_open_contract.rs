@@ -10,8 +10,7 @@
 //! If `Extract` is ever genuinely sealed, this file stops compiling. That is
 //! the point — the ADR has to be revisited before the seal lands.
 
-use adze::Extract;
-use adze::pure_parser::ParsedNode;
+use adze::{Extract, ParsedNode};
 
 /// A type declared outside `adze`, exactly like a downstream user's type.
 struct DownstreamLeaf;
