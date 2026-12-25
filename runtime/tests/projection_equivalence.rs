@@ -9,9 +9,10 @@
 //! arithmetic, object, optional, ambiguity, newline, recovery, comment and conversion cases.
 //! A manual arithmetic table supplies the production alias. The generated
 //! examples do not provide one. Tree-sitter sees only the selected tree.
-//! Query selection belongs to `upstream_query_independent_matrix`. Repeated
-//! field transport has its own field-cardinality tests. The external word
-//! example declares scanner tokens but provides no scanner implementation.
+//! With `query`, the trivia cases compare repeated fields with checked
+//! captures. Upstream parsing belongs to `upstream_query_independent_matrix`.
+//! The external word example declares scanner tokens but provides no
+//! scanner implementation.
 
 #![cfg(all(
     test,
@@ -31,6 +32,10 @@ use std::sync::Arc;
 
 #[path = "projection_equivalence/facts.rs"]
 mod facts;
+
+#[cfg(feature = "query")]
+#[path = "projection_equivalence/trivia.rs"]
+mod trivia;
 
 #[test]
 fn generated_document_ast_cst_and_json_projections_agree() {

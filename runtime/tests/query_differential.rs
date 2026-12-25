@@ -130,8 +130,55 @@ fn metadata() -> Vec<SymbolMetadata> {
     ]
 }
 
+#[test]
+fn backtracking_keeps_only_accepted_occurrences_in_order() {
+    check_repeated_capture_order(2048);
+}
+
+fn check_repeated_capture_order(n: usize) {
+    let source = format!("0{}9", "a".repeat(n));
+    let tree = root(
+        std::iter::once(node(2, 0, 1))
+            .chain((1..=n).map(|i| node(1, i, i + 1)))
+            .chain(std::iter::once(node(2, n + 1, n + 2)))
+            .collect(),
+        n + 2,
+    );
+    let metadata = metadata();
+    for op in ["+", "*"] {
+        // Backtrack by one. Prefix, run, and suffix share the capture ID.
+        let query = compile_query(
+            &format!("(root (number @x) (identifier @x){op} . (identifier @x) . (number @x))"),
+            &grammar(),
+        )
+        .unwrap();
+        let matches = QueryMatcher::new(&query, &source, &metadata).matches(&tree);
+        assert_eq!(matches.len(), 1);
+        let starts = matches[0]
+            .captures
+            .iter()
+            .map(|c| c.node.start_byte)
+            .collect::<Vec<_>>();
+        assert_eq!(starts, (0..n + 2).collect::<Vec<_>>(), "{op}");
+    }
+}
+
 fn fixtures() -> Vec<QueryFixture> {
     vec![
+        QueryFixture {
+            id: "empty-star-cannot-move-leading-anchor-past-a-named-sibling",
+            query: "(root . (identifier @id)* (number @num))",
+            source: "1 2",
+            tree: root(vec![node(2, 0, 1), node(2, 2, 3)], 3),
+            expected_capture_starts: vec![vec![0]],
+        },
+        QueryFixture {
+            id: "empty-star-cannot-move-an-anchor-past-a-named-sibling",
+            query: "(root (identifier @id)* . (identifier @tail))",
+            source: "1 a",
+            tree: root(vec![node(2, 0, 1), node(1, 2, 3)], 3),
+            expected_capture_starts: Vec::new(),
+        },
         QueryFixture {
             id: "named-node-subsequence",
             query: "(root (identifier @id))",

@@ -268,17 +268,25 @@ struct MatchState<N> {
     captures: HashMap<u32, Vec<N>>,
 }
 
+impl<N> MatchState<N> {
+    fn empty() -> Self {
+        Self {
+            captures: HashMap::new(),
+        }
+    }
+
+    fn append(&mut self, other: Self) {
+        for (id, mut nodes) in other.captures {
+            self.captures.entry(id).or_default().append(&mut nodes);
+        }
+    }
+}
+
 /// One pattern's accepted captures in a backend-neutral shape.
 struct GenericMatch<N> {
     pattern_index: usize,
     /// (capture ID, occurrences in visit order), sorted by capture ID.
     captures: Vec<(u32, Vec<N>)>,
-}
-
-#[derive(Clone, Copy)]
-struct RepeatSearch {
-    min_count: usize,
-    anchored_next: bool,
 }
 
 /// Cursor restrictions are shared by every backend, with legacy overlap policy.
@@ -591,9 +599,7 @@ impl<'a> QueryMatcher<'a> {
         V: ViewNode<'s>,
     {
         // Try to match the pattern at this node
-        let mut state = MatchState {
-            captures: HashMap::new(),
-        };
+        let mut state = MatchState::empty();
 
         if self.match_node(&pattern.root, node, &mut state)
             && byte_range.is_none_or(|range| {
@@ -953,9 +959,9 @@ impl<'a> QueryMatcher<'a> {
     {
         let ignorable = |index: usize| {
             consumed.contains(&index)
-                || parent
-                    .child(index)
-                    .is_some_and(|child| self.node_is_extra(child))
+                || parent.child(index).is_some_and(|child| {
+                    self.node_is_extra(child) || self.node_is_named(child) == Some(false)
+                })
         };
         if pattern_idx == 0 {
             (0..node_idx).all(ignorable)
@@ -976,21 +982,23 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
-        if anchored_next {
-            (node_idx < parent.child_count() && !consumed.contains(&node_idx))
-                .then_some(node_idx)
-                .into_iter()
-                .collect()
-        } else {
-            (node_idx..parent.child_count())
-                .filter(|idx| {
-                    !consumed.contains(idx)
-                        && parent
-                            .child(*idx)
-                            .is_some_and(|child| !self.node_is_extra(child))
-                })
-                .collect()
+        let mut candidates = Vec::new();
+        for index in node_idx..parent.child_count() {
+            let Some(child) = parent.child(index) else {
+                continue;
+            };
+            if consumed.contains(&index) || self.node_is_extra(child) {
+                continue;
+            }
+            candidates.push(index);
+            // Anchors constrain named siblings. Keep punctuation available
+            // for explicit literals, but never search past a named sibling.
+            // A legacy view without metadata retains strict adjacency.
+            if anchored_next && self.node_is_named(child) != Some(false) {
+                break;
+            }
         }
+        candidates
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1049,12 +1057,12 @@ impl<'a> QueryMatcher<'a> {
                 parent,
                 position,
                 state,
-                RepeatSearch {
-                    min_count: 1,
-                    anchored_next,
-                },
+                anchored_next,
                 consumed,
             ),
+            // Try every nonempty start before taking the empty branch at
+            // the original position. Otherwise a leading delimiter wins
+            // immediately and can even move an anchor past a sibling.
             Quantifier::Star => self
                 .match_repeated_child_candidates(
                     pattern_node,
@@ -1063,10 +1071,7 @@ impl<'a> QueryMatcher<'a> {
                     parent,
                     position,
                     state.clone(),
-                    RepeatSearch {
-                        min_count: 0,
-                        anchored_next,
-                    },
+                    anchored_next,
                     consumed,
                 )
                 .or_else(|| {
@@ -1132,7 +1137,7 @@ impl<'a> QueryMatcher<'a> {
         parent: V,
         position: (usize, usize),
         state: MatchState<V>,
-        repeat: RepeatSearch,
+        anchored_next: bool,
         consumed: &[usize],
     ) -> Option<MatchState<V>>
     where
@@ -1140,7 +1145,7 @@ impl<'a> QueryMatcher<'a> {
     {
         let (_, node_idx) = position;
 
-        self.candidate_indices(parent, node_idx, repeat.anchored_next, consumed)
+        self.candidate_indices(parent, node_idx, anchored_next, consumed)
             .into_iter()
             .find_map(|candidate_idx| {
                 self.match_repeated_child_node(
@@ -1150,7 +1155,6 @@ impl<'a> QueryMatcher<'a> {
                     parent,
                     (position.0, candidate_idx),
                     state.clone(),
-                    repeat.min_count,
                     consumed,
                 )
             })
@@ -1217,14 +1221,16 @@ impl<'a> QueryMatcher<'a> {
         parent: V,
         position: (usize, usize),
         state: MatchState<V>,
-        min_count: usize,
         consumed: &[usize],
     ) -> Option<MatchState<V>>
     where
         V: ViewNode<'s>,
     {
         let (pattern_idx, node_idx) = position;
-        let mut candidates = vec![(node_idx, state)];
+        // Matching is structural. The root checks ranges and predicates only
+        // after it has a full match. Keep each occurrence once instead of
+        // cloning every prefix of a potentially long repeated field.
+        let mut candidates = Vec::new();
         let mut cursor = node_idx;
 
         while cursor < parent.child_count() {
@@ -1236,7 +1242,6 @@ impl<'a> QueryMatcher<'a> {
                 cursor += 1;
                 continue;
             }
-            let (_, last_state) = candidates.last().expect("candidate seed exists");
             let Some(child) = parent.child(cursor) else {
                 break;
             };
@@ -1244,7 +1249,7 @@ impl<'a> QueryMatcher<'a> {
                 break;
             }
             let Some(next_state) =
-                self.match_child_node_once(pattern_node, child, last_state.clone())
+                self.match_child_node_once(pattern_node, child, MatchState::empty())
             else {
                 break;
             };
@@ -1252,22 +1257,26 @@ impl<'a> QueryMatcher<'a> {
             candidates.push((cursor, next_state));
         }
 
-        candidates
-            .into_iter()
-            .enumerate()
-            .rev()
-            .filter(|(count, _)| *count >= min_count)
-            .find_map(|(_, (next_node_idx, next_state))| {
-                self.match_child_sequence_from(
-                    pattern_children,
-                    parent,
-                    pattern_idx + 1,
-                    next_node_idx,
-                    next_state,
-                    false,
-                    consumed,
-                )
-            })
+        while let Some(&(next_node_idx, _)) = candidates.last() {
+            if let Some(suffix) = self.match_child_sequence_from(
+                pattern_children,
+                parent,
+                pattern_idx + 1,
+                next_node_idx,
+                MatchState::empty(),
+                false,
+                consumed,
+            ) {
+                let mut accepted = state;
+                for (_, occurrence) in candidates {
+                    accepted.append(occurrence);
+                }
+                accepted.append(suffix);
+                return Some(accepted);
+            }
+            candidates.pop();
+        }
+        None
     }
 }
 

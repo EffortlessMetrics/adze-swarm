@@ -196,6 +196,93 @@ fn upstream_captures(
     out
 }
 
+/// A comma separates two runs of Entry children. Leading punctuation must
+/// not win a zero-width star before the first entry. Neither parser joins
+/// the runs across the comma. A sequence can name both siblings.
+#[test]
+fn matrix_quantified_fields_start_at_the_first_entry_after_punctuation() {
+    let source = TRAILING_EXTRA_SOURCE;
+    let (language, tree) = upstream_parse(source);
+    let document = adze_example::json_like::grammar::parse_document(source).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    let first = receipt("entry", 4, 12, r#""a"  : 1"#);
+    for suffix in ["+", "*"] {
+        let upstream = format!("(object (pair){suffix} @entry)");
+        assert_eq!(
+            upstream_captures(&language, &tree, source, &upstream),
+            std::slice::from_ref(&first)
+        );
+        for prefix in ["", "entries: "] {
+            let query = format!("(Object {prefix}(Entry @entry){suffix})");
+            assert_eq!(
+                adze_captures(&document, &query),
+                std::slice::from_ref(&first),
+                "{query}"
+            );
+        }
+    }
+
+    // A successful empty match is different from no match.
+    let empty = adze_example::json_like::grammar::parse_document(EMPTY_SOURCE).unwrap();
+    for (suffix, count) in [("*", 1), ("+", 0)] {
+        let query = format!("(Object entries: (Entry @entry){suffix})");
+        let checked = compile_query_for_document(&query, &empty).unwrap();
+        let found = checked.matches_document(&empty).unwrap();
+        assert_eq!(found.len(), count, "{query}");
+        assert!(found.iter().all(|m| m.captures.is_empty()));
+    }
+}
+
+#[test]
+fn matrix_entry_anchors_ignore_braces_and_commas_but_never_skip_a_named_sibling() {
+    let source = TRAILING_EXTRA_SOURCE;
+    let (language, tree) = upstream_parse(source);
+    let document = adze_example::json_like::grammar::parse_document(source).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    let first = receipt("e", 4, 12, r#""a"  : 1"#);
+    let last = receipt("e", 16, 22, r#""b": 2"#);
+    for (upstream, query, expected) in [
+        (
+            "(object . (pair) @e)",
+            "(Object . entries: (Entry @e))",
+            vec![first.clone()],
+        ),
+        (
+            "(object (pair) @e .)",
+            "(Object entries: (Entry @e) .)",
+            vec![last.clone()],
+        ),
+        ("(object . (pair) @e .)", "(Object . (Entry @e) .)", vec![]),
+        (
+            "(object (pair)+ @e .)",
+            "(Object entries: (Entry @e)+ .)",
+            vec![last.clone()],
+        ),
+        (
+            "(object (pair)* @e .)",
+            "(Object entries: (Entry @e)* .)",
+            vec![last.clone()],
+        ),
+        (
+            "(object . (pair) @e . (pair) @e .)",
+            "(Object . entries: (Entry @e) . entries: (Entry @e) .)",
+            vec![first.clone(), last.clone()],
+        ),
+        (
+            r#"(object . "{" . (pair) @e . "," . (pair) @e . "}" .)"#,
+            r#"(Object . "{" . (Entry @e) . "," . (Entry @e) . "}" .)"#,
+            vec![first, last],
+        ),
+    ] {
+        assert_eq!(
+            upstream_captures(&language, &tree, source, upstream),
+            expected,
+            "{upstream}"
+        );
+        assert_eq!(adze_captures(&document, query), expected, "{query}");
+    }
+}
+
 #[test]
 fn matrix_empty_object_has_no_entries_and_no_captures_both_sides() {
     // Adze side: hard-coded facts first.

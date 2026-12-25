@@ -84,7 +84,14 @@ schema admits it. Applying a quantifier to the pattern root or writing two
 suffixes such as `+*` raises a syntax error at the offending byte. Quantified
 children can backtrack to leave input for later siblings. Checked
 compilation requires a repeated child or field for `+` and `*`.
-Repetition stops at an intervening non-extra child that does not match.
+The matcher tries the earliest nonempty run that satisfies the remaining
+pattern. For `*`, it tries an empty run at the original position only after
+the nonempty choices fail. Extras do not interrupt a run. An intervening
+non-extra child that does not match ends the run, even if it is punctuation.
+For example, on a two-entry JSON-like object, `(Object entries: (Entry @e)*)`
+captures the first entry after the opening brace. The comma ends the run.
+To select both entries, write
+`(Object . entries: (Entry @e) . entries: (Entry @e) .)`.
 
 ### Cursor filtering
 
@@ -208,9 +215,14 @@ Field constraints and anchors are part of the covered subset:
   . (identifier) @first)
 ```
 
-These are covered behavior, not a Stable support-tier claim. They still need
-upstream Tree-sitter differential fixtures before broader Tree-sitter query
-parity promotion.
+The dot constrains the first, last or consecutive **named** children.
+It ignores extras and anonymous punctuation, so the opening brace in a
+JSON-like object does not prevent a leading anchor from finding its first
+entry. A pattern may still match the brace explicitly as a quoted token.
+Legacy nodes without namedness metadata keep strict adjacency.
+
+The independent JSON matrix compares these cases with Tree-sitter. Other
+grammars and general parity remain outside this comparison.
 
 ## Runnable Cookbook Example
 
