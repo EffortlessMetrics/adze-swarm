@@ -16,7 +16,7 @@ fn test_unsupported_starter_pattern_points_to_the_literal_and_preserves_the_pars
     let source = project.join("src/grammar.rs");
     let parser = project.join("target/adze-build/grammar_calc/parser_calc.rs");
     let valid = fs::read_to_string(&source).unwrap();
-    let pattern = "[0-9]+(-[0-9]+)*";
+    let pattern = "[0-9]+$";
     let literal = format!("r\"{pattern}\"");
     // A non-ASCII comment distinguishes character offsets from byte offsets.
     let broken = valid.replacen(r#"r"\d+""#, &format!("/* π */ {literal}"), 1);
@@ -77,7 +77,7 @@ fn test_lexer_rejections_name_the_field_or_variant_and_explain_the_reason_once()
         ("pattern", "", "empty"),
         ("text", "", "zero-width"),
         ("pattern", "[Z-A]", "unsupported lexical pattern"),
-        ("pattern", "[0-9]+(-[0-9]+)*", "unsupported lexical pattern"),
+        ("pattern", "[0-9]+$", "unsupported lexical pattern"),
     ] {
         let literal = format!("r\"{value}\"");
         let leaf = format!("#[adze::leaf({kind} = {literal})]");

@@ -207,11 +207,11 @@ produces `expected identifier`, restore the name in `pub enum Expr { ... }`
 and run the same check again. Use `adze stats src/lib.rs` for the resulting
 parser counts.
 
-If changing the starter's number pattern to `r"[0-9]+(-[0-9]+)*"`
+If changing the starter's number pattern to `r"[0-9]+$"`
 produces `unsupported lexical pattern`, follow the location for
-`Expr::Number` to the leaf in `src/grammar.rs`. Restore `r"\d+"` to
-match one number. To parse a subtraction, give the minus sign its own
-literal in the expression grammar. Run `adze check src/lib.rs` and
+`Expr::Number` to the leaf in `src/grammar.rs`. A token cannot use an
+anchor such as `$`. Restore `r"\d+"` to match one number, and let the
+grammar decide what may follow it. Run `adze check src/lib.rs` and
 `adze build .` again. A rejected pattern leaves the previous parser in
 place, so a file already on disk cannot confirm the edit succeeded.
 

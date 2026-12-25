@@ -1,0 +1,46 @@
+schema_version = "2.0"
+id = "adze.slice.876.regex-token-automata.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Compile a regex token that has no specialized matcher to an anchored byte automaton and emit it as one shared candidate matcher. Report the length the regex crate reports for that pattern at the cursor. Keep refusing zero-width patterns, anchors, word boundaries and automata over the size limits before any parser is written."
+non_goals = ["No change to candidate selection, lexical priority, word-boundary policy, existing specialized matchers, the lexer ABI, scanner callbacks, runtime code or support tiers."]
+return_conditions = ["Rerun the regex agreement cases and the downstream consumer when changing the automaton limits, the emitted matcher, the regex-automata version or lexer admission."]
+owned_seams = [
+    "tablegen/src/lexer_gen/dfa.rs",
+    "tablegen/src/lexer_gen.rs",
+    "tablegen/tests/lexer_generation_comprehensive.rs",
+    "tablegen/tests/lexer_mode_comprehensive.rs",
+    "tablegen/README.md",
+    "docs/reference/grammar-examples.md",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1130-cli-grammar-diagnostics-v1.toml",
+    ".allow/spec-system/slices/adze-1130-lexer-locations-v1.toml",
+    ".allow/spec-system/slices/adze-880-package-metadata-v1.toml",
+    "Cargo.lock",
+    "CHANGELOG.md",
+    "tablegen/Cargo.toml",
+    "tool/tests/lexer_admission.rs",
+    "cli/tests/leaf_diagnostics.rs",
+    "cli/tests/grammar_diagnostics.rs",
+    "cli/README.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "docs/reference/parser-cookbook.md",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["runtime/src", "macro/src", "glr-core", "ir", "tablegen/src/abi.rs", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
