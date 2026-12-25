@@ -8,6 +8,7 @@ claim_boundary = "Refuse a grammar field whose type is not a struct or enum decl
 non_goals = ["No change to accepted grammars, generated symbols, importer validation of grammar.js input, Cargo build-script termination, runtime diagnostics or support tiers."]
 return_conditions = ["Rerun the starter, configuration sample and installed-starter break controls when changing grammar expansion, declaration lookup or source attribution."]
 owned_seams = [
+    "grammars/test-vec-wrapper/tests/text_capture.rs",
     "tool/tests/undeclared_type_location.rs",
     "samples/config-dsl/tests/support/edit_debug_contract.rs",
 ]

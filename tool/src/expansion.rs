@@ -71,6 +71,7 @@ fn leaf_parameters(
     // An outer annotation on a tuple variant and a field annotation
     // both describe a token. A malformed matcher must not fall through
     // to the branch that resolves a non-leaf Rust type.
+    let has_pattern = params.iter().any(|param| param.path == "pattern");
     for param in &params {
         let key = &param.path;
         if key == "text" || key == "pattern" {
@@ -81,6 +82,15 @@ fn leaf_parameters(
                 )
                 .into());
             };
+            // In a pattern leaf the historical "text = true" option
+            // requests the matched spelling. The pattern is still
+            // validated below, independent of parameter order.
+            if key == "text"
+                && has_pattern
+                && matches!(&literal.lit, Lit::Bool(flag) if flag.value())
+            {
+                continue;
+            }
             if !matches!(literal.lit, Lit::Str(_)) {
                 *validation = Some(ToolError::ExpectedStringLiteral {
                     context: key.to_string(),

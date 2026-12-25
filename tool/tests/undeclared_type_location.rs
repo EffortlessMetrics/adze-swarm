@@ -32,6 +32,50 @@ pub mod grammar {
 "#;
 
 #[test]
+fn legacy_text_capture_still_requires_a_pattern_matcher() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("rules λ.rs");
+    let out = dir.path().join("output");
+    let matcher = r#"pattern = r"\d+""#;
+    fs::write(&root, VALID)?;
+    let built = build_parser_for_crate(&root, options(&out))?;
+    let original = fs::read(&built[0].parser_path)?;
+    for capture in [
+        format!("{matcher}, text = true"),
+        format!("text = true, {matcher}"),
+    ] {
+        fs::write(&root, VALID.replace(matcher, &capture))?;
+        build_parser_for_crate(&root, options(&out))?;
+        assert!(fs::read(&built[0].parser_path)? == original);
+    }
+    for (bad, name) in [
+        ("text = true", "text"),
+        ("text = false", "text"),
+        ("pattern = true", "pattern"),
+        ("text = true, pattern = 42", "pattern"),
+        ("pattern = 42, text = true", "pattern"),
+        ("pattern = TOKEN, text = true", "pattern"),
+        (r#"pattern = r"\d+", text = 42"#, "text"),
+    ] {
+        let source = VALID.replace(matcher, bad);
+        fs::write(&root, &source)?;
+        let error = build_parser_for_crate(&root, options(&out)).unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(
+            detail.contains("rules λ.rs:")
+                && detail.contains("Backoff")
+                && detail.contains("seconds")
+                && detail.contains(name)
+                && detail.contains("string literal"),
+            "{bad}: {detail}"
+        );
+        assert!(fs::read(&built[0].parser_path)? == original);
+        assert_eq!(fs::read_to_string(&root)?, source);
+    }
+    Ok(())
+}
+
+#[test]
 fn test_undeclared_field_type_reports_file_line_column_and_owner() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("lib.rs");
