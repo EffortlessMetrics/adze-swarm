@@ -34,7 +34,40 @@ fn reports(root: &Path) {
     reports_for_index(root, REGISTRY);
 }
 
+// The older producer keeps the token diagnostic in its summary, even if
+// Cargo and the EOF diagnostic are in the journal. The quiet producer
+// requires the entire pair. Exercise the plan advertised by this binary.
+fn rejection() -> (Vec<&'static str>, &'static str, String) {
+    let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "verify-local-release-install",
+            "--version",
+            VERSION,
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let plan = String::from_utf8(result.stdout).unwrap();
+    let mut argv = vec!["cargo", "run"];
+    let (summary, output) = match plan.lines().find(|line| line.contains("1 + @")) {
+        Some(r#"  cargo run --example parse -- "1 + @""#) => (
+            INVALID.split_once("\nunexpected end").unwrap().0,
+            format!("    Finished dev profile\n{INVALID}\nerror: process exited with status 1\n"),
+        ),
+        Some(r#"  cargo run --quiet --example parse -- "1 + @""#) => {
+            argv.push("--quiet");
+            (INVALID, format!("{INVALID}\n"))
+        }
+        other => panic!("unknown rejection plan {other:?}"),
+    };
+    argv.extend(["--example", "parse", "--", "1 + @"]);
+    (argv, summary, output.replace('\n', "\r\n"))
+}
+
 fn reports_for_index(root: &Path, index: &str) {
+    let (argv, summary, stderr) = rejection();
     let cli = "adze-cli";
     fs::create_dir(root.join("cli")).unwrap();
     fs::write(
@@ -138,7 +171,7 @@ fn reports_for_index(root: &Path, index: &str) {
         "starter_journal_artifacts":[write("commands/00000001/stdout.bin",TESTS),
             write("commands/00000002/stdout.bin",&format!("{VALID}\n")),
             entry("commands/00000003/stdout.bin",""),
-            write("commands/00000003/stderr.bin",&format!("{INVALID}\n").replace('\n',"\r\n"))],
+            write("commands/00000003/stderr.bin",&stderr)],
     });
     write("archive-provenance.json", &report.to_string());
     let crates: Vec<_> = packages
@@ -158,7 +191,7 @@ fn reports_for_index(root: &Path, index: &str) {
         "commands":[
             {"name":"starter-cargo-test","argv":["cargo","test"],"exit_code":0,"success":true,"stdout_excerpt":format!("{}…",&TESTS[..240])},
             {"name":"starter-parse-valid","argv":["cargo","run","--example","parse","--","1 + 2 * 3"],"exit_code":0,"success":true,"stdout_excerpt":VALID},
-            {"name":"starter-parse-invalid","argv":["cargo","run","--quiet","--example","parse","--","1 + @"],"exit_code":1,"success":false,"stderr_excerpt":INVALID},
+            {"name":"starter-parse-invalid","argv":argv,"exit_code":1,"success":false,"stderr_excerpt":summary},
         ]
     });
     fs::write(root.join(EXPORT), export.to_string()).unwrap();
@@ -234,6 +267,50 @@ fn reports_install_hashes_in_both_formats_and_detects_companion_drift() {
     run(root, true, Some("committed packet differs"));
     fs::remove_file(root.join(BASE).join("qualification.json")).unwrap();
     run(root, false, Some("qualification.json"));
+}
+
+#[test]
+fn rejection_summary_matches_the_producer_even_with_crlf_stderr() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    run(root, false, None);
+    run(root, true, None);
+
+    let file = root.join(EXPORT);
+    let mut export: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let invalid = &mut export["commands"][2];
+    // Swap the two summaries. Both are real projections, but only one
+    // belongs to the command and full stderr in this fixture.
+    invalid["stderr_excerpt"] = if invalid["stderr_excerpt"] == INVALID {
+        json!(INVALID.split_once("\nunexpected end").unwrap().0)
+    } else {
+        json!(INVALID)
+    };
+    fs::write(file, export.to_string()).unwrap();
+    git(root, &["add", EXPORT]);
+    run(root, false, Some("parse results"));
+    run(root, true, Some("parse results"));
+}
+
+#[test]
+fn a_matching_summary_cannot_replace_the_retained_rejection() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    let dir = root.join(BASE);
+    let path = "commands/00000003/stderr.bin";
+    let stderr = fs::read_to_string(dir.join(path)).unwrap();
+    let changed = stderr.replacen("    ^", "   ^", 1);
+    assert_ne!(stderr, changed);
+    fs::write(dir.join(path), &changed).unwrap();
+    let provenance = dir.join("archive-provenance.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&provenance).unwrap()).unwrap();
+    report["starter_journal_artifacts"][3] = entry(path, &changed);
+    fs::write(provenance, report.to_string()).unwrap();
+    git(root, &["add", BASE]);
+    run(root, false, Some("starter invalid parse"));
+    run(root, true, Some("starter invalid parse"));
 }
 
 #[test]

@@ -449,11 +449,16 @@ and binary target. Cargo tracking and the observed install path must agree
 on the binary name for the reported host, even when checking the packet
 on a different OS. The CLI build can use a subset of the packages. The
 starter must resolve all the served packages except the CLI, using its
-own retained manifest and lock. Both packet formats show the reported
-digests. The packet reads the staged files in place and never follows
-temporary paths from the receipt. A partial export, missing companion
-or unstaged edit fails. Keep older, unqualified runs as historical
-evidence. Treat remote links as references requiring a separate audit.
+own retained manifest and lock. Use the reader built from the selected
+source. It checks the starter arguments and retained output against that
+version’s native plan before comparing the exported summaries. A summary
+may omit Cargo progress and cannot replace the retained parser output.
+
+Both packet formats show the reported digests. The packet reads the
+staged files in place and never follows temporary paths from the
+receipt. A partial export, missing companion or unstaged edit fails.
+Keep older, unqualified runs as historical evidence. Treat remote links
+as references requiring a separate audit.
 This check cannot rederive the full native run or certify custody of an
 executable.
 

@@ -295,7 +295,7 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
     Ok(())
 }
 
-fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
+pub(crate) fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
     // Only the summary normalizes CRLF to LF. The journal keeps the raw bytes.
     let diagnostic = match (command.name.as_str(), command.exit_code) {
         ("starter-parse-invalid", 1) if command.stdout.is_empty() => {
@@ -315,7 +315,7 @@ fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
     }
 }
 
-pub(crate) fn excerpt_option(text: &str) -> Option<String> {
+fn excerpt_option(text: &str) -> Option<String> {
     if text.trim().is_empty() {
         None
     } else {

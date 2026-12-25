@@ -511,22 +511,10 @@ fn matches_command(record: &native::ReceiptCommand, name: &str, plan: &[&str]) -
     let Some((cargo, args)) = record.argv.split_first() else {
         return false;
     };
-    if cargo.trim().is_empty() || record.name != name || record.success != (record.exit_code == 0) {
-        return false;
-    }
-    if args == plan {
-        return true;
-    }
-    // The rejection gained Cargo's quiet flag to preserve the raw parser
-    // stream. Accept that display-only addition on older packet checkouts.
-    name == "starter-parse-invalid"
-        && plan.get(1) != Some(&"--quiet")
-        && args.get(1).is_some_and(|arg| arg == "--quiet")
-        && args
-            .iter()
-            .take(1)
-            .chain(args.iter().skip(2))
-            .eq(plan.iter())
+    !cargo.trim().is_empty()
+        && record.name == name
+        && record.success == (record.exit_code == 0)
+        && args == plan
 }
 
 fn check_starter(
@@ -579,15 +567,19 @@ fn check_starter(
             read("commands/00000003/stderr.bin")?,
         ),
     ];
+    // Validate the full retained streams first. The producer can omit
+    // Cargo progress or summarize only part of the diagnostic stream.
     native::validate_starter_proof(&commands)?;
+    let [tests, accepted, rejected] = commands
+        .each_ref()
+        .map(native::receipt_command_from_capture);
     ensure!(
-        test.stdout_excerpt == native::excerpt_option(&commands[0].stdout),
+        test.stdout_excerpt == tests.stdout_excerpt,
         "starter test summary differs from the retained output"
     );
     ensure!(
-        valid.stdout_excerpt.as_deref() == Some(commands[1].stdout.trim_end())
-            && invalid.stderr_excerpt.as_deref()
-                == Some(commands[2].stderr.trim_end().replace("\r\n", "\n").as_str()),
+        valid.stdout_excerpt == accepted.stdout_excerpt
+            && invalid.stderr_excerpt == rejected.stderr_excerpt,
         "starter export does not preserve the parse results"
     );
     let counts = &wrapper.executed_counts;
