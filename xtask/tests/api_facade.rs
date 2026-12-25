@@ -158,6 +158,10 @@ fn rejected(manifest: &str) -> String {
 #[test]
 fn manifest_rejects_entries_that_cannot_be_reviewed() {
     let base = small_manifest();
+    for target in ["", "types::", "other value"] {
+        let invalid = format!("{base}reexport_target = \"{target}\"\n");
+        assert!(rejected(&invalid).contains("re-export target"));
+    }
     for profiles in [r#"[]"#, r#"["default", "default"]"#, r#"["not-a-profile"]"#] {
         let invalid = format!("{base}profiles = {profiles}\n");
         assert!(rejected(&invalid).contains("profile"));
@@ -275,6 +279,101 @@ fn node_facade_requires_the_profile_to_expose_the_root_alias() {
                 assert_eq!(definition.class, Class::Intended);
             }
         }
+    }
+}
+
+#[test]
+fn node_alias_must_reach_its_definition_in_each_profile() {
+    let root = workspace_root();
+    let manifest = parse_manifest(&std::fs::read_to_string(manifest_path(root)).unwrap()).unwrap();
+    let snapshots = Profile::ALL
+        .iter()
+        .map(|&p| {
+            parse_snapshot(&std::fs::read_to_string(baseline_path(root, p)).unwrap()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        classify_snapshots(&manifest, &snapshots)
+            .unwrap()
+            .is_clean()
+    );
+    // Keep the other five real snapshots intact. Their rules cannot
+    // compensate for a missing export in this profile.
+    let index = snapshots
+        .iter()
+        .position(|s| s.profile == Profile::NativeGlr)
+        .unwrap();
+    for ty in ["ParsedNode", "ParsedNodeBuilder"] {
+        for (path, target) in [
+            (format!("adze::{ty}"), format!("pure_parser::{ty}")),
+            (format!("adze::pure_parser::{ty}"), format!("types::{ty}")),
+        ] {
+            let expected = format!("reexport {path} -> {target}");
+            let slot = snapshots[index]
+                .items
+                .iter()
+                .position(|l| l == &expected)
+                .unwrap();
+            for action in ["remove", "redirect", "second target"] {
+                let mut changed = snapshots.clone();
+                let items = &mut changed[index].items;
+                let wrong = format!("reexport {path} -> pure_parser::Parser");
+                match action {
+                    "remove" => {
+                        items.remove(slot);
+                    }
+                    "redirect" => items[slot] = wrong,
+                    _ => items.push(wrong),
+                }
+                let error = classify_snapshots(&manifest, &changed)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains("native-glr") && error.contains(&path),
+                    "{action} {error}"
+                );
+            }
+        }
+        let path = format!("adze::pure_parser::types::{ty}");
+        let mut changed = snapshots.clone();
+        changed[index]
+            .items
+            .retain(|line| !line.starts_with(&format!("struct {path} ")));
+        let error = classify_snapshots(&manifest, &changed)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("native-glr") && error.contains(&path),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn repeated_lines_cannot_inflate_counts_but_distinct_same_path_items_survive() {
+    let manifest = parse_manifest(&small_manifest()).unwrap();
+    let mut items = CLASSIFIED.to_vec();
+    let line = "function adze::errors::Info::children {}";
+    items.extend([line, "struct_field adze::errors::Info::children {}"]);
+    let mut snapshot = snap(Profile::NativeGlr, &items);
+    assert!(
+        classify_snapshots(&manifest, std::slice::from_ref(&snapshot))
+            .unwrap()
+            .is_clean()
+    );
+    snapshot.items.push(line.to_owned());
+    let rendered = xtask::api_snapshot::render_snapshot(&snapshot).unwrap();
+    for error in [
+        parse_snapshot(&rendered).unwrap_err(),
+        classify_snapshots(&manifest, &[snapshot]).unwrap_err(),
+    ] {
+        let detail = error.to_string();
+        assert!(
+            detail.contains("duplicate")
+                && detail.contains("native-glr")
+                && detail.contains("children"),
+            "{detail}"
+        );
     }
 }
 

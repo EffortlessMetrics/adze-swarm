@@ -6,6 +6,8 @@
 # A profiles list limits the rule to those profiles. Other profiles
 # inherit the closest applicable parent. Only the four pure-Rust profiles
 # provide root node aliases. Backend-only definitions stay macro-only.
+# Each scoped path must be present in every listed profile. A reexport_target
+# also requires that exact alias at the path in every applicable profile.
 #
 # `class` records how the item is exposed today. `desired` records where it
 # should stand at the 0.10.0 freeze and is a reviewed proposal: an entry does
@@ -534,6 +536,7 @@ note = "Governance reporting and the glob re-export of `adze-bdd-governance-core
 
 [[surface]]
 path = "adze::ParsedNode"
+reexport_target = "pure_parser::ParsedNode"
 profiles = ["default", "native-glr", "serialization", "ts-compat"]
 class = "intended"
 desired = "intended"
@@ -542,11 +545,28 @@ note = "Facade path of the node that `Extract` and the visitors receive in the p
 
 [[surface]]
 path = "adze::ParsedNodeBuilder"
+reexport_target = "pure_parser::ParsedNodeBuilder"
 profiles = ["default", "native-glr", "serialization", "ts-compat"]
 class = "intended"
 desired = "intended"
 owner = "#871"
 note = "Builds a node for tests of handwritten `Extract` implementations."
+
+[[surface]]
+path = "adze::pure_parser::ParsedNode"
+reexport_target = "types::ParsedNode"
+class = "macro-only"
+desired = "macro-only"
+owner = "#871"
+note = "Internal hop from the public root alias to the node definition."
+
+[[surface]]
+path = "adze::pure_parser::ParsedNodeBuilder"
+reexport_target = "types::ParsedNodeBuilder"
+class = "macro-only"
+desired = "macro-only"
+owner = "#871"
+note = "Internal hop from the public root alias to the builder definition."
 
 [[surface]]
 path = "adze::pure_parser::types::ParsedNode"

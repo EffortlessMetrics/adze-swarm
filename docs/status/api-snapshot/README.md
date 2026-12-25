@@ -205,6 +205,13 @@ the four pure-Rust profiles expose `adze::ParsedNode` and
 aliases are absent. Their engine definitions inherit the macro-only
 `pure_parser` classification.
 
+Each profile listed in a rule must contain that exact path. The
+`reexport_target` entries check both links from a root alias through
+`pure_parser` to its definition. Removing or redirecting either link in
+one profile fails even if the other profiles are unchanged. Repeated
+item lines fail before counting or snapshot comparison. Different items
+such as a field and a method can still share a path.
+
 | `class` | Exposure today | Allowed `desired` |
 | --- | --- | --- |
 | `intended` | A published entry point that users are expected to name | `intended` |

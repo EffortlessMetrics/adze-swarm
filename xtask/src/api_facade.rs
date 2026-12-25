@@ -92,6 +92,8 @@ pub struct Surface {
     /// Restrict this rule to the listed profiles. Other profiles inherit
     /// the nearest applicable parent, if any.
     pub profiles: Option<Vec<Profile>>,
+    /// Exact source spelling required for a re-export in each covered profile.
+    pub reexport_target: Option<String>,
     /// Current exposure.
     pub class: Class,
     /// Disposition at the 0.10.0 freeze.
@@ -169,6 +171,13 @@ pub fn parse_manifest(text: &str) -> Result<Manifest> {
         }
         if !seen.insert(path) {
             bail!("surface `{path}` is classified more than once");
+        }
+        if let Some(target) = &entry.reexport_target
+            && target
+                .split("::")
+                .any(|p| p.is_empty() || p.contains(char::is_whitespace))
+        {
+            bail!("surface `{path}` has an invalid re-export target");
         }
         if let Some(profiles) = &entry.profiles {
             if profiles.is_empty() {
@@ -365,6 +374,42 @@ impl fmt::Display for Report {
     }
 }
 
+/// A live rule in another profile cannot witness this profile's export.
+/// Check the exact item rather than any method or field below its path.
+fn check_profile_bindings(manifest: &Manifest, snapshot: &Snapshot) -> Result<()> {
+    let profile = snapshot.profile;
+    for entry in &manifest.surface {
+        if entry
+            .profiles
+            .as_ref()
+            .is_some_and(|profiles| !profiles.contains(&profile))
+            || (entry.profiles.is_none() && entry.reexport_target.is_none())
+        {
+            continue;
+        }
+        let path = &entry.path;
+        let mut exact = snapshot
+            .items
+            .iter()
+            .filter(|line| line.split(' ').nth(1) == Some(path.as_str()));
+        if let Some(target) = &entry.reexport_target {
+            let expected = format!("reexport {path} -> {target}");
+            if exact.next() != Some(&expected) || exact.next().is_some() {
+                bail!(
+                    "profile {} must expose exactly `{expected}` at this path",
+                    profile.name()
+                );
+            }
+        } else if exact.next().is_none() {
+            bail!(
+                "profile {} is missing the declared surface `{path}`",
+                profile.name()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Classify every item line of `snapshots`.
 pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result<Report> {
     let mut report = Report::default();
@@ -385,6 +430,8 @@ pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result
             bail!("duplicate API profile {}", profile.name());
         };
         let counts = slot.insert(BTreeMap::new());
+        snapshot.check_unique_items()?;
+        check_profile_bindings(manifest, snapshot)?;
         for line in &snapshot.items {
             let path = item_path(line)?;
             match manifest.classify(profile, path) {
