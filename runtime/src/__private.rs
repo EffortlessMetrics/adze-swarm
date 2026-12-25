@@ -912,6 +912,9 @@ fn recovery_diagnostics_for_document_root_with_missing(
 ///
 /// This native-only entry reports canonical field schema as unavailable. The
 /// supplied grammar is decoded parser metadata, not a complete schema authority.
+/// Streaming reductions retain the selected alias on each child edge.
+/// For hand-built subtrees without that information, this infallible
+/// adapter omits display aliases when projections disagree.
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub fn adze_document_from_streaming_parse(
     source: &str,
@@ -2313,7 +2316,11 @@ fn convert_subtree_to_document_node(
         }
         let (node, mut children) = frames.pop().expect("completed frame exists");
         if !parse_table.alias_sequences.is_empty()
-            && let Some(rule_id) = crate::glr_streaming_runtime::forest_rule_id(
+            && node
+                .children
+                .iter()
+                .any(|edge| matches!(edge.alias, crate::subtree::EdgeAlias::Unresolved))
+            && let Ok(Some(rule_id)) = crate::glr_streaming_runtime::forest_rule_id(
                 language,
                 parse_table,
                 grammar,
@@ -2324,18 +2331,16 @@ fn convert_subtree_to_document_node(
             )
             && let Some(alias_sequence) = parse_table.alias_sequences.get(rule_id)
         {
-            for (child_index, alias_symbol_id) in alias_sequence.iter().enumerate() {
-                let Some(alias_symbol_id) = alias_symbol_id else {
-                    continue;
-                };
-                let Some(child) = children.get_mut(child_index) else {
-                    continue;
-                };
-                child.alias_symbol_id = Some(public_table_symbol_id(
-                    language,
-                    parse_table,
-                    *alias_symbol_id,
-                ));
+            for ((edge, child), alias) in
+                node.children.iter().zip(&mut children).zip(alias_sequence)
+            {
+                if matches!(edge.alias, crate::subtree::EdgeAlias::Unresolved)
+                    && !edge.subtree.node.is_error
+                    && let Some(id) = alias
+                {
+                    child.alias_symbol_id =
+                        Some(public_table_symbol_id(language, parse_table, *id));
+                }
             }
         }
         let symbol_id = if node.node.is_error {
@@ -2354,6 +2359,7 @@ fn convert_subtree_to_document_node(
         };
         if let Some((parent, siblings)) = frames.last_mut() {
             let edge = &parent.children[siblings.len()];
+            converted.alias_symbol_id = edge.display_alias();
             converted.field_name = if edge.field_id == crate::subtree::FIELD_NONE {
                 None
             } else {

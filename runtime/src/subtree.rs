@@ -29,6 +29,19 @@ pub struct ChildEdge {
 
     /// Field ID for this child (u16::MAX means no field)
     pub field_id: u16,
+
+    /// The selected parent reduction determines the display identity.
+    #[cfg(all(feature = "glr", feature = "pure-rust"))]
+    pub(crate) alias: EdgeAlias,
+}
+
+/// Hand-built subtrees lack a reduction. An explicitly unaliased slot
+/// must keep its original symbol even if another rule has an alias.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EdgeAlias {
+    Unresolved,
+    Resolved(Option<SymbolId>),
 }
 
 /// Constant representing "no field" for a child edge
@@ -37,15 +50,25 @@ pub const FIELD_NONE: u16 = u16::MAX;
 impl ChildEdge {
     /// Create a new ChildEdge
     pub fn new(subtree: Arc<Subtree>, field_id: u16) -> Self {
-        Self { subtree, field_id }
+        Self {
+            subtree,
+            field_id,
+            #[cfg(all(feature = "glr", feature = "pure-rust"))]
+            alias: EdgeAlias::Unresolved,
+        }
     }
 
     /// Create a ChildEdge without a field
     pub fn new_without_field(subtree: Arc<Subtree>) -> Self {
-        Self {
-            subtree,
-            field_id: FIELD_NONE,
+        Self::new(subtree, FIELD_NONE)
+    }
+
+    pub(crate) fn display_alias(&self) -> Option<SymbolId> {
+        #[cfg(all(feature = "glr", feature = "pure-rust"))]
+        if let EdgeAlias::Resolved(alias) = self.alias {
+            return alias;
         }
+        None
     }
 }
 
@@ -74,10 +97,7 @@ impl Subtree {
         // Convert to ChildEdge with no field
         let children_with_fields = children
             .into_iter()
-            .map(|subtree| ChildEdge {
-                subtree,
-                field_id: FIELD_NONE,
-            })
+            .map(ChildEdge::new_without_field)
             .collect::<Vec<_>>();
 
         // Propagate dynamic precedence upward (max of children)
@@ -121,10 +141,7 @@ impl Subtree {
         // Convert to ChildEdge with no field
         let children_with_fields = children
             .into_iter()
-            .map(|subtree| ChildEdge {
-                subtree,
-                field_id: FIELD_NONE,
-            })
+            .map(ChildEdge::new_without_field)
             .collect::<Vec<_>>();
 
         // Take max of explicit precedence and children's precedence

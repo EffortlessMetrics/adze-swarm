@@ -508,6 +508,7 @@ fn all_eof_paths_retain_both_nested_reduce_reduce_derivations() {
         .expect("streaming EOF");
     for forest in [implicit, explicit, streaming] {
         let view = forest.view();
+        assert_eq!(forest.reduction_rule(u32::MAX), None);
         let mut derivations = view
             .roots()
             .iter()
@@ -515,6 +516,17 @@ fn all_eof_paths_retain_both_nested_reduce_reduce_derivations() {
                 let [child] = view.best_children(root) else {
                     panic!("expected S -> A or S -> B")
                 };
+                let (outer, inner) = match view.kind(*child) {
+                    3 => (0, 2),
+                    4 => (1, 3),
+                    other => panic!("unexpected reduction child {other}"),
+                };
+                assert_eq!(forest.reduction_rule(root), Some(RuleId(outer)));
+                assert_eq!(forest.reduction_rule(*child), Some(RuleId(inner)));
+                let [leaf] = view.best_children(*child) else {
+                    panic!("expected terminal child")
+                };
+                assert_eq!(forest.reduction_rule(*leaf), None);
                 view.kind(*child)
             })
             .collect::<Vec<_>>();
@@ -583,6 +595,24 @@ fn shared_error_chunks_keep_both_prefixes_until_the_suffix_selects_one()
             let mut prefixes = Vec::new();
             for &root in view.roots() {
                 let children = view.best_children(root);
+                let expected_rule = if view.kind(children[0]) == left { 0 } else { 1 };
+                assert_eq!(
+                    forest.reduction_rule(root),
+                    Some(RuleId(expected_rule)),
+                    "{input}"
+                );
+                let mut pending = children.to_vec();
+                while let Some(id) = pending.pop() {
+                    let branch = view.best_children(id);
+                    if branch.is_empty() {
+                        assert_eq!(forest.reduction_rule(id), None, "{input} terminal {id}");
+                    } else {
+                        let reduced = forest.reduction_rule(id).ok_or("lost syntax rule")?;
+                        let rule = &table.rules[usize::from(reduced.0)];
+                        assert_eq!(view.kind(id), u32::from(rule.lhs.0));
+                        pending.extend_from_slice(branch);
+                    }
+                }
                 prefixes.push(view.kind(children[0]));
                 let last = *children.last().ok_or("suffix")?;
                 assert!(!view.error_meta(last).missing);

@@ -1,7 +1,7 @@
 //! #930: streaming Forest → selected AdzeDocument materializer proof.
 //!
-//! These tests call the adapter on constructed forests without production
-//! parser routing / lexer commitment.
+//! These adapter tests cover constructed forests and driver reductions.
+//! The generated consumer separately exercises production lexer commitment.
 
 #![cfg(all(feature = "pure-rust", feature = "glr"))]
 
@@ -1295,6 +1295,215 @@ fn test_forest_aliases_follow_sparse_and_shared_production_slots() {
             decoded.alias_sequences,
             vec![vec![Some(SymbolId(9))]; usize::from(language.rule_count)]
         );
+    }
+}
+
+#[test]
+fn test_driver_recovery_keeps_fields_and_aliases_on_the_real_slots() {
+    use adze_glr_core::{Action, Driver, LexMode, ts_lexer::NextToken};
+    use adze_ir::RuleId;
+    static LANGUAGE: TSLanguage = TSLanguage {
+        rules: [TSRule {
+            lhs: 2,
+            rhs_len: 2,
+            _pad: 0,
+        }]
+        .as_ptr(),
+        max_alias_sequence_length: 2,
+        alias_sequences: [0u16, 2].as_ptr(),
+        field_map_entries: [0u16, 1].as_ptr(),
+        parse_actions: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    let (grammar, mut table) = aligned_parse_table(&LANGUAGE);
+    table.initial_state = StateId(0);
+    table.start_symbol = SymbolId(2);
+    table.state_count = 4;
+    table.lex_modes = vec![
+        LexMode {
+            lex_state: 0,
+            external_lex_state: 0
+        };
+        4
+    ];
+    table.action_table = vec![vec![vec![]; 3]; 4];
+    table.action_table[0][1] = vec![Action::Shift(StateId(1))];
+    table.action_table[1][1] = vec![Action::Shift(StateId(2))];
+    table.action_table[2][0] = vec![Action::Reduce(RuleId(0))];
+    table.action_table[3][0] = vec![Action::Accept];
+    table.goto_table = vec![vec![StateId(u16::MAX); 3]; 4];
+    table.goto_table[0][2] = StateId(3);
+    let mut driver = Driver::new(&table);
+    for input in ["42", "4λ2", "4", "42"] {
+        let forest = driver
+            .parse_streaming(
+                input,
+                |text, pos, _| {
+                    let ch = text.get(pos..)?.chars().next()?;
+                    Some(NextToken {
+                        kind: if ch.is_ascii_digit() { 1 } else { 99 },
+                        start: pos as u32,
+                        end: (pos + ch.len_utf8()) as u32,
+                    })
+                },
+                None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+            )
+            .unwrap();
+        let doc = materialize_streaming_forest_document(
+            input, &forest, &LANGUAGE, "repaired", &grammar, &table,
+        )
+        .unwrap();
+        let root = doc.tree().root();
+        let last = if input == "4λ2" {
+            let skipped = root.child(1).unwrap();
+            assert_eq!(skipped.byte_range(), 1..3);
+            assert!(skipped.is_error());
+            assert_eq!(skipped.field_name(), None);
+            assert_eq!(skipped.identity().alias_symbol_id(), None);
+            2
+        } else {
+            1
+        };
+        let value = root.child(last).unwrap();
+        assert_eq!(value.field_name(), Some("value"));
+        assert_eq!(value.is_missing(), input == "4");
+        if input == "4" {
+            assert_eq!(value.byte_range(), 1..1);
+            assert_eq!(value.identity().alias_symbol_id(), None);
+        } else {
+            assert_eq!(value.utf8_text().unwrap(), "2");
+            assert_eq!(value.identity().alias_symbol_id(), Some(SymbolId(9)));
+        }
+    }
+}
+
+#[test]
+fn test_driver_symbol_columns_survive_decoded_and_aligned_table_pairs() {
+    use adze_glr_core::{Action, Driver};
+    use adze_ir::RuleId;
+    static LANGUAGE: TSLanguage = TSLanguage {
+        alias_sequences: [2u16].as_ptr(),
+        parse_actions: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    let decoded = decode_parse_table(&LANGUAGE);
+    let (_, aligned) = aligned_parse_table(&LANGUAGE);
+    for (input, terminal, start) in [(&decoded, 5, 9), (&aligned, 1, 2)] {
+        let mut table = input.clone();
+        table.initial_state = StateId(0);
+        table.start_symbol = SymbolId(start);
+        table.action_table = vec![vec![vec![]; 3]; 3];
+        table.action_table[0][1] = vec![Action::Shift(StateId(1))];
+        table.action_table[1][0] = vec![Action::Reduce(RuleId(0))];
+        table.action_table[2][0] = vec![Action::Accept];
+        table.goto_table = vec![vec![StateId(u16::MAX); 10]; 3];
+        table.goto_table[0][2] = StateId(2);
+        table.goto_table[0][usize::from(start)] = StateId(2);
+        let forest = Driver::new(&table)
+            .parse_tokens([(terminal, 0, 2)])
+            .unwrap();
+        for projection in [&decoded, &aligned] {
+            let doc = materialize_streaming_forest_document(
+                "42",
+                &forest,
+                &LANGUAGE,
+                "driver_columns",
+                &projection.grammar,
+                projection,
+            )
+            .unwrap();
+            assert_eq!(doc.tree().root().grammar_id(), SymbolId(9));
+            let child = doc.tree().root().child(0).unwrap();
+            assert_eq!(child.grammar_id(), SymbolId(5));
+            assert_eq!(child.field_name(), Some("value"));
+            assert_eq!(child.identity().alias_symbol_id(), Some(SymbolId(9)));
+        }
+    }
+}
+
+#[test]
+fn test_driver_keeps_alias_distinct_reductions_with_equal_child_symbols() {
+    use adze_glr_core::{Action, Driver};
+    use adze_ir::RuleId;
+    const UNARY: TSRule = TSRule {
+        lhs: 2,
+        rhs_len: 1,
+        _pad: 0,
+    };
+    static LANGUAGE: TSLanguage = TSLanguage {
+        production_id_count: 2,
+        production_count: 2,
+        rule_count: 2,
+        rules: [UNARY, UNARY].as_ptr(),
+        production_id_map: [0u16, 1].as_ptr(),
+        production_lhs_index: [2u16, 2].as_ptr(),
+        alias_map: [0u16, 1].as_ptr(),
+        alias_sequences: [1u16, 2].as_ptr(),
+        field_map_slices: [0u16, 0, 0, 0].as_ptr(),
+        parse_actions: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    let (grammar, mut table) = aligned_parse_table(&LANGUAGE);
+    let (detached, _, _) = constructed_alias_field_forest("42");
+    let error = materialize_streaming_forest(&detached, &LANGUAGE, &table, &grammar)
+        .err()
+        .expect("two aliased unit rules need the driver's selected reduction");
+    assert!(error.to_string().contains("reduction identity"), "{error}");
+    table.initial_state = StateId(0);
+    table.start_symbol = SymbolId(2);
+    table.action_table = vec![vec![vec![]; 3]; 3];
+    table.action_table[0][1] = vec![Action::Shift(StateId(1))];
+    table.action_table[2][0] = vec![Action::Accept];
+    table.goto_table = vec![vec![StateId(u16::MAX); 3]; 3];
+    table.goto_table[0][2] = StateId(2);
+    let mut canonical = None;
+    for order in [[0, 1], [1, 0]] {
+        table.action_table[1][0] = order
+            .into_iter()
+            .map(|id| Action::Reduce(RuleId(id)))
+            .collect();
+        let forest = Driver::new(&table).parse_tokens([(1, 0, 2)]).unwrap();
+        assert_eq!(forest.view().roots().len(), 2);
+        let doc = materialize_streaming_forest_document(
+            "42",
+            &forest,
+            &LANGUAGE,
+            "alias_tie",
+            &grammar,
+            &table,
+        )
+        .unwrap();
+        let actual = doc.tree().root().child(0).unwrap().identity();
+        assert_eq!(actual.grammar_id(), SymbolId(5));
+        assert_eq!(actual.alias_symbol_id(), Some(SymbolId(5)));
+        // Materializing the same forest via the public selected-tree
+        // result must not discard the selected edge's display identity.
+        let parsed = materialize_streaming_forest(&forest, &LANGUAGE, &table, &grammar).unwrap();
+        let via_tree = adze::__private::adze_document_from_streaming_parse(
+            "42",
+            parsed,
+            &LANGUAGE,
+            "alias_tie",
+            &grammar,
+            &table,
+        );
+        let retained = via_tree.tree().root().child(0).unwrap().identity();
+        assert_eq!(retained.alias_symbol_id(), actual.alias_symbol_id());
+        assert_eq!(retained.grammar_id(), actual.grammar_id());
+        assert_eq!(via_tree.ambiguities(), doc.ambiguities());
+        let [summary] = doc.ambiguities() else {
+            panic!("alias alternatives must survive canonicalization")
+        };
+        assert_eq!(summary.alternatives.len(), 2);
+        assert_eq!(summary.selected, Some(0));
+        assert_eq!(summary, canonical.get_or_insert_with(|| summary.clone()));
+
+        let mut stale = table.clone();
+        stale.rules[0].rhs_len = 2;
+        let error = materialize_streaming_forest(&forest, &LANGUAGE, &stale, &grammar)
+            .err()
+            .expect("stale syntax table");
+        assert!(error.to_string().contains("reduction 0"), "{error}");
     }
 }
 
