@@ -327,6 +327,12 @@ struct ChildSearch<'a> {
     exhausted_from: Vec<usize>,
 }
 
+impl ChildSearch<'_> {
+    fn candidate_range(&self, (pattern, cursor): (usize, usize)) -> Option<Range<usize>> {
+        Some(cursor..*self.exhausted_from.get(pattern)?)
+    }
+}
+
 /// One pattern's accepted captures in a backend-neutral shape.
 struct GenericMatch<N> {
     pattern_index: usize,
@@ -912,10 +918,9 @@ impl<'a> QueryMatcher<'a> {
         V: ViewNode<'s>,
     {
         // Base case: all patterns matched
-        if pattern_idx >= pattern_children.len() {
-            // If extra nodes remain, ensure they're ignorable
+        let Some(pattern) = pattern_children.get(pattern_idx) else {
             return Some(state);
-        }
+        };
 
         let mut node_idx = node_idx;
         // Skip extra and field-consumed nodes before attempting to match
@@ -931,8 +936,9 @@ impl<'a> QueryMatcher<'a> {
         // Base case: no more nodes but patterns remain
         if node_idx >= parent.child_count() {
             // Check if remaining patterns are all optional
-            return pattern_children[pattern_idx..]
+            return pattern_children
                 .iter()
+                .skip(pattern_idx)
                 .all(|p| {
                     matches!(p, PatternChild::Anchor)
                         || matches!(
@@ -953,7 +959,7 @@ impl<'a> QueryMatcher<'a> {
         if search.failed.contains(&key) {
             return None;
         }
-        let matched = match &pattern_children[pattern_idx] {
+        let matched = match pattern {
             PatternChild::Anchor => self
                 .anchor_satisfied(
                     pattern_children,
@@ -1007,7 +1013,7 @@ impl<'a> QueryMatcher<'a> {
         if matched.is_none() {
             search.failed.insert(key);
             if !anchored_next {
-                let limit = &mut search.exhausted_from[pattern_idx];
+                let limit = search.exhausted_from.get_mut(pattern_idx)?;
                 *limit = (*limit).min(node_idx);
             }
         }
@@ -1043,20 +1049,19 @@ impl<'a> QueryMatcher<'a> {
     fn candidate_indices<'s, V>(
         &self,
         parent: V,
-        position: (usize, usize),
+        range: Range<usize>,
         anchored_next: bool,
-        search: &ChildSearch<'_>,
+        consumed: &[usize],
     ) -> Vec<usize>
     where
         V: ViewNode<'s>,
     {
         let mut candidates = Vec::new();
-        let (pattern_idx, node_idx) = position;
-        for index in node_idx..search.exhausted_from[pattern_idx] {
+        for index in range {
             let Some(child) = parent.child(index) else {
                 continue;
             };
-            if search.consumed.contains(&index) || self.node_is_extra(child) {
+            if consumed.contains(&index) || self.node_is_extra(child) {
                 continue;
             }
             candidates.push(index);
@@ -1174,7 +1179,8 @@ impl<'a> QueryMatcher<'a> {
     {
         let (pattern_idx, _) = position;
 
-        self.candidate_indices(parent, position, anchored_next, search)
+        let range = search.candidate_range(position)?;
+        self.candidate_indices(parent, range, anchored_next, search.consumed)
             .into_iter()
             .filter_map(|candidate_idx| {
                 let child = parent.child(candidate_idx)?;
@@ -1213,8 +1219,9 @@ impl<'a> QueryMatcher<'a> {
         V: ViewNode<'s>,
     {
         let (pattern_idx, mut next_start) = position;
-        let limit = search.exhausted_from[pattern_idx];
-        for start in self.candidate_indices(parent, position, anchored_next, search) {
+        let range = search.candidate_range(position)?;
+        let limit = range.end;
+        for start in self.candidate_indices(parent, range, anchored_next, search.consumed) {
             if start < next_start {
                 continue;
             }
@@ -1273,7 +1280,8 @@ impl<'a> QueryMatcher<'a> {
     {
         let (pattern_idx, _) = position;
 
-        self.candidate_indices(parent, position, anchored_next, search)
+        let range = search.candidate_range(position)?;
+        self.candidate_indices(parent, range, anchored_next, search.consumed)
             .into_iter()
             .filter_map(|candidate_idx| {
                 let child = parent.child(candidate_idx)?;
