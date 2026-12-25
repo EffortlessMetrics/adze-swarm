@@ -1552,6 +1552,33 @@ fn test_unscanned_calls_use_their_own_cfg_region_on_a_shared_line() {
 }
 
 #[test]
+fn test_header_delimiter_inside_thread_name_or_legacy_message_is_data() {
+    let dir = fixture_root("classify-delimiter");
+    write_file(&dir, "runtime/src/lib.rs", PANIC_SITES);
+    let log = "thread 'worker panicked at startup' (7) panicked at runtime/src/lib.rs:2:5:\n\
+               thread 'worker's task' panicked at 'a second panicked at string', runtime/src/lib.rs:2:5\n\
+               2026-12-23T09:00:00Z stderr: thread 'a' (112) panicked at runtime/src/lib.rs:2:5:\n";
+    let output = classify(&dir, log);
+    assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+    let report = sites_json(&dir);
+    assert_eq!(report["panic_reports"], 3);
+    assert_eq!(report["malformed_reports"], 0);
+    assert_eq!(report["sites"][0]["occurrences"], 3);
+    assert_eq!(report["production_sites"], 1);
+}
+
+#[test]
+fn test_quoted_header_payload_is_not_an_executed_report() {
+    let dir = fixture_root("classify-payload");
+    let output = classify(
+        &dir,
+        "  left: \"thread 'main' (7) panicked at runtime/src/lib.rs:2:5:\"\n",
+    );
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(sites_json(&dir)["panic_reports"], 0);
+}
+
+#[test]
 fn test_replay_accepts_only_headers_and_reports_an_abrupt_end() {
     let dir = fixture_root("classify-headers");
     let output = classify(

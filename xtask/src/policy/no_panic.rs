@@ -584,29 +584,6 @@ fn is_toolchain_or_dependency(path: &str) -> bool {
     }
 }
 
-/// Match current and pre-1.73 thread headers, including prefixed test
-/// output and a truncated final line. Ignore quoted payload fragments.
-fn panic_header(line: &str) -> Option<&str> {
-    let (prefix, rest) = line.split_once("panicked at")?;
-    let prefix = prefix.trim_end();
-    if !prefix.is_empty() {
-        let (_, thread) = prefix.rsplit_once("thread '")?;
-        let (_, suffix) = thread.rsplit_once('\'')?;
-        if !suffix.is_empty() {
-            suffix
-                .strip_prefix(" (")?
-                .strip_suffix(')')?
-                .parse::<u64>()
-                .ok()?;
-        }
-    }
-    if rest.is_empty() {
-        Some(rest)
-    } else {
-        rest.strip_prefix(' ')
-    }
-}
-
 /// Link panic locations from an executed run (a replay or test log) to the
 /// no-panic ledgers. A static ceiling records debt; a location in this
 /// report is debt that actually fired. Any site in published production
@@ -638,7 +615,14 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
 
     let mut occurrences: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
     let mut malformed_reports = 0;
-    for header in text.lines().filter_map(panic_header) {
+    // Match a complete thread header before the delimiter. Both the name
+    // and pre-1.73 quoted message can contain "panicked at". Permit runner
+    // prefixes but not quotes that introduce a stringified assertion value.
+    let headers = regex::Regex::new(
+        r#"^\s*(?:[^"'\r\n]*?\bthread '.*?'(?: \([0-9]+\))? )?panicked at(?: (.*))?$"#,
+    )?;
+    for captures in text.lines().filter_map(|line| headers.captures(line)) {
+        let header = captures.get(1).map_or("", |m| m.as_str());
         let Some((path, line, column)) = panic_location(header) else {
             malformed_reports += 1;
             continue;
