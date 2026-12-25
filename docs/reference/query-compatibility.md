@@ -32,8 +32,8 @@ shows how to turn captured node IDs into byte ranges.
 | Named node patterns | Supported subset | Unknown node kinds should fail during compilation. |
 | Captures | Supported subset | Captures are returned by capture index. |
 | Child sequences | Supported subset | Ordered child patterns are matched. |
-| Match enumeration | Divergent | An unquantified child or field pattern binds the first child that satisfies it, so each parent yields one match. Tree-sitter yields one match per satisfying child. Quantify the child with `+` to capture every one in a single match. |
-| Wildcard, `ERROR` and `MISSING` patterns | Not supported | `(_)`, `(ERROR)` and `(MISSING)` are refused at compile time as unknown node kinds. |
+| Match enumeration | Divergent | For each parent and pattern, Adze selects at most one structural match before testing predicates. Upstream Tree-sitter can yield separate matches for multiple children that fit the same pattern. |
+| Wildcard, `ERROR` and `MISSING` patterns | Not supported | Adze looks up `(_)`, `(ERROR)` and `(MISSING)` as ordinary node kinds. Checked compilation rejects each name absent from the schema. These spellings have no special matching behavior. |
 | Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
 | Anonymous token patterns | Source-aware only | Literal text must match a terminal. Missing source or terminal metadata yields no match. |
 | Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. |
@@ -58,6 +58,12 @@ unknown node kinds and multiple captures on the same node. To collect both
 operands under one name, put `@side` on each child, as in
 `(Expr_Add (Expr) @side (Expr) @side)`. Each match retains both occurrences.
 
+On `1+2`, the single-child pattern `(Expr_Add (Expr) @side)` captures
+`1`. A following `(#eq? @side "2")` filters out that match. It does
+not cause the matcher to try the other operand. Use
+`(Expr_Add right: (Expr) @side)` to select `2`. The two operands are
+separate fields, so checked compilation rejects `(Expr_Add (Expr)+ @side)`.
+
 ### Child sequences and quantifiers
 
 ```scheme
@@ -76,7 +82,9 @@ The covered quantifiers are:
 Checked compilation allows a single quantifier on a child or field when the
 schema admits it. Applying a quantifier to the pattern root or writing two
 suffixes such as `+*` raises a syntax error at the offending byte. Quantified
-children can backtrack to leave input for later siblings.
+children can backtrack to leave input for later siblings. Checked
+compilation requires a repeated child or field for `+` and `*`.
+Repetition stops at an intervening non-extra child that does not match.
 
 ### Cursor filtering
 
@@ -254,9 +262,16 @@ cargo test -p adze --features "pure-rust,ts-compat,query" --test query_different
 ```
 
 Despite the test target name, this is a local fixture canary over
-Tree-sitter-shaped `ParseNode` fixtures. A future upstream Tree-sitter
-differential corpus must compare an explicit grammar, input, and query slice
-against upstream Tree-sitter behavior before broader parity promotion.
+Tree-sitter-shaped `ParseNode` fixtures. To exercise independent parses,
+the following matrix runs Adze's generated `json_like` grammar and
+upstream `tree-sitter-json` on the same inputs. It compares the names,
+byte ranges and text of captures for the covered queries. The shared
+subset includes flat objects with integer values. Nested objects have
+separate expected outcomes.
+
+```bash
+cargo test --locked -p adze --features "pure-rust,query,with-grammars" --test upstream_query_independent_matrix
+```
 
 Execution-time schema binding:
 
