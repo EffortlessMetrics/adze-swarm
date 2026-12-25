@@ -31,6 +31,10 @@ fn entry(path: &str, content: &str) -> Value {
 }
 
 fn reports(root: &Path) {
+    reports_for_index(root, REGISTRY);
+}
+
+fn reports_for_index(root: &Path, index: &str) {
     let cli = "adze-cli";
     fs::create_dir(root.join("cli")).unwrap();
     fs::write(
@@ -76,7 +80,7 @@ fn reports(root: &Path) {
     let packages = ["fixture", cli];
     let checksum = |name: &str| hash(&format!("{name} served"));
     let archives = packages.map(|name| json!({"name":name,"version":VERSION,
-        "state":"indexed_from_served_manifest",
+        "state":"indexed_from_served_manifest","cargo_metadata_exit_code":0,
         "original":entry(&format!("original/{name}-{VERSION}.crate"),&format!("{name} original")),
         "served":entry(&format!("registry/crates/{name}/{VERSION}/download"),&format!("{name} served")),
         "sparse_index":entry(&format!("registry/index/{}/{name}",if name==cli {"ad/ze"} else {"fi/xt"}),name)}));
@@ -85,15 +89,24 @@ fn reports(root: &Path) {
     let verified = json!({
         "source":source, "installed":installed, "retained":retained,
         "intent_sha256":hash("install intent"),"stdout_sha256":hash("compiler output"),
-        "tracking":{"target":TARGET,"rustc":format!("rustc 1.95.0\nhost: {TARGET}\n")},
-        "installed_package":format!("{cli} {VERSION} ({REGISTRY})"),"locked_metadata_sha256":hash("metadata"),
+        "compiler_units":2,
+        "binary_artifact":{
+            "reason":"compiler-artifact", "fresh":false,
+            "package_id":format!("{index}#{cli}@{VERSION}"),
+            "target":{"kind":["bin"],"crate_types":["bin"],"name":"adze"},
+            "profile":{"test":false}, "executable":"/scratch/release/adze",
+            "filenames":["/scratch/release/adze"]
+        },
+        "tracking":{"target":TARGET,"rustc":format!("rustc 1.95.0\nhost: {TARGET}\nrelease: 1.95.0\n"),
+            "bins":["adze"],"version_req":format!("={VERSION}"),"profile":"release"},
+        "installed_package":format!("{cli} {VERSION} ({index})"),"locked_metadata_sha256":hash("metadata"),
         "verified_package_archives":{"fixture":checksum("fixture"),"adze-cli":checksum(cli)}
     });
-    let lock = json!({"source":source,"intent_sha256":hash("lock intent"),"root":cli,"version":VERSION,"registry":REGISTRY,
+    let lock = json!({"source":source,"intent_sha256":hash("lock intent"),"root":cli,"version":VERSION,"registry":index,
         "original_lock_sha256":hash("original"),"served_lock_sha256":hash("served"),
         "external_root_archive_sha256":checksum(cli),"dependency_checksums":{"fixture":checksum("fixture")},
         "locked_metadata_sha256":hash("metadata")});
-    let starter = json!({"source":source,"registry":REGISTRY,"installed_cli":cli,
+    let starter = json!({"source":source,"registry":index,"installed_cli":cli,
         "intent_sha256":hash("starter intent"),"metadata_sha256":hash("starter metadata"),
         "lock_sha256":hash("starter lock"),"manifest_sha256":hash("manifest"),
         "verified_package_archives":{"fixture":checksum("fixture")}});
@@ -104,8 +117,9 @@ fn reports(root: &Path) {
         "selected_version":VERSION, "release_graph_authority":AUTHORITY,"ordered_crates":packages,
         "source":{"commit":commit,"tree":tree,"clean_tracked_and_untracked":true,
             "checked_after_packaging":true,"gitlinks_outside_selected_packages":true},
-        "archives":archives, "verified_install_index":REGISTRY,
+        "archives":archives, "verified_install_index":index,
         "installed_image_observation":{"requested_package":cli,"requested_version":VERSION,
+            "install_root_relative_path":"bin/adze",
             "matched_after_init_exit_zero":true,"observed_image":installed},
         "install_lock_artifacts":[entry("install-lock/original.Cargo.lock","original"),
             entry("install-lock/served.Cargo.lock","served"),entry("install-lock/metadata.json","metadata"),
@@ -285,6 +299,18 @@ fn a_current_wrapper_cannot_relabel_a_different_installation() {
         ),
         (
             &provenance,
+            "/installed_image_observation/install_root_relative_path",
+            json!("bin/some-other-name"),
+            "compiler record",
+        ),
+        (
+            &provenance,
+            "/archives/0/cargo_metadata_exit_code",
+            json!(101),
+            "metadata check",
+        ),
+        (
+            &provenance,
             "/harness_status",
             json!("unqualified"),
             "qualification",
@@ -386,4 +412,128 @@ fn rejects_incomplete_starter_even_when_the_new_report_digest_matches() {
     git(root, &["add", BASE]);
     run(root, false, Some("starter packages"));
     run(root, true, Some("starter packages"));
+}
+
+fn stage_build(root: &Path, build: &Value) {
+    let dir = root.join(BASE);
+    let provenance = dir.join("archive-provenance.json");
+    let name = "install/verified-build.json";
+    let bytes = build.to_string();
+    fs::write(dir.join(name), &bytes).unwrap();
+    let mut record: Value = serde_json::from_slice(&fs::read(&provenance).unwrap()).unwrap();
+    record["install_build_artifacts"][1] = entry(name, &bytes);
+    fs::write(provenance, record.to_string()).unwrap();
+    git(root, &["add", BASE]);
+}
+
+#[test]
+fn rejects_a_different_registry_even_when_the_reports_agree() {
+    for index in [
+        "sparse+https://registry.example.invalid/verified/index/",
+        "sparse+http://127.0.0.1:4957/index/",
+        "sparse+http://127.0.0.1:0/verified/index/",
+        "sparse+http://127.0.0.1:65536/verified/index/",
+        "",
+    ] {
+        let temp = repository();
+        reports_for_index(temp.path(), index);
+        for check in [false, true] {
+            run(temp.path(), check, Some("verified loopback index"));
+        }
+    }
+}
+
+#[test]
+fn rejects_contradictory_compiler_records_even_with_a_fresh_digest() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    let path = root.join(BASE).join("install/verified-build.json");
+    let original: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    for (key, replacement) in [
+        ("/compiler_units", json!(0)),
+        ("/compiler_units", json!(1)),
+        ("/binary_artifact/reason", json!("compiler-message")),
+        ("/binary_artifact/fresh", json!(true)),
+        (
+            "/binary_artifact/package_id",
+            json!(format!("{REGISTRY}#fixture@{VERSION}")),
+        ),
+        ("/binary_artifact/target/kind", json!(["example"])),
+        ("/binary_artifact/target/crate_types", json!(["lib"])),
+        ("/binary_artifact/target/name", json!("another")),
+        ("/binary_artifact/profile/test", json!(true)),
+        ("/binary_artifact/filenames", json!([])),
+        ("/tracking/bins", json!([])),
+        ("/tracking/bins", json!(["adze", "other"])),
+        ("/tracking/version_req", json!("=0.9.0")),
+        ("/tracking/profile", json!("debug")),
+        (
+            "/tracking/rustc",
+            json!(format!(
+                "rustc 1.95.0\nhost: {TARGET}\nhost: other\nrelease: 1.95.0"
+            )),
+        ),
+        (
+            "/tracking/rustc",
+            json!(format!("rustc 1.95.0\nhost: {TARGET}\nrelease: 1.94.0")),
+        ),
+    ] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(key).unwrap() = replacement;
+        stage_build(root, &changed);
+        for check in [false, true] {
+            run(root, check, Some("compiler record"));
+        }
+    }
+    for path in [
+        "/scratch/debug/adze",
+        "/scratch/release/other",
+        "/scratch/release/adze.exe",
+        "scratch/release/adze",
+    ] {
+        let mut changed = original.clone();
+        changed["binary_artifact"]["executable"] = json!(path);
+        changed["binary_artifact"]["filenames"] = json!([path]);
+        stage_build(root, &changed);
+        run(root, false, Some("compiler record"));
+        run(root, true, Some("compiler record"));
+    }
+    stage_build(root, &original);
+    run(root, false, None);
+    run(root, true, None);
+}
+
+#[test]
+fn reads_executable_name_for_the_reported_host_instead_of_the_packet_host() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    // Synthetic report only. A packet can be assembled away from the native runner.
+    let target = "x86_64-pc-windows-msvc";
+    let executable = r"C:\scratch\release\adze.exe";
+    let provenance = root.join(BASE).join("archive-provenance.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&provenance).unwrap()).unwrap();
+    report["installed_image_observation"]["install_root_relative_path"] = json!("bin/adze.exe");
+    fs::write(provenance, report.to_string()).unwrap();
+    let file = root.join(EXPORT);
+    fs::write(
+        &file,
+        fs::read_to_string(&file).unwrap().replace(TARGET, target),
+    )
+    .unwrap();
+    git(root, &["add", EXPORT]);
+    let path = root.join(BASE).join("install/verified-build.json");
+    let mut build: Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap().replace(TARGET, target)).unwrap();
+    build["tracking"]["bins"] = json!(["adze.exe"]);
+    build["binary_artifact"]["executable"] = json!(executable);
+    build["binary_artifact"]["filenames"] = json!([executable]);
+    stage_build(root, &build);
+    run(root, false, None);
+    run(root, true, None);
+    build["tracking"]["bins"] = json!(["adze"]);
+    stage_build(root, &build);
+    run(root, false, Some("compiler record"));
+    run(root, true, Some("compiler record"));
 }

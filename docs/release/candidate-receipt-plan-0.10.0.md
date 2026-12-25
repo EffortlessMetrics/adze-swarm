@@ -441,7 +441,13 @@ listed text streams from the starter belong in this compact copy.
 
 Generation and `--check` both compare the source commit and tree, graph
 order, qualification, build host, installer locks, package checksums and
-starter results. The CLI build can use a subset of the packages. The
+starter results. Every archived package needs a successful metadata check.
+The compiler report must account for at least one unit per compiled release
+package. The lock, compiler report and starter must identify the same
+verified loopback index. The compiler root must name the CLI crate, version
+and binary target. Cargo tracking and the observed install path must agree
+on the binary name for the reported host, even when checking the packet
+on a different OS. The CLI build can use a subset of the packages. The
 starter must resolve all the served packages except the CLI, using its
 own retained manifest and lock. Both packet formats show the reported
 digests. The packet reads the staged files in place and never follows

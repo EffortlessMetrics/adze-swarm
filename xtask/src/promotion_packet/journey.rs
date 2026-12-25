@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::local_registry::{CapturedCommand, REGISTRY_NAME, STARTER_PLAN, sparse_index_file};
-use crate::local_release_install::DEFAULT_CLI_CRATE;
+use crate::local_release_install::{DEFAULT_CLI_BIN, DEFAULT_CLI_CRATE};
 use crate::local_release_predicates::{PROVENANCE_RECEIPT, QUALIFICATION_FILE, Qualification};
 use crate::local_release_receipt::{self as native, LocalReleaseReceipt};
 use crate::release_graph::ARTIFACT_PATH;
@@ -78,6 +78,7 @@ struct Source {
 struct Archive {
     name: String,
     version: String,
+    cargo_metadata_exit_code: i32,
     state: String,
     original: Artifact,
     served: Artifact,
@@ -140,6 +141,7 @@ impl Reports<'_> {
 struct Observation {
     requested_package: String,
     requested_version: String,
+    install_root_relative_path: String,
     matched_after_init_exit_zero: bool,
     observed_image: Image,
 }
@@ -155,6 +157,8 @@ struct Build {
     source: Binding,
     intent_sha256: String,
     stdout_sha256: String,
+    compiler_units: usize,
+    binary_artifact: BinaryArtifact,
     tracking: Tracking,
     retained: Artifact,
     installed: Image,
@@ -174,6 +178,32 @@ struct Binding {
 struct Tracking {
     target: String,
     rustc: String,
+    version_req: String,
+    profile: String,
+    bins: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct BinaryArtifact {
+    reason: String,
+    package_id: String,
+    target: BinaryTarget,
+    profile: BinaryProfile,
+    filenames: Vec<String>,
+    executable: String,
+    fresh: bool,
+}
+
+#[derive(Deserialize)]
+struct BinaryTarget {
+    kind: Vec<String>,
+    crate_types: Vec<String>,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct BinaryProfile {
+    test: bool,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +279,10 @@ fn packages(
             "archive order, version or checksum mismatch for {name}"
         );
         ensure!(
+            archive.cargo_metadata_exit_code == 0,
+            "archive metadata check failed for {name}"
+        );
+        ensure!(
             !name.is_empty() && name.is_ascii() && seen.insert(name),
             "invalid or duplicate crate name"
         );
@@ -271,6 +305,67 @@ fn packages(
     Ok(packages)
 }
 
+// Agree with the install verifier on the root compiler artifact. A matching
+// report digest alone does not reconcile its contents with Cargo tracking.
+// Interpret the filename for the recorded host, without opening that path.
+fn check_compiler(build: &Build, registry: &str, version: &str, installed: &str) -> Result<()> {
+    let record = &build.tracking;
+    let artifact = &build.binary_artifact;
+    let windows = record.target.split('-').any(|part| part == "windows");
+    let bin = if windows {
+        format!("{DEFAULT_CLI_BIN}.exe")
+    } else {
+        DEFAULT_CLI_BIN.to_owned()
+    };
+    let path = if windows {
+        artifact.executable.replace('\\', "/")
+    } else {
+        artifact.executable.clone()
+    };
+    let absolute = if windows {
+        path.starts_with("//")
+            || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && path.get(1..3) == Some(":/"))
+    } else {
+        path.starts_with('/')
+    };
+    let compiler = record.rustc.lines().next().unwrap_or_default();
+    let version_line = compiler
+        .strip_prefix("rustc ")
+        .and_then(|s| s.split_whitespace().next());
+    ensure!(
+        build.compiler_units >= build.verified_package_archives.len()
+            && artifact.reason == "compiler-artifact"
+            && artifact.package_id == format!("{registry}#{DEFAULT_CLI_CRATE}@{version}")
+            && !artifact.fresh
+            && !artifact.profile.test
+            && artifact.target.kind == ["bin"]
+            && artifact.target.crate_types == ["bin"]
+            && artifact.target.name == DEFAULT_CLI_BIN
+            && artifact.filenames.contains(&artifact.executable),
+        "compiler record does not describe the locked CLI target"
+    );
+    ensure!(
+        absolute
+            && !path.contains('\0')
+            && path.ends_with(&format!("/release/{bin}"))
+            && installed == format!("bin/{bin}")
+            && record.bins == [bin],
+        "compiler record executable differs from the installed CLI"
+    );
+    ensure!(
+        record.version_req == format!("={version}")
+            && record.profile == "release"
+            && version_line.is_some_and(|release| record
+                .rustc
+                .lines()
+                .filter_map(|line| line.strip_prefix("release: "))
+                .eq([release])),
+        "compiler record disagrees with the release tracking record"
+    );
+    Ok(())
+}
+
 fn check_install(
     export: &LocalReleaseReceipt,
     provenance: &Provenance,
@@ -280,6 +375,17 @@ fn check_install(
     let target = &export.target;
     let version = &export.version;
     let registry = &provenance.verified_install_index;
+    // The packager also uses a staging endpoint. Only the verified endpoint
+    // created in stage_and_install_cli can supply the install and starter.
+    ensure!(
+        registry
+            .strip_prefix("sparse+http://127.0.0.1:")
+            .and_then(|url| url.strip_suffix("/verified/index/"))
+            .is_some_and(|port| port
+                .parse::<u16>()
+                .is_ok_and(|n| n != 0 && n.to_string() == port)),
+        "expected the verified loopback index"
+    );
     let observed = &provenance.installed_image_observation;
     let retained = unique(
         &provenance.install_build_artifacts,
@@ -298,9 +404,16 @@ fn check_install(
                 .tracking
                 .rustc
                 .lines()
-                .any(|line| line.strip_prefix("host: ") == Some(target.as_str())),
-        "compiler source, version or host mismatch"
+                .filter_map(|line| line.strip_prefix("host: "))
+                .eq([target.as_str()]),
+        "compiler record source, version or host mismatch"
     );
+    check_compiler(
+        build,
+        registry,
+        version,
+        &observed.install_root_relative_path,
+    )?;
     ensure!(
         observed.requested_package == DEFAULT_CLI_CRATE
             && observed.requested_version == *version
