@@ -91,6 +91,48 @@ fn test_undeclared_field_type_reports_file_line_column_and_owner() -> anyhow::Re
 }
 
 #[test]
+fn test_variant_leaf_errors_do_not_blame_the_inner_rust_type() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("lib.rs");
+    let out = dir.path().join("output");
+    let valid = r#"#[adze::grammar("sample")]
+mod grammar {
+    #[adze::language]
+    pub enum Expr {
+        #[adze::leaf(text = "1")]
+        Num(i32),
+    }
+}"#;
+    fs::write(&root, valid)?;
+    let built = build_parser_for_crate(&root, options(&out))?;
+    let original = fs::read(&built[0].parser_path)?;
+    let mut failed = Vec::new();
+    for (param, expected) in [
+        ("text = 123", "expected string literal for text"),
+        ("pattern = 123", "expected string literal for pattern"),
+        ("", "text"),
+        ("pattern = TOKEN", "string literal"),
+        ("patern = \"x\"", "patern"),
+    ] {
+        let broken = valid.replace("text = \"1\"", param);
+        fs::write(&root, &broken)?;
+        let Err(error) = build_parser_for_crate(&root, options(&out)) else {
+            panic!("accepted {param}")
+        };
+        let message = format!("{error:#}");
+        if message.contains("not declared")
+            || message.contains("or add")
+            || !message.contains(expected)
+        {
+            failed.push(format!("{param:?} got {message}"));
+        }
+        assert_eq!(fs::read(&built[0].parser_path)?, original);
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+#[test]
 fn test_declaration_errors_do_not_recommend_another_rust_declaration() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("lib.rs");

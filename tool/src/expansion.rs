@@ -50,37 +50,53 @@ macro_rules! debug_trace {
 fn leaf_parameters(
     attrs: &[Attribute],
 ) -> ToolResult<Option<Punctuated<NameValueExpr, Token![,]>>> {
-    attrs
+    let Some(attr) = attrs
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-        .map(|attr| -> ToolResult<_> {
-            let params = attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
-                .map_err(|error| {
-                    syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}"))
-                })?;
-            // A malformed token declaration cannot become a reference to
-            // the field's Rust type. Keep the author's parameter span.
-            for param in &params {
-                let key = &param.path;
-                if key == "text" || key == "pattern" {
-                    // Literal values already have a typed ExpectedStringLiteral
-                    // error below. This guards expressions such as TOKEN.
-                    if !matches!(param.expr, Expr::Lit(_)) {
-                        return Err(syn::Error::new_spanned(
-                            &param.expr,
-                            format!("`{key}` in #[adze::leaf] requires a string literal"),
-                        ).into());
-                    }
-                } else if key != "transform" && key != "try_transform" {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!("unknown #[adze::leaf] parameter `{key}`. Use `text`, `pattern`, `transform` or `try_transform`"),
-                    ).into());
-                }
+    else {
+        return Ok(None);
+    };
+    let params = attr
+        .parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
+        .map_err(|error| {
+            syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}"))
+        })?;
+    // An outer annotation on a tuple variant and a field annotation
+    // both describe a token. A malformed matcher must not fall through
+    // to the branch that resolves a non-leaf Rust type.
+    let mut has_matcher = false;
+    for param in &params {
+        let key = &param.path;
+        if key == "text" || key == "pattern" {
+            let Expr::Lit(literal) = &param.expr else {
+                return Err(syn::Error::new_spanned(
+                    &param.expr,
+                    format!("`{key}` in #[adze::leaf] requires a string literal"),
+                )
+                .into());
+            };
+            if !matches!(literal.lit, Lit::Str(_)) {
+                return Err(ToolError::ExpectedStringLiteral {
+                    context: key.to_string(),
+                    actual: format!("{:?}", literal.lit),
+                });
             }
-            Ok(params)
-        })
-        .transpose()
+            has_matcher = true;
+        } else if key != "transform" && key != "try_transform" {
+            return Err(syn::Error::new(
+                key.span(),
+                format!("unknown #[adze::leaf] parameter `{key}`. Use `text`, `pattern`, `transform` or `try_transform`"),
+            ).into());
+        }
+    }
+    if !has_matcher {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "this #[adze::leaf] needs a string literal for `text` or `pattern`",
+        )
+        .into());
+    }
+    Ok(Some(params))
 }
 
 fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
@@ -205,15 +221,6 @@ fn gen_field(
                         if let Some(declared) = &lexical.declared_types
                             && !declared.contains(&name)
                         {
-                            if let Some(attr) = leaf_attrs
-                                .iter()
-                                .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-                            {
-                                return Err(syn::Error::new_spanned(
-                                    attr,
-                                    "this #[adze::leaf] needs a string literal for `text` or `pattern`",
-                                ).into());
-                            }
                             // Expansion matches authored grammar names exactly.
                             // Rust also understands Self, raw identifiers and
                             // Unicode-equivalent spellings. Avoid suggesting a
