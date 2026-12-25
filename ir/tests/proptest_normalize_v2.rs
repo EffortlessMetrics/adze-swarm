@@ -20,8 +20,27 @@ fn simple_grammar(name: &str) -> Grammar {
         .build()
 }
 
+/// A generated terminal ID can land on the grammar's own rule owner. Naming
+/// a rule owner as a terminal is a category mismatch that normalization
+/// refuses (#1059), so move such a terminal to an ID the grammar leaves
+/// undefined, like every other generated terminal here.
+fn avoid_rule_owners(g: &Grammar, symbol: &mut Symbol) {
+    match symbol {
+        Symbol::Terminal(id) if g.rules.contains_key(id) => id.0 += 1000,
+        Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+            avoid_rule_owners(g, inner)
+        }
+        Symbol::Choice(items) | Symbol::Sequence(items) => {
+            for item in items {
+                avoid_rule_owners(g, item);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Build a grammar and manually inject a complex symbol into the first rule's RHS.
-fn grammar_with_complex_rhs(name: &str, complex: Symbol) -> Grammar {
+fn grammar_with_complex_rhs(name: &str, mut complex: Symbol) -> Grammar {
     let mut g = GrammarBuilder::new(name)
         .token("a", "a")
         .token("b", "b")
@@ -30,6 +49,7 @@ fn grammar_with_complex_rhs(name: &str, complex: Symbol) -> Grammar {
         .build();
 
     // Replace the first rule's RHS with the complex symbol
+    avoid_rule_owners(&g, &mut complex);
     if let Some(rules) = g.rules.values_mut().next()
         && let Some(rule) = rules.first_mut()
     {
@@ -559,13 +579,18 @@ proptest! {
             Symbol::Terminal(SymbolId(b)),
         ]);
         let mut g = grammar_with_complex_rhs("pat", sym);
+        // The helper may have moved a terminal off the rule owner's ID.
+        let Some(Symbol::Sequence(expected)) =
+            g.all_rules().next().and_then(|rule| rule.rhs.first()).cloned()
+        else {
+            panic!("injected sequence is the first rule's RHS");
+        };
         g.normalize();
         // After normalize, the start rule should have the flattened symbols
         let start_rules: Vec<&Rule> = g.all_rules().collect();
         let has_flat = start_rules
             .iter()
-            .any(|r| r.rhs.contains(&Symbol::Terminal(SymbolId(a)))
-                    && r.rhs.contains(&Symbol::Terminal(SymbolId(b))));
+            .any(|r| expected.iter().all(|symbol| r.rhs.contains(symbol)));
         prop_assert!(has_flat, "Sequence should flatten into parent rule");
     }
 
@@ -577,13 +602,16 @@ proptest! {
             .start("s")
             .build();
         // Inject two complex symbols
-        if let Some(rules) = g.rules.values_mut().next()
+        let mut injected = Symbol::Sequence(vec![
+            Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(a)))),
+            Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(b)))),
+        ]);
+        avoid_rule_owners(&g, &mut injected);
+        if let Symbol::Sequence(items) = injected
+            && let Some(rules) = g.rules.values_mut().next()
             && let Some(rule) = rules.first_mut()
         {
-            rule.rhs = vec![
-                Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(a)))),
-                Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(b)))),
-            ];
+            rule.rhs = items;
         }
         g.normalize();
         prop_assert!(!has_complex_symbols(&g));
@@ -613,10 +641,12 @@ proptest! {
             .start("expr")
             .build();
         // Inject an Optional into the first rule
+        let mut injected = Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(id))));
+        avoid_rule_owners(&g, &mut injected);
         if let Some(rules) = g.rules.values_mut().next()
             && let Some(rule) = rules.first_mut()
         {
-            rule.rhs.push(Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(id)))));
+            rule.rhs.push(injected);
         }
         g.normalize();
         // The original rule with precedence should still have it
