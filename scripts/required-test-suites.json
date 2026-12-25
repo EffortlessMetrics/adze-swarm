@@ -22,6 +22,7 @@
   ],
   "windows-doctor-extra": [
     "native::windows_group_break_reaches_a_live_probe_that_swallows_it",
+    "runner_windows::version_probe_deadline_preserves_secondary_supervision_failure",
     "runner_windows_handles::status_wire::tests::test_missing_partial_and_contradictory_terminals_cannot_supply_natural_status",
     "runner_windows_handles::status_wire::tests::test_natural_exit_one_has_distinct_wire_evidence_from_spawn_failure",
     "runner_windows_handles::status_wire::tests::test_terminal_keeps_all_natural_status_bits_and_supported_error_kinds"

@@ -72,6 +72,13 @@ fn selected(requested: &Path) -> Result<(PathBuf, toml::Table), Finding> {
                     _ => return unreadable(),
                 }
             }
+            Ok(_)
+                if requested
+                    .file_name()
+                    .is_some_and(|name| name == "Cargo.toml") =>
+            {
+                return unreadable();
+            }
             Ok(_) if requested.is_file() => {
                 "Selected file is not named Cargo.toml; pass the manifest or its directory"
             }

@@ -5,7 +5,7 @@ source_issue = "issue:1131"
 design_reference = "ADZE-SPEC-0012#installed-first-use"
 change_class = "behavior_change"
 claim_boundary = "The doctor toolchain row reports the toolchain the selected project selects with an inherited RUSTUP_TOOLCHAIN removed. When that variable is set it also probes the inherited selection, names it when it differs, and passes only when both meet the minimum. A blocked project row says whether the selected path is missing, has no Cargo.toml, is another file or is an unreadable or oversized manifest, without printing the path."
-non_goals = ["No new doctor checks, no path disclosure, no change to probe bounds, cleanup custody, exit codes, the JSON schema, installed-binary qualification or supported platforms."]
+non_goals = ["No new doctor checks, no path disclosure, no change to probe bounds, cleanup custody, exit codes, the JSON schema, installed-binary qualification or supported platforms.", "Windows runner changes only expose existing secondary cleanup and console restoration failures to doctor and test those observations."]
 return_conditions = ["Recheck the override control on native Linux and Windows after changing how probes set or remove environment variables."]
 owned_seams = [
     "cli/src/doctor.rs",
@@ -14,8 +14,8 @@ owned_seams = [
     "cli/tests/doctor_cli.rs",
     "cli/tests/fixtures/doctor_probe.rs",
 ]
-shared_seams = ["cli/src/runner_invocation.rs", "cli/README.md", "book/src/guide/troubleshooting.md", "scripts/required-test-suites.json"]
-forbidden_seams = ["cli/src/runner_warden.rs", "cli/src/runner_windows.rs", "cli/src/runner_cache.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+shared_seams = ["cli/src/runner_invocation.rs", "cli/src/runner_windows.rs", "cli/README.md", "book/src/guide/troubleshooting.md", "scripts/required-test-suites.json"]
+forbidden_seams = ["cli/src/runner_warden.rs", "cli/src/runner_cache.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0012#installed-first-use"

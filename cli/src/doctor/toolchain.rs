@@ -161,6 +161,13 @@ fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding
     if error.cancellation().is_some() {
         return Err(error.into());
     }
+    if error.supervision_failed() {
+        return Ok(probe_problem(
+            program,
+            Status::Error,
+            "could not be observed and cleaned up reliably",
+        ));
+    }
     // Never echo untrusted tool output, local paths or environment values.
     let (status, message) = match error.cause {
         CaptureCause::Spawn(_) => (Status::Blocked, "was not executable on PATH"),

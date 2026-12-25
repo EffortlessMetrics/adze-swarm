@@ -221,14 +221,16 @@ fn test_doctor_uninspectable_manifest_is_not_reported_as_absent() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("Cargo.toml");
     std::os::unix::fs::symlink("Cargo.toml", &path).unwrap();
-    let (json, output) = doctor_json(temp.path());
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        check(&json, "project")["message"],
-        "Selected Cargo.toml is not a readable file of at most 1 MiB"
-    );
-    assert_eq!(check(&json, "toolchain")["status"], "not_run");
-    assert!(!json.to_string().contains(temp.path().to_str().unwrap()));
+    for selected in [temp.path(), path.as_path()] {
+        let (json, output) = doctor_json(selected);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            check(&json, "project")["message"],
+            "Selected Cargo.toml is not a readable file of at most 1 MiB"
+        );
+        assert_eq!(check(&json, "toolchain")["status"], "not_run");
+        assert!(!json.to_string().contains(temp.path().to_str().unwrap()));
+    }
     assert_eq!(fs::read_link(path).unwrap(), Path::new("Cargo.toml"));
 }
 
