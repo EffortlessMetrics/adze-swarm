@@ -733,7 +733,7 @@ fn test_same_literal_references_are_independent_of_declaration_order() {
 
 #[test]
 fn test_live_grammar_after_division_and_regex_constants() {
-    for prefix in [
+    assert_live_exports(&[
         "const half = 10 / 2;",
         "const ratio = (total + 1) / count;",
         "if (ready) /[)]/.test(text);",
@@ -760,7 +760,60 @@ fn test_live_grammar_after_division_and_regex_constants() {
         "const x = $return / 2;",
         "const x = return文 / 2;",
         "const x = return\u{0301} / 2;",
-    ] {
+    ]);
+}
+
+#[test]
+fn test_live_grammar_after_contextual_for_of() {
+    assert_live_exports(&[
+        "for (const item of /[)]/.source) {}",
+        "for (of of /* iterable */ /[)]/.source) {}",
+        "for (const of of /[(]/.source) {}",
+        "for (let {of} of /[}]/.source) {}",
+        "async function f() { for await (const x of /[)]/.source) {} }",
+        "for (const item of /module.exports = grammar\\(decoy\\)/.source) {}",
+        "for (const item of of / 2) {}",
+        "for (let of = 10; of / 2; of--) {}",
+        "for (const item of obj.of / 2) {}",
+        "for (const item of f(of / 2)) {}",
+        "const half = of / 2;",
+    ]);
+}
+
+#[test]
+fn test_live_grammar_after_blocks_and_object_values() {
+    assert_live_exports(&[
+        "function helper() {} /[)]/.test(text);",
+        "async function* helper() { yield /[}]/; } /[)]/.test(text);",
+        "function helper(arg = f()) /* body */ { return {} / 2; } /[}]/.test(text);",
+        "if (ready) { helper(); } /[(]/.test(text);",
+        "if (ready) {} else {} /[)]/.test(text);",
+        "{ const f = function() {}; } /[)]/.test(text);",
+        "const obj = {} / 2;",
+        "const half = { value: f() } / 2;",
+        "const f = function named() {} / 2;",
+        "const f = function() { return /[)]/; } / 2;",
+        "const half = (function helper() {}) / 2;",
+    ]);
+}
+
+#[test]
+fn test_live_grammar_after_update_operators() {
+    assert_live_exports(&[
+        "let n = 4; const half = n++ / 2;",
+        "let n = 4; const half = n-- / 2;",
+        "let n = 4; const half = ++n / 2;",
+        "const half = obj.value /* updated */ ++ / 2;",
+        "const half = values[i]-- / 2;",
+        "const x = n + /[)]/.source;",
+        "const x = n - /[(]/.source;",
+        "const x = n+++/[}]/.source;",
+        "const x = n++ / /[(]/.source.length;",
+    ]);
+}
+
+fn assert_live_exports(prefixes: &[&str]) {
+    for prefix in prefixes {
         let source =
             format!("{prefix} module.exports = grammar({{name:'simple',rules:{{root:$=>'a'}}}});");
         for result in [

@@ -10,6 +10,9 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use regex::Regex;
 
+mod preamble;
+use preamble::Position;
+
 /// Import a grammar.js declaration containing `name` and a `rules` object.
 ///
 /// The importer handles common arrow rules, grammar helpers, regex literals
@@ -17,8 +20,11 @@ use regex::Regex;
 /// duplicate their item when expanded, at most 12 of those may be nested
 /// through list items. Sibling rules and members do not consume these limits.
 ///
-/// Unsupported declarations and regex flags return an error. Arbitrary
-/// JavaScript expressions and evaluation of user functions are out of scope.
+/// Unsupported declarations and regex flags return an error.
+/// Before the declaration the scanner skips ordinary constants, helper
+/// declarations and control headers. It uses lexical context to distinguish
+/// division from regex literals. Arbitrary JavaScript expressions, automatic
+/// semicolon insertion and evaluation of user functions are out of scope.
 pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
     let parser = ImprovedGrammarJsParser::new(content)?;
     parser.parse()
@@ -902,15 +908,10 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         mut comment: impl FnMut(std::ops::Range<usize>),
     ) -> Result<usize> {
         let mut expected = Vec::new();
-        let mut after_value = false;
-        let mut after_dot = false;
-        // The next significant token after a control keyword opens its
-        // header. Keep this flag across comments, but attach it to the
-        // matching parenthesis so calls inside the condition stay values.
-        let mut control_header = false;
+        let mut position = Position::Statement;
         let mut chars = content.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
-            if expected.is_empty() && !after_dot && found(byte, ch) {
+            if expected.is_empty() && position != Position::Property && found(byte, ch) {
                 return Ok(byte);
             }
             match ch {
@@ -936,18 +937,14 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                 }
                 // A constant before module.exports may divide by another
                 // value. Its slash must not consume the later declaration.
-                '/' if preamble && after_value => {
-                    after_value = false;
-                    after_dot = false;
-                    control_header = false;
+                '/' if preamble && position.accepts_division() => {
+                    position = Position::Operand;
                     continue;
                 }
                 '\'' | '"' | '/' | '`' => {
                     Self::literal_end(&mut chars, ch)
                         .with_context(|| format!("Unterminated {ch} literal at byte {byte}"))?;
-                    after_value = true;
-                    after_dot = false;
-                    control_header = false;
+                    position = Position::Value;
                     continue;
                 }
                 // Scan the whole identifier, including Unicode continuations.
@@ -964,56 +961,30 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                         .find(content.get(byte..).context("Invalid identifier boundary")?)
                     {
                         while chars.next_if(|(i, _)| *i < byte + word.end()).is_some() {}
-                        control_header = !after_dot
-                            && matches!(
-                                word.as_str(),
-                                "if" | "while" | "for" | "with" | "switch" | "catch"
-                            );
-                        after_value = after_dot
-                            || !matches!(
-                                word.as_str(),
-                                "return"
-                                    | "throw"
-                                    | "case"
-                                    | "yield"
-                                    | "typeof"
-                                    | "void"
-                                    | "delete"
-                                    | "in"
-                                    | "instanceof"
-                                    | "new"
-                                    | "await"
-                                    | "else"
-                                    | "do"
-                            );
-                        after_dot = false;
-                        continue;
+                        position =
+                            position.word(word.as_str(), expected.last_mut().map(|(_, role)| role));
                     }
                 }
-                '(' => expected.push((')', control_header)),
-                '[' => expected.push((']', false)),
-                '{' => expected.push(('}', false)),
+                '(' => expected.push((')', position.open(ch))),
+                '[' => expected.push((']', position.open(ch))),
+                '{' => expected.push(('}', position.open(ch))),
                 ')' | ']' | '}' => {
-                    let (close, ends_header) = expected
+                    let (close, role) = expected
                         .pop()
                         .with_context(|| format!("Unexpected {ch} at byte {byte}"))?;
                     if close != ch {
                         bail!("Expected {close}, found {ch} at byte {byte}")
                     }
-                    // A statement can start with a regex after a header.
-                    // Ordinary grouping, method calls (even obj.if()) and
-                    // subscript expressions remain eligible for division.
-                    after_value = !ends_header;
-                    after_dot = false;
-                    control_header = false;
-                    continue;
+                    position = Position::close(role);
+                }
+                _ if preamble && !ch.is_whitespace() => {
+                    position = position.punctuation(
+                        ch,
+                        &mut chars,
+                        expected.last_mut().map(|(_, role)| role),
+                    );
                 }
                 _ => {}
-            }
-            if !ch.is_whitespace() {
-                control_header = false;
-                after_dot = preamble && ch == '.';
-                after_value = ch.is_alphanumeric() || matches!(ch, '_' | '$');
             }
         }
         if let Some((close, _)) = expected.last() {

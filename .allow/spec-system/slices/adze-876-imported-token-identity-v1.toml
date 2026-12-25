@@ -10,6 +10,7 @@ return_conditions = ["Recheck same-spelling and equal-pattern declarations in bo
 owned_seams = [
     "tool/src/grammar_js/json_converter.rs",
     "tool/src/grammar_js/parser_v2.rs",
+    "tool/src/grammar_js/parser_v2/preamble.rs",
     "tool/src/grammar_js/parser_v3/lexing.rs",
     "tool/src/grammar_js/converter/rule_body.rs",
     "tool/tests/compiler_identity_import_v1.rs",

@@ -9,6 +9,10 @@ fn main() {
         function closes(s) { return /[)]/.test(s); }
         if /* header */ ((f() / 2) > 1) /[)]/.test(text);
         const ratio = obj.if() / 2;
+        function helper() {} /[)]/.test(text);
+        for (const item of /[)]/.source) {}
+        let n = 4; const half = n++ / 2;
+        const value = function() {} / 2;
         module.exports = grammar({name:'marked',rules:{
             entry: $ => seq('!', token.immediate(repeat1('x')))
         }});
