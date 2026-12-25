@@ -44,6 +44,7 @@ for publication and install verification.
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
 - **Local-registry testing**: tooling to exercise packaging, installation, and `adze init` against an isolated registry (#856, #909–#912)
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
+- **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed

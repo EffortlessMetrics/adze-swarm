@@ -28,7 +28,8 @@ class Projection(unittest.TestCase):
         self.assertNotIn("active_goal_required", profile["requirements"])
         self.assertEqual(ledger.OUTPUT, profile["roots"]["artifact_ledger"])
         self.assertEqual("legacy", profile["import_roots"]["entries"][0]["role"])
-        self.assertFalse((ledger.ROOT / ".allow/goals/active.toml").exists())
+        for retired in [".allow/goals/active.toml", ".adze/goals/active.toml"]:
+            self.assertFalse((ledger.ROOT / retired).exists(), retired)
         active = [r for r in load(".allow/config.toml")["ledgers"]
                   if "spec-system" in r["lanes"] and r["role"] == "canonical"]
         self.assertEqual(1, len(active))

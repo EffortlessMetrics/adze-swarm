@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use xshell::Shell;
 use xtask::proof;
 
+mod api_facade;
 mod api_snapshot;
 mod badges;
 mod baseline;
@@ -431,12 +432,6 @@ enum Commands {
         #[arg(long, default_value = "blocking")]
         mode: String,
     },
-    /// Validate .adze/goals/active.toml: fields present, IDs unique, references valid.
-    CheckActiveGoal {
-        /// Operating mode: advisory (warnings only) | blocking (fail on errors).
-        #[arg(long, default_value = "blocking")]
-        mode: String,
-    },
     /// Validate .allow current-v2 bootstrap parity with legacy doc-artifacts (#916).
     CheckSpecSystem {
         /// Operating mode: advisory (warnings only) | blocking (fail on errors).
@@ -492,6 +487,10 @@ enum Commands {
         /// Diff mode: fail on unintentional public-API change.
         #[arg(long)]
         check: bool,
+        /// Check that policy/api-facade.toml classifies every item in the
+        /// checked-in baselines. Needs no nightly compiler.
+        #[arg(long, conflicts_with_all = ["profile", "output", "all_profiles", "check"])]
+        classification: bool,
     },
     /// Compute the CI plan for the current PR (LEM + lane selection).
     ///
@@ -1010,9 +1009,6 @@ fn run_cli() -> Result<()> {
         Commands::CheckDocArtifacts { mode } => {
             policy::doc_artifacts::run(&mode)?;
         }
-        Commands::CheckActiveGoal { mode } => {
-            policy::active_goal::run(&mode)?;
-        }
         Commands::CheckSpecSystem { mode } => {
             policy::spec_system::run(&mode)?;
         }
@@ -1124,9 +1120,12 @@ fn run_cli() -> Result<()> {
             all_profiles,
             output,
             check,
+            classification,
         } => {
             let root = policy::workspace_root()?;
-            if all_profiles {
+            if classification {
+                api_facade::check(&root)?;
+            } else if all_profiles {
                 api_snapshot::check_all(&root)?;
             } else {
                 api_snapshot::run(

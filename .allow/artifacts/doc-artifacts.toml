@@ -1,6 +1,6 @@
 # Imported from policy/doc-artifacts.toml for current-v2 bootstrap (#916).
 # Artifact identities are preserved exactly; the legacy ledger remains the
-# enforced registry until #920 retires it after parity (#919).
+# enforced registry until #919 moves its retained structural contract.
 schema_version = "1.0"
 policy = "doc-artifacts"
 owner = "docs/release"
@@ -66,7 +66,6 @@ links_to = [
   "ADZE-ADR-0003",
   "ADZE-ADR-0004",
   "plans/glr-toolkit/productization-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/glr-toolkit-productization.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -89,7 +88,6 @@ links_to = [
   "ADZE-ADR-0004",
   "plans/toolkit-excellence/implementation-plan.md",
   "plans/product-gap-burn-down/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/toolkit-excellence.toml",
   ".adze/goals/product-gap-burn-down.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -108,7 +106,6 @@ links_to = [
   "ADZE-ADR-0001",
   "plans/release-promotion/implementation-plan.md",
   "plans/product-gap-burn-down/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/release-promotion-readiness.toml",
   ".adze/goals/product-gap-burn-down.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -133,7 +130,6 @@ links_to = [
   "plans/user-experience-hardening/implementation-plan.md",
   "plans/adze-adoption-hardening/implementation-plan.md",
   "plans/adze-adoption-hardening/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/user-experience-hardening.toml",
   ".adze/goals/adze-adoption-hardening.toml",
   ".adze/goals/archive/2026-05-30-adze-adoption-hardening.toml",
@@ -155,7 +151,6 @@ links_to = [
   "ADZE-ADR-0001",
   "plans/external-scanner-recovery/implementation-plan.md",
   "plans/external-scanner-recovery/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/external-scanner-recovery-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
@@ -176,7 +171,6 @@ links_to = [
   "ADZE-ADR-0001",
   "plans/query-tooling-expansion/implementation-plan.md",
   "plans/query-tooling-expansion/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/query-tooling-expansion.toml",
   ".adze/goals/archive/2026-05-20-query-tooling-expansion.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -196,7 +190,6 @@ links_to = [
   "ADZE-ADR-0001",
   "plans/parser-recovery-real-grammar/implementation-plan.md",
   "plans/parser-recovery-real-grammar/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/parser-recovery-real-grammar.toml",
   ".adze/goals/archive/2026-05-20-parser-recovery-real-grammar.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -216,7 +209,6 @@ links_to = [
   "plans/product-proof-result-readiness/implementation-plan.md",
   "plans/product-proof-result-readiness/closeout.md",
   ".adze/goals/archive/2026-05-21-product-proof-result-readiness.toml",
-  ".adze/goals/active.toml",
   ".adze/goals/product-proof-result-readiness.toml",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
@@ -232,7 +224,6 @@ source_of_truth_for = ["Product Proof required-gate burn-in rationale", "stable 
 links_to = [
   "ADZE-SPEC-0011",
   "plans/product-proof-required-gate/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/product-proof-required-gate-burn-in.toml",
   "docs/ci/branch-protection.md",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
@@ -252,7 +243,6 @@ links_to = [
   "ADZE-ADR-0001",
   "plans/parser-runtime-maintainability/implementation-plan.md",
   "plans/parser-runtime-maintainability/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/parser-runtime-maintainability-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -272,7 +262,6 @@ links_to = [
   "ADZE-ADR-0001",
   "ADZE-ADR-0004",
   "plans/cli-parse-surface/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-parse-surface-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -292,7 +281,6 @@ links_to = [
   "ADZE-ADR-0004",
   "plans/cli-static-sexp/implementation-plan.md",
   "plans/cli-static-sexp/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-static-sexp-output.toml",
   ".adze/goals/archive/2026-05-21-cli-static-sexp-output.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -313,7 +301,6 @@ links_to = [
   "ADZE-ADR-0004",
   "plans/cli-static-json-dot/implementation-plan.md",
   "plans/cli-static-json-dot/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-static-json-dot-output.toml",
   ".adze/goals/archive/2026-05-21-cli-static-json-dot-output.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -334,7 +321,6 @@ links_to = [
   "ADZE-ADR-0004",
   "plans/cli-dynamic-parse/implementation-plan.md",
   "plans/cli-dynamic-parse/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-dynamic-parse-boundary.toml",
   ".adze/goals/archive/2026-05-21-cli-dynamic-parse-boundary.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -352,7 +338,6 @@ links_to = [
   "ADZE-SPEC-0011",
   "ADZE-ADR-0001",
   "plans/release-candidate-bundle/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/release-candidate-bundle.toml",
   "docs/reference/adze-swarm-operating-model.md",
   "docs/reference/PUBLISH_CHECKLIST.md",
@@ -712,7 +697,7 @@ status = "complete"
 owner = "runtime/product"
 milestone = "post-0.9"
 source_of_truth_for = ["GLR toolkit productization implementation sequence"]
-links_to = ["ADZE-PROP-0003", ".adze/goals/active.toml", ".adze/goals/glr-toolkit-productization.toml", "docs/status/SUPPORT_TIERS.md"]
+links_to = ["ADZE-PROP-0003", ".adze/goals/glr-toolkit-productization.toml", "docs/status/SUPPORT_TIERS.md"]
 
 [[artifact]]
 id = "plans/toolkit-excellence/implementation-plan.md"
@@ -722,7 +707,7 @@ status = "complete"
 owner = "runtime/product"
 milestone = "post-0.9"
 source_of_truth_for = ["toolkit excellence and adoption implementation sequence"]
-links_to = ["ADZE-PROP-0004", ".adze/goals/active.toml", ".adze/goals/toolkit-excellence.toml", "docs/status/SUPPORT_TIERS.md"]
+links_to = ["ADZE-PROP-0004", ".adze/goals/toolkit-excellence.toml", "docs/status/SUPPORT_TIERS.md"]
 
 [[artifact]]
 id = "plans/release-promotion/implementation-plan.md"
@@ -732,7 +717,7 @@ status = "complete"
 owner = "release/product"
 milestone = "next public promotion"
 source_of_truth_for = ["release promotion readiness implementation sequence"]
-links_to = ["ADZE-PROP-0005", ".adze/goals/active.toml", ".adze/goals/release-promotion-readiness.toml", "docs/status/SUPPORT_TIERS.md"]
+links_to = ["ADZE-PROP-0005", ".adze/goals/release-promotion-readiness.toml", "docs/status/SUPPORT_TIERS.md"]
 
 [[artifact]]
 id = "plans/product-gap-burn-down/implementation-plan.md"
@@ -746,7 +731,6 @@ links_to = [
   "ADZE-PROP-0003",
   "ADZE-PROP-0004",
   "ADZE-PROP-0005",
-  ".adze/goals/active.toml",
   ".adze/goals/product-gap-burn-down.toml",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
   "docs/status/SUPPORT_TIERS.md",
@@ -762,7 +746,6 @@ milestone = "post-0.9"
 source_of_truth_for = ["user experience hardening implementation sequence"]
 links_to = [
   "ADZE-PROP-0006",
-  ".adze/goals/active.toml",
   ".adze/goals/user-experience-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -793,7 +776,6 @@ milestone = "post-0.9"
 source_of_truth_for = ["external scanner recovery hardening implementation sequence"]
 links_to = [
   "ADZE-PROP-0007",
-  ".adze/goals/active.toml",
   ".adze/goals/external-scanner-recovery-hardening.toml",
   "plans/external-scanner-recovery/closeout.md",
   "docs/status/SUPPORT_TIERS.md",
@@ -827,7 +809,6 @@ milestone = "post-0.9"
 source_of_truth_for = ["query and tooling expansion implementation sequence"]
 links_to = [
   "ADZE-PROP-0008",
-  ".adze/goals/active.toml",
   ".adze/goals/query-tooling-expansion.toml",
   "plans/query-tooling-expansion/closeout.md",
   "docs/status/SUPPORT_TIERS.md",
@@ -859,7 +840,6 @@ milestone = "post-0.9"
 source_of_truth_for = ["parser recovery real-grammar implementation sequence"]
 links_to = [
   "ADZE-PROP-0009",
-  ".adze/goals/active.toml",
   ".adze/goals/parser-recovery-real-grammar.toml",
   ".adze/goals/archive/2026-05-20-parser-recovery-real-grammar.toml",
   "plans/parser-recovery-real-grammar/closeout.md",
@@ -896,7 +876,6 @@ links_to = [
   "ADZE-PROP-0010",
   "ADZE-SPEC-0011",
   "plans/product-proof-result-readiness/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/product-proof-result-readiness.toml",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
@@ -913,7 +892,6 @@ links_to = [
   "ADZE-PROP-0010",
   "plans/product-proof-result-readiness/implementation-plan.md",
   ".adze/goals/product-proof-result-readiness.toml",
-  ".adze/goals/active.toml",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
 
@@ -928,7 +906,6 @@ source_of_truth_for = ["Product Proof required-gate burn-in implementation seque
 links_to = [
   "ADZE-PROP-0011",
   "ADZE-SPEC-0011",
-  ".adze/goals/active.toml",
   ".adze/goals/product-proof-required-gate-burn-in.toml",
   "docs/ci/branch-protection.md",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
@@ -945,7 +922,6 @@ source_of_truth_for = ["CI lane policy hygiene implementation sequence"]
 links_to = [
   "ADZE-PROP-0001",
   "ADZE-SPEC-0002",
-  ".adze/goals/active.toml",
   ".adze/goals/ci-lane-policy-hygiene.toml",
   ".github/CI_LANES.md",
   "docs/ci/runner-classes.md",
@@ -965,7 +941,6 @@ links_to = [
   "ADZE-SPEC-0011",
   "ADZE-SPEC-0012",
   "plans/parser-runtime-maintainability/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/parser-runtime-maintainability-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -984,7 +959,6 @@ links_to = [
   "ADZE-ADR-0001",
   "docs/NO_PANIC_POLICY.md",
   "policy/no-panic-allowlist.toml",
-  ".adze/goals/active.toml",
   ".adze/goals/visualization-no-panic-burn-down.toml",
 ]
 
@@ -1002,7 +976,6 @@ links_to = [
   "ADZE-SPEC-0012",
   "plans/parser-runtime-maintainability/implementation-plan.md",
   "plans/parser-runtime-maintainability/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/parser-runtime-maintainability-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1021,7 +994,6 @@ links_to = [
   "ADZE-SPEC-0012",
   "plans/parser-runtime-maintainability/implementation-plan.md",
   "plans/parser-runtime-maintainability/supported-surface-audit.md",
-  ".adze/goals/active.toml",
   ".adze/goals/parser-runtime-maintainability-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1039,7 +1011,6 @@ links_to = [
   "ADZE-SPEC-0008",
   "ADZE-SPEC-0011",
   "ADZE-SPEC-0012",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-parse-surface-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1056,7 +1027,6 @@ links_to = [
   "ADZE-PROP-0013",
   "plans/cli-parse-surface/implementation-plan.md",
   ".adze/goals/cli-parse-surface-hardening.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1072,7 +1042,6 @@ links_to = [
   "ADZE-PROP-0014",
   "ADZE-SPEC-0008",
   "ADZE-SPEC-0011",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-static-sexp-output.toml",
   ".adze/goals/archive/2026-05-21-cli-static-sexp-output.toml",
   "plans/cli-static-sexp/closeout.md",
@@ -1091,7 +1060,6 @@ links_to = [
   "ADZE-PROP-0014",
   "plans/cli-static-sexp/implementation-plan.md",
   ".adze/goals/cli-static-sexp-output.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1107,7 +1075,6 @@ links_to = [
   "ADZE-PROP-0015",
   "ADZE-SPEC-0008",
   "ADZE-SPEC-0011",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-static-json-dot-output.toml",
   ".adze/goals/archive/2026-05-21-cli-static-json-dot-output.toml",
   "plans/cli-static-json-dot/closeout.md",
@@ -1126,7 +1093,6 @@ links_to = [
   "ADZE-PROP-0015",
   "plans/cli-static-json-dot/implementation-plan.md",
   ".adze/goals/cli-static-json-dot-output.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1143,7 +1109,6 @@ links_to = [
   "ADZE-SPEC-0008",
   "ADZE-SPEC-0011",
   "plans/cli-dynamic-parse/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/cli-dynamic-parse-boundary.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1160,7 +1125,6 @@ links_to = [
   "ADZE-PROP-0016",
   "plans/cli-dynamic-parse/implementation-plan.md",
   ".adze/goals/cli-dynamic-parse-boundary.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1176,7 +1140,6 @@ links_to = [
   "ADZE-PROP-0017",
   "ADZE-SPEC-0011",
   "ADZE-ADR-0001",
-  ".adze/goals/active.toml",
   ".adze/goals/release-candidate-bundle.toml",
   "docs/reference/adze-swarm-operating-model.md",
   "docs/reference/PUBLISH_CHECKLIST.md",
@@ -1195,7 +1158,6 @@ links_to = [
   "ADZE-SPEC-0011",
   "ADZE-ADR-0001",
   "plans/release-candidate-bundle/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/release-candidate-bundle.toml",
   "docs/reference/PUBLISH_CHECKLIST.md",
 ]
@@ -1214,7 +1176,6 @@ links_to = [
   "ADZE-ADR-0001",
   "plans/release-candidate-bundle/implementation-plan.md",
   "plans/release-candidate-bundle/current-candidate-snapshot.md",
-  ".adze/goals/active.toml",
   ".adze/goals/release-candidate-bundle.toml",
   "docs/reference/RELEASE_CANDIDATE_BUNDLE.md",
   "docs/reference/PUBLISH_CHECKLIST.md",
@@ -1235,7 +1196,6 @@ links_to = [
   "plans/release-candidate-bundle/implementation-plan.md",
   "plans/release-candidate-bundle/current-candidate-snapshot.md",
   "plans/release-candidate-bundle/non-publish-preflight-receipts.md",
-  ".adze/goals/active.toml",
   ".adze/goals/release-candidate-bundle.toml",
   "docs/reference/RELEASE_CANDIDATE_BUNDLE.md",
   "docs/reference/PUBLISH_CHECKLIST.md",
@@ -1255,7 +1215,6 @@ links_to = [
   "ADZE-SPEC-0011",
   "ADZE-ADR-0001",
   "plans/incremental-document-lifecycle/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/incremental-document-lifecycle.toml",
   ".adze/goals/archive/2026-05-22-incremental-document-lifecycle.toml",
   "docs/status/SUPPORT_TIERS.md",
@@ -1274,7 +1233,6 @@ links_to = [
   "ADZE-SPEC-0009",
   "plans/incremental-document-lifecycle/implementation-plan.md",
   ".adze/goals/incremental-document-lifecycle.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1286,7 +1244,7 @@ status = "complete"
 owner = "droid-factory"
 milestone = "post-0.9"
 source_of_truth_for = ["GLR toolkit productization agent work queue"]
-links_to = ["ADZE-PROP-0003", "plans/glr-toolkit/productization-plan.md", ".adze/goals/active.toml"]
+links_to = ["ADZE-PROP-0003", "plans/glr-toolkit/productization-plan.md"]
 
 [[artifact]]
 id = ".adze/goals/toolkit-excellence.toml"
@@ -1296,7 +1254,7 @@ status = "complete"
 owner = "droid-factory"
 milestone = "post-0.9"
 source_of_truth_for = ["toolkit excellence and adoption agent work queue"]
-links_to = ["ADZE-PROP-0004", "plans/toolkit-excellence/implementation-plan.md", ".adze/goals/active.toml"]
+links_to = ["ADZE-PROP-0004", "plans/toolkit-excellence/implementation-plan.md"]
 
 [[artifact]]
 id = ".adze/goals/release-promotion-readiness.toml"
@@ -1306,7 +1264,7 @@ status = "complete"
 owner = "droid-factory"
 milestone = "next public promotion"
 source_of_truth_for = ["release promotion readiness agent work queue"]
-links_to = ["ADZE-PROP-0005", "plans/release-promotion/implementation-plan.md", ".adze/goals/active.toml"]
+links_to = ["ADZE-PROP-0005", "plans/release-promotion/implementation-plan.md"]
 
 [[artifact]]
 id = ".adze/goals/product-gap-burn-down.toml"
@@ -1321,7 +1279,6 @@ links_to = [
   "ADZE-PROP-0004",
   "ADZE-PROP-0005",
   "plans/product-gap-burn-down/implementation-plan.md",
-  ".adze/goals/active.toml",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
 
@@ -1337,7 +1294,6 @@ links_to = [
   "ADZE-PROP-0006",
   "plans/user-experience-hardening/implementation-plan.md",
   "plans/user-experience-hardening/closeout.md",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1354,7 +1310,6 @@ links_to = [
   "plans/external-scanner-recovery/implementation-plan.md",
   "plans/external-scanner-recovery/closeout.md",
   ".adze/goals/archive/2026-05-20-external-scanner-recovery-hardening.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
@@ -1372,7 +1327,6 @@ links_to = [
   "plans/query-tooling-expansion/implementation-plan.md",
   "plans/query-tooling-expansion/closeout.md",
   ".adze/goals/archive/2026-05-20-query-tooling-expansion.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1389,7 +1343,6 @@ links_to = [
   "plans/parser-recovery-real-grammar/implementation-plan.md",
   "plans/parser-recovery-real-grammar/closeout.md",
   ".adze/goals/archive/2026-05-20-parser-recovery-real-grammar.toml",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
@@ -1407,7 +1360,6 @@ links_to = [
   "plans/product-proof-result-readiness/implementation-plan.md",
   "plans/product-proof-result-readiness/closeout.md",
   ".adze/goals/archive/2026-05-21-product-proof-result-readiness.toml",
-  ".adze/goals/active.toml",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
 
@@ -1436,7 +1388,6 @@ source_of_truth_for = ["Product Proof required-gate burn-in agent work queue"]
 links_to = [
   "ADZE-PROP-0011",
   "plans/product-proof-required-gate/implementation-plan.md",
-  ".adze/goals/active.toml",
   "docs/ci/branch-protection.md",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]
@@ -1453,7 +1404,6 @@ links_to = [
   "ADZE-PROP-0001",
   "ADZE-SPEC-0002",
   "plans/ci-lane-policy-hygiene/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".github/CI_LANES.md",
   "policy/ci-lane-whitelist.toml",
 ]
@@ -1472,7 +1422,6 @@ links_to = [
   "ADZE-SPEC-0012",
   "plans/parser-runtime-maintainability/implementation-plan.md",
   "plans/parser-runtime-maintainability/closeout.md",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1491,7 +1440,6 @@ links_to = [
   "docs/NO_PANIC_POLICY.md",
   "policy/no-panic-allowlist.toml",
   "plans/visualization-no-panic/implementation-plan.md",
-  ".adze/goals/active.toml",
 ]
 
 [[artifact]]
@@ -1506,7 +1454,6 @@ links_to = [
   "ADZE-PROP-0006",
   "ADZE-SPEC-0012",
   "ADZE-ADR-0001",
-  ".adze/goals/active.toml",
   ".adze/goals/first-use-starter-workspace-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1524,7 +1471,6 @@ links_to = [
   "ADZE-SPEC-0012",
   "ADZE-ADR-0001",
   "plans/first-use-starter-workspace/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/archive/2026-07-19-first-use-starter-workspace-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1555,7 +1501,6 @@ links_to = [
   "ADZE-PROP-0013",
   "plans/cli-parse-surface/implementation-plan.md",
   "plans/cli-parse-surface/closeout.md",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1585,7 +1530,6 @@ links_to = [
   "ADZE-PROP-0014",
   "plans/cli-static-sexp/implementation-plan.md",
   "plans/cli-static-sexp/closeout.md",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1615,7 +1559,6 @@ links_to = [
   "ADZE-PROP-0015",
   "plans/cli-static-json-dot/implementation-plan.md",
   "plans/cli-static-json-dot/closeout.md",
-  ".adze/goals/active.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
 
@@ -1645,7 +1588,6 @@ links_to = [
   "ADZE-PROP-0016",
   "plans/cli-dynamic-parse/implementation-plan.md",
   "plans/cli-dynamic-parse/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/archive/2026-05-21-cli-dynamic-parse-boundary.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1663,7 +1605,6 @@ links_to = [
   "ADZE-SPEC-0011",
   "ADZE-ADR-0001",
   "plans/release-candidate-bundle/implementation-plan.md",
-  ".adze/goals/active.toml",
   "docs/reference/adze-swarm-operating-model.md",
   "docs/reference/PUBLISH_CHECKLIST.md",
 ]
@@ -1681,7 +1622,6 @@ links_to = [
   "ADZE-SPEC-0009",
   "plans/incremental-document-lifecycle/implementation-plan.md",
   "plans/incremental-document-lifecycle/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/archive/2026-05-22-incremental-document-lifecycle.toml",
   "docs/status/SUPPORT_TIERS.md",
 ]
@@ -1799,7 +1739,6 @@ links_to = [
   "docs/reference/CODEX_CI_EFFICIENCY_COMPATIBILITY.md",
   "docs/reference/adze-swarm-operating-model.md",
   "docs/status/ADZE_SWARM_FORGE_AUDIT.md",
-  ".adze/goals/active.toml",
   ".adze/goals/release-candidate-bundle.toml",
   "plans/release-candidate-bundle/closeout.md",
   "plans/adze-adoption-hardening/closeout.md",
@@ -1824,7 +1763,6 @@ links_to = [
   "ADZE-ADR-0001",
   "ADZE-ADR-0003",
   "ADZE-ADR-0004",
-  ".adze/goals/active.toml",
   ".adze/goals/adze-adoption-hardening.toml",
   ".adze/goals/archive/2026-05-30-adze-adoption-hardening.toml",
   "plans/adze-adoption-hardening/closeout.md",
@@ -1863,7 +1801,6 @@ links_to = [
   "ADZE-PROP-0017",
   "plans/adze-adoption-hardening/implementation-plan.md",
   "plans/adze-adoption-hardening/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/archive/2026-05-30-adze-adoption-hardening.toml",
   "docs/status/SUPPORT_TIERS.md",
   "docs/status/ADZE_SWARM_FORGE_AUDIT.md",
@@ -1895,7 +1832,6 @@ links_to = [
   "ADZE-PROP-0008",
   "ADZE-SPEC-0013",
   "ADZE-ADR-0001",
-  ".adze/goals/active.toml",
   ".adze/goals/query-upstream-differential.toml",
   ".adze/goals/archive/2026-05-31-query-upstream-differential.toml",
   "plans/query-upstream-differential/closeout.md",
@@ -1913,7 +1849,6 @@ milestone = "post-0.9"
 source_of_truth_for = ["upstream Tree-sitter query differential closeout receipts and claim boundaries"]
 links_to = [
   "plans/query-upstream-differential/implementation-plan.md",
-  ".adze/goals/active.toml",
   ".adze/goals/query-upstream-differential.toml",
   ".adze/goals/archive/2026-05-31-query-upstream-differential.toml",
   "docs/reference/query-compatibility.md",
@@ -1934,7 +1869,6 @@ links_to = [
   "ADZE-ADR-0001",
   "plans/query-upstream-differential/implementation-plan.md",
   "plans/query-upstream-differential/closeout.md",
-  ".adze/goals/active.toml",
   ".adze/goals/archive/2026-05-31-query-upstream-differential.toml",
   "docs/reference/query-compatibility.md",
   "docs/status/SUPPORT_TIERS.md",
@@ -1958,14 +1892,13 @@ links_to = [
 id = ".adze/goals/adze-0.10-core-product-completion.toml"
 kind = "goal"
 path = ".adze/goals/adze-0.10-core-product-completion.toml"
-status = "active"
+status = "superseded"
 owner = "release/product"
 milestone = "0.10.0"
 source_of_truth_for = ["0.10.0 core product completion agent work queue", "Gate A/B/C execution queue"]
 links_to = [
   "ADZE-SPEC-0011",
   "ADZE-ADR-0001",
-  ".adze/goals/active.toml",
   "docs/status/NOW_NEXT_LATER.md",
   "docs/status/PRODUCT_OBJECTIVE_AUDIT.md",
 ]

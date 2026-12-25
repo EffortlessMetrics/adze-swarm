@@ -5,7 +5,6 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-pub mod active_goal;
 pub mod ci_lane_whitelist;
 pub mod doc_artifacts;
 pub mod file_policy;

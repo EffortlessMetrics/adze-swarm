@@ -23,7 +23,8 @@ Other artifacts own:
 - why the work exists: `../docs/proposals/`;
 - behavior contracts: `../docs/specs/`;
 - durable decisions: `../docs/adr/`;
-- current machine-readable execution state: `../.adze/goals/active.toml`;
+- live coordination and current work selection: GitHub issues and PRs;
+- PR-local scope and seam ownership: `../.allow/spec-system/slices/`;
 - public claim proof: `../docs/status/SUPPORT_TIERS.md`;
 - exception receipts: `../policy/*.toml`.
 
@@ -72,7 +73,7 @@ Created:
 Linked proposal:
 Linked specs:
 Linked ADRs:
-Active goal:
+Owning issue:
 Support-tier impact:
 Policy impact:
 ```

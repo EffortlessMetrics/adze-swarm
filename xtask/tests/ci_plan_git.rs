@@ -214,7 +214,7 @@ fn documentation_paths_require_exact_names_and_extensions() {
         ("docs/guide.txt", "docs"),
         ("book/guide.html", "docs"),
         ("README.rst", "docs"),
-        (".adze/goals/active.toml", "docs"),
+        (".adze/goals/adze-0.10-core-product-completion.toml", "docs"),
         ("README_old.rs", "other"),
         ("CHANGELOG-lint.sh", "other"),
         ("docs/helper.py", "other"),

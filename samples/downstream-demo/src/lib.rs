@@ -458,8 +458,7 @@ mod open_extract_contract_tests {
     //! compiled against only the public `adze` surface. If `Extract` is ever
     //! sealed, this module stops compiling — that is the point.
 
-    use adze::Extract;
-    use adze::pure_parser::{ParsedNode, ParsedNodeBuilder};
+    use adze::{Extract, ParsedNode, ParsedNodeBuilder};
 
     /// A type declared outside `adze`, exactly like a downstream user's type.
     struct DownstreamLeaf;

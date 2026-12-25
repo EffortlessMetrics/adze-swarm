@@ -1,0 +1,32 @@
+schema_version = "2.0"
+id = "adze.slice.898.diagnostic-related-nodes.v1"
+generation = 1
+source_issue = "issue:898"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "A diagnostic that touches no error node names the smallest covering node that contains an error, and generated documents over small exhaustive inputs keep outcome, range, schema and ts-compat facts consistent."
+non_goals = ["No change to diagnostic spans, wording, recovery policy, query matching or the trailing-delimiter presentation."]
+return_conditions = ["Recheck the exhaustive corpus in both engine profiles when diagnostic production, node flags or related-node selection changes."]
+owned_seams = [
+    "runtime/src/document/diagnostics/node_matching.rs",
+    "runtime/tests/document_acceptance_invariants.rs",
+]
+shared_seams = ["runtime/src/document.rs"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

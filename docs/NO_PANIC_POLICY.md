@@ -184,6 +184,19 @@ Production prefixes come from published packages marked `production_use` in
 `policy/package-boundary.toml`. The production file count uses paths. It
 excludes `tests/`, `benches/`, `examples/`, `tests.rs`, `*_test.rs` and
 `*_tests.rs`. Files outside the published prefixes stay `out_of_scope`.
+A package nested below a production package, such as `runtime/fuzz`, has its
+own `Cargo.toml`. Its files stay `out_of_scope` unless the ledger marks that
+nested path as a published production package too.
+
+The checker reads the arguments of function-like macros as ordinary Rust
+where they parse that way. It first tries a comma-separated expression list
+(`format!`, `assert_eq!`, `write!`), then statements (`vec![value; len]`,
+`thread_local!`), and otherwise keeps each top-level `,` or `;` segment that
+is an expression (`matches!(value, Pattern if guard)`). A call such as
+`println!("{}", items[0])` therefore counts in the enclosing function. The
+checker skips `quote!`, `quote_spanned!`, `parse_quote!`,
+`parse_quote_spanned!`, `stringify!` and `macro_rules!` bodies, because
+those tokens are not evaluated at the call site.
 
 Within a production file, the checker marks findings as `test_only` when
 `#![cfg(test)]` gates the file or an enclosing item requires `test`. This
@@ -268,7 +281,10 @@ ceiling. It does not prove panic-freedom. Known limits:
   alone does not change scope. This can overcount test code.
 - **Source boundaries.** The checker scans each file independently. It does
   not follow out-of-line module declarations or `include!` calls, expand
-  macros, follow symlinks, or inspect generated code under `target/`. Each
+  macros, follow symlinks, or inspect generated code under `target/`. Macro
+  arguments are read only where they parse as Rust expressions or
+  statements. Arguments in a macro's own grammar, the code a macro expands
+  to and quoted tokens for generated code are not scanned. Each
   source file takes its own path and gates. A `build.rs` under a production
   prefix counts as production by default.
 - **Static only.** Passing this gate is not runtime evidence. Scoped executed
