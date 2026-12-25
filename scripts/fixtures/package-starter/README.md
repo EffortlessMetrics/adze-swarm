@@ -126,7 +126,10 @@ values. For `65536` the CLI must produce a complete syntax document while
 the application reports the `u16` conversion error at bytes `10..15`.
 Check the direct `targets` edges on `Policy` in both documents. Each service
 has its own edge with the same field ID, in source order. The comma and
-whitespace have no field. See the [vector projection contract](../../../docs/reference/generated-field-schema-transport.md).
+whitespace have no field. Check each zero-based child index, including
+trivia. Each field name must match the grammar and keep the same nonzero
+`u16` ID across both documents. The numeric IDs may differ between
+grammars. See the [vector projection contract](../../../docs/reference/generated-field-schema-transport.md).
 
 A second consumer runs the sample's four edit phases in the same target
 directory. First it rejects `backoff`, then it accepts that setting.
