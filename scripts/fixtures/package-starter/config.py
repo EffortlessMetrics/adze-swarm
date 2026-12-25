@@ -40,6 +40,25 @@ def check_document(source, stdout):
             "expected a clean, complete policy document")
     number, name = "_/[0-9]+/", "_/[a-zA-Z_][a-zA-Z0-9_]*/"
 
+    # Revision 5 projects each list element directly onto Policy. IDs are
+    # local to a grammar, but a label and its ID must identify each other.
+    by_label, by_id = {}, {}
+    target_values = []
+
+    def check_edge(parent, edge):
+        child = edge["node"]
+        label, field_id = edge["field_name"], edge["field_id"]
+        if label is not None or field_id is not None:
+            require(isinstance(label, str) and label and type(field_id) is int and field_id > 0
+                    and by_label.setdefault(label, field_id) == field_id
+                    and by_id.setdefault(field_id, label) == label, "inconsistent policy field")
+        if child["kind"] == name or label == "targets":
+            require(parent == "Policy" and label == "targets" and child["kind"] == name,
+                    "expected a direct Policy.targets element")
+            target_values.append(child["text"])
+        if child["kind"] == "," or child["flags"]["extra"]:
+            require(label is None, "expected unfielded policy separator or trivia")
+
     def point(offset):
         prefix = source[:offset]
         return {"row": prefix.count(b"\n"), "column": len(prefix.rsplit(b"\n", 1)[-1])}
@@ -72,6 +91,7 @@ def check_document(source, stdout):
         require(flags["terminal"] is False and flags["extra"] is False, "wrong policy node flags")
         content = []
         for child in children:
+            check_edge(kind, child)
             parts, cursor = visit(child["node"], cursor)
             content.extend(parts)
         require(cursor == end, "children do not cover their parent")
@@ -81,9 +101,11 @@ def check_document(source, stdout):
         return [(kind, content)], end
 
     shape, end = visit(root, 0)
-    targets = [name, ",", name] if b"worker" in source else [name]
+    expected_targets = ["api", "worker"] if b"worker" in source else ["api"]
+    require(target_values == expected_targets, "wrong policy targets or order")
+    targets = [name, ",", name] if len(expected_targets) == 2 else [name]
     fields = ["retries", "=", number, ";", "targets", "=", "[",
-              ("Policy_targets_vec_contents", targets), "]", ";"]
+              *targets, "]", ";"]
     if b"timeout" in source:
         fields.append(("Timeout", ["timeout", "=", number, ";"]))
     require(shape == [("source_file", [("Policy", fields)])] and end == length,

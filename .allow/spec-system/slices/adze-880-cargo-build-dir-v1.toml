@@ -10,12 +10,12 @@ return_conditions = ["Recheck directory isolation and recorded paths when adding
 owned_seams = [
     "xtask/src/local_registry.rs",
     "xtask/src/local_registry_install_lock.rs",
-    "xtask/src/local_registry_starter.rs",
-    "xtask/src/local_registry_starter_tests.rs",
     "xtask/src/local_registry_provenance_tests.rs",
     "xtask/src/local_registry_lock_fixture.rs",
 ]
 shared_seams = [
+    "xtask/src/local_registry_starter.rs",
+    "xtask/src/local_registry_starter_tests.rs",
     "xtask/src/local_release_install.rs",
     "docs/release/candidate-receipt-plan-0.10.0.md",
 ]

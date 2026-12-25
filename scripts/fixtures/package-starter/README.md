@@ -124,6 +124,9 @@ versions and compares the lockfile and Cargo metadata with the offline
 packages. For a valid policy the application must print all three expected
 values. For `65536` the CLI must produce a complete syntax document while
 the application reports the `u16` conversion error at bytes `10..15`.
+Check the direct `targets` edges on `Policy` in both documents. Each service
+has its own edge with the same field ID, in source order. The comma and
+whitespace have no field. See the [vector projection contract](../../../docs/reference/generated-field-schema-transport.md).
 
 A second consumer runs the sample's four edit phases in the same target
 directory. First it rejects `backoff`, then it accepts that setting.
