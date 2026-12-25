@@ -104,6 +104,10 @@ struct DocumentSnapshot {
     language: LanguageMetadata,
     projection: field_projection::ProjectionIndex,
     diagnostics: Vec<ParseDiagnostic>,
+    // A terminal GLR resource refusal has no unexpected token. Preserve
+    // its native reason separately from the public rendered diagnostic.
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    glr_stack_limit: Option<usize>,
     ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
 }
 
@@ -225,6 +229,8 @@ impl AdzeDocument {
                 syntax,
                 language,
                 diagnostics,
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                glr_stack_limit: None,
                 ambiguities,
             }),
             metadata: ParseMetadata::new(error_count),
@@ -234,6 +240,12 @@ impl AdzeDocument {
             document.bind_complete_ir_projection(runtime.grammar);
         }
         document
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    pub(crate) fn with_glr_stack_limit(mut self, limit: usize) -> Self {
+        Arc::make_mut(&mut self.snapshot).glr_stack_limit = Some(limit);
+        self
     }
 
     pub(crate) fn matches_native_language(
@@ -629,6 +641,15 @@ impl AdzeDocument {
     fn typed_ast_language(
         &self,
     ) -> Result<&'static crate::pure_parser::TSLanguage, Vec<crate::errors::ParseError>> {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        if let Some(limit) = self.snapshot.glr_stack_limit
+            && let [diagnostic] = self.snapshot.diagnostics.as_slice()
+        {
+            return Err(vec![crate::errors::ParseError::glr_stack_limit(
+                diagnostic.start_byte,
+                limit,
+            )]);
+        }
         if !self.snapshot.diagnostics.is_empty() {
             return Err(self
                 .snapshot
@@ -1839,11 +1860,28 @@ impl ParseDiagnostic {
             expected: self.expected.clone(),
         }
     }
+
+    // Keep the complete native message in JSON, but print the location
+    // once. Only an exact native rendering at this checkpoint qualifies.
+    // Typed extraction uses the retained driver fact, never this test.
+    fn display_error(&self) -> Option<crate::errors::ParseError> {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
+            let refusal = crate::errors::ParseError::glr_stack_limit(
+                self.start_byte,
+                adze_glr_core::Driver::MAX_ACTIVE_STACKS,
+            );
+            if self.message == refusal.to_string() {
+                return Some(refusal);
+            }
+        }
+        self.native_error()
+    }
 }
 
 impl std::fmt::Display for ParseDiagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(error) = self.native_error() {
+        if let Some(error) = self.display_error() {
             error.write_summary(f)?;
         } else {
             f.write_str(&self.message)?;

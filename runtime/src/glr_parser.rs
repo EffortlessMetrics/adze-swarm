@@ -296,6 +296,10 @@ impl GLRParser {
     }
 
     pub fn new(table: ParseTable, grammar: Grammar) -> Self {
+        #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
+        crate::__private::engine_observation::record(
+            crate::__private::engine_observation::Event::LegacyCreated,
+        );
         let initial_stack = ParseStack::new(StateId(0), 0);
 
         // Compute FIRST/FOLLOW sets for the resolver

@@ -21,7 +21,7 @@ cannot silently select a different engine.
 | Genuinely conflicted | lexer not streaming-routable (`glr` on) | `UnsupportedConflictedTable` | none: explicit capability/init error |
 | Any | `glr` feature off | `DeterministicLr` | `pure_parser` (the profile's sole selected engine; upfront capability decision, never a retry — profile-semantics compatibility is owned by #1072) |
 
-Rules:
+For generated pure-Rust calls with valid language identity
 
 - Exactly one decision is made per invocation, from the table decoded
   in that invocation. No table is decoded twice on the generated path.
@@ -32,7 +32,9 @@ Rules:
   When the language supplies one mode per parser state, streaming
   preparation preserves the internal mode and external scanner mask
   together. Reconstructing the mode numbers from decoded actions can
-  make a parser reject an operator that it lists as expected.
+  make a parser reject an operator that it lists as expected. Raw table
+  preparation can still reconstruct scanner masks. A reconstructed mask
+  alone cannot authorize checked execution without the emitted modes.
 - Streaming failures project the GLR driver's own structured
   `GlrUnexpectedToken` facts (found/expected symbol names, bounded
   spans) through `glr_error_to_parse_errors`. No LR observer reparse
@@ -48,12 +50,37 @@ Rules:
   once and preserves its message/span; obtaining diagnostics never
   runs another engine's extraction or user converters (#1030/#864).
 
+### Native failures and extraction
+
+The macro emits `parse()` through `parse_with_identity`. The build tool
+emits `parse_document()` through `parse_document_with_descriptor_v2_and_identity`.
+Each validates the language before dispatch. A selected engine's failure
+ends the attempt. A diagnostic must never require a second parser.
+
+| Situation | Typed result | Document result |
+| --- | --- | --- |
+| Wrong or missing generated identity | `InvalidLanguageIdentity` at `0..0` | Same hard error before dispatch |
+| Conflicting generated table without compatible streaming configuration | `UnsupportedConflictedTable` at `0..0` | Same hard error before any engine reads input |
+| GLR active stack limit | `GlrStackLimit { limit }` at the refused stack's byte cursor | `Failed`, one zero-width diagnostic, no found token or expected tokens. Both retained extraction paths report the same reason. |
+| Generated typed depth exceeded after a complete parse | `RecursionLimit` | `Complete` syntax stays available. The typed projection refuses at the same depth. |
+
+For a configuration error, check that the language and mode table came
+from the same build. A capacity refusal can occur on valid input. In the
+twelve-operand example the LR-only profile accepts a right-nested expression.
+Streaming GLR refuses at byte 15 without running a converter.
+`Driver::active_stack_limit_failure()` returns the checkpoint and bound
+until the next parse starts on that driver. The raw driver keeps its
+existing `GlrError` variants.
+
 ## Entry-point inventory
 
 | Entry point | Owner/status | Notes |
 | --- | --- | --- |
-| `__private::parse` (generated `grammar::parse`) | canonical production | Pure-rust profile: shared dispatch above. Non-pure profile: tree-sitter C runtime, separate ABI surface. |
-| `__private::parse_document` (generated `grammar::parse_document`) | canonical production | Same dispatch; projects the selected tree/diagnostics into `AdzeDocument`. No mandatory full-document allocation on the typed fast path. |
+| `grammar::parse` | canonical production | Checked typed entry. The fast path can construct the value without allocating a document. |
+| `grammar::parse_document` | canonical production | Checked descriptor and start identity. Projects the selected tree and diagnostics into `AdzeDocument`. |
+| Raw `__private::parse` and `__private::parse_document` | compatibility adapters | Older callers can supply a raw language without the checked start identity. |
+| `ts_compat::Parser::parse` | compatibility adapter | A native language uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
+| `adze_python::parse` and raw parser consumers in `golden-tests` | advisory LR callers | Python's handwritten entry returns a raw node and separately checks newline boundaries. Use `adze_python::grammar` for generated typed and document tests. |
 | `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
 | `adze_glr_core::Driver` (`parse_streaming`) | canonical GLR engine | The one streaming GLR engine for conflicted tables. |
 | `glr_streaming_runtime` | canonical adapter | Lex-mode preparation, forest materialization, native error projection for the streaming driver. |
@@ -127,7 +154,37 @@ cycles, cleanup/reuse, and typed/document hard refusal. These controls are
 correctness prerequisites for any later #869 measurements; a refused parse
 must not be used as a successful parsing benchmark.
 
+## Migration and rollback
+
+Each row has its own rollback boundary. Preserve the named counterexample
+when reverting a change and reopen the corresponding acceptance item.
+
+| Change | Compatibility and rollback |
+| --- | --- |
+| #1136 centralized selection | Keep the decoded table authoritative. A revert reopens #896 and requires both generated entry points to be checked for duplicate engines. |
+| #1204 and #1237 retired older routes | #1204 records earlier deletions. Restore the experimental unified adapter separately from its caller migrations in #1205. Do not restore selection by hint. |
+| #1236 made generated start identity explicit | Keep raw language helpers available to older generated code. Reverting the checked path reopens the renamed and sparse start cases. |
+| #1257 bounded LR work | Restore the LR loop and diagnostic contract together. Keep the progress and deep-node tests. |
+| #1495 projected one native failure per frontier | Preserve physical EOF, token spans and expected sets. Reverting reopens the duplicate frontier failure under #1030. |
+| #1548 and #1640 preserved selected fields and emitted modes | Review vector and enum identity separately from mode preservation. Recheck optional carriers, repeated fields and operators after either revert. |
+| #896 and #1030 added scoped execution tests and native refusal facts | Keep the driver query, runtime reason, document projection and native API snapshot consistent. Reverting restores false token reports for resource and configuration failures. |
+| Remaining #897 migrations | First preserve the raw-node Python caller's newline checks and the compatibility adapter's document facts. Migrate each caller separately before retiring its implementation. Keep the synthetic no-lexer route explicit while its callers remain. |
+
 ## Proof
+
+The opt-in `runtime-e2e` observer records the decision and physical LR,
+streaming or legacy entry on the current thread. Nested observations
+have separate scopes. An extra attempt is a second event. The tests
+cover concurrent calls, reversed conflict hints, both conflict classes,
+success after failure and the absence of engine calls during extraction
+from a retained document. They do not rely on the process-wide last route.
+
+```bash
+cargo test --locked -p adze --no-default-features --features pure-rust,runtime-e2e --test generated_engine_execution
+cargo test --locked -p adze --no-default-features --features pure-rust,glr,runtime-e2e,serialization --test generated_engine_execution --test generated_streaming_depth --test reliability_streaming_glr
+cargo test --locked -p adze-glr-core --test parser_driver_tests
+```
+
 
 The `generated_streaming_modes` cases use the advisory Python grammar to
 exercise a genuinely conflicted generated parser with external token

@@ -169,6 +169,9 @@ pub struct Driver<'t> {
     /// End of the last token-stream token, for EOF failure positions
     /// when the forest carries no source text.
     last_token_end: usize,
+    // Kept per invocation so the public GlrError::Parse(String) contract
+    // can remain intact without making downstream adapters parse prose.
+    stack_limit_byte: Option<usize>,
     /// Telemetry instance for performance monitoring
     #[cfg(feature = "glr_telemetry")]
     telemetry: Option<&'t Telemetry>,
@@ -296,7 +299,7 @@ impl<'t> Driver<'t> {
     /// Bound a scanner that repeatedly emits a marker without advancing.
     const MAX_ZERO_WIDTH_SHIFTS_PER_POS: usize = 1024;
     /// Hard cap on the number of active stacks to prevent exponential GLR blow-ups.
-    const MAX_ACTIVE_STACKS: usize = 1024;
+    pub const MAX_ACTIVE_STACKS: usize = 1024;
 
     /// Create a new driver with the given parse tables
     pub fn new(tables: &'t ParseTable) -> Self {
@@ -318,9 +321,22 @@ impl<'t> Driver<'t> {
         Self {
             tables,
             last_token_end: 0,
+            stack_limit_byte: None,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
         }
+    }
+
+    /// Return `(byte_checkpoint, limit)` when the last parse refused an
+    /// additional active stack. The checkpoint is the candidate stack's
+    /// input cursor. It does not identify an offending input token.
+    ///
+    /// Every streaming or token parse clears this fact before it starts.
+    /// The returned error remains [`GlrError::Parse`] for existing callers.
+    #[must_use]
+    pub fn active_stack_limit_failure(&self) -> Option<(usize, usize)> {
+        self.stack_limit_byte
+            .map(|byte| (byte, Self::MAX_ACTIVE_STACKS))
     }
 
     /// Terminals with a real action on at least one of the given stack
@@ -450,6 +466,8 @@ impl<'t> Driver<'t> {
     where
         L: FnMut(&str, usize, crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
     {
+        self.stack_limit_byte = None;
+        self.last_token_end = 0;
         let branch_capable = external_scanner
             .as_ref()
             .map(|s| s.snapshot().is_some())
@@ -802,6 +820,7 @@ impl<'t> Driver<'t> {
                 }
                 // Commit the new frontier
                 if new_stacks.len() > Self::MAX_ACTIVE_STACKS {
+                    self.stack_limit_byte = Some(pos);
                     return Err(GlrError::Parse(format!(
                         "parse aborted: active stack limit ({}) exceeded while processing byte {}",
                         Self::MAX_ACTIVE_STACKS,
@@ -856,18 +875,24 @@ impl<'t> Driver<'t> {
     }
 
     fn push_limited_stack(
-        &self,
+        &mut self,
         stacks: &mut Vec<ParseStack>,
         stack: ParseStack,
         context: &str,
     ) -> Result<(), GlrError> {
-        Self::check_stack_capacity(stacks.len(), context)?;
+        self.check_stack_capacity(stacks.len(), stack.pos, context)?;
         stacks.push(stack);
         Ok(())
     }
 
-    fn check_stack_capacity(active: usize, context: &str) -> Result<(), GlrError> {
+    fn check_stack_capacity(
+        &mut self,
+        active: usize,
+        checkpoint: usize,
+        context: &str,
+    ) -> Result<(), GlrError> {
         if active >= Self::MAX_ACTIVE_STACKS {
+            self.stack_limit_byte = Some(checkpoint);
             return Err(GlrError::Parse(format!(
                 "parse aborted: active stack limit ({}) exceeded while {}",
                 Self::MAX_ACTIVE_STACKS,
@@ -891,6 +916,7 @@ impl<'t> Driver<'t> {
             ),
         >,
     {
+        self.stack_limit_byte = None;
         self.last_token_end = 0;
         // Initialize state with grammar from parse table
         // Use initial_state from ParseTable (default 0, Tree-sitter uses 1)
@@ -1021,6 +1047,7 @@ impl<'t> Driver<'t> {
                 })));
             } else {
                 if new_stacks.len() > Self::MAX_ACTIVE_STACKS {
+                    self.stack_limit_byte = Some(start as usize);
                     return Err(GlrError::Parse(format!(
                         "parse aborted: active stack limit ({}) exceeded at byte {}",
                         Self::MAX_ACTIVE_STACKS,
@@ -1319,7 +1346,7 @@ impl<'t> Driver<'t> {
     /// viable, retain the unreduced stack for the shift path and fork reduced stacks for
     /// the reduce path so shift/reduce ambiguity survives through EOF materialization.
     fn prepare_token_action_stacks(
-        &self,
+        &mut self,
         state: &mut GlrState,
         stacks: Vec<ParseStack>,
         lookahead: SymbolId,
@@ -1370,8 +1397,9 @@ impl<'t> Driver<'t> {
             path.observe(&stk, lookahead)?;
             let mut any_reduction_applied = false;
             for rid in reduce_rules {
-                Self::check_stack_capacity(
+                self.check_stack_capacity(
                     worklist.len() + saturated.len() + preserved.len(),
+                    stk.pos,
                     "expanding reduction branches",
                 )?;
                 let reduced = self.reduce_once(state, stk.clone(), rid)?;
@@ -1400,7 +1428,7 @@ impl<'t> Driver<'t> {
     /// When multiple reduce actions are available (reduce/reduce), fork into one stack
     /// per reduction so ambiguity survives through EOF materialization.
     fn reduce_closure_stacks(
-        &self,
+        &mut self,
         st: &mut GlrState,
         stacks: Vec<ParseStack>,
         lookahead: SymbolId,
@@ -1427,8 +1455,9 @@ impl<'t> Driver<'t> {
                 path.observe(&stk, lookahead)?;
                 progressed = true;
                 for rid in reduce_rules {
-                    Self::check_stack_capacity(
+                    self.check_stack_capacity(
                         pending.len() + next.len(),
+                        stk.pos,
                         "expanding reduction branches",
                     )?;
                     next.push((self.reduce_once(st, stk.clone(), rid)?, path.clone()));
@@ -1449,7 +1478,7 @@ impl<'t> Driver<'t> {
     /// lookahead for several reductions before any state can shift it.
     /// These reductions must see the original stack, including its last
     /// real token. The next driver iteration re-lexes the real lookahead.
-    fn try_insertion(&self, state: &mut GlrState, pos: usize) -> Result<bool, GlrError> {
+    fn try_insertion(&mut self, state: &mut GlrState, pos: usize) -> Result<bool, GlrError> {
         let stacks = std::mem::take(&mut state.stacks);
         let mut next = Vec::new();
         for stack in &stacks {
