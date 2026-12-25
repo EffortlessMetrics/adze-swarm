@@ -1,4 +1,65 @@
 //! Execute shared-mode overlap through generated lexer, native CST and driver.
+
+#[test]
+fn both_writers_bind_the_reduction_to_its_external_slot() {
+    use adze_glr_core::{Action, FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+    use adze_tablegen::{AbiLanguageBuilder, TableGenError};
+    let grammar = GrammarBuilder::new("boundary")
+        .token("a", "a")
+        .external("unused")
+        .external("end")
+        .rule("root", vec!["prefix", "end"])
+        .rule("prefix", vec!["a"])
+        .start("root")
+        .build();
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let good = build_lr1_automaton(&grammar, &sets).unwrap();
+    let column = good.symbol_to_index[&grammar.externals[1].symbol_id];
+    let state = good
+        .action_table
+        .iter()
+        .position(|row| matches!(row[column].as_slice(), [Action::Reduce(_)]))
+        .unwrap();
+    let mut admitted = vec![];
+    for fork in [false, true] {
+        let mut baseline = good.clone();
+        if fork {
+            baseline.action_table[state][column] =
+                vec![Action::Fork(good.action_table[state][column].clone())];
+        }
+        let builder = AbiLanguageBuilder::new(&grammar, &baseline);
+        builder.try_generate().unwrap();
+        builder.try_generate_for_module().unwrap();
+        for clear_mode in [false, true] {
+            let mut stale = baseline.clone();
+            if clear_mode {
+                stale.lex_modes[state].external_lex_state = 1;
+            } else {
+                stale.external_scanner_states[state][1] = false;
+            }
+            let builder = AbiLanguageBuilder::new(&grammar, &stale);
+            for result in [builder.try_generate(), builder.try_generate_for_module()] {
+                match result {
+                    Ok(_) => admitted.push((fork, clear_mode)),
+                    Err(TableGenError::InvalidTable(message)) => assert!(
+                        message.contains("boundary")
+                            && message.contains(&format!("state {state}"))
+                            && message.contains("'end'")
+                            && message.contains("slot 1"),
+                        "{message}"
+                    ),
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        }
+    }
+    assert!(
+        admitted.is_empty(),
+        "admitted stale reductions (fork, disabled mode): {admitted:?}"
+    );
+}
+
 #[test]
 fn test_generated_native_modes_preserve_state_specific_lookahead()
 -> Result<(), Box<dyn std::error::Error>> {

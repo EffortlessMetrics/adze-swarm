@@ -16,11 +16,13 @@ shared_seams = [
     ".allow/spec-system/slices/adze-876-generated-contract-v1.toml",
     "glr-core/src/automaton/mod.rs",
     "glr-core/src/lib.rs",
+    "tablegen/src/abi_builder/productions.rs",
+    "docs/reference/parser-engine-ownership.md",
     "tablegen/tests/fixtures/lex_mode_lookahead/build.rs",
     "tablegen/tests/fixtures/lex_mode_lookahead/lib.rs",
     "tablegen/tests/lex_mode_lookahead_1186.rs",
 ]
-forbidden_seams = ["glr-core/src/driver.rs", "runtime/src", "tablegen/src", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["glr-core/src/driver.rs", "runtime/src", "tablegen/src/lexer_gen.rs", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"

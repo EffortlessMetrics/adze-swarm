@@ -188,8 +188,13 @@ Native lex modes have a 16-bit scanner mask. More than 16 external tokens
 are refused before the tool constructs the automaton.
 Use distinct terminals for skipped input and required syntax. The native
 builder refuses to emit a parser when an extra also shifts to a new state.
-Each required external shift must enable its scanner slot in the masks and
-lex modes. The downstream test uses a stateless LR scanner with both a
+Each eligible external token must enable its slot in both the scanner
+mask and the lex mode. For example, parsing `a!` can require the external
+`!` as lookahead to reduce the prefix `a` before shifting `!`. The
+automaton builder also checks the 16-slot limit. The two low-level mode
+helpers return an empty vector for a wider mask.
+
+The downstream test uses a stateless LR scanner with both a
 required token and a skipped token, alongside a controlled lexer for a
 separate external terminal.
 Scanner state across calls and divergent GLR branches remains Experimental

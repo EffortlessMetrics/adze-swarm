@@ -193,9 +193,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         token.name
                     )));
                 }
-                let shifts = leaves
-                    .iter()
-                    .any(|action| matches!(action, Action::Shift(_)));
+                let requires_lookahead = leaves.iter().any(Action::uses_lookahead);
                 let enabled = table
                     .lex_modes
                     .get(state)
@@ -206,9 +204,9 @@ impl<'a> AbiLanguageBuilder<'a> {
                     .and_then(|mask| mask.get(slot))
                     .copied()
                     .unwrap_or(false);
-                if shifts && (!enabled || !valid) {
+                if requires_lookahead && (!enabled || !valid) {
                     return Err(invalid(format!(
-                        "state {state}: external '{}' can shift but scanner slot {slot} is disabled. Rebuild the scanner masks and lex modes",
+                        "state {state}: external '{}' is valid lookahead but scanner slot {slot} is disabled. Rebuild the scanner masks and lex modes",
                         token.name
                     )));
                 }
