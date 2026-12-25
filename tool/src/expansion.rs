@@ -16,6 +16,9 @@ use crate::grammar_js::hidden_pattern_token_name;
 struct LexicalExpansion {
     wrappers: IndexMap<String, String>,
     validation: Option<ToolError>,
+    // Structs and enums declared in the grammar module. A field without a
+    // leaf attribute can only refer to one of these.
+    declared_types: Option<HashSet<String>>,
 }
 
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
@@ -176,8 +179,24 @@ fn gen_field(
         } else {
             let symbol_name = match filter_inner_type(&leaf_type, &skip_over) {
                 Type::Path(p) => {
-                    if p.path.segments.len() == 1 {
-                        p.path.segments[0].ident.to_string()
+                    if let [segment] = p.path.segments.iter().collect::<Vec<_>>().as_slice() {
+                        let name = segment.ident.to_string();
+                        if lexical
+                            .declared_types
+                            .as_ref()
+                            .is_some_and(|declared| !declared.contains(&name))
+                        {
+                            return Err(syn::Error::new(
+                                segment.ident.span(),
+                                format!(
+                                    "type `{name}` is not declared in this grammar module; \
+                                     declare a struct or enum named `{name}` inside the module, \
+                                     or add `#[adze::leaf(...)]` to read this field from a token"
+                                ),
+                            )
+                            .into());
+                        }
+                        name
                     } else {
                         return Err(ToolError::ExpectedSingleSegmentPath {
                             actual: format!("{}", p.path.segments.len()),
@@ -1091,6 +1110,18 @@ fn expand_module(
         )
     })?;
 
+    lexical.declared_types = Some(
+        contents
+            .iter()
+            .filter_map(|item| match item {
+                Item::Enum(ItemEnum { ident, .. }) | Item::Struct(ItemStruct { ident, .. }) => {
+                    Some(ident.to_string())
+                }
+                _ => None,
+            })
+            .collect(),
+    );
+
     let mut language_roots: Vec<(&syn::Ident, &syn::Attribute)> = Vec::new();
     for item in contents.iter() {
         let (ident, attrs) = match item {
@@ -1355,6 +1386,89 @@ mod tests {
             Err(other) => panic!("expected a spanned syntax error, got: {other}"),
             Ok(_) => panic!("malformed grammar unexpectedly expanded without error"),
         }
+    }
+
+    #[test]
+    fn test_field_type_missing_from_the_module_is_refused_through_every_wrapper() {
+        // Direct, optional, repeated, boxed and spanned references all name
+        // a grammar type. None of these is declared in the module.
+        for field in [
+            quote::quote!(pub backoff: MissingType),
+            quote::quote!(pub backoff: Option<MissingType>),
+            quote::quote!(pub backoff: Vec<MissingType>),
+            quote::quote!(pub backoff: Option<Box<MissingType>>),
+            quote::quote!(pub backoff: Vec<adze::Spanned<MissingType>>),
+        ] {
+            let module: syn::ItemMod = parse_quote! {
+                #[adze::grammar("policy")]
+                mod grammar {
+                    #[adze::language]
+                    pub struct Policy {
+                        #[adze::leaf(text = "retry")]
+                        _keyword: (),
+                        #field,
+                    }
+                }
+            };
+            match generate_grammar(&module) {
+                Err(ToolError::SynError { syn_error }) => {
+                    let message = syn_error.to_string();
+                    assert!(
+                        message.contains("`MissingType` is not declared in this grammar module"),
+                        "{message}"
+                    );
+                }
+                Err(other) => panic!("expected a located error, got: {other}"),
+                Ok(_) => panic!("undeclared type expanded for {field}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_enum_variant_type_missing_from_the_module_is_refused() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub enum Value {
+                    Known(Known),
+                    Other(Box<Elsewhere>),
+                }
+                pub struct Known {
+                    #[adze::leaf(text = "known")]
+                    _keyword: (),
+                }
+            }
+        };
+        expect_syn_error(
+            &module,
+            "`Elsewhere` is not declared in this grammar module",
+        );
+    }
+
+    #[test]
+    fn test_declared_external_and_later_types_are_accepted_as_field_types() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub struct Policy {
+                    pub first: Later,
+                    pub indent: Option<Indent>,
+                    pub rest: Vec<Choice>,
+                }
+                #[adze::external]
+                pub struct Indent;
+                pub enum Choice {
+                    Later(Box<Later>),
+                }
+                pub struct Later {
+                    #[adze::leaf(text = "later")]
+                    _keyword: (),
+                }
+            }
+        };
+        generate_grammar(&module).expect("every referenced type is declared");
     }
 
     #[test]

@@ -234,8 +234,8 @@ impl Phase {
 
 const GENERATOR_HEADER: &str =
     "error: failed to run custom build command for `edit-debug-probe v0.0.0 (";
-const GENERATOR_CAUSE: &str =
-    "    Caused by: Symbol 'MissingBackoffType1138' referenced in 'Policy' not found";
+const GENERATOR_PREFIX: &str = "  Failed to build pure-Rust parser: ";
+const GENERATOR_CAUSE: &str = "grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or add `#[adze::leaf(...)]` to read this field from a token";
 const RUSTC_MISSING: &str = "error[E0412]: cannot find type `MissingBackoffType1138` in this scope";
 const RUSTC_SUMMARY: &str =
     "error: could not compile `edit-debug-probe` (lib) due to 1 previous error";
@@ -344,19 +344,31 @@ fn generator_failure_block<'a>(mut lines: impl Iterator<Item = &'a str>) -> bool
     if !lines.by_ref().any(|line| line == "  --- stderr") {
         return false;
     }
-    // The preflight check wraps the same IR failure with the grammar path.
-    // Accept only the probe's source and the exact cause chain in order.
-    let ir_failure = match lines.next() {
-        Some(
-            "  Failed to build pure-Rust parser: checking grammars in src/lib.rs"
-            | r"  Failed to build pure-Rust parser: checking grammars in src\lib.rs",
-        ) => lines.next() == Some("    Caused by: Failed to convert grammar JSON to IR"),
-        Some("  Failed to build pure-Rust parser: Failed to convert grammar JSON to IR") => true,
-        _ => false,
+    // The generator points at the undeclared type in the probe's own
+    // source: `src/lib.rs:<line>:<column>: ` followed by the exact cause.
+    let Some(located) = lines
+        .next()
+        .and_then(|line| line.strip_prefix(GENERATOR_PREFIX))
+    else {
+        return false;
     };
-    ir_failure
-        && lines.next() == Some("    Caused by: grammar.js source validation failed")
-        && lines.next() == Some(GENERATOR_CAUSE)
+    let Some(position) = ["src/lib.rs:", r"src\lib.rs:"]
+        .iter()
+        .find_map(|path| located.strip_prefix(path))
+    else {
+        return false;
+    };
+    let mut parts = position.splitn(3, ':');
+    let is_position = |part: Option<&str>| {
+        part.is_some_and(|digits| {
+            !digits.is_empty()
+                && !digits.starts_with('0')
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    };
+    is_position(parts.next())
+        && is_position(parts.next())
+        && parts.next().and_then(|rest| rest.strip_prefix(' ')) == Some(GENERATOR_CAUSE)
 }
 
 #[cfg(test)]
@@ -496,9 +508,7 @@ mod tests {
         "  cargo::rerun-if-changed=src/lib.rs\n",
         "\n",
         "  --- stderr\n",
-        "  Failed to build pure-Rust parser: Failed to convert grammar JSON to IR\n",
-        "    Caused by: grammar.js source validation failed\n",
-        "    Caused by: Symbol 'MissingBackoffType1138' referenced in 'Policy' not found\n",
+        "  Failed to build pure-Rust parser: src/lib.rs:33:29: grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or add `#[adze::leaf(...)]` to read this field from a token\n",
     );
     const RUSTC: &str = concat!(
         "error[E0412]: cannot find type `MissingBackoffType1138` in this scope\n",
@@ -551,10 +561,7 @@ mod tests {
 
     #[test]
     fn test_break_oracle_accepts_only_the_checked_grammar_source() {
-        let checked = GENERATOR.replace(
-            "  Failed to build pure-Rust parser: Failed to convert grammar JSON to IR",
-            "  Failed to build pure-Rust parser: checking grammars in src/lib.rs\n    Caused by: Failed to convert grammar JSON to IR",
-        );
+        let checked = GENERATOR.replace("cargo::rerun-if-changed=src/lib.rs", "cargo::rerun-if-changed");
         for path in ["src/lib.rs", r"src\lib.rs"] {
             let output = checked.replace("src/lib.rs", path);
             assert!(
@@ -565,7 +572,10 @@ mod tests {
         }
         for output in [
             checked.replace("src/lib.rs", "src/other.rs"),
-            checked.replace("Failed to convert grammar JSON to IR", "unrelated failure"),
+            checked.replace("src/lib.rs:33:29:", "src/lib.rs:"),
+            checked.replace("src/lib.rs:33:29:", "src/lib.rs:0:29:"),
+            checked.replace("field `backoff`", "field `timeout`"),
+            checked.replace("is not declared in this grammar module", "unrelated failure"),
             checked.replace("MissingBackoffType1138", "AnotherType"),
         ] {
             assert!(
@@ -578,11 +588,13 @@ mod tests {
 
     #[test]
     fn test_break_oracle_with_unrelated_cargo_error_rejects_excerpt() {
-        let fake = "error: failed to download adze\nnote: pasted old output: Symbol 'MissingBackoffType1138' referenced in 'Policy' not found\n";
+        let fake = "error: failed to download adze\nnote: pasted old output: type `MissingBackoffType1138` is not declared in this grammar module\n";
         let wrong_context = GENERATOR.replace("edit-debug-probe", "unrelated");
+        let located = format!("{GENERATOR_PREFIX}src/lib.rs:33:29: {GENERATOR_CAUSE}");
         let moved_cause = GENERATOR
-            .replace(GENERATOR_CAUSE, "")
-            .replace("  --- stderr", &format!("{GENERATOR_CAUSE}\n  --- stderr"));
+            .replace(&format!("{located}\n"), "")
+            .replace("  --- stderr", &format!("{located}\n  --- stderr"));
+        assert_ne!(moved_cause, GENERATOR);
         let mixed = format!("error: failed to download adze\n{GENERATOR}");
         let bad_span = RUSTC.replace("--> src/lib.rs:", "--> src/other.rs:");
         let bad_package = RUSTC.replace("edit-debug-probe", "unrelated");
