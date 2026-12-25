@@ -65,7 +65,7 @@ jobs:
           echo "RECEIPT=$RECEIPT" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/generated-replay-target-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "count=$((10#$count))" >> "$GITHUB_OUTPUT"
 
       - name: Check the replay recipe
         run: python3 -m unittest fuzz.test_replay_generated
