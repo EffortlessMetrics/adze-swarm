@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.879.scheduled-generated-replay.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Run the existing bounded generated replay and one seeded mutation campaign on a schedule or by manual dispatch, and retain their logs with the selected seed. A run without a finding is evidence for those cases only."
+non_goals = ["No pull request, merge group or push trigger, required check, runtime change, change to the replay recipe, coverage-guided or sanitizer claim, legacy runtime/fuzz promotion or tier change."]
+return_conditions = ["Recheck the commands, limits, expected final lines and retained files when the replay recipe, its suites or the runner image change."]
+owned_seams = [".github/workflows/generated-replay.yml"]
+shared_seams = [
+    "policy/ci-lane-whitelist.toml",
+    "docs/status/KNOWN_RED.md",
+    "docs/reference/verification.md",
+    ".github/CI_LANES.md",
+]
+forbidden_seams = ["fuzz", "runtime/src", "runtime/tests", "runtime/fuzz", "tool/src", "glr-core", "tablegen", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

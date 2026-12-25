@@ -1,0 +1,121 @@
+name: generated-replay
+
+# Bounded generated-route replay and seeded mutation campaign for #879/#1071.
+# Scheduled or manual only: this lane must never gain a pull_request,
+# merge_group or push trigger. A run with no finding is evidence for the
+# selected bounded cases, not proof of absence.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Mutation RNG seed (integer). Empty uses the run id."
+        required: false
+        default: ""
+        type: string
+      mutations:
+        description: "Number of generated cases, 4 to 2048"
+        required: false
+        default: "2048"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    name: Generated Replay (bounded)
+    timeout-minutes: 75
+    runs-on: self-hosted
+    env:
+      RECEIPT: ${{ runner.temp }}/generated-replay-${{ github.run_id }}-${{ github.run_attempt }}
+      CARGO_TARGET_DIR: ${{ runner.temp }}/generated-replay-target-${{ github.run_id }}-${{ github.run_attempt }}
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+      INPUT_SEED: ${{ inputs.seed }}
+      INPUT_MUTATIONS: ${{ inputs.mutations }}
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Select seed and check Linux tools
+        id: select
+        run: |
+          set -euo pipefail
+          [ "$(uname -s)" = Linux ]
+          command -v timeout prlimit
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          seed="${INPUT_SEED:-}"
+          if [ -z "$seed" ]; then seed="$GITHUB_RUN_ID"; fi
+          count="${INPUT_MUTATIONS:-}"
+          if [ -z "$count" ]; then count=2048; fi
+          if ! [[ "$seed" =~ ^[0-9]{1,18}$ && "$count" =~ ^[0-9]{1,4}$ ]]; then
+            echo "seed and mutations must be unsigned integers" >&2
+            exit 1
+          fi
+          mkdir "$RECEIPT"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Check the replay recipe
+        run: python3 -m unittest fuzz.test_replay_generated
+
+      - name: Replay five fixed suites
+        run: python3 fuzz/replay_generated.py "$RECEIPT/replay"
+
+      - name: Run seeded mutation campaign
+        env:
+          SEED: ${{ steps.select.outputs.seed }}
+          COUNT: ${{ steps.select.outputs.count }}
+        run: python3 fuzz/replay_generated.py "$RECEIPT/campaign" --mutations "$COUNT" --seed "$SEED"
+
+      - name: Write receipt summary
+        if: always() && steps.select.outcome == 'success'
+        env:
+          SEED: ${{ steps.select.outputs.seed }}
+          COUNT: ${{ steps.select.outputs.count }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          final() {
+            if [ -f "$1" ]; then tail -n 1 "$1"; else echo "not run"; fi
+          }
+          {
+            echo "## Generated replay receipt"
+            echo
+            echo "- Source: \`$GITHUB_SHA\` on \`$GITHUB_REF\` (\`$GITHUB_EVENT_NAME\`)"
+            echo "- Run: $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, job status before this step: $JOB_STATUS"
+            echo "- Mutation seed: $SEED, requested cases: $COUNT"
+            echo "- Fixed replay final line: \`$(final "$RECEIPT/replay/replay.log")\`"
+            echo "- Mutation campaign final line: \`$(final "$RECEIPT/campaign/replay.log")\`"
+            echo
+            echo "A pass needs \`complete suites=5 passed=36\` and \`complete cases=$COUNT\`."
+            echo "Any other final line, a timeout, a missing log or a cancelled run does not qualify."
+            echo "Reproduce the campaign with"
+            echo "\`python3 fuzz/replay_generated.py <new-dir> --mutations $COUNT --seed $SEED\`."
+            echo "For a failing case, take the \`hex=\` value on the last \`case=\` line of"
+            echo "\`campaign/replay.log\` and pass it to \`--case\`."
+            echo
+            echo "These are seeded mutations of at most 16 bytes without coverage feedback or a"
+            echo "sanitizer. A run with no finding is evidence for these bounded cases, not proof"
+            echo "of absence, and supports no performance or security claim. The legacy"
+            echo "\`runtime/fuzz\` targets are not part of this lane."
+          } > "$RECEIPT/receipt.md"
+          cat "$RECEIPT/receipt.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain receipt
+        if: always() && steps.select.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: generated-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/generated-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 90
