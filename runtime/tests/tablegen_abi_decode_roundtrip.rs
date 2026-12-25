@@ -460,25 +460,63 @@ fn legacy_external_declarations_use_the_validated_column_map() {
     }
 }
 
+unsafe extern "C" fn scan_external_one(
+    _: *mut std::ffi::c_void,
+    lexer: *mut std::ffi::c_void,
+    valid: *const bool,
+) -> bool {
+    // SAFETY: the scanner adapter provides one live TsLexer and the
+    // reserved slot plus one valid-symbol entry for this language.
+    unsafe {
+        if !*valid.add(1) {
+            return false;
+        }
+        (*lexer.cast::<adze::lex::TsLexer>()).result_symbol = 1;
+    }
+    true
+}
+
+#[test]
+fn callback_scanner_without_map_uses_identity_columns() {
+    let language = Box::leak(Box::new(TSLanguage {
+        token_count: 1,
+        external_token_count: 1,
+        external_scanner: ExternalScanner {
+            symbol_map: ptr::null(),
+            scan: Some(scan_external_one),
+            ..LANGUAGE.external_scanner
+        },
+        ..LANGUAGE
+    }));
+    let table = decode_parse_table(language);
+    let standalone = decode_grammar(language);
+    let patterned = decode_grammar_with_patterns(language, &Default::default());
+    for grammar in [&standalone, &patterned, &table.grammar] {
+        assert_eq!(grammar.externals.len(), 1);
+        assert_eq!(grammar.externals[0].name, "num");
+        assert_eq!(grammar.externals[0].symbol_id, SymbolId(5));
+        grammar.validate().unwrap();
+    }
+
+    let regular = Box::leak(Box::new(TSLanguage {
+        external_scanner: language.external_scanner,
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let table = decode_parse_table(regular);
+    let standalone = decode_grammar(regular);
+    for grammar in [&standalone, &table.grammar] {
+        assert!(grammar.externals.is_empty());
+        assert!(grammar.tokens.contains_key(&SymbolId(5)));
+    }
+}
+
 #[test]
 fn callback_scanner_declarations_skip_the_reserved_slot() {
-    use std::ffi::c_void;
-    unsafe extern "C" fn scan(_: *mut c_void, lexer: *mut c_void, valid: *const bool) -> bool {
-        // SAFETY: the scanner adapter provides one live TsLexer and the
-        // reserved slot plus one valid-symbol entry for this language.
-        unsafe {
-            if !*valid.add(1) {
-                return false;
-            }
-            (*lexer.cast::<adze::lex::TsLexer>()).result_symbol = 1;
-        }
-        true
-    }
     static CALLBACK_MAP: [u16; 2] = [0, 2];
     let language = Box::leak(Box::new(TSLanguage {
         external_scanner: ExternalScanner {
             symbol_map: CALLBACK_MAP.as_ptr(),
-            scan: Some(scan),
+            scan: Some(scan_external_one),
             ..LANGUAGE_WITH_EXTERNAL.external_scanner
         },
         ..LANGUAGE_WITH_EXTERNAL

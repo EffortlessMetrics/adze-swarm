@@ -8,32 +8,47 @@ pub(super) fn decode_external_tokens(
     index_to_symbol: &[SymbolId],
 ) -> Vec<ExternalToken> {
     let mut externals = Vec::new();
-    if lang.external_token_count == 0 || lang.external_scanner.symbol_map.is_null() {
+    if lang.external_token_count == 0 {
         return externals;
     }
 
     let external_count = lang.external_token_count as usize;
-    if external_count > 1000 {
+    if external_count > index_to_symbol.len() {
         return externals;
     }
 
     // Generated declaration-only maps are packed. A scanner callback
     // uses result symbols 1..=external_count, with index zero reserved.
     // Select the layout from the callback contract, never a cell value.
-    let first = usize::from(lang.external_scanner.scan.is_some());
-    // SAFETY: the non-null symbol_map provides external_count columns
-    // following the optional reserved slot documented by ExternalScanner.
-    let external_symbol_map = unsafe {
-        std::slice::from_raw_parts(lang.external_scanner.symbol_map.add(first), external_count)
+    let has_callback = lang.external_scanner.scan.is_some();
+    let external_symbol_map = if lang.external_scanner.symbol_map.is_null() {
+        if !has_callback {
+            return externals;
+        }
+        None
+    } else {
+        // SAFETY: the non-null symbol_map provides external_count columns
+        // following the optional reserved slot documented by ExternalScanner.
+        Some(unsafe {
+            let first = usize::from(has_callback);
+            std::slice::from_raw_parts(lang.external_scanner.symbol_map.add(first), external_count)
+        })
     };
 
-    for (i, &symbol_col) in external_symbol_map.iter().enumerate() {
-        let Some(&symbol_id) = index_to_symbol.get(usize::from(symbol_col)) else {
+    for i in 0..external_count {
+        // Without a map, both runtime adapters use the 1-based result
+        // symbol directly. Never turn an ordinary token into an external.
+        let column = match external_symbol_map.and_then(|map| map.get(i)) {
+            Some(&column) => usize::from(column),
+            None if i + 1 >= lang.token_count as usize => i + 1,
+            None => continue,
+        };
+        let Some(&symbol_id) = index_to_symbol.get(column) else {
             continue;
         };
 
         let name = symbol_names
-            .get(symbol_col as usize)
+            .get(column)
             .cloned()
             .unwrap_or_else(|| format!("external_{}", i));
         externals.push(ExternalToken { name, symbol_id });
