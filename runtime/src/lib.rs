@@ -1464,7 +1464,20 @@ impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
 /// let source = "42 + 1";
 /// assert_eq!(&source[spanned], "42");
 /// ```
-#[derive(Clone, Debug)]
+///
+/// Two spanned values are equal when both the value and the span are equal,
+/// so a grammar type with a `Spanned` field can derive `PartialEq`, `Eq` and
+/// `Hash`. Compare `.value` to ignore the position.
+///
+/// ```
+/// use adze::Spanned;
+///
+/// let first = Spanned { value: "x", span: (0, 1) };
+/// let later = Spanned { value: "x", span: (4, 5) };
+/// assert_ne!(first, later);
+/// assert_eq!(first.value, later.value);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spanned<T> {
     /// The underlying parsed value.
     pub value: T,
