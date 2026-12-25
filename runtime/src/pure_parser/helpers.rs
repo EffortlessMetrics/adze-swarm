@@ -101,6 +101,7 @@ fn node_from_subtree(
         is_missing: subtree.is_missing,
         is_named,
         field_id: subtree.field_id,
+        display_alias: subtree.display_alias,
         language,
     }
 }
@@ -168,7 +169,7 @@ mod tests {
                 is_extra: false,
                 is_error: false,
                 is_missing: false,
-                production_id: 0,
+                display_alias: None,
                 field_id: None,
             };
             let node = super::subtree_to_node(subtree, Some(&language));
@@ -209,7 +210,7 @@ mod tests {
                 is_extra: metadata & 0x04 != 0,
                 is_error: false,
                 is_missing: false,
-                production_id: 0,
+                display_alias: None,
                 field_id: None,
             };
             let parsed = super::subtree_to_node(subtree, Some(&language));

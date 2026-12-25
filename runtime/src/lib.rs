@@ -960,6 +960,7 @@ mod tests {
             is_missing: false,
             is_named: false,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -990,6 +991,7 @@ mod tests {
             is_missing: true,
             is_named: false,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -1027,6 +1029,7 @@ mod tests {
             is_missing: false,
             is_named: true,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 

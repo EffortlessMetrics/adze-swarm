@@ -76,6 +76,28 @@ the grammar. Use `text = "+"` for a literal plus. For whitespace, `\s`
 matches one character and `\s+` matches a run. A token such as `\s*` can
 match the empty string. Express optionality in the grammar instead.
 
+If the message says `cannot be represented as a single-token extra`,
+find the reported symbol in the grammar. The native lexer skips one
+token at a time. For a literal opener such as `/*`, give the extra one
+leaf with `text = "/*"`. Two separate leaves could incorrectly allow a
+lone slash or star. For alternatives, each branch must reach one token.
+A cycle of extra rules with no token exit is an error, even if another
+extra matches whitespace. Keep skipped tokens separate from required
+syntax. A required child that is always skipped cannot fill its field.
+
+The multi-grammar builder generates and formats every module before
+replacing the parsers. A rejected grammar leaves the existing parser
+files and their metadata in place. A filesystem failure during the
+subsequent writes can still leave partial output. Fix the error and
+rebuild the crate before using the results.
+
+An alias sequence length error names the production, its stored entry
+count and the normalized rule width. Rebuild the positional metadata
+along with the rule. For example, when `[Sequence(a, b), c]` flattens,
+an alias on `c` needs two empty positions before it. Increasing the
+storage stride alone leaves the alias on the wrong child. See
+[positional fields and aliases](../explanations/symbol-normalization.md#positional-fields-and-aliases).
+
 Run the build, rejection and recovery controls from the workspace root.
 
 ```sh
