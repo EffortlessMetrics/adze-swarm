@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.979.stable-reduction-ties.v1"
+generation = 1
+source_issue = "issue:979"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "Keep the complete reduction set on a tied static level even when a stronger rule is visited first. Verify both LR table encodings and parse each unique suffix without recovery through fixed and streaming input."
+non_goals = ["No changes to normalization, dynamic precedence, shift precedence, lexer behavior, ABI or support tiers."]
+return_conditions = ["Repeat the suffix and signed-level permutation tests whenever rule numbering, conflict resolution or helper order changes."]
+owned_seams = [
+    "glr-core/tests/normalization_reduction_ties_979.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-shared-minus-v1.toml",
+    "glr-core/src/automaton/precedence.rs",
+    "glr-core/src/automaton/mod.rs",
+]
+forbidden_seams = ["ir/src", "runtime/src", "macro/src", "tablegen/src", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
