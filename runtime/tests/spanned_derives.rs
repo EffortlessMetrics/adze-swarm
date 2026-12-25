@@ -5,6 +5,7 @@
 
 use adze::Spanned;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 
 /// A downstream grammar-shaped type with a spanned field.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -75,4 +76,57 @@ fn spanned_of_a_type_without_equality_still_compiles() {
             span: (0, 3)
         }
     );
+}
+
+/// Records every byte a `Hash` implementation writes.
+#[derive(Default)]
+struct Recorder(Vec<u8>);
+
+impl Hasher for Recorder {
+    fn finish(&self) -> u64 {
+        0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+fn recorded(write: impl FnOnce(&mut Recorder)) -> Vec<u8> {
+    let mut recorder = Recorder::default();
+    write(&mut recorder);
+    recorder.0
+}
+
+#[test]
+fn value_only_comparison_goes_through_the_value_field() {
+    // Before the derives, `spanned.eq(&42)` reached `u32::eq` through `Deref`.
+    // The method now resolves to `Spanned`'s own `PartialEq`, so code that
+    // compares against a bare value names the field.
+    let spanned = Spanned {
+        value: 42_u32,
+        span: (0, 2),
+    };
+    assert!(spanned.value.eq(&42_u32));
+    assert!(spanned.value == 42);
+    assert!(*spanned == 42);
+}
+
+#[test]
+fn value_only_hashing_goes_through_the_value_field() {
+    // Before the derives, `spanned.hash(..)` hashed only the value through
+    // `Deref`. It now hashes the value and then the span.
+    let spanned = Spanned {
+        value: 42_u32,
+        span: (0_usize, 2_usize),
+    };
+    let bare = recorded(|h| 42_u32.hash(h));
+    let value_only = recorded(|h| spanned.value.hash(h));
+    let whole = recorded(|h| spanned.hash(h));
+    let value_then_span = recorded(|h| {
+        spanned.value.hash(h);
+        spanned.span.hash(h);
+    });
+    assert_eq!(value_only, bare);
+    assert_eq!(whole, value_then_span);
+    assert_ne!(whole, value_only);
 }

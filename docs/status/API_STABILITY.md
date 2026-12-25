@@ -202,8 +202,12 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > **`Spanned` comparisons in 0.10.0 (#871)**
 > `Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does.
 > Equality and hashing include the span. Compare `.value` to ignore the
-> position. Existing code needs no change. Trait implementations stay
-> outside the profile snapshots, so the six files do not change.
+> position. Method calls that reached the value through `Deref` change:
+> `spanned.eq(&value)` no longer compiles and `spanned.hash(..)` now
+> includes the span. Use `spanned.value.eq(..)` and `spanned.value.hash(..)`;
+> see the [upgrade guide](../how-to/upgrade-a-parser.md#spanned-comparisons).
+> Trait implementations stay outside the profile snapshots, so the six
+> files do not change.
 
 > **Per-profile inventory (#871/#1072):** `runtime/tests/api_profile_inventory.rs`
 > is the checked downstream inventory for separately run profiles. `ts-compat`

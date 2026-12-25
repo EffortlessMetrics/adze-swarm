@@ -48,6 +48,12 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- `adze::Spanned<T>` now has its own `PartialEq`, `Eq` and `Hash`, so
+  method calls that used to reach the value through `Deref` change.
+  `spanned.eq(&value)` no longer compiles, and `spanned.hash(..)` hashes
+  the value and the span. Use `spanned.value.eq(..)` and
+  `spanned.value.hash(..)`. See the
+  [upgrade guide](./docs/how-to/upgrade-a-parser.md#spanned-comparisons) (#871)
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project
