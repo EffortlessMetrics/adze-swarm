@@ -204,6 +204,41 @@ fn named_aliases_block_anchors_even_on_anonymous_terminals() {
 }
 
 #[test]
+fn unresolved_alias_uses_grammar_namedness_and_extra_flags() {
+    let mut m = metadata();
+    let mut alias = node(3, 0, 1);
+    alias.alias_symbol_id = Some(SymbolId(65_000));
+    let tree = root(vec![alias, node(1, 2, 3)], 3);
+    let anchored = compile_query("(root . (identifier @id))", &grammar()).unwrap();
+    let operator = compile_query("(root (operator @op))", &grammar()).unwrap();
+    let literal = compile_query(r#"(root "+")"#, &grammar()).unwrap();
+
+    for (named, extra) in [(false, false), (false, true), (true, false), (true, true)] {
+        m[3].is_named = named;
+        m[3].is_extra = extra;
+        let mut moved = m.clone();
+        moved.swap(1, 3);
+        for rows in [&m, &moved] {
+            let found = QueryMatcher::new(&anchored, "+ a", rows).matches(&tree);
+            assert_eq!(found.len(), usize::from(!named || extra));
+            if let Some(hit) = found.first() {
+                assert_eq!(hit.captures[0].node.start_byte, 2);
+            }
+            let found = QueryMatcher::new(&operator, "+ a", rows).matches(&tree);
+            assert_eq!(found.len(), usize::from(named && !extra));
+            let found = QueryMatcher::new(&literal, "+ a", rows).matches(&tree);
+            assert_eq!(found.len(), usize::from(!extra));
+        }
+    }
+    // Strict adjacency remains in effect if neither row can be resolved.
+    assert!(
+        QueryMatcher::new(&anchored, "+ a", &m[..3])
+            .matches(&tree)
+            .is_empty()
+    );
+}
+
+#[test]
 fn moved_extra_metadata_never_hides_a_real_token() {
     let mut m = metadata();
     m.push(SymbolMetadata {

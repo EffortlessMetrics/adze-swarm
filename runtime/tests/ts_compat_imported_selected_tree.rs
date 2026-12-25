@@ -328,6 +328,16 @@ fn test_unresolved_alias_keeps_id_and_uses_native_grammar_presentation() {
     assert_eq!(native.kind_name(), Some("letter"));
     assert!(!native.is_named());
     assert!(native.is_extra());
+    #[cfg(feature = "query")]
+    {
+        use adze::query::compile_query_for_document;
+
+        let root_query = compile_query_for_document("(expr @root)", &document).unwrap();
+        assert_eq!(root_query.matches_document(&document).unwrap().len(), 1);
+        // The literal remains a terminal but the grammar marks it as an extra.
+        let literal = compile_query_for_document(r#"(expr "a")"#, &document).unwrap();
+        assert!(literal.matches_document(&document).unwrap().is_empty());
+    }
 
     let tree = Tree::from_document(
         Arc::new(Language::new("alias_fallback", grammar, table)),

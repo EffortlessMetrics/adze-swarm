@@ -145,8 +145,10 @@ struct ParsedView<'s> {
 
 impl<'s> ParsedView<'s> {
     fn visible(self) -> Option<&'s SymbolMetadata> {
-        self.symbol_metadata
-            .get(self.node.alias_symbol_id.unwrap_or(self.node.symbol))
+        self.node
+            .alias_symbol_id
+            .and_then(|id| self.symbol_metadata.get(id))
+            .or_else(|| self.symbol_metadata.get(self.node.symbol))
     }
 }
 
@@ -215,6 +217,12 @@ impl<'s> FlatView<'s> {
     fn record(self) -> Option<&'s crate::document::NodeRecord> {
         self.syntax.node_record(self.id)
     }
+
+    fn visible(self) -> Option<&'s crate::document::NodeKind> {
+        let record = self.record()?;
+        self.language
+            .display_kind(record.grammar_id(), record.alias_symbol_id())
+    }
 }
 
 #[cfg(feature = "query")]
@@ -258,12 +266,7 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     fn is_named(self) -> Option<bool> {
         // Alias-aware named-ness, consistent with the document's own typed
         // CST/JSON/ts-compat projections.
-        Some(
-            self.record()
-                .and_then(|record| self.language.symbol(record.visible_id()))
-                .map(|kind| kind.is_named())
-                .unwrap_or(true),
-        )
+        Some(self.visible().is_none_or(|kind| kind.is_named()))
     }
 
     fn is_terminal(self) -> bool {
@@ -272,10 +275,7 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn is_extra(self) -> bool {
-        self.record()
-            .and_then(|record| self.language.symbol(record.visible_id()))
-            .map(|kind| kind.is_extra())
-            .unwrap_or(false)
+        self.visible().is_some_and(|kind| kind.is_extra())
     }
 
     fn text(self) -> Option<&'s str> {

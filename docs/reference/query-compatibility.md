@@ -221,8 +221,9 @@ JSON-like object does not prevent a leading anchor from finding its first
 entry. A pattern may still match the brace explicitly as a quoted token.
 On the recursive compatibility path, a metadata row belongs to its symbol
 ID even if the automaton emitted the rows in declaration order. A named
-alias counts as a named sibling. Legacy nodes without namedness metadata
-keep strict adjacency.
+alias counts as a named sibling. If an alias has no metadata row, both
+matchers use the grammar symbol's named and extra flags. When neither
+row is available, anchors keep strict adjacency.
 
 The independent JSON matrix compares these cases with Tree-sitter. Other
 grammars and general parity remain outside this comparison.
