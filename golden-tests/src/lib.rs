@@ -62,33 +62,10 @@ mod tests {
     /// Parse Python source code and return S-expression
     #[cfg(feature = "python-grammar")]
     fn parse_python(source: &str) -> Result<String> {
-        use adze::pure_parser::Parser;
-
         adze_python::register_scanner();
-        let mut parser = Parser::new();
-        parser
-            .set_language(adze_python::get_language())
-            .map_err(|e| anyhow::anyhow!(e))?;
-        let result = parser.parse_string(source);
-        // A recovered root with error nodes is a parse failure, not a tree.
-        if let Some(root) = result.root
-            && result.errors.is_empty()
-            && !root.has_error()
-        {
-            Ok(tree_to_sexp(&root, source))
-        } else {
-            let err = result
-                .errors
-                .first()
-                .map(|e| {
-                    format!(
-                        "pos {} expected {:?} found {}",
-                        e.position, e.expected, e.found
-                    )
-                })
-                .unwrap_or_else(|| "unknown error".to_string());
-            anyhow::bail!("parse failed: {}", err)
-        }
+        let root =
+            adze_python::parse(source).map_err(|error| anyhow::anyhow!("parse failed: {error}"))?;
+        Ok(tree_to_sexp(&root, source))
     }
 
     #[cfg(not(feature = "python-grammar"))]

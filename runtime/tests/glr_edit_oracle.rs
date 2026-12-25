@@ -291,3 +291,56 @@ fn zero_width_terminals_still_have_distinct_token_indices() {
     check(&g, &after, &new);
     assert!(Arc::ptr_eq(&before, &after));
 }
+
+#[test]
+fn empty_reductions_do_not_consume_the_adjacent_zero_width_token() {
+    let g = GrammarBuilder::new("nullable")
+        .token("N", r"/[0-9]+/")
+        .token("+", "+")
+        .rule(
+            "source_file",
+            vec!["gap", "N", "gap", "+", "gap", "N", "gap"],
+        )
+        .rule("gap", vec![])
+        .start("source_file")
+        .build();
+    let mut old = lex(&g, "1+2");
+    // The two internal empty reductions share a byte position with the
+    // implicit terminal. Only that terminal occupies a token slot.
+    old[1].text.clear();
+    old[1].end_byte = 1;
+    old[2].start_byte = 1;
+    old[2].end_byte = 2;
+    let mut p = parser(&g);
+    let before = p.parse_incremental(&old, &[]).unwrap();
+    let mut new = old.clone();
+    new[2].text = b"3".to_vec();
+    let edit = change(&old, &before, 2, Some(&new[2]));
+    let after = p.parse_incremental(&new, &[edit]).unwrap();
+    let expected = parser(&g).parse_incremental(&new, &[]).unwrap();
+    assert_eq!(format!("{after:?}"), format!("{expected:?}"));
+    let mut pending = vec![after.as_ref()];
+    let mut ranges = Vec::new();
+    while let Some(node) = pending.pop() {
+        let children = &node.alternatives[0].children;
+        if children.is_empty() {
+            ranges.push((node.byte_range.clone(), node.token_range.clone()));
+        }
+        pending.extend(children.iter().rev().map(Arc::as_ref));
+    }
+    assert_eq!(
+        ranges,
+        [
+            (0..0, 0..0),
+            (0..1, 0..1),
+            (1..1, 1..1),
+            (1..1, 1..2),
+            (1..1, 2..2),
+            (1..2, 2..3),
+            (2..2, 3..3),
+        ]
+    );
+    assert!(Arc::ptr_eq(&before, &after), "{:?}", p.last_parse_status());
+    assert_eq!(p.last_parse_status().reused_node_count, 3);
+    assert!(!p.last_parse_status().full_reparse_fallback);
+}

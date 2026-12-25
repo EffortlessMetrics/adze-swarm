@@ -92,7 +92,9 @@ ts_bridge = { package = "ts-bridge", path = "../tools/ts-bridge" }
 glr-test-support = { path = "../glr-test-support" }
 adze-example = { path = "../example" }
 adze-python-simple = { path = "../grammars/python-simple" }
-adze-python = { path = "../grammars/python" }
+# Leave engine selection to the runtime profile under test. The standalone
+# Python example enables GLR by default because its grammar has conflicts.
+adze-python = { path = "../grammars/python", default-features = false, features = ["pure-rust"] }
 
 [[bench]]
 name = "simple_bench"
