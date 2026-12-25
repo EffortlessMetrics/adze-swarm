@@ -6,6 +6,7 @@ use adze_common::*;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use syn::{parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::error::{Result as ToolResult, ToolError};
 use crate::grammar_js::hidden_pattern_token_name;
@@ -49,6 +50,7 @@ macro_rules! debug_trace {
 // field. That fallback turns the Rust type (e.g. i32) into a rule name.
 fn leaf_parameters(
     attrs: &[Attribute],
+    validation: &mut Option<ToolError>,
 ) -> ToolResult<Option<Punctuated<NameValueExpr, Token![,]>>> {
     let Some(attr) = attrs
         .iter()
@@ -64,7 +66,6 @@ fn leaf_parameters(
     // An outer annotation on a tuple variant and a field annotation
     // both describe a token. A malformed matcher must not fall through
     // to the branch that resolves a non-leaf Rust type.
-    let mut has_matcher = false;
     for param in &params {
         let key = &param.path;
         if key == "text" || key == "pattern" {
@@ -76,12 +77,16 @@ fn leaf_parameters(
                 .into());
             };
             if !matches!(literal.lit, Lit::Str(_)) {
-                return Err(ToolError::ExpectedStringLiteral {
+                *validation = Some(ToolError::ExpectedStringLiteral {
                     context: key.to_string(),
                     actual: format!("{:?}", literal.lit),
                 });
+                return Err(syn::Error::new_spanned(
+                    &param.expr,
+                    format!("invalid `{key}` matcher in #[adze::leaf]"),
+                )
+                .into());
             }
-            has_matcher = true;
         } else if key != "transform" && key != "try_transform" {
             return Err(syn::Error::new(
                 key.span(),
@@ -89,7 +94,9 @@ fn leaf_parameters(
             ).into());
         }
     }
-    if !has_matcher {
+    // A conversion alone is valid on a declared type. Its grammar is
+    // still the type's SYMBOL. Leave resolution to gen_field.
+    if params.is_empty() {
         return Err(syn::Error::new_spanned(
             attr,
             "this #[adze::leaf] needs a string literal for `text` or `pattern`",
@@ -125,7 +132,7 @@ fn gen_field(
         *word_rule = Some(path.clone());
     }
 
-    let leaf_params = leaf_parameters(&leaf_attrs)?;
+    let leaf_params = leaf_parameters(&leaf_attrs, &mut lexical.validation)?;
 
     let pattern_param = leaf_params.as_ref().and_then(|p| {
         p.iter()
@@ -225,11 +232,11 @@ fn gen_field(
                             // Rust also understands Self, raw identifiers and
                             // Unicode-equivalent spellings. Avoid suggesting a
                             // duplicate or invalid Rust type in those cases.
-                            if name == "Self"
-                                || name.starts_with("r#")
-                                || !name.is_ascii()
+                            let spelling = name.strip_prefix("r#").unwrap_or(&name);
+                            if spelling == "Self"
                                 || declared.iter().any(|ty| {
-                                    ty.strip_prefix("r#") == Some(&name) || !ty.is_ascii()
+                                    let candidate = ty.strip_prefix("r#").unwrap_or(ty);
+                                    candidate.nfc().eq(spelling.nfc())
                                 })
                             {
                                 return Err(syn::Error::new(
@@ -659,7 +666,7 @@ fn gen_struct_or_variant(
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
         for candidate in [&field.attrs, &attrs] {
-            if let Some(params) = leaf_parameters(candidate)? {
+            if let Some(params) = leaf_parameters(candidate, &mut lexical.validation)? {
                 if let Some(pattern) = params
                     .iter()
                     .find(|param| param.path == "pattern")
@@ -772,7 +779,7 @@ fn gen_struct_or_variant(
 
                 // Try to inline operator fields for precedence (only if this variant has precedence)
                 let inlined_operator = if has_precedence {
-                    let params = match leaf_parameters(&field.attrs) {
+                    let params = match leaf_parameters(&field.attrs, &mut lexical.validation) {
                         Ok(params) => params,
                         Err(err) => return Some(Err(err)),
                     };
@@ -1012,7 +1019,7 @@ fn matching_literals<'a>(
     attrs: &[Attribute],
     pattern: &'a str,
 ) -> impl Iterator<Item = proc_macro2::Span> + use<'a> {
-    leaf_parameters(attrs)
+    leaf_parameters(attrs, &mut None)
         .ok()
         .flatten()
         .into_iter()

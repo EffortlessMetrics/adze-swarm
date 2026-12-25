@@ -120,9 +120,16 @@ mod grammar {
             panic!("accepted {param}")
         };
         let message = format!("{error:#}");
+        let location = param.find("123").map(|offset| {
+            let column = "        #[adze::leaf(".len() + offset + 1;
+            format!("{}:5:{column}:", root.display())
+        });
         if message.contains("not declared")
             || message.contains("or add")
             || !message.contains(expected)
+            || location.is_some_and(|at| {
+                !message.contains(&at) || !message.contains("grammar `sample`, `Expr::Num`")
+            })
         {
             failed.push(format!("{param:?} got {message}"));
         }
@@ -145,6 +152,13 @@ fn test_declaration_errors_do_not_recommend_another_rust_declaration() -> anyhow
         ("Option<r#Backoff>", "Backoff", "r#Backoff", "spelling"),
         ("Option<Backoff>", "r#Backoff", "Backoff", "spelling"),
         ("Option<Cafe\u{301}>", "Café", "Cafe\u{301}", "spelling"),
+        (
+            "Option<MissingBackoff>",
+            "Café",
+            "MissingBackoff",
+            "not declared",
+        ),
+        ("Option<Cafés>", "Café", "Cafés", "not declared"),
         ("Box<Self>", "Backoff", "Self", "spelling"),
         (
             "Option<Box<MissingBackoff>>",
@@ -192,5 +206,28 @@ fn test_declaration_errors_do_not_recommend_another_rust_declaration() -> anyhow
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     fs::write(&root, VALID)?;
     build_parser_for_crate(&root, options(&out))?;
+    Ok(())
+}
+
+#[test]
+fn transforms_without_a_matcher_keep_declared_type_fields() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("lib.rs");
+    let out = dir.path().join("output");
+    fs::write(&root, VALID)?;
+    let built = build_parser_for_crate(&root, options(&out))?;
+    let original = fs::read(&built[0].parser_path)?;
+    for transform in [
+        "transform = |v| Backoff { seconds: v.to_owned() }",
+        "try_transform = |v| Ok(Backoff { seconds: v.to_owned() })",
+    ] {
+        let source = VALID.replace(
+            "pub backoff: Option<Backoff>",
+            &format!("#[adze::leaf({transform})] pub backoff: Option<Backoff>"),
+        );
+        fs::write(&root, source)?;
+        let rebuilt = build_parser_for_crate(&root, options(&out))?;
+        assert_eq!(fs::read(&rebuilt[0].parser_path)?, original);
+    }
     Ok(())
 }

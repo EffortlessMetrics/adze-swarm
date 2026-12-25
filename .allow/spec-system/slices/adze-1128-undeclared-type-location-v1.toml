@@ -12,8 +12,17 @@ owned_seams = [
     "samples/config-dsl/tests/support/edit_debug_contract.rs",
 ]
 shared_seams = [
+    "Cargo.lock",
+    "tool/Cargo.toml",
+    "example/Cargo.lock",
+    "examples/cookbook/Cargo.lock",
+    "repro-issue-74/Cargo.lock",
+    "samples/config-dsl/Cargo.lock",
+    "test-example/Cargo.lock",
+    "tool/tests/fixtures/build_invalidation/Cargo.lock",
     "tool/src/expansion.rs",
     "scripts/check-installed-starter.py",
+    "scripts/test_installed_starter.py",
     "cli/tests/cli_test.rs",
 ]
 forbidden_seams = ["tool/src/grammar_js", "runtime/src", "macro/src", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
