@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use xshell::Shell;
 use xtask::proof;
 
+mod api_facade;
 mod api_snapshot;
 mod badges;
 mod baseline;
@@ -479,6 +480,10 @@ enum Commands {
         /// Diff mode: fail on unintentional public-API change.
         #[arg(long)]
         check: bool,
+        /// Check that policy/api-facade.toml classifies every item in the
+        /// checked-in baselines. Needs no nightly compiler.
+        #[arg(long, conflicts_with_all = ["profile", "output", "all_profiles", "check"])]
+        classification: bool,
     },
     /// Compute the CI plan for the current PR (LEM + lane selection).
     ///
@@ -1105,9 +1110,12 @@ fn run_cli() -> Result<()> {
             all_profiles,
             output,
             check,
+            classification,
         } => {
             let root = policy::workspace_root()?;
-            if all_profiles {
+            if classification {
+                api_facade::check(&root)?;
+            } else if all_profiles {
                 api_snapshot::check_all(&root)?;
             } else {
                 api_snapshot::run(

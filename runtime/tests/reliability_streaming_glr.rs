@@ -445,17 +445,22 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
             "{operands}-operand document records the refusal outcome"
         );
         assert_eq!(document.diagnostics().len(), 1);
-        assert_eq!(document.diagnostics()[0].byte_span(), 0..1);
-        assert!(
-            document.diagnostics()[0]
-                .found
-                .as_deref()
-                .is_some_and(|found| found.contains("active stack limit (1024) exceeded")),
-            "{operands}-operand document retains the refusal text"
+        let diagnostic = &document.diagnostics()[0];
+        assert_eq!(diagnostic.byte_span(), 15..15);
+        assert_eq!(diagnostic.found, None);
+        assert!(diagnostic.expected.is_empty());
+        assert_eq!(
+            diagnostic.message,
+            "GLR active stack limit (1024) exceeded at bytes 15..15"
         );
         assert_document_invariants(&document, &source, "cnf:stack-limit");
         let errors = cnf::parse(&source).expect_err("refused parse is not acceptance");
-        assert_eq!((errors[0].start, errors[0].end), (0, 1));
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), diagnostic.byte_span());
+        assert!(matches!(
+            errors[0].reason,
+            adze::errors::ParseErrorReason::GlrStackLimit { limit: 1024 }
+        ));
     }
 
     eprintln!(

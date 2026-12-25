@@ -156,6 +156,31 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > the open `Extract` trait has a default. Existing handwritten implementations
 > require no source change and remain responsible for their own recursion.
 
+> **Generated streaming failures in 0.10.0 (#896, #1030)**
+> With `pure-rust` and `glr`, the non-exhaustive `errors::ParseErrorReason`
+> gains `GlrStackLimit { limit: usize }` and `UnsupportedConflictedTable`.
+> A capacity refusal preserves the failed document. Its single diagnostic
+> records a zero-width cursor, no found token and no expected tokens.
+> Typed parsing and extraction from that document return the same reason.
+> A conflicting language whose generated lexer cannot run in streaming
+> mode fails initialization. Both generated calls return `Err` at `0..0`.
+> The previous document path presented this as an input error covering
+> the entire source. See [engine ownership](../reference/parser-engine-ownership.md).
+> The driver keeps its existing `GlrError` variants. It exposes its
+> bound as `Driver::MAX_ACTIVE_STACKS`. The new
+> `active_stack_limit_failure()` query returns the byte and bound for
+> the latest attempt. The next attempt clears this record.
+
+> **Streaming field and alias identity in 0.10.0 (#1060)**
+> The already non-exhaustive `subtree::ChildEdge` retains the display
+> alias selected by the streaming reduction in a private field with
+> `pure-rust` and `glr`. The native GLR snapshot records a hidden field.
+> Its public fields and both constructors are unchanged. Use a document
+> node's `identity().alias_symbol_id()` to read the display alias. The
+> driver records reduction and column metadata for the runtime adapter.
+> Constructed test forests with conflicting projections can return
+> a missing reduction identity error.
+
 > **0.10.0 scoped addition (#1211):** The existing non-exhaustive
 > `errors::ParseErrorReason` gains `ParserWorkLimit(errors::ParserWorkLimit)`.
 > Its payload records the LR loop-body limit and the completed bodies since
@@ -198,6 +223,15 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 | `adze_macro::*` (all macros) | **Stable** | — | ✅ |
 | `tree_sitter` (external crate) | Deprecated | `tree-sitter-standard` | — |
 | `tree_sitter_c2rust` | Deprecated | `tree-sitter-c2rust` | — |
+
+> **Node path for handwritten `Extract` in 0.10.0 (#871)**
+> In the pure-Rust profiles the crate root re-exports `ParsedNode` and
+> `ParsedNodeBuilder`. Import them as `adze::{ParsedNode, ParsedNodeBuilder}`
+> when implementing `Extract` or a visitor by hand. The
+> `pure_parser::ParsedNode` and `tree_sitter::Node` paths name the same type
+> and existing code needs no change. The backend profiles keep
+> `adze::tree_sitter::Node`. This adds a path. It changes no stability level
+> or support tier.
 
 > **Per-profile inventory (#871/#1072):** `runtime/tests/api_profile_inventory.rs`
 > is the checked downstream inventory for separately run profiles. `ts-compat`

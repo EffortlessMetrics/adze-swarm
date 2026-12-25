@@ -1513,7 +1513,11 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
         };
         stats.selected += 1;
         stats.paths.push(rel.clone());
-        let scope = classify_file(&rel, prefixes);
+        let scope = match classify_file(&rel, prefixes) {
+            Scope::OutOfScope => Scope::OutOfScope,
+            _ if in_nested_unpublished_package(root, &rel, prefixes) => Scope::OutOfScope,
+            scope => scope,
+        };
         match scan_file(path, &rel, scope) {
             Ok(mut file_findings) => {
                 stats.scanned += 1;
@@ -1602,6 +1606,24 @@ fn classify_file(rel: &str, prefixes: &[String]) -> Scope {
     } else {
         Scope::Production
     }
+}
+
+/// A package nested below a published production package (for example a
+/// `fuzz/` crate) has its own manifest and its own ledger identity. Unless
+/// that nested directory is itself a production prefix, its sources do not
+/// inherit the outer package's production scope.
+fn in_nested_unpublished_package(root: &Path, rel: &str, prefixes: &[String]) -> bool {
+    let mut dir = rel;
+    while let Some((parent, _)) = dir.rsplit_once('/') {
+        if prefixes.iter().any(|p| p.trim_end_matches('/') == parent) {
+            return false;
+        }
+        if root.join(parent).join("Cargo.toml").is_file() {
+            return true;
+        }
+        dir = parent;
+    }
+    false
 }
 
 /// Cargo-conventional test-only locations inside a production prefix.
@@ -1939,6 +1961,27 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
         syn::visit::visit_stmt_macro(self, node);
     }
 
+    /// Macro arguments are opaque tokens to `syn`, so a panic-family call
+    /// written inside `format!`, `vec!`, `assert_eq!` and similar invocations
+    /// is only visible when the tokens are parsed here.
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if quotes_tokens(&node.path) {
+            return;
+        }
+        match parse_macro_arguments(node.tokens.clone()) {
+            MacroArguments::Exprs(exprs) => {
+                for expr in &exprs {
+                    syn::visit::Visit::visit_expr(self, expr);
+                }
+            }
+            MacroArguments::Stmts(stmts) => {
+                for stmt in &stmts {
+                    syn::visit::Visit::visit_stmt(self, stmt);
+                }
+            }
+        }
+    }
+
     fn visit_expr_index(&mut self, node: &'ast syn::ExprIndex) {
         let fp = Some(expr_fingerprint(&node.expr));
         // A range index (`s[a..b]`, `s[..]`) is `str` byte slicing, which
@@ -1992,6 +2035,61 @@ fn macro_family(path: &syn::Path) -> Option<Family> {
         "unreachable" => Some(Family::Unreachable),
         _ => None,
     }
+}
+
+/// Macros whose arguments are tokens for later expansion elsewhere, not
+/// expressions evaluated at the call site.
+fn quotes_tokens(path: &syn::Path) -> bool {
+    matches!(
+        path_last_segment(path).as_str(),
+        "macro_rules"
+            | "quote"
+            | "quote_spanned"
+            | "parse_quote"
+            | "parse_quote_spanned"
+            | "stringify"
+    )
+}
+
+enum MacroArguments {
+    Exprs(Vec<syn::Expr>),
+    Stmts(Vec<syn::Stmt>),
+}
+
+/// Best-effort reading of macro arguments as ordinary Rust. The whole stream
+/// is tried as a comma-separated expression list (`format!`, `assert_eq!`),
+/// then as statements (`vec![value; len]`, `thread_local!`). Otherwise each
+/// top-level `,`/`;` segment that parses as an expression is kept, which
+/// covers `matches!(value, Pattern if guard)`. Segments in any other grammar
+/// are skipped; nothing is expanded.
+fn parse_macro_arguments(tokens: proc_macro2::TokenStream) -> MacroArguments {
+    use syn::parse::Parser;
+    use syn::punctuated::Punctuated;
+
+    let list = Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+    if let Ok(exprs) = list.parse2(tokens.clone()) {
+        return MacroArguments::Exprs(exprs.into_iter().collect());
+    }
+    if let Ok(stmts) = syn::Block::parse_within.parse2(tokens.clone()) {
+        return MacroArguments::Stmts(stmts);
+    }
+    let mut exprs = Vec::new();
+    let mut segment = proc_macro2::TokenStream::new();
+    let mut flush = |segment: &mut proc_macro2::TokenStream| {
+        if let Ok(expr) = syn::parse2::<syn::Expr>(std::mem::take(segment)) {
+            exprs.push(expr);
+        }
+    };
+    for tree in tokens {
+        match &tree {
+            proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ',' | ';') => {
+                flush(&mut segment);
+            }
+            _ => segment.extend([tree]),
+        }
+    }
+    flush(&mut segment);
+    MacroArguments::Exprs(exprs)
 }
 
 fn is_get_call(expr: &syn::Expr) -> bool {
@@ -2243,6 +2341,85 @@ fn expecting(x: Option<i32>) -> i32 { x.expect("boom") }
     }
 
     #[test]
+    fn test_macro_arguments_are_scanned_with_the_enclosing_selector() {
+        let src = r#"
+fn formatted(v: &[i32], x: Option<i32>, s: &str) -> String {
+    println!("{}", x.unwrap());
+    let list = vec![v[0], v[1]];
+    let repeated = vec![x.expect("count"); v[2] as usize];
+    assert_eq!(Option::unwrap(x), 1, "context {}", &s[1..2]);
+    let _ = matches!(v.get(0).unwrap(), 1 | 2);
+    let _ = (list, repeated);
+    format!("{}", format!("{}", v[3]))
+}
+fn fallible(f: &mut String, x: Option<i32>) -> Result<(), std::fmt::Error> {
+    use std::fmt::Write;
+    write!(f, "{}", x.unwrap())
+}
+fn closure_argument(v: &[(i32, i32)]) {
+    debug_assert!(v.iter().all(|&(a, b)| a < b), "{}", v[4].0);
+}
+"#;
+        let findings = scan_source("demo.rs", src, Scope::Production).expect("fixture parses");
+        let count = |family: Family, container: &str| {
+            findings
+                .iter()
+                .filter(|f| f.family == family && f.selector.container == container)
+                .count()
+        };
+        assert_eq!(count(Family::Unwrap, "formatted"), 2);
+        assert_eq!(count(Family::Indexing, "formatted"), 4);
+        assert_eq!(count(Family::Expect, "formatted"), 1);
+        assert_eq!(count(Family::StringSlice, "formatted"), 1);
+        assert_eq!(count(Family::GetUnwrap, "formatted"), 1);
+        assert_eq!(count(Family::UnwrapInResult, "fallible"), 1);
+        assert_eq!(count(Family::Indexing, "closure_argument"), 1);
+        assert_eq!(findings.len(), 11, "{findings:#?}");
+
+        let qualified = findings
+            .iter()
+            .find(|f| f.selector.kind == "qualified_call")
+            .expect("qualified call inside assert_eq!");
+        assert_eq!(qualified.last_seen.line, 6);
+        let printed = findings
+            .iter()
+            .find(|f| f.last_seen.line == 3)
+            .expect("call inside println!");
+        assert_eq!(printed.selector.receiver_fingerprint.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn test_macro_scan_keeps_scope_and_skips_quoted_or_unparseable_tokens() {
+        let src = r#"
+fn generated(x: u8) -> proc_macro2::TokenStream {
+    let _ = quote::quote! { value.unwrap()[0] };
+    let _ = quote_spanned! { span => value.unwrap() };
+    let _: syn::Expr = syn::parse_quote!(value.unwrap());
+    custom_dsl!(key => x; then @ x);
+    custom_dsl!(key => x, v[0]);
+    stringify!(v[0].unwrap());
+    quote! {}
+}
+macro_rules! helper { ($x:expr) => { $x.unwrap() }; }
+#[cfg(test)]
+mod tests {
+    fn checks(x: Option<u8>) { assert_eq!(x.unwrap(), 1); }
+}
+"#;
+        let findings = scan_source("demo.rs", src, Scope::Production).expect("fixture parses");
+        let production: Vec<_> = findings
+            .iter()
+            .filter(|f| f.scope == "production")
+            .collect();
+        assert_eq!(production.len(), 1, "{production:#?}");
+        assert_eq!(production[0].family, Family::Indexing);
+        assert_eq!(production[0].last_seen.line, 7);
+        let test_only: Vec<_> = findings.iter().filter(|f| f.scope == "test_only").collect();
+        assert_eq!(test_only.len(), 1, "{test_only:#?}");
+        assert_eq!(test_only[0].selector.container, "tests::checks");
+    }
+
+    #[test]
     fn test_slice_expr_split_from_plain_index() {
         let src = "fn f(a: &[i32], s: &str) { let _ = a[0]; let _ = &s[..]; }\n";
         let findings = scan_source("demo.rs", src, Scope::Production).expect("fixture parses");
@@ -2383,6 +2560,43 @@ fn expecting(x: Option<i32>) -> i32 { x.expect("boom") }
             stats.failed
         );
         assert!(ensure_scan_integrity(&stats.failed, stats.production_files).is_err());
+    }
+
+    #[test]
+    fn test_nested_unpublished_package_does_not_inherit_production_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write fixture");
+        };
+        let body = "fn f(x: Option<i32>) { let _ = x.unwrap(); }\n";
+        write("runtime/Cargo.toml", "[package]\nname = \"prod\"\n");
+        write("runtime/src/lib.rs", body);
+        write(
+            "runtime/fuzz/Cargo.toml",
+            "[package]\nname = \"prod-fuzz\"\n",
+        );
+        write("runtime/fuzz/fuzz_targets/target.rs", body);
+        write("runtime/fuzz/nested/src/deep.rs", body);
+        write("runtime/derive/Cargo.toml", "[package]\nname = \"peer\"\n");
+        write("runtime/derive/src/lib.rs", body);
+
+        let prefixes = ["runtime/".to_string(), "runtime/derive/".to_string()];
+        let (findings, stats) = scan_workspace(dir.path(), &prefixes).expect("scan");
+        assert!(stats.failed.is_empty(), "{:?}", stats.failed);
+        assert_eq!(stats.production_files, 2);
+        assert_eq!(stats.excluded, 2);
+        let scope = |path: &str| {
+            let found = findings.iter().find(|f| f.path == path);
+            found
+                .map(|f| f.scope.clone())
+                .expect("finding stays reported")
+        };
+        assert_eq!(scope("runtime/src/lib.rs"), "production");
+        assert_eq!(scope("runtime/derive/src/lib.rs"), "production");
+        assert_eq!(scope("runtime/fuzz/fuzz_targets/target.rs"), "out_of_scope");
+        assert_eq!(scope("runtime/fuzz/nested/src/deep.rs"), "out_of_scope");
     }
 
     #[test]

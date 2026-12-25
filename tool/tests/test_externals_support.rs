@@ -3,6 +3,40 @@ use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
 use std::fs;
 use tempfile::TempDir;
 
+fn assert_external_order(source: &str, expected: &[&str]) {
+    let parsed = GrammarJsParserV3::new(source.to_owned())
+        .parse()
+        .expect("import declared external names");
+    assert_eq!(
+        parsed
+            .externals
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let grammar = GrammarJsConverter::new(parsed)
+        .convert()
+        .expect("convert without losing scanner ordinals");
+    assert_eq!(
+        grammar
+            .externals
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let ids: std::collections::BTreeSet<_> = grammar
+        .externals
+        .iter()
+        .map(|item| item.symbol_id)
+        .collect();
+    assert_eq!(ids.len(), expected.len());
+    assert!(ids.iter().all(|id| id.0 != 0
+        && !grammar.rules.contains_key(id)
+        && !grammar.tokens.contains_key(id)));
+}
+
 #[test]
 fn test_basic_externals() {
     // Test basic external scanner support
@@ -35,35 +69,7 @@ module.exports = grammar({
 });
 "#;
 
-    println!("\nTesting grammar with externals...");
-    let mut parser = GrammarJsParserV3::new(grammar_content.to_string());
-    match parser.parse() {
-        Ok(grammar_js) => {
-            println!("✓ Successfully parsed grammar!");
-            println!("  Rules: {:?}", grammar_js.rules.keys().collect::<Vec<_>>());
-            println!("  Externals: {} defined", grammar_js.externals.len());
-
-            // Try to convert to IR
-            let converter = GrammarJsConverter::new(grammar_js.clone());
-            match converter.convert() {
-                Ok(ir_grammar) => {
-                    println!("✓ Successfully converted to IR!");
-                    println!(
-                        "  IR has {} rules, {} tokens, {} externals",
-                        ir_grammar.rules.len(),
-                        ir_grammar.tokens.len(),
-                        ir_grammar.externals.len()
-                    );
-                }
-                Err(e) => {
-                    println!("✗ Failed to convert to IR: {:#}", e);
-                }
-            }
-        }
-        Err(e) => {
-            println!("✗ Failed to parse grammar: {:#}", e);
-        }
-    }
+    assert_external_order(grammar_content, &["string_content", "comment"]);
 }
 
 #[test]
@@ -141,32 +147,16 @@ module.exports = grammar({
 });
 "#;
 
-    println!("\nTesting Python-style grammar with indent/dedent externals...");
-    let mut parser = GrammarJsParserV3::new(grammar_content.to_string());
-    match parser.parse() {
-        Ok(grammar_js) => {
-            println!("✓ Successfully parsed grammar!");
-            println!("  Externals: {:?}", grammar_js.externals.len());
-
-            // Convert to IR
-            let converter = GrammarJsConverter::new(grammar_js.clone());
-            match converter.convert() {
-                Ok(ir_grammar) => {
-                    println!("✓ Successfully converted to IR!");
-                    println!("  External symbols: {}", ir_grammar.externals.len());
-                    for external in &ir_grammar.externals {
-                        println!("    - External symbol ID: {}", external.symbol_id.0);
-                    }
-                }
-                Err(e) => {
-                    println!("✗ Failed to convert to IR: {:#}", e);
-                }
-            }
-        }
-        Err(e) => {
-            println!("✗ Failed to parse grammar: {:#}", e);
-        }
-    }
+    assert_external_order(
+        grammar_content,
+        &[
+            "_newline",
+            "_indent",
+            "_dedent",
+            "string_content",
+            "comment",
+        ],
+    );
 }
 
 #[test]
@@ -254,50 +244,32 @@ module.exports = grammar({
 });
 "#;
 
-    println!("\nTesting Markdown-style grammar with complex externals...");
-    let mut parser = GrammarJsParserV3::new(grammar_content.to_string());
-    match parser.parse() {
-        Ok(grammar_js) => {
-            println!("✓ Successfully parsed grammar!");
-            println!("  Has {} externals", grammar_js.externals.len());
-            println!("  Has {} precedence groups", grammar_js.precedences.len());
-
-            // Try to convert
-            let converter = GrammarJsConverter::new(grammar_js.clone());
-            match converter.convert() {
-                Ok(_ir_grammar) => {
-                    println!("✓ Successfully converted to IR!");
-
-                    // Try to build (will likely fail without scanner implementation)
-                    let temp_dir = TempDir::new().unwrap();
-                    let grammar_path = temp_dir.path().join("grammar.js");
-                    fs::write(&grammar_path, grammar_content).unwrap();
-
-                    let options = BuildOptions {
-                        out_dir: temp_dir.path().to_str().unwrap().to_string(),
-                        emit_artifacts: false,
-                        compress_tables: true,
-                    };
-
-                    match build_parser_from_grammar_js(&grammar_path, options) {
-                        Ok(_) => {
-                            println!("✓ Successfully built parser!");
-                        }
-                        Err(e) => {
-                            println!("✗ Failed to build parser: {:#}", e);
-                            if e.to_string().contains("external scanner") {
-                                println!("  (This is expected - external scanner not implemented)");
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    println!("✗ Failed to convert to IR: {:#}", e);
-                }
-            }
-        }
-        Err(e) => {
-            println!("✗ Failed to parse grammar: {:#}", e);
-        }
-    }
+    assert_external_order(
+        grammar_content,
+        &[
+            "_block_continuation",
+            "_block_close",
+            "_fenced_code_block_delimiter",
+            "_html_block_end",
+            "line_break",
+        ],
+    );
+    // These grammar.js declarations are valid. This particular grammar
+    // still uses a bounded regex outside the pure-Rust emitter's subset.
+    let temp_dir = TempDir::new().unwrap();
+    let grammar_path = temp_dir.path().join("grammar.js");
+    fs::write(&grammar_path, grammar_content).unwrap();
+    let options = BuildOptions {
+        out_dir: temp_dir.path().display().to_string(),
+        emit_artifacts: false,
+        compress_tables: true,
+    };
+    let error = build_parser_from_grammar_js(&grammar_path, options).unwrap_err();
+    let Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) =
+        error.downcast_ref::<adze_tablegen::TableGenError>()
+    else {
+        panic!("{error:#}")
+    };
+    assert_eq!(grammar, "markdown_style");
+    assert_eq!(source.pattern, "#{1,6}");
 }

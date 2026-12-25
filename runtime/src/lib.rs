@@ -135,6 +135,39 @@ pub use parser_selection::{
 #[cfg(feature = "pure-rust")]
 pub use glr_incremental::{Edit, GLRToken, IncrementalGLRParser};
 
+/// The syntax node that [`Extract`] and the [`visitor`] traits receive in
+/// the pure-Rust profiles, and a builder for constructing one in tests.
+///
+/// Import these from the crate root when you implement [`Extract`] by hand.
+/// `pure_parser::ParsedNode` and `tree_sitter::Node` name the same type and
+/// keep working.
+///
+/// ```
+/// use adze::{Extract, ParsedNode, ParsedNodeBuilder};
+///
+/// struct Number;
+///
+/// impl Extract<u32> for Number {
+///     type LeafFn = ();
+///
+///     fn extract(
+///         node: Option<&ParsedNode>,
+///         source: &[u8],
+///         _last_idx: usize,
+///         _leaf_fn: Option<&Self::LeafFn>,
+///     ) -> u32 {
+///         node.and_then(|node| node.utf8_text(source).ok())
+///             .and_then(|text| text.parse().ok())
+///             .unwrap_or_default()
+///     }
+/// }
+///
+/// let node = ParsedNodeBuilder::new(1, Vec::new(), 4, 6).build();
+/// assert_eq!(Number::extract(Some(&node), b"1 + 42", 0, None), 42);
+/// ```
+#[cfg(feature = "pure-rust")]
+pub use pure_parser::{ParsedNode, ParsedNodeBuilder};
+
 // Additional stable re-exports can be added here as needed
 // DO NOT move or remove existing re-exports
 
@@ -1792,6 +1825,17 @@ pub mod errors {
     pub enum ParseErrorReason {
         /// Parsing stopped at a work limit rather than an unexpected input token.
         ParserWorkLimit(ParserWorkLimit),
+        /// Streaming GLR refused to grow its active stack set. The span
+        /// is a zero-width byte checkpoint. The input may be valid.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        GlrStackLimit {
+            /// Maximum number of active stacks allowed by the driver.
+            limit: usize,
+        },
+        /// The conflicted language has a lexer but no compatible streaming
+        /// configuration. No parser was started and no input was consumed.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        UnsupportedConflictedTable,
         /// Constructing the next generated value would exceed the typed
         /// [depth limit](crate::extract_budget). The syntax may still be valid.
         RecursionLimit {
@@ -1885,6 +1929,16 @@ pub mod errors {
     }
 
     impl ParseError {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        pub(crate) fn glr_stack_limit(byte: usize, limit: usize) -> Self {
+            Self {
+                reason: ParseErrorReason::GlrStackLimit { limit },
+                start: byte,
+                end: byte,
+                expected: Vec::new(),
+            }
+        }
+
         /// Return the byte span covered by this parse error.
         #[must_use]
         pub fn byte_span(&self) -> std::ops::Range<usize> {
@@ -1928,6 +1982,14 @@ pub mod errors {
                     "parser work limit reached after {} LR iterations without input-frontier or stack-minimum progress (limit {})",
                     limit.completed_iterations, limit.limit
                 ),
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::GlrStackLimit { limit } => {
+                    write!(f, "GLR active stack limit ({limit}) exceeded")
+                }
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::UnsupportedConflictedTable => {
+                    f.write_str("conflicted generated grammar requires a compatible streaming lexer configuration")
+                }
                 #[cfg(feature = "pure-rust")]
                 ParseErrorReason::InvalidLanguageIdentity(error) => {
                     std::fmt::Display::fmt(error, f)

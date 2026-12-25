@@ -1,0 +1,61 @@
+schema_version = "2.0"
+id = "adze.slice.896.native-dispatch.v1"
+generation = 1
+source_issue = "issue:896"
+design_reference = "ADZE-SPEC-0012#single-engine-dispatch"
+change_class = "behavior_change"
+claim_boundary = "Observe actual LR, streaming and legacy entries per invocation. Preserve the native active-stack limit across typed and retained-document projections. Refuse an incompatible streaming configuration before attributing errors to input. Check bounded nested generated extraction."
+non_goals = ["No change to GLR selection, cap, scanner semantics, LR-only compatibility, syntax recovery, support tiers or the legacy GlrError enum."]
+return_conditions = ["Rerun both feature profiles, the refusal discriminator and API checks after changing dispatch, capacity guards, failure projection or retained document extraction."]
+owned_seams = [
+    "runtime/src/__private/engine_observation.rs",
+    "runtime/tests/generated_engine_execution.rs",
+    "runtime/tests/generated_streaming_depth.rs",
+    "runtime/tests/reliability_streaming_glr.rs",
+    "scripts/ci-product.sh",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1071-generated-streaming-modes-v1.toml",
+    ".allow/spec-system/slices/adze-871-runtime-examples-v1.toml",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "glr-core/src/driver.rs",
+    "glr-core/tests/parser_driver_tests.rs",
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+    "runtime/src/glr_parser.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/pure_parser/mod.rs",
+]
+forbidden_seams = ["grammars", "macro", "tablegen", "tool", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
