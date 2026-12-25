@@ -534,6 +534,15 @@ fn is_absolute_source(path: &str) -> bool {
     path.starts_with('/') || (bytes.len() > 2 && bytes[1] == b':' && bytes[2] == b'/')
 }
 
+/// Whether an absolute path names the Rust toolchain or a fetched dependency.
+/// Any other absolute path may be this repository at another checkout root,
+/// so it must not be waved through as external.
+fn is_toolchain_or_dependency(path: &str) -> bool {
+    ["/rustc/", "/rustlib/", "/registry/src/", "/git/checkouts/"]
+        .iter()
+        .any(|marker| path.contains(marker))
+}
+
 /// Link panic locations from an executed run (a replay or test log) to the
 /// no-panic ledgers. A static ceiling records debt; a location in this
 /// report is debt that actually fired. Any site in published production
@@ -568,6 +577,10 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
             findings: Vec::new(),
         };
         if is_absolute_source(&path) {
+            if !is_toolchain_or_dependency(&path) {
+                site.scope = "unknown".into();
+                site.ledger = "unresolved_source".into();
+            }
             sites.push(site);
             continue;
         }

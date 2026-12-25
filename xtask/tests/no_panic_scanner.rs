@@ -1394,6 +1394,23 @@ fn test_classify_log_never_reads_a_clean_or_unresolvable_log_as_proof() {
     assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
     assert_eq!(sites_json(&dir)["sites"][0]["ledger"], "unresolved_source");
 
+    // An absolute path under another checkout root (a CI runner, a symlinked
+    // root) is not a dependency. Only toolchain and registry paths are external.
+    for foreign in [
+        "/home/runner/work/adze/adze/runtime/src/lib.rs:2:5",
+        "D:\\a\\adze\\adze\\runtime\\src\\lib.rs:2:5",
+    ] {
+        let output = classify(
+            &dir,
+            &format!("thread 'main' panicked at {foreign}:\nboom\n"),
+        );
+        let text = combined(&output);
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        let report = sites_json(&dir);
+        assert_eq!(report["sites"][0]["ledger"], "unresolved_source", "{text}");
+        assert_eq!(report["unresolved_sites"], 1);
+    }
+
     let missing = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["no-panic-classify-log", "absent.log"])
         .current_dir(&dir)

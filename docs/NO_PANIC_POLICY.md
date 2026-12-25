@@ -236,14 +236,15 @@ its count, scope, matching findings and one ledger state.
 | `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
 | `advisory` | A finding in test-only or development-only code. |
 | `unscanned_family` | No scanned family on that line, such as `assert!` or overflow. |
-| `external` | The standard library or a dependency. Read the backtrace for the caller. |
-| `unresolved_source` | The path or line is absent from this checkout. |
+| `external` | A toolchain or registry path: the standard library or a dependency. Read the backtrace for the caller. |
+| `unresolved_source` | The path or line is absent from this checkout, or is an absolute path under another root. |
 
 The command fails when any location is in published production code. A
 receipt or a ceiling row records known debt and does not excuse a panic that
 executed. Repair the call and keep the input as a regression test
 (#879). The command also fails on `unresolved_source`, because a log from
-another revision cannot be classified. A log without panic reports exits 0
+another revision or another checkout root cannot be classified. Run the
+classifier in the checkout that produced the log. A log without panic reports exits 0
 and says so. That is no evidence that the run completed or was clean, so
 check the runner's own result first.
 
