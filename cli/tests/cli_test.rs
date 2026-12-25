@@ -1260,7 +1260,8 @@ fn test_parse_runner_names_the_missing_grammar_symbol() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("grammar.rs"))
         .stderr(predicate::str::contains("MissingOperand"))
-        .stderr(predicate::str::contains("Expr_Add"))
+        .stderr(predicate::str::contains("Expr::Add"))
+        .stderr(predicate::str::contains("grammar.rs:12:"))
         .stderr(predicate::str::contains("adze check"))
         .stderr(predicate::str::contains("adze-cli-parse-runner-").not())
         .stderr(predicate::str::contains("panicked").not());

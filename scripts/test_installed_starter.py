@@ -141,19 +141,30 @@ class StarterTests(unittest.TestCase):
         header = "error: failed to run custom build command for `calc v0.1.0 (/tmp/calc)`"
         cause = (
             "  --- stderr\n"
-            "  Failed to build pure-Rust parser: checking grammars in src/lib.rs\n"
-            "    Caused by: Failed to convert grammar JSON to IR\n"
-            "    Caused by: grammar.js source validation failed\n"
-            "    Caused by: Symbol 'MissingOperand880' referenced in 'Expr_Sub' not found"
+            "  Failed to build pure-Rust parser: src/grammar.rs:15:17: grammar `calc`, "
+            "`Expr::Sub`: type `MissingOperand880` is not declared as a struct or enum in this grammar module. "
+            "Use the exact name of a grammar struct or enum, "
+            "or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token"
         )
         check = proof["expected_break"]
         check(f"{header}\n{cause}\n".encode())
+        windows = cause.replace("src/grammar.rs", r"src\grammar.rs")
+        check(f"{header}\n{windows}\n".replace("\n", "\r\n").encode())
+        for path in [
+            "src/grammar.rs:0:17", "src/grammar.rs:15:0", r"src\other.rs:15:17",
+            r"src\\grammar.rs:15:17", "src//grammar.rs:15:17", "src/grammar.rs:15",
+            "other/src/grammar.rs:15:17", "src/grammarXrs:15:17",
+        ]:
+            wrong = cause.replace("src/grammar.rs:15:17", path)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                check(f"{header}\n{wrong}\n".encode())
         for wrong in [
             f"error: failed to download adze\n{cause}",
             f"{header}\n{cause}\nerror: unrelated failure",
-            f"{header}\n{cause.replace('Expr_Sub', 'Expr')}",
+            f"{header}\n{cause.replace('Expr::Sub', 'Expr::Add')}",
             f"{header}\n{cause.replace('  --- stderr', '  --- stdout')}",
-            f"{header}\n{cause.replace('grammar.js source validation failed', 'unrelated')}",
+            f"{header}\n{cause.replace('src/grammar.rs:15:17', 'src/lib.rs')}",
+            f"{header}\n{cause.replace('is not declared as a struct or enum in this grammar module', 'unrelated')}",
             f"{header}\n{cause.replace('MissingOperand880', 'OtherType')}",
         ]:
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):

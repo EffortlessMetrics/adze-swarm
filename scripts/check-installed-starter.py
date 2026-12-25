@@ -70,12 +70,15 @@ def expected_break(stderr):
     ), "expected a single calc build-script failure")
     require(lines.count("  --- stderr") == 1, "missing generator stderr")
     start = lines.index("  --- stderr")
-    require(start > lines.index(errors[0]) and lines[start + 1:start + 5] == [
-        "  Failed to build pure-Rust parser: checking grammars in src/lib.rs",
-        "    Caused by: Failed to convert grammar JSON to IR",
-        "    Caused by: grammar.js source validation failed",
-        "    Caused by: Symbol 'MissingOperand880' referenced in 'Expr_Sub' not found",
-    ], "generator did not identify the missing subtraction operand")
+    # The generator points at the undeclared type in the authored file. The
+    # line and column follow the starter template, so only their form is fixed.
+    require(start > lines.index(errors[0]) and len(lines) > start + 1 and re.fullmatch(
+        r"  Failed to build pure-Rust parser: src[/\\]grammar\.rs:[1-9][0-9]*:[1-9][0-9]*: "
+        r"grammar `calc`, `Expr::Sub`: type `MissingOperand880` is not declared as a struct or enum "
+        r"in this grammar module\. Use the exact name of a grammar struct or enum, "
+        r"or set `text` or `pattern` in a single `#\[adze::leaf\(\.\.\.\)\]` to read this field from a token",
+        lines[start + 1],
+    ), "generator did not identify the missing subtraction operand")
 
 
 def expected_parse(source, stdout, stderr, expected):
