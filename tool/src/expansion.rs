@@ -94,16 +94,22 @@ fn leaf_parameters(
             ).into());
         }
     }
-    // A conversion alone is valid on a declared type. Its grammar is
-    // still the type's SYMBOL. Leave resolution to gen_field.
-    if params.is_empty() {
-        return Err(syn::Error::new_spanned(
+    Ok(Some(params))
+}
+
+// A leaf with only `transform` or `try_transform` takes its token from a
+// grammar type declared in the module. Anywhere else it needs a matcher.
+fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
+    let attr = attrs
+        .iter()
+        .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))?;
+    Some(
+        syn::Error::new_spanned(
             attr,
             "this #[adze::leaf] needs a string literal for `text` or `pattern`",
         )
-        .into());
-    }
-    Ok(Some(params))
+        .into(),
+    )
 }
 
 fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
@@ -228,6 +234,11 @@ fn gen_field(
                         if let Some(declared) = &lexical.declared_types
                             && !declared.contains(&name)
                         {
+                            // This branch has no matcher. A leaf here names
+                            // a Rust type, not a grammar type.
+                            if let Some(error) = missing_matcher_error(&leaf_attrs) {
+                                return Err(error);
+                            }
                             // Expansion matches authored grammar names exactly.
                             // Rust also understands Self, raw identifiers and
                             // Unicode-equivalent spellings. Avoid suggesting a
@@ -665,8 +676,17 @@ fn gen_struct_or_variant(
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
-        for candidate in [&field.attrs, &attrs] {
+        for (on_variant, candidate) in [(false, &field.attrs), (true, &attrs)] {
             if let Some(params) = leaf_parameters(candidate, &mut lexical.validation)? {
+                // The variant's own annotation is its only token source.
+                if on_variant
+                    && !params
+                        .iter()
+                        .any(|param| param.path == "text" || param.path == "pattern")
+                    && let Some(error) = missing_matcher_error(candidate)
+                {
+                    return Err(error);
+                }
                 if let Some(pattern) = params
                     .iter()
                     .find(|param| param.path == "pattern")
@@ -1502,6 +1522,131 @@ mod tests {
             &module,
             "`Elsewhere` is not declared in this grammar module",
         );
+    }
+
+    #[test]
+    fn test_transform_only_leaf_on_a_declared_type_still_expands() {
+        // The matcher comes from the declared type, so the field needs
+        // neither `text` nor `pattern`.
+        for leaf in [
+            quote::quote!(#[adze::leaf(transform = |v| v)]),
+            quote::quote!(#[adze::leaf(try_transform = |v| Ok(v))]),
+        ] {
+            let module: syn::ItemMod = parse_quote! {
+                #[adze::grammar("policy")]
+                mod grammar {
+                    #[adze::language]
+                    pub struct Policy {
+                        #leaf
+                        pub token: Token,
+                        #leaf
+                        pub rest: Vec<Token>,
+                    }
+                    pub struct Token {
+                        #[adze::leaf(text = "token")]
+                        _keyword: (),
+                    }
+                }
+            };
+            if let Err(error) = generate_grammar(&module) {
+                panic!("{leaf} on a declared type was refused: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_leaf_without_a_matcher_on_a_rust_type_names_the_leaf() {
+        let field: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub struct Policy {
+                    #[adze::leaf(transform = |v| v.parse().unwrap())]
+                    pub count: i32,
+                }
+            }
+        };
+        let variant: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub enum Expr {
+                    #[adze::leaf(transform = |v| v.parse().unwrap())]
+                    Num(i32),
+                }
+            }
+        };
+        for module in [&field, &variant] {
+            match generate_grammar(module) {
+                Err(ToolError::SynError { syn_error }) => {
+                    let message = syn_error.to_string();
+                    assert!(
+                        message.contains("needs a string literal for `text` or `pattern`")
+                            && !message.contains("not declared"),
+                        "{message}"
+                    );
+                }
+                Err(other) => panic!("expected a located error, got: {other}"),
+                Ok(_) => panic!("a leaf without a matcher expanded"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_unrelated_unicode_declaration_does_not_hide_a_missing_type() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub struct Policy {
+                    pub first: Café,
+                    pub second: MissingBackoff,
+                }
+                pub struct Café {
+                    #[adze::leaf(text = "café")]
+                    _keyword: (),
+                }
+            }
+        };
+        expect_syn_error(
+            &module,
+            "type `MissingBackoff` is not declared in this grammar module",
+        );
+    }
+
+    #[test]
+    fn test_kelvin_sign_twin_of_an_ascii_type_is_a_spelling_error() {
+        // U+212A KELVIN SIGN normalizes to ASCII `K`, so Rust treats the
+        // two names as one. Declaring the ASCII name would be a duplicate.
+        // The raw form of that declaration is the same name again.
+        for declared in ["\u{212A}", "r#\u{212A}"] {
+            let module: syn::ItemMod = syn::parse_str(&format!(
+                "#[adze::grammar(\"policy\")]
+                mod grammar {{
+                    #[adze::language]
+                    pub struct Policy {{
+                        pub unit: K,
+                    }}
+                    pub struct {declared} {{
+                        #[adze::leaf(text = \"kelvin\")]
+                        _keyword: (),
+                    }}
+                }}"
+            ))
+            .expect("module parses");
+            match generate_grammar(&module) {
+                Err(ToolError::SynError { syn_error }) => {
+                    let message = syn_error.to_string();
+                    assert!(
+                        message.contains("cannot resolve grammar type `K`")
+                            && !message.contains("not declared"),
+                        "{declared}: {message}"
+                    );
+                }
+                Err(other) => panic!("expected a located error, got: {other}"),
+                Ok(_) => panic!("a differently spelled type expanded"),
+            }
+        }
     }
 
     #[test]
