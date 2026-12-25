@@ -11,6 +11,7 @@ owned_seams = [
     "glr-core/src/forest_view.rs",
     "glr-core/tests/streaming_lexer_comprehensive.rs",
     "runtime/src/decoder/parse_table.rs",
+    "runtime/src/decoder/productions.rs",
     "runtime/src/glr_parser/ambiguity.rs",
     "runtime/src/glr_parser/reductions.rs",
     "runtime/src/glr_streaming_runtime/forest_symbols.rs",

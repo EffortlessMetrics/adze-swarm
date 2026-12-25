@@ -60,12 +60,13 @@ fn decode_alias_sequences(
             };
             row.iter()
                 .map(|&raw| {
-                    (raw != 0).then(|| {
-                        index_to_symbol
-                            .get(usize::from(raw))
-                            .copied()
-                            .unwrap_or(SymbolId(raw))
-                    })
+                    // Cells are columns. An invalid column can collide
+                    // with a real public ID in a sparse language.
+                    if raw == 0 {
+                        None
+                    } else {
+                        index_to_symbol.get(usize::from(raw)).copied()
+                    }
                 })
                 .collect()
         })

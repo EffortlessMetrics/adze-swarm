@@ -331,29 +331,28 @@ pub fn materialize_streaming_forest(
             .collect();
         // Prefer a complete root, then the cleanest parse and highest
         // signed score. A display alias breaks only a structural tie.
-        let selected_index = (0..alternatives.len())
-            .min_by_key(|&i| {
-                let alt = &alternatives[i];
+        let candidates = alternatives.iter().zip(&subtrees).zip(&structural_keys);
+        let ((best, _), best_key) = candidates
+            .clone()
+            .min_by_key(|((alt, tree), key)| {
                 (
-                    subtrees[i].node.is_error,
+                    tree.node.is_error,
                     alt.in_error,
                     alt.cost,
                     std::cmp::Reverse(alt.dynamic_precedence),
-                    &structural_keys[i],
+                    *key,
                 )
             })
             .ok_or_else(|| GlrError::Parse("missing forest alternatives".into()))?;
-        let best = &alternatives[selected_index];
+        let selected_index = best.index;
         let mut selection_reason = SelectionReason::ErrorCost;
-        for other in &alternatives {
-            if subtrees[other.index].node.is_error
-                || (other.in_error, other.cost) != (best.in_error, best.cost)
-            {
+        for ((other, tree), key) in candidates {
+            if tree.node.is_error || (other.in_error, other.cost) != (best.in_error, best.cost) {
                 continue;
             }
             if other.dynamic_precedence != best.dynamic_precedence {
                 selection_reason = SelectionReason::DynamicPrecedence;
-            } else if structural_keys[other.index] != structural_keys[selected_index] {
+            } else if key != best_key {
                 selection_reason = SelectionReason::StableStructuralTieBreak;
                 break;
             }
@@ -528,6 +527,7 @@ fn forest_view_to_subtree(
 
     let view = forest.view();
     let root = SymbolId(view.kind(node_id) as u16);
+    let skipped = |id| view.kind(id) == u32::from(ERROR_SYMBOL.0) || view.error_meta(id).is_error;
     let recorded = forest.symbol_column(root).is_some();
     let table_symbols = !recorded
         && root_uses_table_symbols(
@@ -536,7 +536,7 @@ fn forest_view_to_subtree(
             root,
             view.best_children(node_id)
                 .iter()
-                .filter(|&&id| !view.error_meta(id).is_error)
+                .filter(|&&id| !skipped(id))
                 .count(),
         );
     let mut pending = vec![PendingNode {
@@ -590,10 +590,7 @@ fn forest_view_to_subtree(
         let rule_id = if recorded {
             let reduction = forest.reduction_rule(node.id);
             if let Some(rule) = reduction {
-                let arity = child_ids
-                    .iter()
-                    .filter(|&&id| !view.error_meta(id).is_error)
-                    .count();
+                let arity = child_ids.iter().filter(|&&id| !skipped(id)).count();
                 let lhs = if language.public_symbol_map.is_null() {
                     symbol
                 } else {
@@ -625,7 +622,7 @@ fn forest_view_to_subtree(
                 child_subtrees
                     .iter()
                     .zip(child_ids)
-                    .filter(|&(_, &id)| !view.error_meta(id).is_error)
+                    .filter(|&(_, &id)| !skipped(id))
                     .map(|(child, _)| child.node.symbol_id)
                     .collect::<Vec<_>>()
                     .into_iter(),
@@ -646,7 +643,7 @@ fn forest_view_to_subtree(
                 .into_iter()
                 .zip(child_ids)
                 .map(|(subtree, &id)| {
-                    if view.error_meta(id).is_error {
+                    if skipped(id) {
                         return ChildEdge {
                             subtree,
                             field_id: FIELD_NONE,
@@ -684,7 +681,7 @@ fn forest_view_to_subtree(
                 .collect()
         };
 
-        let is_error = symbol == ERROR_SYMBOL || error_meta.is_error || error_meta.missing;
+        let is_error = skipped(node.id) || error_meta.missing;
         stats.node_count += 1;
         stats.in_error |= is_error;
         stats.cost = stats.cost.saturating_add(error_meta.cost as usize);

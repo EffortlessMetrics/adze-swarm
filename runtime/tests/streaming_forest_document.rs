@@ -1397,14 +1397,31 @@ fn test_driver_recovery_keeps_fields_and_aliases_on_the_real_slots() {
             parent.alternatives[0].children.push(next);
         }
         nodes.insert(0, parent.clone());
-        let detached = Forest::from_parse_forest_for_test(ParseForest {
+        let detached = ParseForest {
             roots: vec![parent],
             next_node_id: nodes.len(),
             nodes,
             grammar: grammar.clone(),
             source: input.to_owned(),
-        });
-        for candidate in [&forest, &detached] {
+        };
+        let mut candidates = vec![forest];
+        if input == "4λ2" {
+            // Either the error symbol or the flag identifies a skipped chunk.
+            for sentinel_only in [true, false] {
+                let mut variant = detached.clone();
+                let skipped = variant.nodes.get_mut(&2).unwrap();
+                assert!(skipped.error_meta.is_error);
+                if sentinel_only {
+                    skipped.symbol = adze_glr_core::parse_forest::ERROR_SYMBOL;
+                    skipped.error_meta.is_error = false;
+                } else {
+                    skipped.symbol = SymbolId(1);
+                }
+                candidates.push(Forest::from_parse_forest_for_test(variant));
+            }
+        }
+        candidates.push(Forest::from_parse_forest_for_test(detached));
+        for candidate in &candidates {
             let doc = materialize_streaming_forest_document(
                 input, candidate, &LANGUAGE, "repaired", &grammar, &table,
             )
@@ -1431,6 +1448,23 @@ fn test_driver_recovery_keeps_fields_and_aliases_on_the_real_slots() {
                 assert_eq!(value.identity().alias_symbol_id(), Some(SymbolId(9)));
             }
         }
+    }
+}
+
+#[test]
+fn test_invalid_alias_column_cannot_impersonate_a_sparse_public_symbol() {
+    // Only columns 0, 1 and 2 exist. Public ID 9 denotes column 2.
+    static LANGUAGE: TSLanguage = TSLanguage {
+        alias_sequences: [9u16].as_ptr(),
+        parse_actions: ptr::null(),
+        ..alias_field_fixture::LANGUAGE
+    };
+    let decoded = decode_parse_table(&LANGUAGE);
+    let (_, aligned) = aligned_parse_table(&LANGUAGE);
+    for table in [&decoded, &aligned] {
+        assert_eq!(table.alias_sequences, vec![vec![None]]);
+        let rule = table.grammar.all_rules().next().unwrap();
+        assert_eq!(rule.rhs, vec![adze_ir::Symbol::NonTerminal(SymbolId(0))]);
     }
 }
 
