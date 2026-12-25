@@ -152,6 +152,35 @@ struct Image {
     sha256: String,
 }
 
+// Serde's default map treats a second entry with the same name as an
+// update. A report must instead supply a single identity per package.
+fn read_checksums<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    struct Checksums;
+    impl<'de> serde::de::Visitor<'de> for Checksums {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("one checksum per package")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut entries: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut checksums = BTreeMap::new();
+            while let Some((name, checksum)) = entries.next_entry::<String, String>()? {
+                if checksums.insert(name, checksum).is_some() {
+                    return Err(serde::de::Error::custom("duplicate package checksum"));
+                }
+            }
+            Ok(checksums)
+        }
+    }
+    deserializer.deserialize_map(Checksums)
+}
+
 #[derive(Deserialize)]
 struct Build {
     source: Binding,
@@ -159,11 +188,13 @@ struct Build {
     stdout_sha256: String,
     compiler_units: usize,
     binary_artifact: BinaryArtifact,
+    matching_deps_image: String,
     tracking: Tracking,
     retained: Artifact,
     installed: Image,
     installed_package: String,
     locked_metadata_sha256: String,
+    #[serde(deserialize_with = "read_checksums")]
     verified_package_archives: BTreeMap<String, String>,
 }
 
@@ -216,6 +247,7 @@ struct Lock {
     original_lock_sha256: String,
     served_lock_sha256: String,
     external_root_archive_sha256: String,
+    #[serde(deserialize_with = "read_checksums")]
     dependency_checksums: BTreeMap<String, String>,
     locked_metadata_sha256: String,
 }
@@ -229,6 +261,7 @@ struct Resolution {
     lock_sha256: String,
     registry: String,
     installed_cli: String,
+    #[serde(deserialize_with = "read_checksums")]
     verified_package_archives: BTreeMap<String, String>,
 }
 
@@ -307,6 +340,35 @@ fn packages(
 
 // Agree with the install verifier on the root compiler artifact. A matching
 // report digest alone does not reconcile its contents with Cargo tracking.
+// Compare the recorded host's spellings as strings. Cargo may report a
+// regular Windows path while the canonical deps path has a verbatim prefix.
+fn recorded_path(path: &str, windows: bool) -> String {
+    if !windows {
+        return path.to_owned();
+    }
+    let normalized = path.replace('\\', "/");
+    if let Some(unc) = normalized.strip_prefix("//?/UNC/") {
+        return format!("//{unc}");
+    }
+    normalized
+        .strip_prefix("//?/")
+        .unwrap_or(&normalized)
+        .to_owned()
+}
+
+fn same_dependency_image(reported: &str, image: &str, windows: bool) -> bool {
+    let Some((directory, _)) = reported.rsplit_once('/') else {
+        return false;
+    };
+    let Some(filename) = image.strip_prefix(&format!("{directory}/deps/{DEFAULT_CLI_BIN}-")) else {
+        return false;
+    };
+    let suffix = if windows { ".exe" } else { "" };
+    filename
+        .strip_suffix(suffix)
+        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 // Interpret the filename for the recorded host, without opening that path.
 fn check_compiler(build: &Build, registry: &str, version: &str, installed: &str) -> Result<()> {
     let record = &build.tracking;
@@ -317,11 +379,8 @@ fn check_compiler(build: &Build, registry: &str, version: &str, installed: &str)
     } else {
         DEFAULT_CLI_BIN.to_owned()
     };
-    let path = if windows {
-        artifact.executable.replace('\\', "/")
-    } else {
-        artifact.executable.clone()
-    };
+    let path = recorded_path(&artifact.executable, windows);
+    let image = recorded_path(&build.matching_deps_image, windows);
     let absolute = if windows {
         path.starts_with("//")
             || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -354,13 +413,18 @@ fn check_compiler(build: &Build, registry: &str, version: &str, installed: &str)
         "compiler record executable differs from the installed CLI"
     );
     ensure!(
+        same_dependency_image(&path, &image, windows),
+        "compiler record names an inconsistent dependency image"
+    );
+    ensure!(
         record.version_req == format!("={version}")
             && record.profile == "release"
-            && version_line.is_some_and(|release| record
+            && version_line == Some(native::INSTALL_RUST_RELEASE)
+            && record
                 .rustc
                 .lines()
                 .filter_map(|line| line.strip_prefix("release: "))
-                .eq([release])),
+                .eq([native::INSTALL_RUST_RELEASE]),
         "compiler record disagrees with the release tracking record"
     );
     Ok(())

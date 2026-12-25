@@ -447,7 +447,11 @@ package. The lock, compiler report and starter must identify the same
 verified loopback index. The compiler root must name the CLI crate, version
 and binary target. Cargo tracking and the observed install path must agree
 on the binary name for the reported host, even when checking the packet
-on a different OS. The CLI build can use a subset of the packages. The
+on a different OS. The recorded dependency image must belong to the same
+release directory and match the CLI name, metadata hash format and host
+extension. The compiler release must match the native installation
+requirement. Each checksum map must contain each package name only once.
+The CLI build can use a subset of the packages. The
 starter must resolve all the served packages except the CLI, using its
 own retained manifest and lock. Use the reader built from the selected
 source. It checks the starter arguments and retained output against that

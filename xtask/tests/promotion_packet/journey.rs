@@ -122,7 +122,7 @@ fn reports_for_index(root: &Path, index: &str) {
     let verified = json!({
         "source":source, "installed":installed, "retained":retained,
         "intent_sha256":hash("install intent"),"stdout_sha256":hash("compiler output"),
-        "compiler_units":2,
+        "compiler_units":2, "matching_deps_image":"/scratch/release/deps/adze-0123456789abcdef",
         "binary_artifact":{
             "reason":"compiler-artifact", "fresh":false,
             "package_id":format!("{index}#{cli}@{VERSION}"),
@@ -491,16 +491,105 @@ fn rejects_incomplete_starter_even_when_the_new_report_digest_matches() {
     run(root, true, Some("starter packages"));
 }
 
-fn stage_build(root: &Path, build: &Value) {
+fn stage_report(root: &Path, group: &str, name: &str, bytes: &str) {
     let dir = root.join(BASE);
     let provenance = dir.join("archive-provenance.json");
-    let name = "install/verified-build.json";
-    let bytes = build.to_string();
-    fs::write(dir.join(name), &bytes).unwrap();
+    fs::write(dir.join(name), bytes).unwrap();
     let mut record: Value = serde_json::from_slice(&fs::read(&provenance).unwrap()).unwrap();
-    record["install_build_artifacts"][1] = entry(name, &bytes);
+    let artifact = record[group]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["path"] == name)
+        .expect("fixture retains this report");
+    *artifact = entry(name, bytes);
     fs::write(provenance, record.to_string()).unwrap();
     git(root, &["add", BASE]);
+}
+
+fn stage_build(root: &Path, build: &Value) {
+    stage_report(
+        root,
+        "install_build_artifacts",
+        "install/verified-build.json",
+        &build.to_string(),
+    );
+}
+
+#[test]
+fn refuses_duplicate_package_checksums_before_json_can_discard_one() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    run(root, false, None);
+    for (group, name) in [
+        (
+            "starter_resolution_artifacts",
+            "starter-resolution/verified.json",
+        ),
+        ("install_build_artifacts", "install/verified-build.json"),
+        ("install_lock_artifacts", "install-lock/verified.json"),
+    ] {
+        let original = fs::read_to_string(root.join(BASE).join(name)).unwrap();
+        let key = r#""fixture":"#;
+        assert_eq!(original.matches(key).count(), 1);
+        // Use the escaped spelling of the same key, then the valid value.
+        let conflicting = format!(r#""\u0066ixture":"{}",{key}"#, hash("other"));
+        let changed = original.replace(key, &conflicting);
+        stage_report(root, group, name, &changed);
+        for check in [false, true] {
+            run(root, check, Some("duplicate package checksum"));
+        }
+        stage_report(root, group, name, &original);
+        run(root, true, None);
+    }
+}
+
+#[test]
+fn refuses_an_unqualified_rust_release_even_when_both_reports_agree() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    let export = root.join(EXPORT);
+    let file = root.join(BASE).join("install/verified-build.json");
+    let mut build: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&export).unwrap()).unwrap();
+    receipt["rust_version"] = json!("rustc 1.94.0");
+    fs::write(export, receipt.to_string()).unwrap();
+    git(root, &["add", EXPORT]);
+    build["tracking"]["rustc"] = json!(format!("rustc 1.94.0\nhost: {TARGET}\nrelease: 1.94.0\n"));
+    stage_build(root, &build);
+    for check in [false, true] {
+        run(root, check, Some("compiler record"));
+    }
+}
+
+#[test]
+fn refuses_a_different_dependency_image_even_with_a_fresh_digest() {
+    let temp = repository();
+    let root = temp.path();
+    reports(root);
+    let file = root.join(BASE).join("install/verified-build.json");
+    let original: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    for path in [
+        "/other/release/deps/adze-0123456789abcdef",
+        "/scratch/release/deps/other-0123456789abcdef",
+        "/scratch/release/adze-0123456789abcdef",
+        "/scratch/release/deps/adze-0123456789abcde",
+        "/scratch/release/deps/adze-0123456789abcdef.exe",
+        "/scratch/release/deps/adze-0123456789abcdeg",
+        "scratch/release/deps/adze-0123456789abcdef",
+    ] {
+        let mut changed = original.clone();
+        changed["matching_deps_image"] = json!(path);
+        stage_build(root, &changed);
+        for check in [false, true] {
+            run(root, check, Some("dependency image"));
+        }
+    }
+    stage_build(root, &original);
+    run(root, false, None);
+    run(root, true, None);
 }
 
 #[test]
@@ -606,9 +695,15 @@ fn reads_executable_name_for_the_reported_host_instead_of_the_packet_host() {
     build["tracking"]["bins"] = json!(["adze.exe"]);
     build["binary_artifact"]["executable"] = json!(executable);
     build["binary_artifact"]["filenames"] = json!([executable]);
+    build["matching_deps_image"] = json!(r"\\?\C:\scratch\release\deps\adze-0123456789abcdef.exe");
     stage_build(root, &build);
     run(root, false, None);
     run(root, true, None);
+    let mut other = build.clone();
+    other["matching_deps_image"] = json!(r"D:\scratch\release\deps\adze-0123456789abcdef.exe");
+    stage_build(root, &other);
+    run(root, false, Some("dependency image"));
+    run(root, true, Some("dependency image"));
     build["tracking"]["bins"] = json!(["adze"]);
     stage_build(root, &build);
     run(root, false, Some("compiler record"));

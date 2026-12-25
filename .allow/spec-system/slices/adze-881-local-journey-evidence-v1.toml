@@ -15,6 +15,7 @@ owned_seams = [
     "xtask/tests/promotion_packet/journey.rs",
 ]
 shared_seams = [
+    "xtask/src/local_registry_install_build.rs",
     "xtask/src/local_release_receipt.rs",
     "docs/release/candidate-receipt-plan-0.10.0.md",
 ]

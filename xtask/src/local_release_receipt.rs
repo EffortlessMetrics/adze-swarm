@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::local_registry::{CapturedCommand, PublishedCrate};
 
 pub const SCHEMA_VERSION: &str = "3";
+/// Release recorded by native installs and required when reading their reports.
+pub(crate) const INSTALL_RUST_RELEASE: &str = "1.95.0";
 pub const RECEIPT_KIND: &str = "local-registry-package-first";
 pub const CLAIM_BOUNDARY: &str = "Local registry build and starter observations. package_first_qualified is derived from per-predicate evidence in qualification (source/tree, original and served archives, verified locked resolution, journaled install, compiler-to-installed image, installed starter journey), not declared. Immutable execution custody and cross-platform qualification remain open. No crates.io installation claim.";
 
