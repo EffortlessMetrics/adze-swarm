@@ -148,6 +148,16 @@ class StarterTests(unittest.TestCase):
         )
         check = proof["expected_break"]
         check(f"{header}\n{cause}\n".encode())
+        windows = cause.replace("src/grammar.rs", r"src\grammar.rs")
+        check(f"{header}\n{windows}\n".replace("\n", "\r\n").encode())
+        for path in [
+            "src/grammar.rs:0:17", "src/grammar.rs:15:0", r"src\other.rs:15:17",
+            r"src\\grammar.rs:15:17", "src//grammar.rs:15:17", "src/grammar.rs:15",
+            "other/src/grammar.rs:15:17", "src/grammarXrs:15:17",
+        ]:
+            wrong = cause.replace("src/grammar.rs:15:17", path)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                check(f"{header}\n{wrong}\n".encode())
         for wrong in [
             f"error: failed to download adze\n{cause}",
             f"{header}\n{cause}\nerror: unrelated failure",
