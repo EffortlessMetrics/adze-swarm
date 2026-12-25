@@ -128,6 +128,23 @@ class Scratch(unittest.TestCase):
             rehearsal.edit(rehearsal.PROFILE, "no such text", "x")(self.tree)
         self.assertEqual([], self.changed())
 
+    def test_ledger_edits_cannot_reach_a_sibling_or_an_untracked_copy(self):
+        sibling = self.tree.parent / "private.md"
+        sibling.write_text("PRIVATE-PROPOSAL\n")
+        stray = self.tree / "untracked.md"
+        stray.write_text(sibling.read_text())
+        self.addCleanup(rehearsal.restore, self.tree)
+        derived = self.tree / rehearsal.DERIVED
+        for bad in [sibling.as_posix(), "../private.md", "docs/../../private.md",
+                    "untracked.md", "./untracked.md", "docs", ".git/config"]:
+            with self.subTest(path=bad):
+                derived.write_text('[[artifact]]\nid = "PRIVATE-PROPOSAL"\nkind = "proposal"\n'
+                                   f'path = "{bad}"\n')
+                with self.assertRaisesRegex(ValueError, "scratch"):
+                    rehearsal.hide_identity(self.tree)
+                self.assertEqual("PRIVATE-PROPOSAL\n", sibling.read_text())
+                self.assertEqual("PRIVATE-PROPOSAL\n", stray.read_text())
+
     def test_restore_removes_untracked_and_ignored_leftovers(self):
         (self.tree / "target").mkdir(exist_ok=True)
         (self.tree / "target/leftover.json").write_text("{}")

@@ -34,10 +34,24 @@ SLICE = ".allow/spec-system/slices/adze-870-query-captures-v1.toml"
 PEER = ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml"
 
 
+def scratch_file(root: Path, path: str) -> Path:
+    """Only touch tracked regular files in this disposable repository."""
+    check_scratch(root)
+    rel = Path(path)
+    file = root / rel
+    if (rel.is_absolute() or not rel.parts or rel.as_posix() != path or "\\" in path or ":" in path
+            or any(part in ("..", ".git") for part in rel.parts)
+            or file.resolve() != file or not file.is_file()
+            or subprocess.check_output(["git", "--literal-pathspecs", "ls-files", "-z", "--", path],
+                                       cwd=root) != os.fsencode(path) + b"\0"):
+        raise ValueError(f"Expected a tracked scratch file. Got {path!r}")
+    return file
+
+
 def edit(path: str, old: str, new: str, count: int = 1):
     """Replace the leading occurrences and fail if the anchor has moved."""
     def apply(root: Path) -> None:
-        file = root / path
+        file = scratch_file(root, path)
         text = file.read_text(encoding="utf-8")
         if old not in text:
             raise ValueError(f"Rehearsal anchor {old!r} is missing from {path}")
@@ -48,7 +62,7 @@ def edit(path: str, old: str, new: str, count: int = 1):
 def first_artifact(field: str, value: str):
     """Change one field of the first derived record, whatever it currently holds."""
     def apply(root: Path) -> None:
-        file = root / DERIVED
+        file = scratch_file(root, DERIVED)
         # The ledger header has its own status. Leave it alone.
         header, marker, records = file.read_text(encoding="utf-8").partition("[[artifact]]")
         changed, count = re.subn(rf'(?m)^{field} = "[^"]*"$', f'{field} = "{value}"', records, count=1)
@@ -59,7 +73,7 @@ def first_artifact(field: str, value: str):
 
 
 def second_id_repeats_first(root: Path) -> None:
-    file = root / DERIVED
+    file = scratch_file(root, DERIVED)
     text = file.read_text(encoding="utf-8")
     ids = re.findall(r'(?m)^id = "([^"]*)"$', text)
     if len(ids) < 2:
@@ -68,15 +82,16 @@ def second_id_repeats_first(root: Path) -> None:
 
 
 def hide_identity(root: Path) -> None:
-    text = (root / DERIVED).read_text(encoding="utf-8")
-    name, path = re.search(r'(?m)^id = "([^"]*)"\nkind = "[^"]*"\npath = "([^"]*)"$', text).groups()
-    file = root / path
-    file.write_text(file.read_text(encoding="utf-8").replace(name, "REMOVED-ID"), encoding="utf-8", newline="\n")
+    text = scratch_file(root, DERIVED).read_text(encoding="utf-8")
+    records = tomllib.loads(text)["artifact"]
+    if not records:
+        raise ValueError("Expected a first artifact in the scratch ledger")
+    edit(records[0]["path"], records[0]["id"], "REMOVED-ID", -1)(root)
 
 
 def second_owner(root: Path) -> None:
     """Give a second slice sole ownership of a path the first already owns."""
-    owned = tomllib.loads((root / SLICE).read_text(encoding="utf-8"))["owned_seams"][0]
+    owned = tomllib.loads(scratch_file(root, SLICE).read_text(encoding="utf-8"))["owned_seams"][0]
     edit(PEER, "owned_seams = [", f'owned_seams = [\n    "{owned}",')(root)
 
 
