@@ -256,8 +256,8 @@ receipt for an adjacent `unwrap` cannot cover a failed assertion.
 | `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
 | `advisory` | A finding in test-only or development-only code. |
 | `unscanned_family` | No finding at that position, as can happen with `assert!` or overflow. |
-| `external` | A toolchain or fetched dependency path. Read the backtrace for the caller. |
-| `unresolved_source` | A missing or invalid location, a parent traversal or an absolute path from another checkout. |
+| `external` | A Rust standard-library source path or a package in the Cargo registry or Git checkout layout under `.cargo` or the current `CARGO_HOME`. Read the backtrace for the caller. |
+| `unresolved_source` | A missing or invalid location, a parent traversal, a symlink or an absolute path from another checkout. |
 
 The command fails when any location is in published production code. A
 receipt or a ceiling row records known debt and does not excuse a panic that

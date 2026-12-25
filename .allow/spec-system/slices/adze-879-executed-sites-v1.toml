@@ -2,7 +2,7 @@ schema_version = "2.0"
 id = "adze.slice.879.executed-sites.v1"
 generation = 1
 source_issue = "issue:879"
-design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
 change_class = "spec_or_policy_change"
 claim_boundary = "Resolve Rust panic headers from executed replays against the current source and the published package ledger. Report locations and fail on production or unresolved sites and malformed reports."
 non_goals = ["No ceiling increase, exception, new enforcement lane, scanner family, parser change, support promotion or claim about completion of a replay."]
@@ -21,7 +21,7 @@ shared_seams = [
 forbidden_seams = ["runtime", "tool", "tablegen", "glr-core", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
-requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
 requirement_generation = 1
 
 [implementation_claim]

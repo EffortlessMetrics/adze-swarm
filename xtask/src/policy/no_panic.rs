@@ -535,9 +535,76 @@ fn is_absolute_source(path: &str) -> bool {
 /// Any other absolute path may be this repository at another checkout root,
 /// so it must not be waved through as external.
 fn is_toolchain_or_dependency(path: &str) -> bool {
-    ["/rustc/", "/rustlib/", "/registry/src/", "/git/checkouts/"]
-        .iter()
-        .any(|marker| path.contains(marker))
+    fn revision(value: &str) -> bool {
+        (7..=40).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+    if let Some(rest) = path.strip_prefix("/rustc/")
+        && let Some((rev, source)) = rest.split_once('/')
+        && revision(rev)
+        && source.starts_with("library/")
+    {
+        return true;
+    }
+    if path.contains("/lib/rustlib/src/rust/library/") {
+        return true;
+    }
+    let cargo_home = std::env::var_os("CARGO_HOME").map(|home| {
+        format!(
+            "{}/",
+            home.to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+        )
+    });
+    let Some(tail) = path
+        .rsplit_once("/.cargo/")
+        .map(|(_, rest)| rest)
+        .or_else(|| cargo_home.as_ref().and_then(|home| path.strip_prefix(home)))
+    else {
+        return false;
+    };
+    let parts = tail.split('/').collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["registry", "src", index, package, _, ..] => {
+            !index.is_empty()
+                && package.split('-').skip(1).any(|suffix| {
+                    suffix.split_once('.').is_some_and(|(major, rest)| {
+                        major.parse::<u64>().is_ok()
+                            && rest.starts_with(|ch: char| ch.is_ascii_digit())
+                    })
+                })
+        }
+        ["git", "checkouts", repository, rev, _, ..] => {
+            revision(rev)
+                && repository
+                    .rsplit_once('-')
+                    .is_some_and(|(_, hash)| revision(hash))
+        }
+        _ => false,
+    }
+}
+
+/// Match current and pre-1.73 thread headers, including prefixed test
+/// output and a truncated final line. Ignore quoted payload fragments.
+fn panic_header(line: &str) -> Option<&str> {
+    let (prefix, rest) = line.split_once("panicked at")?;
+    let prefix = prefix.trim_end();
+    if !prefix.is_empty() {
+        let (_, thread) = prefix.rsplit_once("thread '")?;
+        let (_, suffix) = thread.rsplit_once('\'')?;
+        if !suffix.is_empty() {
+            suffix
+                .strip_prefix(" (")?
+                .strip_suffix(')')?
+                .parse::<u64>()
+                .ok()?;
+        }
+    }
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix(' ')
+    }
 }
 
 /// Link panic locations from an executed run (a replay or test log) to the
@@ -549,14 +616,19 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
     let root = workspace_root()?;
     let report_dir = ensure_report_dir(&root)?;
     let json_path = report_dir.join("no-panic-sites.json");
-    if json_path.try_exists()? {
-        // An unreadable log or invalid policy must not leave a previous
-        // successful classification at the report path.
-        if log.try_exists()? && same_file::is_same_file(log, &json_path)? {
-            anyhow::bail!("Use a separate input log and output report.");
-        }
-        std::fs::remove_file(&json_path)
-            .with_context(|| format!("clearing previous report {}", json_path.display()))?;
+    // Preserve the input on an output collision. No early return on
+    // a failed input lookup may leave a separate previous success.
+    if log == json_path
+        || same_file::is_same_file(log, &json_path).unwrap_or(false)
+        || matches!((log.canonicalize(), json_path.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    {
+        anyhow::bail!("Use a separate input log and output report.");
+    }
+    if let Err(error) = std::fs::remove_file(&json_path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error)
+            .with_context(|| format!("clearing previous report {}", json_path.display()));
     }
     let allowlist = load_allowlist(&root)?;
     let prefixes = production_prefixes(&root)?;
@@ -566,10 +638,7 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
 
     let mut occurrences: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
     let mut malformed_reports = 0;
-    for header in text
-        .lines()
-        .filter_map(|line| line.split_once("panicked at ").map(|(_, rest)| rest))
-    {
+    for header in text.lines().filter_map(panic_header) {
         let Some((path, line, column)) = panic_location(header) else {
             malformed_reports += 1;
             continue;
@@ -594,6 +663,7 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
         test_ranges: Vec<std::ops::Range<(usize, usize)>>,
     }
     let mut scanned: BTreeMap<String, Option<Source>> = BTreeMap::new();
+    let real_root = root.canonicalize()?;
     let mut sites = Vec::new();
     for ((path, line, column), count) in occurrences {
         let mut site = PanicSite {
@@ -622,7 +692,12 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
         }
         let file_scope = workspace_scope(&root, &path, &prefixes);
         let source = scanned.entry(path.clone()).or_insert_with(|| {
-            let text = std::fs::read_to_string(root.join(&path)).ok()?;
+            // The static walk does not follow file or directory symlinks.
+            let file = real_root.join(&path);
+            if file.canonicalize().ok()? != file {
+                return None;
+            }
+            let text = std::fs::read_to_string(file).ok()?;
             let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             let lines: Vec<_> = text.lines().collect();
             let columns = lines
