@@ -425,12 +425,6 @@ enum Commands {
         #[arg(long, default_value = "blocking")]
         mode: String,
     },
-    /// Validate .adze/goals/active.toml: fields present, IDs unique, references valid.
-    CheckActiveGoal {
-        /// Operating mode: advisory (warnings only) | blocking (fail on errors).
-        #[arg(long, default_value = "blocking")]
-        mode: String,
-    },
     /// Validate .allow current-v2 bootstrap parity with legacy doc-artifacts (#916).
     CheckSpecSystem {
         /// Operating mode: advisory (warnings only) | blocking (fail on errors).
@@ -1004,9 +998,6 @@ fn run_cli() -> Result<()> {
         }
         Commands::CheckDocArtifacts { mode } => {
             policy::doc_artifacts::run(&mode)?;
-        }
-        Commands::CheckActiveGoal { mode } => {
-            policy::active_goal::run(&mode)?;
         }
         Commands::CheckSpecSystem { mode } => {
             policy::spec_system::run(&mode)?;
