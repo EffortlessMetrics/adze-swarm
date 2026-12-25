@@ -87,24 +87,20 @@ fn block_comments(source: &str) -> Result<Vec<Range<usize>>, String> {
     let lines = line_starts(source);
     let mut comments = Vec::new();
     let mut at = 0;
-    while at < bytes.len() {
-        // Each attempt starts a fresh lexer at the current byte, so a
-        // rejected attempt leaves the position unchanged.
+    // Only a `/*` can start this token, so jump to the next one. Each
+    // attempt gets a fresh lexer at that byte.
+    while let Some(offset) = source.get(at..).and_then(|rest| rest.find("/*")) {
+        at += offset;
         let whole_source = std::iter::once(0..bytes.len()).collect();
         let mut lexer = TSLexerAdapter::new(bytes, at, &lines, whole_source);
-        match scanner.scan(&mut lexer, &[true]) {
-            Some(token) => {
-                comments.push(at..at + token.length);
-                at += token.length;
-            }
-            None if bytes.get(at..at + 2) == Some(b"/*") => {
-                return Err(format!(
-                    "unterminated block comment at bytes {at}..{}",
-                    bytes.len()
-                ));
-            }
-            None => at += 1,
-        }
+        let Some(token) = scanner.scan(&mut lexer, &[true]) else {
+            return Err(format!(
+                "unterminated block comment at bytes {at}..{}",
+                bytes.len()
+            ));
+        };
+        comments.push(at..at + token.length);
+        at += token.length;
     }
     Ok(comments)
 }
