@@ -284,38 +284,91 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
         };
         minimum = minimum.max(required);
     }
-    let project = match probe(dir, &bootstrap, &minimum, Selection::Project)? {
-        Ok(seen) => seen,
-        Err(finding) => return Ok(finding),
-    };
-    if std::env::var_os(SELECTION_OVERRIDE).is_none_or(|value| value.is_empty()) {
-        return Ok(passed(format!(
-            "{project} on PATH in the selected project meet the minimum {minimum}"
-        )));
+    let project = probe(dir, &bootstrap, &minimum, Selection::Project)?;
+    if std::env::var_os(SELECTION_OVERRIDE).is_none_or(|value| value.is_empty())
+        || matches!(&project, Err(finding) if finding.status == Status::Error)
+    {
+        // Never start another probe after a failure to supervise the first.
+        return Ok(match project {
+            Ok(seen) => passed(format!(
+                "{seen} on PATH in the selected project meet the minimum {minimum}"
+            )),
+            Err(finding) => finding,
+        });
     }
-    // The override does not belong to the project, but commands started from
-    // this environment will use it. Report both selections, never one as the other.
-    let action = format!(
-        "Unset {SELECTION_OVERRIDE} or point it at stable Rust {minimum} or newer, then rerun 'adze doctor'. Commands started through 'cargo run' or 'cargo +toolchain' set it."
-    );
-    Ok(
-        match probe(dir, &bootstrap, &minimum, Selection::Inherited)? {
-            Ok(inherited) if inherited == project => passed(format!(
-                "{project} on PATH in the selected project meet the minimum {minimum}"
-            )),
-            Ok(inherited) => passed(format!(
-                "{project} selected by the project meet the minimum {minimum}. This environment's {SELECTION_OVERRIDE} override selects {inherited}, which also meet it"
-            )),
-            Err(finding) => problem(
-                Status::Unknown,
-                format!(
-                    "{project} selected by the project meet the minimum {minimum}, but this environment's {SELECTION_OVERRIDE} override selects a different toolchain: {}",
-                    finding.message
-                ),
-                action,
-            ),
-        },
-    )
+    let inherited = probe(dir, &bootstrap, &minimum, Selection::Inherited)?;
+    Ok(combine_selections(&minimum, project, inherited))
+}
+
+/// Report the evidence for both selections. A failed version probe cannot
+/// establish that the override selects a different toolchain.
+#[cfg(any(target_os = "linux", windows))]
+fn combine_selections(
+    minimum: &Version,
+    project: Result<String, Finding>,
+    inherited: Result<String, Finding>,
+) -> Finding {
+    // Two identical failures establish the same problem in both contexts.
+    // They do not establish the selected toolchain's version.
+    if let (Err(first), Err(second)) = (&project, &inherited)
+        && first.status == second.status
+        && first.message == second.message
+        && first.next_action == second.next_action
+    {
+        return Finding {
+            status: first.status,
+            message: first.message.clone(),
+            next_action: first.next_action.as_ref().map(|action| {
+                format!("Both probes failed with and without {SELECTION_OVERRIDE}. {action}")
+            }),
+        };
+    }
+    let mut local = match project {
+        Ok(seen) if inherited.as_ref().is_ok_and(|other| *other == seen) => {
+            return passed(format!(
+                "{seen} on PATH in the selected project meet the minimum {minimum}"
+            ));
+        }
+        Ok(seen) => passed(format!(
+            "{seen} selected by the project meet the minimum {minimum}"
+        )),
+        Err(mut finding) => {
+            finding.message = format!("Without {SELECTION_OVERRIDE}, {}", finding.message);
+            finding
+        }
+    };
+    match inherited {
+        Ok(seen) => {
+            let result = if local.status == Status::Passed {
+                "also meet it".to_owned()
+            } else {
+                format!("meet the minimum {minimum}")
+            };
+            local.message.push_str(&format!(
+                ". This environment's {SELECTION_OVERRIDE} override selects {seen}, which {result}"
+            ));
+        }
+        Err(mut other) => {
+            local.message.push_str(&format!(
+                ". With {SELECTION_OVERRIDE} set, {}",
+                other.message
+            ));
+            if other.status.priority() < local.status.priority() {
+                local.status = other.status;
+                local.next_action = other.next_action.take();
+            }
+            if local.status != Status::Error {
+                let advice = format!(
+                    "Unset {SELECTION_OVERRIDE} or point it at stable Rust {minimum} or newer, then rerun 'adze doctor'. Commands started through 'cargo run' or 'cargo +toolchain' set it."
+                );
+                local.next_action = Some(match local.next_action {
+                    Some(first) => format!("{}. {advice}", first.trim_end_matches('.')),
+                    None => advice,
+                });
+            }
+        }
+    }
+    local
 }
 
 /// Probe rustc and cargo under one selection. The inner error is a finished
@@ -344,9 +397,13 @@ fn probe(
             "Check {program} --version in the project directory and select stable Rust {minimum} or newer."
         );
         if !output.status.success() {
+            let status = output
+                .status
+                .code()
+                .map_or_else(|| output.status.to_string(), |code| format!("code {code}"));
             return Ok(Err(problem(
                 Status::Unknown,
-                format!("{program} --version exited with {}", output.status),
+                format!("{program} --version exited with {status}"),
                 action,
             )));
         }
@@ -382,6 +439,28 @@ fn probe(
         seen.push(format!("{program} {version}"));
     }
     Ok(Ok(seen.join(" and ")))
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[test]
+fn inherited_cleanup_error_keeps_its_status_and_guidance() {
+    for project in [
+        Ok("rustc 1.95.0 and cargo 1.95.0".to_owned()),
+        Err(problem(Status::Blocked, "project too old", "check version")),
+    ] {
+        let result = combine_selections(
+            &Version::new(1, 95, 0),
+            project,
+            Err(problem(
+                Status::Error,
+                "cleanup failed",
+                "inspect supervision",
+            )),
+        );
+        assert_eq!(result.status, Status::Error);
+        assert!(result.message.contains("cleanup failed"));
+        assert_eq!(result.next_action.as_deref(), Some("inspect supervision"));
+    }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

@@ -9,11 +9,12 @@ non_goals = ["No new doctor checks, no path disclosure, no change to probe bound
 return_conditions = ["Recheck the override control on native Linux and Windows after changing how probes set or remove environment variables."]
 owned_seams = [
     "cli/src/doctor.rs",
+    "cli/src/doctor_report.rs",
     "cli/src/doctor/toolchain.rs",
     "cli/tests/doctor_cli.rs",
     "cli/tests/fixtures/doctor_probe.rs",
 ]
-shared_seams = ["cli/src/runner_invocation.rs", "cli/README.md", "book/src/guide/troubleshooting.md"]
+shared_seams = ["cli/src/runner_invocation.rs", "cli/README.md", "book/src/guide/troubleshooting.md", "scripts/required-test-suites.json"]
 forbidden_seams = ["cli/src/runner_warden.rs", "cli/src/runner_windows.rs", "cli/src/runner_cache.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]

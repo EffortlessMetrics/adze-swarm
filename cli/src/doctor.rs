@@ -62,7 +62,16 @@ fn selected(requested: &Path) -> Result<(PathBuf, toml::Table), Finding> {
                 "Selected path does not exist"
             }
             Err(_) => "Selected path could not be inspected",
-            Ok(_) if requested.is_dir() => "Selected directory does not contain a Cargo.toml",
+            Ok(_) if requested.is_dir() => {
+                // A directory, dangling link or inaccessible entry named
+                // Cargo.toml is different from an absent manifest.
+                match requested.join("Cargo.toml").symlink_metadata() {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        "Selected directory does not contain a Cargo.toml"
+                    }
+                    _ => return unreadable(),
+                }
+            }
             Ok(_) if requested.is_file() => {
                 "Selected file is not named Cargo.toml; pass the manifest or its directory"
             }

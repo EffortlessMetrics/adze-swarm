@@ -186,9 +186,15 @@ fn test_doctor_blocked_project_row_names_which_selection_failed() {
     let large = temp.path().join("large");
     fs::create_dir(&large).expect("large dir");
     fs::write(large.join("Cargo.toml"), vec![b'#'; 1024 * 1024 + 1]).expect("large manifest");
+    let non_file = temp.path().join("non-file");
+    fs::create_dir_all(non_file.join("Cargo.toml")).unwrap();
     for (selected, expected) in [
         (temp.path().join("missing"), "Selected path does not exist"),
         (empty, "Selected directory does not contain a Cargo.toml"),
+        (
+            non_file,
+            "Selected Cargo.toml is not a readable file of at most 1 MiB",
+        ),
         (
             other,
             "Selected file is not named Cargo.toml; pass the manifest or its directory",
@@ -207,6 +213,23 @@ fn test_doctor_blocked_project_row_names_which_selection_failed() {
         assert!(!json.to_string().contains(temp.path().to_str().unwrap()));
         assert_eq!(check(&json, "toolchain")["status"], "not_run");
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_doctor_uninspectable_manifest_is_not_reported_as_absent() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Cargo.toml");
+    std::os::unix::fs::symlink("Cargo.toml", &path).unwrap();
+    let (json, output) = doctor_json(temp.path());
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        check(&json, "project")["message"],
+        "Selected Cargo.toml is not a readable file of at most 1 MiB"
+    );
+    assert_eq!(check(&json, "toolchain")["status"], "not_run");
+    assert!(!json.to_string().contains(temp.path().to_str().unwrap()));
+    assert_eq!(fs::read_link(path).unwrap(), Path::new("Cargo.toml"));
 }
 
 #[test]
@@ -843,10 +866,10 @@ mod native {
             ),
             (
                 Some("old"),
-                2,
-                "unknown",
+                1,
+                "blocked",
                 format!(
-                    "{project} selected by the project meet the minimum 1.95.0, but this environment's RUSTUP_TOOLCHAIN override selects a different toolchain: rustc 1.42.0 is older than the required 1.95.0"
+                    "{project} selected by the project meet the minimum 1.95.0. With RUSTUP_TOOLCHAIN set, rustc 1.42.0 is older than the required 1.95.0"
                 ),
             ),
             (
@@ -854,7 +877,7 @@ mod native {
                 2,
                 "unknown",
                 format!(
-                    "{project} selected by the project meet the minimum 1.95.0, but this environment's RUSTUP_TOOLCHAIN override selects a different toolchain: rustc --version exited with exit status: 13"
+                    "{project} selected by the project meet the minimum 1.95.0. With RUSTUP_TOOLCHAIN set, rustc --version exited with code 13"
                 ),
             ),
             // An empty value does not select a toolchain.
@@ -894,6 +917,50 @@ mod native {
                 text.contains(&format!("[{status}] toolchain: {expected}")),
                 "{text}"
             );
+            assert_eq!(snapshot(&target), before);
+        }
+    }
+
+    #[test]
+    fn project_blocker_and_inherited_selection_are_both_reported() {
+        let (_root, target) = fixture();
+        let manifest = target.join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            &manifest,
+            text.replace("[package]", "[package]\nrust-version = \"1.96\""),
+        )
+        .unwrap();
+        for (inherited, detail) in [
+            ("newer", "rustc 1.96.0 and cargo 1.96.0"),
+            ("old", "rustc 1.42.0 is older than the required 1.96.0"),
+            ("broken", "rustc --version exited with code 13"),
+        ] {
+            drop(command(&target, "override", "json"));
+            let before = snapshot(&target);
+            let run = |format| {
+                let mut cmd = command(&target, "override", format);
+                cmd.env("RUSTUP_TOOLCHAIN", inherited);
+                bounded(cmd.spawn().unwrap())
+            };
+            let output = run("json");
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{json}");
+            let row = check(&json, "toolchain");
+            assert_eq!(row["status"], "blocked");
+            let message = row["message"].as_str().unwrap();
+            for fact in [
+                "rustc 1.95.0 is older than the required 1.96.0",
+                "RUSTUP_TOOLCHAIN",
+                detail,
+            ] {
+                assert!(message.contains(fact), "{message}");
+            }
+            assert!(!message.contains("different toolchain"));
+            assert!(!json.to_string().contains(target.to_str().unwrap()));
+            let text = run("text");
+            assert_eq!(text.status.code(), Some(1));
+            assert!(String::from_utf8(text.stdout).unwrap().contains(message));
             assert_eq!(snapshot(&target), before);
         }
     }

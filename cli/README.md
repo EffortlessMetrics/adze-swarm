@@ -124,8 +124,10 @@ home. It reports an incomplete check for overrides or included config
 files whose effect a PATH-only probe cannot establish. An inherited
 `RUSTUP_TOOLCHAIN`, which `cargo run` and `cargo +toolchain` set for the
 commands they start, is probed separately. The row reports the project's
-own selection and names the override when the two differ. It passes only
-when both meet the minimum. Only recognized
+own selection and names the override when the two differ. An old version
+in either selection blocks setup. A failed version probe leaves that
+selection unknown. If the CLI cannot confirm process cleanup, it stops
+probing and reports an error. Only recognized
 stable releases can pass. Nightly builds and unrecognized version banners
 produce an incomplete check.
 
