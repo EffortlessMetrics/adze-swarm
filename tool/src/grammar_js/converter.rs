@@ -13,8 +13,8 @@ use super::{GrammarJs, Rule as JsRule};
 use crate::grammar_js::helpers::hidden_pattern_token_name;
 use adze_ir::{
     Associativity, ConflictDeclaration, ConflictResolution, ExternalToken, FieldId, Grammar,
-    PrecedenceKind, ProductionId, Rule, RuleId, Symbol, SymbolId, Token, TokenPattern,
-    validate_token_pattern,
+    LexicalMetadata, PrecedenceKind, ProductionId, Rule, RuleId, Symbol, SymbolId,
+    TOKEN_WRAPPER_PRIORITY, Token, TokenPattern, validate_token_pattern,
 };
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
@@ -49,10 +49,21 @@ mod rule_body;
 /// RHS symbols plus `(field, position)` pairs produced from a SEQ body.
 type RhsAndFields = (Vec<Symbol>, Vec<(FieldId, usize)>);
 
+enum LexicalLeaf {
+    Single(TokenPattern),
+    // Only a literal terminal competes with an ineligible word token.
+    // A regex with the same spelling has different lexer semantics.
+    Keywords(Vec<String>),
+}
+
 /// Converts a Grammar.js structure to Adze IR
 pub struct GrammarJsConverter {
     grammar_js: GrammarJs,
+    // Only user-declared rules and external symbols are referenceable by
+    // name. A token spelling must never replace a declaration in this map.
     symbol_names: OrderedMap<String, SymbolId>,
+    literal_tokens: HashMap<(String, bool, i16), SymbolId>,
+    whitespace_token: Option<SymbolId>,
     token_symbols: HashMap<SymbolId, SymbolId>, // Maps token-backed rule symbols to their token IDs
     next_symbol_id: usize,
     next_production_id: usize,
@@ -67,6 +78,8 @@ impl GrammarJsConverter {
         Self {
             grammar_js,
             symbol_names: OrderedMap::new(),
+            literal_tokens: HashMap::new(),
+            whitespace_token: None,
             token_symbols: HashMap::new(),
             next_symbol_id: 1, // Start at 1 to reserve SymbolId(0) for EOF
             next_production_id: 0,
@@ -208,16 +221,6 @@ impl GrammarJsConverter {
             }
         }
 
-        // Handle externals
-        for external in &self.grammar_js.externals {
-            if let Some(&symbol_id) = self.symbol_names.get(&external.name) {
-                grammar.externals.push(ExternalToken {
-                    name: external.name.clone(),
-                    symbol_id,
-                });
-            }
-        }
-
         // Handle conflicts
         for conflict_set in &self.grammar_js.conflicts {
             let mut symbols = Vec::new();
@@ -336,6 +339,7 @@ impl GrammarJsConverter {
                 .symbol_names
                 .get(start_name)
                 .copied()
+                .filter(|id| grammar.rules.contains_key(id))
                 .with_context(|| {
                     format!(
                         "explicit start_symbol '{start_name}' does not reference an existing rule"
@@ -357,44 +361,45 @@ impl GrammarJsConverter {
             grammar.document_start_symbol = Some(symbol);
         }
 
+        // The generated lexer needs a single actual word terminal. A
+        // syntax alias or multi-arm declaration has no unique unit binding.
+        if let (Some(name), Some(id)) = (&self.grammar_js.word, grammar.word_token) {
+            anyhow::ensure!(
+                Self::unit_terminal(grammar, id).is_some(),
+                "word rule '{name}' must bind one terminal. Point word directly at the lexical rule"
+            );
+        }
         for (wrapper_name, token_key) in &self.grammar_js.wrapper_token_relations {
             let wrapper_id = self
                 .symbol_names
                 .get(wrapper_name)
                 .copied()
+                .filter(|id| grammar.rules.contains_key(id))
                 .with_context(|| {
                     format!(
                         "wrapper_token_relations wrapper '{wrapper_name}' does not reference an existing rule"
                     )
                 })?;
-            // Prefer the token actually created for this wrapper rule. Equal
-            // regexes may share a diagnostic name while retaining distinct IDs.
-            let token_id = self.token_symbols.get(&wrapper_id).copied()
+            // A wrapper binds its own unit terminal. Finding exactly one
+            // token with this spelling elsewhere cannot prove ownership.
+            let token_id = Self::unit_terminal(grammar, wrapper_id)
                 .filter(|id| grammar.tokens.get(id).is_some_and(|token| token.name == *token_key))
-                .or_else(|| self.resolve_token_symbol(grammar, token_key))
-                .with_context(|| {
-                    format!(
-                        "wrapper_token_relations token '{token_key}' for wrapper '{wrapper_name}' was not found"
-                    )
-                })?;
+                .with_context(||format!(
+                    "wrapper_token_relations token '{token_key}' does not name the unit terminal of wrapper '{wrapper_name}'"
+                ))?;
             grammar.set_wrapper_token_relation(wrapper_id, token_id);
         }
-
         Ok(())
     }
 
-    fn resolve_token_symbol(&self, grammar: &Grammar, token_key: &str) -> Option<SymbolId> {
-        if let Some(&symbol_id) = self.symbol_names.get(token_key)
-            && grammar.tokens.contains_key(&symbol_id)
-        {
-            return Some(symbol_id);
-        }
-
-        grammar
-            .tokens
-            .iter()
-            .find(|(_, token)| token.name == token_key)
-            .map(|(id, _)| *id)
+    fn unit_terminal(grammar: &Grammar, wrapper: SymbolId) -> Option<SymbolId> {
+        let [rule] = grammar.rules.get(&wrapper)?.as_slice() else {
+            return None;
+        };
+        let [Symbol::Terminal(id)] = rule.rhs.as_slice() else {
+            return None;
+        };
+        grammar.tokens.contains_key(id).then_some(*id)
     }
 
     fn collect_symbols(&mut self, grammar: &mut Grammar) -> Result<()> {
@@ -416,13 +421,6 @@ impl GrammarJsConverter {
             grammar.rule_names.insert(symbol_id, rule_name.clone());
         }
 
-        // Add common terminal tokens
-        // NOTE: Commented out because these default tokens interfere with custom patterns
-        // and cause incorrect lexer generation
-        // self.add_terminal_token(grammar, "_STRING", r#""[^"]*""#)?;
-        // self.add_terminal_token(grammar, "_NUMBER", r"-?\d+(\.\d+)?")?;
-        // self.add_terminal_token(grammar, "_IDENTIFIER", r"[a-zA-Z_]\w*")?;
-
         // Add whitespace token if in extras. A bare \s extra is the
         // tree-sitter spelling for whitespace; \s+ is its quantified form.
         // \s* is nullable and must stay on the admission path, not here.
@@ -435,7 +433,16 @@ impl GrammarJsConverter {
         });
 
         if has_whitespace {
-            self.add_terminal_token(grammar, "_WHITESPACE", r"\s+")?;
+            let id = self.alloc_symbol_id();
+            grammar.tokens.insert(
+                id,
+                Token {
+                    name: "_WHITESPACE".into(),
+                    pattern: TokenPattern::Regex(r"\s+".into()),
+                    fragile: false,
+                },
+            );
+            self.whitespace_token = Some(id);
         }
 
         // Add external symbols
@@ -446,30 +453,17 @@ impl GrammarJsConverter {
             .map(|e| e.name.clone())
             .collect();
         for external_name in &external_names {
+            anyhow::ensure!(
+                !self.symbol_names.contains_key(external_name),
+                "external symbol '{external_name}' conflicts with an existing declaration"
+            );
             let symbol_id = self.alloc_symbol_id();
             self.symbol_names.insert(external_name.clone(), symbol_id);
+            grammar.externals.push(ExternalToken {
+                name: external_name.clone(),
+                symbol_id,
+            });
         }
-
-        Ok(())
-    }
-
-    fn add_terminal_token(
-        &mut self,
-        grammar: &mut Grammar,
-        name: &str,
-        pattern: &str,
-    ) -> Result<()> {
-        let symbol_id = self.alloc_symbol_id();
-        self.symbol_names.insert(name.to_string(), symbol_id);
-
-        grammar.tokens.insert(
-            symbol_id,
-            Token {
-                name: name.to_string(),
-                pattern: TokenPattern::Regex(pattern.to_string()),
-                fragile: false,
-            },
-        );
 
         Ok(())
     }
@@ -503,6 +497,16 @@ impl GrammarJsConverter {
                 "Debug: Rule body type: {:?}",
                 std::mem::discriminant(&rule_body)
             );
+            if let Some(token) = self.token_for_wrapped_rule(grammar, lhs_symbol, &rule_name)? {
+                self.add_rule(
+                    grammar,
+                    lhs_symbol,
+                    vec![Symbol::Terminal(token)],
+                    None,
+                    None,
+                );
+                continue;
+            }
             // A comment declared as an extra via seq('//', /[^\n]*/)
             // consumes its prefix even when the body is empty. Lower it
             // as a single token so the suffix cannot match on its own.
@@ -536,7 +540,9 @@ impl GrammarJsConverter {
         eprintln!("Debug: Checking for symbols without rules...");
         #[cfg(debug_assertions)]
         for (name, &symbol_id) in &self.symbol_names {
-            if !grammar.rules.contains_key(&symbol_id) || grammar.rules[&symbol_id].is_empty() {
+            if !self.grammar_js.is_external(name)
+                && grammar.rules.get(&symbol_id).is_none_or(Vec::is_empty)
+            {
                 eprintln!(
                     "  WARNING: Symbol '{}' (SymbolId({})) has no rules!",
                     name, symbol_id.0
@@ -548,17 +554,13 @@ impl GrammarJsConverter {
     }
 
     fn get_or_create_string_token(&mut self, grammar: &mut Grammar, value: &str) -> SymbolId {
-        // Check if we already have this token
-        for (id, token) in &grammar.tokens {
-            if let TokenPattern::String(s) = &token.pattern
-                && s == value
-            {
-                return *id;
-            }
+        let key = (value.to_owned(), false, 0);
+        if let Some(&existing) = self.literal_tokens.get(&key) {
+            return existing;
         }
 
-        // Create new token
         let id = self.alloc_symbol_id();
+        self.literal_tokens.insert(key, id);
         let token = Token {
             name: format!("\"{}\"", value),
             pattern: TokenPattern::String(value.to_string()),
@@ -634,7 +636,7 @@ impl GrammarJsConverter {
                 // Special handling for whitespace patterns
                 if matches!(value.as_str(), r"\s" | r"\s+") {
                     // Look for the whitespace token we added
-                    if let Some(&id) = self.symbol_names.get("_WHITESPACE") {
+                    if let Some(id) = self.whitespace_token {
                         eprintln!("    Found whitespace token with id {:?}", id);
                         return Some(id);
                     }
@@ -667,7 +669,9 @@ impl GrammarJsConverter {
                 let &id = self.symbol_names.get(name).with_context(|| {
                     format!("Symbol '{name}' referenced but not found in grammar rules")
                 })?;
-                if let Some(token_id) = self.token_for_wrapped_rule(grammar, id, name) {
+                if self.grammar_js.is_external(name) {
+                    Ok(Symbol::External(id))
+                } else if let Some(token_id) = self.token_for_wrapped_rule(grammar, id, name)? {
                     Ok(Symbol::Terminal(token_id))
                 } else {
                     Ok(Symbol::NonTerminal(id))
@@ -682,9 +686,20 @@ impl GrammarJsConverter {
             JsRule::Field { content, .. } => self.rule_to_symbol(grammar, content),
             JsRule::Prec { content, .. }
             | JsRule::PrecLeft { content, .. }
-            | JsRule::PrecRight { content, .. }
-            | JsRule::Token { content }
-            | JsRule::ImmediateToken { content } => self.rule_to_symbol(grammar, content),
+            | JsRule::PrecRight { content, .. } => self.rule_to_symbol(grammar, content),
+            JsRule::Token { .. } | JsRule::ImmediateToken { .. } => {
+                let tokens = self.lower_lexical_leaf(grammar, rule)?;
+                if let [id] = tokens.as_slice() {
+                    return Ok(Symbol::Terminal(*id));
+                }
+                // Keep the enclosing sequence's field and RHS positions
+                // stable. Each alternative consumes one whole literal.
+                let aux = self.aux_symbol(grammar, "choice");
+                for id in tokens {
+                    self.add_rule(grammar, aux, vec![Symbol::Terminal(id)], None, None);
+                }
+                Ok(Symbol::NonTerminal(aux))
+            }
             JsRule::Choice { members } => {
                 let aux_id = self.aux_symbol(grammar, "choice");
                 for member in members {
@@ -795,45 +810,188 @@ impl GrammarJsConverter {
         Ok((rhs, fields))
     }
 
+    /// Only declarations with one direct lexical body can be inlined. A
+    /// nested choice or optional may reuse an LHS for several productions.
     fn token_for_wrapped_rule(
         &mut self,
         grammar: &mut Grammar,
         id: SymbolId,
         name: &str,
-    ) -> Option<SymbolId> {
+    ) -> Result<Option<SymbolId>> {
         if let Some(&token_id) = self.token_symbols.get(&id) {
-            return Some(token_id);
+            return Ok(Some(token_id));
         }
-
-        // A FIELD or sequence may reference a token before its declaration.
-        // Resolve the backing token exactly once. The normal rule visit still
-        // applies lexical priority and immediacy and emits the production.
-        let mut rule = self.grammar_js.rules.get(name)?.clone();
-        while let JsRule::Token { content } | JsRule::ImmediateToken { content } = rule {
-            rule = *content;
-        }
-        let token_id = match rule {
-            JsRule::String { value } => self
-                .get_or_create_token(grammar, &value, TokenPattern::String(value.clone()))
-                .ok()?,
-            JsRule::Pattern { value } => {
-                let token_name = hidden_pattern_token_name(&value);
-                // A reference may precede conversion of its leaf rule. Use
-                // exactly that rule constructor's scoped allocation key, so
-                // later conversion cannot replace the binding with a fresh ID.
-                let registry_key = format!("__pattern::{name}");
-                self.get_or_create_token_named(
-                    grammar,
-                    &registry_key,
-                    &token_name,
-                    TokenPattern::Regex(value.clone()),
-                )
-                .ok()?
-            }
-            _ => return None,
+        let guard_keywords = grammar.word_token.is_some_and(|word| word != id)
+            && !self.grammar_js.extras.iter().any(
+                |extra| matches!(extra, JsRule::Symbol {name: extra_name} if extra_name == name),
+            );
+        let Some((LexicalLeaf::Single(pattern), metadata)) = self
+            .grammar_js
+            .rules
+            .get(name)
+            .and_then(|rule| Self::leaf_pattern(rule, guard_keywords))
+        else {
+            return Ok(None);
         };
+        let token_id = self.make_leaf_token(grammar, pattern, metadata)?;
         self.token_symbols.insert(id, token_id);
-        Some(token_id)
+        Ok(Some(token_id))
+    }
+
+    fn lower_lexical_leaf(
+        &mut self,
+        grammar: &mut Grammar,
+        rule: &JsRule,
+    ) -> Result<Vec<SymbolId>> {
+        // Removing the wrapper would admit extras between its children
+        // and lose the priority or adjacency of the token as a whole.
+        let (leaf, metadata) = Self::leaf_pattern(rule, grammar.word_token.is_some()).context(
+            "unsupported lexical wrapper: use a nonempty literal, an emittable pattern, a flat lexical sequence, a literal choice, or repeat1 of one ASCII character",
+        )?;
+        match leaf {
+            LexicalLeaf::Single(pattern) => {
+                Ok(vec![self.make_leaf_token(grammar, pattern, metadata)?])
+            }
+            LexicalLeaf::Keywords(words) => words
+                .into_iter()
+                .map(|word| {
+                    self.make_leaf_token(grammar, TokenPattern::String(word), metadata.clone())
+                })
+                .collect(),
+        }
+    }
+
+    fn leaf_pattern(
+        mut rule: &JsRule,
+        guard_keywords: bool,
+    ) -> Option<(LexicalLeaf, LexicalMetadata)> {
+        let mut metadata = LexicalMetadata::default();
+        loop {
+            match rule {
+                JsRule::Token { content } => {
+                    metadata.lexical_priority = TOKEN_WRAPPER_PRIORITY;
+                    rule = content;
+                }
+                JsRule::ImmediateToken { content } => {
+                    metadata.immediate = true;
+                    rule = content;
+                }
+                JsRule::String { value } => {
+                    return Some((
+                        LexicalLeaf::Single(TokenPattern::String(value.clone())),
+                        metadata,
+                    ));
+                }
+                JsRule::Pattern { value } => {
+                    return Some((
+                        LexicalLeaf::Single(TokenPattern::Regex(value.clone())),
+                        metadata,
+                    ));
+                }
+                JsRule::Seq { members } | JsRule::Choice { members }
+                    if metadata != LexicalMetadata::default() && !members.is_empty() =>
+                {
+                    let leaf = if matches!(rule, JsRule::Choice { .. }) {
+                        Self::literal_choice(members, guard_keywords)?
+                    } else {
+                        LexicalLeaf::Single(Self::lexical_sequence(members)?)
+                    };
+                    // Admit the complete expression through the actual native
+                    // matcher. Never substitute syntax rules or drop a member.
+                    if let LexicalLeaf::Single(pattern) = &leaf
+                        && adze_tablegen::lexer_gen::unsupported_pattern_reason(pattern, false)
+                            .is_some()
+                    {
+                        return None;
+                    }
+                    return Some((leaf, metadata));
+                }
+                // Only a lexical repeat is one greedy token. An unwrapped
+                // repeat must still lower to the syntax list and its fields.
+                JsRule::Repeat1 { content } if metadata != LexicalMetadata::default() => {
+                    let JsRule::String { value } = content.as_ref() else {
+                        return None;
+                    };
+                    if value.len() != 1 || !value.is_ascii() {
+                        return None;
+                    }
+                    let pattern = format!("[{}]+", regex::escape(value));
+                    return Some((LexicalLeaf::Single(TokenPattern::Regex(pattern)), metadata));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn literal_choice(members: &[JsRule], guard_keywords: bool) -> Option<LexicalLeaf> {
+        let mut values = members
+            .iter()
+            .map(|member| match member {
+                JsRule::String { value } if !value.is_empty() => Some(value.as_str()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut unique = indexmap::IndexSet::new();
+        values.retain(|word| unique.insert(*word));
+        if let [value] = values.as_slice() {
+            return Some(LexicalLeaf::Single(TokenPattern::String(
+                (*value).to_owned(),
+            )));
+        }
+        if guard_keywords {
+            return Some(LexicalLeaf::Keywords(
+                values.into_iter().map(str::to_owned).collect(),
+            ));
+        }
+        // The native regex matcher tries alternatives from left to right.
+        // Literal choices are one token and must consume the longest prefix.
+        values.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        Some(LexicalLeaf::Single(TokenPattern::Regex(
+            values
+                .into_iter()
+                .map(regex::escape)
+                .collect::<Vec<_>>()
+                .join("|"),
+        )))
+    }
+
+    fn lexical_sequence(members: &[JsRule]) -> Option<TokenPattern> {
+        if let Some(literals) = members
+            .iter()
+            .map(|member| match member {
+                JsRule::String { value } if !value.is_empty() => Some(value.as_str()),
+                _ => None,
+            })
+            .collect::<Option<String>>()
+        {
+            return Some(TokenPattern::String(literals));
+        }
+        let mut pattern = String::new();
+        for member in members {
+            match member {
+                JsRule::String { value } if !value.is_empty() => {
+                    pattern.push_str(&regex::escape(value));
+                }
+                // Keep the native ASCII digit atom recognizable by the
+                // fractional-number matcher. Scope every other regex so
+                // alternation and flags cannot escape the member.
+                JsRule::Pattern { value } if matches!(value.as_str(), r"[0-9]+" | r"\d+") => {
+                    pattern.push_str("[0-9]+");
+                }
+                JsRule::Pattern { value } => {
+                    let atom = TokenPattern::Regex(value.clone());
+                    if adze_tablegen::lexer_gen::unsupported_pattern_reason(&atom, false).is_some()
+                    {
+                        return None;
+                    }
+                    pattern.push_str("(?:");
+                    pattern.push_str(value);
+                    pattern.push(')');
+                }
+                _ => return None,
+            }
+        }
+        Some(TokenPattern::Regex(pattern))
     }
 
     fn add_rule(
@@ -922,45 +1080,63 @@ impl GrammarJsConverter {
         field_id
     }
 
-    fn get_or_create_token(
+    /// Equal literal spellings can share a token only with equal lexer flags.
+    /// A declared pattern keeps its own identity even when the text matches.
+    fn make_leaf_token(
         &mut self,
         grammar: &mut Grammar,
-        name: &str,
         pattern: TokenPattern,
+        metadata: LexicalMetadata,
     ) -> Result<SymbolId> {
-        self.get_or_create_token_named(grammar, name, name, pattern)
-    }
-
-    fn get_or_create_token_named(
-        &mut self,
-        grammar: &mut Grammar,
-        registry_key: &str,
-        token_name: &str,
-        pattern: TokenPattern,
-    ) -> Result<SymbolId> {
-        validate_token_pattern(token_name, &pattern)
-            .with_context(|| format!("invalid lexical pattern for token '{token_name}'"))?;
-
-        // Reuse only an existing token. Never promote a rule/non-terminal SymbolId
-        // into a token — that collapses identities and can erase GLR conflicts.
-        if let Some(&symbol_id) = self.symbol_names.get(registry_key)
-            && grammar.tokens.contains_key(&symbol_id)
-        {
-            return Ok(symbol_id);
+        let key = match &pattern {
+            TokenPattern::String(value) => {
+                Some((value.clone(), metadata.immediate, metadata.lexical_priority))
+            }
+            TokenPattern::Regex(_) => None,
+        };
+        let name = match &pattern {
+            TokenPattern::String(value) => value.clone(),
+            TokenPattern::Regex(value) => hidden_pattern_token_name(value),
+        };
+        validate_token_pattern(&name, &pattern)
+            .with_context(|| format!("invalid lexical pattern for token '{name}'"))?;
+        // Inline literals have quoted display names. Once a declaration
+        // shares the exact literal and lexer flags, the declared spelling
+        // wins in either visit order, without changing its token ID.
+        if let Some(&id) = key.as_ref().and_then(|key| self.literal_tokens.get(key)) {
+            grammar
+                .tokens
+                .get_mut(&id)
+                .context("missing shared literal token")?
+                .name = name;
+            return Ok(id);
+        }
+        if let TokenPattern::Regex(value) = &pattern {
+            regex::Regex::new(value)
+                .map_err(|error| adze_ir::LexicalPatternError {
+                    owner: name.clone(),
+                    pattern: value.clone(),
+                    message: format!("invalid regex: {error}"),
+                })
+                .with_context(|| format!("invalid lexical pattern for token '{name}'"))?;
         }
 
-        let symbol_id = self.alloc_symbol_id();
-        self.symbol_names
-            .insert(registry_key.to_string(), symbol_id);
-
-        let token = Token {
-            name: token_name.to_string(),
-            pattern,
-            fragile: false,
-        };
-        grammar.tokens.insert(symbol_id, token);
-
-        Ok(symbol_id)
+        let id = self.alloc_symbol_id();
+        if let Some(key) = key {
+            self.literal_tokens.insert(key, id);
+        }
+        if metadata != LexicalMetadata::default() {
+            grammar.set_lexical_metadata(id, metadata);
+        }
+        grammar.tokens.insert(
+            id,
+            Token {
+                name,
+                pattern,
+                fragile: false,
+            },
+        );
+        Ok(id)
     }
 }
 

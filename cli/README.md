@@ -121,7 +121,13 @@ the selected project with toolchain auto-install disabled. Each probe
 has a five-second limit and bounded output. Doctor checks compiler
 overrides in the environment, ancestor Cargo configuration and Cargo
 home. It reports an incomplete check for overrides or included config
-files whose effect a PATH-only probe cannot establish. Only recognized
+files whose effect a PATH-only probe cannot establish. An inherited
+`RUSTUP_TOOLCHAIN`, which `cargo run` and `cargo +toolchain` set for the
+commands they start, is probed separately. The row reports the project's
+own selection and names the override when the two differ. An old version
+in either selection blocks setup. A failed version probe leaves that
+selection unknown. If the CLI cannot confirm process cleanup, it stops
+probing and reports an error. Only recognized
 stable releases can pass. Nightly builds and unrecognized version banners
 produce an incomplete check.
 
@@ -394,8 +400,12 @@ The candidate-key, atomic publication and integrity-check machinery remains
 covered by isolated fixtures for future admission work. It does not yet provide
 a supported zero-Cargo warm-hit path. Candidate scanning handles ordinary and
 inline modules and literal raw-data includes. Explicit or conditional module
-paths, Rust `include!` fragments and opaque macro invocations require Cargo
-validation. Production admission requires complete dependency and
+paths, modules declared inside a block, Rust `include!` fragments, opaque macro
+invocations, attribute arguments that name an include macro and syntax the
+scanner cannot parse require Cargo validation. A candidate key covers the full
+`rustc -vV` output and the `RUSTFLAGS`, `RUSTC*`, `RUSTUP_TOOLCHAIN`,
+`CARGO_BUILD_*`, `CARGO_PROFILE_*` and `CARGO_TARGET_*` variables, not Cargo
+configuration files or build-script inputs. Production admission requires complete dependency and
 configuration evidence.
 
 Cache-root handling requires a private owned directory with trusted ancestors

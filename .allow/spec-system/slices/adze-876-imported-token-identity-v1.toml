@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.876.imported-token-identity.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#lexical-wrapper-identity"
+change_class = "behavior_change"
+claim_boundary = "Bind starts to declared rules and wrappers to their own lexical identity. Preserve flags and alternatives in nested leaves. Reject invalid starts, contradictory or ambiguous identities, malformed leaves and lost external ordinals. Exercise generated choice, sequence and optional consumers."
+non_goals = ["No new lexical priority policy, scanner callbacks, table ABI, grammar syntax or support tiers."]
+return_conditions = ["Recheck same-spelling and equal-pattern declarations in both visit orders when changing grammar import, symbol lookup or compiler identity."]
+owned_seams = [
+    "tool/src/grammar_js/json_converter.rs",
+    "tool/src/grammar_js/parser_v2.rs",
+    "tool/src/grammar_js/parser_v2/preamble.rs",
+    "tool/src/grammar_js/parser_v3/lexing.rs",
+    "tool/src/grammar_js/converter/rule_body.rs",
+    "tool/tests/compiler_identity_import_v1.rs",
+    "tool/tests/test_externals_support.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
+    "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/mod.rs",
+    "tool/src/grammar_js/parser_v3.rs",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+    "tool/tests/native_start_identity.rs",
+]
+forbidden_seams = ["runtime/src", "macro/src", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#lexical-wrapper-identity"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#declared-start-identity"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

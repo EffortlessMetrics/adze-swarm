@@ -57,7 +57,7 @@ impl Status {
         }
     }
 
-    fn priority(self) -> u8 {
+    pub(crate) fn priority(self) -> u8 {
         match self {
             Self::Error => 0,
             Self::Blocked => 1,

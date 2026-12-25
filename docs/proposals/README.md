@@ -24,7 +24,8 @@ Other artifacts own:
 - behavior contracts: `docs/specs/`
 - durable architecture decisions: `docs/adr/`
 - PR sequencing and proof commands: `plans/<milestone>/`
-- current agent/operator state: `.adze/goals/active.toml`
+- live coordination and current work selection: GitHub issues and PRs
+- PR-local scope and seam ownership: `.allow/spec-system/slices/`
 - product claim proof mapping: `docs/status/SUPPORT_TIERS.md`
 - policy exceptions and CI ledgers: `policy/*.toml`
 

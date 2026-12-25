@@ -455,6 +455,14 @@ in a new directory on the same checkout. Use `--case ''` for empty input.
 Preserve the original bytes and reduce a reproducible failure to a
 regression test with an independent expectation.
 
+The [scheduled lane](../../.github/workflows/generated-replay.yml) runs both
+recipes nightly and on manual dispatch, never for a pull request. It uses
+the run ID as the seed unless a dispatch supplies one. Download the
+`generated-replay-<run id>-<attempt>` artifact and read `receipt.md` for
+the seed, source and final lines. The two `replay.log` files hold the
+evidence. A missing or different final line does not qualify, and a run
+without a finding does not show the absence of defects.
+
 ## Check an install receipt
 
 Begin with a clean candidate. Inspect the version and order in the

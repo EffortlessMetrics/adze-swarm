@@ -521,7 +521,8 @@ pub fn build_ts_language(grammar: &Grammar, parse_table: &ParseTable) -> TSLangu
     }
     let ts_rules = Box::leak(Box::new(ts_rules));
 
-    // Build alias sequences storing RHS symbol IDs for each rule
+    // This fixture uses the alias rows to check RHS reconstruction. The
+    // ABI stores columns here, even when a public symbol is sparse.
     let mut sorted_rules: Vec<_> = grammar.rules.values().flat_map(|rs| rs.iter()).collect();
     sorted_rules.sort_by_key(|r| r.production_id.0);
 
@@ -531,11 +532,18 @@ pub fn build_ts_language(grammar: &Grammar, parse_table: &ParseTable) -> TSLangu
     for r in &sorted_rules {
         alias_map.push(alias_sequences.len() as u16);
         for sym in &r.rhs {
-            let sid = match sym {
-                Symbol::Terminal(t) | Symbol::NonTerminal(t) => *t,
-                _ => SymbolId(0),
+            let column = match sym {
+                Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+                    let index = parse_table
+                        .symbol_to_index
+                        .get(id)
+                        .expect("fixture RHS column");
+                    u16::try_from(*index).expect("fixture RHS column fits the ABI")
+                }
+                Symbol::Epsilon => 0,
+                _ => panic!("normalize fixture RHS before building the language"),
             };
-            alias_sequences.push(sid.0);
+            alias_sequences.push(column);
         }
         while alias_sequences.len() % max_rhs_len != 0 {
             alias_sequences.push(0);

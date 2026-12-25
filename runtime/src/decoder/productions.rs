@@ -67,6 +67,7 @@ fn decode_rule_rhs(
         (0..rhs_len)
             .map(|position| {
                 row.get(position)
+                    .filter(|&&column| u32::from(column) < lang.symbol_count)
                     .map(|&symbol| symbol_for_index(lang, symbol))
                     .unwrap_or(Symbol::NonTerminal(SymbolId(0)))
             })

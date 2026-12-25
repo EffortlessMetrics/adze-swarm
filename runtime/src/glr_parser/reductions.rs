@@ -252,29 +252,37 @@ impl GLRParser {
             byte_range,
         };
 
-        // Apply field mappings to children
-        let children_with_fields = if rule.fields.is_empty() {
-            // No fields, use FIELD_NONE for all children
-            children
-                .into_iter()
-                .map(crate::subtree::ChildEdge::new_without_field)
-                .collect()
-        } else {
-            // Apply field mappings based on rule.fields
-            let mut result = Vec::with_capacity(children.len());
-            for (idx, child) in children.into_iter().enumerate() {
-                // Find field ID for this child position
+        // Only the accepted reduction knows which projection belongs to
+        // this parent. Preserve its slots even when the RHS is a placeholder.
+        let children_with_fields = children
+            .into_iter()
+            .enumerate()
+            .map(|(idx, child)| {
                 let field_id = rule
                     .fields
                     .iter()
                     .find(|(_, pos)| *pos == idx)
                     .map(|(field_id, _)| field_id.0)
                     .unwrap_or(crate::subtree::FIELD_NONE);
-
-                result.push(crate::subtree::ChildEdge::new(child, field_id));
-            }
-            result
-        };
+                let edge = crate::subtree::ChildEdge::new(child, field_id);
+                #[cfg(all(feature = "glr", feature = "pure-rust"))]
+                let edge = {
+                    use crate::subtree::EdgeAlias;
+                    let alias = self
+                        .table
+                        .alias_sequences
+                        .get(usize::from(rule_id.0))
+                        .and_then(|row| row.get(idx))
+                        .copied()
+                        .flatten()
+                        .filter(|_| !edge.subtree.node.is_error)
+                        .map(EdgeAlias::Column)
+                        .unwrap_or(EdgeAlias::Resolved(None));
+                    crate::subtree::ChildEdge { alias, ..edge }
+                };
+                edge
+            })
+            .collect();
 
         // Check if this rule has precedence (static or dynamic)
         let dynamic_prec = match &rule.precedence {

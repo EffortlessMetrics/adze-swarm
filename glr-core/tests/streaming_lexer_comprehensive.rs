@@ -212,6 +212,8 @@ fn batch_insertion_preserves_the_unconsumed_token() {
     let [first, missing, real] = view.best_children(view.roots()[0]) else {
         panic!("the repaired rule has three children");
     };
+    assert_eq!(forest.reduction_rule(view.roots()[0]), Some(RuleId(0)));
+    assert_eq!(forest.reduction_rule(*missing), None);
     assert_eq!(view.kind(*first), 1);
     assert_eq!(view.span(*first).start..view.span(*first).end, 0..1);
     assert_eq!(view.kind(*missing), 2);
@@ -270,6 +272,10 @@ fn a_failed_insertion_does_not_swallow_the_next_real_token() {
     let [a, error, b] = view.best_children(view.roots()[0]) else {
         panic!("expected the two real tokens around one error");
     };
+    assert_eq!(forest.reduction_rule(view.roots()[0]), Some(RuleId(0)));
+    for &leaf in [a, error, b] {
+        assert_eq!(forest.reduction_rule(leaf), None);
+    }
     assert_eq!(view.kind(*a), 1);
     assert!(view.error_meta(*error).is_error);
     assert_eq!(view.span(*error).start..view.span(*error).end, 1..3);
@@ -536,6 +542,9 @@ fn streaming_missing_lookahead_reduces_the_real_prefix_before_inserting() {
     let [prefix, missing] = view.best_children(root) else {
         panic!("S must contain N and the inserted b");
     };
+    assert_eq!(forest.reduction_rule(root), Some(RuleId(0)));
+    assert_eq!(forest.reduction_rule(*prefix), Some(RuleId(1)));
+    assert_eq!(forest.reduction_rule(*missing), None);
     let real = view.best_children(*prefix)[0];
     assert_eq!(view.kind(real), 1);
     assert_eq!(view.span(real).start..view.span(real).end, 0..1);

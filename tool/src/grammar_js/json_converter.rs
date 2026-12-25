@@ -8,7 +8,13 @@ use crate::grammar_js::infer_imported_compiler_identity;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-/// Convert Tree-sitter JSON format to GrammarJs
+/// Convert Tree-sitter JSON format to GrammarJs.
+///
+/// A SYMBOL (including legacy untyped declarations) carries a `name`.
+/// STRING and PATTERN externals carry the scanner's spelling in `value`.
+/// Keep each spelling verbatim, including literal whitespace. These rows
+/// describe scanner ordinals, so they do not synthesize lexer rules.
+/// A malformed row returns its index without shifting subsequent ordinals.
 pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     let obj = value
         .as_object()
@@ -23,10 +29,12 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     let mut grammar_js = GrammarJs::new(name);
 
     // Parse word token
-    if let Some(word) = obj.get("word")
-        && let Some(word_str) = word.as_str()
-    {
-        grammar_js.word = Some(word_str.to_string());
+    if let Some(word) = obj.get("word").filter(|word| !word.is_null()) {
+        let name = word
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .context("word must be a nonempty rule name or null")?;
+        grammar_js.word = Some(name.to_owned());
     }
 
     // Parse inline rules
@@ -68,24 +76,40 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
         }
     }
 
-    // Parse externals
-    if let Some(externals) = obj.get("externals")
-        && let Some(externals_arr) = externals.as_array()
-    {
-        for (i, external) in externals_arr.iter().enumerate() {
-            if let Some(external_obj) = external.as_object() {
-                if let Some(name) = external_obj.get("name").and_then(|v| v.as_str()) {
-                    grammar_js.externals.push(ExternalToken {
-                        name: name.to_string(),
-                        symbol: format!("external_{}", i),
-                    });
+    // One external occupies one scanner ordinal. Skipping a malformed row
+    // would silently bind every following ordinal to the wrong declaration.
+    if let Some(externals) = obj.get("externals") {
+        let rows = externals
+            .as_array()
+            .context("externals must be an array of scanner declarations")?;
+        for (i, external) in rows.iter().enumerate() {
+            let name = match external.get("type") {
+                kind if kind.is_none_or(|kind| kind == "SYMBOL")
+                    && external.get("value").is_none() =>
+                {
+                    external
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
                 }
-            } else if let Some(name) = external.get("name").and_then(|v| v.as_str()) {
-                grammar_js.externals.push(ExternalToken {
-                    name: name.to_string(),
-                    symbol: format!("external_{}", i),
-                });
+                Some(kind)
+                    if (kind == "STRING" || kind == "PATTERN")
+                        && external.get("name").is_none() =>
+                {
+                    external
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                }
+                _ => None,
             }
+            .with_context(|| {
+                format!("externals[{i}] requires a nonempty SYMBOL name or STRING/PATTERN value")
+            })?;
+            grammar_js.externals.push(ExternalToken {
+                name: name.to_string(),
+                symbol: format!("external_{i}"),
+            });
         }
     }
 
@@ -111,8 +135,16 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
         }
     }
 
-    if let Some(start_symbol) = obj.get("start_symbol").and_then(|v| v.as_str()) {
-        grammar_js.start_symbol = Some(start_symbol.to_string());
+    // An absent optional start serializes as null on GrammarJs. A malformed
+    // explicit value must never turn into an inferred first-rule start.
+    if let Some(value) = obj.get("start_symbol").filter(|value| !value.is_null()) {
+        grammar_js.start_symbol = Some(
+            value
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .context("start_symbol must be a nonempty string")?
+                .to_string(),
+        );
     }
 
     if let Some(value) = obj.get("document_start_symbol") {
@@ -125,30 +157,40 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     }
 
     if let Some(relations) = obj.get("wrapper_token_relations") {
-        if let Some(relations_obj) = relations.as_object() {
-            for (wrapper, token) in relations_obj {
-                if let Some(token_name) = token.as_str() {
-                    grammar_js
-                        .wrapper_token_relations
-                        .insert(wrapper.clone(), token_name.to_string());
+        let mut insert = |wrapper: &str, token: &Value| -> Result<()> {
+            let name = token.as_str().with_context(|| {
+                format!("wrapper_token_relations token for '{wrapper}' must be a string")
+            })?;
+            anyhow::ensure!(
+                !grammar_js.wrapper_token_relations.contains_key(wrapper),
+                "duplicate wrapper_token_relations entry for '{wrapper}'"
+            );
+            grammar_js
+                .wrapper_token_relations
+                .insert(wrapper.to_owned(), name.to_owned());
+            Ok(())
+        };
+        match relations {
+            Value::Object(map) => {
+                for (wrapper, token) in map {
+                    insert(wrapper, token)?;
                 }
             }
-        } else if let Some(relations_arr) = relations.as_array() {
-            for entry in relations_arr {
-                if let Some(entry_obj) = entry.as_object() {
-                    let wrapper = entry_obj
-                        .get("wrapper")
-                        .and_then(|v| v.as_str())
-                        .context("wrapper_token_relations entry missing 'wrapper'")?;
-                    let token = entry_obj
+            Value::Array(rows) => {
+                for (i, row) in rows.iter().enumerate() {
+                    let wrapper =
+                        row.get("wrapper")
+                            .and_then(Value::as_str)
+                            .with_context(|| {
+                                format!("wrapper_token_relations[{i}] missing 'wrapper'")
+                            })?;
+                    let token = row
                         .get("token")
-                        .and_then(|v| v.as_str())
-                        .context("wrapper_token_relations entry missing 'token'")?;
-                    grammar_js
-                        .wrapper_token_relations
-                        .insert(wrapper.to_string(), token.to_string());
+                        .with_context(|| format!("wrapper_token_relations[{i}] missing 'token'"))?;
+                    insert(wrapper, token)?;
                 }
             }
+            _ => anyhow::bail!("wrapper_token_relations must be an object or array"),
         }
     }
 

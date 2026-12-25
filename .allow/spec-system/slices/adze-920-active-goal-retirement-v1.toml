@@ -1,0 +1,41 @@
+schema_version = "2.0"
+id = "adze.slice.920.active-goal-retirement.v1"
+generation = 1
+source_issue = "issue:920"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Remove the repository-wide goal manifest, its checker, workflow step and receipt, and the instructions that select one current task. Keep the earlier goal files as historical records and reject a new manifest in either goal layout."
+non_goals = ["No change to parser behavior, the native registry check, the advisory comparison, blocking promotion of pinned findings, the no-panic policy, support tiers or release authority. No replacement queue or lane scheduler."]
+return_conditions = ["Recheck the registries, the bootstrap guard and the policy job when a goal layout, the native registry check or the pinned profile changes."]
+owned_seams = [
+    ".adze/goals",
+    "xtask/src/policy/spec_system.rs",
+]
+shared_seams = [
+    ".github/workflows/ci-policy.yml",
+    "scripts/test_review_spec_system.py",
+    "scripts/test_spec_system_ledger.py",
+    "docs/reference/GOVERNANCE_PARITY_0.10.0.md",
+    "docs/reference/SPEC_SYSTEM.md",
+    "docs/ci/inventory.md",
+    "policy/ci-lane-whitelist.toml",
+    "policy/doc-artifacts.toml",
+    ".allow/artifacts/doc-artifacts.toml",
+    "xtask/src/main.rs",
+    "xtask/src/policy.rs",
+    "AGENTS.md",
+]
+forbidden_seams = ["runtime", "tool", "tablegen", "glr-core", "xtask/src/policy/no_panic.rs", "policy/no-panic-production-ceiling.toml", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

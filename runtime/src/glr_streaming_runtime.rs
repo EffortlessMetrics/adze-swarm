@@ -5,7 +5,7 @@
 use crate::decoder::decode_rule_fields;
 use crate::glr_parser::{
     AlternativeSummary, AmbiguitySummary, SelectionReason, canonicalize_alternatives,
-    subtree_node_count, subtree_selection_key,
+    subtree_selection_key,
 };
 use crate::glr_streaming_internal_lexer::make_generated_internal_streaming_lexer;
 use crate::glr_streaming_lex_contract::{
@@ -13,10 +13,10 @@ use crate::glr_streaming_lex_contract::{
     grammar_requires_stack_aware_streaming_lex_contract,
 };
 use crate::pure_parser::TSLanguage;
-use crate::subtree::{ChildEdge, FIELD_NONE, Subtree, SubtreeNode};
+use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
 use adze_glr_core::{
-    Driver, ForestView, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
+    Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
     driver::{GlrError, GlrUnexpectedToken},
 };
 use adze_ir::{Grammar, SymbolId};
@@ -74,75 +74,15 @@ pub struct StreamingGlrParseResult {
     pub ambiguities: Option<AmbiguitySummary>,
 }
 
-/// Returns whether a conflicted table should execute through the streaming driver now.
+/// Return whether generated dispatch can use the streaming driver.
+/// Reconstructing scanner masks alone cannot recover the producer's
+/// internal lexer mode numbers.
 pub fn should_route_conflict_table_through_streaming_driver(
     language: &'static TSLanguage,
     parse_table: &ParseTable,
 ) -> bool {
-    if language.lex_fn.is_none() {
-        return false;
-    }
-
-    let prepared = prepare_streaming_parse_table(language, parse_table.clone());
-    if prepared
-        .lex_modes
-        .iter()
-        .any(|mode| mode.external_lex_state != 0)
-    {
-        return true;
-    }
-
-    let grammar = &parse_table.grammar;
-
-    // Stack-aware contract (#857): meaningful newline and per-state lex modes cannot
-    // use the fixed bridge's hard-coded ASCII whitespace skip or state-0 pretokenization.
-    if grammar_requires_stack_aware_streaming_lex_contract(grammar)
-        && parse_table_has_conflicts(&prepared)
-    {
-        return true;
-    }
-
-    // Gate A (#892): conflicted generated grammars with generated lex ABI preparation
-    // and green `glr_route_gate_equivalence` contract.
-    if !grammar_requires_stack_aware_streaming_lex_contract(grammar)
-        && parse_table_has_conflicts(&prepared)
-        && prepared_lex_modes_match_generated_language_abi(language, &prepared)
-    {
-        return true;
-    }
-
-    false
-}
-
-fn prepared_lex_modes_match_generated_language_abi(
-    language: &TSLanguage,
-    prepared: &ParseTable,
-) -> bool {
-    if language.lex_modes.is_null() {
-        return false;
-    }
-
-    if fixed_mode_bridge_uses_only_state_zero_lex_mode(language) {
-        let base = unsafe { *language.lex_modes };
-        return prepared.lex_modes.iter().all(|mode| {
-            mode.lex_state == base.lex_state && mode.external_lex_state == base.external_lex_state
-        });
-    }
-
-    language.state_count as usize == prepared.lex_modes.len()
-        && prepared.lex_modes.iter().enumerate().all(|(state, mode)| {
-            // SAFETY: `state < language.state_count` and lex_modes has one entry per state.
-            let abi = unsafe { *language.lex_modes.add(state) };
-            mode.lex_state == abi.lex_state && mode.external_lex_state == abi.external_lex_state
-        })
-}
-
-fn parse_table_has_conflicts(parse_table: &ParseTable) -> bool {
-    use adze_glr_core::conflict_inspection::state_has_conflicts;
-    use adze_ir::StateId;
-
-    (0..parse_table.state_count)
-        .any(|state| state_has_conflicts(parse_table, StateId(state as u16)))
+    crate::__private::engine_dispatch_for_table(language, parse_table)
+        == crate::__private::EngineDispatch::StreamingGlr
 }
 
 /// Prepare a conflicted parse table for stack-aware streaming execution.
@@ -205,7 +145,10 @@ fn generated_language_base_lex_mode(language: &TSLanguage) -> LexMode {
     }
 }
 
-fn language_lex_modes_match_state_count(language: &TSLanguage, state_count: usize) -> bool {
+pub(crate) fn language_lex_modes_match_state_count(
+    language: &TSLanguage,
+    state_count: usize,
+) -> bool {
     !language.lex_modes.is_null()
         && language.state_count > 0
         && language.state_count as usize == state_count
@@ -232,6 +175,42 @@ pub fn parse_with_streaming_driver(
     parse_table: ParseTable,
     grammar: &Grammar,
 ) -> Result<StreamingGlrParseResult, GlrError> {
+    parse_streaming_inner(input, language, parse_table, grammar, &mut None)
+}
+
+/// Project a selected generated parse exactly once. The raw driver still
+/// exposes the original GlrError. Capture its structured capacity fact
+/// while the driver lives, before any conversion to a token diagnostic.
+pub(crate) fn parse_generated_streaming(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    grammar: &Grammar,
+) -> Result<StreamingGlrParseResult, Vec<crate::errors::ParseError>> {
+    let mut stack_limit = None;
+    parse_streaming_inner(
+        input,
+        language,
+        parse_table.clone(),
+        grammar,
+        &mut stack_limit,
+    )
+    .map_err(|error| match stack_limit {
+        Some((byte, limit)) => vec![crate::errors::ParseError::glr_stack_limit(
+            input.floor_char_boundary(byte.min(input.len())),
+            limit,
+        )],
+        None => glr_error_to_parse_errors(input, error, language, parse_table),
+    })
+}
+
+fn parse_streaming_inner(
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: ParseTable,
+    grammar: &Grammar,
+    stack_limit: &mut Option<(usize, usize)>,
+) -> Result<StreamingGlrParseResult, GlrError> {
     if language.lex_fn.is_none() {
         return Err(GlrError::Lex(
             "generated language is missing lex_fn for streaming driver".to_string(),
@@ -245,6 +224,10 @@ pub fn parse_with_streaming_driver(
     let mut driver = Driver::new(&parse_table);
     let (mut internal_lexer, lex_failure_pos) = make_generated_internal_streaming_lexer(language);
 
+    #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
+    crate::__private::engine_observation::record(
+        crate::__private::engine_observation::Event::StreamingInput,
+    );
     let forest = match parse_with_optional_external_scanner(
         &mut driver,
         input,
@@ -253,6 +236,7 @@ pub fn parse_with_streaming_driver(
     ) {
         Ok(forest) => forest,
         Err(error) => {
+            *stack_limit = driver.active_stack_limit_failure();
             // The driver reports a cannot-lex failure at the position before
             // grammar extras were skipped; the lexer adapter recorded the
             // exact stall byte. Surface the structured error so diagnostics
@@ -298,6 +282,10 @@ pub fn parse_with_streaming_driver(
 /// This is the #930 adapter seam: production routing produces a forest, then this
 /// function materializes deterministic selected-tree + ambiguity facts without
 /// depending on lexer/driver token commitment.
+/// Supply the language and syntax table from the same build as the driver.
+/// The table can be in decoded public IDs or aligned execution columns.
+/// When a manually constructed forest lacks a reduction identity, competing
+/// projections are rejected before attaching fields or display aliases.
 pub fn materialize_streaming_forest(
     forest: &adze_glr_core::Forest,
     language: &'static TSLanguage,
@@ -315,47 +303,76 @@ pub fn materialize_streaming_forest(
     let mut alternatives = Vec::with_capacity(roots.len());
     let mut subtrees = Vec::with_capacity(roots.len());
     for (index, &root_id) in roots.iter().enumerate() {
-        let subtree = forest_view_to_subtree(view, root_id, language, parse_table, grammar);
+        let (subtree, recovery) =
+            forest_view_to_subtree(forest, root_id, language, parse_table, grammar)?;
         let span = view.span(root_id);
         alternatives.push(AlternativeSummary {
             index,
             root_symbol: subtree.node.symbol_id,
             span: span.start as usize..span.end as usize,
             dynamic_precedence: subtree.dynamic_prec,
-            in_error: subtree.node.is_error,
-            cost: 0,
-            node_count: subtree_node_count(&subtree),
+            in_error: recovery.in_error,
+            cost: recovery.cost,
+            node_count: recovery.node_count,
         });
         subtrees.push(subtree);
     }
 
-    let selected_index = select_streaming_root_index(&subtrees);
-    let ambiguities = if roots.len() > 1 {
+    let (selected_index, ambiguities) = if roots.len() > 1 {
         let mut span_start = usize::MAX;
         let mut span_end = 0usize;
         for alt in &alternatives {
             span_start = span_start.min(alt.span.start);
             span_end = span_end.max(alt.span.end);
         }
-        let structural_keys = subtrees
+        let structural_keys: Vec<_> = subtrees
             .iter()
-            .map(|subtree| subtree_selection_key(subtree))
+            .map(|tree| subtree_selection_key(tree))
             .collect();
+        // Prefer a complete root, then the cleanest parse and highest
+        // signed score. A display alias breaks only a structural tie.
+        let candidates = alternatives.iter().zip(&subtrees).zip(&structural_keys);
+        let ((best, _), best_key) = candidates
+            .clone()
+            .min_by_key(|((alt, tree), key)| {
+                (
+                    tree.node.is_error,
+                    alt.in_error,
+                    alt.cost,
+                    std::cmp::Reverse(alt.dynamic_precedence),
+                    *key,
+                )
+            })
+            .ok_or_else(|| GlrError::Parse("missing forest alternatives".into()))?;
+        let selected_index = best.index;
+        let mut selection_reason = SelectionReason::ErrorCost;
+        for ((other, tree), key) in candidates {
+            if tree.node.is_error || (other.in_error, other.cost) != (best.in_error, best.cost) {
+                continue;
+            }
+            if other.dynamic_precedence != best.dynamic_precedence {
+                selection_reason = SelectionReason::DynamicPrecedence;
+            } else if key != best_key {
+                selection_reason = SelectionReason::StableStructuralTieBreak;
+                break;
+            }
+        }
         let (alternatives, selected) =
             canonicalize_alternatives(alternatives, structural_keys, Some(selected_index));
         // Distinct roots can still describe the same parse; that is not an
         // ambiguity worth reporting.
-        (alternatives.len() > 1).then_some(AmbiguitySummary {
+        let summary = (alternatives.len() > 1).then_some(AmbiguitySummary {
             span: span_start..span_end,
             alternatives,
             selected,
-            selection_reason: SelectionReason::StableStructuralTieBreak,
-        })
+            selection_reason,
+        });
+        (selected_index, summary)
     } else {
-        None
+        (0, None)
     };
 
-    let root = subtrees.get(selected_index).cloned().ok_or_else(|| {
+    let root = subtrees.into_iter().nth(selected_index).ok_or_else(|| {
         GlrError::Parse(format!(
             "streaming forest selected index {selected_index} is out of range for {} roots",
             roots.len()
@@ -488,43 +505,46 @@ where
     )
 }
 
-fn select_streaming_root_index(subtrees: &[Arc<Subtree>]) -> usize {
-    let mut best_index = 0usize;
-    let mut best_key = subtree_selection_key(&subtrees[0]);
-    for (index, subtree) in subtrees.iter().enumerate().skip(1) {
-        let key = subtree_selection_key(subtree);
-        if key < best_key {
-            best_index = index;
-            best_key = key;
-        }
-    }
-    best_index
+#[derive(Default)]
+struct ForestStats {
+    in_error: bool,
+    cost: usize,
+    node_count: usize,
 }
 
 fn forest_view_to_subtree(
-    view: &dyn ForestView,
+    forest: &Forest,
     node_id: u32,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
     grammar: &Grammar,
-) -> Arc<Subtree> {
+) -> Result<(Arc<Subtree>, ForestStats), GlrError> {
     #[derive(Clone, Copy)]
     struct PendingNode {
         id: u32,
         expanded: bool,
     }
 
-    let table_symbols = root_uses_table_symbols(
-        language,
-        parse_table,
-        SymbolId(view.kind(node_id) as u16),
-        view.best_children(node_id).len(),
-    );
+    let view = forest.view();
+    let root = SymbolId(view.kind(node_id) as u16);
+    let skipped = |id| view.kind(id) == u32::from(ERROR_SYMBOL.0) || view.error_meta(id).is_error;
+    let recorded = forest.symbol_column(root).is_some();
+    let table_symbols = !recorded
+        && root_uses_table_symbols(
+            language,
+            parse_table,
+            root,
+            view.best_children(node_id)
+                .iter()
+                .filter(|&&id| !skipped(id))
+                .count(),
+        );
     let mut pending = vec![PendingNode {
         id: node_id,
         expanded: false,
     }];
     let mut built: Vec<Arc<Subtree>> = Vec::new();
+    let mut stats = ForestStats::default();
 
     while let Some(node) = pending.pop() {
         if !node.expanded {
@@ -543,7 +563,16 @@ fn forest_view_to_subtree(
 
         let span = view.span(node.id);
         let symbol = SymbolId(view.kind(node.id) as u16);
-        let symbol = if table_symbols {
+        let symbol = if !language.public_symbol_map.is_null()
+            && let Some(column) = forest.symbol_column(symbol)
+        {
+            SymbolId(u16::try_from(column).map_err(|_| {
+                GlrError::Parse(format!(
+                    "forest symbol {} column {column} exceeds u16",
+                    symbol.0
+                ))
+            })?)
+        } else if table_symbols {
             parse_table
                 .symbol_to_index
                 .get(&symbol)
@@ -558,13 +587,47 @@ fn forest_view_to_subtree(
         let split_at = built.len().saturating_sub(child_ids.len());
         let child_subtrees = built.split_off(split_at);
 
-        let rule_id = forest_rule_id(
-            language,
-            parse_table,
-            grammar,
-            symbol,
-            child_subtrees.iter().map(|child| child.node.symbol_id),
-        );
+        let rule_id = if recorded {
+            let reduction = forest.reduction_rule(node.id);
+            if let Some(rule) = reduction {
+                let arity = child_ids.iter().filter(|&&id| !skipped(id)).count();
+                let lhs = if language.public_symbol_map.is_null() {
+                    symbol
+                } else {
+                    parse_table
+                        .index_to_symbol
+                        .get(usize::from(symbol.0))
+                        .copied()
+                        .unwrap_or(symbol)
+                };
+                if !parse_table
+                    .rules
+                    .get(usize::from(rule.0))
+                    .is_some_and(|syntax| syntax.lhs == lhs && usize::from(syntax.rhs_len) == arity)
+                {
+                    return Err(GlrError::Parse(format!(
+                        "forest node {} reduction {} disagrees with the supplied syntax table",
+                        node.id, rule.0
+                    )));
+                }
+            }
+            reduction.map(|id| usize::from(id.0))
+        } else {
+            // Only a constructed forest can lack the driver's rule witness.
+            forest_rule_id(
+                language,
+                parse_table,
+                grammar,
+                symbol,
+                child_subtrees
+                    .iter()
+                    .zip(child_ids)
+                    .filter(|&(_, &id)| !skipped(id))
+                    .map(|(child, _)| child.node.symbol_id)
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            )?
+        };
         let dynamic_prec = rule_id
             .and_then(|id| parse_table.dynamic_prec_by_rule.get(id))
             .copied()
@@ -574,16 +637,41 @@ fn forest_view_to_subtree(
             Vec::new()
         } else if let Some(rule_id) = rule_id {
             let fields = fields_for_production(language, parse_table, rule_id);
+            let row = parse_table.alias_sequences.get(rule_id);
+            let mut slot = 0usize;
             child_subtrees
                 .into_iter()
-                .enumerate()
-                .map(|(child_index, subtree)| {
+                .zip(child_ids)
+                .map(|(subtree, &id)| {
+                    if skipped(id) {
+                        return ChildEdge {
+                            subtree,
+                            field_id: FIELD_NONE,
+                            alias: EdgeAlias::Resolved(None),
+                        };
+                    }
+                    let child_index = slot;
+                    slot += 1;
+                    let alias = if subtree.node.is_error {
+                        None
+                    } else {
+                        row.and_then(|row| row.get(child_index))
+                            .copied()
+                            .flatten()
+                            .map(|id| {
+                                crate::__private::public_table_symbol_id(language, parse_table, id)
+                            })
+                    };
                     let field_id = fields
                         .iter()
                         .find(|(_, position)| *position == child_index)
                         .map(|(field_id, _)| *field_id)
                         .unwrap_or(FIELD_NONE);
-                    ChildEdge::new(subtree, field_id)
+                    ChildEdge {
+                        subtree,
+                        field_id,
+                        alias: EdgeAlias::Resolved(alias),
+                    }
                 })
                 .collect()
         } else {
@@ -593,28 +681,38 @@ fn forest_view_to_subtree(
                 .collect()
         };
 
-        let is_error = symbol == ERROR_SYMBOL || error_meta.is_error || error_meta.missing;
+        let is_error = skipped(node.id) || error_meta.missing;
+        stats.node_count += 1;
+        stats.in_error |= is_error;
+        stats.cost = stats.cost.saturating_add(error_meta.cost as usize);
         let byte_range = if error_meta.missing {
             let pos = span.start as usize;
             pos..pos
         } else {
             span.start as usize..span.end as usize
         };
-        let subtree = Arc::new(Subtree::with_dynamic_prec_and_fields(
-            SubtreeNode {
+        // Legacy constructors propagate a nonnegative maximum. A driver
+        // reduction contributes its signed precedence exactly once.
+        let score = children.iter().fold(dynamic_prec, |total, edge| {
+            total.saturating_add(edge.subtree.dynamic_prec)
+        });
+        let subtree = Arc::new(Subtree {
+            node: SubtreeNode {
                 symbol_id: symbol,
                 is_error,
                 byte_range,
             },
             children,
-            dynamic_prec,
-        ));
+            dynamic_prec: score,
+            alternatives: Default::default(),
+        });
         built.push(subtree);
     }
 
     built
         .pop()
-        .expect("forest root conversion produces one subtree")
+        .map(|tree| (tree, stats))
+        .ok_or_else(|| GlrError::Parse("missing selected forest root".into()))
 }
 
 fn fields_for_production(
@@ -626,8 +724,12 @@ fn fields_for_production(
         .into_iter()
         .map(|(field_id, position)| (field_id.0, position))
         .collect::<Vec<_>>();
-    if fields.is_empty() {
-        let rule = adze_ir::RuleId(rule_id as u16);
+    // An explicit ABI row is authoritative even when it is empty.
+    if fields.is_empty()
+        && (language.rules.is_null() || language.field_map_slices.is_null())
+        && let Ok(id) = u16::try_from(rule_id)
+    {
+        let rule = adze_ir::RuleId(id);
         for ((mapped_rule, child_index), field_id) in &parse_table.field_map {
             if *mapped_rule == rule {
                 fields.push((*field_id, *child_index as usize));
@@ -816,6 +918,47 @@ mod tests {
             ParseRule { lhs: a, rhs_len: 1 },
         ];
         (parse_table, grammar)
+    }
+
+    #[test]
+    fn test_detached_rule_cannot_wrap_to_metadata_slot_zero() {
+        let (mut table, grammar) = shared_production_fixture();
+        let other = ParseRule {
+            lhs: SymbolId(77),
+            rhs_len: 1,
+        };
+        table.rules = vec![other; usize::from(u16::MAX) + 1];
+        let target = SymbolId(11);
+        table.rules.push(ParseRule {
+            lhs: target,
+            rhs_len: 1,
+        });
+        assert_eq!(
+            match_rule_id(&table, &grammar, target, [SymbolId(1)].into_iter()),
+            None
+        );
+    }
+
+    #[test]
+    fn test_detached_rules_do_not_pick_the_first_shape_or_first_duplicate() {
+        let (mut table, mut grammar) = shared_production_fixture();
+        let a = SymbolId(11);
+        assert_eq!(
+            match_rule_id(&table, &grammar, a, [SymbolId(88)].into_iter()),
+            None
+        );
+        let twin = grammar.rules[&a][0].clone();
+        grammar.add_rule(twin);
+        table.rules.push(ParseRule { lhs: a, rhs_len: 1 });
+        assert_eq!(
+            match_rule_id(&table, &grammar, a, [SymbolId(1)].into_iter()),
+            None
+        );
+        table.rules.extend([
+            ParseRule { lhs: a, rhs_len: 0 },
+            ParseRule { lhs: a, rhs_len: 0 },
+        ]);
+        assert_eq!(match_rule_id(&table, &grammar, a, [].into_iter()), None);
     }
 
     #[test]

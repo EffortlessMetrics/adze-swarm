@@ -38,13 +38,13 @@ pub(super) fn extract_balanced_delim(content: &str, open: char, close: char) -> 
 
 /// Splits top-level comma-separated arguments while preserving nested expressions.
 pub(super) fn split_args(content: &str, expected: i32) -> Result<Vec<String>> {
-    let mut splitter = ArgSplitter::default();
-
-    for ch in content.chars() {
-        splitter.accept(ch);
+    let mut rest = content;
+    let mut args = Vec::new();
+    while !rest.trim_start().is_empty() {
+        let (entry, tail) = super::super::parser_v2::next_entry(rest)?;
+        args.push(entry.to_owned());
+        rest = tail;
     }
-
-    let args = splitter.finish();
     if expected > 0 && args.len() != expected as usize {
         bail!("Expected {} arguments, got {}", expected, args.len());
     }
@@ -89,66 +89,6 @@ fn skip_regex_literal(chars: &[char], start: usize) -> usize {
     }
 
     pos
-}
-
-#[derive(Default)]
-struct ArgSplitter {
-    args: Vec<String>,
-    current: String,
-    depth: i32,
-    in_string: bool,
-    string_char: char,
-    escape_next: bool,
-}
-
-impl ArgSplitter {
-    fn accept(&mut self, ch: char) {
-        if self.escape_next {
-            self.escape_next = false;
-            self.current.push(ch);
-        } else if ch == '\\' {
-            self.escape_next = true;
-            self.current.push(ch);
-        } else if !self.in_string && (ch == '\'' || ch == '"' || ch == '`') {
-            self.in_string = true;
-            self.string_char = ch;
-            self.current.push(ch);
-        } else if self.in_string && ch == self.string_char {
-            self.in_string = false;
-            self.current.push(ch);
-        } else if !self.in_string {
-            self.accept_unquoted(ch);
-        } else {
-            self.current.push(ch);
-        }
-    }
-
-    fn accept_unquoted(&mut self, ch: char) {
-        match ch {
-            '(' | '[' | '{' => {
-                self.depth += 1;
-                self.current.push(ch);
-            }
-            ')' | ']' | '}' => {
-                self.depth -= 1;
-                self.current.push(ch);
-            }
-            ',' if self.depth == 0 => self.flush_current(),
-            _ => self.current.push(ch),
-        }
-    }
-
-    fn flush_current(&mut self) {
-        self.args.push(self.current.trim().to_string());
-        self.current.clear();
-    }
-
-    fn finish(mut self) -> Vec<String> {
-        if !self.current.trim().is_empty() {
-            self.flush_current();
-        }
-        self.args
-    }
 }
 
 #[cfg(test)]

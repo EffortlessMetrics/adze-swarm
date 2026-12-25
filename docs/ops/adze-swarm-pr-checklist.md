@@ -50,7 +50,7 @@ For docs-only checklist changes, use:
 ```bash
 git diff --check
 cargo run -q -p xtask -- check-doc-artifacts --mode blocking
-cargo run -q -p xtask -- check-active-goal --mode blocking
+cargo run -q -p xtask -- check-spec-system --mode blocking
 ```
 
 Runtime, workflow, policy-ledger, release, or support-tier changes need the

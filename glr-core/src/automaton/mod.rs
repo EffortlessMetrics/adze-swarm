@@ -326,16 +326,11 @@ pub fn build_lr1_automaton(
         // Preserve the existing reduce/reduce decision. A tie leaves the
         // whole set unresolved. A lower or unranked alternative may be
         // the only one that accepts the following input.
-        let mut reductions = cell.iter().filter_map(|action| match action {
+        let reductions = cell.iter().filter_map(|action| match action {
             Action::Reduce(id) => Some(id.0),
             _ => None,
         });
-        let Some(first) = reductions.next() else {
-            continue;
-        };
-        if let Some(winner) =
-            reductions.try_fold(first, |a, b| decide_reduce_reduce(a, b, &prec_tables))
-        {
+        if let Some(winner) = decide_reduce_reduce(reductions, &prec_tables) {
             cell.retain(|action| !matches!(action, Action::Reduce(id) if id.0 != winner));
         }
 

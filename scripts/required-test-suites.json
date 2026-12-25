@@ -4,11 +4,14 @@
     "doctor_rejects_comment_only_malformed_stale_and_incompatible_locks",
     "doctor_requires_the_declared_default_profile_and_runtime_forwarding",
     "native::cancelled_doctor_stops_the_probe_before_relaying_the_signal",
+    "native::inherited_toolchain_override_is_never_reported_as_the_project_selection",
     "native::missing_executable_cannot_pass",
     "native::present_but_unexecutable_tool_fails_closed",
+    "native::project_blocker_and_inherited_selection_are_both_reported",
     "native::target_build_override_and_project_minimum_cannot_be_ignored",
     "native::target_controls_both_version_probes_and_old_or_malformed_tools_never_pass",
     "native::version_probe_bounds_both_a_live_child_and_descendant_held_pipes",
+    "test_doctor_blocked_project_row_names_which_selection_failed",
     "test_doctor_healthy_project_passes_and_preserves_files",
     "test_doctor_help_lists_command",
     "test_doctor_malformed_manifest_requires_manual_repair",
@@ -19,6 +22,7 @@
   ],
   "windows-doctor-extra": [
     "native::windows_group_break_reaches_a_live_probe_that_swallows_it",
+    "runner_windows::version_probe_deadline_preserves_secondary_supervision_failure",
     "runner_windows_handles::status_wire::tests::test_missing_partial_and_contradictory_terminals_cannot_supply_natural_status",
     "runner_windows_handles::status_wire::tests::test_natural_exit_one_has_distinct_wire_evidence_from_spawn_failure",
     "runner_windows_handles::status_wire::tests::test_terminal_keeps_all_natural_status_bits_and_supported_error_kinds"

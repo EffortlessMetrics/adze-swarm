@@ -97,15 +97,29 @@ fn make_parse_table(
     }
 }
 
-/// Shorthand: grammar with N tokens and a default parse table with given state count.
-fn gen_with_tokens(name: &str, n_tokens: usize, n_states: usize) -> (Grammar, ParseTable) {
+fn token_grammar(name: &str, n_tokens: usize) -> Grammar {
     let n = n_tokens.max(1);
     let mut builder = GrammarBuilder::new(name);
     for i in 0..n {
         builder = builder.token(&format!("tok{i}"), &format!("t{i}"));
     }
-    builder = builder.rule("root", vec!["tok0"]).start("root");
-    let grammar = builder.build();
+    builder.rule("root", vec!["tok0"]).start("root").build()
+}
+
+/// The legacy LanguageGenerator fixture places EOF in the final column,
+/// which is the grammar's root. Native ABI tests need distinct identities.
+fn gen_abi_with_tokens(name: &str, n: usize) -> (Grammar, ParseTable) {
+    let grammar = token_grammar(name, n);
+    let sets = adze_glr_core::FirstFollowSets::compute(&grammar).expect("FIRST/FOLLOW");
+    let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).expect("LR(1) table");
+    assert_ne!(table.eof_symbol, table.start_symbol);
+    (grammar, table)
+}
+
+/// Shorthand: grammar with N tokens and a default parse table with given state count.
+fn gen_with_tokens(name: &str, n_tokens: usize, n_states: usize) -> (Grammar, ParseTable) {
+    let n = n_tokens.max(1);
+    let grammar = token_grammar(name, n);
     // symbol_count = 1 (EOF) + n tokens + 1 rule ("root") at minimum 3
     let sym_count = (1 + n + 1).max(3);
     let actions = vec![vec![vec![]; sym_count]; n_states.max(1)];
@@ -212,6 +226,20 @@ fn make_abi_parse_table(grammar: &Grammar, state_count: usize) -> ParseTable {
         grammar: grammar.clone(),
         goto_indexing: GotoIndexing::NonterminalMap,
     }
+}
+
+#[test]
+fn native_abi_refuses_a_rule_on_the_eof_symbol() {
+    let (grammar, table) = gen_with_tokens("eof_collision", 1, 2);
+    assert!(grammar.rules.contains_key(&table.eof_symbol));
+    let result = adze_tablegen::AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module();
+    let Err(adze_tablegen::TableGenError::InvalidTable(message)) = result else {
+        panic!("the legacy synthetic table cannot describe a native rule on EOF");
+    };
+    assert!(
+        message.contains("column 2") && message.contains("EOF"),
+        "{message}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -965,7 +993,7 @@ proptest! {
     // 51. AbiLanguageBuilder generates non-empty output
     #[test]
     fn abi_builder_nonempty(n in 1usize..6) {
-        let (grammar, pt) = gen_with_tokens("abine", n, 2);
+        let (grammar, pt) = gen_abi_with_tokens("abine", n);
         let builder = adze_tablegen::AbiLanguageBuilder::new(&grammar, &pt);
         let out = builder.generate();
         prop_assert!(!out.is_empty(), "AbiLanguageBuilder output must not be empty");
@@ -974,7 +1002,7 @@ proptest! {
     // 52. AbiLanguageBuilder output contains LANGUAGE struct
     #[test]
     fn abi_builder_contains_language(n in 1usize..6) {
-        let (grammar, pt) = gen_with_tokens("abils", n, 2);
+        let (grammar, pt) = gen_abi_with_tokens("abils", n);
         let builder = adze_tablegen::AbiLanguageBuilder::new(&grammar, &pt);
         let out = builder.generate().to_string();
         prop_assert!(out.contains("LANGUAGE"), "AbiLanguageBuilder must produce LANGUAGE");
@@ -983,8 +1011,8 @@ proptest! {
     // 53. AbiLanguageBuilder output is deterministic
     #[test]
     fn abi_builder_deterministic(n in 1usize..5) {
-        let (g1, t1) = gen_with_tokens("abidet", n, 2);
-        let (g2, t2) = gen_with_tokens("abidet", n, 2);
+        let (g1, t1) = gen_abi_with_tokens("abidet", n);
+        let (g2, t2) = gen_abi_with_tokens("abidet", n);
         let out1 = adze_tablegen::AbiLanguageBuilder::new(&g1, &t1).generate().to_string();
         let out2 = adze_tablegen::AbiLanguageBuilder::new(&g2, &t2).generate().to_string();
         prop_assert_eq!(&out1, &out2, "AbiLanguageBuilder must be deterministic");

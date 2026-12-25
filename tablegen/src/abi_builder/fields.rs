@@ -34,14 +34,18 @@ impl<'a> AbiLanguageBuilder<'a> {
     pub(super) fn field_name_indices_by_field_id(&self) -> std::collections::BTreeMap<u16, u16> {
         let mut fields: Vec<_> = self.grammar.fields.iter().collect();
         fields.sort_by_key(|(_, name)| name.as_str());
+        // FieldId is a u16 key, so the map cannot contain more distinct
+        // entries than this iterator can number.
         fields
             .into_iter()
-            .enumerate()
-            .map(|(index, (field_id, _))| (field_id.0, index as u16))
+            .zip(0..=u16::MAX)
+            .map(|((field_id, _), index)| (field_id.0, index))
             .collect()
     }
     /// Generate field maps
-    pub(super) fn generate_field_maps(&self) -> (Vec<TokenStream>, Vec<TokenStream>) {
+    pub(super) fn generate_field_maps(
+        &self,
+    ) -> crate::Result<(Vec<TokenStream>, Vec<TokenStream>)> {
         let production_id_count = self.calculate_counts().production_id_count as usize;
         let mut field_map_slices = vec![quote! { 0u16 }; production_id_count * 2];
         let mut field_map_entries = Vec::new();
@@ -61,43 +65,61 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         // Build field map entries for each production
         for (production_id, rules) in rules_by_production {
-            let start_index = (field_map_entries.len() / 2) as u16;
-            let mut entry_count = 0u16;
+            // Rows store a start and a length in entries, not a word offset
+            // or end position. The last row can extend past entry 65,535.
+            let length = rules.iter().map(|rule| rule.fields.len()).sum::<usize>();
+            if length == 0 {
+                continue;
+            }
+            let checked_word = |what: &str, value: usize| {
+                u16::try_from(value).map_err(|_| crate::TableGenError::InvalidTable(format!(
+                    "grammar '{}' production {production_id} has field-map {what} {value}, which exceeds the generated ABI limit (maximum {})",
+                    self.grammar.name, u16::MAX
+                )))
+            };
+            let start_index = checked_word("offset", field_map_entries.len() / 2)?;
+            let entry_count = checked_word("length", length)?;
 
             // Process each rule with this production ID
             for rule in rules {
+                let width = self.checked_rhs_len(rule)?;
                 // Add entries for each field in this rule
                 for (field_id, position) in &rule.fields {
                     let field_id_val = field_name_indices
                         .get(&field_id.0)
                         .copied()
-                        .unwrap_or(field_id.0);
-                    let child_index = *position as u8;
-                    let inherited = 0u8; // false - TODO: implement inheritance detection
-
-                    // Pack TSFieldMapEntry: field_id (16 bits) | child_index (8 bits) | inherited (8 bits)
-                    let packed_entry = (field_id_val as u32)
-                        | ((child_index as u32) << 16)
-                        | ((inherited as u32) << 24);
-                    field_map_entries.push(quote! { #packed_entry as u16 });
-                    field_map_entries.push(quote! { (#packed_entry >> 16) as u16 });
-                    entry_count += 1;
+                        .ok_or_else(|| crate::TableGenError::InvalidTable(format!(
+                            "grammar '{}' production {production_id} refers to undeclared field {}",
+                            self.grammar.name, field_id.0
+                        )))?;
+                    let child_index = u8::try_from(*position).map_err(|_| {
+                        crate::TableGenError::InvalidTable(format!(
+                            "grammar '{}' production {production_id} has field {} at child position {position}, which exceeds the generated ABI limit (maximum {})",
+                            self.grammar.name, field_id.0, u8::MAX
+                        ))
+                    })?;
+                    if child_index >= width {
+                        return Err(crate::TableGenError::InvalidTable(format!(
+                            "grammar '{}' production {production_id} has field {} at child position {position} outside the production width {width}",
+                            self.grammar.name, field_id.0
+                        )));
+                    }
+                    // TSFieldMapEntry stores a field ID followed by the child
+                    // index in the low byte and a zero inherited flag above it.
+                    let child_word = u16::from(child_index);
+                    field_map_entries.push(quote! { #field_id_val });
+                    field_map_entries.push(quote! { #child_word });
                 }
             }
 
-            // Add slice for this production ID if it has fields
-            if entry_count > 0 {
-                let slice_offset = production_id as usize * 2;
-                if slice_offset + 1 < field_map_slices.len() {
-                    field_map_slices[slice_offset] = quote! { #start_index };
-                    field_map_slices[slice_offset + 1] = quote! { #entry_count };
-                }
-            }
+            let slice_offset = usize::from(production_id) * 2;
+            field_map_slices[slice_offset] = quote! { #start_index };
+            field_map_slices[slice_offset + 1] = quote! { #entry_count };
         }
         if field_map_entries.is_empty() {
             field_map_entries.push(quote! { 0u16 });
         }
 
-        (field_map_slices, field_map_entries)
+        Ok((field_map_slices, field_map_entries))
     }
 }
