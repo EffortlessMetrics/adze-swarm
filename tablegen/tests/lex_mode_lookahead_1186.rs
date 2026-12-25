@@ -38,6 +38,42 @@ fn both_writers_bind_the_reduction_to_its_external_slot() {
             let builder = AbiLanguageBuilder::new(&grammar, &table);
             builder.try_generate().unwrap();
             builder.try_generate_for_module().unwrap();
+            // The emitter may receive packed actions independently. A
+            // valid reduction in the wrong column changes the scanner
+            // contract without changing any slot in the unpacked grid.
+            let mut packed = adze_tablegen::compress::TableCompressor::new()
+                .compress(
+                    &good,
+                    &adze_tablegen::collect_token_indices(&grammar, &good),
+                    adze_tablegen::eof_accepts_or_reduces(&good),
+                )
+                .unwrap();
+            let builder = AbiLanguageBuilder::new(&grammar, &table).with_compressed_tables(&packed);
+            builder.try_generate().unwrap();
+            builder.try_generate_for_module().unwrap();
+            let actions = &mut packed.action_table;
+            let first = usize::from(actions.row_offsets[state]);
+            let limit = usize::from(actions.row_offsets[state + 1]);
+            let entry = actions.data[first..limit]
+                .iter_mut()
+                .find(|e| usize::from(e.symbol) == column)
+                .unwrap();
+            assert!(matches!(entry.action, Action::Reduce(_)));
+            entry.symbol =
+                u16::try_from(good.symbol_to_index[&grammar.externals[0].symbol_id]).unwrap();
+            let builder = AbiLanguageBuilder::new(&grammar, &table).with_compressed_tables(&packed);
+            for result in [builder.try_generate(), builder.try_generate_for_module()] {
+                match result {
+                    Ok(_) => admitted.push((fork, snapshot, "misplaced packed reduction")),
+                    Err(TableGenError::InvalidTable(message)) => assert!(
+                        message.contains("boundary")
+                            && message.contains(&format!("state {state}"))
+                            && message.contains("compressed actions"),
+                        "{message}"
+                    ),
+                    Err(error) => panic!("{error}"),
+                }
+            }
             for (case, mode, mask, diagnostic) in [
                 ("missing mode", 0, [false, true], "'end'"),
                 ("missing mask", 2, [false, false], "'end'"),

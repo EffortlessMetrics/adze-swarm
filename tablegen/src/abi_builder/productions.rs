@@ -225,6 +225,15 @@ impl<'a> AbiLanguageBuilder<'a> {
         Ok(())
     }
 
+    /// Raw builders can omit the rule snapshot, but an executable scanner
+    /// still relies on the same per-state lookaheads in the action grid
+    /// and in any independently supplied compressed stream.
+    pub(super) fn binds_action_grid(&self) -> bool {
+        self.parse_table.grammar.all_rules().next().is_some()
+            || self.parse_table.external_token_count != 0
+            || !self.grammar.externals.is_empty()
+    }
+
     /// RuleId is positional. The syntax snapshot carried by the automaton
     /// must still describe the alternatives being emitted, even if a
     /// permutation preserved every LHS and width. Raw metadata-only builders
@@ -248,18 +257,15 @@ impl<'a> AbiLanguageBuilder<'a> {
             || self
                 .compressed_tables
                 .is_some_and(|tables| !tables.action_table.data.is_empty());
-        // Raw builders may omit a rule snapshot. An executable scanner
-        // still calls user code with the per-state valid-symbol mask.
-        let has_scanner = table.external_token_count != 0 || !self.grammar.externals.is_empty();
-        let check_grid = snapshot || (executable && has_scanner);
-        if check_grid && table.action_table.len() != table.state_count {
+        let check_grid = executable && self.binds_action_grid();
+        if (snapshot || check_grid) && table.action_table.len() != table.state_count {
             return Err(invalid(format!(
                 "{} action rows for {} states",
                 table.action_table.len(),
                 table.state_count,
             )));
         }
-        if check_grid && executable {
+        if check_grid {
             self.check_executable_grid()?;
         }
         if ((!table.rules.is_empty() || (snapshot && executable)) && table.rules.len() != count)

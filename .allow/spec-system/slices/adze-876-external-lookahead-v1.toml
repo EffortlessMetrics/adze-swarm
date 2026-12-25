@@ -17,6 +17,7 @@ shared_seams = [
     "glr-core/src/automaton/mod.rs",
     "glr-core/src/lib.rs",
     "tablegen/src/abi_builder.rs",
+    "tablegen/src/abi_builder/parse_tables.rs",
     "tablegen/src/abi_builder/productions.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     "docs/reference/parser-engine-ownership.md",
