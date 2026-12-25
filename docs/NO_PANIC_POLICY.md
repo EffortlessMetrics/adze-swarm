@@ -240,24 +240,33 @@ cargo run -q -p xtask -- no-panic-classify-log "$work/campaign/replay.log"
 ```
 
 It reads each `panicked at path:line:column` report, scans that source file
-and writes `target/policy/no-panic-sites.json`. Each distinct location has
-its count, scope, matching findings and one ledger state.
+and writes `target/policy/no-panic-sites.json`. Use a separate input file.
+The classifier clears the previous output before reading a new log.
+Each distinct location has its count, scope, matching findings and one
+ledger state. Site columns use the compiler's one-based display positions.
+The nested findings keep the scanner's one-based character positions.
+Tabs, combining marks and wide characters can make those numbers differ.
+The classifier matches at the reported position and uses the same package
+and conditional compilation boundaries as the scanner. For example, a
+receipt for an adjacent `unwrap` cannot cover a failed assertion.
 
 | State | Meaning |
 | --- | --- |
 | `receipted` | A reviewed exception in the allowlist covers this call. |
 | `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
 | `advisory` | A finding in test-only or development-only code. |
-| `unscanned_family` | No scanned family on that line, such as `assert!` or overflow. |
-| `external` | A toolchain or registry path: the standard library or a dependency. Read the backtrace for the caller. |
-| `unresolved_source` | The path or line is absent from this checkout, or is an absolute path under another root. |
+| `unscanned_family` | No finding at that position, as can happen with `assert!` or overflow. |
+| `external` | A toolchain or fetched dependency path. Read the backtrace for the caller. |
+| `unresolved_source` | A missing or invalid location, a parent traversal or an absolute path from another checkout. |
 
 The command fails when any location is in published production code. A
 receipt or a ceiling row records known debt and does not excuse a panic that
 executed. Repair the call and keep the input as a regression test
 (#879). The command also fails on `unresolved_source`, because a log from
 another revision or another checkout root cannot be classified. Run the
-classifier in the checkout that produced the log. A log without panic reports exits 0
+classifier in the checkout that produced the log. An incomplete panic header
+also fails and increments `malformed_reports`, even alongside valid locations.
+The total `panic_reports` includes those malformed reports. A log without panic reports exits 0
 and says so. That is no evidence that the run completed or was clean, so
 check the runner's own result first.
 

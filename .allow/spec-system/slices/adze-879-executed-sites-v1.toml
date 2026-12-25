@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.879.executed-sites.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Resolve Rust panic headers from executed replays against the current source and the published package ledger. Report locations and fail on production or unresolved sites and malformed reports."
+non_goals = ["No ceiling increase, exception, new enforcement lane, scanner family, parser change, support promotion or claim about completion of a replay."]
+return_conditions = ["Replay compiler-emitted locations and check exact columns, conditional scope, stale outputs and checkout ownership whenever changing the scanner or this classifier."]
+owned_seams = [
+    "xtask/src/policy/no_panic.rs",
+    "xtask/tests/no_panic_scanner.rs",
+]
+shared_seams = [
+    "Cargo.lock",
+    "xtask/Cargo.toml",
+    "xtask/src/main.rs",
+    "docs/NO_PANIC_POLICY.md",
+    "docs/reference/verification.md",
+]
+forbidden_seams = ["runtime", "tool", "tablegen", "glr-core", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

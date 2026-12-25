@@ -485,7 +485,7 @@ struct PanicSite {
     ledger: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     receipt: Option<String>,
-    /// Scanner findings at the location (exact column, else the whole line).
+    /// Scanner findings at this exact caller location.
     findings: Vec<Finding>,
 }
 
@@ -493,40 +493,37 @@ struct PanicSite {
 struct PanicSiteReport {
     log: String,
     panic_reports: usize,
+    malformed_reports: usize,
     production_sites: usize,
     unresolved_sites: usize,
     sites: Vec<PanicSite>,
 }
 
-/// Extract `(path, line, column)` from Rust panic reports. Both the current
-/// `panicked at path:line:col:` form and the older
-/// `panicked at 'message', path:line:col` form are read.
-fn panic_locations(text: &str) -> Vec<(String, usize, usize)> {
-    const MARKER: &str = "panicked at ";
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let Some(at) = line.find(MARKER) else {
-            continue;
-        };
-        let rest = line[at + MARKER.len()..].trim_end();
-        let location = if rest.starts_with('\'') {
-            rest.rsplit_once("', ")
-                .map_or(rest, |(_, location)| location)
-        } else {
-            rest.strip_suffix(':').unwrap_or(rest)
-        };
-        let mut parts = location.rsplitn(3, ':');
-        let (Some(column), Some(line_no), Some(path)) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if let (Ok(column), Ok(line_no)) = (column.parse(), line_no.parse())
-            && !path.is_empty()
-        {
-            out.push((path.replace('\\', "/"), line_no, column));
-        }
-    }
-    out
+/// Extract a location from Rust's current or older quoted panic header.
+fn panic_location(rest: &str) -> Option<(String, usize, usize)> {
+    let rest = rest.trim_end();
+    let location = if rest.starts_with('\'') {
+        rest.rsplit_once("', ")?.1
+    } else {
+        rest.strip_suffix(':').unwrap_or(rest)
+    };
+    let mut parts = location.rsplitn(3, ':');
+    let column = parts.next()?.parse().ok()?;
+    let line = parts.next()?.parse().ok()?;
+    let path = parts.next()?;
+    (!path.is_empty()).then(|| (path.replace('\\', "/"), line, column))
+}
+
+/// rustc's caller locations use display columns. proc_macro2 spans use
+/// character offsets. Keep the original scanner coordinates in findings.
+fn display_width(chars: impl Iterator<Item = char>) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    chars
+        .map(|ch| match ch {
+            '\t' => 4,
+            _ => ch.width().unwrap_or(1),
+        })
+        .sum()
 }
 
 fn is_absolute_source(path: &str) -> bool {
@@ -551,6 +548,16 @@ fn is_toolchain_or_dependency(path: &str) -> bool {
 pub fn run_classify_log(log: &Path) -> Result<()> {
     let root = workspace_root()?;
     let report_dir = ensure_report_dir(&root)?;
+    let json_path = report_dir.join("no-panic-sites.json");
+    if json_path.try_exists()? {
+        // An unreadable log or invalid policy must not leave a previous
+        // successful classification at the report path.
+        if log.try_exists()? && same_file::is_same_file(log, &json_path)? {
+            anyhow::bail!("Use a separate input log and output report.");
+        }
+        std::fs::remove_file(&json_path)
+            .with_context(|| format!("clearing previous report {}", json_path.display()))?;
+    }
     let allowlist = load_allowlist(&root)?;
     let prefixes = production_prefixes(&root)?;
     let bytes = std::fs::read(log).with_context(|| format!("reading {}", log.display()))?;
@@ -558,12 +565,35 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
     let root_prefix = format!("{}/", root.to_string_lossy().replace('\\', "/"));
 
     let mut occurrences: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
-    for (path, line, column) in panic_locations(&text) {
-        let rel = path.strip_prefix(&root_prefix).unwrap_or(&path).to_owned();
+    let mut malformed_reports = 0;
+    for header in text
+        .lines()
+        .filter_map(|line| line.split_once("panicked at ").map(|(_, rest)| rest))
+    {
+        let Some((path, line, column)) = panic_location(header) else {
+            malformed_reports += 1;
+            continue;
+        };
+        let raw = path.strip_prefix(&root_prefix).unwrap_or(&path);
+        let rel = if is_absolute_source(raw) {
+            raw.to_owned()
+        } else {
+            // Cargo can emit paths such as ./runtime/./src/lib.rs. Match
+            // the same workspace spelling used by the static scanner.
+            raw.split('/')
+                .filter(|part| !matches!(*part, "" | "."))
+                .collect::<Vec<_>>()
+                .join("/")
+        };
         *occurrences.entry((rel, line, column)).or_default() += 1;
     }
 
-    let mut scanned: BTreeMap<String, Option<(Vec<Finding>, usize)>> = BTreeMap::new();
+    struct Source {
+        findings: Vec<(usize, Finding)>,
+        columns: Vec<usize>,
+        test_ranges: Vec<std::ops::Range<(usize, usize)>>,
+    }
+    let mut scanned: BTreeMap<String, Option<Source>> = BTreeMap::new();
     let mut sites = Vec::new();
     for ((path, line, column), count) in occurrences {
         let mut site = PanicSite {
@@ -576,6 +606,12 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
             receipt: None,
             findings: Vec::new(),
         };
+        if path.split('/').any(|part| part == "..") || line == 0 || column == 0 {
+            site.scope = "unknown".into();
+            site.ledger = "unresolved_source".into();
+            sites.push(site);
+            continue;
+        }
         if is_absolute_source(&path) {
             if !is_toolchain_or_dependency(&path) {
                 site.scope = "unknown".into();
@@ -584,30 +620,64 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
             sites.push(site);
             continue;
         }
-        let file_scope = classify_file(&path, &prefixes);
+        let file_scope = workspace_scope(&root, &path, &prefixes);
         let source = scanned.entry(path.clone()).or_insert_with(|| {
             let text = std::fs::read_to_string(root.join(&path)).ok()?;
-            let findings = scan_source(&path, &text, file_scope).ok()?;
-            Some((findings, text.lines().count()))
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let lines: Vec<_> = text.lines().collect();
+            let columns = lines
+                .iter()
+                .map(|line| display_width(line.chars()))
+                .collect();
+            let mut spans = Vec::new();
+            let findings = scan_source_with_scopes(&path, text, file_scope, Some(&mut spans))
+                .ok()?
+                .into_iter()
+                .filter_map(|finding| {
+                    let row = lines.get(finding.last_seen.line - 1)?;
+                    let at = 1 + display_width(row.chars().take(finding.last_seen.column - 1));
+                    Some((at, finding))
+                })
+                .collect();
+            let point = |at: proc_macro2::LineColumn| {
+                let row = lines.get(at.line.checked_sub(1)?)?;
+                Some((at.line, 1 + display_width(row.chars().take(at.column))))
+            };
+            let test_ranges = spans
+                .into_iter()
+                .filter_map(|span| Some(point(span.start())?..point(span.end())?))
+                .collect();
+            Some(Source {
+                findings,
+                columns,
+                test_ranges,
+            })
         });
-        let Some((findings, _)) = source.as_ref().filter(|(_, lines)| line <= *lines) else {
+        let Some(source) = source
+            .as_ref()
+            .filter(|src| src.columns.get(line - 1).is_some_and(|len| column <= *len))
+        else {
             site.scope = "unknown".into();
             site.ledger = "unresolved_source".into();
             sites.push(site);
             continue;
         };
-        let on_line: Vec<&Finding> = findings
+        let matched: Vec<&Finding> = source
+            .findings
             .iter()
-            .filter(|f| f.last_seen.line == line)
+            .filter_map(|(at, f)| (f.last_seen.line == line && *at == column).then_some(f))
             .collect();
-        let exact: Vec<&Finding> = on_line
-            .iter()
-            .copied()
-            .filter(|f| f.last_seen.column == column)
-            .collect();
-        let matched = if exact.is_empty() { on_line } else { exact };
+        // For unscanned families, use only the containing cfg range.
+        // A test-only finding on the same line may describe another call.
         site.scope = match matched.first() {
             Some(finding) => finding.scope.clone(),
+            None if source
+                .test_ranges
+                .iter()
+                .any(|range| range.contains(&(line, column))) =>
+            {
+                Scope::TestOnly.as_str().to_owned()
+            }
             None => file_scope.as_str().to_owned(),
         };
         site.receipt = matched
@@ -630,7 +700,8 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
 
     let report = PanicSiteReport {
         log: log.to_string_lossy().replace('\\', "/"),
-        panic_reports: sites.iter().map(|site| site.occurrences).sum(),
+        panic_reports: sites.iter().map(|site| site.occurrences).sum::<usize>() + malformed_reports,
+        malformed_reports,
         production_sites: sites.iter().filter(|s| s.scope == "production").count(),
         unresolved_sites: sites
             .iter()
@@ -638,12 +709,11 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
             .count(),
         sites,
     };
-    let json_path = report_dir.join("no-panic-sites.json");
     std::fs::write(&json_path, serde_json::to_string_pretty(&report)?)
         .with_context(|| format!("writing {}", json_path.display()))?;
 
     println!("no-panic executed sites ({})", report.log);
-    if report.sites.is_empty() {
+    if report.panic_reports == 0 {
         println!(
             "  no panic location found. This log is not evidence that the run completed or was clean."
         );
@@ -677,11 +747,12 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
             }
         );
     }
-    if report.production_sites > 0 || report.unresolved_sites > 0 {
+    if report.production_sites > 0 || report.unresolved_sites > 0 || report.malformed_reports > 0 {
         anyhow::bail!(
-            "{} production panic site(s) and {} unresolved site(s) fired in {}. A production panic that executed is a reliability defect: repair it and keep the input as a regression. A receipt or ceiling row does not excuse it.",
+            "{} production panic site(s), {} unresolved site(s), {} malformed report(s) in {}. Check incomplete reports against the original log. Repair any production panic and keep the input as a regression. A receipt or ceiling row does not excuse it.",
             report.production_sites,
             report.unresolved_sites,
+            report.malformed_reports,
             report.log
         );
     }
@@ -1734,11 +1805,7 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
         };
         stats.selected += 1;
         stats.paths.push(rel.clone());
-        let scope = match classify_file(&rel, prefixes) {
-            Scope::OutOfScope => Scope::OutOfScope,
-            _ if in_nested_unpublished_package(root, &rel, prefixes) => Scope::OutOfScope,
-            scope => scope,
-        };
+        let scope = workspace_scope(root, &rel, prefixes);
         match scan_file(path, &rel, scope) {
             Ok(mut file_findings) => {
                 stats.scanned += 1;
@@ -1815,6 +1882,14 @@ fn production_prefixes(root: &Path) -> Result<Vec<String>> {
     Ok(prefixes)
 }
 
+fn workspace_scope(root: &Path, rel: &str, prefixes: &[String]) -> Scope {
+    match classify_file(rel, prefixes) {
+        Scope::OutOfScope => Scope::OutOfScope,
+        _ if in_nested_unpublished_package(root, rel, prefixes) => Scope::OutOfScope,
+        scope => scope,
+    }
+}
+
 fn classify_file(rel: &str, prefixes: &[String]) -> Scope {
     let in_production = prefixes
         .iter()
@@ -1889,11 +1964,21 @@ fn scan_source(
     text: &str,
     scope: Scope,
 ) -> std::result::Result<Vec<Finding>, syn::Error> {
+    scan_source_with_scopes(rel, text, scope, None)
+}
+
+fn scan_source_with_scopes(
+    rel: &str,
+    text: &str,
+    scope: Scope,
+    test_spans: Option<&mut Vec<proc_macro2::Span>>,
+) -> std::result::Result<Vec<Finding>, syn::Error> {
     let file = syn::parse_file(text)?;
     let mut out = Vec::new();
     let mut visitor = Visitor {
         path: rel.to_string(),
         scope,
+        test_spans,
         out: &mut out,
         container_stack: Vec::new(),
         result_stack: Vec::new(),
@@ -1975,6 +2060,7 @@ fn requires_test(attr: &syn::Attribute) -> bool {
 struct Visitor<'a> {
     path: String,
     scope: Scope,
+    test_spans: Option<&'a mut Vec<proc_macro2::Span>>,
     out: &'a mut Vec<Finding>,
     container_stack: Vec<String>,
     /// Tracks whether each enclosing fn returns a `Result` (name-based).
@@ -1982,9 +2068,17 @@ struct Visitor<'a> {
 }
 
 impl<'a> Visitor<'a> {
-    fn visit_scoped(&mut self, attrs: &[syn::Attribute], visit: impl FnOnce(&mut Self)) {
+    fn visit_scoped(
+        &mut self,
+        node: &impl syn::spanned::Spanned,
+        attrs: &[syn::Attribute],
+        visit: impl FnOnce(&mut Self),
+    ) {
         let inherited = self.scope;
         if inherited == Scope::Production && attrs.iter().any(requires_test) {
+            if let Some(spans) = &mut self.test_spans {
+                spans.push(node.span());
+            }
             self.scope = Scope::TestOnly;
         }
         visit(self);
@@ -2044,7 +2138,7 @@ impl<'a> Visitor<'a> {
 
 impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
     fn visit_file(&mut self, node: &'ast syn::File) {
-        self.visit_scoped(&node.attrs, |v| syn::visit::visit_file(v, node));
+        self.visit_scoped(node, &node.attrs, |v| syn::visit::visit_file(v, node));
     }
 
     fn visit_item(&mut self, node: &'ast syn::Item) {
@@ -2067,7 +2161,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             Item::Use(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_item(v, node));
     }
 
     fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
@@ -2079,7 +2173,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             ImplItem::Type(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_impl_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_impl_item(v, node));
     }
 
     fn visit_trait_item(&mut self, node: &'ast syn::TraitItem) {
@@ -2091,7 +2185,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             TraitItem::Type(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_trait_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_trait_item(v, node));
     }
 
     fn visit_foreign_item(&mut self, node: &'ast syn::ForeignItem) {
@@ -2103,7 +2197,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             ForeignItem::Type(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_foreign_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_foreign_item(v, node));
     }
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {

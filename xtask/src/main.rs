@@ -319,7 +319,8 @@ enum Commands {
     GenerateNoPanicCeiling,
     /// Link panic locations in a replay or test log to the no-panic ledgers.
     ///
-    /// Fails when a panic fired in published production code.
+    /// Fails for production panics, unresolved locations or malformed headers.
+    /// An empty report does not verify the outcome of the original run.
     NoPanicClassifyLog {
         /// Log file containing Rust panic reports
         log: std::path::PathBuf,
