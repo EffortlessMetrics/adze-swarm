@@ -92,9 +92,11 @@ trait ViewNode<'s>: Clone + Copy {
     fn child_count(self) -> usize;
     /// Child node by child index
     fn child(self, index: usize) -> Option<Self>;
-    /// Whether this node counts as named for pattern matching
-    fn is_named(self) -> Option<bool>;
-    /// Whether metadata identifies this node as a token.
+    /// Test a kind pattern against the same grammar symbol as `symbol`.
+    fn grammar_named(self) -> Option<bool>;
+    /// Anchors consider the selected tree's visible siblings, including aliases.
+    fn named_sibling(self) -> Option<bool>;
+    /// A quoted token must match a grammar terminal even when aliased.
     fn is_terminal(self) -> bool;
     /// Whether source-dependent capabilities are available to this view.
     fn source_available(self) -> bool {
@@ -177,7 +179,15 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
         })
     }
 
-    fn is_named(self) -> Option<bool> {
+    fn grammar_named(self) -> Option<bool> {
+        self.source.map(|_| {
+            self.symbol_metadata
+                .get(self.node.symbol)
+                .is_none_or(|metadata| metadata.is_named)
+        })
+    }
+
+    fn named_sibling(self) -> Option<bool> {
         self.source
             .map(|_| self.visible().is_none_or(|metadata| metadata.is_named))
     }
@@ -263,15 +273,22 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
         })
     }
 
-    fn is_named(self) -> Option<bool> {
-        // Alias-aware named-ness, consistent with the document's own typed
-        // CST/JSON/ts-compat projections.
+    fn grammar_named(self) -> Option<bool> {
+        Some(
+            self.language
+                .symbol(self.symbol())
+                .is_none_or(|kind| kind.is_named()),
+        )
+    }
+
+    fn named_sibling(self) -> Option<bool> {
         Some(self.visible().is_none_or(|kind| kind.is_named()))
     }
 
     fn is_terminal(self) -> bool {
-        self.record()
-            .is_some_and(|record| record.flags().is_terminal())
+        self.language
+            .symbol(self.symbol())
+            .is_some_and(|kind| kind.is_terminal())
     }
 
     fn is_extra(self) -> bool {
@@ -722,8 +739,8 @@ impl<'a> QueryMatcher<'a> {
             return false;
         }
         // Confirm named/anonymous status matches the pattern expectation
-        if self
-            .node_is_named(node)
+        if node
+            .grammar_named()
             .is_some_and(|named| named != pattern.is_named)
         {
             return false;
@@ -849,14 +866,6 @@ impl<'a> QueryMatcher<'a> {
         // Star always matches (zero or more)
         self.match_children_plus(pattern, node, state);
         true
-    }
-
-    /// Determine if a node should be treated as named.
-    fn node_is_named<'s, V>(&self, node: V) -> Option<bool>
-    where
-        V: ViewNode<'s>,
-    {
-        node.is_named()
     }
 
     /// Determine if a node should be treated as an "extra" node that should
@@ -1034,7 +1043,7 @@ impl<'a> QueryMatcher<'a> {
         let ignorable = |index: usize| {
             consumed.contains(&index)
                 || parent.child(index).is_some_and(|child| {
-                    self.node_is_extra(child) || self.node_is_named(child) == Some(false)
+                    self.node_is_extra(child) || child.named_sibling() == Some(false)
                 })
         };
         if pattern_idx == 0 {
@@ -1068,7 +1077,7 @@ impl<'a> QueryMatcher<'a> {
             // Anchors constrain named siblings. Keep punctuation available
             // for explicit literals, but never search past a named sibling.
             // A legacy view without metadata retains strict adjacency.
-            if anchored_next && self.node_is_named(child) != Some(false) {
+            if anchored_next && child.named_sibling() != Some(false) {
                 break;
             }
         }

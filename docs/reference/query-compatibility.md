@@ -225,6 +225,11 @@ alias counts as a named sibling. If an alias has no metadata row, both
 matchers use the grammar symbol's named and extra flags. When neither
 row is available, anchors keep strict adjacency.
 
+A parenthesized kind pattern uses the grammar symbol and its own named
+flag. A quoted token matches the source text of a grammar terminal. A
+display alias cannot turn an anonymous token into a named grammar kind
+or make its enclosing rule match the token literal.
+
 The independent JSON matrix compares these cases with Tree-sitter. Other
 grammars and general parity remain outside this comparison.
 

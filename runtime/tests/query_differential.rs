@@ -198,9 +198,39 @@ fn named_aliases_block_anchors_even_on_anonymous_terminals() {
     let tree = root(vec![alias, node(1, 2, 3)], 3);
     let q = compile_query("(root . (identifier @id))", &grammar()).unwrap();
     assert!(QueryMatcher::new(&q, "+ a", &m).matches(&tree).is_empty());
+    // A named display alias constrains adjacency but cannot turn the
+    // anonymous grammar token into a named operator.
+    for pattern in ["(root (operator @op))", "(operator @op)"] {
+        let query = compile_query(pattern, &grammar()).unwrap();
+        assert!(
+            QueryMatcher::new(&query, "+ a", &m)
+                .matches(&tree)
+                .is_empty(),
+            "{pattern}"
+        );
+    }
+    let literal = compile_query(r#"(root "+" (identifier @id))"#, &grammar()).unwrap();
+    let found = QueryMatcher::new(&literal, "+ a", &m).matches(&tree);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].captures[0].node.start_byte, 2);
     // With no metadata, adjacency stays strict even for a literal.
     let raw = root(vec![node(3, 0, 1), node(1, 2, 3)], 3);
     assert!(QueryMatcher::new(&q, "+ a", &[]).matches(&raw).is_empty());
+}
+
+#[test]
+fn anonymous_alias_does_not_erase_a_named_grammar_symbol() {
+    let mut m = metadata();
+    m[3].is_named = false;
+    let mut number = node(2, 0, 1);
+    number.alias_symbol_id = Some(SymbolId(3));
+    let tree = root(vec![number, node(1, 2, 3)], 3);
+    for (pattern, first) in [("(root (number @n))", 0), ("(root . (identifier @id))", 2)] {
+        let query = compile_query(pattern, &grammar()).unwrap();
+        let found = QueryMatcher::new(&query, "1 a", &m).matches(&tree);
+        assert_eq!(found.len(), 1, "{pattern}");
+        assert_eq!(found[0].captures[0].node.start_byte, first);
+    }
 }
 
 #[test]

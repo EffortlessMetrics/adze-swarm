@@ -295,6 +295,45 @@ fn imported_selected_tree_error_missing_facts_on_truncated_input() {
 }
 
 #[test]
+#[cfg(feature = "query")]
+fn query_literal_uses_the_grammar_terminal_when_a_nonterminal_has_a_token_alias() {
+    use adze::{
+        adze_glr_core::{FirstFollowSets, build_lr1_automaton},
+        adze_ir::{TokenPattern, builder::GrammarBuilder},
+        parser_v4::Parser as NativeParser,
+        query::compile_query_for_document,
+    };
+    let mut grammar = GrammarBuilder::new("aliased_wrapper")
+        .token("letter", "a")
+        .rule("expr", vec!["atom"])
+        .rule("atom", vec!["letter"])
+        .start("expr")
+        .build();
+    let (&letter, token) = grammar.tokens.iter_mut().next().unwrap();
+    token.pattern = TokenPattern::String("a".into());
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    table.alias_sequences = vec![vec![Some(letter)], vec![Some(letter)]];
+    let mut parser = NativeParser::new(grammar, table, "aliased_wrapper".into());
+    let doc = parser.parse_document("a").unwrap();
+    let wrapper = doc.tree().root().child(0).unwrap();
+    assert_eq!(wrapper.grammar_name(), Some("atom"));
+    assert_eq!(wrapper.kind_id(), letter);
+    assert!(!wrapper.is_named());
+    assert!(wrapper.is_terminal());
+    let wrapper_query = compile_query_for_document("(expr (atom @x))", &doc).unwrap();
+    let found = wrapper_query.matches_document(&doc).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].captures[0].node_id, wrapper.node_id());
+    // The wrapper has exactly the token's byte span and presentation,
+    // but the real literal is one level deeper.
+    let outer = compile_query_for_document(r#"(expr "a")"#, &doc).unwrap();
+    let inner = compile_query_for_document(r#"(atom "a")"#, &doc).unwrap();
+    assert!(outer.matches_document(&doc).unwrap().is_empty());
+    assert_eq!(inner.matches_document(&doc).unwrap().len(), 1);
+}
+
+#[test]
 fn test_unresolved_alias_keeps_id_and_uses_native_grammar_presentation() {
     use adze::{
         adze_glr_core::{FirstFollowSets, build_lr1_automaton},
@@ -312,6 +351,29 @@ fn test_unresolved_alias_keeps_id_and_uses_native_grammar_presentation() {
     token.pattern = TokenPattern::String("a".into());
     let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
     let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    #[cfg(feature = "query")]
+    {
+        use adze::query::{compile_query, compile_query_for_document, matcher_v2::QueryMatcher};
+        let mut known = table.clone();
+        known.alias_sequences = vec![vec![grammar.start_symbol]];
+        let mut parser = NativeParser::new(grammar.clone(), known, "alias_fallback".into());
+        let doc = parser.parse_document("a").unwrap();
+        let child = doc.tree().root().child(0).unwrap();
+        assert_eq!(child.grammar_id(), letter);
+        assert!(child.is_named());
+        assert_eq!(child.kind_name(), Some("expr"));
+        // Parenthesized kinds bind named grammar symbols. Even an
+        // unchecked matcher must not grant the alias flag to "letter".
+        assert!(compile_query_for_document("(letter @x)", &doc).is_err());
+        let op = compile_query("(expr (letter @x))", &grammar).unwrap();
+        assert!(
+            QueryMatcher::new(&op, "a", &[])
+                .matches_document(&doc)
+                .is_empty()
+        );
+        let lit = compile_query_for_document(r#"(expr "a")"#, &doc).unwrap();
+        assert_eq!(lit.matches_document(&doc).unwrap().len(), 1);
+    }
     let alias = SymbolId(65_000);
     table.alias_sequences = vec![vec![Some(alias)]];
     // Keep the literal in the grammar while testing the projected extra flag.
