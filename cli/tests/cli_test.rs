@@ -1471,9 +1471,15 @@ fn test_parse_document_projection_modes_emit_schema_envelopes() {
     }
 }
 
+#[path = "support/streaming_recovery.rs"]
+mod streaming_recovery;
+
 #[test]
 fn parse_document_json_modes_emit_recovery_diagnostics() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = tempfile::Builder::new()
+        .prefix("adze λ ")
+        .tempdir()
+        .expect("tempdir");
     let project_name = "parsejsonrecovery";
     let mut init = cargo_bin_cmd!("adze");
     init.arg("init")
@@ -1488,7 +1494,7 @@ fn parse_document_json_modes_emit_recovery_diagnostics() {
     let input = temp.path().join("bad-input.txt");
     std::fs::write(&input, "1 + @").expect("write bad input");
 
-    let document = parse_projection(&grammar, &input, "document-json");
+    let document = parse_projection(&project_dir, &grammar, &input, "document-json");
     assert_eq!(document["schema"].as_str(), Some("adze.document.v1"));
     assert!(
         document["metadata"]["error_count"].as_u64().unwrap_or(0) > 0,
@@ -1501,7 +1507,7 @@ fn parse_document_json_modes_emit_recovery_diagnostics() {
     );
     assert_bad_input_diagnostic(&document["diagnostics"][0]);
 
-    let tree = parse_projection(&grammar, &input, "tree-json");
+    let tree = parse_projection(&project_dir, &grammar, &input, "tree-json");
     assert_eq!(tree["schema"].as_str(), Some("adze.tree.v1"));
     assert_eq!(tree["document_schema"].as_str(), Some("adze.document.v1"));
     assert_eq!(
@@ -1510,22 +1516,27 @@ fn parse_document_json_modes_emit_recovery_diagnostics() {
         "tree-json should project selected-tree error facts from the document: {tree:?}"
     );
 
-    let diagnostics = parse_projection(&grammar, &input, "diagnostics-json");
+    let diagnostics = parse_projection(&project_dir, &grammar, &input, "diagnostics-json");
     assert_eq!(diagnostics["schema"].as_str(), Some("adze.diagnostics.v1"));
     assert_eq!(
         diagnostics["document_schema"].as_str(),
         Some("adze.document.v1")
     );
     assert_bad_input_diagnostic(&diagnostics["diagnostics"][0]);
+    streaming_recovery::check(&project_dir);
 }
 
 fn parse_projection(
+    project: &std::path::Path,
     grammar: &std::path::Path,
     input: &std::path::Path,
     mode: &str,
 ) -> serde_json::Value {
     let mut cmd = cargo_bin_cmd!("adze");
     let output = cmd
+        .current_dir(project)
+        .env("CARGO_TARGET_DIR", project.join("target"))
+        .env("CARGO_BUILD_BUILD_DIR", project.join("target"))
         .arg("parse")
         .arg(grammar)
         .arg(input)

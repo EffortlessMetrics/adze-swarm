@@ -12,8 +12,6 @@ owned_seams = [
     "tool/tests/error_handling_comprehensive.rs",
     "tool/tests/grammar_generation_comprehensive.rs",
     "tool/tests/source_processing_comprehensive.rs",
-    "tool/tests/lexer_admission.rs",
-    "docs/reference/diagnostics-and-recovery.md",
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-1130-cli-grammar-diagnostics-v1.toml",
@@ -25,6 +23,8 @@ shared_seams = [
     "cli/tests/leaf_diagnostics.rs",
     "cli/README.md",
     "scripts/required-test-suites.json",
+    "tool/tests/lexer_admission.rs",
+    "docs/reference/diagnostics-and-recovery.md",
 ]
 forbidden_seams = ["macro/src", "runtime/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
