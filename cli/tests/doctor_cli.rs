@@ -1282,6 +1282,9 @@ mod native {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(!diagnostic.contains("sensitive-canary"));
+        assert_eq!(diagnostic.trim(), "Ctrl-Break");
         verify_released(root.path());
     }
 }

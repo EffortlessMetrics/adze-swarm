@@ -14,7 +14,7 @@ owned_seams = [
     "cli/tests/doctor_cli.rs",
     "cli/tests/fixtures/doctor_probe.rs",
 ]
-shared_seams = ["cli/src/runner_invocation.rs", "cli/src/runner_windows.rs", "cli/README.md", "book/src/guide/troubleshooting.md", "scripts/required-test-suites.json"]
+shared_seams = ["cli/src/main.rs", "cli/src/runner_invocation.rs", "cli/src/runner_windows.rs", "cli/README.md", "book/src/guide/troubleshooting.md", "scripts/required-test-suites.json"]
 forbidden_seams = ["cli/src/runner_warden.rs", "cli/src/runner_cache.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]

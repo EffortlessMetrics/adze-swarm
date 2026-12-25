@@ -98,7 +98,6 @@ fn main() {
         _ => std::process::exit(33),
     }
     if program == "rustc" && mode == "# timeout" {
-        #[cfg(target_os = "linux")]
         eprintln!("sensitive-canary");
         return hold();
     }

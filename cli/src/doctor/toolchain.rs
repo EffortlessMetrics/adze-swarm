@@ -158,10 +158,12 @@ fn refusal(program: &str, error: anyhow::Error) -> anyhow::Result<Finding> {
 #[cfg(windows)]
 fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding> {
     use native::CaptureCause;
-    if error.cancellation().is_some() {
-        return Err(error.into());
+    if let Some(event) = error.cancellation() {
+        // Only the event is needed for exit status. A full capture error
+        // can print the version probe's stderr, including local paths.
+        return Err(anyhow::Error::msg(event));
     }
-    if error.supervision_failed() {
+    if !matches!(error.supervision_failures(), (None, None)) {
         return Ok(probe_problem(
             program,
             Status::Error,
