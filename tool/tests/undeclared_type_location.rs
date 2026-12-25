@@ -89,3 +89,66 @@ fn test_undeclared_field_type_reports_file_line_column_and_owner() -> anyhow::Re
     build_parser_for_crate(&root, options(&out))?;
     Ok(())
 }
+
+#[test]
+fn test_declaration_errors_do_not_recommend_another_rust_declaration() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("lib.rs");
+    let out = dir.path().join("output");
+    fs::write(&root, VALID)?;
+    let built = build_parser_for_crate(&root, options(&out))?;
+    let original = fs::read(&built[0].parser_path)?;
+    let mut failed = Vec::new();
+    for (ty, name, needle, expected) in [
+        ("Option<r#Backoff>", "Backoff", "r#Backoff", "spelling"),
+        ("Option<Backoff>", "r#Backoff", "Backoff", "spelling"),
+        ("Option<Cafe\u{301}>", "Café", "Cafe\u{301}", "spelling"),
+        ("Box<Self>", "Backoff", "Self", "spelling"),
+        (
+            "Option<Box<MissingBackoff>>",
+            "Backoff",
+            "MissingBackoff",
+            "not declared",
+        ),
+        ("String", "Backoff", "patern", "leaf"),
+        ("Vec<String>", "Backoff", "TOKEN", "leaf"),
+        ("Option<String>", "Backoff", "TEXT", "leaf"),
+    ] {
+        let attr = match needle {
+            "patern" => r#"#[adze::leaf(patern = "[a-z]+")] "#,
+            "TOKEN" => "#[adze::leaf(pattern = TOKEN)] ",
+            "TEXT" => "#[adze::leaf(text = TEXT)] ",
+            _ => "",
+        };
+        let line = format!("        /* {needle} 你好 λ 🦀 */ {attr}pub backoff: {ty},");
+        let broken = VALID
+            .replace("        pub backoff: Option<Backoff>,", &line)
+            .replace("struct Backoff", &format!("struct {name}"))
+            .replace("Fixed(Box<Backoff>)", &format!("Fixed(Box<{name}>)"));
+        fs::write(&root, &broken)?;
+        let location = format!(
+            "{}:8:{}:",
+            root.display(),
+            line[..line.rfind(needle).unwrap()].chars().count() + 1
+        );
+        let Err(error) = build_parser_for_crate(&root, options(&out)) else {
+            panic!("accepted {line}");
+        };
+        let message = format!("{error:#}");
+        if !message.contains(&location)
+            || !message.contains("grammar `policy`, `Policy`, field `backoff`")
+            || !message.contains(expected)
+            || (expected != "not declared"
+                && (message.contains("not declared") || message.contains("or add")))
+        {
+            failed.push(format!(
+                "{ty} {name}, expected {location} {expected}, got {message}"
+            ));
+        }
+        assert_eq!(fs::read(&built[0].parser_path)?, original);
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    fs::write(&root, VALID)?;
+    build_parser_for_crate(&root, options(&out))?;
+    Ok(())
+}

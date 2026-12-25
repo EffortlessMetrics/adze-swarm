@@ -53,11 +53,32 @@ fn leaf_parameters(
     attrs
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-        .map(|attr| {
-            attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
+        .map(|attr| -> ToolResult<_> {
+            let params = attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
                 .map_err(|error| {
-                    syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}")).into()
-                })
+                    syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}"))
+                })?;
+            // A malformed token declaration cannot become a reference to
+            // the field's Rust type. Keep the author's parameter span.
+            for param in &params {
+                let key = &param.path;
+                if key == "text" || key == "pattern" {
+                    // Literal values already have a typed ExpectedStringLiteral
+                    // error below. This guards expressions such as TOKEN.
+                    if !matches!(param.expr, Expr::Lit(_)) {
+                        return Err(syn::Error::new_spanned(
+                            &param.expr,
+                            format!("`{key}` in #[adze::leaf] requires a string literal"),
+                        ).into());
+                    }
+                } else if key != "transform" && key != "try_transform" {
+                    return Err(syn::Error::new(
+                        key.span(),
+                        format!("unknown #[adze::leaf] parameter `{key}`. Use `text`, `pattern`, `transform` or `try_transform`"),
+                    ).into());
+                }
+            }
+            Ok(params)
         })
         .transpose()
 }
@@ -181,11 +202,34 @@ fn gen_field(
                 Type::Path(p) => {
                     if let [segment] = p.path.segments.iter().collect::<Vec<_>>().as_slice() {
                         let name = segment.ident.to_string();
-                        if lexical
-                            .declared_types
-                            .as_ref()
-                            .is_some_and(|declared| !declared.contains(&name))
+                        if let Some(declared) = &lexical.declared_types
+                            && !declared.contains(&name)
                         {
+                            if let Some(attr) = leaf_attrs
+                                .iter()
+                                .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
+                            {
+                                return Err(syn::Error::new_spanned(
+                                    attr,
+                                    "this #[adze::leaf] needs a string literal for `text` or `pattern`",
+                                ).into());
+                            }
+                            // Expansion matches authored grammar names exactly.
+                            // Rust also understands Self, raw identifiers and
+                            // Unicode-equivalent spellings. Avoid suggesting a
+                            // duplicate or invalid Rust type in those cases.
+                            if name == "Self"
+                                || name.starts_with("r#")
+                                || !name.is_ascii()
+                                || declared.iter().any(|ty| {
+                                    ty.strip_prefix("r#") == Some(&name) || !ty.is_ascii()
+                                })
+                            {
+                                return Err(syn::Error::new(
+                                    segment.ident.span(),
+                                    format!("cannot resolve grammar type `{name}`. Use the exact spelling of a struct or enum in this grammar module"),
+                                ).into());
+                            }
                             return Err(syn::Error::new(
                                 segment.ident.span(),
                                 format!(
