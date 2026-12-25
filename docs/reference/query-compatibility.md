@@ -230,8 +230,10 @@ flag. A quoted token matches the source text of a grammar terminal. A
 display alias cannot turn an anonymous token into a named grammar kind
 or make its enclosing rule match the token literal.
 
-The independent JSON matrix compares these cases with Tree-sitter. Other
-grammars and general parity remain outside this comparison.
+The independent JSON matrix compares punctuation, anchors and quantified
+captures with Tree-sitter. The query differential and imported selected-tree
+tests check Adze's alias behavior locally. General parity remains outside
+these comparisons.
 
 ## Runnable Cookbook Example
 
