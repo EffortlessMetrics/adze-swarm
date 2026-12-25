@@ -76,7 +76,7 @@ def expected_break(stderr):
         r"  Failed to build pure-Rust parser: src[/\\]grammar\.rs:[1-9][0-9]*:[1-9][0-9]*: "
         r"grammar `calc`, `Expr::Sub`: type `MissingOperand880` is not declared in this "
         r"grammar module; declare a struct or enum named `MissingOperand880` inside the "
-        r"module, or add `#\[adze::leaf\(\.\.\.\)\]` to read this field from a token",
+        r"module, or set `text` or `pattern` in a single `#\[adze::leaf\(\.\.\.\)\]` to read this field from a token",
         lines[start + 1],
     ), "generator did not identify the missing subtraction operand")
 

@@ -235,7 +235,7 @@ impl Phase {
 const GENERATOR_HEADER: &str =
     "error: failed to run custom build command for `edit-debug-probe v0.0.0 (";
 const GENERATOR_PREFIX: &str = "  Failed to build pure-Rust parser: ";
-const GENERATOR_CAUSE: &str = "grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or add `#[adze::leaf(...)]` to read this field from a token";
+const GENERATOR_CAUSE: &str = "grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token";
 const RUSTC_MISSING: &str = "error[E0412]: cannot find type `MissingBackoffType1138` in this scope";
 const RUSTC_SUMMARY: &str =
     "error: could not compile `edit-debug-probe` (lib) due to 1 previous error";
@@ -508,7 +508,7 @@ mod tests {
         "  cargo::rerun-if-changed=src/lib.rs\n",
         "\n",
         "  --- stderr\n",
-        "  Failed to build pure-Rust parser: src/lib.rs:33:29: grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or add `#[adze::leaf(...)]` to read this field from a token\n",
+        "  Failed to build pure-Rust parser: src/lib.rs:33:29: grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared in this grammar module; declare a struct or enum named `MissingBackoffType1138` inside the module, or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token\n",
     );
     const RUSTC: &str = concat!(
         "error[E0412]: cannot find type `MissingBackoffType1138` in this scope\n",

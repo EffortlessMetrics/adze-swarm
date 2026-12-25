@@ -144,7 +144,7 @@ class StarterTests(unittest.TestCase):
             "  Failed to build pure-Rust parser: src/grammar.rs:15:17: grammar `calc`, "
             "`Expr::Sub`: type `MissingOperand880` is not declared in this grammar module; "
             "declare a struct or enum named `MissingOperand880` inside the module, "
-            "or add `#[adze::leaf(...)]` to read this field from a token"
+            "or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token"
         )
         check = proof["expected_break"]
         check(f"{header}\n{cause}\n".encode())

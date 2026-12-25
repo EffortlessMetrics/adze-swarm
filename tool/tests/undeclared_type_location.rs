@@ -210,6 +210,38 @@ fn test_declaration_errors_do_not_recommend_another_rust_declaration() -> anyhow
 }
 
 #[test]
+fn transform_only_errors_do_not_recommend_another_leaf() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("lib.rs");
+    let out = dir.path().join("output");
+    let mut failures = Vec::new();
+    for declaration in [
+        "pub struct Expr { #[adze::leaf(transform = |v| v.to_owned())] value: String }",
+        "pub enum Expr { #[adze::leaf(try_transform = |v| v.parse())] Num(i32) }",
+        "pub enum Expr { Num(#[adze::leaf(transform = |v| v.parse())] i32) }",
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "#[adze::grammar(\"sample\")] mod grammar {{ #[adze::language] {declaration} }}"
+            ),
+        )?;
+        let Err(error) = build_parser_for_crate(&root, options(&out)) else {
+            panic!("missing matcher admitted for {declaration}");
+        };
+        let message = format!("{error:#}");
+        if message.contains("or add")
+            || !message.contains("`text` or `pattern`")
+            || !message.contains("grammar `sample`")
+        {
+            failures.push(message);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
 fn transforms_without_a_matcher_keep_declared_type_fields() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("lib.rs");
