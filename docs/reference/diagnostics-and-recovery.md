@@ -201,6 +201,7 @@ the complete input, including any trailing whitespace.
 
 ```bash
 printf '%s' '1 +' > incomplete.txt
+adze parse src/grammar.rs incomplete.txt
 adze parse src/grammar.rs incomplete.txt --format document-json
 adze parse src/grammar.rs incomplete.txt --format diagnostics-json
 ```
@@ -209,6 +210,22 @@ The CLI can successfully print a document for invalid syntax. Inspect
 `metadata.outcome`, `metadata.error_count` and `diagnostics` before using
 the tree. For this input the starter reports `failed` with one diagnostic.
 The expected number is missing at byte range `3..3`.
+
+The first command prints the selected tree on standard output and the
+following diagnostic on standard error. A build progress message may
+precede it.
+
+```text
+Parse failed, 1 error, 1 diagnostic
+  bytes 3..3 (1:4 to 1:4)  found "end of input"  expected ["number"]
+```
+
+Byte ranges start at zero and exclude the end. In the human view,
+line and byte column both start at one. JSON points start at zero.
+The error total and the number of retained diagnostics can differ.
+Diagnostics appear in document order. A clean parse prints no
+diagnostic summary. For automation use the JSON fields below.
+
 Use `related_nodes` to find the affected nodes by ID within
 the same document. The smaller `diagnostics-json` and `tree-json`
 projections carry the corresponding parts of the document.

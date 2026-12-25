@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.875.cli-tree-diagnostics.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "Print ordered document diagnostics beside the default CLI tree with one-based line and byte-column coordinates. Preserve tree stdout, machine-readable projections and the existing process status."
+non_goals = ["No new format, diagnostic source, parser retry, schema or protocol change. No diagnostic wording or tier promotion."]
+return_conditions = ["Rerun the starter recovery comparison in both native Product jobs after changing the default renderer, outcome, point semantics or token projection."]
+owned_seams = [
+    "cli/src/parse_diagnostics.rs",
+    "cli/tests/support/tree_diagnostics.rs",
+]
+shared_seams = [
+    "cli/src/main.rs",
+    "cli/tests/cli_test.rs",
+    "cli/tests/runner_output_contract.rs",
+    "cli/README.md",
+    "book/src/reference/cli-reference.md",
+    "docs/reference/diagnostics-and-recovery.md",
+]
+forbidden_seams = ["runtime", "tool", "cli/src/runner_protocol.rs", "cli/src/runner_cache.rs", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0008#versioned-projections"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
