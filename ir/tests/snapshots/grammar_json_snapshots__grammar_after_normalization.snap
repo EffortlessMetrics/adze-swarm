@@ -5,6 +5,23 @@ expression: grammar_json(&grammar)
 {
   "name": "normalize_demo",
   "rules": {
+    "1": [
+      {
+        "lhs": 1,
+        "rhs": [
+          {
+            "Terminal": 2
+          },
+          {
+            "NonTerminal": 1003
+          }
+        ],
+        "precedence": null,
+        "associativity": null,
+        "fields": [],
+        "production_id": 0
+      }
+    ],
     "1003": [
       {
         "lhs": 1003,
@@ -34,23 +51,6 @@ expression: grammar_json(&grammar)
         "fields": [],
         "production_id": 2
       }
-    ],
-    "1": [
-      {
-        "lhs": 1,
-        "rhs": [
-          {
-            "Terminal": 2
-          },
-          {
-            "NonTerminal": 1003
-          }
-        ],
-        "precedence": null,
-        "associativity": null,
-        "fields": [],
-        "production_id": 0
-      }
     ]
   },
   "tokens": {
@@ -78,9 +78,9 @@ expression: grammar_json(&grammar)
   "inline_rules": [],
   "alias_sequences": {},
   "production_ids": {
-    "0": 1,
-    "1": 2,
-    "2": 0
+    "0": 0,
+    "1": 1,
+    "2": 2
   },
   "max_alias_sequence_length": 0,
   "rule_names": {

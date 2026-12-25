@@ -896,7 +896,43 @@ impl Grammar {
                 mark(&mut occupied, info.id);
             }
         }
+        // Retained lowering provenance names carriers and source owners by
+        // SymbolId. A fresh helper on one of those IDs would overwrite or
+        // impersonate the record, even when no rule defines the ID any more.
+        for (carrier, origin) in &self.optional_origins {
+            mark(&mut occupied, *carrier);
+            mark_symbol(&mut occupied, &origin.present);
+        }
+        for origin in &self.optional_field_origins {
+            mark(&mut occupied, origin.source_rule.owner);
+            mark(&mut occupied, origin.helper);
+        }
+        for origin in &self.repeat_field_origins {
+            mark(&mut occupied, origin.source_rule.owner);
+            mark(&mut occupied, origin.entry_helper);
+            mark(&mut occupied, origin.helper);
+            mark_symbol(&mut occupied, &origin.item);
+        }
         occupied
+    }
+
+    /// Whether a symbol contains a choice with no alternatives. Such a
+    /// choice would get a helper symbol with no rule, leaving its owner
+    /// with a reference that nothing defines.
+    fn contains_empty_choice(symbol: &Symbol) -> bool {
+        match symbol {
+            Symbol::Choice(choices) => {
+                choices.is_empty() || choices.iter().any(Self::contains_empty_choice)
+            }
+            Symbol::Sequence(seq) => seq.iter().any(Self::contains_empty_choice),
+            Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                Self::contains_empty_choice(inner)
+            }
+            Symbol::Terminal(_)
+            | Symbol::NonTerminal(_)
+            | Symbol::External(_)
+            | Symbol::Epsilon => false,
+        }
     }
 
     /// Number of children a symbol expands to when sequences flatten:
@@ -995,6 +1031,12 @@ impl Grammar {
     /// Returns [`GrammarError::UnresolvedSymbol`] when the explicit analysis
     /// start has no production. Grammars without an explicit start are admitted.
     ///
+    /// Returns [`GrammarError::EmptyChoice`] when a right-hand side contains
+    /// a choice with no alternatives, at any nesting depth.
+    ///
+    /// Source rules keep their bucket order and dense [`RuleId`]s; helper
+    /// rules are appended after them, so the first rule stays first.
+    ///
     /// Normalization is atomic: every fallible exit leaves the grammar
     /// unchanged, including a late allocation failure after nested
     /// rewrites duplicated demand across helper rules (#1059).
@@ -1049,6 +1091,15 @@ impl Grammar {
         // Expansion rebuilds the map from each rule's lhs. A map key
         // alone cannot establish that the declared start will survive.
         self.validate_declared_start()?;
+
+        // A choice with no alternative has no helper rule to stand for it;
+        // refuse it before allocating anything (#979).
+        if let Some(rule) = self
+            .all_rules()
+            .find(|rule| rule.rhs.iter().any(Self::contains_empty_choice))
+        {
+            return Err(GrammarError::EmptyChoice { lhs: rule.lhs });
+        }
 
         let mut repeat_fields = Vec::new();
         let repeat_fields_ref = &mut repeat_fields;
@@ -1215,6 +1266,11 @@ impl Grammar {
             let alias_snapshot = self.alias_sequences.clone();
             let mut remapped_aliases: IndexMap<ProductionId, AliasSequence> = IndexMap::new();
             let mut all_rules = Vec::new();
+            // Helper rules allocated in this pass. They join the rule map
+            // after every existing rule, so source buckets keep their order
+            // and their dense RuleIds, and a grammar relying on the legacy
+            // first-rule start keeps that start (#979, #980).
+            let mut helper_rules: Vec<Rule> = Vec::new();
 
             // Collect all current rules
             for (_lhs, rules) in &self.rules {
@@ -1281,10 +1337,10 @@ impl Grammar {
                                 fields: vec![],
                                 production_id: fresh_production_id()?,
                             };
-                            self.add_rule(inner_rule);
+                            helper_rules.push(inner_rule);
 
                             // aux -> ε
-                            self.add_rule(Rule {
+                            helper_rules.push(Rule {
                                 lhs: aux_id,
                                 rhs: vec![Symbol::Epsilon],
                                 precedence: None,
@@ -1333,7 +1389,7 @@ impl Grammar {
                             }
 
                             // aux -> aux inner (recursively normalize)
-                            self.add_rule(Rule {
+                            helper_rules.push(Rule {
                                 lhs: aux_id,
                                 rhs: vec![Symbol::NonTerminal(aux_id), *inner.clone()],
                                 precedence: None,
@@ -1343,7 +1399,7 @@ impl Grammar {
                             });
 
                             // aux -> ε
-                            self.add_rule(Rule {
+                            helper_rules.push(Rule {
                                 lhs: aux_id,
                                 rhs: vec![Symbol::Epsilon],
                                 precedence: None,
@@ -1389,7 +1445,7 @@ impl Grammar {
                             }
 
                             // aux -> aux inner
-                            self.add_rule(Rule {
+                            helper_rules.push(Rule {
                                 lhs: aux_id,
                                 rhs: vec![Symbol::NonTerminal(aux_id), *inner.clone()],
                                 precedence: None,
@@ -1399,7 +1455,7 @@ impl Grammar {
                             });
 
                             // aux -> inner
-                            self.add_rule(Rule {
+                            helper_rules.push(Rule {
                                 lhs: aux_id,
                                 rhs: vec![*inner],
                                 precedence: None,
@@ -1416,7 +1472,7 @@ impl Grammar {
                             let aux_id = next_aux(occupied)?;
 
                             for choice in choices {
-                                self.add_rule(Rule {
+                                helper_rules.push(Rule {
                                     lhs: aux_id,
                                     rhs: vec![choice],
                                     precedence: None,
@@ -1523,6 +1579,9 @@ impl Grammar {
 
                 rule.rhs = new_rhs;
                 self.add_rule(rule);
+            }
+            for helper_rule in helper_rules {
+                self.add_rule(helper_rule);
             }
             // Keep alias entries for productions with no rule in this pass.
             for (production_id, sequence) in alias_snapshot {
@@ -1660,6 +1719,13 @@ pub enum GrammarError {
         lhs: SymbolId,
         /// Production whose alias sequence is ambiguous
         production_id: ProductionId,
+    },
+
+    /// A choice with no alternative has no normalized form (#979)
+    #[error("rule {lhs} contains a choice with no alternatives; no helper rule can be generated")]
+    EmptyChoice {
+        /// Rule whose right-hand side contains the empty choice
+        lhs: SymbolId,
     },
 
     /// An alias sequence does not describe its rule's RHS positions (#981)
