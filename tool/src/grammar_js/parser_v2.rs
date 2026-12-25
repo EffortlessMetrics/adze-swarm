@@ -904,6 +904,10 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         let mut expected = Vec::new();
         let mut after_value = false;
         let mut after_dot = false;
+        // The next significant token after a control keyword opens its
+        // header. Keep this flag across comments, but attach it to the
+        // matching parenthesis so calls inside the condition stay values.
+        let mut control_header = false;
         let mut chars = content.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
             if expected.is_empty() && !after_dot && found(byte, ch) {
@@ -935,6 +939,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                 '/' if preamble && after_value => {
                     after_value = false;
                     after_dot = false;
+                    control_header = false;
                     continue;
                 }
                 '\'' | '"' | '/' | '`' => {
@@ -942,6 +947,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                         .with_context(|| format!("Unterminated {ch} literal at byte {byte}"))?;
                     after_value = true;
                     after_dot = false;
+                    control_header = false;
                     continue;
                 }
                 // Scan the whole identifier, including Unicode continuations.
@@ -958,6 +964,11 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                         .find(content.get(byte..).context("Invalid identifier boundary")?)
                     {
                         while chars.next_if(|(i, _)| *i < byte + word.end()).is_some() {}
+                        control_header = !after_dot
+                            && matches!(
+                                word.as_str(),
+                                "if" | "while" | "for" | "with" | "switch" | "catch"
+                            );
                         after_value = after_dot
                             || !matches!(
                                 word.as_str(),
@@ -979,25 +990,33 @@ impl<'a> ImprovedGrammarJsParser<'a> {
                         continue;
                     }
                 }
-                '(' => expected.push(')'),
-                '[' => expected.push(']'),
-                '{' => expected.push('}'),
+                '(' => expected.push((')', control_header)),
+                '[' => expected.push((']', false)),
+                '{' => expected.push(('}', false)),
                 ')' | ']' | '}' => {
-                    let close = expected
+                    let (close, ends_header) = expected
                         .pop()
                         .with_context(|| format!("Unexpected {ch} at byte {byte}"))?;
                     if close != ch {
                         bail!("Expected {close}, found {ch} at byte {byte}")
                     }
+                    // A statement can start with a regex after a header.
+                    // Ordinary grouping, method calls (even obj.if()) and
+                    // subscript expressions remain eligible for division.
+                    after_value = !ends_header;
+                    after_dot = false;
+                    control_header = false;
+                    continue;
                 }
                 _ => {}
             }
             if !ch.is_whitespace() {
+                control_header = false;
                 after_dot = preamble && ch == '.';
-                after_value = ch.is_alphanumeric() || matches!(ch, '_' | '$' | ')' | ']' | '}');
+                after_value = ch.is_alphanumeric() || matches!(ch, '_' | '$');
             }
         }
-        if let Some(close) = expected.last() {
+        if let Some((close, _)) = expected.last() {
             bail!("Expected closing {close} in grammar.js")
         }
         Ok(content.len())

@@ -7,6 +7,8 @@ fn main() {
     let file = out.join("grammar.js");
     let source = r#"
         function closes(s) { return /[)]/.test(s); }
+        if /* header */ ((f() / 2) > 1) /[)]/.test(text);
+        const ratio = obj.if() / 2;
         module.exports = grammar({name:'marked',rules:{
             entry: $ => seq('!', token.immediate(repeat1('x')))
         }});
