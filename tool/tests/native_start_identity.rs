@@ -47,7 +47,7 @@ serde_json = "1.0"
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 18), (Some("glr"), 25)] {
+    for (features, expected_count) in [(None, 18), (Some("glr"), 26)] {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
             .args(["test", "--offline", "--manifest-path"])
@@ -94,11 +94,12 @@ serde_json = "1.0"
             );
         }
         for name in [
-            "test_streaming_typed_uses_selected_rule",
-            "test_streaming_document_uses_selected_rule",
-            "test_legacy_documents_keep_the_alias_from_their_own_reduction",
+            "rule_identity::test_streaming_typed_uses_selected_rule",
+            "rule_identity::test_streaming_document_uses_selected_rule",
+            "rule_identity::test_legacy_documents_keep_the_alias_from_their_own_reduction",
+            "candidate_fault::test_other_mode_cannot_hide_an_early_eof",
         ] {
-            let expected = format!("test rule_identity::{name} ... ok");
+            let expected = format!("test {name} ... ok");
             assert_eq!(
                 stdout.lines().filter(|line| *line == expected).count(),
                 usize::from(features == Some("glr")),

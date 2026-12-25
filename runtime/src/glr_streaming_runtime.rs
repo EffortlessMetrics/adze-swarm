@@ -251,7 +251,7 @@ fn parse_streaming_inner(
                 None
             }
             Err(error) => {
-                invalid_candidate = Some(error);
+                invalid_candidate = Some((error.checkpoint(pos), error));
                 None
             }
         }
@@ -262,10 +262,11 @@ fn parse_streaming_inner(
         crate::__private::engine_observation::Event::StreamingInput,
     );
     let result = parse_with_optional_external_scanner(&mut driver, input, language, internal_lexer);
-    failure.checkpoint = driver.input_checkpoint();
-    if let Some(error) = invalid_candidate {
+    if let Some((checkpoint, error)) = invalid_candidate {
+        failure.checkpoint = checkpoint;
         return Err(GlrError::Lex(error.to_string()));
     }
+    failure.checkpoint = driver.input_checkpoint();
     let forest = match result {
         Ok(forest) => forest,
         Err(error) => {

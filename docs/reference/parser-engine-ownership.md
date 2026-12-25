@@ -79,6 +79,13 @@ reports progress for the current invocation. A runtime failure points
 to this boundary with a zero-width span and no expected tokens. The
 message is for diagnosis. Applications can match the error variant.
 
+Each generated lexer mode must return a valid terminal that consumes
+whole input characters. An invalid symbol, a zero-width match or an EOF
+token before exhaustion fails at that mode's byte offset, even if another
+mode matches a longer token. Ordinary no-match still allows other modes
+to proceed. Once recognized extras consume the rest of the input, the
+adapter supplies EOF at the physical end.
+
 Run `just ci-supported` to exercise generated LR-only and GLR-enabled
 parsing in separate Cargo invocations, plus streaming depth and native
 failure tests. To rerun those checks alone, use

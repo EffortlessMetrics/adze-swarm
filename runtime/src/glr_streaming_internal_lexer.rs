@@ -68,6 +68,18 @@ pub(crate) enum CandidateError {
 }
 
 impl CandidateError {
+    /// A valid token from another mode can advance the driver after
+    /// this fault. Keep the location observed by the failing callback.
+    pub(crate) fn checkpoint(&self, requested: usize) -> usize {
+        match self {
+            Self::Invalid { pos, .. }
+            | Self::Lex(StreamingInternalLexError::NoProgress { pos })
+            | Self::Lex(StreamingInternalLexError::ZeroWidth { pos }) => *pos,
+            Self::Lex(StreamingInternalLexError::MissingLexerFn)
+            | Self::Lex(StreamingInternalLexError::ExtraSkipBudgetExceeded { .. }) => requested,
+        }
+    }
+
     fn public_error(self) -> StreamingInternalLexError {
         match self {
             Self::Lex(error) => error,
@@ -83,8 +95,14 @@ pub fn lex_generated_internal_at(
     pos: usize,
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
-    checked_internal_at(language, input, pos, mode, language.symbol_count)
+    checked_internal_at(language, input, pos, mode, LexContext::SingleStep)
         .map_err(CandidateError::public_error)
+}
+
+#[derive(Clone, Copy)]
+enum LexContext {
+    SingleStep,
+    GeneratedDriver,
 }
 
 fn checked_internal_at(
@@ -92,13 +110,22 @@ fn checked_internal_at(
     input: &str,
     pos: usize,
     mode: LexMode,
-    symbol_limit: u32,
+    context: LexContext,
 ) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
         .lex_fn
         .ok_or(StreamingInternalLexError::MissingLexerFn)?;
     let source = input.as_bytes();
     let mut cursor = pos;
+    // A generated token must precede the first GOTO column, including
+    // when metadata would otherwise identify it as a named extra.
+    let symbol_limit = match context {
+        LexContext::SingleStep => language.symbol_count,
+        LexContext::GeneratedDriver => language
+            .token_count
+            .saturating_add(language.external_token_count)
+            .min(language.symbol_count),
+    };
 
     // Positions use the driver's u32 vocabulary. Do not wrap an offset
     // or feed the lexer the middle of a source character.
@@ -116,6 +143,14 @@ fn checked_internal_at(
         else {
             return Err(StreamingInternalLexError::NoProgress { pos: start }.into());
         };
+        // Only exhaustion below proves physical EOF. Validate every
+        // mode before skipping extras or comparing candidate lengths.
+        if matches!(context, LexContext::GeneratedDriver) && symbol == language.eof_symbol {
+            return Err(CandidateError::Invalid {
+                pos: start,
+                reason: "premature EOF token",
+            });
+        }
         if symbol == u16::MAX || u32::from(symbol) >= symbol_limit {
             return Err(CandidateError::Invalid {
                 pos: start,
@@ -228,19 +263,7 @@ pub(crate) fn driver_candidate(
     pos: usize,
     mode: LexMode,
 ) -> Result<NextToken, CandidateError> {
-    // Validate before skipping extras. The generated driver's terminal
-    // namespace ends before the first GOTO column. A nonterminal cannot
-    // be a token even when its metadata identifies a named extra.
-    let terminals = language
-        .token_count
-        .saturating_add(language.external_token_count);
-    let token = checked_internal_at(
-        language,
-        input,
-        pos,
-        mode,
-        terminals.min(language.symbol_count),
-    )?;
+    let token = checked_internal_at(language, input, pos, mode, LexContext::GeneratedDriver)?;
     let end = input.len() as u32; // checked_internal_at checked the full range
     Ok(token.unwrap_or(NextToken {
         kind: u32::from(language.eof_symbol),

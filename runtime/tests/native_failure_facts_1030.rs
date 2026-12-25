@@ -272,6 +272,7 @@ fn streaming_invalid_lexer_success_is_not_a_source_token() {
                     let language = grammar::language();
                     (language.token_count + language.external_token_count) as u16
                 }
+                b'6' => grammar::language().eof_symbol,
                 _ => 1,
             };
         }
@@ -291,6 +292,7 @@ fn streaming_invalid_lexer_success_is_not_a_source_token() {
         ("3", "symbol"),
         ("4", "zero-width"),
         ("5", "symbol"),
+        ("6", "EOF"),
         ("λ", "range"),
     ] {
         let err = parse_with_identity::<Expr>(source, language, Some(&identity)).unwrap_err();

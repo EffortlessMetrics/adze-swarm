@@ -219,6 +219,21 @@ fn main() {
         ),
     )
     .unwrap();
+    // The same prefix reaches two separate lookahead modes after a
+    // reduce/reduce conflict. One expects "qq", the other expects "rr".
+    let modes = adze_ir::builder::GrammarBuilder::new("fork_modes")
+        .token("x", "x")
+        .token("a", "a")
+        .token("qq", "qq")
+        .token("rr", "rr")
+        .rule("source_file", vec!["left", "a", "qq"])
+        .rule("source_file", vec!["right", "a", "rr"])
+        .rule("left", vec!["x"])
+        .rule("right", vec!["x"])
+        .start("source_file")
+        .build();
+    adze_tool::build_parser(modes, adze_tool::BuildOptions::default()).unwrap();
+
     for (name, reverse) in [("branch_xy", false), ("branch_yx", true)] {
         build_branch(name, reverse);
     }

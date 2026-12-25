@@ -30,8 +30,11 @@ shared_seams = [
     "runtime/tests/native_failure_facts_1030.rs",
     "scripts/required-test-suites.json",
     "scripts/run-required-test.py",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+    "tool/tests/native_start_identity.rs",
 ]
-forbidden_seams = ["grammars", "macro", "tablegen", "tool", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["grammars", "macro", "tablegen", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
