@@ -432,7 +432,7 @@ pub fn build_parser_from_json(grammar_json: String, options: BuildOptions) -> Re
     build_pipeline::BuildPipeline::from_json(&grammar_value, options)?.run()
 }
 
-fn grammar_from_value(grammar_value: &Value) -> Result<Grammar> {
+fn grammar_from_value(grammar_value: &Value) -> Result<(Grammar, vector_fields::VectorOrigins)> {
     // Debug: Print the grammar JSON to understand the extras
     #[cfg(debug_assertions)]
     if grammar_value
@@ -447,8 +447,7 @@ fn grammar_from_value(grammar_value: &Value) -> Result<Grammar> {
     // Convert directly from JSON to GrammarJs structure
     let grammar_js = crate::grammar_js::from_json(grammar_value)
         .context("Failed to convert JSON to GrammarJs")?;
-    GrammarJsConverter::new(grammar_js)
-        .convert()
+    vector_fields::VectorOrigins::convert_json(GrammarJsConverter::new(grammar_js), grammar_value)
         .context("Failed to convert grammar JSON to IR")
 }
 

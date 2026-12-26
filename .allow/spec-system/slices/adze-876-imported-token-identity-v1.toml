@@ -11,13 +11,13 @@ owned_seams = [
     "tool/src/grammar_js/json_converter.rs",
     "tool/src/grammar_js/parser_v2/preamble.rs",
     "tool/src/grammar_js/parser_v3/lexing.rs",
-    "tool/src/grammar_js/converter/rule_body.rs",
     "tool/tests/compiler_identity_import_v1.rs",
     "tool/tests/test_externals_support.rs",
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/converter/rule_body.rs",
     "tool/src/grammar_js/mod.rs",
     "tool/src/grammar_js/parser_v2.rs",
     "tool/src/grammar_js/parser_v3.rs",
