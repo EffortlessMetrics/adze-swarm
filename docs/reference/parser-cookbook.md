@@ -581,8 +581,11 @@ The [checker](../../scripts/check-cookbook.py) compares the commands in
 this guide and the [book](../../book/src/cookbook.md) with its own argument
 lists. It verifies that every required test runs and passes. New passing
 tests are welcome. Ignored tests, changed example output and missing
-diagnostics fail the check. When a recipe changes, update its commands,
-expected results and required names together.
+diagnostics fail the check. The receipt index is the exception. The check
+compares its four-line heading and requires its five sections in order,
+a measured and a deferred plan entry and the last non-claim. It does not
+compare the entries in each section. When a recipe changes, update its
+commands, expected results and required names together.
 
 The checker asks Cargo for each workspace's target and build directories.
 It uses a separate `adze-cookbook/<workspace>` subdirectory in each one,

@@ -146,6 +146,16 @@ status: advisory
 blocking: false
 runner policy: local/manual/scheduled evidence only
 """)
+RECEIPT_PARTS = [
+    "\nsurfaces:\n- ",
+    "\nproof commands:\n- ",
+    "\nmeasurement plan (#869 product paths):\n- ",
+    ": planned with --run (",
+    ": deferred: ",
+    "\nrun measured receipt:\n  command: ",
+    " --run --output <receipt.json> --runner-class <class>\n  compare: ",
+    "\nnon-claims:\n- ",
+]
 DIAGNOSTICS = Example("runtime", ["--quiet", *RUNTIME, "--features", "pure-rust,glr,serialization",
                                   "--example", "diagnostics_recovery"], """\
 generated bad input:
@@ -272,7 +282,14 @@ def run_example(example, env):
             raise ValueError(f"expected two alternatives with the same root:\n{stdout}")
         stdout = stdout.replace(roots[0], "SymbolId(N)")
     if example == RECEIPT:
-        # The plan below the heading changes with the measured surfaces.
+        # The entries change with the measured surfaces. Require the five
+        # sections the guide describes, in order, and both kinds of plan entry.
+        at = 0
+        for part in RECEIPT_PARTS:
+            at = stdout.find(part, at)
+            if at < 0:
+                raise ValueError(f"expected {part!r} in the receipt index, in order:\n{stdout}")
+            at += len(part)
         if not stdout.endswith("- no release-blocking regression threshold\n"):
             raise ValueError(f"expected the receipt index to end with its non-claims:\n{stdout}")
         stdout = stdout[:len(example.stdout)]
