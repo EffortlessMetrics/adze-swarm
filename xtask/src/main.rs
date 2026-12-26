@@ -189,7 +189,7 @@ enum Commands {
         #[arg(long, default_value = "5.0")]
         threshold: f64,
     },
-    /// Print advisory performance receipt commands for product benchmark smoke.
+    /// Plan or run advisory product performance receipts.
     PerfReceipt {
         /// Receipt profile to print.
         #[arg(long, value_enum, default_value = "product-smoke")]
@@ -593,13 +593,17 @@ impl From<FixtureSize> for profile::FixtureSize {
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 enum PerfReceiptProfile {
+    /// Arithmetic and CLI startup (schema 1).
     ProductSmoke,
+    /// Add generated GLR, recovery, projections, query and table generation (schema 2).
+    ProductPaths,
 }
 
 impl From<PerfReceiptProfile> for perf_receipt::Profile {
     fn from(profile: PerfReceiptProfile) -> Self {
         match profile {
             PerfReceiptProfile::ProductSmoke => perf_receipt::Profile::ProductSmoke,
+            PerfReceiptProfile::ProductPaths => perf_receipt::Profile::ProductPaths,
         }
     }
 }

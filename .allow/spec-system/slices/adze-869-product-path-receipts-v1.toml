@@ -1,0 +1,58 @@
+schema_version = "2.0"
+id = "adze.slice.869.product-path-receipts.v1"
+generation = 1
+source_issue = "issue:869"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "Measure selected generated LR and streaming GLR products, typed and compatible views, queries, recovery, table construction and ABI work only after checking the corresponding semantic outcomes. Validate complete repeat measurements without changing the historical smoke profile."
+non_goals = ["No runtime changes, installed-project timing, release gate, incremental performance claim, memory guarantee or support promotion."]
+return_conditions = ["Recheck selected engines, field semantics, ambiguity and diagnostic facts, table validation, raw distributions and comparison controls if any measured entry point or fixture changes."]
+owned_seams = [
+    "benchmarks/src/bin/perf_runner.rs",
+    "benchmarks/src/bin/perf_runner/product_paths.rs",
+    "benchmarks/src/bin/perf_runner/table_checks.rs",
+    "benchmarks/src/product_cases.rs",
+    "benchmarks/tests/verify_fixture_parsing.rs",
+    "xtask/src/perf_receipt.rs",
+    "xtask/src/perf_receipt",
+    "xtask/tests/perf_receipt.rs",
+]
+shared_seams = [
+    "benchmarks/Cargo.toml",
+    "benchmarks/README.md",
+    "docs/perf/baselines.md",
+    "xtask/src/main.rs",
+]
+forbidden_seams = [
+    "Cargo.lock",
+    "runtime/src",
+    "tablegen/src",
+    ".github/workflows",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0006#selected-tree-adapter"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

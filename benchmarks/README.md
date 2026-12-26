@@ -65,6 +65,16 @@ Do not summarize `product-smoke` as a speed, memory, parity, incremental, or
 regression-threshold result. It is a receipt index for proof commands and
 claim boundaries.
 
+## Generated product paths
+
+Print the wider manual plan with
+`cargo run --locked -q -p xtask -- perf-receipt --profile product-paths`.
+Run `cargo test --locked -p adze-benchmarks --features product-paths --bin perf_runner`
+to check the generated engine, projection, recovery, GLR and table fixtures.
+Follow the [three-run instructions](../docs/perf/baselines.md#measure-generated-product-paths)
+to retain and compare the measurements. The new profile has a distinct
+schema with raw samples. Use the same profile on both runs.
+
 ## CI Coverage
 
 In `adze-swarm`, benchmark evidence is compile-only unless a maintainer runs a

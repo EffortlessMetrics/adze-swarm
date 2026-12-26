@@ -1,4 +1,4 @@
-//! Bind a product smoke measurement to its source, oracle, cases and Cargo image.
+//! Bind a product measurement to its source, oracle, cases and Cargo image.
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -8,30 +8,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{MANIFEST, RunOptions, command_stdout, run_command, sha256_hex, tracked_dirty_status};
+use super::{
+    MANIFEST, Profile, RunOptions, command_stdout, run_command, sha256_hex, tracked_dirty_status,
+};
 
 pub(super) const ORACLE: &str =
     "verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar";
-pub(super) const ORACLE_ARGS: &[&str] = &[
-    "test",
-    "--locked",
-    "--release",
-    "-p",
-    "adze-benchmarks",
-    "--test",
-    "verify_fixture_parsing",
-    ORACLE,
-    "--",
-    "--exact",
-    "--nocapture",
-    "--format=pretty",
-    "--color=never",
-];
-
-pub(super) fn oracle_command() -> String {
-    format!("cargo {}", ORACLE_ARGS.join(" "))
-}
-
 // Schema 1 of benchmarks/src/bin/perf_runner.rs.
 pub(super) const GRAMMAR: &str = "arithmetic (adze-example, pure-rust)";
 const CASE_ORACLE: &str =
@@ -170,25 +152,72 @@ fn valid_summary(timing: &Value, samples: u32) -> bool {
     }
 }
 
+/// Independently recalculate the whole schema-2 summary from the retained
+/// samples, including the median absolute deviation (MAD). Integer division
+/// matches the runner for even-sized samples and the nanosecond mean.
+fn valid_samples(timing: &Value, iterations: u32) -> bool {
+    fn median(sorted: &[u64]) -> u64 {
+        let middle = sorted.len() / 2;
+        sorted[(sorted.len() - 1) / 2].midpoint(sorted[middle])
+    }
+    let Some(raw) = timing["samples_ns"].as_array() else {
+        return false;
+    };
+    if raw.is_empty() || raw.len() != iterations as usize {
+        return false;
+    }
+    let Some(mut times) = raw.iter().map(Value::as_u64).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    times.sort_unstable();
+    let center = median(&times);
+    let mean = times.iter().copied().map(u128::from).sum::<u128>() / u128::from(iterations);
+    // A single elapsed duration may round down to zero. Keep all ticks
+    // and validate them against the summary, including a zero median.
+    if timing["min_ns"] != times[0]
+        || timing["max_ns"] != times[times.len() - 1]
+        || timing["median_ns"] != center
+        || timing["mean_ns"] != mean as u64
+    {
+        return false;
+    }
+    for ns in &mut times {
+        *ns = ns.abs_diff(center);
+    }
+    times.sort_unstable();
+    timing["mad_ns"] == median(&times)
+}
+
+fn valid_spawns(timing: &Value) -> bool {
+    let Ok(mut times) = serde_json::from_value::<[u64; 3]>(timing["warm_samples_ns"].clone())
+    else {
+        return false;
+    };
+    times.sort_unstable();
+    times[0] > 0 && timing["warm_median_ns"] == times[1]
+}
+
 pub(super) fn cases<'a>(
+    profile: Profile,
     runner: &'a Value,
     fixtures: &Fixtures,
     opts: &RunOptions,
 ) -> Result<&'a [Value]> {
     ensure!(
-        runner["schema"] == 1
+        runner["schema"] == profile.schema()
             && runner["kind"] == "adze-perf-runner"
-            && runner["grammar"] == GRAMMAR,
+            && runner["grammar"] == profile.grammar(),
         "wrong perf_runner case schema or grammar"
     );
     let rows = runner["cases"]
         .as_array()
         .context("missing perf_runner cases")?;
-    measurements(rows, fixtures, opts.iterations, opts.warmup, None)?;
+    measurements(profile, rows, fixtures, opts.iterations, opts.warmup, None)?;
     Ok(rows)
 }
 
 fn measurements(
+    profile: Profile,
     rows: &[Value],
     fixtures: &Fixtures,
     iterations: u32,
@@ -203,6 +232,12 @@ fn measurements(
         for fixture in fixtures.files.keys() {
             required.insert((entry.surface, fixture.as_str()));
         }
+    }
+    for case in profile.extra() {
+        ensure!(
+            required.insert((case.surface, case.fixture)),
+            "duplicate manifest measurement"
+        );
     }
     if receipt.is_some() {
         required.insert(("cli_starter", CLI_FIXTURE));
@@ -232,6 +267,8 @@ fn measurements(
                         .and_then(|s| s.strip_prefix("adze "))
                         .is_some_and(|s| semver::Version::parse(s).is_ok())
                     && timing["warm_samples"] == 3
+                    && (profile == Profile::ProductSmoke
+                        || (case["origin"] == "cargo-release-cli" && valid_spawns(timing)))
                     && ["cold_first_spawn_ns", "warm_median_ns"]
                         .iter()
                         .all(|k| timing[*k].as_u64().is_some_and(|n| n > 0)),
@@ -239,17 +276,35 @@ fn measurements(
             );
             continue;
         }
-        let (bytes, digest) = fixtures
-            .files
-            .get(fixture)
-            .context("unknown case fixture")?;
-        ensure!(
+        let fixture_ok = if let Some(entry) = profile
+            .extra()
+            .iter()
+            .find(|e| e.surface == surface && e.fixture == fixture)
+        {
+            case["fixture_bytes"] == entry.source.len()
+                && case["origin"] == entry.origin
+                && case["query"] == json!(entry.query())
+                && case["fixture_sha256"] == sha256_hex(entry.source.as_bytes())
+                && case["oracle"] == entry.oracle
+                && case["claim_boundary"] == entry.boundary
+        } else {
+            let (bytes, digest) = fixtures
+                .files
+                .get(fixture)
+                .context("unknown case fixture")?;
             case["fixture_bytes"] == *bytes
+                && (profile == Profile::ProductSmoke || case["origin"] == super::product_cases::LR)
                 && case["fixture_sha256"] == *digest
                 && case["oracle"] == CASE_ORACLE
+        };
+        ensure!(
+            fixture_ok
                 && timing["samples"] == iterations
                 && timing["warmup"] == warmup
-                && valid_summary(timing, iterations),
+                && match profile {
+                    Profile::ProductSmoke => valid_summary(timing, iterations),
+                    Profile::ProductPaths => valid_samples(timing, iterations),
+                },
             "inconsistent case {surface}/{fixture}"
         );
     }
@@ -275,14 +330,16 @@ enum ReceiptFormat {
     Current,
 }
 
-fn receipt_format(receipt: &Value) -> Result<ReceiptFormat> {
+fn receipt_format(profile: Profile, receipt: &Value) -> Result<ReceiptFormat> {
     let command = receipt["oracle_command"]
         .as_str()
         .context("missing oracle command")?;
     let legacy =
         format!("-p adze-benchmarks --test verify_fixture_parsing {ORACLE} -- --exact --nocapture");
-    if command == oracle_command() {
+    if command == profile.oracle_command() {
         Ok(ReceiptFormat::Current)
+    } else if profile == Profile::ProductPaths {
+        anyhow::bail!("unrecognized product-paths oracle command")
     } else if command == format!("cargo test -q --locked {legacy}") {
         Ok(ReceiptFormat::Locked)
     } else if command == format!("cargo test -q {legacy}") {
@@ -294,6 +351,19 @@ fn receipt_format(receipt: &Value) -> Result<ReceiptFormat> {
 
 fn nonblank(value: &Value) -> bool {
     value.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn valid_host(host: &Value) -> bool {
+    let Some(fields) = host.as_object() else {
+        return false;
+    };
+    ["available_parallelism", "memory_kib"].iter().all(|key| {
+        fields
+            .get(*key)
+            .is_some_and(|v| v.is_null() || v.as_u64().is_some_and(|n| n > 0))
+    }) && ["kernel_release", "cgroup_memory_max", "cgroup_cpu_max"]
+        .iter()
+        .all(|key| fields.get(*key).is_some_and(|v| v.is_null() || nonblank(v)))
 }
 
 fn valid_source(source: &Value, commit: &str, format: ReceiptFormat) -> bool {
@@ -313,15 +383,20 @@ fn valid_source(source: &Value, commit: &str, format: ReceiptFormat) -> bool {
         }
 }
 
-pub(super) fn receipt(receipt: &Value, fixtures: &Fixtures) -> Result<()> {
-    let format = receipt_format(receipt)?;
+pub(super) fn receipt(profile: Profile, receipt: &Value, fixtures: &Fixtures) -> Result<()> {
+    ensure!(
+        receipt["schema"] == profile.schema(),
+        "expected {} schema {}",
+        profile.name(),
+        profile.schema()
+    );
+    let format = receipt_format(profile, receipt)?;
     let commit = receipt["commit"]
         .as_str()
         .context("missing receipt commit")?;
     let env = &receipt["environment"];
     ensure!(
-        receipt["schema"] == 1
-            && receipt["kind"] == "adze-perf-receipt"
+        receipt["kind"] == "adze-perf-receipt"
             && receipt["issue"] == 869
             && receipt["status"] == "advisory"
             && receipt["blocking"] == false
@@ -332,7 +407,8 @@ pub(super) fn receipt(receipt: &Value, fixtures: &Fixtures) -> Result<()> {
                 .all(|key| nonblank(&env[*key]))
             && receipt["oracle_result"] == "pass (before timing)"
             && nonblank(&receipt["runner_class"]),
-        "invalid product-smoke receipt"
+        "invalid {} receipt",
+        profile.name()
     );
     ensure!(
         if format == ReceiptFormat::Original {
@@ -345,7 +421,7 @@ pub(super) fn receipt(receipt: &Value, fixtures: &Fixtures) -> Result<()> {
     );
     ensure!(
         if format == ReceiptFormat::Current {
-            receipt["grammar"] == GRAMMAR
+            receipt["grammar"] == profile.grammar()
         } else {
             receipt.get("grammar").is_none()
         },
@@ -357,13 +433,32 @@ pub(super) fn receipt(receipt: &Value, fixtures: &Fixtures) -> Result<()> {
             .and_then(|n| u32::try_from(n).ok())
             .context("missing measurement settings")
     };
+    let iterations = count("iterations")?;
+    let warmup = count("warmup")?;
+    if profile == Profile::ProductPaths {
+        ensure!(
+            receipt["receipt_profile"] == profile.name()
+                && env["features"] == profile.features()
+                && valid_host(&env["host"])
+                && receipt["comparison_policy"]["noise_threshold_pct"]
+                    == super::NOISE_THRESHOLD_PCT
+                && receipt["comparison_policy"]["blocking"] == false
+                && receipt["limitations"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|s| s == profile.scope()))
+                && receipt["manifest"] == Value::Array(profile.manifest(warmup, iterations))
+                && receipt["runner_command"] == profile.runner_command(warmup, iterations),
+            "inconsistent product-paths profile, command or manifest"
+        );
+    }
     measurements(
+        profile,
         receipt["cases"]
             .as_array()
             .context("missing baseline cases")?,
         fixtures,
-        count("iterations")?,
-        count("warmup")?,
+        iterations,
+        warmup,
         Some(format),
     )
 }
@@ -438,6 +533,55 @@ mod tests {
             assert!(oracle(bad.as_bytes(), "", &fixtures).is_err(), "{bad}");
         }
         assert!(oracle(report.as_bytes(), "running 0 tests\n", &fixtures).is_err());
+    }
+
+    #[test]
+    fn schema_two_retains_sub_tick_measurements_with_exact_summaries() {
+        for (raw, mean, median, mad) in [
+            ([0, 100, 100], 66, 100, 0),
+            ([0, 0, 100], 33, 0, 0),
+            ([0, 0, 0], 0, 0, 0),
+        ] {
+            let mut timing = json!({"samples_ns":raw,"min_ns":0,"max_ns":raw[2],"mean_ns":mean,"median_ns":median,"mad_ns":mad});
+            assert!(valid_samples(&timing, 3), "{timing}");
+            timing["min_ns"] = json!(1);
+            assert!(!valid_samples(&timing, 3));
+        }
+    }
+
+    #[test]
+    fn recomputes_timing_and_deviation_for_unsorted_even_odd_and_large_inputs() {
+        for (raw, min, max, mean, median, mad) in [
+            (vec![17, 5, 2], 2, 17, 8, 5, 3),
+            (vec![1, 10, 4, 5], 1, 10, 5, 4, 2),
+            (
+                vec![u64::MAX, 1],
+                1,
+                u64::MAX,
+                1u64 << 63,
+                1u64 << 63,
+                (1u64 << 63) - 1,
+            ),
+        ] {
+            let n = u32::try_from(raw.len()).unwrap();
+            let summary = json!({"samples_ns":raw,"min_ns":min,"max_ns":max,"mean_ns":mean,"median_ns":median,"mad_ns":mad});
+            assert!(valid_samples(&summary, n));
+            assert!(!valid_samples(&summary, n + 1));
+            for k in ["min_ns", "max_ns", "mean_ns", "median_ns", "mad_ns"] {
+                let mut bad = summary.clone();
+                bad[k] = json!(0);
+                assert!(!valid_samples(&bad, n), "{k}");
+            }
+        }
+        for raw in [
+            json!([]),
+            json!([0]),
+            json!([-1]),
+            json!([1.25]),
+            json!(["2"]),
+        ] {
+            assert!(!valid_samples(&json!({"samples_ns":raw}), 1));
+        }
     }
 
     #[test]

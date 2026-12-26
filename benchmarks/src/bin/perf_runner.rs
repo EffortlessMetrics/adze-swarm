@@ -11,6 +11,13 @@ use adze_example::arithmetic::grammar::{self, Expression};
 use std::hint::black_box;
 use std::time::Instant;
 
+#[cfg(feature = "product-paths")]
+#[path = "../product_cases.rs"]
+mod product_cases;
+#[cfg(feature = "product-paths")]
+#[path = "perf_runner/product_paths.rs"]
+mod product_paths;
+
 const SMALL: &str = include_str!("../../fixtures/arithmetic/small.expr");
 const MEDIUM: &str = include_str!("../../fixtures/arithmetic/medium.expr");
 const LARGE: &str = include_str!("../../fixtures/arithmetic/large.expr");
@@ -32,12 +39,22 @@ fn time_iters<F: FnMut()>(warmup: usize, iterations: usize, mut f: F) -> serde_j
         f();
         samples.push(start.elapsed().as_nanos() as u64);
     }
-    let s = summarize_samples(samples).expect("iterations must be > 0");
-    serde_json::json!({
+    let s = summarize_samples(samples.clone()).expect("iterations must be > 0");
+    let summary = serde_json::json!({
         "samples": s.samples, "warmup": warmup,
         "min_ns": s.min_ns, "median_ns": s.median_ns,
         "mean_ns": s.mean_ns, "max_ns": s.max_ns,
-    })
+    });
+    #[cfg(feature = "product-paths")]
+    {
+        let mut summary = summary;
+        let deviations = samples.iter().map(|t| t.abs_diff(s.median_ns)).collect();
+        summary["mad_ns"] = summarize_samples(deviations).unwrap().median_ns.into();
+        summary["samples_ns"] = samples.into();
+        summary
+    }
+    #[cfg(not(feature = "product-paths"))]
+    summary
 }
 
 fn main() {
@@ -49,11 +66,13 @@ fn main() {
     let fixtures = [("small", SMALL), ("medium", MEDIUM), ("large", LARGE)];
     let mut cases = Vec::new();
 
+    #[cfg(feature = "product-paths")]
+    product_paths::check();
+
     for (label, source) in fixtures {
         // Correctness oracle before timing (SPEC-0014 B1/B5).
         let parsed = grammar::parse(source)
             .unwrap_or_else(|e| panic!("oracle: fixture {label} parse failed: {e:?}"));
-        black_box(&parsed);
         let document = grammar::parse_document(source)
             .unwrap_or_else(|e| panic!("oracle: fixture {label} parse_document failed: {e:?}"));
         assert!(
@@ -61,15 +80,20 @@ fn main() {
             "oracle: fixture {label} must have zero diagnostics, got {:?}",
             document.diagnostics()
         );
-        let _ast: Expression = document
+        let ast: Expression = document
             .ast()
             .unwrap_or_else(|e| panic!("oracle: fixture {label} typed AST failed: {e:?}"));
+        assert_eq!(parsed, ast, "fixture {label} disagrees with document AST");
         let json = document.to_json_value();
+        #[cfg(feature = "product-paths")]
+        product_paths::check_json(&document, &json);
         assert!(
             json.get("schema").is_some() && json.get("tree").is_some(),
             "oracle: fixture {label} JSON projection must carry schema+tree"
         );
+    }
 
+    for (label, source) in fixtures {
         let checksum = fixture_sha256(source.as_bytes());
         let mut push = |surface: &str, timing: serde_json::Value| {
             cases.push(serde_json::json!({
@@ -109,12 +133,22 @@ fn main() {
         );
     }
 
+    #[cfg(feature = "product-paths")]
+    let (schema, grammar) = {
+        for row in &mut cases {
+            row["origin"] = product_cases::LR.into();
+        }
+        product_paths::measure(warmup, iterations, &mut cases);
+        (product_cases::SCHEMA, product_cases::GRAMMAR)
+    };
+    #[cfg(not(feature = "product-paths"))]
+    let (schema, grammar) = (1, "arithmetic (adze-example, pure-rust)");
     println!(
         "{}",
         serde_json::json!({
-            "schema": 1,
+            "schema": schema,
             "kind": "adze-perf-runner",
-            "grammar": "arithmetic (adze-example, pure-rust)",
+            "grammar": grammar,
             "cases": cases,
         })
     );

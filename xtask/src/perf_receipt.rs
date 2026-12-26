@@ -4,11 +4,15 @@ use std::process::Command;
 use std::time::Instant;
 
 mod files;
+#[path = "../../benchmarks/src/product_cases.rs"]
+mod product_cases;
+mod profile;
 mod verify;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Profile {
     ProductSmoke,
+    ProductPaths,
 }
 
 struct ReceiptCommand {
@@ -99,7 +103,7 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim",
-        status: "deferred: no dedicated CST projection fixture benchmark yet (SPEC-0014)",
+        status: "deferred: use --profile product-paths for this operation",
     },
     ManifestCase {
         surface: "tree_sitter_projection",
@@ -107,7 +111,7 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim; no Tree-sitter parity claim",
-        status: "deferred: no selected-tree projection benchmark yet",
+        status: "deferred: use --profile product-paths for this operation",
     },
     ManifestCase {
         surface: "query_compile_and_matching",
@@ -115,7 +119,7 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim",
-        status: "deferred: no supported-subset query fixture benchmark yet",
+        status: "deferred: use --profile product-paths for this operation",
     },
     ManifestCase {
         surface: "diagnostics_rendering",
@@ -123,15 +127,15 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim",
-        status: "deferred: no recovery-fixture diagnostics benchmark yet",
+        status: "deferred: use --profile product-paths for this operation",
     },
     ManifestCase {
         surface: "glr_selected_parse_and_ambiguity",
         fixture: "-",
         command: "-",
         oracle: "-",
-        claim_boundary: "non-claim; deterministic and GLR reported separately when added",
-        status: "deferred: glr benches compile-only; ambiguity summary not timed",
+        claim_boundary: "outside the deterministic smoke profile",
+        status: "deferred: use --profile product-paths for this operation",
     },
     ManifestCase {
         surface: "parse_table_generation_compression",
@@ -139,7 +143,7 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim",
-        status: "deferred: core_baselines compile-only; no timed tablegen receipt",
+        status: "deferred: use --profile product-paths for this operation",
     },
     ManifestCase {
         surface: "tslanguage_abi_encode_decode",
@@ -147,7 +151,7 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim",
-        status: "deferred: ABI covered by tablegen tests, not timed",
+        status: "deferred: use --profile product-paths for this operation",
     },
     ManifestCase {
         surface: "incremental_edit",
@@ -175,11 +179,9 @@ pub fn run(profile: Profile, opts: &RunOptions) -> Result<()> {
     if opts.run && opts.iterations == 0 {
         bail!("--iterations must be > 0 (a zero-iteration run is not a measurement)");
     }
-    match profile {
-        Profile::ProductSmoke => print_product_smoke(),
-    }
+    print_plan(profile);
     if opts.run {
-        run_measurement(opts)?;
+        run_measurement(profile, opts)?;
     } else if let Some(baseline) = &opts.compare {
         // Compare still needs a fresh run to compare against.
         bail!(
@@ -190,8 +192,9 @@ pub fn run(profile: Profile, opts: &RunOptions) -> Result<()> {
     Ok(())
 }
 
-fn print_product_smoke() {
-    println!("perf-receipt profile: product-smoke");
+fn print_plan(profile: Profile) {
+    let name = profile.name();
+    println!("perf-receipt profile: {name}");
     println!("status: advisory");
     println!("blocking: false");
     println!("runner policy: local/manual/scheduled evidence only");
@@ -211,7 +214,7 @@ fn print_product_smoke() {
     }
     println!();
     println!("measurement plan (#869 product paths):");
-    for case in MANIFEST {
+    for case in profile.common() {
         if case.status == "measured" {
             println!("- {}: planned with --run ({})", case.surface, case.fixture);
         } else {
@@ -219,9 +222,13 @@ fn print_product_smoke() {
         }
     }
     println!();
+    for case in profile.extra() {
+        println!("- {}: planned with --run ({})", case.surface, case.fixture);
+        println!("  scope: {}", case.boundary);
+    }
     println!("run measured receipt:");
     println!(
-        "  command: cargo run -q -p xtask -- perf-receipt --profile product-smoke --run --output <receipt.json> --runner-class <class>"
+        "  command: cargo run -q -p xtask -- perf-receipt --profile {name} --run --output <receipt.json> --runner-class <class>"
     );
     println!(
         "  compare: append --compare <baseline.json> (advisory, {NOISE_THRESHOLD_PCT}% noise threshold, never blocking)"
@@ -289,7 +296,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn run_measurement(opts: &RunOptions) -> Result<()> {
+fn run_measurement(profile: Profile, opts: &RunOptions) -> Result<()> {
     // 1. Correctness oracle before timing (SPEC-0014 B1): faster wrong
     //    output must not produce a receipt.
     if opts.runner_class.trim().is_empty() {
@@ -297,8 +304,8 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     }
     let source = verify::source()?;
     let fixtures = verify::fixtures()?;
-    let baseline = files::Baseline::load(opts, &fixtures)?;
-    let oracle = run_command("cargo", verify::ORACLE_ARGS)?;
+    let baseline = files::Baseline::load(profile, opts, &fixtures)?;
+    let oracle = run_command("cargo", &profile.oracle_args())?;
     if !oracle.status.success() {
         bail!(
             "correctness oracle failed (exit {:?}); refusing to time\n{}",
@@ -316,21 +323,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     // 2. Product-path timing via the correctness-first runner (release).
     let runner = run_command(
         "cargo",
-        &[
-            "run",
-            "-q",
-            "--locked",
-            "--release",
-            "-p",
-            "adze-benchmarks",
-            "--bin",
-            "perf_runner",
-            "--",
-            "--warmup",
-            &opts.warmup.to_string(),
-            "--iterations",
-            &opts.iterations.to_string(),
-        ],
+        &profile.runner_args(&opts.warmup.to_string(), &opts.iterations.to_string()),
     )?;
     if !runner.status.success() {
         bail!(
@@ -341,7 +334,7 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     }
     let runner_json: serde_json::Value = serde_json::from_slice(&runner.stdout)
         .context("perf_runner did not emit one JSON object on stdout")?;
-    let mut cases = verify::cases(&runner_json, &fixtures, opts)?.to_vec();
+    let mut cases = verify::cases(profile, &runner_json, &fixtures, opts)?.to_vec();
 
     // 3. Keep the first spawn separate from the next three. Cargo freshness
     //    distinguishes a reused artifact without assuming a cold OS cache.
@@ -383,8 +376,9 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
     for _ in 0..3 {
         warm.push(spawn_once()?);
     }
-    warm.sort_unstable();
-    let warm_median_ns = warm[warm.len() / 2];
+    let mut sorted = warm.clone();
+    sorted.sort_unstable();
+    let warm_median_ns = sorted[sorted.len() / 2];
     // Do not warm the file cache by hashing the image before its first spawn.
     cases.push(serde_json::json!({
         "surface": "cli_starter",
@@ -416,13 +410,13 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             })
         })
         .unwrap_or_else(|_| "unknown".to_owned());
-    let receipt = serde_json::json!({
-        "schema": 1,
+    let mut receipt = serde_json::json!({
+        "schema": profile.schema(),
         "kind": "adze-perf-receipt",
         "issue": 869,
         "status": "advisory",
         "blocking": false,
-        "grammar":verify::GRAMMAR,
+        "grammar":profile.grammar(),
         "commit": source["commit"],
         "source": source,
         "runner_class": opts.runner_class,
@@ -433,17 +427,14 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             "rustc": command_stdout("rustc", &["--version"])?,
             "cargo": command_stdout("cargo", &["--version"])?,
             "profile": "release",
-            "features": "adze-benchmarks defaults (adze pure-rust, serialization); adze-cli defaults",
+            "features": profile.features(),
         },
         "settings": {"warmup": opts.warmup, "iterations": opts.iterations},
-        "oracle_command": verify::oracle_command(),
+        "oracle_command": profile.oracle_command(),
         "oracle_result": "pass (before timing)",
         "oracle_facts": oracle_facts,
         "cases": cases,
-        "manifest": MANIFEST.iter().map(|c| serde_json::json!({
-            "surface": c.surface, "fixture": c.fixture, "command": c.command,
-            "oracle": c.oracle, "claim_boundary": c.claim_boundary, "status": c.status,
-        })).collect::<Vec<_>>(),
+        "manifest": profile.manifest(opts.warmup,opts.iterations),
         "comparison_policy": {
             "noise_threshold_pct": NOISE_THRESHOLD_PCT,
             "blocking": false,
@@ -453,12 +444,20 @@ fn run_measurement(opts: &RunOptions) -> Result<()> {
             "developer-workstation receipts are local investigation only and are NOT the fixed-runner 0.10.0 baseline; the named fixed-runner baseline is deferred until a CX53/scheduled-release runner run is recorded",
             "no peak/allocation measurement (not reliably available cross-platform here)",
             "CLI starter measures process spawn of --version only; it does not measure grammar build, parse of a starter project, cold cargo cache, or installed-package startup",
-            "deterministic arithmetic only; GLR conflict, recovered-invalid, UTF-8/multiline, CST, query, diagnostics and tablegen surfaces are deferred in the manifest",
+            profile.scope(),
             "no throughput/memory guarantee, no Tree-sitter parity, no incremental claim"
         ],
     });
 
-    verify::receipt(&receipt, &fixtures)?;
+    if profile == Profile::ProductPaths {
+        receipt["receipt_profile"] = profile.name().into();
+        receipt["runner_command"] = profile.runner_command(opts.warmup, opts.iterations).into();
+        receipt["environment"]["host"] = profile::host();
+        let cli = &mut receipt["cases"][cases.len() - 1];
+        cli["origin"] = "cargo-release-cli".into();
+        cli["timing"]["warm_samples_ns"] = warm.into();
+    }
+    verify::receipt(profile, &receipt, &fixtures)?;
     if let Some(reference) = baseline {
         reference.compare(&receipt, opts.output.as_deref())?;
     }
@@ -515,7 +514,12 @@ pub fn comparison_lines(baseline: &serde_json::Value, current: &serde_json::Valu
     duplicates(&cur, "current", &mut lines);
     for (key, cur_median) in &cur {
         match base.iter().find(|(k, _)| k == key) {
-            Some((_, base_median)) if *base_median > 0.0 => {
+            Some((_, base_median)) if *base_median == 0.0 || *cur_median == 0.0 => {
+                lines.push(format!(
+                    "- {key}: baseline {base_median:.0} ns, current {cur_median:.0} ns, median below timer resolution (no comparison)"
+                ));
+            }
+            Some((_, base_median)) => {
                 let delta = (cur_median - base_median) / base_median * 100.0;
                 let verdict = if delta.abs() <= NOISE_THRESHOLD_PCT {
                     "within noise"
@@ -528,7 +532,7 @@ pub fn comparison_lines(baseline: &serde_json::Value, current: &serde_json::Valu
                     "- {key}: baseline {base_median:.0} ns, current {cur_median:.0} ns, {delta:+.1}% ({verdict})"
                 ));
             }
-            _ => lines.push(format!("- {key}: no baseline case (new)")),
+            None => lines.push(format!("- {key}: no baseline case (new)")),
         }
     }
     for (key, _) in &base {
@@ -689,6 +693,23 @@ mod tests {
             compare: None,
         };
         assert!(run(Profile::ProductSmoke, &opts).is_err());
+    }
+
+    #[test]
+    fn a_zero_median_on_either_side_has_no_percentage_comparison() {
+        let sample = |n: u64| {
+            serde_json::json!({"cases":[
+                {"surface":"tree","fixture":"small","timing":{"median_ns":n}}
+            ]})
+        };
+        for (base, current) in [(0, 10), (10, 0), (0, 0)] {
+            let lines = comparison_lines(&sample(base), &sample(current));
+            assert!(
+                lines.iter().any(|s| s.contains("below timer resolution")),
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|s| s.contains('%') || s.contains("new")));
+        }
     }
 
     #[test]
