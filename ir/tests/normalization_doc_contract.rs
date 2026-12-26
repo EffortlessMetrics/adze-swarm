@@ -113,22 +113,42 @@ fn raw_normalization_doc() -> String {
     .replace("\r\n", "\n")
 }
 
-/// Bodies of the page's ```rust fenced blocks, without the fence lines.
+/// A CommonMark fence line: its character, run length and what follows.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let line = line.trim_start_matches(' ');
+    let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let length = line.chars().take_while(|c| *c == marker).count();
+    (length >= 3).then(|| (marker, length, line.get(length..).unwrap_or("").trim()))
+}
+
+/// Bodies of the page's Rust fenced blocks (backtick or tilde fences of
+/// any length), without the fence lines.
 fn rust_blocks(page: &str) -> Vec<String> {
     let mut blocks = Vec::new();
-    let mut current: Option<String> = None;
+    // (fence character, fence length, is rust, body)
+    let mut open: Option<(char, usize, bool, String)> = None;
     for line in page.lines() {
-        match current.as_mut() {
-            None if line.trim_end() == "```rust" => current = Some(String::new()),
-            None => {}
-            Some(_) if line.trim_end() == "```" => blocks.extend(current.take()),
-            Some(body) => {
-                body.push_str(line);
-                body.push('\n');
+        let Some((marker, length, rust, body)) = open.as_mut() else {
+            if let Some((marker, length, info)) = fence(line) {
+                let language = info.split([' ', ',']).next().unwrap_or("");
+                let rust = language.eq_ignore_ascii_case("rust") || language == "rs";
+                open = Some((marker, length, rust, String::new()));
             }
+            continue;
+        };
+        let closes =
+            fence(line).is_some_and(|(m, l, rest)| m == *marker && l >= *length && rest.is_empty());
+        if closes {
+            if *rust {
+                blocks.push(std::mem::take(body));
+            }
+            open = None;
+        } else {
+            body.push_str(line);
+            body.push('\n');
         }
     }
-    assert!(current.is_none(), "unterminated rust block");
+    assert!(open.is_none(), "unterminated fenced block");
     blocks
 }
 
@@ -178,8 +198,19 @@ fn doc_rust_example_check_rejects_mutated_pages() {
             "mutation went unnoticed: {from} -> {to}"
         );
     }
-    let second_block = format!("{page}\n```rust\nfn other() {{}}\n```\n");
-    assert!(!page_shows_compiled_example(&second_block));
+    for (open, close) in [
+        ("```rust", "```"),
+        ("~~~rust", "~~~"),
+        ("````rust", "````"),
+        ("~~~~ Rust,ignore", "~~~~~"),
+        ("```rs", "```"),
+    ] {
+        let second_block = format!("{page}\n{open}\nfn other() {{}}\n{close}\n");
+        assert!(
+            !page_shows_compiled_example(&second_block),
+            "second block went unnoticed: {open}"
+        );
+    }
 }
 
 #[test]
