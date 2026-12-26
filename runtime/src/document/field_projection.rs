@@ -85,11 +85,18 @@ struct CarrierSlot {
 /// The producer determines both field authority and the meaning of an
 /// extra flag. In a complete analysis reduction every child consumes a
 /// grammar slot, even if its display symbol is marked as an extra.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum FieldSource {
-    Tagged,
-    LegacyPositions,
-    AnalysisPositions,
+    Generated { tagged: bool },
+    CompleteIr { tagged: bool },
+}
+
+impl FieldSource {
+    fn requires_tags(self) -> bool {
+        match self {
+            Self::Generated { tagged } | Self::CompleteIr { tagged } => tagged,
+        }
+    }
 }
 
 /// Fields requiring a transition are unavailable in recovery, except for
@@ -106,7 +113,7 @@ fn recovery_fields(
     programs: &Programs<'_>,
     source: FieldSource,
 ) -> RecoveryFields {
-    let direct_certified = source == FieldSource::Tagged;
+    let direct_certified = source.requires_tags();
     let children = rhs_children(record, source);
     let selected = children
         .as_ref()
@@ -255,10 +262,8 @@ impl AdzeDocument {
             .collect();
         // Generated programs omit unsupported nested owners, which therefore
         // stay Unavailable. Only complete IR can identify unadmitted repeats.
-        let source = if program.projection_revision >= 2 {
-            FieldSource::Tagged
-        } else {
-            FieldSource::LegacyPositions
+        let source = FieldSource::Generated {
+            tagged: program.projection_revision >= 2,
         };
         self.bind_projection_owners(owners, source, &BTreeSet::new());
     }
@@ -281,10 +286,8 @@ impl AdzeDocument {
             && table.field_names.is_empty()
             && table.field_map.is_empty()
             && table.grammar == *grammar;
-        let source = if positional {
-            FieldSource::AnalysisPositions
-        } else {
-            FieldSource::Tagged
+        let source = FieldSource::CompleteIr {
+            tagged: !positional,
         };
         self.bind_projection_owners(owners, source, &incomplete);
     }
@@ -308,7 +311,7 @@ impl AdzeDocument {
         let mut index = ProjectionIndex {
             available: true,
             #[cfg(feature = "query")]
-            positional: source != FieldSource::Tagged,
+            positional: !source.requires_tags(),
             ..ProjectionIndex::default()
         };
         for node in self
@@ -570,7 +573,8 @@ fn rhs_children<'doc>(node: AdzeNode<'doc>, source: FieldSource) -> Option<Vec<A
     node.child_edges()
         .map(|edge| edge.child())
         .filter(|child| {
-            source == FieldSource::AnalysisPositions || child.is_none_or(|node| !node.is_extra())
+            matches!(source, FieldSource::CompleteIr { .. })
+                || child.is_none_or(|node| !node.is_extra())
         })
         .collect()
 }
@@ -656,7 +660,7 @@ fn project_owner(
     source: FieldSource,
     programs: &Programs<'_>,
 ) -> Result<SelectedFields, FieldProjectionError> {
-    let direct_certified = source == FieldSource::Tagged;
+    let direct_certified = source.requires_tags();
     let incomplete = || FieldProjectionError::Incomplete { node: id };
     let node = document.tree().node(id).ok_or_else(incomplete)?;
     let children = rhs_children(node, source).ok_or_else(incomplete)?;
@@ -1237,7 +1241,11 @@ mod tests {
             ],
             &table,
         );
-        doc.bind_projection_owners(owners, FieldSource::LegacyPositions, &BTreeSet::new());
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: false },
+            &BTreeSet::new(),
+        );
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         assert_eq!(view.nodes("value").count(), 0);
@@ -1267,7 +1275,11 @@ mod tests {
             ],
             &table,
         );
-        doc.bind_projection_owners(owners, FieldSource::LegacyPositions, &BTreeSet::new());
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: false },
+            &BTreeSet::new(),
+        );
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         assert_eq!(view.nodes("value").count(), 0);
@@ -1289,7 +1301,11 @@ mod tests {
         table.symbol_metadata[1].is_named = true;
         let mut doc =
             document_with_table(&grammar, "7", vec![leaf(SymbolId(1), 0, 1, None)], &table);
-        doc.bind_projection_owners(owners, FieldSource::LegacyPositions, &BTreeSet::new());
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: false },
+            &BTreeSet::new(),
+        );
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         let expected = view.nodes("value").next().unwrap().node_id();
@@ -1330,7 +1346,7 @@ mod tests {
             );
             doc.bind_projection_owners(
                 owners.clone(),
-                FieldSource::LegacyPositions,
+                FieldSource::Generated { tagged: false },
                 &BTreeSet::new(),
             );
             assert_eq!(doc.outcome(), ParseOutcome::Recovered);
@@ -1379,7 +1395,11 @@ mod tests {
             ],
             &table,
         );
-        doc.bind_projection_owners(owners, FieldSource::Tagged, &BTreeSet::new());
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: true },
+            &BTreeSet::new(),
+        );
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         let ids: Vec<_> = view.nodes("value").map(|t| t.node_id()).collect();
@@ -1421,9 +1441,9 @@ mod tests {
         let owners = adze_tablegen::field_projection::for_grammar(grammar);
         let programs = owners.iter().map(|owner| (owner.owner, owner)).collect();
         let source = if direct {
-            FieldSource::Tagged
+            FieldSource::Generated { tagged: true }
         } else {
-            FieldSource::LegacyPositions
+            FieldSource::Generated { tagged: false }
         };
         project_owner(document, node, plan, source, &programs).map(|p| p.targets)
     }

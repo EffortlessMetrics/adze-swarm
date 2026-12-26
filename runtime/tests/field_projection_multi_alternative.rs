@@ -283,6 +283,71 @@ fn analysis_positions_include_syntactic_children_presented_as_extras() {
 
 #[cfg(feature = "query")]
 #[test]
+fn tagged_reductions_keep_the_selected_rhs_despite_display_flags() {
+    for optional in [true, false] {
+        let mut grammar = base_grammar("tagged_width");
+        let num = Symbol::Terminal(SymbolId(1));
+        let mut rhs = vec![Symbol::Terminal(SymbolId(2)), num.clone()];
+        if optional {
+            let (bang, token) = token(3, "bang", TokenPattern::String("!".into()));
+            grammar.tokens.insert(bang, token);
+            let suffix = Symbol::Terminal(bang);
+            grammar.add_rule(rule(
+                11,
+                vec![Symbol::Optional(Box::new(num)), suffix.clone()],
+                vec![(FieldId(1), 0)],
+                1,
+            ));
+            rhs.push(suffix);
+        }
+        let fields = if optional {
+            vec![]
+        } else {
+            vec![(FieldId(1), 1)]
+        };
+        grammar.add_rule(rule(11, rhs, fields, 2));
+        grammar.try_normalize().unwrap();
+        let mut table = table_for(&grammar);
+        table
+            .symbol_metadata
+            .iter_mut()
+            .find(|entry| entry.symbol_id == SymbolId(2))
+            .unwrap()
+            .is_extra = true;
+        let mut parser = Parser::new(grammar, table, "tagged_width".into());
+        let pattern = "(Payload value: (num @v))";
+        if optional {
+            let short = parser.parse_document("7!").unwrap();
+            assert_case(&short, "7!", "7");
+            assert_eq!(checked_text(&short, pattern), [["7"]]);
+        }
+        let source = if optional { "x7!" } else { "x7" };
+        let long = parser.parse_document(source).unwrap();
+        assert_eq!(long.outcome(), ParseOutcome::Complete);
+        let owner = payload(&long);
+        let pre = long
+            .tree()
+            .node(owner)
+            .unwrap()
+            .child_edges()
+            .next()
+            .unwrap()
+            .child()
+            .unwrap();
+        assert_eq!(pre.grammar_id(), SymbolId(2));
+        assert!(pre.is_extra());
+        if optional {
+            assert!(checked_text(&long, pattern).is_empty());
+            assert!(projected_text(&long, owner).is_empty());
+        } else {
+            assert_eq!(checked_text(&long, pattern), [["7"]]);
+            assert_case(&long, "x7", "7");
+        }
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
 fn analysis_positions_cannot_override_another_grammar_or_a_partial_field_table() {
     let grammar = direct_grammar();
     let ff = FirstFollowSets::compute(&grammar).unwrap();
