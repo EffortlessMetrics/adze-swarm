@@ -54,7 +54,9 @@ enum CandidatePattern {
     Byte(BytePattern),
     Simple(simple::SimplePattern),
     /// Any other regex, compiled to an anchored byte DFA.
-    Dfa(dfa::DfaPattern),
+    /// Shared so that copying a pattern into each lexer mode copies a
+    /// pointer and not the tables.
+    Dfa(std::sync::Arc<dfa::DfaPattern>),
     Whitespace,
     /// Identifier whose start/continue classes also admit `$`
     /// (`[a-zA-Z_$][a-zA-Z0-9_$]*`, e.g. JavaScript identifiers).
@@ -559,7 +561,10 @@ fn pattern_to_candidate(pattern: &TokenPattern, _is_word_token: bool) -> Option<
                 _ => BytePattern::ascii_class(regex)
                     .map(CandidatePattern::Byte)
                     .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple))
-                    .or_else(|| dfa::DfaPattern::lower(regex).map(CandidatePattern::Dfa)),
+                    .or_else(|| {
+                        dfa::DfaPattern::lower(regex)
+                            .map(|pattern| CandidatePattern::Dfa(std::sync::Arc::new(pattern)))
+                    }),
             }
         }
     }
@@ -1491,6 +1496,15 @@ mod unicode_candidate_tests {
                     Some(CandidatePattern::Dfa(_))
                 ));
             }
+            // Copying a candidate into another lexer mode shares its tables.
+            let pattern = TokenPattern::Regex(r"[A-Z]+[0-9]".into());
+            let Some(CandidatePattern::Dfa(tables)) = pattern_to_candidate(&pattern, word) else {
+                panic!("expected a compiled DFA");
+            };
+            let CandidatePattern::Dfa(copy) = CandidatePattern::Dfa(tables.clone()).clone() else {
+                unreachable!();
+            };
+            assert!(std::sync::Arc::ptr_eq(&tables, &copy));
         }
     }
 

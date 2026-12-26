@@ -22,8 +22,11 @@ use std::collections::{BTreeMap, VecDeque};
 const MAX_STATES: usize = 4096;
 /// Most transition entries (states × byte classes) one token may emit.
 const MAX_TRANSITIONS: usize = 1 << 18;
-/// Bound generation work: determinization stops at these sizes, and the
-/// automaton is not minimized because that step is superlinear.
+/// Bound generation work: the Thompson compiler has no default limit, so a
+/// counted repetition is refused here before any automaton is determinized.
+const NFA_SIZE_LIMIT: usize = 1 << 20;
+/// Determinization stops at these sizes, and the automaton is not minimized
+/// because that step is superlinear.
 const DFA_SIZE_LIMIT: usize = 2 << 20;
 const DETERMINIZE_SIZE_LIMIT: usize = 8 << 20;
 
@@ -55,7 +58,11 @@ impl DfaPattern {
             return None;
         }
         let nfa = thompson::Compiler::new()
-            .configure(thompson::Config::new().utf8(true))
+            .configure(
+                thompson::Config::new()
+                    .utf8(true)
+                    .nfa_size_limit(Some(NFA_SIZE_LIMIT)),
+            )
             .build_from_hir(&hir)
             .ok()?;
         let dfa = dense::Builder::new()
@@ -402,6 +409,19 @@ mod tests {
         assert!(DfaPattern::lower(r"\p{L}{1,40}\d{1,40}\p{L}{1,40}").is_none());
         // Generous bound: the limits stop work long before minutes pass.
         assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn test_counted_repetition_over_the_construction_bound_is_refused_quickly() {
+        let started = std::time::Instant::now();
+        // The HIR is tiny; only the compiled program is large.
+        assert_eq!(DfaPattern::lower("(?:[a-z]{1000}){1000}"), None);
+        assert_eq!(DfaPattern::lower(r"\pL{20000}"), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+        let small = DfaPattern::lower("(?:[a-z]{4}-){3}x").expect("small counted pattern");
+        assert_eq!(small.match_len(b"abcd-efgh-ijkl-x!"), Some(16));
+        assert_eq!(small.match_len(b"abcd-efgh-ijk-x"), None);
     }
 
     #[test]
