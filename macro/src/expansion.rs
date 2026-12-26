@@ -431,6 +431,11 @@ impl ToTokens for ParamOrField {
     }
 }
 
+// Keep the provider flag out of the resolution context of user closures.
+fn c_provider_ident() -> Ident {
+    Ident::new("__adze_generated_c", Span::mixed_site())
+}
+
 fn gen_field(ident_str: String, native_label: Option<String>, leaf: Field) -> Result<Expr> {
     let leaf_type = leaf.ty;
     let transforms = leaf_transforms(&leaf.attrs)?;
@@ -469,22 +474,23 @@ fn gen_field(ident_str: String, native_label: Option<String>, leaf: Field) -> Re
     };
 
     if !cfg!(feature = "pure-rust") {
+        let provider = c_provider_ident();
         let label = match native_label {
             Some(native) if native != ident_str => quote! {
-                if __adze_generated_c { #ident_str } else { #native }
+                if #provider { #ident_str } else { #native }
             },
             _ => quote!(#ident_str),
         };
         if immediate {
             return Ok(syn::parse_quote!({
-                ::adze::__private::extract_c_field_try::<#leaf_type,_>(
-                    cursor, source, last_idx, #label, #closure_expr, __adze_generated_c
+                ::adze::__private::extract_field_c_try::<#leaf_type,_>(
+                    cursor, source, last_idx, #label, #closure_expr, #provider
                 )?
             }));
         }
         return Ok(syn::parse_quote!({
             ::adze::__private::extraction::field_with_policy::<#leaf_type,_>(
-                &__adze_stack, cursor, source, last_idx, #label, #closure_expr, __adze_generated_c
+                &__adze_stack, cursor, source, last_idx, #label, #closure_expr, #provider
             ).await?
         }));
     }
@@ -601,8 +607,9 @@ fn gen_struct_or_variant(
                 return Ok(direct);
             }
             // An independent newtype still binds its numeric child slot.
+            let provider = c_provider_ident();
             lexical_struct = Some(quote! {
-                if __adze_generated_c { return #direct; }
+                if #provider { return #direct; }
             });
         }
     }
@@ -678,7 +685,23 @@ fn gen_struct_or_variant(
                             .map(Ident::to_string)
                             .unwrap_or_else(|| i.to_string())
                     });
-                    gen_field(ident_str, native_label, field.clone())?
+                    let mut slot = field.clone();
+                    // A container-level matcher converts the same newtype in
+                    // both branches. Its output need not implement Extract.
+                    if lexical_struct.is_some()
+                        && !slot
+                            .attrs
+                            .iter()
+                            .any(|a| a.path() == &syn::parse_quote!(adze::leaf))
+                    {
+                        slot.attrs.extend(
+                            container_attrs
+                                .iter()
+                                .filter(|a| a.path() == &syn::parse_quote!(adze::leaf))
+                                .cloned(),
+                        );
+                    }
+                    gen_field(ident_str, native_label, slot)?
                 };
 
                 let field = if let Some(field_name) = &field.ident {
@@ -765,8 +788,9 @@ fn generated_extract(
     });
     let c_provider = (!cfg!(feature = "pure-rust")).then(|| {
         let key = adze_common::generated_c_wrapper_key(grammar);
+        let provider = c_provider_ident();
         quote! {
-            let __adze_generated_c = ::core::option_env!(#key) == ::core::option::Option::Some("1");
+            let #provider = ::core::option_env!(#key) == ::core::option::Option::Some("1");
         }
     });
     let missing = format!("Extract called with None node for {kind} {{}}");
@@ -910,6 +934,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
 
                     let mut vector_variants = Vec::new();
                     let mut c_field_variants = Vec::new();
+                    let provider = c_provider_ident();
                     let variant_detection_logic = e.variants.iter().map(|v| {
                         let extract_expr = gen_struct_or_variant(
                             v.fields.clone(),
@@ -941,7 +966,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                                     return #extract_expr;
                                 }
                             });
-                            return Ok(quote! {});
+                            // Independent providers can emit the explicit
+                            // constructor wrapper instead of inline fields.
+                            return Ok(quote! {
+                                if !#provider && #kind == #expected_symbol {
+                                    return #extract_expr;
+                                }
+                            });
                         }
 
                         // The producer retains a declared wrapper when multiple
@@ -972,7 +1003,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         } else {
                             None
                         };
-                        let named = (!cfg!(feature = "pure-rust")).then(|| quote!( && (!__adze_generated_c || node.is_named()) ));
+                        let named = (!cfg!(feature = "pure-rust")).then(|| quote!( && (!#provider || node.is_named()) ));
                         let detection_expr = quote! {
                             #selected_field
                             if #kind == #expected_symbol #named {
@@ -1075,8 +1106,8 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                                 if !cfg!(feature = "pure-rust") {
                                     let native_kind = format!("\"{expected_kind}\"");
                                     return Some(quote! {
-                                        if (__adze_generated_c && !node.is_named() && #kind == #expected_kind)
-                                            || (!__adze_generated_c && #kind == #native_kind)
+                                        if (#provider && !node.is_named() && #kind == #expected_kind)
+                                            || (!#provider && #kind == #native_kind)
                                         {
                                             return #extract_expr;
                                         }
@@ -1104,13 +1135,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     // if one arm can consume it. Never guess between arms.
                     if let [extract_expr] = native_leaf.as_slice() {
                         leaf_variant_detection.push(quote! {
-                            if !__adze_generated_c {
+                            if !#provider {
                                 return #extract_expr;
                             }
                         });
                     }
                     let generated_fields = (!c_field_variants.is_empty()).then(|| quote! {
-                        if __adze_generated_c {
+                        if #provider {
                             #(#c_field_variants)*
                         }
                     });

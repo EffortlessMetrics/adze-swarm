@@ -72,7 +72,7 @@ mod grammar {
                                 :: adze :: __private :: extraction :: field_with_policy :: < Box < Expression > , _ > (& __adze_stack , cursor , source , last_idx , if __adze_generated_c { "Expression_Compare_0" } else { "0" } , :: core :: option :: Option :: None , __adze_generated_c) . await ?
                             },
                             {
-                                ::adze::__private::extract_c_field_try::<(), _>(
+                                ::adze::__private::extract_field_c_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,

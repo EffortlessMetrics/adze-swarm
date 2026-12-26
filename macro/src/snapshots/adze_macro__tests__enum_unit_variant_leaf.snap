@@ -59,7 +59,7 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_c_field_try::<(), _>(
+                                ::adze::__private::extract_field_c_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
@@ -80,7 +80,7 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_c_field_try::<(), _>(
+                                ::adze::__private::extract_field_c_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
@@ -101,7 +101,7 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_c_field_try::<(), _>(
+                                ::adze::__private::extract_field_c_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,

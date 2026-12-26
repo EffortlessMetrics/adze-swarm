@@ -65,7 +65,7 @@ mod grammar {
                             let last_idx = &mut __adze_at;
                             ::core::result::Result::Ok(Expression::Neg(
                                 {
-                                    ::adze::__private::extract_c_field_try::<(), _>(
+                                    ::adze::__private::extract_field_c_try::<(), _>(
                                         cursor,
                                         source,
                                         last_idx,
@@ -112,6 +112,33 @@ mod grammar {
                             ::core::option::Option::Some(&|v| v.parse().unwrap()),
                         )?;
                         ::core::result::Result::Ok(Expression::Number(value))
+                    };
+                }
+                if !__adze_generated_c && __adze_kind == "Expression_Neg" {
+                    return {
+                        let (mut __adze_cursor, mut __adze_at) =
+                            ::adze::__private::extraction::fields(node);
+                        let cursor = &mut __adze_cursor;
+                        let last_idx = &mut __adze_at;
+                        ::core::result::Result::Ok(Expression::Neg(
+                            {
+                                ::adze::__private::extract_field_c_try::<(), _>(
+                                    cursor,
+                                    source,
+                                    last_idx,
+                                    if __adze_generated_c {
+                                        "Expression_Neg_0"
+                                    } else {
+                                        "0"
+                                    },
+                                    ::core::option::Option::None,
+                                    __adze_generated_c,
+                                )?
+                            },
+                            {
+                                :: adze :: __private :: extraction :: field_with_policy :: < Box < Expression > , _ > (& __adze_stack , cursor , source , last_idx , if __adze_generated_c { "Expression_Neg_1" } else { "1" } , :: core :: option :: Option :: None , __adze_generated_c) . await ?
+                            },
+                        ))
                     };
                 }
                 if child_count == 0 {

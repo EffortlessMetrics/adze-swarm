@@ -65,7 +65,7 @@ mod grammar {
                             let last_idx = &mut __adze_at;
                             ::core::result::Result::Ok(Expr::Neg {
                                 _bang: {
-                                    ::adze::__private::extract_c_field_try::<(), _>(
+                                    ::adze::__private::extract_field_c_try::<(), _>(
                                         cursor,
                                         source,
                                         last_idx,
@@ -92,6 +92,38 @@ mod grammar {
                             ::core::option::Option::Some(&|v| v.parse().unwrap()),
                         )?;
                         ::core::result::Result::Ok(Expr::Number(value))
+                    };
+                }
+                if !__adze_generated_c && __adze_kind == "Expr_Neg" {
+                    return {
+                        let (mut __adze_cursor, mut __adze_at) =
+                            ::adze::__private::extraction::fields(node);
+                        let cursor = &mut __adze_cursor;
+                        let last_idx = &mut __adze_at;
+                        ::core::result::Result::Ok(Expr::Neg {
+                            _bang: {
+                                ::adze::__private::extract_field_c_try::<(), _>(
+                                    cursor,
+                                    source,
+                                    last_idx,
+                                    "_bang",
+                                    ::core::option::Option::None,
+                                    __adze_generated_c,
+                                )?
+                            },
+                            value: {
+                                ::adze::__private::extraction::field_with_policy::<Box<Expr>, _>(
+                                    &__adze_stack,
+                                    cursor,
+                                    source,
+                                    last_idx,
+                                    "value",
+                                    ::core::option::Option::None,
+                                    __adze_generated_c,
+                                )
+                                .await?
+                            },
+                        })
                     };
                 }
                 if child_count == 0 {

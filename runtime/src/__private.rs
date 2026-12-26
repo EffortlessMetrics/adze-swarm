@@ -293,12 +293,12 @@ pub fn extract_field_try<LT: Extract<T>, T>(
     field_name: &str,
     closure_ref: Option<&LT::LeafFn>,
 ) -> core::result::Result<T, crate::errors::ParseError> {
-    extract_c_field_try::<LT, T>(cursor_opt, source, last_idx, field_name, closure_ref, false)
+    extract_field_c_try::<LT, T>(cursor_opt, source, last_idx, field_name, closure_ref, false)
 }
 
 /// Apply the C grammar provider's field and extra policy to a direct leaf.
 #[cfg(not(feature = "pure-rust"))]
-pub fn extract_c_field_try<LT: Extract<T>, T>(
+pub fn extract_field_c_try<LT: Extract<T>, T>(
     cursor_opt: &mut Option<tree_sitter::TreeCursor>,
     source: &[u8],
     last_idx: &mut usize,

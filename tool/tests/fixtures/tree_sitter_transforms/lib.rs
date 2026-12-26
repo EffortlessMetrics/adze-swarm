@@ -118,8 +118,20 @@ pub mod newtype {
     );
 }
 
+#[adze::grammar("foreign_container_leaf")]
+pub mod container_leaf {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    #[adze::leaf(pattern = r"[a-z]+", try_transform = |s| super::unit(s))]
+    pub struct Length(pub super::Unit);
+}
+
 #[adze::grammar("foreign_reference")]
 pub mod reference {
+    fn __adze_generated_c(s: &str) -> &str {
+        s
+    }
+
     fn __adze_field(s: &str) -> Result<Number, &'static str> {
         super::count(s).map(Number)
     }
@@ -140,7 +152,7 @@ pub mod reference {
         // Its child deliberately matches the first field of Pair.
         Wrapped(
             #[adze::field("part")]
-            #[adze::leaf(try_transform = |s| __adze_field(s))]
+            #[adze::leaf(try_transform = |s| __adze_field(__adze_generated_c(s)))]
             Number,
         ),
         Pair(
@@ -375,6 +387,20 @@ mod tests {
     }
 
     #[test]
+    fn container_newtype() {
+        use super::container_leaf::{Length, parse};
+        CALLS.set((0, 0));
+        assert_eq!(parse("mm").unwrap(), Length(Unit::Mm));
+        let errors = parse("kg").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 0..2);
+        assert!(matches!(
+            &errors[0].reason, ParseErrorReason::ConversionFailed(reason) if reason == "unknown length unit"
+        ));
+        assert_eq!(CALLS.get(), (0, 2));
+    }
+
+    #[test]
     fn transformed_reference() {
         use super::reference::{self, Number, Value};
         CALLS.set((0, 0));
@@ -556,6 +582,29 @@ mod tests {
             errors[0].reason,
             ParseErrorReason::ConversionFailed(_)
         ));
+    }
+
+    #[test]
+    fn native_named_wrapper() {
+        use super::explicit_wrapper::{Value, language, parse};
+        let mut parser = Parser::new();
+        parser.set_language(&language()).unwrap();
+        let tree = parser.parse("@29", None).unwrap();
+        assert_eq!(
+            tree.root_node().to_sexp(),
+            "(source_file (Value_Number value: (Word)))"
+        );
+        CALLS.set((0, 0));
+        assert_eq!(parse("@29").unwrap(), Value::Number { value: 29 });
+        assert_eq!(CALLS.get(), (1, 0));
+        let errors = parse("@256").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 1..4);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(CALLS.get(), (2, 0));
     }
 
     #[test]

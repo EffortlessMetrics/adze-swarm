@@ -48,12 +48,17 @@ cc = "1"
                     {"type":"FIELD","name":"right","content":{"type":"SYMBOL","name":"Word"}}
                 ]},
                 {"type":"FIELD","name":"left","content":{"type":"SYMBOL","name":"NativePair"}},
+                {"type":"SYMBOL","name":"Value_Number"},
                 {"type":"SEQ","members":[
                     {"type":"FIELD","name":"0","content":{"type":"STRING","value":"x"}},
                     {"type":"FIELD","name":"1","content":{"type":"STRING","value":"y"}}
                 ]}
             ]},
             "comment": {"type":"PATTERN","value":"[#][a-z]+"},
+            "Value_Number": {"type":"SEQ","members":[
+                {"type":"STRING","value":"@"},
+                {"type":"FIELD","name":"value","content":{"type":"SYMBOL","name":"Word"}}
+            ]},
             "Word": {"type":"PATTERN","value":"[0-9]+"},
             "NativePair": {"type":"STRING","value":"solo"}
         }
@@ -115,7 +120,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -129,12 +134,14 @@ cc = "1"
             "anonymous_leaves",
             "nested_left_associative_conversions",
             "lexical_newtype",
+            "container_newtype",
             "transformed_reference",
             "native_source_file",
             "native_numeric_tuple",
             "native_named_extra",
             "native_regex_enum",
             "native_indistinguishable_arms",
+            "native_named_wrapper",
         ] {
             let line = format!("test tests::{case} ... ok");
             assert_eq!(

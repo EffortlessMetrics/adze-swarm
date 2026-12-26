@@ -54,7 +54,7 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Number {
                         value: {
-                            ::adze::__private::extract_c_field_try::<adze::WithLeaf<u32>, _>(
+                            ::adze::__private::extract_field_c_try::<adze::WithLeaf<u32>, _>(
                                 cursor,
                                 source,
                                 last_idx,

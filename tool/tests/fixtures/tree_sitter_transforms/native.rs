@@ -53,3 +53,15 @@ pub mod competing {
         Code(#[adze::leaf(pattern = r"[1-9]+", try_transform = |s| super::count(s))] u8),
     }
 }
+
+#[adze::grammar("independent")]
+pub mod explicit_wrapper {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Value {
+        Number {
+            #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| super::count(s))]
+            value: u8,
+        },
+    }
+}
