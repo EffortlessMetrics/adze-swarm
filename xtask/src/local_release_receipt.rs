@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::local_registry::{CapturedCommand, PublishedCrate};
 
 pub const SCHEMA_VERSION: &str = "3";
+/// Release recorded by native installs and required when reading their reports.
+pub(crate) const INSTALL_RUST_RELEASE: &str = "1.95.0";
 pub const RECEIPT_KIND: &str = "local-registry-package-first";
 pub const CLAIM_BOUNDARY: &str = "Local registry build and starter observations. package_first_qualified is derived from per-predicate evidence in qualification (source/tree, original and served archives, verified locked resolution, journaled install, compiler-to-installed image, installed starter journey), not declared. Immutable execution custody and cross-platform qualification remain open. No crates.io installation claim.";
 
@@ -19,7 +21,7 @@ pub struct SourceBinding<'a> {
     pub artifacts_dir: &'a Path,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct LocalReleaseReceipt {
     pub schema_version: String,
     pub kind: String,
@@ -40,7 +42,7 @@ pub struct LocalReleaseReceipt {
     pub commands: Vec<ReceiptCommand>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReceiptCrate {
     pub publish_order: usize,
     pub name: String,
@@ -48,7 +50,7 @@ pub struct ReceiptCrate {
     pub checksum: String,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReceiptCommand {
     pub name: String,
     pub argv: Vec<String>,
@@ -295,7 +297,7 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
     Ok(())
 }
 
-fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
+pub(crate) fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
     // Only the summary normalizes CRLF to LF. The journal keeps the raw bytes.
     let diagnostic = match (command.name.as_str(), command.exit_code) {
         ("starter-parse-invalid", 1) if command.stdout.is_empty() => {
