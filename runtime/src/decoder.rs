@@ -16,6 +16,7 @@ mod externals;
 mod fields;
 mod parse_table;
 mod productions;
+pub(crate) use productions::alias_row;
 mod symbols;
 
 #[cfg(test)]

@@ -330,7 +330,8 @@ class WorkflowWiring(unittest.TestCase):
         return rest if match is None else rest[: match.start() + 5]
 
     def _product_path_selection(
-        self, path: str, *, event: str = "merge_group", change: str = "modify", lane: str = ""
+        self, path: str, *, event: str = "merge_group", change: str = "modify",
+        lane: str = "", trees_only: bool = False,
     ) -> dict[str, str]:
         """Execute the workflow's actual detector over one real Git change."""
         import tempfile
@@ -363,9 +364,15 @@ class WorkflowWiring(unittest.TestCase):
             git("add", "-A")
             git("commit", "--quiet", "-m", f"{change} {path}")
             head = git("rev-parse", "HEAD")
+            detector_repo = repo
+            if trees_only:
+                fixture = runpy.run_path(str(ROOT / "scripts/fixtures/product-path-history.py"))
+                detector_repo = Path(directory) / "history"
+                types = fixture["copy_tree_history"](repo, detector_repo, env, base, head)
+                self.assertEqual({"commit", "tree"}, types)
             output = Path(directory) / "outputs"
             result = subprocess.run(
-                ["bash", "-euo", "pipefail", "-c", detector], cwd=repo,
+                ["bash", "-euo", "pipefail", "-c", detector], cwd=detector_repo,
                 env={**env, "EVENT_NAME": event, "PRODUCT_LANE": lane,
                      "MERGE_GROUP_BASE_SHA": base if event == "merge_group" else "unused-base",
                      "MERGE_GROUP_HEAD_SHA": head if event == "merge_group" else "unused-head",
@@ -376,6 +383,27 @@ class WorkflowWiring(unittest.TestCase):
             )
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+
+    def test_product_detector_checkout_keeps_history_and_filters_blobs(self) -> None:
+        block = self._job_block(".github/workflows/product-proof.yml", "detect-stable-product-paths")
+        checkout = block.split("      - uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+        self.assertRegex(checkout, r"(?m)^          fetch-depth: 0$")
+        self.assertRegex(checkout, r"(?m)^          filter: blob:none$")
+
+    def test_detector_needs_no_historical_blobs(self) -> None:
+        for event in ("merge_group", "pull_request"):
+            for path, change in (
+                ("docs/how-to/upgrade-a-parser.md", "rename"),
+                ("cli/tests/cli_test.rs", "delete"),
+                ("runtime/src/lib.rs", "modify"),
+                ("docs/unrelated.md", "modify"),
+            ):
+                with self.subTest(event=event, path=path, change=change):
+                    result = self._product_path_selection(
+                        path, event=event, change=change, trees_only=True,
+                    )
+                    ordinary = self._product_path_selection(path, event=event, change=change)
+                    self.assertEqual(ordinary, result)
 
     def test_shared_guard_and_regressions_select_stable_product_lane(self) -> None:
         paths = (

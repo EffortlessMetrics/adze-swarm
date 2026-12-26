@@ -16,6 +16,9 @@ use crate::document::SourceLineIndex;
 #[doc(hidden)]
 pub use crate::document::typed_conversion::selected_vector;
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
+pub use crate::pure_parser::dense::dense_action_header_v1;
+#[cfg(feature = "pure-rust")]
 use core::ffi::{CStr, c_char};
 
 #[cfg(feature = "pure-rust")]
@@ -584,10 +587,45 @@ pub fn parse_document_with_descriptor_v2_and_identity(
 }
 
 #[cfg(feature = "pure-rust")]
+struct DocumentStart {
+    id: adze_ir::SymbolId,
+    error_id: adze_ir::SymbolId,
+}
+
+// ParseNode.symbol is the document builder's private discriminator.
+// Keep zero for errors. ParseNode.symbol_id carries the public identity,
+// where a valid terminal or start rule can have ID zero. Tag that node
+// with the public EOF ID. Recovery nodes keep tag zero and use the public
+// EOF ID for metadata so they cannot impersonate the terminal or start.
+#[cfg(feature = "pure-rust")]
+fn document_tag(id: adze_ir::SymbolId, error_id: adze_ir::SymbolId) -> adze_ir::SymbolId {
+    if id.0 == 0 { error_id } else { id }
+}
+
+#[cfg(feature = "pure-rust")]
+fn document_node_ids(
+    language: &crate::pure_parser::TSLanguage,
+    column: u16,
+    is_error: bool,
+) -> (adze_ir::SymbolId, adze_ir::SymbolId) {
+    if is_error {
+        return (
+            adze_ir::SymbolId(0),
+            public_symbol_id_for_index(language, 0),
+        );
+    }
+    let id = public_symbol_id_for_index(language, column);
+    (
+        document_tag(id, public_symbol_id_for_index(language, 0)),
+        id,
+    )
+}
+
+#[cfg(feature = "pure-rust")]
 fn document_start_symbol(
     language: &'static crate::pure_parser::TSLanguage,
     table: &adze_glr_core::ParseTable,
-) -> adze_ir::SymbolId {
+) -> DocumentStart {
     // Checked producers supply both roles. Bare ABI documents historically
     // use source_file when present, even when the parser accepts its child.
     let root = table.grammar.document_start_symbol.unwrap_or_else(|| {
@@ -601,7 +639,10 @@ fn document_start_symbol(
             })
             .map_or(table.start_symbol, |meta| meta.symbol_id)
     });
-    public_table_symbol_id(language, table, root)
+    DocumentStart {
+        id: public_table_symbol_id(language, table, root),
+        error_id: public_symbol_id_for_index(language, 0),
+    }
 }
 
 /// Resolve an ID belonging to either a decoded or an execution-aligned table.
@@ -2335,6 +2376,7 @@ fn convert_subtree_to_pure(
             is_missing,
             is_named,
             field_id: None,
+            display_alias: None,
             language: Some(language as *const _),
         };
         if let Some((parent, siblings)) = frames.last_mut() {
@@ -2415,13 +2457,10 @@ fn convert_subtree_to_document_node(
                 }
             }
         }
-        let symbol_id = if node.node.is_error {
-            adze_ir::SymbolId(0)
-        } else {
-            public_symbol_id_for_index(language, node.node.symbol_id.0)
-        };
+        let (symbol, symbol_id) =
+            document_node_ids(language, node.node.symbol_id.0, node.node.is_error);
         let mut converted = crate::parser_v4::ParseNode {
-            symbol: symbol_id,
+            symbol,
             symbol_id,
             start_byte: node.node.byte_range.start,
             end_byte: node.node.byte_range.end,
@@ -2535,6 +2574,7 @@ fn convert_parse_node_v4_to_pure(
             is_missing: false,
             is_named,
             field_id: node.field_name.as_deref().and_then(resolve_field_id),
+            display_alias: None,
             language: Some(lang as *const _),
         }
     };
@@ -2592,20 +2632,20 @@ fn parsed_node_with_document_children(
     // Preserve error/missing facts (#875): encode them as symbol-0 nodes,
     // the document layer's error-node identity, instead of keeping only
     // the recognised grammar symbol and dropping the flag.
-    let symbol_id = if node.is_error || node.is_missing {
-        adze_ir::SymbolId(0)
-    } else {
-        public_symbol_id_for_index(lang, node.symbol)
-    };
+    let (symbol, symbol_id) =
+        document_node_ids(lang, node.symbol, node.is_error || node.is_missing);
     crate::parser_v4::ParseNode {
-        symbol: symbol_id,
+        symbol,
         symbol_id,
         start_byte: node.start_byte,
         end_byte: node.end_byte,
         field_name: node
             .field_id
             .and_then(|field_id| field_name_by_id(lang, field_id)),
-        alias_symbol_id: None,
+        alias_symbol_id: node
+            .display_alias
+            .filter(|_| !node.is_error && !node.is_missing)
+            .map(|alias| public_symbol_id_for_index(lang, alias.get())),
         children,
     }
 }
@@ -2651,16 +2691,16 @@ fn document_diagnostics_for_parse_errors(
 #[cfg(feature = "pure-rust")]
 fn wrap_root_in_start_symbol(
     root: crate::parser_v4::ParseNode,
-    start_symbol: adze_ir::SymbolId,
+    start: DocumentStart,
     source_len: usize,
 ) -> crate::parser_v4::ParseNode {
-    if root.symbol == start_symbol {
+    if root.symbol_id == start.id && root.symbol.0 != 0 {
         return root;
     }
 
     crate::parser_v4::ParseNode {
-        symbol: start_symbol,
-        symbol_id: start_symbol,
+        symbol: document_tag(start.id, start.error_id),
+        symbol_id: start.id,
         start_byte: 0,
         end_byte: source_len,
         field_name: None,
@@ -2672,7 +2712,7 @@ fn wrap_root_in_start_symbol(
 #[cfg(feature = "pure-rust")]
 fn synthetic_document_root_for_errors(
     input: &str,
-    start_symbol: adze_ir::SymbolId,
+    start: DocumentStart,
     diagnostics: &[crate::document::ParseDiagnostic],
 ) -> crate::parser_v4::ParseNode {
     let error_span = diagnostics
@@ -2681,7 +2721,7 @@ fn synthetic_document_root_for_errors(
         .unwrap_or(input.len()..input.len());
     let error_node = crate::parser_v4::ParseNode {
         symbol: adze_ir::SymbolId(0),
-        symbol_id: adze_ir::SymbolId(0),
+        symbol_id: start.error_id,
         start_byte: error_span.start,
         end_byte: error_span.end,
         field_name: None,
@@ -2690,8 +2730,8 @@ fn synthetic_document_root_for_errors(
     };
 
     crate::parser_v4::ParseNode {
-        symbol: start_symbol,
-        symbol_id: start_symbol,
+        symbol: document_tag(start.id, start.error_id),
+        symbol_id: start.id,
         start_byte: 0,
         end_byte: input.len(),
         field_name: None,
@@ -3098,6 +3138,7 @@ mod tests {
             is_missing: false,
             is_named: true,
             field_id,
+            display_alias: None,
             language: None,
         }
     }
@@ -3537,7 +3578,14 @@ mod tests {
 
         let grammar = adze_ir::Grammar::new("legacy_eof_name".to_string());
         let table = adze_glr_core::ParseTable::default();
-        let root = synthetic_document_root_for_errors(source, adze_ir::SymbolId(2), &diagnostics);
+        let root = synthetic_document_root_for_errors(
+            source,
+            DocumentStart {
+                id: adze_ir::SymbolId(2),
+                error_id: adze_ir::SymbolId(0),
+            },
+            &diagnostics,
+        );
         let document = crate::document::AdzeDocument::from_parse_result_with_diagnostics(
             source,
             root,

@@ -374,9 +374,16 @@ fn build_crate_grammars(
         })
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("checking grammars in {}", root_file.display()))?;
-    declarations
+    // Some refusals depend on the final automaton or the emitted module.
+    // Finish generating every parser before writing any member of the crate.
+    let generated = declarations
         .into_iter()
-        .map(build_pipeline::BuildPipeline::run)
+        .map(build_pipeline::BuildPipeline::generate)
+        .collect::<Result<Vec<_>>>()
+        .with_context(|| format!("generating grammars in {}", root_file.display()))?;
+    generated
+        .into_iter()
+        .map(build_pipeline::GeneratedParser::write)
         .collect()
 }
 

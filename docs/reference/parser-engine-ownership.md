@@ -139,6 +139,94 @@ projections disagree and syntax cannot distinguish them, it returns a
 missing reduction identity error. The older infallible adapter for
 hand-built subtrees leaves an unresolved alias absent.
 
+### Native action tables and metadata
+
+Each generated reduction selects a syntax rule. Two rules can share a
+production slot even when their left sides and widths differ. The parser
+reads the left side and width from `TS_RULES[rule_id]`, then follows
+`PRODUCTION_ID_MAP[rule_id]` to the field and alias rows. The displayed
+alias is independent of the child's grammar symbol. The same position
+can have both a field and an alias.
+
+An uncompressed Rust module can store a prefix of single-action states
+in a rectangular table. A terminal cell indexes a versioned action array.
+Index zero means no action. Its reserved record describes the layout and
+the last usable index. Reductions carry zero-based rule IDs. A nonterminal
+cell contains the destination state directly.
+
+From the first conflict or fork onward, every state uses pairs of columns
+and values. Modules built with compression use this format throughout.
+Repeated columns retain competing actions. The automaton orders shifts
+before reductions. Deterministic LR follows the first action, while
+streaming GLR can reduce a prefix or an empty list before shifting the
+same lookahead. A list starter elsewhere in the grammar cannot decide
+that conflict. Its public symbol ID can also differ from its column.
+
+Reduction values carry a tagged one-based rule number.
+An explicit zero shift for a declared extra in state
+zero keeps that initial loop distinct from an absent pair. The generator
+checks an independently supplied compressed stream against the automaton.
+It rejects stale rule ordering, missing or duplicate column owners,
+incomplete ACTION and GOTO rows, displaced EOF columns, stale scanner
+slots, conflicting uses of a shared field slot and alias vectors whose
+length differs from the normalized rule width before writing parser
+output. Raw LR diagnostics include expected terminal columns, including
+external terminals. They omit automatically skipped extras and GOTO
+columns in both layouts. Shared alias rows can have wide padding.
+The decoder can discard padding beyond each rule's arity when expanding
+those rows.
+
+A single-token nonterminal extra makes its leaves eligible in each lexer
+mode. Its synthetic self-loop does not replace the GOTO for that column.
+Use one token pattern per alternative. A multi-token sequence is refused
+because skipping each part separately would also accept incomplete input.
+An external extra retains the terminal flag, extra flag and self-loops,
+including the one in state zero. The tool registers wrapped external leaves
+before constructing the automaton. Callers supplying their own automaton
+must declare those leaves as extras so that shifts and scanner slots agree.
+Native lex modes have a 16-bit scanner mask. More than 16 external tokens
+are refused before the tool constructs the automaton.
+Use distinct terminals for skipped input and required syntax. The native
+builder refuses to emit a parser when an extra also shifts to a new state.
+Each required external shift must enable its scanner slot in the masks and
+lex modes. The downstream test uses a stateless LR scanner with both a
+required token and a skipped token, alongside a controlled lexer for a
+separate external terminal.
+Scanner state across calls and divergent GLR branches remains Experimental
+under #931.
+
+Run `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`
+for the downstream build. It compares generated dense, mixed and compressed
+modules, including reordered alternatives, sparse IDs, extras and both sides
+of a conflict. A separate grammar checks the field and alias on a third
+child before and after grammar serialization and repeated normalization.
+Raw untagged action records retain their compatibility reader.
+When it needs a left-side and width lookup, the match must be unique.
+
+The generated streaming parser requires the original state-to-lexer-mode
+mapping. External masks alone cannot identify a mode. The same language
+can number two modes in either order. Both orderings must parse with their
+own mapping and refuse a missing mapping before calling the lexer.
+
+The Python streaming example illustrates why retained syntax matters.
+For `def foo(\n` the parser reports `Failed` at byte 9. Finishing an inline
+function needs at least four more tokens, for example `):x\n`, beyond the
+three insertions allowed at one position. A synthetic identifier at EOF
+does not represent the function. With the closing `)` present, recovery
+retains the original `def`, name and parameters, and links three missing
+nodes at byte 10. Adding `:`, then `x`, then a newline takes the missing
+count from three to zero. Only the complete input yields a typed function.
+
+#### Rule and metadata consumers
+
+| Boundary | Identity check |
+| --- | --- |
+| IR and builder | [Normalization](../explanations/symbol-normalization.md#positional-fields-and-aliases) and wrapper desugaring rebuild the derived rule map. Shared metadata never implies shared syntax. |
+| Automaton and writer | The reduction uses the dense rule index. Native generation compares the rule array, the automaton's grammar snapshot when supplied, and both derived maps before encoding actions. |
+| Generated identity and LR | The checked entry requires a complete map. LR reads the syntax row first. Only a legacy language without a rule array uses the production-indexed left side and width. |
+| Decoder and streaming | The decoder rebuilds grammar rules in order, reads field and alias rows by slot, and keeps reductions indexed by syntax rule. The streaming projection follows the driver's rule on each reduction. The rule width alone cannot reconstruct arbitrary RHS symbols. |
+| Synthetic language adapters | A lex-function-free GLR caller without a declared or table start still has a legacy slot-zero start heuristic. It does not choose a generated reduction. #897 owns the remaining adapter. |
+
 ## Entry-point inventory
 
 | Entry point | Owner/status | Notes |

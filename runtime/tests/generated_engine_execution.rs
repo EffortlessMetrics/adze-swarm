@@ -520,41 +520,99 @@ fn test_external_masks_cannot_authorize_guessed_generated_modes() {
     assert!(routable(py::language(), &original));
     let valid = exactly(&CONFLICTED, || py::parse_document(source)).unwrap();
     assert_eq!(valid.outcome(), ParseOutcome::Complete);
-    let mut raw = *py::language();
-    raw.lex_modes = std::ptr::null();
-    let language = Box::leak(Box::new(raw));
+    // With complete action rows, reconstruction can now produce the
+    // very same numbers. These are still private names of lexer arms.
+    // Exchange two names in *both* a working scanner and its mode table
+    // to force the discrepancy independently of incidental numbering.
+    use adze::pure_parser::{TSLanguage, TSLexState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn swap(id: u16) -> u16 {
+        match id {
+            0 => 1,
+            1 => 0,
+            _ => id,
+        }
+    }
+    unsafe extern "C" fn renamed(lexer: *mut std::ffi::c_void, mut mode: TSLexState) -> bool {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        mode.lex_state = swap(mode.lex_state);
+        // SAFETY: forward the original callback argument and undo the
+        // bijection before indexing the real generated lexer.
+        py::language()
+            .lex_fn
+            .is_some_and(|lex| unsafe { lex(lexer, mode) })
+    }
+    let modes: Vec<_> = original
+        .lex_modes
+        .iter()
+        .map(|mode| TSLexState {
+            lex_state: swap(mode.lex_state),
+            external_lex_state: mode.external_lex_state,
+        })
+        .collect();
+    assert_eq!(modes.len(), py::language().state_count as usize);
+    let alternate: &'static TSLanguage = Box::leak(Box::new(TSLanguage {
+        lex_modes: modes.leak().as_ptr(),
+        lex_fn: Some(renamed),
+        ..*py::language()
+    }));
     let mut identity = py::START_IDENTITY;
-    identity.language = language;
-    let table = identity.decode_for(language).unwrap();
-    let prepared = prepare_streaming_parse_table(language, table.clone());
-    assert!(
-        prepared
-            .lex_modes
-            .iter()
-            .any(|mode| mode.external_lex_state != 0)
-    );
-    assert!(
-        prepared
-            .lex_modes
-            .iter()
-            .zip(&original.lex_modes)
-            .any(|(a, b)| a.lex_state != b.lex_state)
-    );
-    assert!(!routable(language, &table));
-    let events = [Event::Selected(EngineDispatch::UnsupportedConflictedTable)];
-    let typed = exactly(&events, || {
-        parse_with_identity::<Hint<false>>(source, language, Some(&identity))
-    });
-    let document = exactly(&events, || {
-        parse_document_with_identity(source, language, Some(&identity), "python")
-    });
-    for errors in [typed.unwrap_err(), document.unwrap_err()] {
-        assert_eq!(errors.len(), 1);
-        assert!(matches!(
-            errors[0].reason,
-            ParseErrorReason::UnsupportedConflictedTable
-        ));
-        assert_eq!(errors[0].byte_span(), 0..0);
+    identity.language = alternate;
+    let alternate_table = identity.decode_for(alternate).unwrap();
+    assert!(routable(alternate, &alternate_table));
+    let clean = exactly(&CONFLICTED, || {
+        parse_document_with_identity(source, alternate, Some(&identity), "python")
+    })
+    .unwrap();
+    assert_eq!(clean.outcome(), ParseOutcome::Complete);
+    assert_eq!(clean.tree().root().byte_range(), 0..source.len());
+    assert!(CALLS.swap(0, Ordering::SeqCst) > 0);
+
+    for (complete, expected, changed) in [
+        (py::language(), &original.lex_modes, false),
+        (alternate, &alternate_table.lex_modes, true),
+    ] {
+        let language: &'static TSLanguage = Box::leak(Box::new(TSLanguage {
+            lex_modes: std::ptr::null(),
+            ..*complete
+        }));
+        identity.language = language;
+        let table = identity.decode_for(language).unwrap();
+        let prepared = prepare_streaming_parse_table(language, table.clone());
+        assert_eq!(prepared.lex_modes.len(), expected.len());
+        assert!(
+            prepared
+                .lex_modes
+                .iter()
+                .any(|mode| mode.external_lex_state != 0)
+        );
+        if changed {
+            assert!(
+                prepared
+                    .lex_modes
+                    .iter()
+                    .zip(expected)
+                    .any(|(a, b)| a.lex_state != b.lex_state)
+            );
+        }
+        assert!(!routable(language, &table));
+        let events = [Event::Selected(EngineDispatch::UnsupportedConflictedTable)];
+        let typed = exactly(&events, || {
+            parse_with_identity::<Hint<false>>(source, language, Some(&identity))
+        });
+        let document = exactly(&events, || {
+            parse_document_with_identity(source, language, Some(&identity), "python")
+        });
+        for errors in [typed.unwrap_err(), document.unwrap_err()] {
+            assert_eq!(errors.len(), 1);
+            assert!(matches!(
+                errors[0].reason,
+                ParseErrorReason::UnsupportedConflictedTable
+            ));
+            assert_eq!(errors[0].byte_span(), 0..0);
+        }
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
     }
 }
 

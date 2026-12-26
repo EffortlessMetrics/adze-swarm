@@ -24,11 +24,11 @@ owned_seams = [
     "macro/src/snapshots/adze_macro__tests__struct_with_skip_field__pure_rust.snap",
     "runtime/src/__private/extraction.rs",
     "runtime/src/__private/fields.rs",
-    "runtime/tests/generated_streaming_modes.rs",
     "runtime/tests/glr_streaming_lex_modes.rs",
     "runtime/tests/test_e2e_ambiguous_grammar_glr.rs",
 ]
 shared_seams = [
+    "runtime/tests/generated_streaming_modes.rs",
     ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
     "docs/reference/generated-field-schema-transport.md",
     "docs/reference/parser-engine-ownership.md",

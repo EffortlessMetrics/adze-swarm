@@ -104,6 +104,24 @@ Adze dependency paths still resolve. Copy `Cargo.toml`, `Cargo.lock`,
 `build.rs`, `src/`, `fixtures/` and `tests/contract.rs` there, preserving the
 directory layout. Work in the copy and keep its `target/` directory throughout.
 
+Leave `tests/diagnostics.rs` and `tests/edit_debug.rs` behind. They test the
+original grammar and use `backoff` and `delay` as examples of unknown
+settings, so they fail once your grammar accepts those words.
+
+To work outside the checkout, copy the same files anywhere and change the two
+relative paths in the copied `Cargo.toml` to point at the checkout. A copy
+with the original `../../` paths stops with `failed to load manifest for
+dependency 'adze'`. The lockfile still matches, so keep `--locked`. The copy
+does not inherit the checkout's toolchain file. Use Rust 1.95.0 or newer there.
+
+```toml
+[dependencies]
+adze = { path = "/path/to/adze-swarm/runtime", default-features = false }
+
+[build-dependencies]
+adze-tool = { path = "/path/to/adze-swarm/tool" }
+```
+
 1. **Check the baseline.** Append the following test to `tests/contract.rs`
    and run `cargo test --locked --test contract`. All ten tests should pass.
    The new test checks that the parser rejects the first byte of `backoff`.
