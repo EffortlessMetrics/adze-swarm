@@ -363,7 +363,10 @@ pub fn run(root: &Path, output: Option<PathBuf>, check: bool) -> Result<()> {
             &text,
         )?;
     } else {
-        fs::write(&path, text)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
     println!(
         "{} {} packages, {} library profiles in {}",

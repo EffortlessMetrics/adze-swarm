@@ -219,6 +219,24 @@ fn isolated_compiler_mutations() -> Result<()> {
         }
     }
     assert!(missed.is_empty(), "missing compiler attributes {missed:?}");
+    let mut invisible = Vec::new();
+    for name in ["id", "impls", "implementations"] {
+        let named = SAMPLE.replace("Output", name);
+        let modified = named.replace(&format!("type {name} = u8"), &format!("type {name} = u16"));
+        if run(&base, &named)? == run(&base, &modified)? {
+            invisible.push(name);
+        }
+    }
+    let methods = "impl Handle { pub fn ping(&self) {} }";
+    let public = run(&base, &format!("{SAMPLE}\n{methods}"))?;
+    let hidden = run(&base, &format!("{SAMPLE}\n#[doc(hidden)] {methods}"))?;
+    if public == hidden {
+        invisible.push("hidden impl");
+    }
+    assert!(
+        invisible.is_empty(),
+        "missing API differences {invisible:?}"
+    );
     for (before, after) in [
         ("fn private_detail", "pub fn private_detail"),
         ("pub use first::Note as Alias;", ""),

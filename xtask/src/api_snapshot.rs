@@ -427,13 +427,17 @@ impl Surface<'_> {
         if let Some(scope) = scope {
             // Distinguish methods on specialized receivers and changes to
             // the bounds required by their enclosing impl.
+            let body = &scope["inner"]["impl"];
             signature["impl"] = canonicalize(
                 &serde_json::json!({
-                    "for":scope["for"], "generics":scope["generics"]
+                    "for":body["for"], "generics":body["generics"]
                 }),
                 self.index,
                 self.paths,
             )?;
+            if !visibility_tag(self.release, scope).is_empty() {
+                signature["impl"]["doc_hidden"] = Value::Bool(true);
+            }
         }
         let hidden = visibility_tag(self.release, &self.index[id]);
         let attrs = contract_attributes(self.release, &self.index[id]);
@@ -457,13 +461,15 @@ impl Surface<'_> {
         }
         if let Some(impls) = data.get("impls") {
             for id in impls.as_array().context("invalid rustdoc impl list")? {
-                let body = self
+                let implementation = self
                     .index
                     .get(&item_id(id)?)
-                    .and_then(|v| v.pointer("/inner/impl"))
                     .with_context(|| format!("missing rustdoc impl {id} for {path}"))?;
+                let body = implementation
+                    .pointer("/inner/impl")
+                    .with_context(|| format!("invalid rustdoc impl {id} for {path}"))?;
                 if body["trait"].is_null() && body["is_synthetic"] != true {
-                    self.members(path, &body["items"], "impl", Some(body))?;
+                    self.members(path, &body["items"], "impl", Some(implementation))?;
                 } else if self.release {
                     self.trait_impl(path, id)?;
                 }
@@ -515,17 +521,24 @@ impl Surface<'_> {
                 let name = member["name"]
                     .as_str()
                     .context("unnamed associated binding")?;
-                bindings.insert(name, &member["inner"]);
+                // These are user-defined Rust names, including valid names
+                // such as "id" that are metadata keys in the rustdoc schema.
+                // Normalize only the compiler's value, never the name map.
+                bindings.insert(
+                    name,
+                    canonicalize(&member["inner"], self.index, self.paths)?,
+                );
             }
         }
-        let signature = canonicalize(
+        let mut signature = canonicalize(
             &serde_json::json!({
                 "trait":body["trait"],"for":body["for"],"generics":body["generics"],
-                "negative":body["is_negative"],"unsafe":body["is_unsafe"],"bindings":bindings
+                "negative":body["is_negative"],"unsafe":body["is_unsafe"]
             }),
             self.index,
             self.paths,
         )?;
+        signature["bindings"] = serde_json::to_value(bindings)?;
         let hidden = visibility_tag(self.release, item);
         let attrs = contract_attributes(self.release, item);
         self.lines
