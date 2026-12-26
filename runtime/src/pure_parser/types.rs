@@ -22,6 +22,7 @@ pub(super) struct StackEntry {
 #[derive(Debug)]
 pub(super) struct Lexer {
     pub(super) input: Vec<u8>,
+    pub(super) context: crate::lex::native_callback::LexContext,
     #[allow(dead_code)]
     pub(super) position: usize,
     #[allow(dead_code)]

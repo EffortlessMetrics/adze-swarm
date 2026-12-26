@@ -180,6 +180,182 @@ fn test_inverted_hint_cannot_override_decoded_table() {
 }
 
 #[test]
+fn test_lr_generated_lexer_success_requires_a_valid_terminal_range() {
+    use adze::lex::TsLexer;
+    use adze::pure_parser::{Parser, TSLexState};
+    use core::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Debug)]
+    struct Counted;
+    impl Extract<Self> for Counted {
+        type LeafFn = ();
+        fn extract(_: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Counted
+        }
+    }
+
+    unsafe extern "C" fn ignore_later_marks(_: *mut TsLexer) {}
+    unsafe extern "C" fn controlled(ptr: *mut c_void, mode: TSLexState) -> bool {
+        let language = arithmetic::language();
+        // SAFETY: the parser supplies the live lexer until the callback returns.
+        unsafe {
+            let lex = ptr.cast::<TsLexer>();
+            let byte = ((*lex).lookahead)(lex) as u8;
+            if matches!(byte, b'4' | b'9') {
+                if byte == b'4' {
+                    ((*lex).mark_end)(lex);
+                }
+                // The ordinary number lexer now reads ahead beyond an
+                // explicit empty mark (4), or without any mark at all (9).
+                (*lex).mark_end = ignore_later_marks;
+            }
+            match byte {
+                // A complete multi-byte token maps to the plus column
+                // where the parser expects a number.
+                0xe2 => {
+                    while ((*lex).lookahead)(lex) == 0xe2 {
+                        for _ in 0..3 {
+                            ((*lex).advance)(lex, false);
+                        }
+                    }
+                    ((*lex).mark_end)(lex);
+                    (*lex).result_symbol = 1;
+                    true
+                }
+                b'2' | b'3' | b'5' | b'6' | b'7' | 0xce | 0xf0 => {
+                    if byte != b'7' {
+                        ((*lex).advance)(lex, false);
+                    }
+                    (*lex).result_symbol = match byte {
+                        b'2' => u16::MAX - 1,
+                        b'3' => u16::MAX,
+                        b'5' => (language.token_count + language.external_token_count) as u16,
+                        b'6' => language.eof_symbol,
+                        // The typed arithmetic fixture's number column.
+                        0xce | 0xf0 => 2,
+                        _ => 1,
+                    };
+                    true
+                }
+                _ => language.lex_fn.is_some_and(|scan| scan(ptr, mode)),
+            }
+        }
+    }
+    let mut language = *arithmetic::language();
+    language.lex_fn = Some(controlled);
+    let language = Box::leak(Box::new(language));
+    let mut identity = arithmetic::START_IDENTITY;
+    identity.language = language;
+    let typed = |source| {
+        exactly(&LR, || {
+            parse_with_identity::<Counted>(source, language, Some(&identity))
+        })
+    };
+    let document = |source| {
+        exactly(&LR, || {
+            parse_document_with_identity(source, language, Some(&identity), "controlled")
+        })
+    };
+    let mut parser = Parser::new();
+    parser.set_language(language).unwrap();
+    for (source, at, detail) in [
+        ("4", 0, "zero-width"),
+        ("1+\t\r\n4", 5, "zero-width"),
+        ("1+2", 2, "symbol"),
+        ("1+3", 2, "symbol"),
+        ("1+5", 2, "symbol"),
+        ("1+6", 2, "EOF"),
+        ("1+7", 2, "zero-width"),
+        ("1+λ", 2, "range"),
+        ("1+🦀", 2, "range"),
+    ] {
+        CALLS.store(0, Ordering::SeqCst);
+        let direct = typed(source);
+        let doc = document(source);
+        assert!(
+            direct.is_err() && doc.is_err() && CALLS.load(Ordering::SeqCst) == 0,
+            "{source:?} typed={direct:?} document={:?} conversions={}",
+            doc.as_ref().map(|view| view.outcome()),
+            CALLS.load(Ordering::SeqCst)
+        );
+        let Err(diagnostics) = doc else {
+            unreachable!()
+        };
+        for errors in [direct.unwrap_err(), diagnostics] {
+            let [error] = errors.as_slice() else {
+                panic!("one hard error required")
+            };
+            assert!(matches!(
+                error.reason,
+                ParseErrorReason::InvalidLexerResult(_)
+            ));
+            assert_eq!(error.byte_span(), at..at);
+            assert!(error.expected.is_empty());
+            assert!(error.to_string().contains(detail), "{source:?} {error}");
+        }
+        let failure = parser.parse_string(source);
+        assert!(failure.root.is_none());
+        assert_eq!(failure.errors.len(), 1);
+        assert_eq!(failure.errors[0].position, at);
+        assert!(parser.parse_string("1+9").errors.is_empty());
+        typed("1+9").unwrap();
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(document("1+9").unwrap().outcome(), ParseOutcome::Complete);
+    }
+    // Byte callers can intentionally accept non-UTF-8 data.
+    let binary = parser.parse_bytes(&[0xce]);
+    assert!(binary.errors.is_empty(), "{:?}", binary.errors);
+    assert_eq!(binary.root.unwrap().end_byte(), 1);
+    let failed = parser.parse_bytes(b"4");
+    assert!(failed.root.is_none() && failed.errors.len() == 1);
+    assert!(parser.parse_bytes(b"9").errors.is_empty());
+
+    CALLS.store(0, Ordering::SeqCst);
+    let Err(issues) = document("1+@4") else {
+        panic!("cannot recover past an invalid callback")
+    };
+    for errors in [issues, typed("1+@4").unwrap_err()] {
+        let [syntax, callback] = errors.as_slice() else {
+            panic!("{errors:?}")
+        };
+        assert!(matches!(
+            syntax.reason,
+            ParseErrorReason::UnexpectedToken(_)
+        ));
+        assert_eq!(syntax.byte_span(), 2..3);
+        assert!(matches!(
+            callback.reason,
+            ParseErrorReason::InvalidLexerResult(_)
+        ));
+        assert_eq!(callback.byte_span(), 3..3);
+    }
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    // An ordinary syntax error cannot restart lexing inside a token.
+    for (unexpected, end) in [("∑1", 3), ("∑∑1", 6)] {
+        let raw = parser.parse_string(unexpected);
+        assert_eq!(raw.errors.len(), 1, "{:?}", raw.errors);
+        let errors = typed(unexpected).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 0..end);
+        let view = document(unexpected).unwrap();
+        assert_eq!(view.diagnostics().len(), 1);
+        assert_eq!(view.diagnostics()[0].byte_span(), 0..end);
+    }
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    // True no-match still yields source diagnostics.
+    for source in ["1+@", "1+\0"] {
+        CALLS.store(0, Ordering::SeqCst);
+        let errors = typed(source).unwrap_err();
+        assert_eq!(errors[0].byte_span(), 2..3);
+        assert_ne!(document(source).unwrap().outcome(), ParseOutcome::Complete);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
 fn test_rejected_identity_cannot_start_a_parser_or_extract() {
     let language = counted::language();
     for (identity, reason) in [

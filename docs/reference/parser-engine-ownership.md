@@ -60,10 +60,19 @@ ends the attempt. A diagnostic must never require a second parser.
 | Situation | Typed result | Document result |
 | --- | --- | --- |
 | Wrong or missing generated identity | `InvalidLanguageIdentity` at `0..0` | Same hard error before dispatch |
+| Invalid success from the generated LR lexer | `InvalidLexerResult` at the callback's byte position | Same hard error after any earlier syntax diagnostics |
 | Conflicting generated table without compatible streaming configuration | `UnsupportedConflictedTable` at `0..0` | Same hard error before any engine reads input |
 | Streaming driver invariant failure or invalid token range | `GlrRuntimeFailure` at a bounded input checkpoint | Same hard error before document construction |
 | GLR active stack limit | `GlrStackLimit { limit }` at the refused stack's byte cursor | `Failed`, one zero-width diagnostic, no found token or expected tokens. Both retained extraction paths report the same reason. |
 | Generated typed depth exceeded after a complete parse | `RecursionLimit` | `Complete` syntax stays available. The typed projection refuses at the same depth. |
+
+An internal lexer may report no match on malformed source. A callback
+that reports success must return a terminal other than EOF, advance
+the input and end on a character boundary. An explicit mark at the
+start is an empty token even if the lexer read ahead. When there was
+no mark, the consumed bytes define the end. Check the lexer and symbol
+columns from the same generated build if the runtime refuses a callback.
+Low-level byte parsing accepts binary input without checking UTF-8.
 
 For a configuration error, check that the language and mode table came
 from the same build. A capacity refusal can occur on valid input. In the
