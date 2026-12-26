@@ -563,7 +563,8 @@ fn matrix_names_every_test_and_every_gap() {
 
     // The #870 families, listed here and not derived from `MATRIX`, so that
     // deleting a row fails. `true` marks a family with a known gap: it must
-    // keep an unsupported cell, or gain a test in this file that replaces it.
+    // keep its unsupported cell. A test that closes the gap is recorded by
+    // changing this list in the same change, not by an existing test.
     let required = [
         ("deterministic arithmetic with precedence", false),
         ("optional, repeated and delimited fields", false),
@@ -587,15 +588,8 @@ fn matrix_names_every_test_and_every_gap() {
             .iter()
             .any(|cell| matches!(cell, Cell::Unsupported(..)));
         let test = cells.iter().any(|cell| matches!(cell, Cell::Test(_)));
-        assert!(
-            if has_gap { gap || test } else { test },
-            "{family}: needs {}a test in this file",
-            if has_gap {
-                "its unsupported cell or "
-            } else {
-                ""
-            }
-        );
+        assert_eq!(gap, has_gap, "{family}: unsupported cell");
+        assert!(gap || test, "{family}: needs a test in this file");
     }
 }
 
