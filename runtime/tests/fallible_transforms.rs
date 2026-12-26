@@ -116,6 +116,75 @@ fn checked_leaf_trivia_may_shorten_but_never_extend_a_token() {
 }
 
 #[test]
+fn checked_leaf_requires_a_complete_ordered_trivia_suffix() {
+    use adze::{Extract, WithLeaf, WithTryLeaf, pure_parser::ParsedNode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let observed = |s: &str| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        s.len()
+    };
+    let extra = |start, end| {
+        ParsedNode::builder(2, vec![], start, end)
+            .is_extra(true)
+            .build()
+    };
+    for (bytes, extras) in [
+        (b"xa\xff".as_slice(), vec![extra(2, 4)]),
+        (b"xa\xff".as_slice(), vec![extra(2, 1)]),
+        (b"xa \xff".as_slice(), vec![extra(2, 3)]),
+        (b"xa \xff ".as_slice(), vec![extra(2, 3), extra(4, 5)]),
+        (b"xa  ".as_slice(), vec![extra(2, 3), extra(3, 5)]),
+        (b"xa  ".as_slice(), vec![extra(2, 4), extra(3, 4)]),
+        (b"xa  ".as_slice(), vec![extra(3, 4), extra(2, 3)]),
+        (
+            b"xa  ".as_slice(),
+            vec![extra(2, 4), ParsedNode::builder(3, vec![], 3, 4).build()],
+        ),
+        (
+            b"xa  ".as_slice(),
+            vec![ParsedNode::builder(3, vec![], 1, 3).build(), extra(2, 4)],
+        ),
+    ] {
+        let node = ParsedNode::builder(1, extras, 1, bytes.len()).build();
+        let ordinary = WithLeaf::<usize>::try_extract(Some(&node), bytes, 0, Some(&observed));
+        let fallible = WithTryLeaf::<usize>::try_extract(
+            Some(&node),
+            bytes,
+            0,
+            Some(&|s| {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+                Ok(s.len())
+            }),
+        );
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+        for error in [
+            ordinary.unwrap_err(),
+            fallible.unwrap_err(),
+            String::try_extract(Some(&node), bytes, 0, None).unwrap_err(),
+        ] {
+            assert_eq!(error.byte_span(), 1..bytes.len());
+            assert!(matches!(
+                error.reason,
+                ParseErrorReason::ConversionFailed(_)
+            ));
+        }
+    }
+    let node = ParsedNode::builder(1, vec![extra(3, 4), extra(4, 6)], 1, 6).build();
+    assert_eq!(
+        String::try_extract(Some(&node), "xλ \r\n".as_bytes(), 0, None).unwrap(),
+        "λ"
+    );
+    assert_eq!(
+        WithLeaf::<usize>::try_extract(Some(&node), "xλ \r\n".as_bytes(), 0, Some(&observed))
+            .unwrap(),
+        2
+    );
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn checked_leaf_generated_ordinary_transform_uses_the_actual_node_range() {
     use adze::{Extract, pure_parser::ParsedNode};
     use adze_example::typed_ast_contract::string_atom::{self, Atom};

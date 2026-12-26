@@ -135,6 +135,12 @@ an absent node still supplies empty text. Use `Option<T>` to represent an
 optional child. A `transform` closure remains responsible for its own
 behavior. Use `try_transform` when conversion itself can fail.
 
+For raw pure-Rust nodes, trailing extras must cover a continuous suffix of
+the token, in order and without overlaps. A broken suffix reports the full
+node range before either kind of converter runs. Prefer `try_extract` when
+supplying a node or source directly. Generated types and `WithTryLeaf`
+can panic on a failed check through their infallible `extract` adapters.
+
 ### `Spanned<T>` and parse errors
 
 `Spanned<T>` attaches source spans to extracted values. Generated parser errors

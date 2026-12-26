@@ -36,7 +36,7 @@ pub mod ordinary {
     #[adze::language]
     #[derive(Debug)]
     pub struct Root {
-        #[adze::leaf(pattern = r"\d+", transform = |text| text.to_owned())]
+        #[adze::leaf(pattern = r"\d+", transform = |text| format!("number={text}"))]
         pub number: String,
     }
 }
@@ -62,9 +62,9 @@ mod tests {
         let root = tree.root_node();
         let token = root.named_child(0).unwrap();
         assert_eq!(token.byte_range(), 1..3);
-        assert_eq!(ordinary::parse(" 29").unwrap().number, "29");
+        assert_eq!(ordinary::parse(" 29").unwrap().number, "number=29");
         let read = |source: &[u8]| ordinary::Root::try_extract(Some(root), source, 0, None);
-        assert_eq!(read(bytes).unwrap().number, "29");
+        assert_eq!(read(bytes).unwrap().number, "number=29");
         for source in [b" \xff!".as_slice(), b" 2"] {
             for error in [
                 read(source).unwrap_err(),
@@ -82,7 +82,7 @@ mod tests {
             missing.reason,
             ParseErrorReason::ConversionFailed(message) if message.contains("no transform")
         ));
-        assert_eq!(read(bytes).unwrap().number, "29");
+        assert_eq!(read(bytes).unwrap().number, "number=29");
     }
 
     #[test]

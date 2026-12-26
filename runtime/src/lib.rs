@@ -719,14 +719,36 @@ fn checked_leaf<'a>(
     };
     #[cfg(feature = "pure-rust")]
     {
-        let (start, end) = pure_node_leaf_span(node);
-        // Malformed trivia must not move the token boundary into a neighbour.
-        if end < start || end > node.end_byte || node.end_byte > source.len() {
-            return Err(conversion_error(
+        let start = node.start_byte;
+        let mut end = node.end_byte;
+        let invalid = || {
+            conversion_error(
                 "leaf token or trailing extra is outside its source range".to_string(),
                 start,
                 node.end_byte,
-            ));
+            )
+        };
+        if start > end || end > source.len() {
+            return Err(invalid());
+        }
+        // Every removed byte must belong to an ordered, contiguous suffix.
+        // A minimum start alone lets a broken extra hide invalid token bytes.
+        let mut saw_content = false;
+        for child in node.children.iter().rev() {
+            if child.is_extra {
+                if saw_content
+                    || child.end_byte != end
+                    || !(start..=end).contains(&child.start_byte)
+                {
+                    return Err(invalid());
+                }
+                end = child.start_byte;
+            } else {
+                if end != node.end_byte && child.end_byte > end {
+                    return Err(invalid());
+                }
+                saw_content = true;
+            }
         }
         let text = source
             .get(start..end)
