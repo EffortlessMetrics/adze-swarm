@@ -9,12 +9,11 @@
 //! arithmetic, object, optional, ambiguity, newline, recovery, comment and conversion cases.
 //! A manual arithmetic table supplies the production alias. The generated
 //! examples do not provide one. Tree-sitter sees only the selected tree.
-//! `facts::MATRIX` names, for each fixture family, the tests in this file,
-//! the proof that lives in another test file and the projections that are
-//! not proved, with the reason. `matrix_names_every_test_and_every_gap`
-//! keeps that manifest and this file in step. The query capture row is
-//! compiled only with the `query` feature, which the default and the
-//! `pure-rust` profiles do not select; name it explicitly to run that row.
+//! `facts::MATRIX` records this suite's test names, external proof and
+//! unsupported projections by fixture family. `matrix_names_every_test_and_every_gap`
+//! checks both this file and the trivia module even on reduced builds.
+//! Enable `query` to compare captures, including repeated fields across extras.
+//! Independent upstream parsing lives in `upstream_query_independent_matrix`.
 
 #![cfg(all(
     test,
@@ -34,6 +33,10 @@ use std::sync::Arc;
 
 #[path = "projection_equivalence/facts.rs"]
 mod facts;
+
+#[cfg(feature = "query")]
+#[path = "projection_equivalence/trivia.rs"]
+mod trivia;
 
 #[test]
 fn generated_document_ast_cst_and_json_projections_agree() {
@@ -518,29 +521,34 @@ fn matrix_names_every_test_and_every_gap() {
     use facts::{Cell, MATRIX};
     use std::collections::BTreeSet;
 
-    // Test functions declared in this file, with or without a cfg line
-    // between the attribute and the signature.
-    let source = include_str!("projection_equivalence.rs");
-    let lines: Vec<&str> = source.lines().collect();
-    let declared: BTreeSet<&str> = lines
-        .iter()
-        .enumerate()
-        .filter(|(index, line)| {
-            line.starts_with("fn ") && lines[index.saturating_sub(2)..*index].contains(&"#[test]")
-        })
-        .map(|(_, line)| line["fn ".len()..].split('(').next().unwrap())
-        .collect();
-    assert!(declared.len() >= 25, "declared tests: {declared:?}");
+    // Scan the source even in feature profiles that omit the query or GLR
+    // tests, qualifying each local name as it appears in libtest output.
+    let mut declared = BTreeSet::new();
+    for (prefix, source) in [
+        ("", include_str!("projection_equivalence.rs")),
+        ("trivia::", include_str!("projection_equivalence/trivia.rs")),
+    ] {
+        let lines: Vec<&str> = source.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            if let Some(signature) = line.strip_prefix("fn ")
+                && lines[index.saturating_sub(2)..index].contains(&"#[test]")
+            {
+                let (name, _) = signature.split_once('(').unwrap();
+                assert!(declared.insert(format!("{prefix}{name}")));
+            }
+        }
+    }
+    assert!(declared.len() >= 28, "declared tests: {declared:?}");
 
     let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut named = BTreeSet::from(["matrix_names_every_test_and_every_gap"]);
+    let mut named = BTreeSet::from(["matrix_names_every_test_and_every_gap".to_owned()]);
     for (family, cells) in MATRIX {
         assert!(!cells.is_empty(), "{family} has no cell");
         for cell in *cells {
             match cell {
                 Cell::Test(name) => {
-                    assert!(declared.contains(name), "{family}: no test {name}");
-                    named.insert(name);
+                    assert!(declared.contains(*name), "{family}: no test {name}");
+                    named.insert((*name).to_owned());
                 }
                 Cell::Elsewhere(file, adds) => {
                     assert!(tests.join(file).is_file(), "{family}: no file {file}");
@@ -555,11 +563,7 @@ fn matrix_names_every_test_and_every_gap() {
             }
         }
     }
-    assert_eq!(
-        declared.difference(&named).collect::<Vec<_>>(),
-        Vec::<&&str>::new(),
-        "tests missing from facts::MATRIX"
-    );
+    assert_eq!(declared, named, "tests missing from facts::MATRIX");
 
     // The #870 families, listed here and not derived from `MATRIX`, so that
     // deleting a row fails. `true` marks a family with a known gap: it must
