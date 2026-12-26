@@ -114,10 +114,16 @@ the fixture's source. A query on an LR document does not time the parser.
 Schema 2 keeps the ordered nanosecond samples for the 27 in-process cases.
 The reader checks sample counts and recomputes the minimum, maximum, mean,
 median and median absolute deviation. Integer means and midpoints round down.
+Samples below the clock's resolution stay in the distribution as zero.
+If either median is zero, comparison reports it without a percentage or verdict.
 The CLI row keeps first-spawn time and all three later samples separately.
 The reader verifies the case set, commands, fixture sizes and SHA-256 hashes,
 query text, oracle labels and scope. The host record includes available parallelism and,
 where available, Linux kernel release, reported memory and cgroup limits.
+On Linux with cgroup v2 at `/sys/fs/cgroup`, the recorded limits are the
+tightest readable memory cap and CPU quota per period from the current group
+through the visible root. Group names are omitted. Hidden ancestors, competing
+work and CPU affinity can further constrain a run.
 A missing host detail is recorded as null. Use the same settings and compare
 the spread and repeat medians before investigating a change. The 10% review
 threshold is advisory.

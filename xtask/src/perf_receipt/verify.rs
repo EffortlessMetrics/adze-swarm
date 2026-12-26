@@ -172,8 +172,9 @@ fn valid_samples(timing: &Value, iterations: u32) -> bool {
     times.sort_unstable();
     let center = median(&times);
     let mean = times.iter().copied().map(u128::from).sum::<u128>() / u128::from(iterations);
-    if times[0] == 0
-        || timing["min_ns"] != times[0]
+    // A single elapsed duration may round down to zero. Keep all ticks
+    // and validate them against the summary, including a zero median.
+    if timing["min_ns"] != times[0]
         || timing["max_ns"] != times[times.len() - 1]
         || timing["median_ns"] != center
         || timing["mean_ns"] != mean as u64
@@ -532,6 +533,20 @@ mod tests {
             assert!(oracle(bad.as_bytes(), "", &fixtures).is_err(), "{bad}");
         }
         assert!(oracle(report.as_bytes(), "running 0 tests\n", &fixtures).is_err());
+    }
+
+    #[test]
+    fn schema_two_retains_sub_tick_measurements_with_exact_summaries() {
+        for (raw, mean, median, mad) in [
+            ([0, 100, 100], 66, 100, 0),
+            ([0, 0, 100], 33, 0, 0),
+            ([0, 0, 0], 0, 0, 0),
+        ] {
+            let mut timing = json!({"samples_ns":raw,"min_ns":0,"max_ns":raw[2],"mean_ns":mean,"median_ns":median,"mad_ns":mad});
+            assert!(valid_samples(&timing, 3), "{timing}");
+            timing["min_ns"] = json!(1);
+            assert!(!valid_samples(&timing, 3));
+        }
     }
 
     #[test]

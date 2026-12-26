@@ -236,6 +236,36 @@ const PATHS: &[&str] = &[
 ];
 
 #[test]
+fn product_paths_writes_and_replays_a_sub_tick_tree_sample() {
+    let tmp = product_setup();
+    let root = tmp.path();
+    let cases = root.join("cases.json");
+    let mut runner: Value = serde_json::from_slice(&fs::read(&cases).unwrap()).unwrap();
+    let index = runner["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|case| case["surface"] == product_cases::TREE.surface)
+        .unwrap();
+    let tick = json!({
+        "warmup":0, "samples":1, "min_ns":0, "max_ns":0, "median_ns":0,
+        "mean_ns":0, "mad_ns":0, "samples_ns":[0]
+    });
+    runner["cases"][index]["timing"] = tick.clone();
+    fs::write(&cases, runner.to_string()).unwrap();
+    request(root, "baseline.json", PATHS, None);
+    let baseline: Value =
+        serde_json::from_slice(&fs::read(root.join("baseline.json")).unwrap()).unwrap();
+    assert_eq!(baseline["cases"][index]["timing"], tick);
+    request(
+        root,
+        "repeat.json",
+        &[PATHS, &["--compare", "baseline.json"]].concat(),
+        None,
+    );
+}
+
+#[test]
 fn profile_checks_its_feature_runner_and_receipt_before_comparing() {
     let tmp = product_setup();
     let root = tmp.path();

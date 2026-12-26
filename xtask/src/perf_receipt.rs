@@ -514,7 +514,12 @@ pub fn comparison_lines(baseline: &serde_json::Value, current: &serde_json::Valu
     duplicates(&cur, "current", &mut lines);
     for (key, cur_median) in &cur {
         match base.iter().find(|(k, _)| k == key) {
-            Some((_, base_median)) if *base_median > 0.0 => {
+            Some((_, base_median)) if *base_median == 0.0 || *cur_median == 0.0 => {
+                lines.push(format!(
+                    "- {key}: baseline {base_median:.0} ns, current {cur_median:.0} ns, median below timer resolution (no comparison)"
+                ));
+            }
+            Some((_, base_median)) => {
                 let delta = (cur_median - base_median) / base_median * 100.0;
                 let verdict = if delta.abs() <= NOISE_THRESHOLD_PCT {
                     "within noise"
@@ -527,7 +532,7 @@ pub fn comparison_lines(baseline: &serde_json::Value, current: &serde_json::Valu
                     "- {key}: baseline {base_median:.0} ns, current {cur_median:.0} ns, {delta:+.1}% ({verdict})"
                 ));
             }
-            _ => lines.push(format!("- {key}: no baseline case (new)")),
+            None => lines.push(format!("- {key}: no baseline case (new)")),
         }
     }
     for (key, _) in &base {
@@ -688,6 +693,23 @@ mod tests {
             compare: None,
         };
         assert!(run(Profile::ProductSmoke, &opts).is_err());
+    }
+
+    #[test]
+    fn a_zero_median_on_either_side_has_no_percentage_comparison() {
+        let sample = |n: u64| {
+            serde_json::json!({"cases":[
+                {"surface":"tree","fixture":"small","timing":{"median_ns":n}}
+            ]})
+        };
+        for (base, current) in [(0, 10), (10, 0), (0, 0)] {
+            let lines = comparison_lines(&sample(base), &sample(current));
+            assert!(
+                lines.iter().any(|s| s.contains("below timer resolution")),
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|s| s.contains('%') || s.contains("new")));
+        }
     }
 
     #[test]
