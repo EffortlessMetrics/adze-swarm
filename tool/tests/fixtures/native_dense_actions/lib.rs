@@ -30,6 +30,8 @@ generated!(dense_relation);
 generated!(paired_relation);
 generated!(dense_origin);
 generated!(paired_origin);
+generated!(dense_bound);
+generated!(paired_bound);
 generated!(dense_external);
 generated!(paired_external);
 generated!(dense_wrapped);
@@ -975,12 +977,27 @@ impl adze::Extract<Tail> for Tail {
 #[test]
 fn test_normalized_field_and_alias_select_the_original_tail() {
     type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
-    for (identity, parse) in [
+    for (identity, parse, prefix) in [
         (
             &paired_origin::START_IDENTITY,
             paired_origin::parse_document as Parse,
+            None,
         ),
-        (&dense_origin::START_IDENTITY, dense_origin::parse_document),
+        (
+            &dense_origin::START_IDENTITY,
+            dense_origin::parse_document,
+            None,
+        ),
+        (
+            &paired_bound::START_IDENTITY,
+            paired_bound::parse_document,
+            Some("pair"),
+        ),
+        (
+            &dense_bound::START_IDENTITY,
+            dense_bound::parse_document,
+            Some("pair"),
+        ),
     ] {
         let language = identity.language;
         let table = adze::decoder::decode_parse_table(language);
@@ -1010,7 +1027,9 @@ fn test_normalized_field_and_alias_select_the_original_tail() {
         assert!(raw.errors.is_empty(), "{:?}", raw.errors);
         let raw = raw.root.unwrap();
         assert_eq!(raw.child_count(), 3);
-        assert_eq!(raw.child(1).unwrap().field_name(), None);
+        for i in 0..2 {
+            assert_eq!(raw.child(i).unwrap().field_name(), prefix);
+        }
         assert_eq!(raw.child(2).unwrap().field_name(), Some("chosen"));
         assert_eq!(direct("abc").unwrap(), expected);
         let document = parse("abc").unwrap();
@@ -1020,7 +1039,9 @@ fn test_normalized_field_and_alias_select_the_original_tail() {
         for i in 0..2 {
             let child = root.child(i).unwrap();
             assert_eq!(child.byte_range(), i..i + 1);
-            assert_eq!(child.field_name(), None);
+            assert_eq!(child.field_name(), prefix);
+            assert_eq!(child.grammar_id(), [SymbolId(2), SymbolId(3)][i]);
+            assert_eq!(child.utf8_text().unwrap(), ["a", "b"][i]);
             assert!(!child.identity().has_alias());
         }
         let tail = root.child_by_field_name("chosen").unwrap();
@@ -1041,6 +1062,8 @@ fn test_normalized_field_and_alias_select_the_original_tail() {
         );
     }
 }
+
+mod sequence;
 
 #[derive(Debug, PartialEq)]
 enum Selected {

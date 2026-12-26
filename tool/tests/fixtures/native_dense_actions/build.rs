@@ -83,7 +83,7 @@ fn fixture(name: &str, reverse: bool) -> Grammar {
 // #981: the field and alias refer to the authored second child. The
 // aliased spelling "c" also names a real, distinct symbol, so we can
 // detect either loss of the alias or loss of the token's identity.
-fn sequence_origin(name: &str) -> Grammar {
+fn sequence_origin(name: &str, bind_pair: bool) -> Grammar {
     let mut grammar = Grammar::new(name.into());
     for (id, name, text) in [
         (2, "a", "a"),
@@ -95,7 +95,12 @@ fn sequence_origin(name: &str) -> Grammar {
             SymbolId(id),
             Token {
                 name: name.into(),
-                pattern: TokenPattern::String(text.into()),
+                // The bound prefix uses named targets for checked queries.
+                pattern: if bind_pair && matches!(id, 2 | 3) {
+                    TokenPattern::Regex(text.into())
+                } else {
+                    TokenPattern::String(text.into())
+                },
                 fragile: false,
             },
         );
@@ -105,6 +110,11 @@ fn sequence_origin(name: &str) -> Grammar {
         .insert(SymbolId(70), "source_file".into());
     grammar.set_start_symbol(SymbolId(70));
     grammar.fields.insert(FieldId(6), "chosen".into());
+    let mut fields = vec![(FieldId(6), 1)];
+    if bind_pair {
+        grammar.fields.insert(FieldId(5), "pair".into());
+        fields.insert(0, (FieldId(5), 0));
+    }
     let production = ProductionId(7);
     grammar.add_rule(Rule {
         lhs: SymbolId(70),
@@ -117,7 +127,7 @@ fn sequence_origin(name: &str) -> Grammar {
         ],
         precedence: None,
         associativity: None,
-        fields: vec![(FieldId(6), 1)],
+        fields,
         production_id: production,
     });
     grammar.alias_sequences.insert(
@@ -137,7 +147,12 @@ fn sequence_origin(name: &str) -> Grammar {
         normalized.production_id_for_rule(RuleId(0)),
         Some(production)
     );
-    assert_eq!(normalized.rules[&SymbolId(70)][0].fields, [(FieldId(6), 2)]);
+    let expected: &[_] = if bind_pair {
+        &[(FieldId(5), 0), (FieldId(5), 1), (FieldId(6), 2)]
+    } else {
+        &[(FieldId(6), 2)]
+    };
+    assert_eq!(normalized.rules[&SymbolId(70)][0].fields, expected);
     assert_eq!(normalized.max_alias_sequence_length, 3);
     assert_eq!(
         normalized.alias_sequences[&production].aliases,
@@ -687,13 +702,38 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo::rustc-cfg=adze_unsafe_attrs");
     let mut accepted = Vec::new();
-    for (name, compress_tables) in [("dense_origin", false), ("paired_origin", true)] {
+    for (name, compress_tables, bind_pair) in [
+        ("dense_origin", false, false),
+        ("paired_origin", true, false),
+        ("dense_bound", false, true),
+        ("paired_bound", true, true),
+    ] {
         let options = BuildOptions {
             compress_tables,
             ..BuildOptions::default()
         };
-        let grammar = sequence_origin(name);
+        let grammar = sequence_origin(name, bind_pair);
         let output = build_parser(grammar.clone(), options.clone()).unwrap();
+        if bind_pair {
+            let types: Vec<serde_json::Value> =
+                serde_json::from_str(&output.node_types_json).unwrap();
+            let owners: Vec<_> = types
+                .iter()
+                .filter(|t| t["type"] == "source_file")
+                .collect();
+            assert_eq!(owners.len(), 1);
+            assert_eq!(
+                owners[0]["fields"],
+                serde_json::json!({
+                    "pair": {"multiple": true, "required": true, "types": [
+                        {"type": "a", "named": true}, {"type": "b", "named": true}
+                    ]},
+                    "chosen": {"multiple": false, "required": true, "types": [
+                        {"type": "c", "named": false}
+                    ]}
+                })
+            );
+        }
         let original = std::fs::read(&output.parser_path).unwrap();
         // Stale pre-normalization positions must be refused, even when the
         // physical stride is wide enough to hold the row.

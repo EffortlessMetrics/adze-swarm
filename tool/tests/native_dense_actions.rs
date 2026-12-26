@@ -20,6 +20,7 @@ edition = "2024"
 default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 glr = ["adze/glr"]
+query = ["adze/query"]
 [dependencies]
 adze = {{ path = {:?}, default-features = false }}
 adze-ir = {{ path = {:?} }}
@@ -45,6 +46,11 @@ serde_json = "1"
     std::fs::write(
         dir.join("src/lib.rs"),
         include_str!("fixtures/native_dense_actions/lib.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/sequence.rs"),
+        include_str!("fixtures/native_dense_actions/sequence.rs"),
     )
     .unwrap();
     let target = std::env::var_os("CARGO_TARGET_DIR")
@@ -75,6 +81,7 @@ serde_json = "1"
             "test_public_zero_is_distinct_from_the_eof_column",
             "test_mixed_scanner_uses_the_required_token_once",
             "test_normalized_field_and_alias_select_the_original_tail",
+            "sequence::test_generated_sequence_field_targets_and_accessors",
             "test_lr_stateless_scanner_extra_skips_in_both_layouts",
             "test_lr_external_terminals_are_action_columns",
             "test_raw_lr_expected_symbols_exclude_extras_and_gotos",
@@ -110,4 +117,35 @@ serde_json = "1"
             "glr={glr}\n{log}"
         );
     }
+    // Keep both original feature sets intact. Compile the named-field query
+    // against the generated document in a separate, explicitly selected run.
+    let case = "sequence::test_checked_query_preserves_bound_sequence_targets";
+    let output = std::process::Command::new(env!("CARGO"))
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", &target)
+        .args([
+            "test",
+            "--offline",
+            "--lib",
+            "--features",
+            "query",
+            case,
+            "--",
+            "--exact",
+        ])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stdout);
+    println!("native indexed consumer, query=true\n{log}");
+    assert!(
+        output.status.success()
+            && log
+                .lines()
+                .filter(|l| *l == format!("test {case} ... ok"))
+                .count()
+                == 1
+            && log.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        "{log}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

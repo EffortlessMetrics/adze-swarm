@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.981.sequence-consumer.v1"
+generation = 1
+source_issue = "issue:981"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "spec_or_policy_change"
+claim_boundary = "Check fields on a two-symbol sequence and on the following aliased token through normalized public IR, both generated table layouts, node-types, native parsing, typed syntax accessors and named document queries."
+non_goals = ["No new annotation or import support, anonymous or aliased query target support, engine selection, ABI change or public support claim."]
+return_conditions = ["Rerun the compiled consumer in its LR, GLR and query profiles when sequence normalization, alias emission, field schema or query validation changes."]
+owned_seams = ["tool/tests/fixtures/native_dense_actions/sequence.rs"]
+shared_seams = [
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "runtime/src", "tablegen/src", "tool/src", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
