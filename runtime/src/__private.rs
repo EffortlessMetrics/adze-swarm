@@ -382,16 +382,26 @@ fn parse_tree_sitter<T: Extract<T>>(
 }
 
 /// Adze wraps the declared type in a single source_file rule. Named
-/// extras may surround its semantic child. A separately supplied language
-/// can have its own outer node (for example Tree-sitter JSON's document).
-/// That node is itself the input to the Rust extractor.
+/// extras may surround its semantic child. The generated macro selects
+/// this path only for a grammar marked by the Adze C builder. Independent
+/// providers use `parse` directly, including native source_file roots.
 #[cfg(not(feature = "pure-rust"))]
 fn generated_entry<'tree>(
     root: tree_sitter::Node<'tree>,
     expected: &str,
 ) -> Result<tree_sitter::Node<'tree>, Vec<crate::errors::ParseError>> {
-    if root.kind() != "source_file" || root.kind() == expected {
+    if root.kind() == expected {
         return Ok(root);
+    }
+    if root.kind() != "source_file" {
+        return Err(vec![crate::errors::ParseError {
+            reason: crate::errors::ParseErrorReason::UnexpectedToken(format!(
+                "generated Tree-sitter grammar expected a source_file wrapper for `{expected}`"
+            )),
+            start: root.start_byte(),
+            end: root.end_byte(),
+            expected: vec!["source_file".to_string()],
+        }]);
     }
     // Tree-sitter inlines hidden rules into their parent. Keep the
     // parent's fields if all consumed bytes are still visible. A

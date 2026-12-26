@@ -494,6 +494,30 @@ mod tests {
     }
 
     #[test]
+    fn native_source_file() {
+        use super::independent;
+        let mut parser = Parser::new();
+        parser.set_language(&independent::language()).unwrap();
+        for (source, left, right) in [("12 34", "12", Some("34")), ("solo", "solo", None)] {
+            let tree = parser.parse(source, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{source:?}: {}", root.to_sexp());
+            assert_eq!(root.kind(), "source_file");
+            assert_eq!(
+                &source[root.child_by_field_name("left").unwrap().byte_range()],
+                left
+            );
+            if right.is_none() {
+                assert_eq!(root.child(0).unwrap().kind(), "NativePair");
+                assert_eq!(root.child_count(), 1);
+            }
+            let pair = independent::parse(source).unwrap();
+            assert_eq!(pair.left, left);
+            assert_eq!(pair.right.as_deref(), right);
+        }
+    }
+
+    #[test]
     fn root_contract() {
         CALLS.set((0, 0));
         let bad = adze::__private::parse_generated::<grammar::Measure>(

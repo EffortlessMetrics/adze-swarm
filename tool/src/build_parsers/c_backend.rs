@@ -93,6 +93,10 @@ pub(crate) fn compile_grammar(grammar: Value, options: &BuildParserOptions) {
     scanner::add_first_available_scanner(&mut c_config, &artifacts.dir);
 
     c_config.compile(&library_name(&grammar_name));
+    // Only our grammar has the generated source_file wrapper. Other
+    // Tree-sitter languages in this crate may own that node themselves.
+    let key = adze_common::generated_c_wrapper_key(&grammar_name);
+    println!("cargo:rustc-env={key}=1");
 }
 
 fn emit_grammar_json_if_requested(grammar: &Value, emit_artifacts: bool) {

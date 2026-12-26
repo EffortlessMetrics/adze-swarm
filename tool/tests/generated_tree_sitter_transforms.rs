@@ -23,6 +23,9 @@ c2rust = ["adze/tree-sitter-c2rust"]
 adze = {{ path = {:?}, default-features = false }}
 [build-dependencies]
 adze-tool = {{ path = {:?} }}
+tree-sitter-generate = "0.25"
+tree-sitter = "0.25"
+cc = "1"
 "#,
             repo.join("runtime"),
             repo.join("tool"),
@@ -31,13 +34,43 @@ adze-tool = {{ path = {:?} }}
     std::fs::copy(repo.join("Cargo.lock"), dir.path().join("Cargo.lock"))?;
     std::fs::write(
         dir.path().join("build.rs"),
-        r#"fn main() {
+        r##"fn main() {
     adze_tool::build_parsers(std::path::Path::new("src/lib.rs"));
-}"#,
+    // An independent provider in the same crate uses source_file as a
+    // semantic node. Its single-child arm even looks like an Adze wrapper.
+    let source = r#"{
+        "name": "independent",
+        "extras": [{"type":"PATTERN","value":" +"}],
+        "rules": {
+            "source_file": {"type":"CHOICE","members":[
+                {"type":"SEQ","members":[
+                    {"type":"FIELD","name":"left","content":{"type":"SYMBOL","name":"Word"}},
+                    {"type":"FIELD","name":"right","content":{"type":"SYMBOL","name":"Word"}}
+                ]},
+                {"type":"FIELD","name":"left","content":{"type":"SYMBOL","name":"NativePair"}}
+            ]},
+            "Word": {"type":"PATTERN","value":"[0-9]+"},
+            "NativePair": {"type":"STRING","value":"solo"}
+        }
+    }"#;
+    let (_, c) = tree_sitter_generate::generate_parser_for_grammar(source, Some((0, 1, 0))).unwrap();
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::create_dir_all(out.join("tree_sitter")).unwrap();
+    std::fs::write(out.join("tree_sitter/parser.h"), tree_sitter::PARSER_HEADER).unwrap();
+    std::fs::write(out.join("independent.c"), c).unwrap();
+    cc::Build::new().include(&out).file(out.join("independent.c")).compile("independent");
+}"##,
     )?;
     std::fs::write(
         dir.path().join("src/lib.rs"),
-        include_str!("fixtures/tree_sitter_transforms/lib.rs"),
+        concat!(
+            include_str!("fixtures/tree_sitter_transforms/lib.rs"),
+            "\ninclude!(\"native.rs\");\n"
+        ),
+    )?;
+    std::fs::write(
+        dir.path().join("src/native.rs"),
+        include_str!("fixtures/tree_sitter_transforms/native.rs"),
     )?;
 
     // Share build dependencies with the other downstream build-script test.
@@ -77,7 +110,7 @@ adze-tool = {{ path = {:?} }}
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -92,6 +125,7 @@ adze-tool = {{ path = {:?} }}
             "nested_left_associative_conversions",
             "lexical_newtype",
             "transformed_reference",
+            "native_source_file",
         ] {
             let line = format!("test tests::{case} ... ok");
             assert_eq!(

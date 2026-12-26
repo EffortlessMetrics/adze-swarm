@@ -155,6 +155,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Expr, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse_generated::<Expr>(input, language, ::core::stringify!(Expr))
+        if ::core::option_env!("ADZE_C_WRAPPER_V1_74657374") == ::core::option::Option::Some("1") {
+            ::adze::__private::parse_generated::<Expr>(input, language, ::core::stringify!(Expr))
+        } else {
+            ::adze::__private::parse::<Expr>(input, language)
+        }
     }
 }

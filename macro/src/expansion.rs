@@ -1158,6 +1158,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             }
         });
     } else {
+        let wrapper_key = adze_common::generated_c_wrapper_key(&grammar_name_str);
         transformed.push(syn::parse_quote! {
             unsafe extern "C" {
                 fn #tree_sitter_ident() -> ::adze::tree_sitter::Language;
@@ -1176,7 +1177,11 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             #[doc = #root_type_docstr]
             /// instance containing the parsed structured data.
             pub fn parse(input: &str) -> ::core::result::Result<#root_type, ::std::vec::Vec<::adze::errors::ParseError>> {
-                ::adze::__private::parse_generated::<#root_type>(input, language, ::core::stringify!(#root_type))
+                if ::core::option_env!(#wrapper_key) == ::core::option::Option::Some("1") {
+                    ::adze::__private::parse_generated::<#root_type>(input, language, ::core::stringify!(#root_type))
+                } else {
+                    ::adze::__private::parse::<#root_type>(input, language)
+                }
             }
         });
     }
