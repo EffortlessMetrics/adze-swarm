@@ -307,6 +307,13 @@ node-types alias behavior without updating that contract and its canaries.
 current projection covers generated node kinds and field metadata, but it is not
 full Tree-sitter parity.
 
+`Language::from_generated` takes field cardinality, child and subtype facts
+from the same descriptor as the document parser. Target names come from
+the generated language's symbol table. For example, an anonymous terminal
+called `minus` that matches `-` appears as `minus` in this view. The build-time
+file can instead use the literal `-` because the generator has the original
+token patterns. The raw ABI alone cannot recover that spelling.
+
 Alias-visible node-types remain intentionally future work. Current alias
 metadata can be preserved at the table/native identity layers while
 `node_types_json()` still reports the underlying grammar node types. Do not

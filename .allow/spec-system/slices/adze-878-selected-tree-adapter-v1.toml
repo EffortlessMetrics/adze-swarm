@@ -13,6 +13,9 @@ owned_seams = [
     "scripts/check-selected-trees.sh",
 ]
 shared_seams = [
+    "xtask/src/api_snapshot.rs",
+    "docs/status/api-snapshot/adze-ts-compat.json",
+    "runtime/tests/projection_equivalence.rs",
     "docs/reference/migrating-from-tree-sitter.md",
     "docs/reference/tree-sitter-compatibility.md",
     "docs/status/KNOWN_RED.md",

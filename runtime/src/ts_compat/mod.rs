@@ -266,7 +266,8 @@ impl Language {
     /// [`Self::from_generated`] uses the producer's field, child and subtype
     /// facts. Raw decoded languages have no source schema and may expose
     /// placeholder names. A field is required only when every alternative guarantees it.
-    /// Its types include every target, including anonymous literals. This API
+    /// Its types include anonymous literals by ABI display name. A custom
+    /// display name can differ from the original matched text. This API
     /// lists visible named tokens as top-level entries. Alias-visible node
     /// types and query-compatible alias metadata remain outside its scope.
     pub fn node_types_json(&self) -> String {

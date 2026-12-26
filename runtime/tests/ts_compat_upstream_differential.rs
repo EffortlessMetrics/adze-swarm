@@ -445,7 +445,8 @@ fn generated_metadata_requires_the_correct_versions_and_language() {
     invalid.document_start = invalid.public_symbols[0];
     assert!(
         Language::from_generated("json_like", desc, &invalid)
-            .unwrap_err().contains("InvalidStart")
+            .unwrap_err()
+            .contains("InvalidStart")
     );
     // Older callers still have native lexing from the raw ABI.
     let raw = Arc::new(Language::from_ts_language("json_like", grammar::language()));
