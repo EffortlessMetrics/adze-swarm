@@ -83,6 +83,16 @@ pub(super) fn next_entry(input: &str) -> Result<(&str, &str)> {
     Ok((entry.trim(), rest.strip_prefix(',').unwrap_or(rest)))
 }
 
+/// A function block uses the same lexical boundaries as rule arguments.
+/// The final return expression may omit its semicolon.
+pub(super) fn next_statement(input: &str) -> Result<(&str, &str)> {
+    let end = ImprovedGrammarJsParser::scan_until(input, false, |_, ch| ch == ';', |_| {})?;
+    let (statement, rest) = input
+        .split_at_checked(end)
+        .context("Invalid statement boundary")?;
+    Ok((statement.trim(), rest.strip_prefix(';').unwrap_or(rest)))
+}
+
 /// Look only at properties of the outer grammar object. Text inside a rule,
 /// regex, nested object or ordinary string is never a declaration.
 fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
@@ -113,7 +123,7 @@ fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
 
 // Keep declarations, lexical references and external scanner ordinals in
 // the same identifier domain, including '$' and combining marks.
-const IDENTIFIER: &str = r"[_\p{XID_Start}$][\p{XID_Continue}$\u{200C}\u{200D}]*";
+pub(super) const IDENTIFIER: &str = r"[_\p{XID_Start}$][\p{XID_Continue}$\u{200C}\u{200D}]*";
 
 fn reference_matcher() -> Result<&'static Regex> {
     static SYMBOL: std::sync::LazyLock<Result<Regex, regex::Error>> =
@@ -228,8 +238,8 @@ pub(super) fn externals(body: &str) -> Result<Vec<ExternalToken>> {
     Ok(result)
 }
 
-const MAX_HELPERS: usize = 64;
-const MAX_LIST_ITEMS: usize = 12;
+pub(super) const MAX_HELPERS: usize = 64;
+pub(super) const MAX_LIST_ITEMS: usize = 12;
 
 /// Share complete argument and leaf boundaries with the named-precedence
 /// importer. No caller should be able to retry past an invalid suffix.

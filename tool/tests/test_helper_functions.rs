@@ -143,6 +143,156 @@ module.exports = grammar({
 }
 
 #[test]
+fn repeated_local_calls_keep_the_shadowed_separator() {
+    let grammar = r#"
+module.exports = grammar({
+    name: 'test',
+    rules: {
+        program: $ => {
+            const commaSep = (rule) => seq(rule, repeat(seq(';', rule)));
+            return seq(commaSep($.item), ':', commaSep($.word));
+        },
+        item: $ => /[0-9]+/,
+        word: $ => /[a-z]+/
+    }
+});
+"#;
+    let semicolon_list = |name| {
+        json!({ "type": "SEQ", "members": [
+        symbol(name),
+        { "type": "REPEAT", "content": {
+            "type": "SEQ", "members": [literal(";"), symbol(name)],
+        } },
+    ] })
+    };
+    check_expansion(
+        grammar,
+        "program",
+        json!({ "type": "SEQ", "members": [
+        semicolon_list("item"), literal(":"), semicolon_list("word")
+    ] }),
+    );
+}
+
+#[test]
+fn parameter_substitution_preserves_literals_patterns_and_properties() {
+    let grammar = r#"
+module.exports = grammar({
+    name: 'test',
+    rules: {
+        program: $ => {
+            const wrap = (item) => seq('item', /item/, $.item, item);
+            return wrap('x');
+        },
+        item: $ => 'i'
+    }
+});
+"#;
+    check_expansion(
+        grammar,
+        "program",
+        json!({ "type": "SEQ", "members": [
+        literal("item"), { "type": "PATTERN", "value": "item" },
+        symbol("item"), literal("x")
+    ] }),
+    );
+}
+
+#[test]
+fn helper_names_are_not_matched_inside_literal_calls_or_identifier_suffixes() {
+    let grammar = r#"
+module.exports = grammar({
+    name: 'test',
+    rules: {
+        program: $ => {
+            const Wrap = (a) => seq('<', a, '>');
+            const innerWrap = (a) => seq('(', a, ')');
+            return seq('Wrap($.item)', innerWrap(Wrap(seq(')', /[)]/, $.item))));
+        },
+        item: $ => 'i'
+    }
+});
+"#;
+    let nested = json!({ "type": "SEQ", "members": [
+        literal(")"), { "type": "PATTERN", "value": "[)]" }, symbol("item")
+    ] });
+    check_expansion(
+        grammar,
+        "program",
+        json!({ "type": "SEQ", "members": [
+        literal("Wrap($.item)"), delimited("(", delimited("<", nested, ">"), ")")
+    ] }),
+    );
+}
+
+#[test]
+fn local_helpers_use_the_definition_scope_and_the_complete_return_statement() {
+    let grammar = r#"
+module.exports = grammar({
+    name: 'test',
+    rules: {
+        program: $ => {
+            const outer = word =>
+                seq('return ;', inner(word), /[;)]/);
+            const inner = (word) => seq('é', word, $.word);
+            return outer /* ';' */ (seq('const table = [', $.word))
+        },
+        word: $ => 'i'
+    }
+});
+"#;
+    let argument = json!({ "type": "SEQ", "members": [
+        literal("const table = ["), symbol("word")
+    ] });
+    check_expansion(
+        grammar,
+        "program",
+        json!({ "type": "SEQ", "members": [
+        literal("return ;"),
+        { "type": "SEQ", "members": [literal("é"), argument, symbol("word")] },
+        { "type": "PATTERN", "value": "[;)]" }
+    ] }),
+    );
+}
+
+#[test]
+fn unsupported_local_definitions_and_calls_are_named_errors() {
+    for (block, expected) in [
+        ("const h = x => h(x); return h('x');", "nested calls"),
+        (
+            "const h = x => g(x); const g = y => h(y); return h('x');",
+            "nested calls",
+        ),
+        ("const h = x => x; return h();", "h expects one argument"),
+        (
+            "const h = x => x; return h('x', 'y');",
+            "h expects one argument",
+        ),
+        (
+            "const h = x => x; const h = y => y; return h('x');",
+            "Duplicate inline helper h",
+        ),
+        (
+            "const h = (x,y) => x; return h('x','y');",
+            "unary const arrow",
+        ),
+        ("return 'a'; return 'b';", "after grammar return"),
+        ("return\n'a';", "on the return line"),
+        ("const $ = x => x; return $('x');", "shadow"),
+        ("const h = x => x; return h('x') || 'y';", "Unexpected text"),
+    ] {
+        let grammar =
+            format!("module.exports = grammar({{name:'demo', rules:{{root:$=>{{{block}}}}}}});");
+        let err = GrammarJsParserV3::new(grammar).parse().unwrap_err();
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("root") && message.contains(expected),
+            "{block} => {message}"
+        );
+    }
+}
+
+#[test]
 fn test_multiple_helpers() {
     let grammar = r#"
 module.exports = grammar({

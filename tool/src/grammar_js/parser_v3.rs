@@ -47,7 +47,11 @@ impl GrammarJsParserV3 {
     /// Read precedence constants and the exported `grammar(...)` declaration.
     ///
     /// This parser recognizes a subset of the grammar DSL without executing
-    /// JavaScript. A missing export or malformed declaration can return an error.
+    /// JavaScript. A block may declare unary const arrow helpers with
+    /// expression bodies, then return one rule. Local calls shadow built-ins.
+    /// Terminate declarations with semicolons. Expansion allows 64 nested
+    /// calls, 12 nested separated-list items and 1 MiB of expanded syntax
+    /// (including substituted arguments) per block.
     pub fn parse(&mut self) -> Result<GrammarJs> {
         // First, extract any JavaScript constants like PREC
         self.extract_js_constants()?;
@@ -217,8 +221,7 @@ impl GrammarJsParserV3 {
         } else if trimmed.starts_with(['$', '\'', '"', '/']) {
             super::parser_v2::leaf(trimmed)
         } else if trimmed.starts_with("{") {
-            // Function block - extract the return statement or parse const/table-based definitions
-            self.parse_function_block(trimmed)
+            self.parse_rule(&function_block::parse(trimmed)?)
         } else if trimmed == "blank()" {
             Ok(Rule::Blank)
         } else if let Some((name, _)) = trimmed.split_once('(')
@@ -227,16 +230,6 @@ impl GrammarJsParserV3 {
             self.parse_helper_call(trimmed)
         } else {
             bail!("Unsupported grammar rule: {trimmed}")
-        }
-    }
-    fn parse_function_block(&self, block: &str) -> Result<Rule> {
-        match function_block::parse(block)? {
-            function_block::ParsedFunctionBlock::PlaceholderChoice => {
-                bail!("table-driven JavaScript rule requires an explicit grammar declaration")
-            }
-            function_block::ParsedFunctionBlock::ReturnExpression(return_expr) => {
-                self.parse_rule(&return_expr)
-            }
         }
     }
 

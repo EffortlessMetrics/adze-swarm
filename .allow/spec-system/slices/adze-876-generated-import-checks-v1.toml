@@ -3,16 +3,21 @@ id = "adze.slice.876.generated-import-checks.v1"
 generation = 1
 source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0010#declared-start-identity"
-change_class = "spec_or_policy_change"
-claim_boundary = "Run the selected static inline helper expansions and compare emitted parser code, node types, grammar identity and counts across fresh build directories. Require the authored start to survive conversion."
-non_goals = ["No grammar execution, dynamic JavaScript, lexer extension, behavior change, general reproducible-build guarantee or support-tier change."]
+change_class = "behavior_change"
+claim_boundary = "Expand static unary helpers at each call, preserve literals and named references, refuse unsupported definitions and excessive expansion and compare emitted parser code, node types, grammar identity and counts across fresh build directories. Require the authored start to survive conversion."
+non_goals = ["No grammar execution, dynamic JavaScript, lexer extension, general reproducible-build guarantee or support-tier change."]
 return_conditions = ["Rerun helper and build-pipeline tests for importer, generator and lexer changes. Revisit the typed Unicode range refusal if a more general matcher is admitted."]
 owned_seams = [
+    "tool/src/grammar_js/parser_v3/function_block.rs",
     "tool/tests/build_pipeline_edge_cases.rs",
     "tool/tests/test_helper_functions.rs",
 ]
-shared_seams = []
-forbidden_seams = ["tool/src", "runtime", "ir", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+shared_seams = [
+    "tool/src/grammar_js/parser_v2.rs",
+    "tool/src/grammar_js/parser_v3.rs",
+    "tool/src/pure_rust_builder.rs",
+]
+forbidden_seams = ["tool/src/grammar_js/converter", "runtime", "ir", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0010#declared-start-identity"

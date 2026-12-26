@@ -263,10 +263,10 @@ pub fn build_parser_from_grammar_js(
         let mut parser_v3 = crate::grammar_js::GrammarJsParserV3::new(grammar_js_content.clone());
         match parser_v3.parse() {
             Ok(g) => g,
-            Err(_) => {
-                // Fall back to v2 parser
-                parse_grammar_js_v2(&grammar_js_content).context("Failed to parse grammar.js")?
-            }
+            // V2 may recognize another supported declaration. If neither
+            // does, retain the specific V3 error for block-local helpers.
+            Err(first) => parse_grammar_js_v2(&grammar_js_content)
+                .with_context(|| format!("Failed to parse grammar.js (V3 reported {first:#})"))?,
         }
     };
 

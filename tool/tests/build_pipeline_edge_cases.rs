@@ -388,6 +388,67 @@ fn emitted(grammar_js: &str) -> (adze_tool::pure_rust_builder::BuildResult, Stri
     (result, source)
 }
 
+#[test]
+fn file_builder_reports_the_inline_call_that_failed() {
+    let js = r#"
+module.exports = grammar({
+    name: 'lists',
+    rules: {
+        program: $ => {
+            const commaSep = rule => seq(rule, repeat(seq(';', rule)));
+            return seq(commaSep($.item), commaSep($.item, $.item));
+        },
+        item: $ => /[0-9]+/
+    }
+});
+"#;
+    let error = build_from_grammar_js(js).expect_err("invalid unary call was accepted");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("program") && message.contains("commaSep expects one argument"),
+        "{message}"
+    );
+}
+
+#[test]
+fn file_builder_repeated_helper_matches_explicit_semicolon_lists() {
+    let inline = r#"
+module.exports = grammar({
+    name: 'lists',
+    rules: {
+        program: $ => {
+            const commaSep = (rule) => seq(rule, repeat(seq(';', rule)));
+            return seq(commaSep($.item), ':', commaSep($.word));
+        },
+        item: $ => /[0-9]+/,
+        word: $ => /[a-z]+/
+    }
+});
+"#;
+    let explicit = r#"
+module.exports = grammar({
+    name: 'lists',
+    rules: {
+        program: $ => seq(
+            seq($.item, repeat(seq(';', $.item))),
+            ':',
+            seq($.word, repeat(seq(';', $.word)))
+        ),
+        item: $ => /[0-9]+/,
+        word: $ => /[a-z]+/
+    }
+});
+"#;
+    let (from_helper, helper_source) = emitted(inline);
+    let (from_explicit, explicit_source) = emitted(explicit);
+    assert_same_artifact("expanded parser", &explicit_source, &helper_source);
+    assert_same_artifact(
+        "expanded node types",
+        &from_explicit.node_types_json,
+        &from_helper.node_types_json,
+    );
+}
+
 fn check_artifacts(grammar_js: &str, expected: &str) {
     let (first, source) = emitted(grammar_js);
     assert_eq!(first.grammar_name, expected);
