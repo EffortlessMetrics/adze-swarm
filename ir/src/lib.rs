@@ -843,6 +843,9 @@ impl Grammar {
         for (lhs, rules) in &self.rules {
             mark(&mut occupied, *lhs);
             for rule in rules {
+                // The bucket key need not be the rule's owner; expansion
+                // rebuilds the map from each rule's own `lhs`.
+                mark(&mut occupied, rule.lhs);
                 for symbol in &rule.rhs {
                     mark_symbol(&mut occupied, symbol);
                 }
@@ -933,6 +936,68 @@ impl Grammar {
             | Symbol::External(_)
             | Symbol::Epsilon => false,
         }
+    }
+
+    /// First reference that names a symbol through a category the grammar
+    /// does not define for it (#1059): `Terminal(id)` where `id` is only a
+    /// rule owner, or `NonTerminal(id)` where `id` is only a token or an
+    /// external token. Table construction dispatches on the reference
+    /// variant, so such a reference would be compiled as a token the lexer
+    /// never produces, or as a nonterminal that derives nothing.
+    ///
+    /// An ID that is both a token and a rule owner stays admitted through
+    /// either variant, and a reference to an ID the grammar does not define
+    /// at all is left to [`Self::validate`].
+    fn validate_reference_categories(&self) -> Result<(), GrammarError> {
+        fn mismatch(
+            grammar: &Grammar,
+            owners: &std::collections::HashSet<SymbolId>,
+            symbol: &Symbol,
+        ) -> Option<(SymbolId, &'static str, &'static str)> {
+            match symbol {
+                Symbol::Terminal(id) => (!grammar.tokens.contains_key(id) && owners.contains(id))
+                    .then_some((*id, "terminal", "rule")),
+                Symbol::NonTerminal(id) => {
+                    if owners.contains(id) {
+                        None
+                    } else if grammar.tokens.contains_key(id) {
+                        Some((*id, "nonterminal", "token"))
+                    } else if grammar.externals.iter().any(|ext| ext.symbol_id == *id) {
+                        Some((*id, "nonterminal", "external token"))
+                    } else {
+                        None
+                    }
+                }
+                Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                    mismatch(grammar, owners, inner)
+                }
+                Symbol::Choice(items) | Symbol::Sequence(items) => items
+                    .iter()
+                    .find_map(|item| mismatch(grammar, owners, item)),
+                Symbol::External(_) | Symbol::Epsilon => None,
+            }
+        }
+
+        // A rule owner is the `lhs` of an actual rule. A bucket key proves
+        // nothing: the bucket can be empty or hold another owner's rule, and
+        // expansion rebuilds the map from each rule's `lhs`.
+        let owners: std::collections::HashSet<SymbolId> =
+            self.all_rules().map(|rule| rule.lhs).collect();
+        for rule in self.all_rules() {
+            if let Some((symbol, referenced_as, defined_as)) = rule
+                .rhs
+                .iter()
+                .find_map(|item| mismatch(self, &owners, item))
+            {
+                return Err(GrammarError::SymbolCategoryMismatch {
+                    symbol,
+                    referencing_rule: rule.lhs,
+                    referenced_as,
+                    defined_as,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Number of children a symbol expands to when sequences flatten:
@@ -1031,6 +1096,10 @@ impl Grammar {
     /// Returns [`GrammarError::UnresolvedSymbol`] when the explicit analysis
     /// start has no production. Grammars without an explicit start are admitted.
     ///
+    /// Returns [`GrammarError::SymbolCategoryMismatch`] when a rule names a
+    /// rule owner as a terminal, or a token or external token as a
+    /// nonterminal.
+    ///
     /// Returns [`GrammarError::EmptyChoice`] when a right-hand side contains
     /// a choice with no alternatives, at any nesting depth.
     ///
@@ -1091,6 +1160,10 @@ impl Grammar {
         // Expansion rebuilds the map from each rule's lhs. A map key
         // alone cannot establish that the declared start will survive.
         self.validate_declared_start()?;
+
+        // A reference must name its symbol through a category the grammar
+        // defines for it; refuse a mismatch before allocating anything (#1059).
+        self.validate_reference_categories()?;
 
         // A choice with no alternative has no helper rule to stand for it;
         // refuse it before allocating anything (#979).
@@ -1719,6 +1792,22 @@ pub enum GrammarError {
         lhs: SymbolId,
         /// Production whose alias sequence is ambiguous
         production_id: ProductionId,
+    },
+
+    /// A rule references a symbol through a category the grammar does not
+    /// define for it (#1059)
+    #[error(
+        "rule {referencing_rule} references {symbol} as a {referenced_as}, but the grammar defines it only as a {defined_as}"
+    )]
+    SymbolCategoryMismatch {
+        /// The referenced symbol
+        symbol: SymbolId,
+        /// LHS of the rule containing the reference
+        referencing_rule: SymbolId,
+        /// Category the reference variant claims
+        referenced_as: &'static str,
+        /// Category the grammar actually defines for the symbol
+        defined_as: &'static str,
     },
 
     /// A choice with no alternative has no normalized form (#979)

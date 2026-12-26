@@ -138,6 +138,19 @@ when an alias targets a sequence that expands to two children. The legacy
 `Grammar::normalize(&mut self) -> Vec<Rule>` calls `try_normalize` and
 panics if it returns an error.
 
+`try_normalize` also checks how each rule names its symbols. A rule owner
+named as `Terminal`, or a token or external token named as `NonTerminal`,
+returns `GrammarError::SymbolCategoryMismatch`. Table construction follows
+the reference variant, so either form would otherwise build a parser that
+cannot match the rule. A rule owner is the `lhs` of an actual rule; a key
+in `Grammar::rules` with no such rule behind it does not count. An ID that
+is both a token and a rule owner may be
+named either way, and a reference to an undefined ID is left to
+`Grammar::validate`. The
+[category tests](../../ir/tests/normalize_reference_category_1059.rs) cover
+these cases
+([#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)).
+
 `FirstFollowSets::compute(&Grammar)` and
 `compute_normalized(&mut Grammar)` return typed `GLRError`s for
 set-computation problems.
