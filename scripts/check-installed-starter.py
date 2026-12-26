@@ -4,6 +4,7 @@
 This uses the packaged CLI and libraries, an isolated offline Cargo home and a
 fresh consumer target. It never publishes or changes a release qualification.
 The production registry harness owns archive, install and command provenance.
+See docs/release/compare-installed-starters.md for the cross-host comparison.
 """
 
 import argparse
@@ -51,7 +52,8 @@ def fingerprint(path):
 def expected_tests(stdout, tests):
     rows = [line for line in stdout.decode("utf-8").splitlines() if line]
     count = len(tests)
-    require(len(rows) == count + 2 and rows[0] == f"running {count} tests",
+    noun = "test" if count == 1 else "tests"
+    require(count > 0 and len(rows) == count + 2 and rows[0] == f"running {count} {noun}",
             f"expected one run of {count} tests")
     require(sorted(rows[1:-1]) == sorted(f"test {name} ... ok" for name in tests),
             "missing, duplicate or unexpected test result")
@@ -136,7 +138,7 @@ def check_qualification(base, report, archive, version):
     # Reject a partial or internally inconsistent export. The release harness
     # remains responsible for deriving these predicates from the journals.
     require_completed(archive)
-    qualified = json.loads(evidence_file(base, "adze-release-evidence/qualification.json").read_bytes())
+    qualified = json.loads(evidence_file(base, "qualification.json").read_bytes())
     require(qualified == report["qualification"] == archive["qualification"]
             and qualified.get("kind") == "local-release-qualification"
             and qualified["selected_version"] == version and qualified["package_first_qualified"] is True,
@@ -152,7 +154,7 @@ def check_qualification(base, report, archive, version):
 
 
 def install_artifact(base, entries, name):
-    data = evidence_file(base, "adze-release-evidence/" + name).read_bytes()
+    data = evidence_file(base, name).read_bytes()
     entry = {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
     require([item for item in entries if item["path"] == name] == [entry],
             f"{name} differs from retained install provenance")
@@ -188,14 +190,21 @@ def check_install(base, report, archive, build, target, version):
 
 def retained_cli(base, candidate, tree, version, target):
     """Reuse our own local install, never an executable downloaded from a receipt."""
-    raw = evidence_file(base, "receipt.json").read_bytes()
-    require(evidence_file(base, "adze-release-evidence/journey-observations.json").read_bytes() == raw,
-            "receipt differs from retained observation")
+    exported = evidence_file(base, "receipt.json").read_bytes()
+    journey = evidence_file(base, "adze-release-evidence/journey-observations.json")
+    return retained_journey(journey.parent, candidate, tree, version, target, exported=exported)
+
+
+def retained_journey(base, candidate, tree, version, target, *, exported=None):
+    """Check the retained evidence directory. The Linux artifact starts here."""
+    raw = evidence_file(base, "journey-observations.json").read_bytes()
+    if exported is not None:
+        require(raw == exported, "receipt differs from retained observation")
     report = json.loads(raw)
     require(report["package_first_qualified"] is True and report["source_commit"] == candidate
             and report["version"] == version and report["target"] == target,
             "expected a qualified receipt for the selected commit, version and host")
-    provenance = evidence_file(base, "adze-release-evidence/archive-provenance.json").read_bytes()
+    provenance = evidence_file(base, "archive-provenance.json").read_bytes()
     archive = json.loads(provenance)
     check_qualification(base, report, archive, version)
     origin = archive["source"]
@@ -223,6 +232,11 @@ def retained_cli(base, candidate, tree, version, target):
 def original_packages(base, candidate, tree, version, names):
     """Use the original .crate archives. The served manifests pin a private registry."""
     path = evidence_file(base, "adze-release-evidence/archive-provenance.json")
+    return original_archives(path.parent, candidate, tree, version, names)
+
+
+def original_archives(base, candidate, tree, version, names):
+    path = evidence_file(base, "archive-provenance.json")
     record = json.loads(path.read_bytes())
     source = record["source"]
     require_completed(record)
@@ -239,7 +253,7 @@ def original_packages(base, candidate, tree, version, names):
 
         def checked_file(field, expected):
             entry = row[field]
-            file = evidence_file(base, "adze-release-evidence/" + expected)
+            file = evidence_file(base, expected)
             require(entry["path"] == expected and entry["bytes"] == file.stat().st_size
                     and entry["sha256"] == fingerprint(file), f"wrong {field} for {key}")
             return file
@@ -254,13 +268,18 @@ def original_packages(base, candidate, tree, version, names):
 
 def check_lock(project, metadata, vendor, packages):
     lock = tomllib.loads((project / "Cargo.lock").read_text("utf-8"))
+    check_resolution(project, metadata, vendor, packages, lock, lambda name: Path(name).resolve(strict=True))
+
+
+def check_resolution(project, metadata, vendor, packages, lock, manifest_path):
+    """Match the package and lock records using the producing host's path rules."""
     root = metadata["resolve"]["root"]
     require(root and metadata["workspace_members"] == [root]
             and sum(p["id"] == root for p in metadata["packages"]) == 1,
             "expected exactly one starter root")
     observed = {}
     for package in metadata["packages"]:
-        manifest = Path(package["manifest_path"]).resolve(strict=True)
+        manifest = manifest_path(package["manifest_path"])
         if package["id"] == root:
             require(package["source"] is None and manifest == project / "Cargo.toml",
                     "wrong project root")

@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.880.installed-comparison.v1"
+generation = 1
+source_issue = "issue:880"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Read the retained native and starter artifacts for one Linux and one Windows job. Compare package origins, toolchains, generated values, edit failures and document semantics."
+non_goals = ["No invocation of downloaded code, qualification grant, workflow change, support promotion or publication."]
+return_conditions = ["Recheck the two upload layouts, recorded commands, selected graph and semantic oracles when a producer changes."]
+owned_seams = [
+    "scripts/compare-installed-starters.py",
+    "scripts/test_compare_installed_starters.py",
+    "docs/release/compare-installed-starters.md",
+]
+shared_seams = ["scripts/check-installed-starter.py"]
+forbidden_seams = [".github/workflows", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", "xtask/src/local_release_predicates.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
