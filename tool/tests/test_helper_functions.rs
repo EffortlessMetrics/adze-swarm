@@ -349,6 +349,18 @@ fn used_and_discarded_precedence_constants_require_real_declarations() {
         let err = GrammarJsParserV3::new(call).parse().unwrap_err();
         assert!(format!("{err:#}").contains("PREC.missing()"), "{err:#}");
     }
+    for call in [
+        source.replace("PREC.high", "missing()"),
+        fixed.replace("PREC.high", "prec(missing(), $.item)"),
+    ] {
+        let err = GrammarJsParserV3::new(call).parse().unwrap_err();
+        assert!(format!("{err:#}").contains("missing()"), "{err:#}");
+    }
+    check_expansion(
+        &source.replace("PREC.high", "'missing()'"),
+        "root",
+        json!({"type": "PREC", "value": 1, "content":symbol("item")}),
+    );
 }
 
 #[test]

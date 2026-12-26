@@ -527,9 +527,7 @@ fn file_builder_preserves_static_arguments_even_if_the_helper_stops_using_them()
     }
     for invalid in ["PREC.other", "PREC.rank()", "2147483648", "2 + 1"] {
         let text = source.replace("mark(2)", &format!("mark({invalid})"));
-        let err = build_from_grammar_js(&text)
-            .err()
-            .expect("invalid argument");
+        let err = build_from_grammar_js(&text).expect_err("invalid argument");
         let message = format!("{err:#}");
         assert!(
             message.contains("inline helper mark") && message.contains(invalid),

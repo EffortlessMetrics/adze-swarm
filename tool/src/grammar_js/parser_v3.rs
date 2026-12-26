@@ -347,9 +347,11 @@ impl GrammarJsParserV3 {
                     .copied()
                     .with_context(|| format!("Unknown precedence constant: {level_str:.96}"));
             }
-            let name = level_str.trim_matches(|c| c == '\'' || c == '"');
+            let name = super::parser_v2::quoted_value(level_str).with_context(|| {
+                format!("Expected a quoted precedence label, got {level_str:.96}")
+            })?;
             self.precedence_map
-                .get(name)
+                .get(&name)
                 .copied()
                 .with_context(|| format!("Unknown precedence name: {}", name))
         }
@@ -705,18 +707,17 @@ impl GrammarJsParserV3 {
     fn parse_precedence_group(&self, content: &str) -> Result<Vec<(String, i32)>> {
         // Parse a precedence group like ['call', 'member'] or ['high', 10]
         let mut items = Vec::new();
-        let parts: Vec<&str> = content.split(',').collect();
-
-        for part in parts {
-            let trimmed = part.trim();
+        let mut rest = content;
+        while !rest.trim_start().is_empty() {
+            let (trimmed, tail) = super::parser_v2::next_entry(rest)?;
+            rest = tail;
             if trimmed.is_empty() {
                 continue;
             }
 
             // Check if it's a string (precedence name) or number
             if trimmed.starts_with('\'') || trimmed.starts_with('"') {
-                let name = trimmed.trim_matches(|c| c == '\'' || c == '"' || c == ' ');
-                items.push((name.to_string(), 0)); // 0 means "use automatic value"
+                items.push((super::parser_v2::quoted_value(trimmed)?, 0));
             } else if let Ok(value) = trimmed.parse::<i32>() {
                 // If we have a numeric value, pair it with the previous name
                 if let Some((_, v)) = items.last_mut() {

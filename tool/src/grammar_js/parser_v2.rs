@@ -305,6 +305,10 @@ pub(super) fn leaf(text: &str) -> Result<Rule> {
     ImprovedGrammarJsParser::new(text)?.parse_rule(text)
 }
 
+pub(super) fn quoted_value(text: &str) -> Result<String> {
+    ImprovedGrammarJsParser::quoted_value(text)
+}
+
 #[derive(Clone, Copy)]
 struct ImprovedGrammarJsParser<'a> {
     content: &'a str,
