@@ -804,6 +804,79 @@ fn cargo_install_adze_cli_claims_stay_release_surface_bounded() {
 }
 
 #[test]
+fn dynamic_loading_docs_quote_the_refusal_and_never_describe_a_loader() {
+    // Checkout-only: these files are not part of the packaged crate. The
+    // packaged cli_test suite checks the binary against the same literal.
+    let refusal = "Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.";
+    let guide = include_str!("../../book/src/guide/dynamic-loading.md");
+    assert_eq!(
+        fenced_blocks(guide, "text"),
+        [refusal],
+        "the guide must quote exactly the one refusal the CLI prints"
+    );
+
+    // Earlier text described a loader that opened a library and then stopped.
+    // No profile does that, and no document may say it until an end-to-end
+    // dynamic parse canary exists.
+    let docs = [
+        ("book/src/guide/dynamic-loading.md", guide),
+        (
+            "book/src/reference/cli-reference.md",
+            include_str!("../../book/src/reference/cli-reference.md"),
+        ),
+        ("cli/README.md", include_str!("../README.md")),
+    ];
+    for (path, text) in docs {
+        let lower = text.to_ascii_lowercase();
+        for stale in [
+            "currently unimplemented",
+            "requires building adze-cli with --features dynamic",
+            "dynamic grammar not found",
+            "opens the library",
+            "attempt to load a shared-library symbol",
+            "dynamic library load: experimental",
+        ] {
+            assert!(!lower.contains(stale), "{path} still says: {stale}");
+        }
+        for (index, line) in text.lines().enumerate() {
+            if !line.contains("--dynamic") {
+                continue;
+            }
+            // An options table can sit a few paragraphs above its explanation.
+            let context = surrounding_context(text, index, 20).to_ascii_lowercase();
+            assert!(
+                ["unavailable", "refuses", "rejected", "nonzero"]
+                    .iter()
+                    .any(|word| context.contains(word)),
+                "{path}:{} mentions --dynamic without saying it is unavailable",
+                index + 1
+            );
+        }
+    }
+
+    // The feature that used to gate a loader no longer brings one in.
+    let manifest: toml::Table = include_str!("../Cargo.toml").parse().expect("CLI manifest");
+    // `libloading` was an implicit feature of the removed optional dependency;
+    // the name stays so existing Cargo commands resolve, and it enables nothing.
+    for feature in ["dynamic", "libloading"] {
+        assert_eq!(
+            manifest["features"][feature].as_array().map(Vec::len),
+            Some(0),
+            "feature `{feature}` must exist and enable nothing"
+        );
+    }
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            manifest
+                .get(table)
+                .and_then(toml::Value::as_table)
+                .is_none_or(|deps| !deps.contains_key("libloading")),
+            "{table} must not bring a library loader back"
+        );
+    }
+}
+
+#[test]
 fn cli_readme_adze_init_commands_stay_release_surface_bounded() {
     let readme = include_str!("../README.md");
     let mut saw_init_command = false;

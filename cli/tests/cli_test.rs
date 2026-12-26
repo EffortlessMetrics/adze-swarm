@@ -1955,6 +1955,45 @@ fn test_parse_dynamic_rejected_before_loading_any_library() {
 }
 
 #[test]
+fn test_parse_dynamic_refusal_ignores_paths_symbol_and_format() {
+    // Nothing named here exists. A refusal that inspected a path, or tried to
+    // open a library, would report that path instead of the capability.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let missing_library = temp.path().join("libmissing.so");
+    let missing_input = temp.path().join("missing.txt");
+    // Written out here, not read from the binary's source or the guide.
+    let expected = "Error: Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.\n";
+    for extra in [
+        &[][..],
+        &["--symbol", "tree_sitter_missing"][..],
+        &["--format", "document-json"][..],
+    ] {
+        let output = cargo_bin_cmd!("adze")
+            .arg("parse")
+            .arg(&missing_library)
+            .arg(&missing_input)
+            .arg("--dynamic")
+            .args(extra)
+            // The comparison below is byte-exact, so the child must not
+            // inherit settings that add log lines, a backtrace or color.
+            .env("RUST_LOG", "off")
+            .env("RUST_BACKTRACE", "0")
+            .env("RUST_LIB_BACKTRACE", "0")
+            .env("NO_COLOR", "1")
+            .env("CLICOLOR", "0")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("FORCE_COLOR")
+            .output()
+            .expect("run adze");
+        assert_eq!(output.status.code(), Some(1), "{extra:?}");
+        assert!(output.stdout.is_empty(), "{extra:?}");
+        let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+        // The whole stream: no path, symbol, loader error or second message.
+        assert_eq!(stderr.replace("\r\n", "\n"), expected, "{extra:?}");
+    }
+}
+
+#[test]
 fn test_cli_build_without_out_dir_dir_and_file_forms() {
     let temp = tempfile::tempdir().expect("tempdir");
     let caller = temp.path().join("caller");

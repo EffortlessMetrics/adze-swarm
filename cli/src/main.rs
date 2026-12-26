@@ -1104,6 +1104,10 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
     }
 }
 
+/// The whole user-facing contract of `adze parse --dynamic`. The guide in
+/// book/src/guide/dynamic-loading.md quotes this text and a test compares them.
+const DYNAMIC_PARSE_UNAVAILABLE: &str = "Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.";
+
 fn parse_file(
     grammar: &Path,
     input: &Path,
@@ -1112,10 +1116,8 @@ fn parse_file(
     _symbol: &str,
 ) -> Result<()> {
     if dynamic {
-        anyhow::bail!(
-            "{}",
-            "Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.".red()
-        );
+        // Refuse before touching either path. No profile contains a loader.
+        anyhow::bail!("{}", DYNAMIC_PARSE_UNAVAILABLE.red());
     }
 
     log::debug!(

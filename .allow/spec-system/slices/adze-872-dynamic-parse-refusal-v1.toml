@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.872.dynamic-parse-refusal.v1"
+generation = 1
+source_issue = "issue:872"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "adze parse --dynamic stays a visible flag that is refused before any path, library or symbol is touched, with the same message in the default and dynamic feature profiles. The dynamic Cargo feature enables no loader and the CLI no longer depends on libloading. The dynamic-loading guide quotes the refusal the binary prints. Static parsing is unchanged."
+non_goals = ["No dynamic parser, plugin ABI, library validation or new output format. No removal of the --dynamic or --symbol flags or of the dynamic feature name. No support-tier change."]
+return_conditions = ["Replace this slice with an accepted dynamic-loading contract and an end-to-end canary before any text or help describes dynamic parsing as available."]
+owned_seams = ["book/src/guide/dynamic-loading.md"]
+shared_seams = ["cli/Cargo.toml", "cli/tests/cli_test.rs", "cli/tests/readme_quickstart.rs", "cli/src/main.rs", "scripts/check-docs.sh", "Cargo.lock"]
+forbidden_seams = ["runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
