@@ -352,26 +352,33 @@ fn verify_measured_perf_receipt_is_documented() {
 }
 
 #[test]
-#[ignore = "KNOWN BUG: arithmetic parser rejects single-literal expressions like '1'"]
 fn verify_valid_arithmetic_expressions_do_parse() {
-    // Sanity check: ensure the parser actually works with valid input
-    let valid_expressions = vec![
-        "1",
-        "1 - 2",
-        "1 * 2",
-        "1 - 2 * 3",
-        "1 * 2 - 3",
-        "1 - 2 - 3",
-        "1 * 2 * 3",
-    ];
+    use adze_example::arithmetic::grammar::{
+        Expression::{self, Mul, Number, Sub},
+        parse_document,
+    };
 
-    for expr in valid_expressions {
-        let result = parse(expr);
+    let sub = |a, b| Sub(Box::new(a), (), Box::new(b));
+    let mul = |a, b| Mul(Box::new(a), (), Box::new(b));
+    for (source, expected) in [
+        ("1", Number(1)),
+        ("1 - 2", sub(Number(1), Number(2))),
+        ("1 * 2", mul(Number(1), Number(2))),
+        ("1 - 2 * 3", sub(Number(1), mul(Number(2), Number(3)))),
+        ("1 * 2 - 3", sub(mul(Number(1), Number(2)), Number(3))),
+        ("1 - 2 - 3", sub(sub(Number(1), Number(2)), Number(3))),
+        ("1 * 2 * 3", mul(mul(Number(1), Number(2)), Number(3))),
+    ] {
+        assert_eq!(parse(source).unwrap(), expected, "{source}");
+        let doc = parse_document(source).unwrap();
+        assert!(doc.diagnostics().is_empty(), "{source}");
+        assert_eq!(doc.ast::<Expression>().unwrap(), expected, "{source}");
+    }
+    for source in ["1 @", "1😀", "2147483648"] {
+        assert!(parse(source).is_err(), "{source}");
         assert!(
-            result.is_ok(),
-            "Failed to parse valid arithmetic expression '{}': {:?}",
-            expr,
-            result
+            parse_document(source).unwrap().ast::<Expression>().is_err(),
+            "{source}"
         );
     }
 }
