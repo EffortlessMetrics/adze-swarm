@@ -182,15 +182,23 @@ DOCUMENTS = ("cli-precedence", "cli-invalid", "cli-alias-before", "cli-alias-aft
 def projection(raw):
     """Compare named fields, ordered syntax and diagnostic targets, independent of local IDs."""
     document = decode(raw)
-    order, fields, by_id = {}, {}, {}
+    order, fields, by_id, kinds = {}, {}, {}, {}
 
     def visit(node):
         identity = node["id"]
         require(type(identity) is int and identity >= 0 and identity not in order,
                 "invalid or duplicated document ID")
         order[identity] = len(order)
+        # The repaired starter recognizes another spelling of subtraction.
+        # Neither it nor the policy grammar declares symbol aliases.
+        require(node["has_alias"] is False and node["alias_symbol_id"] is None,
+                "unexpected symbol alias")
         for key in ("kind", "grammar_kind"):
+            number = node["kind_id" if key == "kind" else "grammar_id"]
+            require(type(number) is int and 0 <= number <= 65535 and isinstance(node[key], str)
+                    and kinds.setdefault(number, node[key]) == node[key], "inconsistent symbol identity")
             node[key] = re.sub(r"^(_(?:seq|repeat|choice)_aux_)[0-9]+$", r"\1", node[key])
+        require(node["kind_id"] == node["grammar_id"], "unaliased symbol IDs differ")
         for key in ("id", "kind_id", "grammar_id"):
             del node[key]
         for index, edge in enumerate(node["children"]):
@@ -290,6 +298,57 @@ def check_starter(check, report, outputs):
     return documents
 
 
+POLICY_CAUSE = (
+    "grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared "
+    "as a struct or enum in this grammar module. Use the exact name of a grammar struct or enum, "
+    "or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token"
+)
+
+
+def expected_policy_failure(lines, errors):
+    """Recheck the two allowed signatures from tests/support/edit_debug_contract.rs."""
+    if len(errors) == 1 and re.fullmatch(
+        r"error: failed to run custom build command for `edit-debug-probe v0\.0\.0 \(.+\)`", errors[0]
+    ):
+        block = lines[lines.index(errors[0]) + 1:]
+        if (len(block) < 6 or block[:2] != ["", "Caused by:"] or block[3] != "  --- stdout"
+                or not re.fullmatch(r"  process didn't exit successfully: `(?:.*[/\\])?build-script-build"
+                                    r"(?:\.exe)?` \(exit (?:status|code): 101\)", block[2])
+                or block.count("  --- stderr") != 1):
+            return False
+        marker = block.index("  --- stderr")
+        return marker >= 4 and marker + 1 < len(block) and bool(re.fullmatch(
+            r"  Failed to build pure-Rust parser: src[/\\]lib\.rs:[1-9][0-9]*:[1-9][0-9]*: "
+            + re.escape(POLICY_CAUSE), block[marker + 1]))
+
+    if errors != [
+        "error[E0412]: cannot find type `MissingBackoffType1138` in this scope",
+        "error: could not compile `edit-debug-probe` (lib) due to 1 previous error",
+    ]:
+        return False
+    details = iter(lines[lines.index(errors[0]) + 1:lines.index(errors[1])])
+    for line in details:
+        found = re.fullmatch(r"\s*--> src[/\\]lib\.rs:([1-9][0-9]*):[1-9][0-9]*", line)
+        if found:
+            declaration = "pub backoff: Option<MissingBackoffType1138>,"
+            return any(row.strip() == found[1] and code.strip() == declaration
+                       for row, _, code in (text.partition("|") for text in details))
+    return False
+
+
+def check_edit(phase, name, stdout, stderr):
+    lines = stderr.decode().splitlines()
+    require(not any(re.match(r"(?:test |running [0-9]+ tests?$)", line.strip()) for line in lines),
+            f"{phase}: unexpected test output on stderr")
+    errors = [line for line in lines if line.startswith(("error:", "error["))]
+    if phase == "config-edit-break":
+        require(not stdout and expected_policy_failure(lines, errors), "expected MissingBackoffType1138")
+    else:
+        require(not errors, f"{phase}: unexpected build failure")
+        CHECK["expected_tests"](stdout, [name])
+        require(re.search(rb"finished in [0-9]+\.[0-9]{2}s$", stdout.rstrip()), f"{phase}: incomplete run")
+
+
 def check_policy(check, source, config, outputs):
     files = config["files"]
     required = {"sample/" + f for f in (
@@ -323,24 +382,7 @@ def check_policy(check, source, config, outputs):
     phases = CONFIG["PHASES"]
     require([line.split("\t") for line in plan] == [[p, *rows[p]] for p in phases], "wrong edit plan")
     for phase, name in zip(phases, EDIT_TESTS, strict=True):
-        stdout, stderr = outputs[phase]
-        if phase != "config-edit-break":
-            CHECK["expected_tests"](stdout, [name])
-            continue
-        lines = stderr.decode().splitlines()
-        errors = [line for line in lines if line.startswith(("error:", "error["))]
-        # The shared Rust helper has already checked the full Cargo cause chain.
-        # Require the named error again when reading the exported streams.
-        generator = (len(errors) == 1 and errors[0].startswith(
-            "error: failed to run custom build command for `edit-debug-probe v0.0.0 (")
-            and any(re.match(r"  Failed to build pure-Rust parser: src[/\\]lib.rs:\d+:\d+: "
-                             r"grammar `retry_config`, `Policy`, field `backoff`: "
-                             r"type `MissingBackoffType1138` is not declared ", line) for line in lines))
-        rustc = errors == [
-            "error[E0412]: cannot find type `MissingBackoffType1138` in this scope",
-            "error: could not compile `edit-debug-probe` (lib) due to 1 previous error",
-        ] and any(line.endswith("pub backoff: Option<MissingBackoffType1138>,") for line in lines)
-        require(not stdout and (generator or rustc), "expected MissingBackoffType1138")
+        check_edit(phase, name, *outputs[phase])
     require(outputs["config-fixture-audit"][0].decode().splitlines() == [f"{p} verified" for p in phases],
             "incomplete edit verification")
     return documents

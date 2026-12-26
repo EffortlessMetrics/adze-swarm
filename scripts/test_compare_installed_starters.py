@@ -13,8 +13,9 @@ encode, digest = reader["canonical"], reader["digest"]
 
 def document():
     child = {"id": 2, "kind": "unit", "grammar_kind": "unit", "kind_id": 3, "grammar_id": 3,
-             "children": [], "text": "λ"}
+             "children": [], "text": "λ", "has_alias": False, "alias_symbol_id": None}
     root = {"id": 1, "kind": "expr", "grammar_kind": "expr", "kind_id": 4, "grammar_id": 4,
+            "has_alias": False, "alias_symbol_id": None,
             "children": [{"child_index": 0, "field_name": "value", "field_id": 8, "node": child}]}
     return {"diagnostics": [{"related_nodes": [2]}], "tree": {"root": root}}
 
@@ -74,6 +75,7 @@ class ComparisonTests(unittest.TestCase):
         edge["field_id"] = 2
         edge["node"]["id"] = 9
         edge["node"]["kind_id"] = 8
+        edge["node"]["grammar_id"] = 8
         data["diagnostics"][0]["related_nodes"] = [9]
         self.assertEqual(project(data), baseline)
         data["diagnostics"][0]["related_nodes"] = [1]
@@ -81,6 +83,64 @@ class ComparisonTests(unittest.TestCase):
         data["diagnostics"][0]["related_nodes"] = [10]
         with self.assertRaisesRegex(ValueError, "target"):
             project(data)
+
+    def test_validate_both_symbol_ids_before_renumbering(self):
+        for visible, grammar in ((4, 4), (9, 3), (None, 3), (3, False), (0, False), (70000, 70000)):
+            data = document()
+            child = data["tree"]["root"]["children"][0]["node"]
+            child["kind_id"], child["grammar_id"] = visible, grammar
+            with self.subTest(visible=visible, grammar=grammar), self.assertRaisesRegex(ValueError, "symbol"):
+                reader["projection"](encode(data))
+
+    def test_generator_failure_needs_the_named_build_script_and_cause(self):
+        output = (
+            "error: failed to run custom build command for `edit-debug-probe v0.0.0 (/tmp/e)`\n"
+            "\nCaused by:\n"
+            "  process didn't exit successfully: `/tmp/build-script-build` (exit status: 101)\n"
+            "  --- stdout\n  cargo::rerun-if-changed=src/lib.rs\n"
+            "  --- stderr\n  Failed to build pure-Rust parser: src/lib.rs:33:29: "
+            "grammar `retry_config`, `Policy`, field `backoff`: type `MissingBackoffType1138` is not declared "
+            "as a struct or enum in this grammar module. Use the exact name of a grammar struct or enum, "
+            "or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token\n"
+        )
+
+        def verify(text):
+            reader["check_edit"]("config-edit-break", "parses_backoff", b"", text.encode())
+
+        verify(output)
+        verify(output.replace("/tmp/build-script-build", r"C:\t\build-script-build.exe")
+               .replace("exit status", "exit code").replace("src/lib.rs", r"src\lib.rs").replace("\n", "\r\n"))
+        for old, new in (("33:29", "0:29"), ("33:29", "33:0"), ("src/lib.rs", "src/other.rs"),
+                         ("--- stdout", "--- ignored"), ("build-script-build", "unrelated"),
+                         ("exit status: 101", "exit status: 0"), ("field `backoff`", "field `timeout`"),
+                         ("a struct or enum", "a type")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                verify(output.replace(old, new))
+        for broken in (output.replace("  --- stderr\n", "") + "  --- stderr\n",
+                       output + "test unrelated ... ok\n", output + "error: secondary failure\n"):
+            with self.assertRaises(ValueError):
+                verify(broken)
+
+    def test_rustc_failure_identifies_the_same_source_row(self):
+        output = (
+            "error[E0412]: cannot find type `MissingBackoffType1138` in this scope\n"
+            "  --> src/lib.rs:33:38\n   |\n33 |    pub backoff: Option<MissingBackoffType1138>,\n"
+            "error: could not compile `edit-debug-probe` (lib) due to 1 previous error\n"
+        )
+        verify = reader["check_edit"]
+        verify("config-edit-break", "parses_backoff", b"", output.encode())
+        for old, new in (("33 |", "32 |"), ("src/lib.rs", "src/other.rs"),
+                         ("pub backoff", "pub delay"), ("E0412", "E0308"), ("   |", "running 1 test")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify("config-edit-break", "parses_backoff", b"", output.replace(old, new).encode())
+
+    def test_repair_cannot_hide_another_test_or_error_on_stderr(self):
+        stdout = (b"running 1 test\ntest repair ... ok\n"
+                  b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n")
+        reader["check_edit"]("config-edit-repair", "repair", stdout, b"    Finished\n")
+        for extra in (b"  test unrelated ... ok\n", b"running 0 tests\n", b"error: build failure"):
+            with self.subTest(stderr=extra), self.assertRaises(ValueError):
+                reader["check_edit"]("config-edit-repair", "repair", stdout, extra)
 
     def test_field_order_and_shape_are_observable(self):
         project = lambda d: reader["projection"](encode(d))
