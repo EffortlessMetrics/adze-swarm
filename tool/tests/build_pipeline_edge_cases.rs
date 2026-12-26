@@ -340,7 +340,7 @@ fn cyrillic_grammar_names_handled() {
 }
 
 // =========================================================================
-// 7. Deterministic build artifacts (build twice, compare)
+// 7. Deterministic build artifacts in independent output directories
 // =========================================================================
 
 fn assert_same_artifact(label: &str, first: &str, next: &str) {
@@ -362,8 +362,34 @@ fn assert_same_artifact(label: &str, first: &str, next: &str) {
     }
 }
 
+fn emitted(grammar_js: &str) -> (adze_tool::pure_rust_builder::BuildResult, String) {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("grammar.js");
+    fs::write(&input, grammar_js).unwrap();
+    let result = build_parser_from_grammar_js(
+        &input,
+        BuildOptions {
+            out_dir: dir.path().to_string_lossy().into(),
+            emit_artifacts: true,
+            compress_tables: false,
+        },
+    )
+    .unwrap();
+    let output = dir.path().join(format!("grammar_{}", result.grammar_name));
+    let parser_path = output.join(format!("parser_{}.rs", result.grammar_name));
+    assert_eq!(std::path::Path::new(&result.parser_path), parser_path);
+    let source = fs::read_to_string(parser_path).unwrap();
+    assert!(source.contains(&format!(
+        "pub const GRAMMAR_NAME: &str = {:?};",
+        result.grammar_name
+    )));
+    let types = fs::read_to_string(output.join("NODE_TYPES.json")).unwrap();
+    assert_same_artifact("written node types", &result.node_types_json, &types);
+    (result, source)
+}
+
 fn check_artifacts(grammar_js: &str, expected: &str) {
-    let first = build_from_grammar_js(grammar_js).unwrap();
+    let (first, source) = emitted(grammar_js);
     assert_eq!(first.grammar_name, expected);
     assert!(!first.parser_code.is_empty());
     let node_types: Vec<serde_json::Value> = serde_json::from_str(&first.node_types_json).unwrap();
@@ -374,7 +400,8 @@ fn check_artifacts(grammar_js: &str, expected: &str) {
     assert!(first.build_stats.state_count > 1 && first.build_stats.symbol_count > 1);
     // Each build starts in a new directory, with fresh map seeds.
     for _ in 0..3 {
-        let next = build_from_grammar_js(grammar_js).unwrap();
+        let (next, written) = emitted(grammar_js);
+        assert_same_artifact("written parser", &source, &written);
         assert_eq!(next.grammar_name, expected);
         assert_eq!(counts(&first.build_stats), counts(&next.build_stats));
         assert_same_artifact("parser", &first.parser_code, &next.parser_code);

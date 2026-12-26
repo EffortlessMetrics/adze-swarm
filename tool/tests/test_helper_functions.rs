@@ -110,6 +110,39 @@ module.exports = grammar({
 }
 
 #[test]
+fn custom_local_and_shadowed_builtin_use_the_authored_expressions() {
+    let grammar = r#"
+module.exports = grammar({
+    name: 'test',
+    rules: {
+        program: $ => {
+            const commaSep = (rule) => seq(rule, repeat(seq(';', rule)));
+            const angleWrap = (rule) => seq('<', rule, '>');
+            return angleWrap(commaSep($.statement));
+        },
+        statement: $ => /[a-z]+/
+    }
+});
+"#;
+    let list = json!({ "type": "SEQ", "members": [
+        symbol("statement"),
+        { "type": "REPEAT", "content": {
+            "type": "SEQ", "members": [literal(";"), symbol("statement")],
+        } },
+    ] });
+    check_expansion(grammar, "program", delimited("<", list, ">"));
+    // Without the local declaration the built-in is optional and uses
+    // commas. A local helper cannot be mistaken for that default.
+    let builtin = grammar.replace("const commaSep =", "const unused =");
+    let default_list = json!({ "type": "OPTIONAL", "value": comma_list("statement") });
+    check_expansion(&builtin, "program", delimited("<", default_list, ">"));
+
+    let undeclared = grammar.replace("const angleWrap =", "const unused =");
+    let error = GrammarJsParserV3::new(undeclared).parse().unwrap_err();
+    assert!(format!("{error:#}").contains("angleWrap"), "{error:#}");
+}
+
+#[test]
 fn test_multiple_helpers() {
     let grammar = r#"
 module.exports = grammar({
