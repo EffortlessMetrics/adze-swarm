@@ -843,6 +843,9 @@ impl Grammar {
         for (lhs, rules) in &self.rules {
             mark(&mut occupied, *lhs);
             for rule in rules {
+                // The bucket key need not be the rule's owner; expansion
+                // rebuilds the map from each rule's own `lhs`.
+                mark(&mut occupied, rule.lhs);
                 for symbol in &rule.rhs {
                     mark_symbol(&mut occupied, symbol);
                 }

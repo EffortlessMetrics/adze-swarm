@@ -239,3 +239,50 @@ fn test_normalize_rule_owner_under_foreign_key_named_as_terminal_is_refused() {
     );
     assert_eq!(grammar, before);
 }
+
+#[test]
+fn test_normalize_helper_avoids_rule_owner_stored_under_foreign_key() {
+    // #978: rule owner 1007 lives under bucket key 7. The allocator's first
+    // candidate is the maximum occupied ID plus 1000; if only the key
+    // counted as occupied, the optional's helper would be 1007 and absorb
+    // the unrelated production, putting token 2 in FIRST(start).
+    let mut grammar = base(vec![Symbol::Optional(Box::new(Symbol::External(
+        SymbolId(4),
+    )))]);
+    grammar.rules.entry(SymbolId(7)).or_default().push(rule(
+        1007,
+        vec![Symbol::Terminal(SymbolId(2))],
+        2,
+    ));
+
+    let before = FirstFollowSets::compute(&grammar).expect("first/follow");
+    let first_before: Vec<usize> = before
+        .first(SymbolId(1))
+        .expect("start has a FIRST set")
+        .ones()
+        .collect();
+
+    grammar.try_normalize().expect("normalizes");
+
+    let after = FirstFollowSets::compute(&grammar).expect("first/follow");
+    let first_after: Vec<usize> = after
+        .first(SymbolId(1))
+        .expect("start has a FIRST set")
+        .ones()
+        .collect();
+    let owned_by_1007 = grammar
+        .all_rules()
+        .filter(|rule| rule.lhs == SymbolId(1007))
+        .count();
+
+    assert_eq!(
+        owned_by_1007, 1,
+        "a helper took an existing rule owner's ID"
+    );
+    assert_eq!(
+        first_before,
+        vec![4],
+        "only the external starts the optional"
+    );
+    assert_eq!(first_after, vec![4]);
+}
