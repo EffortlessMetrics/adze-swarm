@@ -351,6 +351,20 @@ fn resolve_symbol_inner(
         }
         Symbol::NonTerminal(id) => {
             if let Some(origin) = grammar.optional_origins.get(id) {
+                // A transparent sequence can move an optional several edges
+                // below the visible owner. Its present arm still contributes
+                // only the field, even when the outer rule has no direct
+                // optional-field record for this helper.
+                if exclude_anonymous
+                    && let Some(present) = grammar
+                        .rules
+                        .get(id)
+                        .and_then(|rules| rules.get(origin.present_alternative))
+                    && present.rhs.as_slice() == std::slice::from_ref(&origin.present)
+                    && present.fields.iter().any(|(_, slot)| *slot == 0)
+                {
+                    return TargetSet::empty_optional();
+                }
                 if visiting.contains(id) {
                     cache.cycle_fallbacks += 1;
                     // The enclosing frame is already computing this helper's

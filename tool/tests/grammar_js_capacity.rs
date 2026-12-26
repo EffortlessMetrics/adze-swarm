@@ -572,6 +572,48 @@ fn choice_slot_identity_optional_field_has_no_unbound_child_under_precedence() {
     }
 }
 
+#[test]
+fn transparent_sequence_hoists_optional_field_only_once() {
+    use adze_tablegen::field_schema::{child_semantics_for_grammar, field_semantics_for_grammar};
+    for repeat in [false, true] {
+        for bound in [false, true] {
+            let word = named("word");
+            let present = if bound { prec(bind("v", word)) } else { word };
+            let seq = Rule::Seq {
+                members: vec![
+                    Rule::String { value: "!".into() },
+                    Rule::Choice {
+                        members: vec![present, Rule::Blank],
+                    },
+                ],
+            };
+            let inner = if repeat {
+                Rule::Repeat1 {
+                    content: Box::new(seq),
+                }
+            } else {
+                seq
+            };
+            let grammar = words(bracketed(inner));
+            let root = grammar.find_symbol_by_name("root").unwrap();
+            let children = child_semantics_for_grammar(&grammar);
+            let fields = field_semantics_for_grammar(&grammar);
+            assert_eq!(children.contains_key(&root), !bound, "{children:?}");
+            let v = fields.get(&root).and_then(|row| row.get("v"));
+            assert_eq!(v.is_some(), bound, "{fields:?}");
+            let facts = v.unwrap_or_else(|| &children[&root]);
+            assert!(!facts.required);
+            assert_eq!(facts.multiple, repeat, "{facts:?}");
+            assert_eq!(
+                facts.targets,
+                [adze_ir::Symbol::NonTerminal(
+                    grammar.find_symbol_by_name("word").unwrap()
+                )]
+            );
+        }
+    }
+}
+
 fn all_slots(tail: Option<Rule>) -> GrammarJs {
     let mut source = GrammarJs::new("syntax_boundary".into());
     // Keep each LHS small, so duplicate detection stays linear overall.

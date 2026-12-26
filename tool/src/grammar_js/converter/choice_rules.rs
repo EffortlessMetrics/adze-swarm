@@ -50,7 +50,9 @@ impl GrammarJsConverter {
         }
         let mut retain = ChoiceSlots::new();
         for ((position, _, _), occurrences) in groups {
-            if occurrences.windows(2).any(|pair| pair[0].1 != pair[1].1) {
+            if let Some((_, first)) = occurrences.first()
+                && occurrences.iter().any(|(_, id)| id != first)
+            {
                 for (alternative, id) in occurrences {
                     retain.entry(alternative).or_default().insert(position, id);
                 }
