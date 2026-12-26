@@ -9,9 +9,9 @@ non_goals = ["No change to Extract signatures or defaults for downstream impleme
 return_conditions = ["Rerun primitive leaf, streaming, open-trait and retained document tests when changing the generated extractor or source boundaries."]
 owned_seams = [
     "example/src/fallible_transforms.rs",
-    "runtime/tests/fallible_transforms.rs",
 ]
 shared_seams = [
+    "runtime/tests/fallible_transforms.rs",
     "runtime/src/lib.rs",
     "docs/reference/api.md",
 ]

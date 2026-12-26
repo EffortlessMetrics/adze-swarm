@@ -526,6 +526,23 @@ pub struct WithLeaf<L> {
 impl<L> Extract<L> for WithLeaf<L> {
     type LeafFn = dyn Fn(&str) -> L;
 
+    fn try_extract(
+        node: Option<crate::__private::extraction::Node<'_>>,
+        source: &[u8],
+        last_idx: usize,
+        leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<L, crate::errors::ParseError> {
+        let (text, start, end) = checked_leaf(node, source, last_idx)?;
+        match leaf_fn {
+            Some(f) => Ok(f(text)),
+            None => Err(conversion_error(
+                "no transform function provided for type that requires one".to_string(),
+                start,
+                end,
+            )),
+        }
+    }
+
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
         node: Option<crate::tree_sitter::Node>,
@@ -672,69 +689,13 @@ impl<L> Extract<L> for WithTryLeaf<L> {
         })
     }
 
-    #[cfg(not(feature = "pure-rust"))]
     fn try_extract(
-        node: Option<crate::tree_sitter::Node>,
+        node: Option<crate::__private::extraction::Node<'_>>,
         source: &[u8],
         last_idx: usize,
         leaf_fn: Option<&Self::LeafFn>,
     ) -> Result<L, crate::errors::ParseError> {
-        let (text, start, end) = match node {
-            Some(node) => {
-                let start = node.start_byte();
-                let end = node.end_byte();
-                // A present node with undecodable leaf text must fail here:
-                // substituting "" would let an empty-accepting converter
-                // report success for bytes that are not valid UTF-8.
-                let bytes = source.get(start..end).ok_or_else(|| {
-                    conversion_error(
-                        "leaf token is outside the source range".to_string(),
-                        start,
-                        end,
-                    )
-                })?;
-                let text = std::str::from_utf8(bytes).map_err(|_| {
-                    conversion_error("leaf token text is not valid UTF-8".to_string(), start, end)
-                })?;
-                (text, start, end)
-            }
-            None => ("", last_idx, last_idx),
-        };
-        match leaf_fn {
-            Some(f) => f(text).map_err(|message| conversion_error(message, start, end)),
-            None => Err(conversion_error(
-                "no try_transform function provided for type that requires one".to_string(),
-                start,
-                end,
-            )),
-        }
-    }
-
-    #[cfg(feature = "pure-rust")]
-    fn try_extract(
-        node: Option<&crate::pure_parser::ParsedNode>,
-        source: &[u8],
-        last_idx: usize,
-        leaf_fn: Option<&Self::LeafFn>,
-    ) -> Result<L, crate::errors::ParseError> {
-        let (text, start, end) = match node {
-            Some(node) => {
-                let (start, end) = pure_node_leaf_span(node);
-                // A present node with undecodable leaf text must fail here:
-                // substituting "" would let an empty-accepting converter
-                // report success for bytes that are missing or not valid
-                // UTF-8.
-                let text = pure_node_leaf_text(node, source).ok_or_else(|| {
-                    conversion_error(
-                        "leaf token text is not valid UTF-8 or is out of source range".to_string(),
-                        start,
-                        end,
-                    )
-                })?;
-                (text, start, end)
-            }
-            None => ("", last_idx, last_idx),
-        };
+        let (text, start, end) = checked_leaf(node, source, last_idx)?;
         match leaf_fn {
             Some(f) => f(text).map_err(|message| conversion_error(message, start, end)),
             None => Err(conversion_error(
@@ -746,19 +707,86 @@ impl<L> Extract<L> for WithTryLeaf<L> {
     }
 }
 
+/// Read the same token bytes for all checked leaf adapters. Absence has
+/// historically supplied empty text. A present node must decode successfully.
+fn checked_leaf<'a>(
+    node: Option<crate::__private::extraction::Node<'_>>,
+    source: &'a [u8],
+    last_idx: usize,
+) -> Result<(&'a str, usize, usize), crate::errors::ParseError> {
+    let Some(node) = node else {
+        return Ok(("", last_idx, last_idx));
+    };
+    #[cfg(feature = "pure-rust")]
+    {
+        let start = node.start_byte;
+        let mut end = node.end_byte;
+        let invalid = || {
+            conversion_error(
+                "leaf token or trailing extra is outside its source range".to_string(),
+                start,
+                node.end_byte,
+            )
+        };
+        if start > end || end > source.len() {
+            return Err(invalid());
+        }
+        // Every removed byte must belong to an ordered, contiguous suffix.
+        // A minimum start alone lets a broken extra hide invalid token bytes.
+        let mut saw_content = false;
+        for child in node.children.iter().rev() {
+            if child.is_extra {
+                if saw_content
+                    || child.end_byte != end
+                    || !(start..=end).contains(&child.start_byte)
+                {
+                    return Err(invalid());
+                }
+                end = child.start_byte;
+            } else {
+                if end != node.end_byte && child.end_byte > end {
+                    return Err(invalid());
+                }
+                saw_content = true;
+            }
+        }
+        let text = source
+            .get(start..end)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or_else(|| {
+                conversion_error(
+                    "leaf token text is not valid UTF-8 or is out of source range".to_string(),
+                    start,
+                    end,
+                )
+            })?;
+        Ok((text, start, end))
+    }
+    #[cfg(not(feature = "pure-rust"))]
+    {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        let bytes = source.get(start..end).ok_or_else(|| {
+            conversion_error(
+                "leaf token is outside the source range".to_string(),
+                start,
+                end,
+            )
+        })?;
+        let text = std::str::from_utf8(bytes).map_err(|_| {
+            conversion_error("leaf token text is not valid UTF-8".to_string(), start, end)
+        })?;
+        Ok((text, start, end))
+    }
+}
+
 #[cfg(feature = "pure-rust")]
 fn pure_node_leaf_text<'a>(
     node: &crate::pure_parser::ParsedNode,
     source: &'a [u8],
 ) -> Option<&'a str> {
-    let end = node
-        .children
-        .iter()
-        .filter(|child| child.is_extra)
-        .map(|child| child.start_byte)
-        .min()
-        .unwrap_or(node.end_byte);
-    let text = source.get(node.start_byte..end)?;
+    let (start, end) = pure_node_leaf_span(node);
+    let text = source.get(start..end)?;
     std::str::from_utf8(text).ok()
 }
 
@@ -1731,6 +1759,15 @@ impl<T> std::ops::IndexMut<Spanned<T>> for str {
 
 impl Extract<String> for String {
     type LeafFn = ();
+
+    fn try_extract(
+        node: Option<crate::__private::extraction::Node<'_>>,
+        source: &[u8],
+        last_idx: usize,
+        _leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<String, crate::errors::ParseError> {
+        checked_leaf(node, source, last_idx).map(|(text, _, _)| text.to_owned())
+    }
 
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
