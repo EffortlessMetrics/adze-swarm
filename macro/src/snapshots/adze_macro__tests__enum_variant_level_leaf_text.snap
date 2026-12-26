@@ -71,7 +71,7 @@ mod grammar {
                     };
                 }
                 if child_count == 0 {
-                    if __adze_kind == "\"true\"" {
+                    if __adze_kind == "true" {
                         return {
                             let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::try_extract(
                                 ::core::option::Option::Some(node),
@@ -82,7 +82,7 @@ mod grammar {
                             ::core::result::Result::Ok(BoolExpr::Literal(value))
                         };
                     }
-                    if __adze_kind == "\"false\"" {
+                    if __adze_kind == "false" {
                         return {
                             let value = <adze::WithLeaf<bool> as ::adze::Extract<_>>::try_extract(
                                 ::core::option::Option::Some(node),
@@ -120,6 +120,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<BoolExpr, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<BoolExpr>(input, language)
+        ::adze::__private::parse_generated::<BoolExpr>(
+            input,
+            language,
+            ::core::stringify!(BoolExpr),
+        )
     }
 }

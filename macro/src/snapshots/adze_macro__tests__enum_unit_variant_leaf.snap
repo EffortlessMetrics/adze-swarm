@@ -135,6 +135,6 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Keyword, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Keyword>(input, language)
+        ::adze::__private::parse_generated::<Keyword>(input, language, ::core::stringify!(Keyword))
     }
 }

@@ -58,17 +58,6 @@ mod grammar {
                         ::core::result::Result::Ok(Expression::Number(value))
                     };
                 }
-                if child_count == 0 {
-                    return {
-                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
-                            ::core::option::Option::Some(node),
-                            source,
-                            0,
-                            ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                        )?;
-                        ::core::result::Result::Ok(Expression::Number(value))
-                    };
-                }
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(
                         "Could not determine enum variant from tree structure: node kind='{}', child_count={}",
@@ -158,6 +147,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Expression, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Expression>(input, language)
+        ::adze::__private::parse_generated::<Expression>(
+            input,
+            language,
+            ::core::stringify!(Expression),
+        )
     }
 }

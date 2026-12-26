@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.876.tree-sitter-transforms.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Check typed fallible extraction through the declared generated C grammar root. Retain emitted field and regex variant identities, stop on syntax errors or the selected conversion failure and report the original byte range."
+non_goals = ["No change to the pure Rust grammar, support classification, scanner behavior, public parse signatures or general Tree-sitter compatibility guarantees."]
+return_conditions = ["Recheck independent native trees, valid values, exact conversion and syntax spans, call counts and absent root evidence on both C profiles when the grammar producer or extractor changes."]
+owned_seams = ["tool/tests/generated_tree_sitter_transforms.rs","tool/tests/fixtures/tree_sitter_transforms/lib.rs"]
+shared_seams = ["macro/src/expansion.rs","runtime/src/__private.rs","docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md","macro/src/snapshots","tool/src/build_parsers/c_backend.rs","tool/src/build_parsers/mod.rs"]
+forbidden_seams = ["glr-core","ir","tablegen","policy",".github/workflows","docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#declared-start-identity"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -19,6 +19,62 @@ pub(crate) fn ensure_tree_sitter_cli_if_required() {
     }
 }
 
+// An anonymous regex in an inline tuple variant otherwise disappears
+// from the native tree. For example, both the identifier and number arms
+// of an enum can become the same childless node. Keep a named alias on
+// the selected token. The pure Rust builder already has token identity.
+pub(super) fn grammars(root_file: &std::path::Path) -> crate::ToolResult<Vec<Value>> {
+    let file = crate::load_grammar_file(root_file, |_, _| {})?;
+    crate::grammar_values(&file.output().items, Some(root_file))
+        .map_err(|e| e.source)?
+        .into_iter()
+        .map(|(module, mut grammar)| {
+            if let Some((_, items)) = &module.content {
+                for item in items {
+                    if let syn::Item::Enum(decl) = item {
+                        alias_inline_patterns(decl, &mut grammar)?;
+                    }
+                }
+            }
+            Ok(grammar)
+        })
+        .collect()
+}
+
+fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::ToolResult<()> {
+    let name = decl.ident.to_string();
+    // Expansion emits one CHOICE member per Rust variant in source order.
+    // Reject drift before pairing a declaration with the wrong matcher.
+    let arms = grammar
+        .get_mut("rules")
+        .and_then(|rules| rules.get_mut(&name))
+        .filter(|rule| rule.get("type").is_some_and(|kind| kind == "CHOICE"))
+        .and_then(|rule| rule.get_mut("members"))
+        .and_then(Value::as_array_mut)
+        .filter(|arms| arms.len() == decl.variants.len())
+        .ok_or_else(|| crate::ToolError::GrammarValidation {
+            reason: format!("C grammar for `{name}` must retain one choice per variant"),
+        })?;
+    for (variant, arm) in decl.variants.iter().zip(arms) {
+        let leaf = if arm.get("type").is_some_and(|kind| kind == "FIELD") {
+            let Some(content) = arm.get_mut("content") else {
+                continue;
+            };
+            content
+        } else {
+            arm
+        };
+        if leaf.get("type").is_some_and(|kind| kind == "PATTERN") {
+            let pattern = leaf.take();
+            *leaf = serde_json::json!({
+                "type": "ALIAS", "named": true,
+                "value": format!("{name}_{}", variant.ident), "content": pattern,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn compile_grammar(grammar: Value, options: &BuildParserOptions) {
     let grammar_str = serde_json::to_string(&grammar).unwrap();
     emit_grammar_json_if_requested(&grammar, options.emit_artifacts);

@@ -72,7 +72,7 @@ mod grammar {
                                     cursor,
                                     source,
                                     last_idx,
-                                    "0",
+                                    "Expression_Cons_0",
                                     ::core::option::Option::None,
                                 )
                                 .await?
@@ -82,7 +82,7 @@ mod grammar {
                                     cursor,
                                     source,
                                     last_idx,
-                                    "1",
+                                    "Expression_Cons_1",
                                     ::core::option::Option::None,
                                 )?
                             },
@@ -92,23 +92,12 @@ mod grammar {
                                     cursor,
                                     source,
                                     last_idx,
-                                    "2",
+                                    "Expression_Cons_2",
                                     ::core::option::Option::None,
                                 )
                                 .await?
                             },
                         ))
-                    };
-                }
-                if child_count == 0 {
-                    return {
-                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
-                            ::core::option::Option::Some(node),
-                            source,
-                            0,
-                            ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                        )?;
-                        ::core::result::Result::Ok(Expression::Number(value))
                     };
                 }
                 ::core::result::Result::Err(::adze::errors::ParseError {
@@ -137,6 +126,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Expression, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Expression>(input, language)
+        ::adze::__private::parse_generated::<Expression>(
+            input,
+            language,
+            ::core::stringify!(Expression),
+        )
     }
 }

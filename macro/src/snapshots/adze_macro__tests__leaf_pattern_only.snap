@@ -80,6 +80,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Identifier, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Identifier>(input, language)
+        ::adze::__private::parse_generated::<Identifier>(
+            input,
+            language,
+            ::core::stringify!(Identifier),
+        )
     }
 }

@@ -315,6 +315,25 @@ pub fn parse<T: Extract<T>>(
     input: &str,
     language: impl Fn() -> tree_sitter::Language,
 ) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
+    parse_tree_sitter(input, language, None)
+}
+
+/// Parse a generated C grammar with the declared Rust entry rule.
+#[cfg(not(feature = "pure-rust"))]
+pub fn parse_generated<T: Extract<T>>(
+    input: &str,
+    language: impl Fn() -> tree_sitter::Language,
+    root_name: &'static str,
+) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
+    parse_tree_sitter(input, language, Some(root_name))
+}
+
+#[cfg(not(feature = "pure-rust"))]
+fn parse_tree_sitter<T: Extract<T>>(
+    input: &str,
+    language: impl Fn() -> tree_sitter::Language,
+    root_name: Option<&str>,
+) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
     let mut parser = crate::tree_sitter::Parser::new();
     let language = language();
     #[cfg(any(feature = "tree-sitter-standard", feature = "tree-sitter-c2rust"))]
@@ -349,9 +368,73 @@ pub fn parse<T: Extract<T>>(
 
         Err(errors)
     } else {
-        <T as crate::Extract<_>>::try_extract(Some(root_node), input.as_bytes(), 0, None)
+        let entry = match root_name {
+            Some(name) => generated_entry(root_node, name)?,
+            None => root_node,
+        };
+        <T as crate::Extract<_>>::try_extract(Some(entry), input.as_bytes(), 0, None)
             .map_err(|error| vec![error])
     }
+}
+
+/// The grammar producer wraps the declared type in a single source_file
+/// rule. Named extras may precede or follow the one semantic child.
+#[cfg(not(feature = "pure-rust"))]
+fn generated_entry<'tree>(
+    root: tree_sitter::Node<'tree>,
+    expected: &str,
+) -> Result<tree_sitter::Node<'tree>, Vec<crate::errors::ParseError>> {
+    if root.kind() == expected {
+        return Ok(root);
+    }
+    if root.kind() == "source_file" {
+        // Tree-sitter inlines hidden rules into their parent. Keep the
+        // parent's fields if all consumed bytes are still visible. A
+        // hidden lexical rule can instead disappear completely. Treating
+        // its bytes as epsilon would invoke a converter on empty text.
+        if expected.starts_with('_') {
+            let mut cursor = root.walk();
+            let mut at = root.start_byte();
+            for child in root.children(&mut cursor) {
+                if child.start_byte() > at {
+                    return Err(hidden_entry_gap(expected, at, child.start_byte()));
+                }
+                at = child.end_byte();
+            }
+            if at < root.end_byte() {
+                return Err(hidden_entry_gap(expected, at, root.end_byte()));
+            }
+            return Ok(root);
+        }
+        let mut cursor = root.walk();
+        let mut children = root.children(&mut cursor).filter(|node| !node.is_extra());
+        if let Some(child) = children.next()
+            && child.kind() == expected
+            && children.next().is_none()
+        {
+            return Ok(child);
+        }
+    }
+    Err(vec![crate::errors::ParseError {
+        reason: crate::errors::ParseErrorReason::UnexpectedToken(format!(
+            "generated Tree-sitter grammar expected one `{expected}` root"
+        )),
+        start: root.start_byte(),
+        end: root.end_byte(),
+        expected: vec![expected.to_owned()],
+    }])
+}
+
+#[cfg(not(feature = "pure-rust"))]
+fn hidden_entry_gap(name: &str, start: usize, end: usize) -> Vec<crate::errors::ParseError> {
+    vec![crate::errors::ParseError {
+        reason: crate::errors::ParseErrorReason::UnexpectedToken(format!(
+            "hidden Tree-sitter root `{name}` omits input needed for extraction. Use a visible root"
+        )),
+        start,
+        end,
+        expected: vec![],
+    }]
 }
 
 /// Legacy raw-language compatibility helper.
