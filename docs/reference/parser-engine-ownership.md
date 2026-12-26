@@ -261,6 +261,14 @@ boundaries remain:
   lex-fn-less synthetic languages. It is explicitly dispatched, never
   a silent fallback, but it is a second GLR implementation: #897 owns
   deleting or feature-gating it when its callers are migrated.
+  Both projections run the same compatibility adapter. Only a clean
+  token stream can reach EOF. The first invalid scalar stops the parse
+  at its UTF-8 byte range, even after a valid prefix. A zero-width
+  boundary assertion cannot consume a character or mask a real token.
+  Callers of `GLRLexer::tokenize_all` must check `invalid_span()` before
+  accepting the returned prefix. `tokenize_and_parse` returns an error
+  with that byte range after delivering any preceding tokens. Discard
+  the partial parse on error.
 - `parser_v4` remains as the document/`ParseNode` substrate. Deleting
   it is not dispatch work; #897 owns any further consolidation.
 - `runtime2` remains an experimental, dev-only proving ground. Its non-claim

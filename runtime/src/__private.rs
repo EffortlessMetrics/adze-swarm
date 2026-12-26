@@ -1511,6 +1511,40 @@ fn unsupported_conflicted_table() -> Vec<crate::errors::ParseError> {
     }]
 }
 
+/// The compatibility adapter alone accepts a synthetic grammar with no
+/// generated lexer. Both projections must reach the same finish boundary.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn run_legacy_glr(
+    input: &str,
+    aligned: &adze_glr_core::ParseTable,
+) -> core::result::Result<
+    (
+        crate::glr_parser::GLRParser,
+        std::sync::Arc<crate::subtree::Subtree>,
+    ),
+    Vec<crate::errors::ParseError>,
+> {
+    let error = |message, start, end| {
+        vec![crate::errors::ParseError {
+            reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
+            start,
+            end,
+            expected: vec![],
+        }]
+    };
+    let mut parser = crate::glr_parser::GLRParser::new(aligned.clone(), aligned.grammar.clone());
+    let mut lexer = crate::glr_lexer::GLRLexer::new(&aligned.grammar, input.to_owned())
+        .map_err(|message| error(message, 0, input.len()))?;
+    lexer
+        .feed(|symbol, text, offset| parser.process_token(symbol, text, offset))
+        .map_err(|(start, end)| error("unexpected token while lexing".to_string(), start, end))?;
+    parser.process_eof(input.len());
+    let root = parser
+        .finish()
+        .map_err(|message| error(message, 0, input.len()))?;
+    Ok((parser, root))
+}
+
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn parse_document_with_true_glr_runtime(
     input: &str,
@@ -1540,13 +1574,9 @@ fn parse_document_with_true_glr_runtime(
     let mut runtime_parse_table = parse_table.clone();
     align_true_glr_parse_table_to_language_symbols(language, &mut runtime_parse_table);
     let initial_expected = initial_state_expected_names(language, &runtime_parse_table);
-    let execution_grammar = &runtime_parse_table.grammar;
-    let mut parser =
-        crate::glr_parser::GLRParser::new(runtime_parse_table.clone(), execution_grammar.clone());
-
-    let mut lexer = match crate::glr_lexer::GLRLexer::new(execution_grammar, input.to_string()) {
-        Ok(lexer) => lexer,
-        Err(message) => {
+    let (parser, root_node) = match run_legacy_glr(input, &runtime_parse_table) {
+        Ok(parsed) => parsed,
+        Err(errors) => {
             return Ok(parse_document_from_glr_errors(
                 input,
                 language,
@@ -1554,55 +1584,7 @@ fn parse_document_with_true_glr_runtime(
                 field_schema,
                 &grammar,
                 &parse_table,
-                vec![crate::errors::ParseError {
-                    reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                    start: 0,
-                    end: source.len(),
-                    expected: vec![],
-                }],
-            ));
-        }
-    };
-
-    while let Some(token) = lexer.next_token() {
-        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-    }
-    if let Some((start, end)) = lexer.invalid_span() {
-        return Ok(parse_document_from_glr_errors(
-            input,
-            language,
-            grammar_name,
-            field_schema,
-            &grammar,
-            &parse_table,
-            vec![crate::errors::ParseError {
-                reason: crate::errors::ParseErrorReason::UnexpectedToken(
-                    "unexpected token while lexing".to_string(),
-                ),
-                start,
-                end,
-                expected: vec![],
-            }],
-        ));
-    }
-
-    parser.process_eof(source.len());
-    let root_node = match parser.finish() {
-        Ok(root_node) => root_node,
-        Err(message) => {
-            return Ok(parse_document_from_glr_errors(
-                input,
-                language,
-                grammar_name,
-                field_schema,
-                &grammar,
-                &parse_table,
-                vec![crate::errors::ParseError {
-                    reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                    start: 0,
-                    end: source.len(),
-                    expected: vec![],
-                }],
+                errors,
             ));
         }
     };
@@ -2002,48 +1984,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
 
     let source = input.as_bytes();
     align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
-    let grammar = parse_table.grammar.clone();
-    let mut parser = crate::glr_parser::GLRParser::new(parse_table.clone(), grammar.clone());
-
-    let mut lexer = match crate::glr_lexer::GLRLexer::new(&grammar, input.to_string()) {
-        Ok(lexer) => lexer,
-        Err(message) => {
-            return Err(vec![crate::errors::ParseError {
-                reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                start: 0,
-                end: source.len(),
-                expected: vec![],
-            }]);
-        }
-    };
-
-    while let Some(token) = lexer.next_token() {
-        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-    }
-    if let Some((start, end)) = lexer.invalid_span() {
-        return Err(vec![crate::errors::ParseError {
-            reason: crate::errors::ParseErrorReason::UnexpectedToken(
-                "unexpected token while lexing".to_string(),
-            ),
-            start,
-            end,
-            expected: vec![],
-        }]);
-    }
-
-    parser.process_eof(source.len());
-    let root_node = match parser.finish() {
-        Ok(root_node) => root_node,
-        Err(message) => {
-            return Err(vec![crate::errors::ParseError {
-                reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                start: 0,
-                end: source.len(),
-                expected: vec![],
-            }]);
-        }
-    };
-
+    let (_, root_node) = run_legacy_glr(input, &parse_table)?;
     let parsed_node = convert_subtree_to_pure(&root_node, language, source);
     finish_typed_extract_from_parsed_node(
         parsed_node,
