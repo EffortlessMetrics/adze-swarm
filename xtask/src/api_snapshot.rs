@@ -124,7 +124,7 @@ impl Profile {
                 "serde_json",
                 "serialization",
             ],
-            Self::TsCompat => &["default", "pure-rust", "ts-compat"],
+            Self::TsCompat => &["default", "pure-rust", "serde_json", "ts-compat"],
             Self::TreeSitterStandard => &["tree-sitter-standard"],
             Self::TreeSitterC2rust => &["tree-sitter-c2rust", "tree-sitter-runtime-c2rust"],
         }

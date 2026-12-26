@@ -1001,9 +1001,6 @@ fn glr_dangling_else_tree_sitter_projection_matches_document_recursively() {
 }
 
 #[cfg(feature = "glr")]
-const DANGLING_ELSE_CHILD_ENV: &str = "ADZE_1031_DANGLING_ELSE_CHILD";
-
-#[cfg(feature = "glr")]
 fn dangling_else_projection_digest() -> String {
     use adze_example::dangling_else::grammar::{self, Statement};
 
@@ -1036,9 +1033,8 @@ fn glr_dangling_else_projection_digest_child() {
 #[cfg(feature = "glr")]
 #[test]
 fn glr_dangling_else_separate_processes_agree_on_projection() {
-    if std::env::var_os(DANGLING_ELSE_CHILD_ENV).is_some() {
-        return;
-    }
+    // --exact below already excludes this parent. An inherited environment
+    // variable must never let the comparison pass without running either child.
     let expected = dangling_else_projection_digest();
     let exe = std::env::current_exe().expect("test binary path should be available");
     for run in 0..2 {
@@ -1049,7 +1045,6 @@ fn glr_dangling_else_separate_processes_agree_on_projection() {
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env(DANGLING_ELSE_CHILD_ENV, "1")
             .output()
             .expect("separate-process child should launch");
         assert!(
