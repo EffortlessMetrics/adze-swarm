@@ -73,7 +73,10 @@ mod tests {
                     .unwrap_err(),
             ] {
                 assert_eq!(error.byte_span(), 1..3);
-                assert!(matches!(error.reason, ParseErrorReason::ConversionFailed(_)));
+                assert!(matches!(
+                    error.reason,
+                    ParseErrorReason::ConversionFailed(_)
+                ));
             }
         }
         let missing = WithLeaf::<usize>::try_extract(Some(token), bytes, 0, None).unwrap_err();
