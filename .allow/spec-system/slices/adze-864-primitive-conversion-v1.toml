@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.864.primitive-conversion.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Return structured conversion errors for implicit integer, float and boolean FromStr failures on typed extraction. Preserve the semantic token range and the separate syntax outcome."
+non_goals = ["No change to Extract signatures or defaults for downstream implementations, the legacy infallible adapter, user closures, parser selection or support tiers."]
+return_conditions = ["Rerun primitive leaf, streaming, open-trait and retained document tests when changing the generated extractor or source boundaries."]
+owned_seams = [
+    "example/src/fallible_transforms.rs",
+    "runtime/tests/fallible_transforms.rs",
+]
+shared_seams = [
+    "runtime/src/lib.rs",
+    "docs/reference/api.md",
+]
+forbidden_seams = ["macro", "tool", "glr-core", "ir", "tablegen", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

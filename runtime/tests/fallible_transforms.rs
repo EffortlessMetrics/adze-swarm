@@ -10,6 +10,147 @@ fn first_error(errors: &[ParseError]) -> &ParseError {
 }
 
 #[test]
+fn implicit_primitive_leaf_compatibility_and_bad_bytes() {
+    use adze::Extract;
+    use adze::pure_parser::ParsedNode;
+
+    let node = ParsedNode::builder(1, vec![], 1, 4).build();
+    assert_eq!(
+        <u8 as Extract<u8>>::extract(Some(&node), b"x256", 0, None),
+        0
+    );
+    for source in [b"x256".as_slice(), b"x\xff\xff\xff", b"x1"] {
+        let error = <u8 as Extract<u8>>::try_extract(Some(&node), source, 0, None).unwrap_err();
+        assert_eq!(error.byte_span(), 1..4);
+        assert!(matches!(
+            error.reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+    }
+    assert_eq!(
+        <i8 as Extract<i8>>::try_extract(Some(&node), b"x-42", 0, None).unwrap(),
+        -42
+    );
+    assert_eq!(
+        <f32 as Extract<f32>>::try_extract(Some(&node), b"x1.5", 0, None).unwrap(),
+        1.5
+    );
+    let invalid_float =
+        <f64 as Extract<f64>>::try_extract(Some(&node), b"x1e-", 0, None).unwrap_err();
+    assert_eq!(invalid_float.byte_span(), 1..4);
+    assert!(
+        matches!(invalid_float.reason, ParseErrorReason::ConversionFailed(s) if s.contains("f64"))
+    );
+    let missing = <bool as Extract<bool>>::try_extract(None, b"", 17, None).unwrap_err();
+    assert_eq!(missing.byte_span(), 17..17);
+    assert!(matches!(
+        missing.reason,
+        ParseErrorReason::ConversionFailed(_)
+    ));
+}
+
+#[test]
+fn implicit_primitive_nested_conversion_reports_only_the_token() {
+    #[cfg(all(feature = "glr", feature = "runtime-e2e"))]
+    use adze::glr_streaming_runtime::{TrueGlrParseRoute, last_true_glr_parse_route};
+    use adze_example::fallible_transforms::primitive_binary::{self, Expr};
+
+    let good = "1 + 255 ";
+    let expected = Expr::Binary(
+        Box::new(Expr::Number(1)),
+        "+".into(),
+        Box::new(Expr::Number(255)),
+    );
+    assert_eq!(primitive_binary::parse(good).unwrap(), expected);
+    for digits in ["256".to_owned(), "9".repeat(4096)] {
+        let text = format!("1 +\n{digits}  ");
+        let document = primitive_binary::parse_document(&text).unwrap();
+        assert_eq!(document.outcome(), adze::document::ParseOutcome::Complete);
+        #[cfg(all(feature = "glr", feature = "runtime-e2e"))]
+        assert_eq!(
+            last_true_glr_parse_route(),
+            Some(TrueGlrParseRoute::StreamingDriver)
+        );
+        let direct = primitive_binary::parse(&text).unwrap_err();
+        #[cfg(all(feature = "glr", feature = "runtime-e2e"))]
+        assert_eq!(
+            last_true_glr_parse_route(),
+            Some(TrueGlrParseRoute::StreamingDriver)
+        );
+        let retained = document.ast::<Expr>().unwrap_err();
+        for errors in [direct, retained] {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), 4..4 + digits.len());
+            let span = errors[0].source_span(text.as_bytes());
+            assert_eq!((span.start.line, span.start.column), (2, 1));
+            assert_eq!((span.end.line, span.end.column), (2, 1 + digits.len()));
+            assert!(
+                matches!(&errors[0].reason, ParseErrorReason::ConversionFailed(s) if s.contains("u8") && s.len() <= 256)
+            );
+        }
+    }
+    assert_eq!(primitive_binary::parse(good).unwrap(), expected);
+}
+
+#[test]
+fn implicit_primitive_leaves_never_default_on_conversion_failure() {
+    use adze_example::fallible_transforms::primitive::{self, Entry};
+    for (source, count, enabled) in [("λ0false", 0, false), ("λ255true", 255, true)] {
+        let expected = Entry {
+            prefix: "λ".into(),
+            count,
+            enabled,
+        };
+        assert_eq!(primitive::parse(source).unwrap(), expected);
+        let document = primitive::parse_document(source).unwrap();
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.ast::<Entry>().unwrap(), expected);
+    }
+    let mut wrong = Vec::new();
+    for (source, bytes, expected_type) in [("λ256true", 2..5, "u8"), ("λ7yes", 3..6, "bool")] {
+        let document = primitive::parse_document(source).unwrap();
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.outcome(), adze::document::ParseOutcome::Complete);
+        let direct = primitive::parse(source);
+        let retained = document.ast::<Entry>();
+        let root = document.tree().root();
+        assert_eq!(root.kind_name(), Some("source_file"));
+        let entry = root.child(0).unwrap();
+        assert_eq!(entry.kind_name(), Some("Entry"));
+        let selected = document
+            .ast_from_node::<Entry>(entry.node_id())
+            .map(|ast| ast.into_value());
+        let mut previous = None;
+        for (path, result) in [
+            ("parse", direct),
+            ("ast", retained),
+            ("ast_from_node", selected),
+        ] {
+            let errors = match result {
+                Ok(value) => {
+                    wrong.push(format!("{path}({source:?}) gave {value:?}"));
+                    continue;
+                }
+                Err(errors) => errors,
+            };
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), bytes);
+            let span = errors[0].source_span(source.as_bytes());
+            assert_eq!((span.start.line, span.start.column), (1, bytes.start + 1));
+            assert_eq!((span.end.line, span.end.column), (1, bytes.end + 1));
+            let ParseErrorReason::ConversionFailed(message) = &errors[0].reason else {
+                panic!("expected conversion error: {:?}", errors[0]);
+            };
+            assert!(message.contains(expected_type), "{message}");
+            if let Some(first) = previous.replace(message.clone()) {
+                assert_eq!(&first, message);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn fallible_transform_valid_and_boundary_values_parse() {
     use adze_example::typed_ast_contract::grammar::Expr;
 
