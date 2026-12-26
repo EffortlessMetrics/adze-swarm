@@ -47,18 +47,7 @@ mod grammar {
                 };
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expression));
-                if __adze_kind == "Expression_Number" {
-                    return {
-                        let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
-                            ::core::option::Option::Some(node),
-                            source,
-                            0,
-                            ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                        )?;
-                        ::core::result::Result::Ok(Expression::Number(value))
-                    };
-                }
-                if child_count == 0 {
+                if __adze_kind == "Expression_Number" && node.is_named() {
                     return {
                         let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
@@ -158,6 +147,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Expression, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Expression>(input, language)
+        ::adze::__private::parse_generated::<Expression>(
+            input,
+            language,
+            ::core::stringify!(Expression),
+        )
     }
 }

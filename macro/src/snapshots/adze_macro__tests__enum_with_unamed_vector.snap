@@ -110,7 +110,7 @@ mod grammar {
                 };
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expr));
-                if __adze_kind == "Expr_Numbers" {
+                if __adze_kind == "Expr_Numbers" && node.is_named() {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -122,7 +122,7 @@ mod grammar {
                                 cursor,
                                 source,
                                 last_idx,
-                                "0",
+                                "Expr_Numbers_0",
                                 ::core::option::Option::None,
                             )
                             .await?
@@ -155,6 +155,6 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Expr, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Expr>(input, language)
+        ::adze::__private::parse_generated::<Expr>(input, language, ::core::stringify!(Expr))
     }
 }

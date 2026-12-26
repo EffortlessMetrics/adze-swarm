@@ -46,20 +46,15 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                let (node, __adze_kind, child_count) =
-                    ::adze::__private::extraction::variant_node(node, stringify!(Expr));
-                if __adze_kind == "Expr_Number" {
-                    return {
-                        let value = <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
-                            ::core::option::Option::Some(node),
-                            source,
-                            0,
-                            ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                        )?;
-                        ::core::result::Result::Ok(Expr::Number(value))
-                    };
-                }
-                if __adze_kind == "Expr_Neg" {
+                if let ::core::option::Option::Some(__adze_field) = node
+                    .children_by_field_name("_bang", &mut node.walk())
+                    .find(|child| {
+                        node.kind() == "Expr"
+                            && !child.is_extra()
+                            && child.is_named()
+                            && child.kind() == "Expr_Neg__bang"
+                    })
+                {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -89,7 +84,9 @@ mod grammar {
                         })
                     };
                 }
-                if child_count == 0 {
+                let (node, __adze_kind, child_count) =
+                    ::adze::__private::extraction::variant_node(node, stringify!(Expr));
+                if __adze_kind == "Expr_Number" && node.is_named() {
                     return {
                         let value = <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
@@ -126,6 +123,6 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Expr, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Expr>(input, language)
+        ::adze::__private::parse_generated::<Expr>(input, language, ::core::stringify!(Expr))
     }
 }

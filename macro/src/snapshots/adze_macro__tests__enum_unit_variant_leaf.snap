@@ -49,7 +49,7 @@ mod grammar {
                 };
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Keyword));
-                if __adze_kind == "Keyword_If" {
+                if __adze_kind == "Keyword_If" && node.is_named() {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -69,7 +69,7 @@ mod grammar {
                         })
                     };
                 }
-                if __adze_kind == "Keyword_Else" {
+                if __adze_kind == "Keyword_Else" && node.is_named() {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -89,7 +89,7 @@ mod grammar {
                         })
                     };
                 }
-                if __adze_kind == "Keyword_While" {
+                if __adze_kind == "Keyword_While" && node.is_named() {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -135,6 +135,6 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Keyword, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Keyword>(input, language)
+        ::adze::__private::parse_generated::<Keyword>(input, language, ::core::stringify!(Keyword))
     }
 }

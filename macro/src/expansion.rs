@@ -142,7 +142,7 @@ fn leaf_token_kind(attrs: &[Attribute], named_rule: bool) -> Option<String> {
     };
     literal_param("text")
         .map(|text| {
-            if named_rule {
+            if named_rule || !cfg!(feature = "pure-rust") {
                 text
             } else {
                 format!("\"{text}\"")
@@ -150,7 +150,7 @@ fn leaf_token_kind(attrs: &[Attribute], named_rule: bool) -> Option<String> {
         })
         .or_else(|| {
             // Regex kind spelling is supplied by the pure-Rust converter.
-            // The legacy C backend retains its existing wrapper dispatch.
+            // Generated C patterns dispatch via the named variant alias.
             if cfg!(feature = "pure-rust") {
                 literal_param("pattern").map(|pattern| {
                     if named_rule {
@@ -202,6 +202,74 @@ fn named_leaf_binding(variant: &Variant) -> Option<(String, String)> {
     }
     let field = named_leaf(&variant.fields)?;
     Some((named_label(field)?, leaf_token_kind(&field.attrs, true)?))
+}
+
+fn declares_matcher(attrs: &[Attribute]) -> bool {
+    leaf_params(attrs).ok().flatten().is_some_and(|params| {
+        params
+            .iter()
+            .any(|param| param.path == "text" || param.path == "pattern")
+    })
+}
+
+// Tree-sitter keeps a named rule for an inline field that declares a
+// matcher. Test both the emitted field label and its grammar identity
+// before variant_node unwraps a single child. A user-supplied transform
+// on a reference does not itself introduce a matcher.
+fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, String)> {
+    if cfg!(feature = "pure-rust")
+        || variant_has_explicit_wrapper(&variant.attrs)
+        || (variant.fields.len() > 1 && parsed_field_count(&variant.fields) == 1)
+    {
+        return None;
+    }
+    // A single tuple matcher is emitted directly. A transform without a
+    // matcher still consumes the referenced type through its field.
+    if let Fields::Unnamed(tuple) = &variant.fields
+        && tuple.unnamed.len() == 1
+    {
+        let field = tuple.unnamed.first()?;
+        let attrs = if leaf_params(&field.attrs).ok()?.is_some() {
+            &field.attrs
+        } else {
+            &variant.attrs
+        };
+        if leaf_params(attrs).ok()?.is_none() || declares_matcher(attrs) {
+            return None;
+        }
+        let Type::Path(ty) = filter_inner_type(&field.ty, &HashSet::from(["Spanned", "Box"]))
+        else {
+            return None;
+        };
+        let symbol = ty.path.get_ident()?.to_string();
+        return Some((
+            named_label(field).unwrap_or_else(|| format!("{path}_0")),
+            symbol,
+        ));
+    }
+    let mut repeated = HashMap::new();
+    for f in variant.fields.iter().filter(|f| !is_skipped_field(f)) {
+        if let Some(label) = declared_field_name(&f.attrs).ok()? {
+            *repeated.entry(label).or_insert(0usize) += 1;
+        }
+    }
+    for (i, field) in variant.fields.iter().enumerate() {
+        if is_skipped_field(field)
+            || vector_field(field)
+            || try_extract_inner_type(&field.ty, "Option", &HashSet::from(["Spanned", "Box"])).1
+            || !declares_matcher(&field.attrs)
+        {
+            continue;
+        }
+        let label = named_label(field).unwrap_or_else(|| format!("{path}_{i}"));
+        let symbol = if repeated.get(&label).is_some_and(|count| *count > 1) {
+            format!("{path}_{label}_{i}")
+        } else {
+            format!("{path}_{label}")
+        };
+        return Some((label, symbol));
+    }
+    None
 }
 
 /// Only an inline alternative can be selected from the parent enum's
@@ -426,7 +494,7 @@ fn gen_struct_or_variant(
         _ if !variant_has_explicit_wrapper(&container_attrs) => single_named_field(&fields),
         _ => None,
     };
-    if let (Some(variant_name), Some(field)) = (&variant_ident, single_field) {
+    if let Some(field) = single_field {
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token, mirroring adze-tool's grammar expansion.
@@ -442,7 +510,14 @@ fn gen_struct_or_variant(
         let is_leaf = leaf_attr_source
             .iter()
             .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-        if is_leaf || (field.ident.is_some() && vector_field(field)) {
+        let direct_struct = !cfg!(feature = "pure-rust")
+            && variant_ident.is_none()
+            && field.ident.is_none()
+            && declares_matcher(leaf_attr_source);
+        if direct_struct
+            || (variant_ident.is_some()
+                && (is_leaf || (field.ident.is_some() && vector_field(field))))
+        {
             // For leaf variants, extract directly from the node without navigating to children
             let leaf_type = &field.ty;
             let transforms = leaf_transforms(leaf_attr_source)?;
@@ -478,9 +553,12 @@ fn gen_struct_or_variant(
                 ),
             };
 
-            let construct = match &field.ident {
-                Some(member) => quote!(#containing_type::#variant_name { #member: value }),
-                None => quote!(#containing_type::#variant_name(value)),
+            let construct = match (&variant_ident, &field.ident) {
+                (Some(variant), Some(member)) => {
+                    quote!(#containing_type::#variant { #member: value })
+                }
+                (Some(variant), None) => quote!(#containing_type::#variant(value)),
+                (None, _) => quote!(#containing_type(value)),
             };
 
             if immediate {
@@ -517,6 +595,12 @@ fn gen_struct_or_variant(
     } else {
         // Pure Rust tuple extraction uses semantic child indices. Skipped fields
         // consume no children. Keep the original field indices for the C backend.
+        let inline_operators = !cfg!(feature = "pure-rust")
+            && container_attrs.iter().any(|a| {
+                a.path() == &syn::parse_quote!(adze::prec)
+                    || a.path() == &syn::parse_quote!(adze::prec_left)
+                    || a.path() == &syn::parse_quote!(adze::prec_right)
+            });
         let mut skipped = 0;
         fields
             .iter()
@@ -532,14 +616,30 @@ fn gen_struct_or_variant(
                     }
                     skip_attrs.parse_args::<syn::Expr>()?
                 } else {
-                    // Named fields are looked up by their emitted label, but
-                    // tuple fields are always extracted by semantic position.
-                    let ident_str = match &field.ident {
-                        Some(ident) if cfg!(feature = "pure-rust") => {
+                    // Only pure Rust tuples use a semantic child index. The C
+                    // producer emits an explicit FIELD, defaulting to the
+                    // constructor path and original Rust slot for tuples.
+                    // A short, unlabelled precedence operator is emitted
+                    // without a FIELD. Its anonymous kind is the literal.
+                    let operator =
+                        if inline_operators && declared_field_name(&field.attrs)?.is_none() {
+                            leaf_token_kind(&field.attrs, true).filter(|text| text.len() <= 2)
+                        } else {
+                            None
+                        };
+                    let ident_str = match (operator, &field.ident) {
+                        (Some(text), _) => text,
+                        (_, Some(ident)) => {
                             declared_field_name(&field.attrs)?.unwrap_or_else(|| ident.to_string())
                         }
-                        Some(ident) => ident.to_string(),
-                        None => (i - skipped).to_string(),
+                        (_, None) if cfg!(feature = "pure-rust") => (i - skipped).to_string(),
+                        (_, None) => declared_field_name(&field.attrs)?.unwrap_or_else(|| {
+                            if let Some(variant) = &variant_ident {
+                                format!("{containing_type}_{variant}_{i}")
+                            } else {
+                                format!("{containing_type}_{i}")
+                            }
+                        }),
                     };
 
                     gen_field(ident_str, field.clone())?
@@ -765,6 +865,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     }
 
                     let mut vector_variants = Vec::new();
+                    let mut c_field_variants = Vec::new();
                     let variant_detection_logic = e.variants.iter().map(|v| {
                         let extract_expr = gen_struct_or_variant(
                             v.fields.clone(),
@@ -776,6 +877,28 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let enum_name_str = e.ident.to_string();
                         let variant_name = v.ident.to_string();
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
+                        if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol) {
+                            let matched = Ident::new("__adze_field", Span::mixed_site());
+                            let single_reference = matches!(&v.fields, Fields::Unnamed(f) if f.unnamed.len() == 1);
+                            let take_child = single_reference.then(|| quote! { let node = #matched; });
+                            // A reference can be the shared prefix of a longer arm.
+                            // Never run its transform on a partial match.
+                            let complete = single_reference.then(|| quote! {
+                                && node.children(&mut node.walk()).filter(|n| !n.is_extra()).nth(1).is_none()
+                            });
+                            // A repeated label can belong to several children. Only
+                            // the one with this alternative's matcher identifies it.
+                            c_field_variants.push(quote! {
+                                if let ::core::option::Option::Some(#matched) = node
+                                    .children_by_field_name(#label, &mut node.walk())
+                                    .find(|child| node.kind() == #enum_name_str && !child.is_extra() && child.is_named() && child.kind() == #symbol #complete)
+                                {
+                                    #take_child
+                                    return #extract_expr;
+                                }
+                            });
+                            return Ok(quote! {});
+                        }
 
                         // The producer retains a declared wrapper when multiple
                         // transforms share the same token spelling and label.
@@ -805,9 +928,10 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         } else {
                             None
                         };
+                        let named = (!cfg!(feature = "pure-rust")).then(|| quote!( && node.is_named() ));
                         let detection_expr = quote! {
                             #selected_field
-                            if #kind == #expected_symbol {
+                            if #kind == #expected_symbol #named {
                                 return #extract_expr;
                             }
                         };
@@ -903,13 +1027,14 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         };
                         match leaf_token_kind(leaf_attr_source, named.is_some()) {
                             Some(expected_kind) => {
+                                let anonymous = (!cfg!(feature = "pure-rust")).then(|| quote!( && !node.is_named() ));
                                 Some(quote! {
-                                    if #kind == #expected_kind #field_test {
+                                    if #kind == #expected_kind #field_test #anonymous {
                                         return #extract_expr;
                                     }
                                 })
                             }
-                            None if named.is_some() => None,
+                            None if named.is_some() || !cfg!(feature = "pure-rust") => None,
                             None => Some(quote! {
                                 return #extract_expr;
                             }),
@@ -962,6 +1087,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     });
                     let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
                         #vector_detection
+                        #(#c_field_variants)*
                         let (node, #kind, child_count) = ::adze::__private::extraction::variant_node(
                             node, stringify!(#enum_name)
                         );
@@ -1050,7 +1176,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             #[doc = #root_type_docstr]
             /// instance containing the parsed structured data.
             pub fn parse(input: &str) -> ::core::result::Result<#root_type, ::std::vec::Vec<::adze::errors::ParseError>> {
-                ::adze::__private::parse::<#root_type>(input, language)
+                ::adze::__private::parse_generated::<#root_type>(input, language, ::core::stringify!(#root_type))
             }
         });
     }

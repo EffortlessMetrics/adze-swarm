@@ -10,8 +10,6 @@ use std::path::Path;
 
 pub(crate) use pure_rust::run_pure_rust_builder;
 
-use crate::generate_grammars;
-
 /// Using the `cc` crate, generates and compiles a C parser with Tree Sitter
 /// for every Adze grammar found in the given module and recursive
 /// submodules.
@@ -40,7 +38,7 @@ pub fn build_parsers(root_file: &Path) {
     // channel since there is no `Result` to return to cargo. Name the root
     // file and the underlying expansion/validation failure so a malformed
     // `#[adze::grammar]` module is diagnosable instead of an `unwrap` trap.
-    for grammar in generate_grammars(root_file).unwrap_or_else(|err| {
+    for grammar in c_backend::grammars(root_file).unwrap_or_else(|err| {
         panic!(
             "adze: failed to generate grammars from {}: {err}",
             root_file.display()
