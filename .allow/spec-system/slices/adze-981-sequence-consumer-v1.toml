@@ -9,6 +9,7 @@ non_goals = ["No new annotation or import support, anonymous or aliased query ta
 return_conditions = ["Rerun the compiled consumer in its LR, GLR and query profiles when sequence normalization, alias emission, field schema or query validation changes."]
 owned_seams = ["tool/tests/fixtures/native_dense_actions/sequence.rs"]
 shared_seams = [
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     "tool/tests/fixtures/native_dense_actions/build.rs",
     "tool/tests/fixtures/native_dense_actions/lib.rs",
     "tool/tests/native_dense_actions.rs",
