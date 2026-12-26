@@ -222,9 +222,7 @@ fn later_rows_refuse_nested_forks_before_cloning_or_hashing() {
     while let Action::Fork(mut children) = value {
         value = children.pop().unwrap();
     }
-    let error = result
-        .err()
-        .expect("refuse nested forks in an ordinary row");
+    let error = result.expect_err("refuse nested forks in an ordinary row");
     assert!(error.to_string().contains("nested Action::Fork"), "{error}");
 }
 
