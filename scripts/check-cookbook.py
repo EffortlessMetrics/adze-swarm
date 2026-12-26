@@ -94,6 +94,13 @@ SUITES = [
         "tests::cookbook_document_query_selects_whole_cells_and_their_ranges",
         "tests::cookbook_document_query_reports_bad_input_before_matching",
     ]),
+    Suite("standalone", "external scanner example",
+          [*STANDALONE, "--features", "external-scanner", "--example", "external_scanner"], [
+        "tests::cookbook_external_scanner_finds_nested_comments_and_their_ranges",
+        "tests::cookbook_external_scanner_keeps_exact_ranges_on_one_long_line",
+        "tests::cookbook_external_scanner_reports_an_unterminated_comment",
+        "tests::cookbook_external_scanner_respects_valid_symbols_and_marks_the_token_end",
+    ]),
     Suite("runtime", "runtime cookbook",
           [*RUNTIME, "--features", "pure-rust,glr,ts-compat", "--test", "cookbook"], DOCUMENTS),
     Suite("runtime", "runtime cookbook with JSON",
@@ -127,6 +134,28 @@ QUERY = Example("standalone", ["--quiet", *STANDALONE, "--features", "query", "-
 NO_MATCH = Example("standalone", [*QUERY.args, "--", "blueberry, red"], "0 matches\n")
 BAD_ROW = Example("standalone", [*QUERY.args, "--", "blue, @"], "",
                   "@; expected one of: identifier at 1:7 (bytes 6..7)\nblue, @\n      ^\n")
+SCANNER = Example("standalone", ["--quiet", *STANDALONE, "--features", "external-scanner",
+                                 "--example", "external_scanner"],
+                  "2..31 /* one /* two */ still one */\n34..45 /* three */\n2 comments\n")
+UNTERMINATED = Example("standalone", [*SCANNER.args, "--", "ok /* open /* closed */"], "",
+                       "unterminated block comment at bytes 3..23\n")
+# The index prints a plan and times nothing. The guide quotes its heading.
+RECEIPT = Example("runtime", ["--quiet", "-p", "xtask", "--", "perf-receipt", "--profile", "product-smoke"], """\
+perf-receipt profile: product-smoke
+status: advisory
+blocking: false
+runner policy: local/manual/scheduled evidence only
+""")
+RECEIPT_PARTS = [
+    "\nsurfaces:\n- ",
+    "\nproof commands:\n- ",
+    "\nmeasurement plan (#869 product paths):\n- ",
+    ": planned with --run (",
+    ": deferred: ",
+    "\nrun measured receipt:\n  command: ",
+    " --run --output <receipt.json> --runner-class <class>\n  compare: ",
+    "\nnon-claims:\n- ",
+]
 DIAGNOSTICS = Example("runtime", ["--quiet", *RUNTIME, "--features", "pure-rust,glr,serialization",
                                   "--example", "diagnostics_recovery"], """\
 generated bad input:
@@ -161,7 +190,8 @@ unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
     ^
 The Tree-sitter adapter exposes the selected tree. AdzeDocument retains the ambiguity summary.
 """)
-EXAMPLES = [DEFAULTS, EXPLICIT, REJECTED, REPAIRED, QUERY, NO_MATCH, BAD_ROW, DIAGNOSTICS, AMBIGUITY]
+EXAMPLES = [DEFAULTS, EXPLICIT, REJECTED, REPAIRED, QUERY, NO_MATCH, BAD_ROW, SCANNER, UNTERMINATED,
+            RECEIPT, DIAGNOSTICS, AMBIGUITY]
 
 
 def environment(workspace):
@@ -251,6 +281,18 @@ def run_example(example, env):
         if len(roots) != 2 or roots[0] != roots[1]:
             raise ValueError(f"expected two alternatives with the same root:\n{stdout}")
         stdout = stdout.replace(roots[0], "SymbolId(N)")
+    if example == RECEIPT:
+        # The entries change with the measured surfaces. Require the five
+        # sections the guide describes, in order, and both kinds of plan entry.
+        at = 0
+        for part in RECEIPT_PARTS:
+            at = stdout.find(part, at)
+            if at < 0:
+                raise ValueError(f"expected {part!r} in the receipt index, in order:\n{stdout}")
+            at += len(part)
+        if not stdout.endswith("- no release-blocking regression threshold\n"):
+            raise ValueError(f"expected the receipt index to end with its non-claims:\n{stdout}")
+        stdout = stdout[:len(example.stdout)]
     if stdout != example.stdout:
         raise ValueError(f"expected stdout {example.stdout!r}, got {run.stdout!r}")
     if example.error:

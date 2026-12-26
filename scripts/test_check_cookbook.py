@@ -158,6 +158,50 @@ class CookbookTests(unittest.TestCase):
             with self.subTest(key=key, stderr=True), self.assertRaises(ValueError):
                 self.verify(case, 0, good, "unexpected failure\n")
 
+    def test_scanner_output_and_receipt_index_sections_are_required(self):
+        for key in ("SCANNER", "UNTERMINATED"):
+            case = CB[key]
+            self.verify(case, 1 if case.error else 0, case.stdout, case.error or "")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify(case, 0, case.stdout + "extra\n", "")
+        case = CB["RECEIPT"]
+        index = case.stdout + """
+surfaces:
+- parse only: parse_bench compile receipt
+
+proof commands:
+- benchmark inventory:
+  command: listed command
+  evidence: listed evidence
+
+measurement plan (#869 product paths):
+- parse: planned with --run (arithmetic/{small,medium,large}.expr)
+- incremental_edit: deferred: not a product claim
+
+run measured receipt:
+  command: cargo run -q -p xtask -- perf-receipt --profile product-smoke --run --output <receipt.json> --runner-class <class>
+  compare: append --compare <baseline.json>
+
+non-claims:
+- no stable throughput claim
+- no release-blocking regression threshold
+"""
+        self.verify(case, 0, index, "")
+        for removed in [
+            "status: advisory\n",
+            "\nsurfaces:\n- parse only: parse_bench compile receipt\n",
+            "- parse: planned with --run (arithmetic/{small,medium,large}.expr)\n",
+            "- incremental_edit: deferred: not a product claim\n",
+            "  compare: append --compare <baseline.json>\n",
+            "- no release-blocking regression threshold\n",
+        ]:
+            self.assertIn(removed, index)
+            with self.subTest(removed=removed), self.assertRaises(ValueError):
+                self.verify(case, 0, index.replace(removed, "", 1), "")
+        # The heading and the last non-claim alone are not an index.
+        with self.assertRaises(ValueError):
+            self.verify(case, 0, case.stdout + "- no release-blocking regression threshold\n", "")
+
     def test_invalid_diagnostics_and_inconsistent_ambiguity_are_refused(self):
         for key, before, after in [
             ("DIAGNOSTICS", "generated bad input:\n", ""),
