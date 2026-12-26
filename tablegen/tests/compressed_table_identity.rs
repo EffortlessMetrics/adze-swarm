@@ -1,5 +1,5 @@
 //! Public compression validation must preserve the original automaton (#1060).
-use adze_glr_core::{Action, FirstFollowSets, ParseTable, build_lr1_automaton};
+use adze_glr_core::{Action, FirstFollowSets, GotoIndexing, ParseTable, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, StateId, builder::GrammarBuilder};
 use adze_tablegen::{
     CompressedTables, TableCompressor, collect_token_indices, compress::CompressedGotoEntry,
@@ -174,6 +174,68 @@ fn a_fork_and_its_ordered_leaf_stream_are_equivalent() {
             break;
         }
     }
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn an_in_range_action_column_substitution_is_refused() {
+    let (table, mut packed) = pair();
+    let shift = packed
+        .action_table
+        .data
+        .iter_mut()
+        .find(|entry| matches!(entry.action, Action::Shift(_)))
+        .unwrap();
+    assert!(table.symbol_count > 1);
+    shift.symbol = u16::from(shift.symbol == 0);
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn mapped_and_direct_gotos_round_trip_in_their_own_layout() {
+    let (mapped, original) = pair();
+    assert!(matches!(mapped.goto_indexing, GotoIndexing::NonterminalMap));
+    let direct = mapped.remap_goto_to_direct_symbol_id();
+    assert!(matches!(direct.goto_indexing, GotoIndexing::DirectSymbolId));
+    let mut packed = original;
+    let compressor = TableCompressor::new();
+    packed.goto_table = compressor
+        .compress_goto_table_small(&direct.goto_table)
+        .unwrap();
+    packed.validate(&direct).unwrap();
+    packed.goto_table.row_offsets.fill(0);
+    packed.goto_table.data.clear();
+    assert!(packed.validate(&direct).is_err());
+}
+
+#[test]
+fn absent_source_and_empty_packed_state_sets_cannot_validate_each_other() {
+    let (mut table, mut packed) = pair();
+    table.state_count = 0;
+    table.action_table.clear();
+    table.goto_table.clear();
+    packed.action_table.default_actions.clear();
+    packed.action_table.data.clear();
+    packed.goto_table.data.clear();
+    packed.action_table.row_offsets = vec![0];
+    packed.goto_table.row_offsets = vec![0];
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn empty_action_columns_still_need_to_fit_the_symbol_domain() {
+    let (mut table, packed) = pair();
+    table.action_table[0].resize(table.index_to_symbol.len() + 1, vec![]);
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn empty_action_columns_still_need_a_representable_column_number() {
+    let (mut table, packed) = pair();
+    table.index_to_symbol.clear();
+    packed.validate(&table).unwrap();
+    table.symbol_count = usize::from(u16::MAX) + 2;
+    table.action_table[0].resize(table.symbol_count, vec![]);
     assert!(packed.validate(&table).is_err());
 }
 

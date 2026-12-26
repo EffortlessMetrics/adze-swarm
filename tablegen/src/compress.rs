@@ -73,6 +73,11 @@ impl CompressedTables {
         let expected_rows = state_count.checked_add(1).ok_or_else(|| {
             TableGenError::InvalidTable("state count leaves no room for an end offset".into())
         })?;
+        if state_count == 0 {
+            return Err(TableGenError::InvalidTable(
+                "source table has no parse states".into(),
+            ));
+        }
         if parse_table.action_table.len() != state_count
             || parse_table.goto_table.len() != state_count
         {
