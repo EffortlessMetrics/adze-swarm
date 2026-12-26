@@ -4,6 +4,21 @@
 `adze` toolchain. It provides conflict handling, table construction, and
 supporting APIs for deterministic and non-deterministic parse processing.
 
+## Assign input symbols before analysis
+
+Use a nonzero ID for each input token. FIRST/FOLLOW reserves bit zero
+for EOF. Each rule owner needs a GOTO column separate from input columns,
+including external scanner tokens. A token entry may still describe a
+rule owner used only as a nonterminal, or name an external token.
+
+`FirstFollowSets::compute_normalized` checks these boundaries before it
+adds helper rules. Both LR table builders also check the supplied grammar.
+For example, if a rule uses symbol 2 as a terminal while another rule
+defines symbol 2, give the terminal a separate ID and update the reference.
+Standalone IR normalization can preserve legacy IDs that cannot be used
+as executable input symbols. Passing that structural check alone does not
+qualify a grammar for table construction.
+
 ## Run focused tests
 
 From the root of an Adze source checkout, use `serialization` for the

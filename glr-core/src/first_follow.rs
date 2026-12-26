@@ -7,6 +7,79 @@ use indexmap::IndexMap;
 
 const FIRST_FOLLOW_OPERATION: &str = "FIRST/FOLLOW computation";
 
+/// A token entry can carry metadata for an existing rule or an external
+/// scanner token. A terminal *reference* is stronger: it needs an input
+/// column distinct from every rule owner and from the FOLLOW EOF bit.
+/// Check the source before normalization can move a reference to a helper.
+pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<(), GLRError> {
+    let owners: std::collections::HashSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
+    let mut pending = Vec::new();
+    for rule in grammar.all_rules() {
+        pending.extend(rule.rhs.iter().rev());
+        while let Some(symbol) = pending.pop() {
+            let (id, kind) = match symbol {
+                Symbol::Terminal(id) => (*id, "terminal"),
+                Symbol::External(id) => (*id, "external token"),
+                Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                    pending.push(inner.as_ref());
+                    continue;
+                }
+                Symbol::Sequence(items) | Symbol::Choice(items) => {
+                    pending.extend(items.iter().rev());
+                    continue;
+                }
+                Symbol::NonTerminal(_) | Symbol::Epsilon => continue,
+            };
+            let reason = if id == SymbolId(0) {
+                "symbol 0 is reserved for EOF"
+            } else if owners.contains(&id) {
+                // Preserve the existing typed IR diagnostic for a reference
+                // whose only declaration is a rule.
+                if matches!(symbol, Symbol::Terminal(_)) && !grammar.tokens.contains_key(&id) {
+                    return Err(GrammarError::SymbolCategoryMismatch {
+                        symbol: id,
+                        referencing_rule: rule.lhs,
+                        referenced_as: "terminal",
+                        defined_as: "rule",
+                    }
+                    .into());
+                }
+                "the same symbol owns a rule and cannot supply a terminal column"
+            } else {
+                continue;
+            };
+            return Err(GLRError::InvalidSymbolState {
+                operation: format!(
+                    "analysis of grammar '{}', rule {} uses symbol {} as a {kind}, but {reason}. Assign the input a distinct nonzero symbol ID",
+                    grammar.name, rule.lhs.0, id.0,
+                ),
+            });
+        }
+    }
+    // The lexer and external scanner can return a registered input symbol
+    // even when no RHS references it. External columns are always emitted.
+    if grammar.tokens.contains_key(&SymbolId(0)) {
+        return Err(GLRError::InvalidSymbolState {
+            operation: format!(
+                "analysis of grammar '{}', token symbol 0 is reserved for EOF. Assign a nonzero symbol ID",
+                grammar.name,
+            ),
+        });
+    }
+    for external in &grammar.externals {
+        let id = external.symbol_id;
+        if id == SymbolId(0) || owners.contains(&id) {
+            return Err(GLRError::InvalidSymbolState {
+                operation: format!(
+                    "analysis of grammar '{}', external token '{}' uses symbol {}. Assign a nonzero symbol ID distinct from EOF and all rule owners",
+                    grammar.name, external.name, id.0,
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// FIRST/FOLLOW sets computation for GLR parsing
 #[derive(Debug, Clone)]
 pub struct FirstFollowSets {
@@ -186,6 +259,12 @@ impl FirstFollowSets {
     ///
     /// This method automatically normalizes complex symbols (Repeat, Choice, etc.) before computation.
     ///
+    /// # Errors
+    ///
+    /// Rejects input symbols that collide with EOF or a rule owner before
+    /// rewriting the grammar. Propagates IR normalization errors, including
+    /// helper exhaustion, through [`GLRError::GrammarError`].
+    ///
     /// # Examples
     ///
     /// ```
@@ -212,14 +291,18 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute_normalized(grammar: &mut Grammar) -> Result<Self, GLRError> {
+        validate_input_symbols(grammar)?;
         // Normalize the grammar to convert complex symbols to simple rules
         grammar.try_normalize()?;
 
         // Now compute FIRST/FOLLOW sets on the normalized grammar
-        Self::compute(grammar)
+        FirstFollowBuilder::new(grammar).compute()
     }
 
     /// Compute FIRST/FOLLOW sets for the given grammar.
+    ///
+    /// Checks the same input symbol constraints as [`Self::compute_normalized`]
+    /// and leaves the caller's grammar unchanged.
     ///
     /// # Examples
     ///
@@ -243,6 +326,7 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute(grammar: &Grammar) -> Result<Self, GLRError> {
+        validate_input_symbols(grammar)?;
         let mut normalized_grammar = grammar.clone();
         normalized_grammar.try_normalize()?;
 

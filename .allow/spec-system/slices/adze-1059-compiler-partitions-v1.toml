@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.1059.compiler-partitions.v1"
+generation = 1
+source_issue = "issue:1059"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Reject grammar inputs for which the LR symbol metadata cannot give a terminal a distinct column. Preserve the selected rule owner and EOF identities at FIRST/FOLLOW and both table builders."
+non_goals = ["No change to the standalone IR allocator, legacy compatibility wrappers, public signatures, input language syntax or support tiers."]
+return_conditions = ["Rerun typed refusal and whole-grammar equality tests when normalization, symbol partitioning or either table encoding changes. Check both generated table settings against an existing parser output."]
+owned_seams = ["glr-core/tests/analysis_symbol_admission.rs", "tool/tests/compiler_symbol_admission.rs"]
+shared_seams = ["glr-core/src/first_follow.rs", "glr-core/src/automaton/symbols.rs", "glr-core/tests/parse_table_layout_contract.rs", "glr-core/README.md"]
+forbidden_seams = ["ir/src", "runtime/src", "tool/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

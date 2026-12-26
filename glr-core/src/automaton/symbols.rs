@@ -12,6 +12,7 @@ pub(super) struct SymbolPartitions {
 
 impl SymbolPartitions {
     pub(super) fn collect(grammar: &Grammar) -> Result<Self, GLRError> {
+        crate::first_follow::validate_input_symbols(grammar)?;
         let nonterminal_symbols: BTreeSet<SymbolId> = grammar.rules.keys().copied().collect();
         let external_symbols: BTreeSet<SymbolId> =
             grammar.externals.iter().map(|e| e.symbol_id).collect();

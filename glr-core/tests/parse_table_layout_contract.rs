@@ -90,8 +90,10 @@ fn test_v2_builder_keeps_real_tokens_inside_the_terminal_band() {
 fn test_v2_builder_rejects_a_real_symbol_using_the_eof_id() {
     use adze_glr_core::lib_v2::build_lr1_automaton_v2;
     let mut g = Grammar::new("v2_collision".into());
-    add(&mut g, 1, vec![Symbol::Terminal(SymbolId(0))]);
-    g.set_start_symbol(SymbolId(1));
+    // Terminal 0 already fails analysis. A legacy rule owner at 0 remains
+    // representable by the original table layout, but not by the v2 adapter.
+    add(&mut g, 0, vec![Symbol::Terminal(SymbolId(1))]);
+    g.set_start_symbol(SymbolId(0));
     let ff = FirstFollowSets::compute(&g).unwrap();
     assert!(
         matches!(build_lr1_automaton_v2(&g, &ff), Err(GLRError::StateMachine(msg)) if msg.contains("reserve symbol 0"))
