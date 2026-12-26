@@ -196,6 +196,12 @@ pub mod shared_kind {
             #[adze::leaf(text = "_/[0-9]+/", transform = |s| s.to_owned())]
             text: String,
         },
+        // This separately ranked sequence cannot compete with a bare value.
+        #[adze::prec_left(1)]
+        Prefixed(
+            #[adze::leaf(text = "!")] (),
+            #[adze::leaf(text = "_/[0-9]+/")] (),
+        ),
     }
 }
 
@@ -216,6 +222,11 @@ pub mod shared_regex {
             #[adze::leaf(pattern = "[0-9]+", transform = |s| s.to_owned())]
             word: String,
         },
+        #[adze::prec_left(1)]
+        Prefixed(
+            #[adze::leaf(text = "!")] (),
+            #[adze::leaf(pattern = "[0-9]+")] (),
+        ),
     }
 }
 

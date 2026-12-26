@@ -37,7 +37,7 @@ impl GrammarJsConverter {
         field_id: FieldId,
         members: &[JsRule],
     ) -> Result<()> {
-        let retained = self.choice_wrapper_slots(members)?;
+        let retained = self.choice_wrapper_slots(members, false)?;
         for (index, member) in members.iter().enumerate() {
             if matches!(member, JsRule::Blank) {
                 self.add_rule(grammar, lhs, vec![], None, None)?;

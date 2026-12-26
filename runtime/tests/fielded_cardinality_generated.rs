@@ -21,6 +21,17 @@ use adze_ir::SymbolId;
 fn generated_enum_uses_the_wrapper_when_token_kinds_collide() {
     use adze_example::fielded_cardinality_contract::shared_kind::{self, Choice};
 
+    let prefixed = "!_/[0-9]+/";
+    let expected = Choice::Prefixed((), ());
+    assert_eq!(shared_kind::parse(prefixed).unwrap(), expected);
+    assert_eq!(
+        shared_kind::parse_document(prefixed)
+            .unwrap()
+            .ast::<Choice>()
+            .unwrap(),
+        expected
+    );
+
     let marker = "_/[0-9]+/";
     let mut wrappers = Vec::new();
     for (input, expected) in [
@@ -69,6 +80,16 @@ fn assert_overflow(errors: Vec<adze::errors::ParseError>) {
 #[test]
 fn generated_enum_keeps_the_selected_wrapper_for_identical_patterns() {
     use adze_example::fielded_cardinality_contract::shared_regex::{self, Choice};
+
+    let expected = Choice::Prefixed((), ());
+    assert_eq!(shared_regex::parse("!7").unwrap(), expected);
+    assert_eq!(
+        shared_regex::parse_document("!7")
+            .unwrap()
+            .ast::<Choice>()
+            .unwrap(),
+        expected
+    );
     let document = shared_regex::parse_document("7").unwrap();
     assert!(document.diagnostics().is_empty());
     let expected = Choice::Number { n: 7 };

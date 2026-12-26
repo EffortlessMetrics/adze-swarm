@@ -309,7 +309,7 @@ fn wrappers_with_distinct_suffixes(name: &str, layout: SuffixLayout) -> Grammar 
     GrammarJsConverter::new(source).convert().unwrap()
 }
 
-fn ranked_units(name: &str, ranks: [Option<i32>; 3]) -> Grammar {
+fn ranked_units(name: &str, ranks: [Option<i32>; 3], nested: bool) -> Grammar {
     use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule};
 
     let mut source = GrammarJs::new(name.into());
@@ -338,6 +338,10 @@ fn ranked_units(name: &str, ranks: [Option<i32>; 3]) -> Grammar {
             content: Box::new(child),
         };
         members.push(match rank {
+            Some(value) if nested => Rule::PrecDynamic {
+                value,
+                content: Box::new(Rule::Seq { members: vec![arm] }),
+            },
             Some(value) => Rule::Prec {
                 value,
                 content: Box::new(arm),
@@ -345,23 +349,45 @@ fn ranked_units(name: &str, ranks: [Option<i32>; 3]) -> Grammar {
             None => arm,
         });
     }
-    source
-        .rules
-        .shift_insert(0, "source_file".into(), Rule::Choice { members });
+    let mut body = Rule::Choice { members };
+    if nested {
+        body = Rule::Seq {
+            members: vec![
+                Rule::String { value: "[".into() },
+                body,
+                Rule::String { value: "]".into() },
+            ],
+        };
+    }
+    source.rules.shift_insert(0, "source_file".into(), body);
     GrammarJsConverter::new(source).convert().unwrap()
 }
 
 fn main() {
-    for (name, compress_tables, ranks) in [
-        ("dense_unit", false, [Some(1), Some(2), Some(3)]),
-        ("paired_unit", true, [Some(1), Some(2), Some(3)]),
-        ("dense_only", false, [None, Some(2), Some(3)]),
-        ("paired_only", true, [None, Some(2), Some(3)]),
-        ("dense_stronger", false, [Some(4), None, None]),
-        ("paired_stronger", true, [Some(4), None, None]),
+    for (name, compress_tables, ranks, nested) in [
+        ("dense_unit", false, [Some(1), Some(2), Some(3)], false),
+        ("paired_unit", true, [Some(1), Some(2), Some(3)], false),
+        ("dense_only", false, [None, Some(2), Some(3)], false),
+        ("paired_only", true, [None, Some(2), Some(3)], false),
+        // An unranked rule can inherit the terminal's sole level.
+        // Use an explicit lower level for the competing field.
+        ("dense_stronger", false, [Some(4), Some(2), Some(2)], false),
+        ("paired_stronger", true, [Some(4), Some(2), Some(2)], false),
+        (
+            "dense_nested_unit",
+            false,
+            [Some(1), Some(2), Some(3)],
+            true,
+        ),
+        (
+            "paired_nested_unit",
+            true,
+            [Some(1), Some(2), Some(3)],
+            true,
+        ),
     ] {
         build_parser(
-            ranked_units(name, ranks),
+            ranked_units(name, ranks, nested),
             BuildOptions {
                 compress_tables,
                 ..BuildOptions::default()

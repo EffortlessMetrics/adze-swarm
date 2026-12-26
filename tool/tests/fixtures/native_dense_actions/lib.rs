@@ -74,28 +74,33 @@ generated!(dense_only);
 generated!(paired_only);
 generated!(dense_stronger);
 generated!(paired_stronger);
+generated!(dense_nested_unit);
+generated!(paired_nested_unit);
 
 #[test]
 fn test_ranked_single_fields_compete_at_the_completed_rule() {
     use adze::__private::{EngineDispatch, engine_dispatch_for_language};
     type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
     macro_rules! case {
-        ($grammar:ident, $field:literal) => {
+        ($grammar:ident, $field:literal, $input:literal) => {
             (
                 stringify!($grammar),
                 &$grammar::START_IDENTITY,
                 $grammar::parse_document as Parse,
                 $field,
+                $input,
             )
         };
     }
-    for (name, identity, parse, field) in [
-        case!(dense_unit, "v"),
-        case!(paired_unit, "v"),
-        case!(dense_only, "v"),
-        case!(paired_only, "v"),
-        case!(dense_stronger, "other"),
-        case!(paired_stronger, "other"),
+    for (name, identity, parse, field, input) in [
+        case!(dense_unit, "v", "x"),
+        case!(paired_unit, "v", "x"),
+        case!(dense_only, "v", "x"),
+        case!(paired_only, "v", "x"),
+        case!(dense_stronger, "other", "x"),
+        case!(paired_stronger, "other", "x"),
+        case!(dense_nested_unit, "v", "[x]"),
+        case!(paired_nested_unit, "v", "[x]"),
     ] {
         let language = identity.language;
         let table = identity.decode_for(language).unwrap();
@@ -114,15 +119,23 @@ fn test_ranked_single_fields_compete_at_the_completed_rule() {
             EngineDispatch::DeterministicLr,
             "{name}"
         );
-        let document = parse("x").unwrap();
+        let document = parse(input).unwrap();
         assert_eq!(document.outcome(), ParseOutcome::Complete, "{name}");
         let root = document.tree().root();
-        assert_eq!(root.child_count(), 1);
-        let selected = root.child(0).unwrap();
+        assert_eq!(root.child_count(), input.len());
+        let offset = input.find('x').unwrap();
+        let selected = if offset == 0 {
+            root.child(0).unwrap()
+        } else {
+            root.child(offset).unwrap().child(0).unwrap()
+        };
         assert_eq!(selected.field_name(), Some(field), "{name}");
-        assert_eq!(selected.byte_range(), 0..1);
+        assert_eq!(selected.byte_range(), offset..offset + 1);
         assert_eq!(selected.utf8_text().unwrap(), "x");
-        assert_eq!(document.ast::<Leaves>().unwrap(), Leaves(vec!["x".into()]));
+        assert_eq!(
+            document.ast::<Leaves>().unwrap(),
+            Leaves(input.chars().map(|c| c.to_string()).collect())
+        );
     }
 }
 
