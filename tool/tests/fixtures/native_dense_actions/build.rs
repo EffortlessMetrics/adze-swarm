@@ -309,7 +309,66 @@ fn wrappers_with_distinct_suffixes(name: &str, layout: SuffixLayout) -> Grammar 
     GrammarJsConverter::new(source).convert().unwrap()
 }
 
+fn ranked_units(name: &str, ranks: [Option<i32>; 3]) -> Grammar {
+    use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule};
+
+    let mut source = GrammarJs::new(name.into());
+    let literal = || Rule::String { value: "x".into() };
+    let mut members = Vec::new();
+    for (wrapper, rank) in ["", "A", "B"].into_iter().zip(ranks) {
+        let (field, child) = if wrapper.is_empty() {
+            if rank.is_none() {
+                continue;
+            }
+            ("other", literal())
+        } else {
+            source
+                .wrapper_token_relations
+                .insert(wrapper.into(), "x".into());
+            source.rules.insert(wrapper.into(), literal());
+            (
+                "v",
+                Rule::Symbol {
+                    name: wrapper.into(),
+                },
+            )
+        };
+        let arm = Rule::Field {
+            name: field.into(),
+            content: Box::new(child),
+        };
+        members.push(match rank {
+            Some(value) => Rule::Prec {
+                value,
+                content: Box::new(arm),
+            },
+            None => arm,
+        });
+    }
+    source
+        .rules
+        .shift_insert(0, "source_file".into(), Rule::Choice { members });
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
 fn main() {
+    for (name, compress_tables, ranks) in [
+        ("dense_unit", false, [Some(1), Some(2), Some(3)]),
+        ("paired_unit", true, [Some(1), Some(2), Some(3)]),
+        ("dense_only", false, [None, Some(2), Some(3)]),
+        ("paired_only", true, [None, Some(2), Some(3)]),
+        ("dense_stronger", false, [Some(4), None, None]),
+        ("paired_stronger", true, [Some(4), None, None]),
+    ] {
+        build_parser(
+            ranked_units(name, ranks),
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
     for (name, compress_tables, layout) in [
         ("dense_suffix", false, SuffixLayout::Distinct),
         ("paired_suffix", true, SuffixLayout::Distinct),

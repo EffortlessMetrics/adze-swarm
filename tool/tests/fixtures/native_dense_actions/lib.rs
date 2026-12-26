@@ -68,6 +68,63 @@ generated!(dense_token_suffix);
 generated!(paired_token_suffix);
 generated!(dense_immediate_suffix);
 generated!(paired_immediate_suffix);
+generated!(dense_unit);
+generated!(paired_unit);
+generated!(dense_only);
+generated!(paired_only);
+generated!(dense_stronger);
+generated!(paired_stronger);
+
+#[test]
+fn test_ranked_single_fields_compete_at_the_completed_rule() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
+    macro_rules! case {
+        ($grammar:ident, $field:literal) => {
+            (
+                stringify!($grammar),
+                &$grammar::START_IDENTITY,
+                $grammar::parse_document as Parse,
+                $field,
+            )
+        };
+    }
+    for (name, identity, parse, field) in [
+        case!(dense_unit, "v"),
+        case!(paired_unit, "v"),
+        case!(dense_only, "v"),
+        case!(paired_only, "v"),
+        case!(dense_stronger, "other"),
+        case!(paired_stronger, "other"),
+    ] {
+        let language = identity.language;
+        let table = identity.decode_for(language).unwrap();
+        assert_eq!(
+            table
+                .action_table
+                .iter()
+                .flatten()
+                .filter(|cell| cell.len() > 1)
+                .count(),
+            0,
+            "{name}"
+        );
+        assert_eq!(
+            engine_dispatch_for_language(language),
+            EngineDispatch::DeterministicLr,
+            "{name}"
+        );
+        let document = parse("x").unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete, "{name}");
+        let root = document.tree().root();
+        assert_eq!(root.child_count(), 1);
+        let selected = root.child(0).unwrap();
+        assert_eq!(selected.field_name(), Some(field), "{name}");
+        assert_eq!(selected.byte_range(), 0..1);
+        assert_eq!(selected.utf8_text().unwrap(), "x");
+        assert_eq!(document.ast::<Leaves>().unwrap(), Leaves(vec!["x".into()]));
+    }
+}
 
 #[test]
 fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {

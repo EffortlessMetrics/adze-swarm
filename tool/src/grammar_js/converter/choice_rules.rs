@@ -7,6 +7,12 @@ use std::collections::BTreeMap;
 // physical child position after a top-level sequence is flattened.
 type ChoiceSlots = BTreeMap<usize, BTreeMap<usize, SymbolId>>;
 
+#[derive(Default)]
+pub(super) struct WrapperUses {
+    count: usize,
+    ranked: bool,
+}
+
 /// Only arms with the same complete sequence can collapse. Nested
 /// nonterminals allocated per occurrence already have distinct IDs.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -25,7 +31,7 @@ impl GrammarJsConverter {
     // parser states here. A unit wrapper declaration alone is not a use.
     pub(super) fn wrapper_uses(
         source: &super::GrammarJs,
-    ) -> std::collections::HashMap<String, usize> {
+    ) -> std::collections::HashMap<String, WrapperUses> {
         use super::LexicalLeaf;
         use adze_ir::TokenPattern;
 
@@ -33,27 +39,35 @@ impl GrammarJsConverter {
             .wrapper_token_relations
             .iter()
             .filter(|(name, _)| source.has_explicit_wrapper_relation(name))
-            .map(|(_, key)| (key.clone(), 0))
+            .map(|(_, key)| (key.clone(), WrapperUses::default()))
             .collect();
         if uses.is_empty() {
             return uses;
         }
-        let mut count = |key: &str| {
-            if let Some(n) = uses.get_mut(key) {
-                *n += 1;
-            }
-        };
         let mut work = Vec::new();
         for (name, body) in &source.rules {
             if source.has_explicit_wrapper_relation(name) {
                 continue;
             }
-            work.push(body);
-            while let Some(child) = work.pop() {
+            work.push((body, false));
+            while let Some((child, ranked)) = work.pop() {
+                let mut count = |key: &str| {
+                    if let Some(usage) = uses.get_mut(key) {
+                        usage.count += 1;
+                        usage.ranked |= ranked;
+                    }
+                };
                 match child {
                     JsRule::Symbol { name } => {
                         if let Some(key) = source.wrapper_token_relations.get(name) {
                             count(key);
+                        } else if ranked
+                            && let Some(body) = source.rules.get(name)
+                            && let Some((LexicalLeaf::Single(TokenPattern::String(key)), _)) =
+                                Self::leaf_pattern(body, true)
+                        {
+                            // A named lexical rule may inline at a ranked use.
+                            count(&key);
                         }
                     }
                     JsRule::String { value } => count(value),
@@ -69,22 +83,22 @@ impl GrammarJsConverter {
                                 }
                             }
                             Some(LexicalLeaf::Single(TokenPattern::Regex(_))) => {}
-                            None => work.push(content),
+                            None => work.push((content, ranked)),
                         }
                     }
                     JsRule::Seq { members } | JsRule::Choice { members } => {
-                        work.extend(members);
+                        work.extend(members.iter().map(|child| (child, ranked)));
                     }
+                    JsRule::Prec { content, .. }
+                    | JsRule::PrecLeft { content, .. }
+                    | JsRule::PrecRight { content, .. } => work.push((content, true)),
                     JsRule::Optional { value: content }
                     | JsRule::Field { content, .. }
-                    | JsRule::Prec { content, .. }
-                    | JsRule::PrecLeft { content, .. }
-                    | JsRule::PrecRight { content, .. }
                     | JsRule::PrecDynamic { content, .. }
                     | JsRule::Repeat { content }
                     | JsRule::Repeat1 { content }
                     | JsRule::Alias { content, .. } => {
-                        work.push(content);
+                        work.push((content, ranked));
                     }
                     JsRule::Blank | JsRule::Pattern { .. } => {}
                 }
@@ -182,20 +196,17 @@ impl GrammarJsConverter {
                 shape.push((field, key));
             }
             if !wrappers.is_empty() {
-                // The converter already keeps completed sequence rules
-                // with different precedence or associativity distinct.
-                // A generated single-field alternative instead dispatches
-                // by the displayed kind, even when it has a precedence.
-                let rank = if children.len() > 1 {
-                    match member {
-                        JsRule::Prec { value, .. } => Some(("prec", value)),
-                        JsRule::PrecLeft { value, .. } => Some(("prec.left", value)),
-                        JsRule::PrecRight { value, .. } => Some(("prec.right", value)),
-                        JsRule::PrecDynamic { value, .. } => Some(("prec.dynamic", value)),
-                        _ => None,
+                // A static rank belongs to the completed rule. Even for one
+                // child, moving the decision into A -> x and B -> x would
+                // put unranked reductions ahead of the ranked alternatives.
+                let rank = match member {
+                    JsRule::Prec { value, .. } => Some(("prec", value)),
+                    JsRule::PrecLeft { value, .. } => Some(("prec.left", value)),
+                    JsRule::PrecRight { value, .. } => Some(("prec.right", value)),
+                    JsRule::PrecDynamic { value, .. } if children.len() > 1 => {
+                        Some(("prec.dynamic", value))
                     }
-                } else {
-                    None
+                    _ => None,
                 };
                 let positions = groups.entry((rank, shape)).or_insert_with(BTreeMap::new);
                 for (position, id, token) in wrappers {
@@ -213,7 +224,10 @@ impl GrammarJsConverter {
                 // another arm before LR has seen the rest of the input.
                 // Keep the common terminal and compare the finished rules
                 // (including precedence) only after their suffixes.
-                if shape.len() > 1 && self.wrapper_uses.get(token) != Some(&occurrences.len()) {
+                let Some(usage) = self.wrapper_uses.get(token) else {
+                    continue;
+                };
+                if (shape.len() > 1 || usage.ranked) && usage.count != occurrences.len() {
                     continue;
                 }
                 if let Some((_, first)) = occurrences.first()

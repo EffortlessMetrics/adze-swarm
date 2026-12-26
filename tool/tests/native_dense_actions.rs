@@ -69,6 +69,7 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "test_ranked_single_fields_compete_at_the_completed_rule",
             "test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction",
             "test_list_starters_cannot_erase_an_unrelated_reduction",
             "test_public_zero_is_distinct_from_the_eof_column",

@@ -221,6 +221,12 @@ binding or precedence keeps the shared terminal inline. For example, two ranked
 alternatives for `x:a` and a third for `x:b` all shift the colon before
 the parser decides between them. The completed rules carry the field
 and precedence. The shared `x` has no extra wrapper node in that case.
+This also applies to static precedence on a single child. For example,
+if two `v` arms bind the same literal at ranks 2 and 3 and an `other`
+arm binds it at rank 1, the completed rule at rank 3 selects `v`.
+An early wrapper reduction would lose that decision. Unranked generated
+single-field variants with colliding labels and displayed kinds keep
+their wrapper so typed extraction can identify the chosen conversion.
 Retaining two alternatives does not resolve a genuinely ambiguous input.
 A plain repetition of a fielded item contributes the named field without
 also granting unfielded children for the same positions.
