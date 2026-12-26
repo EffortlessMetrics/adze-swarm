@@ -177,52 +177,32 @@ fn readme_inventory_status(name: &str) -> Option<String> {
     None
 }
 
+fn reject_unrelated_fixture(label: &str, source: &str) {
+    let errors = parse(source).expect_err("arithmetic accepted a foreign fixture");
+    let first = errors.first().expect("missing rejection diagnostic");
+    assert_eq!((first.start, first.end), (0, 1), "{label}");
+    assert_eq!(first.expected, ["number"], "{label}");
+}
+
 #[test]
 fn verify_python_fixtures_do_not_parse_with_arithmetic_grammar() {
-    // This test documents the current state: Python fixtures contain code
-    // that the arithmetic grammar cannot properly parse.
-    //
-    // Tree-sitter has aggressive error recovery, so parse() may return Ok(_)
-    // even for invalid input, with ERROR nodes in the tree.
-
-    for (label, source) in &[
+    for (label, source) in [
         ("python_small", PYTHON_SMALL),
         ("python_medium", PYTHON_MEDIUM),
         ("python_large", PYTHON_LARGE),
     ] {
-        let result = parse(source);
-
-        match result {
-            Ok(expr) => {
-                // Parser "succeeded" but likely with error recovery
-                println!("{}: Parsed with error recovery: {:?}", label, expr);
-                println!("WARNING: Benchmark is measuring error recovery, not valid parsing!");
-            }
-            Err(e) => {
-                println!("{}: Parse failed: {:?}", label, e);
-            }
-        }
+        reject_unrelated_fixture(label, source);
     }
 }
 
 #[test]
 fn verify_javascript_fixtures_do_not_parse_with_arithmetic_grammar() {
-    for (label, source) in &[
+    for (label, source) in [
         ("javascript_small", JS_SMALL),
         ("javascript_medium", JS_MEDIUM),
         ("javascript_large", JS_LARGE),
     ] {
-        let result = parse(source);
-
-        match result {
-            Ok(expr) => {
-                println!("{}: Parsed with error recovery: {:?}", label, expr);
-                println!("WARNING: Benchmark is measuring error recovery, not valid parsing!");
-            }
-            Err(e) => {
-                println!("{}: Parse failed: {:?}", label, e);
-            }
-        }
+        reject_unrelated_fixture(label, source);
     }
 }
 

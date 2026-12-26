@@ -2,7 +2,7 @@
 use super::{product_cases::*, time_iters};
 use adze::{
     __private::{EngineDispatch, engine_dispatch_for_language},
-    document::{AdzeDocument, ParseOutcome, SyntaxNode},
+    document::{AdzeDocument, NodeId, ParseOutcome, SyntaxNode},
     glr_parser::SelectionReason,
     query::compile_query_for_document,
     ts_compat::{Language, Tree},
@@ -35,24 +35,8 @@ fn build(grammar: &Grammar) -> ParseTable {
     build_lr1_automaton(grammar, &sets).unwrap()
 }
 
-fn check_table(grammar: &Grammar, table: &ParseTable) {
-    let mut state = table.initial_state;
-    for name in ["a", "plus", "b"] {
-        let (&id, _) = grammar.tokens.iter().find(|(_, t)| t.name == name).unwrap();
-        let [Action::Shift(next)] = table.actions(state, id) else {
-            panic!("missing shift of {name}")
-        };
-        state = *next;
-    }
-    let [Action::Reduce(id)] = table.actions(state, table.eof_symbol) else {
-        panic!("missing pair reduction")
-    };
-    let rule = &table.rules[usize::from(id.0)];
-    assert_eq!(rule.rhs_len, 3);
-    assert_eq!(Some(rule.lhs), grammar.start_symbol());
-    let end = table.goto(table.initial_state, rule.lhs).unwrap();
-    assert_eq!(table.actions(end, table.eof_symbol), [Action::Accept]);
-}
+#[path = "table_checks.rs"]
+mod table_checks;
 
 fn check_tie(doc: &AdzeDocument, symbol: u16, count: usize) {
     assert_eq!(doc.outcome(), ParseOutcome::Complete);
@@ -165,7 +149,9 @@ fn check_diagnostics() {
     );
 }
 
-fn typed(doc: &AdzeDocument) -> (&str, &str, Vec<&str>) {
+type Item<'a> = (NodeId, std::ops::Range<usize>, &'a str);
+
+fn typed(doc: &AdzeDocument) -> (&str, &str, Vec<Item<'_>>) {
     let id = doc.tree().root().child(0).unwrap().node_id();
     let syntax = fields::syntax::Document::try_cast(doc, id)
         .unwrap()
@@ -175,8 +161,37 @@ fn typed(doc: &AdzeDocument) -> (&str, &str, Vec<&str>) {
     (
         pair.first().unwrap().text().unwrap(),
         pair.second().unwrap().text().unwrap(),
-        items.iter().map(|n| n.text().unwrap()).collect(),
+        items
+            .iter()
+            .map(|n| (n.node_id(), n.byte_range().unwrap(), n.text().unwrap()))
+            .collect(),
     )
+}
+
+fn check_items(doc: &AdzeDocument, items: &[Item<'_>]) {
+    let list = doc
+        .tree()
+        .root()
+        .child(0)
+        .unwrap()
+        .child_by_field_name("list")
+        .unwrap();
+    let ids = list
+        .child_edges()
+        .filter(|e| e.field_name() == Some("item"))
+        .map(|e| e.child().unwrap().node_id())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 3);
+    assert_ne!(ids[0], ids[2]);
+    assert_eq!(
+        items,
+        [
+            (ids[0], 10..13, "cat"),
+            (ids[1], 14..16, "12"),
+            (ids[2], 17..20, "cat")
+        ],
+        "typed item identity mismatch"
+    );
 }
 
 fn language() -> Arc<Language> {
@@ -240,7 +255,9 @@ fn check_fields() {
     let doc = fields::parse_document(CST.source).unwrap();
     assert_eq!(doc.outcome(), ParseOutcome::Complete);
     doc.validate_fields().unwrap();
-    assert_eq!(typed(&doc), ("17", "id", vec!["cat", "12", "cat"]));
+    let (first, second, items) = typed(&doc);
+    assert_eq!((first, second), ("17", "id"));
+    check_items(&doc, &items);
     let lang = language();
     let tree = Tree::from_document(Arc::clone(&lang), &doc);
     let list = tree
@@ -264,6 +281,12 @@ fn check_fields() {
         .map(|c| doc.tree().node(c.node_id).unwrap().byte_range())
         .collect::<Vec<_>>();
     assert_eq!(spans, [10..13, 14..16, 17..20]);
+    assert!(
+        m.captures
+            .iter()
+            .map(|c| c.node_id)
+            .eq(items.iter().map(|item| item.0))
+    );
     let word = binding::parse(WORD.source).unwrap();
     assert_eq!(word.name.value, "_key");
     assert_eq!(word.name.span, (13, 17));
@@ -306,29 +329,7 @@ pub(super) fn check() {
     check_object_and_line();
     check_glr();
     check_diagnostics();
-    let g = grammar();
-    let table = build(&g);
-    check_table(&g, &table);
-    let packed = TableCompressor::new()
-        .compress(
-            &table,
-            &helpers::collect_token_indices(&g, &table),
-            helpers::eof_accepts_or_reduces(&table),
-        )
-        .unwrap();
-    packed.validate(&table).unwrap();
-    let abi = AbiLanguageBuilder::new(&g, &table)
-        .with_compressed_tables(&packed)
-        .try_generate()
-        .unwrap()
-        .to_string();
-    for item in [
-        "static LANGUAGE",
-        "static SMALL_PARSE_TABLE",
-        "tree_sitter_perf_pair",
-    ] {
-        assert!(abi.contains(item), "missing {item}");
-    }
+    table_checks::check();
 }
 
 pub(super) fn measure(warmup: usize, iterations: usize, cases: &mut Vec<Value>) {
@@ -433,4 +434,13 @@ fn projected_range_drift_prevents_measurement() {
     let mut json = doc.to_json_value();
     json["tree"]["root"]["children"][0]["node"]["range"]["end_byte"] = json!(0);
     check_json(&doc, &json);
+}
+
+#[test]
+#[should_panic(expected = "typed item identity mismatch")]
+fn repeated_field_with_the_same_text_prevents_measurement() {
+    let doc = fields::parse_document(CST.source).unwrap();
+    let mut items = typed(&doc).2;
+    items[2] = items[0].clone();
+    check_items(&doc, &items);
 }

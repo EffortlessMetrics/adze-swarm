@@ -10,6 +10,7 @@ return_conditions = ["Recheck selected engines, field semantics, ambiguity and d
 owned_seams = [
     "benchmarks/src/bin/perf_runner.rs",
     "benchmarks/src/bin/perf_runner/product_paths.rs",
+    "benchmarks/src/bin/perf_runner/table_checks.rs",
     "benchmarks/src/product_cases.rs",
     "benchmarks/tests/verify_fixture_parsing.rs",
     "xtask/src/perf_receipt.rs",
