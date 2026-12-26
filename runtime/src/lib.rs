@@ -686,7 +686,14 @@ impl<L> Extract<L> for WithTryLeaf<L> {
                 // A present node with undecodable leaf text must fail here:
                 // substituting "" would let an empty-accepting converter
                 // report success for bytes that are not valid UTF-8.
-                let text = node.utf8_text(source).map_err(|_| {
+                let bytes = source.get(start..end).ok_or_else(|| {
+                    conversion_error(
+                        "leaf token is outside the source range".to_string(),
+                        start,
+                        end,
+                    )
+                })?;
+                let text = std::str::from_utf8(bytes).map_err(|_| {
                     conversion_error("leaf token text is not valid UTF-8".to_string(), start, end)
                 })?;
                 (text, start, end)
@@ -1754,6 +1761,27 @@ macro_rules! impl_extract_for_primitive {
     ($t:ty) => {
         impl Extract<$t> for $t {
             type LeafFn = ();
+
+            // Preserve the legacy infallible adapter below. Generated typed
+            // paths use try_extract, including through the default stack
+            // hook. Give built-in FromStr the same checked token range and
+            // diagnostic boundary as an explicit try_transform.
+            fn try_extract(
+                node: Option<crate::__private::extraction::Node<'_>>,
+                source: &[u8],
+                last_idx: usize,
+                _leaf_fn: Option<&Self::LeafFn>,
+            ) -> Result<$t, crate::errors::ParseError> {
+                WithTryLeaf::<$t>::try_extract(
+                    node,
+                    source,
+                    last_idx,
+                    Some(&|text| {
+                        text.parse::<$t>()
+                            .map_err(|err| format!("expected {}: {err}", stringify!($t)))
+                    }),
+                )
+            }
 
             #[cfg(not(feature = "pure-rust"))]
             fn extract(
