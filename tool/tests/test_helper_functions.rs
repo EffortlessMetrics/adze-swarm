@@ -256,6 +256,55 @@ module.exports = grammar({
 }
 
 #[test]
+fn discarding_a_static_argument_does_not_change_the_call_signature() {
+    let source = r#"
+const PREC = { high: 3 };
+module.exports = grammar({
+    name: 'demo',
+    rules: {
+        root: $ => {
+            const mark = level => prec(level, $.item);
+            return mark(2);
+        },
+        item: $ => 'x'
+    }
+});
+"#;
+    let expected = |level| json!({"type":"PREC","value":level,"content":symbol("item")});
+    check_expansion(source, "root", expected(2));
+    let fixed = source.replace("prec(level,", "prec(1,");
+    for arg in [
+        "2",
+        "-1",
+        "PREC.high",
+        "true",
+        "false",
+        "$.item",
+        "seq('x', 'y')",
+    ] {
+        check_expansion(
+            &fixed.replace("mark(2)", &format!("mark({arg})")),
+            "root",
+            expected(1),
+        );
+    }
+    for arg in [
+        "1 + 2",
+        "2147483648",
+        "PREC.unknown",
+        "missing()",
+        "false || other",
+    ] {
+        let text = fixed.replace("mark(2)", &format!("mark({arg})"));
+        let err = GrammarJsParserV3::new(text).parse().unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Invalid unused argument to inline helper mark"),
+            "{arg}: {err:#}"
+        );
+    }
+}
+
+#[test]
 fn unsupported_local_definitions_and_calls_are_named_errors() {
     for (block, expected) in [
         ("const h = x => h(x); return h('x');", "nested calls"),

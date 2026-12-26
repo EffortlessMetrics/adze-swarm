@@ -194,11 +194,19 @@ impl Expansion<'_> {
             let result = self.expand(body, Some(&local), level + 1)?;
             if !local.used.get() {
                 // A used argument is parsed in its destination context
-                // (for example a field label). Validate discarded inputs
-                // here so unsupported calls cannot disappear silently.
-                self.parser.parse_rule(&local.value.text).with_context(|| {
-                    format!("Invalid unused argument to inline helper {name}: {argument:.96}")
-                })?;
+                // (for example a field label). A discarded argument may
+                // also be an alias flag or a static precedence. Other
+                // expressions must still parse as a complete rule.
+                let value = local.value.text.as_str();
+                let scalar = matches!(value, "true" | "false")
+                    || value.parse::<i32>().is_ok()
+                    || (value.starts_with("PREC.")
+                        && self.parser.parse_precedence_value(value).is_ok());
+                if !scalar {
+                    self.parser.parse_rule(value).with_context(|| {
+                        format!("Invalid unused argument to inline helper {name}: {argument:.96}")
+                    })?;
+                }
             }
             return Ok(result);
         }
