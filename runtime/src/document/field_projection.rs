@@ -82,6 +82,16 @@ struct CarrierSlot {
     occurrences: std::ops::Range<usize>,
 }
 
+/// The producer determines both field authority and the meaning of an
+/// extra flag. In a complete analysis reduction every child consumes a
+/// grammar slot, even if its display symbol is marked as an extra.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldSource {
+    Tagged,
+    LegacyPositions,
+    AnalysisPositions,
+}
+
 /// Fields requiring a transition are unavailable in recovery, except for
 /// independently observed direct slots that happen to have the same name.
 /// An admitted all-direct owner has an empty map. An explicitly incomplete
@@ -94,9 +104,10 @@ fn recovery_fields(
     record: AdzeNode<'_>,
     owner: &OwnerProjection,
     programs: &Programs<'_>,
-    direct_certified: bool,
+    source: FieldSource,
 ) -> RecoveryFields {
-    let children = rhs_children(record);
+    let direct_certified = source == FieldSource::Tagged;
+    let children = rhs_children(record, source);
     let selected = children
         .as_ref()
         .and_then(|children| alternative_for(owner, children, programs));
@@ -244,7 +255,12 @@ impl AdzeDocument {
             .collect();
         // Generated programs omit unsupported nested owners, which therefore
         // stay Unavailable. Only complete IR can identify unadmitted repeats.
-        self.bind_projection_owners(owners, program.projection_revision >= 2, &BTreeSet::new());
+        let source = if program.projection_revision >= 2 {
+            FieldSource::Tagged
+        } else {
+            FieldSource::LegacyPositions
+        };
+        self.bind_projection_owners(owners, source, &BTreeSet::new());
     }
 
     pub(crate) fn bind_complete_ir_projection(
@@ -265,13 +281,18 @@ impl AdzeDocument {
             && table.field_names.is_empty()
             && table.field_map.is_empty()
             && table.grammar == *grammar;
-        self.bind_projection_owners(owners, !positional, &incomplete);
+        let source = if positional {
+            FieldSource::AnalysisPositions
+        } else {
+            FieldSource::Tagged
+        };
+        self.bind_projection_owners(owners, source, &incomplete);
     }
 
     fn bind_projection_owners(
         &mut self,
         mut owners: Vec<OwnerProjection>,
-        direct_certified: bool,
+        source: FieldSource,
         incomplete_owners: &BTreeSet<adze_ir::SymbolId>,
     ) {
         // Legacy descriptors may present valid slots out of order. Normalize
@@ -287,7 +308,7 @@ impl AdzeDocument {
         let mut index = ProjectionIndex {
             available: true,
             #[cfg(feature = "query")]
-            positional: !direct_certified,
+            positional: source != FieldSource::Tagged,
             ..ProjectionIndex::default()
         };
         for node in self
@@ -324,13 +345,12 @@ impl AdzeDocument {
                 .and_then(|owner| {
                     if !complete {
                         #[cfg(feature = "query")]
-                        index.recovered.insert(
-                            node,
-                            recovery_fields(record, owner, &programs, direct_certified),
-                        );
+                        index
+                            .recovered
+                            .insert(node, recovery_fields(record, owner, &programs, source));
                         return Err(FieldProjectionError::Incomplete { node });
                     }
-                    project_owner(self, node, owner, direct_certified, &programs)
+                    project_owner(self, node, owner, source, &programs)
                 })
                 .map(|projection| {
                     #[cfg(feature = "query")]
@@ -397,7 +417,11 @@ impl AdzeDocument {
         // A positional alternative can omit every requested field. Its
         // physical siblings still participate in the match, but none of
         // their incidental labels can bind an absent slot.
-        let slots = projection.carriers.get(&owner).map_or(&[][..], Box::as_ref);
+        let slots = projection
+            .carriers
+            .get(&owner)
+            .map(Box::as_ref)
+            .unwrap_or_default();
         if !projection.positional && !slots.iter().any(|slot| requested(&slot.name)) {
             return Ok(None);
         }
@@ -539,11 +563,15 @@ fn single_rule<'a>(
     Some(rule)
 }
 
-/// RHS positions exclude extras, but a missing child must fail the path.
-fn rhs_children<'doc>(node: AdzeNode<'doc>) -> Option<Vec<AdzeNode<'doc>>> {
+/// Generated trees may interleave extras. An LR analysis reduction instead
+/// pops exactly the selected RHS width. Removing a child based on its alias
+/// or display flags could falsely select a shorter sibling alternative.
+fn rhs_children<'doc>(node: AdzeNode<'doc>, source: FieldSource) -> Option<Vec<AdzeNode<'doc>>> {
     node.child_edges()
         .map(|edge| edge.child())
-        .filter(|child| child.is_none_or(|node| !node.is_extra()))
+        .filter(|child| {
+            source == FieldSource::AnalysisPositions || child.is_none_or(|node| !node.is_extra())
+        })
         .collect()
 }
 
@@ -625,12 +653,13 @@ fn project_owner(
     document: &AdzeDocument,
     id: NodeId,
     owner: &OwnerProjection,
-    direct_certified: bool,
+    source: FieldSource,
     programs: &Programs<'_>,
 ) -> Result<SelectedFields, FieldProjectionError> {
+    let direct_certified = source == FieldSource::Tagged;
     let incomplete = || FieldProjectionError::Incomplete { node: id };
     let node = document.tree().node(id).ok_or_else(incomplete)?;
-    let children = rhs_children(node).ok_or_else(incomplete)?;
+    let children = rhs_children(node, source).ok_or_else(incomplete)?;
     // The owner's alternatives are identity-bearing: with several prepared
     // alternatives exactly one may describe these children. A single
     // alternative keeps the historical positional-and-semantic order, so the
@@ -773,7 +802,7 @@ fn project_owner(
                 if carrier.grammar_id() != repeat.helper && !is_entry {
                     return Err(incomplete());
                 }
-                let carrier_children = rhs_children(carrier).ok_or_else(incomplete)?;
+                let carrier_children = rhs_children(carrier, source).ok_or_else(incomplete)?;
                 if carrier_children
                     .iter()
                     .any(|child| child.is_error() || child.is_missing())
@@ -814,7 +843,7 @@ fn project_owner(
             }
         } else if let Some(optional) = field.optional.as_ref() {
             if selected.grammar_id() == optional.helper {
-                let selected_children = rhs_children(*selected).ok_or_else(incomplete)?;
+                let selected_children = rhs_children(*selected, source).ok_or_else(incomplete)?;
                 match selected_children.as_slice() {
                     [] => {}
                     [child] if child.grammar_id() == field.target => targets.push(child.node_id()),
@@ -829,7 +858,7 @@ fn project_owner(
             let helper = single_rule(programs, transparent.helper).ok_or_else(incomplete)?;
             let name = Some(field.name.as_str());
             if selected.grammar_id() == transparent.helper {
-                let wrapper_children = rhs_children(*selected).ok_or_else(incomplete)?;
+                let wrapper_children = rhs_children(*selected, source).ok_or_else(incomplete)?;
                 if wrapper_children.len() != helper.rhs.len()
                     || (direct_certified && !direct_bindings_match(helper, &wrapper_children))
                     || wrapper_children
@@ -1208,7 +1237,7 @@ mod tests {
             ],
             &table,
         );
-        doc.bind_projection_owners(owners, false, &BTreeSet::new());
+        doc.bind_projection_owners(owners, FieldSource::LegacyPositions, &BTreeSet::new());
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         assert_eq!(view.nodes("value").count(), 0);
@@ -1238,7 +1267,7 @@ mod tests {
             ],
             &table,
         );
-        doc.bind_projection_owners(owners, false, &BTreeSet::new());
+        doc.bind_projection_owners(owners, FieldSource::LegacyPositions, &BTreeSet::new());
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         assert_eq!(view.nodes("value").count(), 0);
@@ -1260,7 +1289,7 @@ mod tests {
         table.symbol_metadata[1].is_named = true;
         let mut doc =
             document_with_table(&grammar, "7", vec![leaf(SymbolId(1), 0, 1, None)], &table);
-        doc.bind_projection_owners(owners, false, &BTreeSet::new());
+        doc.bind_projection_owners(owners, FieldSource::LegacyPositions, &BTreeSet::new());
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         let expected = view.nodes("value").next().unwrap().node_id();
@@ -1299,7 +1328,11 @@ mod tests {
                 &table,
                 1,
             );
-            doc.bind_projection_owners(owners.clone(), false, &BTreeSet::new());
+            doc.bind_projection_owners(
+                owners.clone(),
+                FieldSource::LegacyPositions,
+                &BTreeSet::new(),
+            );
             assert_eq!(doc.outcome(), ParseOutcome::Recovered);
             let query = compile_query_for_document("(Payload value: (num @x))", &doc).unwrap();
             let found = query.matches_document(&doc).unwrap();
@@ -1346,7 +1379,7 @@ mod tests {
             ],
             &table,
         );
-        doc.bind_projection_owners(owners, true, &BTreeSet::new());
+        doc.bind_projection_owners(owners, FieldSource::Tagged, &BTreeSet::new());
         let id = node_with_id(&doc, SymbolId(11));
         let view = doc.field_projection_view(id, &["value"]).unwrap();
         let ids: Vec<_> = view.nodes("value").map(|t| t.node_id()).collect();
@@ -1387,7 +1420,12 @@ mod tests {
     ) -> Result<BTreeMap<String, Vec<NodeId>>, FieldProjectionError> {
         let owners = adze_tablegen::field_projection::for_grammar(grammar);
         let programs = owners.iter().map(|owner| (owner.owner, owner)).collect();
-        project_owner(document, node, plan, direct, &programs).map(|p| p.targets)
+        let source = if direct {
+            FieldSource::Tagged
+        } else {
+            FieldSource::LegacyPositions
+        };
+        project_owner(document, node, plan, source, &programs).map(|p| p.targets)
     }
 
     fn plan_for(grammar: &Grammar, owner: SymbolId) -> OwnerProjection {

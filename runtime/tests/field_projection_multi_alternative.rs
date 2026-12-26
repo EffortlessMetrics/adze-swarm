@@ -218,6 +218,71 @@ fn analysis_table_keeps_prepared_hidden_alternatives() {
 
 #[cfg(feature = "query")]
 #[test]
+fn analysis_positions_include_syntactic_children_presented_as_extras() {
+    for hidden in [false, true] {
+        let mut grammar = if hidden {
+            hidden_variant_grammar()
+        } else {
+            direct_grammar()
+        };
+        let second = &mut grammar.rules.get_mut(&SymbolId(11)).unwrap()[1];
+        second.rhs = vec![Symbol::Terminal(SymbolId(2)), Symbol::Terminal(SymbolId(1))];
+        second.fields.clear();
+        let (comment, declaration) = token(3, "comment", TokenPattern::String("#".into()));
+        grammar.tokens.insert(comment, declaration);
+        let ff = FirstFollowSets::compute(&grammar).unwrap();
+        let original = build_lr1_automaton(&grammar, &ff).unwrap();
+        let long = original
+            .rules
+            .iter()
+            .position(|rule| rule.lhs == SymbolId(11) && rule.rhs_len == 2)
+            .unwrap();
+        for alias in [false, true] {
+            let mut table = original.clone();
+            let extra = if alias { comment } else { SymbolId(2) };
+            table
+                .symbol_metadata
+                .iter_mut()
+                .find(|entry| entry.symbol_id == extra)
+                .unwrap()
+                .is_extra = true;
+            if alias {
+                table.alias_sequences.resize(table.rules.len(), vec![]);
+                table.alias_sequences[long] = vec![Some(comment), None];
+            }
+            let mut parser = Parser::new(grammar.clone(), table, "presented_extra".into());
+            let pattern = "(Payload value: (num @v))";
+            let short = parser.parse_document("7").unwrap();
+            assert_case(&short, "7", "7");
+            assert_eq!(checked_text(&short, pattern), [["7"]]);
+            let long = parser.parse_document("x7").unwrap();
+            assert_eq!(long.outcome(), ParseOutcome::Complete);
+            let owner = payload(&long);
+            let pre = long
+                .tree()
+                .node(owner)
+                .unwrap()
+                .child_edges()
+                .next()
+                .unwrap()
+                .child()
+                .unwrap();
+            assert_eq!(pre.grammar_id(), SymbolId(2));
+            assert!(
+                pre.is_extra(),
+                "fixture must exercise the presentation flag"
+            );
+            assert!(
+                projected_text(&long, owner).is_empty(),
+                "hidden={hidden}, alias={alias}"
+            );
+            assert!(checked_text(&long, pattern).is_empty());
+        }
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
 fn analysis_positions_cannot_override_another_grammar_or_a_partial_field_table() {
     let grammar = direct_grammar();
     let ff = FirstFollowSets::compute(&grammar).unwrap();
