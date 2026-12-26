@@ -224,3 +224,38 @@ The current source answers three earlier questions:
 
 The recursive parser node is construction input only. It is consumed while the
 flat records are built and is not kept for the life of the document.
+
+### Remaining uses of the recursive parser node
+
+`parser_v4::ParseNode` is still a public, recursive tree type. This inventory
+was read from `runtime/src` at main `60c57b4`. No use keeps a second selected
+tree inside a document.
+
+| Use | Lifetime | Boundary |
+| --- | --- | --- |
+| `AdzeDocument::from_parse_result*` | Takes the root by value and `document/tree_builder.rs` reads it into flat records. Only when the language carries a generated field projection of the current revision and the parse has no errors and no diagnostics, `document/vector_fields.rs` first walks the root once and rewrites repeated-field nodes in place. The root is dropped when construction returns. | Crate-private construction input. |
+| `__private.rs` native tree conversion, start-symbol wrapping and recovery diagnostics | Built and read inside one `parse_document` call. Conversion and the diagnostic walks are iterative. | Crate-private. |
+| `parser_v4::Parser::parse_tree` and `parse_tree_with_error_count` | Returned to the caller, who owns it. | Compatibility parser for a grammar and table pair. It refuses a table with conflicted actions before it reads any input. |
+| `parser_v4::Parser::parse_document` | Passed by value into the document and dropped there. | Same parser, document result. |
+| `parser_v4::Parser::parse` and `reparse` | Copied into the parser's arena as a `parser_v4::Tree`, then dropped. `reparse` is a fresh `parse`. | Same parser, arena result. |
+| `parser_v4::ParserState.stack` | A public struct whose entries may each hold a `ParseNode`. Nothing in `runtime/src` constructs or reads it. | Public compatibility type. |
+| `glr_forest::forest_to_parse_tree` and `forest_to_parse_trees` | Returned to the caller: the first alternative, or one tree per alternative. Both recurse over the forest. | Forest adapters for callers that select trees themselves. Not called by generated `parse_document` or elsewhere in `runtime/src`. |
+| `query::QueryCursor`, `query::matcher::QueryMatcher` and `query::Highlighter` | Caller-owned tree, no source text. Each `QueryCapture.node` is a clone of the captured node. Literals and text predicates fail closed. | Source-free compatibility query route. |
+| `query::matcher_v2::QueryMatcher::matches` and `PredicateContext` | Caller-owned tree plus source text. Captures are again cloned nodes. | Source-aware compatibility query route. |
+
+The document query route is `Query::matches_document`; its captures are
+document node ids. The ts-compat tree, JSON and document queries read the flat
+records.
+
+`runtime/tests/document_storage_receipts.rs` covers this much. For deep
+`Complete` and `Recovered` documents on both engines, and for `Failed`
+documents on both engines, a clone allocates nothing, its root is the same
+record, and dropping it frees nothing. A failed parse of deep input keeps only
+a root and one error leaf, so the failed rows have a long source and a
+two-record tree. For the same six documents, native traversal and JSON text
+each yield every node id once in preorder. The ts-compat view is walked in
+preorder and matched position by position against the native records on kind,
+byte range, child count and error flag; it is not compared by id. A document
+query is checked
+on the deep `Complete` deterministic document only. Typed AST and typed CST
+extraction of deep input are not checked there.
