@@ -92,31 +92,94 @@ fn doc_links_tracked_defects_and_repairs() {
     }
 }
 
-/// The page's Rust example, compiled here so it cannot drift from the API.
+/// The page's Rust example. The same file is compiled here and compared
+/// byte for byte with the page's fenced block, so the page cannot show
+/// code that differs from what this test binary built.
 mod page_example {
-    use adze_ir::{Grammar, GrammarError, Rule};
+    include!("doc_examples/symbol_normalization_example.rs");
 
-    pub fn normalized_rules(grammar: &mut Grammar) -> Result<Vec<Rule>, GrammarError> {
-        grammar.try_normalize()
+    pub const SOURCE: &str = include_str!("doc_examples/symbol_normalization_example.rs");
+
+    pub fn run(grammar: &mut Grammar) -> Result<Vec<Rule>, GrammarError> {
+        normalized_rules(grammar)
     }
+}
+
+fn raw_normalization_doc() -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/explanations/symbol-normalization.md"),
+    )
+    .expect("page is readable")
+    .replace("\r\n", "\n")
+}
+
+/// Bodies of the page's ```rust fenced blocks, without the fence lines.
+fn rust_blocks(page: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current: Option<String> = None;
+    for line in page.lines() {
+        match current.as_mut() {
+            None if line.trim_end() == "```rust" => current = Some(String::new()),
+            None => {}
+            Some(_) if line.trim_end() == "```" => blocks.extend(current.take()),
+            Some(body) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+    }
+    assert!(current.is_none(), "unterminated rust block");
+    blocks
+}
+
+fn page_shows_compiled_example(page: &str) -> bool {
+    let compiled = page_example::SOURCE.replace("\r\n", "\n");
+    let blocks = rust_blocks(page);
+    blocks.len() == 1 && blocks.iter().all(|block| *block == compiled)
 }
 
 #[test]
 fn doc_rust_example_is_the_compiled_one() {
-    let doc = normalization_doc();
-    for line in [
-        "use adze_ir::{Grammar, GrammarError, Rule};",
-        "fn normalized_rules(grammar: &mut Grammar) -> Result<Vec<Rule>, GrammarError> {",
-        "grammar.try_normalize()",
-    ] {
-        assert!(doc.contains(line), "page example drifted: {line}");
-    }
+    assert!(
+        page_shows_compiled_example(&raw_normalization_doc()),
+        "the page's only rust block must equal ir/tests/doc_examples/symbol_normalization_example.rs"
+    );
     let mut grammar = adze_ir::Grammar::new("example".to_string());
     assert!(
-        page_example::normalized_rules(&mut grammar)
+        page_example::run(&mut grammar)
             .expect("an empty grammar normalizes")
             .is_empty()
     );
+}
+
+/// Negative controls: single-token edits that break or change the example
+/// must be seen. The trailing semicolon makes the block fail with E0308.
+#[test]
+fn doc_rust_example_check_rejects_mutated_pages() {
+    let page = raw_normalization_doc();
+    for (from, to) in [
+        (
+            "    grammar.try_normalize()\n}",
+            "    grammar.try_normalize();\n}",
+        ),
+        (
+            "    grammar.try_normalize()\n}",
+            "    grammar.normalize()\n}",
+        ),
+        ("Result<Vec<Rule>, GrammarError>", "Vec<Rule>"),
+        ("```rust\nuse adze_ir", "```rust\n\nuse adze_ir"),
+    ] {
+        let block_start = page.find("```rust").expect("page has a rust block");
+        let (head, tail) = page.split_at(block_start);
+        assert!(tail.contains(from), "control no longer applies: {from}");
+        let mutated = format!("{head}{}", tail.replacen(from, to, 1));
+        assert!(
+            !page_shows_compiled_example(&mutated),
+            "mutation went unnoticed: {from} -> {to}"
+        );
+    }
+    let second_block = format!("{page}\n```rust\nfn other() {{}}\n```\n");
+    assert!(!page_shows_compiled_example(&second_block));
 }
 
 #[test]
@@ -142,7 +205,9 @@ fn doc_links_only_existing_test_files() {
 
 mod known_limits {
     use adze_glr_core::{FirstFollowSets, GLRError, build_lr1_automaton};
-    use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
+    use adze_ir::{
+        Grammar, GrammarError, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern,
+    };
 
     fn grammar(start: u16, rhs: Vec<Symbol>) -> Grammar {
         let mut grammar = Grammar::new("limits".to_string());
@@ -175,7 +240,17 @@ mod known_limits {
             vec![Symbol::Optional(Box::new(Symbol::NonTerminal(SymbolId(9))))],
         );
         grammar.try_normalize().expect("undefined reference passes");
-        assert!(grammar.validate().is_err());
+        assert!(
+            matches!(
+                grammar.validate(),
+                Err(GrammarError::UnresolvedSymbolInRule {
+                    symbol: SymbolId(9),
+                    ..
+                })
+            ),
+            "validate must name the undefined symbol, got {:?}",
+            grammar.validate()
+        );
     }
 
     #[test]
