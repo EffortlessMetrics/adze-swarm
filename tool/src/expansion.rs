@@ -53,37 +53,75 @@ fn variant_leaf_binding<'a>(
     (index >= first_new_wrapper).then_some((field, wrapper, token))
 }
 
-// If both field and displayed kind are shared, the generated extractor
-// needs the wrapper as a discriminant. Express that boundary as syntax
-// in the emitted grammar. Leave shared prefixes and ranked arms alone.
-fn preserve_variant_fields(
-    bindings: IndexMap<(String, String), Vec<String>>,
-    rules: &mut Map<String, Value>,
+// A bare named token used more than once stays a syntax rule in the
+// C generator. All reductions of the same terminal in this choice must
+// be declared together. A direct tuple leaf reduces as the choice itself.
+// Keep the matcher distinct from its displayed name (a literal can spell
+// exactly the same thing as a hidden pattern).
+fn variant_leaf_conflicts(
+    choice: &str,
+    members: &[Value],
+    rules: &Map<String, Value>,
+    bindings: &HashMap<(String, String), Vec<String>>,
     conflicts: &mut Vec<Value>,
 ) {
-    // Two syntax wrappers over the same terminal reduce together in the
-    // C generator. Group by the actual matcher across this choice, even
-    // when distinct field groups needed wrappers. A literal can share a
-    // pattern's displayed name without sharing its terminal.
-    let mut reductions = IndexMap::<_, Vec<String>>::new();
+    if bindings.is_empty() {
+        return;
+    }
+    let named: HashSet<_> = bindings.values().flatten().map(String::as_str).collect();
+    let mut reductions = IndexMap::<_, indexmap::IndexSet<_>>::new();
+    for member in members {
+        let arm = member
+            .get("content")
+            .filter(|_| member.get("type").is_some_and(|kind| kind == "FIELD"))
+            .unwrap_or(member);
+        let (owner, leaf) = match arm.get("type").and_then(Value::as_str) {
+            Some("SYMBOL") => {
+                let Some(name) = arm.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(body) = rules.get(name) else {
+                    continue;
+                };
+                (name, body)
+            }
+            _ => (choice, arm),
+        };
+        if let Some(kind @ ("STRING" | "PATTERN")) = leaf.get("type").and_then(Value::as_str)
+            && let Some(value) = leaf.get("value").and_then(Value::as_str)
+        {
+            reductions.entry((kind, value)).or_default().insert(owner);
+        }
+    }
+    for group in reductions.into_values() {
+        if group.len() > 1 && group.iter().any(|name| named.contains(name)) {
+            conflicts.push(json!(group));
+        }
+    }
+}
+
+// If both field and displayed kind are shared, the generated extractor
+// needs the wrapper as a discriminant. A unique word token must remain
+// lexical for the C generator. The pure converter retains its wrapper
+// at the ambiguous choice site.
+fn preserve_variant_fields(
+    bindings: HashMap<(String, String), Vec<String>>,
+    rules: &mut Map<String, Value>,
+    word: Option<&str>,
+) {
     for group in bindings.into_values().filter(|group| group.len() > 1) {
         for wrapper in group {
-            if let Some(body) = rules.get_mut(&wrapper)
-                && let Some(kind @ ("STRING" | "PATTERN")) =
-                    body.get("type").and_then(Value::as_str)
-                && let Some(value) = body.get("value").and_then(Value::as_str)
+            if Some(wrapper.as_str()) != word
+                && let Some(body) = rules.get_mut(&wrapper)
+                && matches!(
+                    body.get("type").and_then(Value::as_str),
+                    Some("STRING" | "PATTERN")
+                )
             {
-                reductions
-                    .entry((kind.to_owned(), value.to_owned()))
-                    .or_default()
-                    .push(wrapper);
                 let leaf = body.take();
                 *body = json!({"type":"SEQ", "members":[leaf]});
             }
         }
-    }
-    for group in reductions.into_values().filter(|group| group.len() > 1) {
-        conflicts.push(json!(group));
     }
 }
 
@@ -1319,7 +1357,7 @@ fn expand_module(
             Item::Enum(e) => {
                 let mut members: Vec<Value> = vec![];
                 let mut wrapper_conflict_set = vec![];
-                let mut variant_leaves = IndexMap::new();
+                let mut variant_leaves = HashMap::new();
 
                 for v in e.variants.iter() {
                     let variant_path = format!("{}_{}", e.ident, v.ident);
@@ -1376,7 +1414,14 @@ fn expand_module(
                     members.push(variant_member);
                 }
 
-                preserve_variant_fields(variant_leaves, &mut rules_map, &mut conflicts_list);
+                variant_leaf_conflicts(
+                    &e.ident.to_string(),
+                    &members,
+                    &rules_map,
+                    &variant_leaves,
+                    &mut conflicts_list,
+                );
+                preserve_variant_fields(variant_leaves, &mut rules_map, word_rule.as_deref());
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }

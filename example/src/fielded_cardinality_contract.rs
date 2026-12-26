@@ -205,6 +205,25 @@ pub mod shared_kind {
     }
 }
 
+/// The designated word must remain lexical even though its displayed
+/// kind is also the literal accepted by Marker.
+#[adze::grammar("shared_word")]
+pub mod shared_word {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        Id {
+            #[adze::word]
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+            value: String,
+        },
+        Marker {
+            #[adze::leaf(text = "_/[a-z]+/", transform = |s| s.to_owned())]
+            value: String,
+        },
+    }
+}
+
 /// The same regex with different conversions. A failed conversion of
 /// the selected number must not fall through to the text alternative.
 #[adze::grammar("shared_regex")]

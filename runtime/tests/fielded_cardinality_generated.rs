@@ -18,6 +18,41 @@ use adze_example::fielded_cardinality_contract::repeated_binding;
 use adze_ir::SymbolId;
 
 #[test]
+fn generated_word_and_display_literal_keep_distinct_typed_arms() {
+    use adze_example::fielded_cardinality_contract::shared_word::{self, Choice};
+    let marker = "_/[a-z]+/";
+    for (source, expected) in [
+        (
+            "abc",
+            Choice::Id {
+                value: "abc".into(),
+            },
+        ),
+        (
+            marker,
+            Choice::Marker {
+                value: marker.into(),
+            },
+        ),
+    ] {
+        let document = shared_word::parse_document(source).unwrap();
+        assert!(
+            document.diagnostics().is_empty(),
+            "{:?}",
+            document.diagnostics()
+        );
+        assert_eq!(shared_word::parse(source).unwrap(), expected);
+        assert_eq!(document.ast::<Choice>().unwrap(), expected);
+        let child = kind_named(&document, "Choice")
+            .child_by_field_name("value")
+            .unwrap();
+        assert_eq!(child.byte_range(), 0..source.len());
+        assert_eq!(child.child_count(), 1);
+        assert_eq!(child.child(0).unwrap().utf8_text().unwrap(), source);
+    }
+}
+
+#[test]
 fn generated_enum_uses_the_wrapper_when_token_kinds_collide() {
     use adze_example::fielded_cardinality_contract::shared_kind::{self, Choice};
 

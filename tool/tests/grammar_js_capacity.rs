@@ -54,6 +54,8 @@ fn c_conflicts_follow_identical_reductions_across_field_groups() {
                 D { #[adze::leaf(pattern = "[0-9]+")] number: () },
                 E { #[adze::leaf(text = "x")] value: () },
                 F { #[adze::leaf(text = "x")] value: () },
+                G { #[adze::leaf(pattern = "[0-9]+")] other: () },
+                H(#[adze::leaf(pattern = "[0-9]+")] ()),
             }
         }
     "#,
@@ -68,10 +70,38 @@ fn c_conflicts_follow_identical_reductions_across_field_groups() {
                 "Choice_A_value",
                 "Choice_B_value",
                 "Choice_C_number",
-                "Choice_D_number"
+                "Choice_D_number",
+                "Choice_G_other",
+                "Choice"
             ],
             ["Choice_E_value", "Choice_F_value"],
         ])
+    );
+}
+
+#[cfg(feature = "build_parsers")]
+#[test]
+fn shared_display_name_keeps_the_word_lexical() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../example/src/fielded_cardinality_contract.rs");
+    let grammars = adze_tool::generate_grammars(&file).unwrap();
+    let json = grammars
+        .iter()
+        .find(|g| g["name"] == "shared_word")
+        .unwrap();
+    assert_eq!(json["word"], "Choice_Id_value");
+    check_c_parser(json, "shared_word");
+    let grammar = GrammarJsConverter::new(adze_tool::grammar_js::from_json(json).unwrap())
+        .convert()
+        .unwrap();
+    let id = grammar.find_symbol_by_name("Choice_Id_value").unwrap();
+    let marker = grammar.find_symbol_by_name("Choice_Marker_value").unwrap();
+    assert_eq!(grammar.word_token_symbol(), Some(id));
+    let word = grammar.wrapper_token_for(id).unwrap();
+    assert_ne!(word, grammar.wrapper_token_for(marker).unwrap());
+    assert_eq!(
+        grammar.tokens[&word].pattern,
+        adze_ir::TokenPattern::Regex("[a-z]+".into())
     );
 }
 
