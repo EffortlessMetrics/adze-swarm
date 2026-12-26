@@ -70,6 +70,13 @@
     "repeated_fields_keep_both_edges_even_for_equal_text",
     "selected_glr_path_matches_the_native_winner_without_exposing_the_forest"
   ],
+  "field-consumers": [
+    "document_children_consumption_agrees_with_node_types_json",
+    "generated::declared_optional_and_repeated_payloads_reach_checked_queries",
+    "generated::mandatory_and_optional_item_keep_the_selected_slot",
+    "generated::repeated_alternatives_select_only_their_own_targets",
+    "parse_parse_document_and_query_agree_on_one_source"
+  ],
   "doctor-cli": [
     "doctor_does_not_borrow_an_unrelated_workspace_lock_or_a_shadow_member_lock",
     "doctor_rejects_comment_only_malformed_stale_and_incompatible_locks",

@@ -40,6 +40,7 @@ SUITES = {
     "streaming-failures": ("streaming-failures",),
     "document-projections": ("document-projections",),
     "generated-compat": ("generated-compat",),
+    "field-consumers": ("field-consumers",),
     "linux-doctor-cli": ("doctor-cli",),
     "windows-doctor-cli": ("doctor-cli", "windows-doctor-extra"),
     "doctor-report": ("doctor-report",),

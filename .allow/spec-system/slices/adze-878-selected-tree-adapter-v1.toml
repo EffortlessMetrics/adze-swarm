@@ -10,9 +10,9 @@ return_conditions = ["Recheck independent JSON observations, direct and projecte
 owned_seams = [
     "runtime/src/ts_compat/generated.rs",
     "runtime/tests/ts_compat_upstream_differential.rs",
-    "scripts/check-selected-trees.sh",
 ]
 shared_seams = [
+    "scripts/check-selected-trees.sh",
     "example/Cargo.lock",
     "samples/downstream-demo/examples/inspect_tree.rs",
     "xtask/src/api_snapshot.rs",
