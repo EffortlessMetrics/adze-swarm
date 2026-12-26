@@ -149,7 +149,7 @@ pub(super) fn next_statement(input: &str) -> Result<(&str, &str)> {
 
 /// Look only at properties of the outer grammar object. Text inside a rule,
 /// regex, nested object or ordinary string is never a declaration.
-fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
+pub(super) fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
     let body = body.trim().trim_end_matches(',').trim_end();
     let mut members = body
         .strip_prefix('{')

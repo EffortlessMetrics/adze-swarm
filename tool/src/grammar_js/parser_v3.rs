@@ -651,57 +651,33 @@ impl GrammarJsParserV3 {
     }
 
     fn extract_precedences(&self, content: &str) -> Result<Vec<Vec<(String, i32)>>> {
-        // Look for precedences: $ => [[...], [...]]
-        let precedences_regex = Regex::new(r#"precedences:\s*\$\s*=>\s*\["#)?;
+        use super::parser_v2::{next_entry, property};
 
-        if let Some(mat) = precedences_regex.find(content) {
-            let start = mat.end();
-            let end = self.find_matching_bracket(&content[start..], '[', ']')?;
-            let precedences_content = &content[start..start + end];
-
-            // Parse the nested array structure
-            let mut result = Vec::new();
-
-            // Split by top-level commas and parse each group.
-            // Iterate over char boundaries: `precedences_content.len()`
-            // is a byte length, so a byte counter cannot index chars.
-            let mut depth = 0;
-            let mut current_group_start = 0;
-
-            for (i, ch) in precedences_content.char_indices() {
-                match ch {
-                    '[' => {
-                        if depth == 0 {
-                            current_group_start = i;
-                        }
-                        depth += 1;
-                    }
-                    ']' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            // Found end of a group
-                            let group_content = precedences_content
-                                .get(current_group_start + 1..i)
-                                .with_context(|| {
-                                    format!(
-                                        "Precedence group range [{}..{i}] is not a valid string slice",
-                                        current_group_start + 1
-                                    )
-                                })?;
-                            let group = self.parse_precedence_group(group_content)?;
-                            if !group.is_empty() {
-                                result.push(group);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+        let Some(declaration) = property(content, "precedences")? else {
+            return Ok(Vec::new());
+        };
+        let mut groups = declaration
+            .strip_prefix('$')
+            .map(str::trim_start)
+            .and_then(|s| s.strip_prefix("=>"))
+            .map(str::trim_start)
+            .and_then(|s| s.strip_prefix('['))
+            .and_then(|s| s.strip_suffix(']'))
+            .context("precedences must be a $ => [...] declaration")?;
+        let mut result = Vec::new();
+        while !groups.trim().is_empty() {
+            let (entry, rest) = next_entry(groups)?;
+            groups = rest;
+            let inner = entry
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .context("Expected a precedence group in brackets")?;
+            let group = self.parse_precedence_group(inner)?;
+            if !group.is_empty() {
+                result.push(group);
             }
-
-            Ok(result)
-        } else {
-            Ok(Vec::new())
         }
+        Ok(result)
     }
 
     fn parse_precedence_group(&self, content: &str) -> Result<Vec<(String, i32)>> {

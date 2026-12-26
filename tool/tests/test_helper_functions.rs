@@ -364,6 +364,25 @@ fn used_and_discarded_precedence_constants_require_real_declarations() {
 }
 
 #[test]
+fn precedence_groups_respect_quoted_brackets_and_ignore_property_text_in_leaves() {
+    let labels = r#"module.exports = grammar({
+        name: 'demo', precedences: $ => [['call', 'postfix]', 'x,y']],
+        rules: {root:$=>prec('call', $.item), item:$=>'x'}
+    });"#;
+    for name in ["call", "postfix]", "x,y"] {
+        check_expansion(
+            &labels.replace("prec('call',", &format!("prec('{name}',")),
+            "root",
+            json!({"type":"PREC","value":1,"content":symbol("item")}),
+        );
+    }
+    let decoy = r#"module.exports = grammar({name:'demo',
+        rules:{root:$=>{return "precedences: $ => [['a' + 'b']]";},item:$=>'x'}
+    });"#;
+    check_expansion(decoy, "root", literal("precedences: $ => [['a' + 'b']]"));
+}
+
+#[test]
 fn unsupported_local_definitions_and_calls_are_named_errors() {
     for (block, expected) in [
         ("const h = x => h(x); return h('x');", "nested calls"),
