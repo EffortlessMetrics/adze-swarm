@@ -170,6 +170,56 @@ fn assert_bad_suffix<T: adze::Extract<T>>(
 }
 
 #[test]
+fn decimal_suffix_uses_the_scalar_after_the_complete_number() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    use adze::document::ParseOutcome;
+    use adze_python::grammar as python;
+
+    let (engine, outcome) = if cfg!(feature = "glr") {
+        (EngineDispatch::StreamingGlr, ParseOutcome::Failed)
+    } else {
+        (EngineDispatch::DeterministicLr, ParseOutcome::Recovered)
+    };
+    assert_eq!(engine_dispatch_for_language(python::language()), engine);
+    assert_generated_lexer_present(python::language());
+
+    for prefix in ["x = 50", "π = .5", "π = 1.5e-3"] {
+        for suffix in ["😀", "，", "§", "\0"] {
+            let source = format!("{prefix}{suffix}");
+            let raw = adze_python::parse(&source).expect_err("syntax accepted invalid suffix");
+            let native = raw.downcast_ref::<adze::errors::ParseError>().unwrap();
+            let Err(errors) = python::parse(&source) else {
+                panic!("typed parse accepted {source:?}");
+            };
+            let document = python::parse_document(&source).unwrap();
+            assert_eq!(native.byte_span(), prefix.len()..source.len(), "{source:?}");
+            assert_bad_suffix::<python::Module>(&source, prefix.len(), &errors, &document, outcome);
+            assert_eq!(native.expected, errors[0].expected);
+        }
+        assert!(!adze_python::parse(prefix).unwrap().has_error());
+        assert!(python::parse(prefix).is_ok());
+        let document = python::parse_document(prefix).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert!(document.ast::<python::Module>().is_ok());
+    }
+}
+
+#[test]
+fn decimal_match_still_refuses_glued_identifiers_and_numbers() {
+    use adze_python::grammar as python;
+    for suffix in ["a", "_", "$", "π", "中", "\u{301}", "٥", ".5"] {
+        let source = format!("x = 1.5{suffix}");
+        let raw = adze_python::parse(&source).expect_err("syntax split a malformed number");
+        let native = raw.downcast_ref::<adze::errors::ParseError>().unwrap();
+        assert_eq!(native.byte_span().start, 4, "{source:?}");
+        assert!(python::parse(&source).is_err(), "{source:?}");
+        let document = python::parse_document(&source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+        assert!(document.ast::<python::Module>().is_err(), "{source:?}");
+    }
+}
+
+#[test]
 fn test_literal_keyword_suffix_is_one_diagnostic_after_the_keyword() {
     use adze::__private::{EngineDispatch, engine_dispatch_for_language};
     use adze::document::ParseOutcome;
