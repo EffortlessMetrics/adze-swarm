@@ -3,7 +3,7 @@
 //! example drives the scanner through the scanner registry and the lexer
 //! adapter. It does not connect the scanner to a generated grammar.
 //! The sample line has comments at 2..31 and 34..45.
-//! Run the three tests with
+//! Run the four tests with
 //! `cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features external-scanner --example external_scanner`.
 //! Run from the checkout with
 //! `cargo run --manifest-path examples/cookbook/Cargo.toml --features external-scanner --example external_scanner`.
@@ -86,13 +86,16 @@ fn block_comments(source: &str) -> Result<Vec<Range<usize>>, String> {
     let bytes = source.as_bytes();
     let lines = line_starts(source);
     let mut comments = Vec::new();
+    // One lexer serves the whole input, so its line and column tracking
+    // never recounts text it has already passed.
+    let whole_source = std::iter::once(0..bytes.len()).collect();
+    let mut lexer = TSLexerAdapter::new(bytes, 0, &lines, whole_source);
     let mut at = 0;
-    // Only a `/*` can start this token, so jump to the next one. Each
-    // attempt gets a fresh lexer at that byte.
+    // Only a `/*` can start this token, so jump to the next one.
     while let Some(offset) = source.get(at..).and_then(|rest| rest.find("/*")) {
+        // Skip the text before the opener and start a new token there.
+        lexer.skip_bytes(offset);
         at += offset;
-        let whole_source = std::iter::once(0..bytes.len()).collect();
-        let mut lexer = TSLexerAdapter::new(bytes, at, &lines, whole_source);
         let Some(token) = scanner.scan(&mut lexer, &[true]) else {
             return Err(format!(
                 "unterminated block comment at bytes {at}..{}",
@@ -147,6 +150,22 @@ mod tests {
         assert_eq!(block_comments("*/ /* x */").unwrap(), [3..10]);
         // Multibyte text and CRLF count as bytes.
         assert_eq!(block_comments("λ /* é\r\n */").unwrap(), [3..13]);
+    }
+
+    #[test]
+    fn cookbook_external_scanner_keeps_exact_ranges_on_one_long_line() {
+        // Adjacent comments, then plain text, then a comment after CRLF.
+        let count = 50_000;
+        let mut source = "/**/".repeat(count);
+        source.push_str(&"é ".repeat(count));
+        source.push_str("\r\n/* end */");
+        let comments = block_comments(&source).unwrap();
+        assert_eq!(comments.len(), count + 1);
+        assert_eq!(comments.first(), Some(&(0..4)));
+        assert_eq!(comments.get(count - 1), Some(&(4 * count - 4..4 * count)));
+        let last = comments.last().unwrap().clone();
+        assert_eq!(last, source.len() - 9..source.len());
+        assert_eq!(source.get(last), Some("/* end */"));
     }
 
     #[test]

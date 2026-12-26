@@ -97,6 +97,7 @@ SUITES = [
     Suite("standalone", "external scanner example",
           [*STANDALONE, "--features", "external-scanner", "--example", "external_scanner"], [
         "tests::cookbook_external_scanner_finds_nested_comments_and_their_ranges",
+        "tests::cookbook_external_scanner_keeps_exact_ranges_on_one_long_line",
         "tests::cookbook_external_scanner_reports_an_unterminated_comment",
         "tests::cookbook_external_scanner_respects_valid_symbols_and_marks_the_token_end",
     ]),
