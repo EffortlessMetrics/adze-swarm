@@ -81,6 +81,7 @@ pub mod anonymous {
             super::Unit,
         ),
         Marker(#[adze::leaf(text = "%")] String),
+        SameSpelling(#[adze::leaf(text = "Readout_Count")] String),
     }
 }
 
@@ -91,7 +92,43 @@ pub mod nested {
     pub enum Expr {
         Number(#[adze::leaf(pattern = r"[0-9]+", try_transform = |s| super::count(s))] u8),
         #[adze::prec_left(1)]
-        Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
+        Add(
+            Box<Expr>,
+            #[adze::leaf(text = "+", try_transform = |s| if s == "+" { Ok(1u8) } else { Err("wrong operator") })]
+             u8,
+            Box<Expr>,
+        ),
+        #[adze::prec_left(1)]
+        Sub(
+            Box<Expr>,
+            #[adze::leaf(text = "-", try_transform = |s| Err::<u8, _>(format!("unsupported: {s}")))]
+             u8,
+            Box<Expr>,
+        ),
+    }
+}
+
+#[adze::grammar("foreign_newtype")]
+pub mod newtype {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub struct Count(
+        #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| super::count(s))] pub u8,
+    );
+}
+
+#[adze::grammar("foreign_reference")]
+pub mod reference {
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Number(
+        #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| super::count(s))] pub u8,
+    );
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Value {
+        Wrapped(#[adze::leaf(try_transform = |s| super::count(s).map(Number))] Number),
+        #[adze::leaf(text = "!")]
+        Stop,
     }
 }
 
@@ -230,6 +267,7 @@ mod tests {
             ("42", "Readout_Count"),
             ("mm", "Readout_Unit"),
             ("%", "%"),
+            ("Readout_Count", "Readout_Count"),
             ("zz", "Readout_Unit"),
         ] {
             let tree = parser.parse(sample, None).unwrap();
@@ -239,6 +277,7 @@ mod tests {
             assert_eq!(value.child_count(), 1);
             let token = value.child(0).unwrap();
             assert_eq!(token.kind(), kind);
+            assert_eq!(token.is_named(), !matches!(sample, "%" | "Readout_Count"));
             assert_eq!(token.byte_range(), 0..sample.len());
             if kind == "Readout_Unit" {
                 assert_eq!(value.child_by_field_name("unit"), Some(token));
@@ -264,6 +303,11 @@ mod tests {
             );
         }
         assert_eq!(CALLS.get(), (2, 2));
+        assert_eq!(
+            anonymous::parse("Readout_Count").unwrap(),
+            Readout::SameSpelling("Readout_Count".to_owned()),
+        );
+        assert_eq!(CALLS.get(), (2, 2));
         assert!(anonymous::parse("mm!").is_err());
         assert_eq!(CALLS.get(), (2, 2));
     }
@@ -272,10 +316,10 @@ mod tests {
     fn nested_left_associative_conversions() {
         use super::nested::{self, Expr};
         CALLS.set((0, 0));
-        let first = Expr::Add(Box::new(Expr::Number(2)), (), Box::new(Expr::Number(3)));
+        let first = Expr::Add(Box::new(Expr::Number(2)), 1, Box::new(Expr::Number(3)));
         assert_eq!(
             nested::parse("2+3+4").unwrap(),
-            Expr::Add(Box::new(first), (), Box::new(Expr::Number(4))),
+            Expr::Add(Box::new(first), 1, Box::new(Expr::Number(4))),
         );
         assert_eq!(CALLS.get(), (3, 0));
         let errors = nested::parse("2+256+3").unwrap_err();
@@ -289,6 +333,38 @@ mod tests {
         assert_eq!(CALLS.get(), (5, 0));
         assert_eq!(nested::parse("8").unwrap(), Expr::Number(8));
         assert_eq!(CALLS.get(), (6, 0));
+        let errors = nested::parse("2-3").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 1..2);
+        assert!(matches!(
+            &errors[0].reason, ParseErrorReason::ConversionFailed(reason) if reason == "unsupported: -"
+        ));
+        assert_eq!(CALLS.get(), (7, 0));
+    }
+
+    #[test]
+    fn lexical_newtype() {
+        use super::newtype;
+        CALLS.set((0, 0));
+        assert_eq!(newtype::parse("42").unwrap(), newtype::Count(42));
+        let errors = newtype::parse("256").unwrap_err();
+        assert_eq!(errors[0].byte_span(), 0..3);
+        assert_eq!(CALLS.get(), (2, 0));
+    }
+
+    #[test]
+    fn transformed_reference() {
+        use super::reference::{self, Number, Value};
+        CALLS.set((0, 0));
+        assert_eq!(reference::parse("!").unwrap(), Value::Stop);
+        assert_eq!(CALLS.get(), (0, 0));
+        assert_eq!(reference::parse("42").unwrap(), Value::Wrapped(Number(42)));
+        let errors = reference::parse("256").unwrap_err();
+        assert!(matches!(
+            &errors[0].reason, ParseErrorReason::ConversionFailed(reason) if reason == "count out of range"
+        ));
+        assert_eq!(errors[0].byte_span(), 0..3);
+        assert_eq!(CALLS.get(), (2, 0));
     }
 
     #[test]

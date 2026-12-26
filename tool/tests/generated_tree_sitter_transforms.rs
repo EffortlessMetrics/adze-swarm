@@ -77,7 +77,7 @@ adze-tool = {{ path = {:?} }}
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -90,6 +90,8 @@ adze-tool = {{ path = {:?} }}
             "tuple_labels_and_skips",
             "anonymous_leaves",
             "nested_left_associative_conversions",
+            "lexical_newtype",
+            "transformed_reference",
         ] {
             let line = format!("test tests::{case} ... ok");
             assert_eq!(

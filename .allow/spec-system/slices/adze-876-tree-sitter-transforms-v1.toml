@@ -8,7 +8,35 @@ claim_boundary = "Check typed fallible extraction through the declared generated
 non_goals = ["No change to the pure Rust grammar, support classification, scanner behavior, public parse signatures or general Tree-sitter compatibility guarantees."]
 return_conditions = ["Recheck independent native trees, valid values, exact conversion and syntax spans, call counts and absent root evidence on both C profiles when the grammar producer or extractor changes."]
 owned_seams = ["tool/tests/generated_tree_sitter_transforms.rs","tool/tests/fixtures/tree_sitter_transforms/lib.rs"]
-shared_seams = ["macro/src/expansion.rs","runtime/src/__private.rs","docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md","macro/src/snapshots","tool/src/build_parsers/c_backend.rs","tool/src/build_parsers/mod.rs"]
+shared_seams = [
+    "macro/src/expansion.rs",
+    "runtime/src/__private.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "tool/src/build_parsers/c_backend.rs",
+    "tool/src/build_parsers/mod.rs",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_left.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_no_assoc.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_right.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_recursive.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_transformed_fields.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_unit_variant_leaf.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_variant_level_leaf_text.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_with_named_field.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_with_unamed_vector.snap",
+    "macro/src/snapshots/adze_macro__tests__grammar_unboxed_field.snap",
+    "macro/src/snapshots/adze_macro__tests__grammar_with_external_attr.snap",
+    "macro/src/snapshots/adze_macro__tests__grammar_with_word_attr.snap",
+    "macro/src/snapshots/adze_macro__tests__leaf_pattern_only.snap",
+    "macro/src/snapshots/adze_macro__tests__leaf_text_literal.snap",
+    "macro/src/snapshots/adze_macro__tests__multiple_extra_types.snap",
+    "macro/src/snapshots/adze_macro__tests__spanned_in_vec.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_delimited_repeat.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_extra.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_optional.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_repeat.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_repeat_non_empty.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_with_skip_field.snap",
+]
 forbidden_seams = ["glr-core","ir","tablegen","policy",".github/workflows","docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]

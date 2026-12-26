@@ -46,10 +46,12 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                if node.kind() == "Expr"
-                    && node
-                        .child_by_field_name("_bang")
-                        .is_some_and(|child| child.kind() == "Expr_Neg__bang")
+                if let ::core::option::Option::Some(__adze_field) =
+                    node.child_by_field_name("_bang").filter(|child| {
+                        node.kind() == "Expr"
+                            && child.is_named()
+                            && child.kind() == "Expr_Neg__bang"
+                    })
                 {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
@@ -82,7 +84,7 @@ mod grammar {
                 }
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expr));
-                if __adze_kind == "Expr_Number" {
+                if __adze_kind == "Expr_Number" && node.is_named() {
                     return {
                         let value = <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
