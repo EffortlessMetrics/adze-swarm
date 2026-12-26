@@ -229,7 +229,12 @@ terminal of a longer ranked sequence can participate in the same decision.
 
 For unranked generated single-field variants, the Rust producer compares
 the field label and displayed token kind within the enum. If both match,
-it emits each variant's lexical wrapper as a one-child syntax sequence.
+it normally emits each variant's lexical wrapper as a one-child syntax
+sequence. A designated word stays lexical in the emitted grammar. The pure
+Rust converter retains its wrapper at the choice. For C generation, arms
+that reduce the same terminal directly share a conflict declaration,
+including any competing direct tuple or referenced leaf. Distinct
+matchers can have the same displayed name without a conflict.
 This preserves the wrapper as the discriminant for typed extraction even
 when other fields elsewhere use the same literal at different ranks.
 The selected wrapper covers the token's bytes and contains the token.

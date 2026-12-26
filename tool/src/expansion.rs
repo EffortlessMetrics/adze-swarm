@@ -65,9 +65,6 @@ fn variant_leaf_conflicts(
     bindings: &HashMap<(String, String), Vec<String>>,
     conflicts: &mut Vec<Value>,
 ) {
-    if bindings.is_empty() {
-        return;
-    }
     let named: HashSet<_> = bindings.values().flatten().map(String::as_str).collect();
     let mut reductions = IndexMap::<_, indexmap::IndexSet<_>>::new();
     for member in members {
@@ -1352,6 +1349,7 @@ fn expand_module(
 
     // Optionally locate the rule annotated with `#[adze::word]`.
     let mut word_rule = None;
+    let mut variant_bindings = Vec::new();
     for c in contents.iter() {
         let (symbol, attrs) = match c {
             Item::Enum(e) => {
@@ -1414,14 +1412,9 @@ fn expand_module(
                     members.push(variant_member);
                 }
 
-                variant_leaf_conflicts(
-                    &e.ident.to_string(),
-                    &members,
-                    &rules_map,
-                    &variant_leaves,
-                    &mut conflicts_list,
-                );
-                preserve_variant_fields(variant_leaves, &mut rules_map, word_rule.as_deref());
+                if !variant_leaves.is_empty() {
+                    variant_bindings.push((e.ident.to_string(), variant_leaves));
+                }
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }
@@ -1518,7 +1511,21 @@ fn expand_module(
         }
     }
 
-    // source_file rule already inserted above - don't overwrite it!
+    // A third arm may refer to a terminal type declared after the enum.
+    // Resolve every choice against the complete, unmodified matcher map
+    // before turning any of its bindings into syntax wrappers.
+    for (choice, bindings) in &variant_bindings {
+        if let Some(members) = rules_map
+            .get(choice)
+            .and_then(|rule| rule.get("members"))
+            .and_then(Value::as_array)
+        {
+            variant_leaf_conflicts(choice, members, &rules_map, bindings, &mut conflicts_list);
+        }
+    }
+    for (_, bindings) in variant_bindings {
+        preserve_variant_fields(bindings, &mut rules_map, word_rule.as_deref());
+    }
 
     // Add all external tokens to the extras list as well
     // This makes them behave like implicit tokens that can appear anywhere

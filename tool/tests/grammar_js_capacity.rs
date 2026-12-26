@@ -105,6 +105,35 @@ fn shared_display_name_keeps_the_word_lexical() {
     );
 }
 
+#[cfg(feature = "build_parsers")]
+#[test]
+fn c_conflicts_do_not_depend_on_the_order_of_referenced_leaf_types() {
+    let ty = r#"struct X(#[adze::leaf(text = "x")] ());"#;
+    let choice = r#"
+        #[adze::language]
+        pub enum Choice {
+            A { #[adze::leaf(text = "x")] value: () },
+            B { #[adze::leaf(text = "x")] value: () },
+            C { other: X },
+        }
+    "#;
+    for (first, last) in [(ty, choice), (choice, ty)] {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("lib.rs");
+        std::fs::write(
+            &file,
+            format!(r#"#[adze::grammar("ref_order")] mod m {{ {first} {last} }}"#),
+        )
+        .unwrap();
+        let grammar = adze_tool::generate_grammars(&file).unwrap().remove(0);
+        check_c_parser(&grammar, "ref_order");
+        assert_eq!(
+            grammar["conflicts"],
+            serde_json::json!([["Choice_A_value", "Choice_B_value", "X"]])
+        );
+    }
+}
+
 fn source(tail: &str) -> GrammarJs {
     let field = |name: String| Rule::Field {
         name,
