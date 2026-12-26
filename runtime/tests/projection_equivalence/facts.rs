@@ -78,7 +78,7 @@ enum ResultFacts {
     Diagnostic(ParseOutcome, Range<usize>, &'static str),
 }
 
-pub(super) struct Fixture(ResultFacts, &'static [Fact]);
+pub(super) struct Fixture(ResultFacts, pub(super) &'static [Fact]);
 
 type Field = Option<(u16, &'static str)>;
 // Kind, byte span, direct child count, all true flags, incoming field.
@@ -627,9 +627,13 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
                 "upstream_query_independent_matrix.rs",
                 "capture agreement against an independent upstream parser",
             ),
+            Cell::Elsewhere(
+                "query_document.rs",
+                "a quoted literal as a child of a named pattern, such as `(Expr_Add \"+\") @sum`",
+            ),
             Cell::Unsupported(
                 "query",
-                "wildcard, error and anonymous-leaf patterns are refused at compile time",
+                "wildcard, `ERROR` and `MISSING` patterns, and a quoted literal as a pattern of its own, do not compile",
             ),
         ],
     ),

@@ -12,7 +12,9 @@
 //! `facts::MATRIX` names, for each fixture family, the tests in this file,
 //! the proof that lives in another test file and the projections that are
 //! not proved, with the reason. `matrix_names_every_test_and_every_gap`
-//! keeps that manifest and this file in step.
+//! keeps that manifest and this file in step. The query capture row is
+//! compiled only with the `query` feature, which the default and the
+//! `pure-rust` profiles do not select; name it explicitly to run that row.
 
 #![cfg(all(
     test,
@@ -377,49 +379,138 @@ fn query_captures_name_the_same_document_nodes() {
         )),
         &document,
     );
-    // Expected capture: byte range and incoming field.
-    type Capture = (std::ops::Range<usize>, Option<&'static str>);
-    let rows: [(&str, &[Capture]); 3] = [
+    let projected = document.to_json_value();
+    let json_nodes = json_preorder(&projected["tree"]["root"]);
+    let ts_nodes = ts_preorder(ts.root_node());
+    assert_eq!(json_nodes.len(), document.tree().node_count());
+    assert_eq!(ts_nodes.len(), document.tree().node_count());
+
+    // Expected capture, written from the fixture's preorder table and not
+    // read back from the match: capture name, document node id, kind, byte
+    // range and incoming field. `source_file`, `Expr` and `Expr_Add` share
+    // 0..5 and have no field, so only the id and kind tell them apart.
+    type Capture = (
+        &'static str,
+        usize,
+        &'static str,
+        std::ops::Range<usize>,
+        Option<&'static str>,
+    );
+    let rows: [(&str, &[Capture]); 5] = [
         (
             "(Expr_Add left: (Expr) @left right: (Expr) @right)",
-            &[(0..1, Some("left")), (2..5, Some("right"))],
+            &[
+                ("left", 3, "Expr", 0..1, Some("left")),
+                ("right", 6, "Expr", 2..5, Some("right")),
+            ],
         ),
         (
             "(Expr_Mul left: (Expr) @left right: (Expr) @right)",
-            &[(2..3, Some("left")), (4..5, Some("right"))],
+            &[
+                ("left", 8, "Expr", 2..3, Some("left")),
+                ("right", 11, "Expr", 4..5, Some("right")),
+            ],
         ),
-        ("(Expr_Add) @sum", &[(0..5, None)]),
+        ("(Expr_Add) @sum", &[("sum", 2, "Expr_Add", 0..5, None)]),
+        (
+            "(source_file) @root",
+            &[("root", 0, "source_file", 0..5, None)],
+        ),
+        // A quoted literal is supported as a child of a named pattern.
+        (
+            r#"(Expr_Mul "*") @product"#,
+            &[("product", 7, "Expr_Mul", 2..5, None)],
+        ),
     ];
     for (pattern, expected) in rows {
         let query = compile_query_for_document(pattern, &document).unwrap();
+        let names = query.capture_names();
         let matches = query.matches_document(&document).unwrap();
         assert_eq!(matches.len(), 1, "{pattern}");
-        let captured: Vec<_> = matches[0]
-            .captures
-            .iter()
-            .map(|capture| document.tree().node(capture.node_id).unwrap())
-            .collect();
-        let facts: Vec<_> = captured
-            .iter()
-            .map(|node| (node.byte_range(), node.field_name()))
-            .collect();
-        assert_eq!(facts, expected, "{pattern}");
-        // The same range in the JSON and ts-compat views is the same node.
-        for node in captured {
-            let range = node.byte_range();
-            let compat = ts
-                .root_node()
-                .descendant_for_byte_range(range.start, range.end)
-                .unwrap();
-            assert_eq!(compat.byte_range(), range, "{pattern}");
-            let outer = std::iter::successors(Some(compat), |inner| {
-                inner.parent().filter(|parent| parent.byte_range() == range)
-            })
-            .find(|candidate| candidate.kind() == node.kind_name().unwrap())
-            .unwrap_or_else(|| panic!("{pattern}: ts-compat has no {:?}", node.kind_name()));
-            assert_eq!(outer.field_name(), node.field_name(), "{pattern}");
+        assert_eq!(matches[0].captures.len(), expected.len(), "{pattern}");
+        for (capture, (name, id, kind, range, field)) in matches[0].captures.iter().zip(expected) {
+            let at = format!("{pattern} @{name}");
+            assert_eq!(names.get(capture.index as usize), Some(name), "{at}");
+            assert_eq!(capture.node_id.as_usize(), *id, "{at}");
+            // The fixture table independently names this id's kind and range.
+            let (fact_kind, fact_range, _, _, fact_field) = &facts::PRECEDENCE.1[*id];
+            assert_eq!((fact_kind, fact_range), (kind, range), "{at}");
+            assert_eq!(fact_field.map(|(_, name)| name), *field, "{at}");
+
+            let node = document.tree().node(capture.node_id).unwrap();
+            assert_eq!(node.kind_name(), Some(*kind), "{at}");
+            assert_eq!(node.byte_range(), *range, "{at}");
+            assert_eq!(node.field_name(), *field, "{at}");
+
+            let (json_node, json_field) = json_nodes[*id];
+            assert_eq!(json_node["id"].as_u64(), Some(*id as u64), "{at}");
+            assert_eq!(json_node["kind"].as_str(), Some(*kind), "{at}");
+            assert_eq!(
+                json_node["range"]["start_byte"].as_u64(),
+                Some(range.start as u64),
+                "{at}"
+            );
+            assert_eq!(
+                json_node["range"]["end_byte"].as_u64(),
+                Some(range.end as u64),
+                "{at}"
+            );
+            assert_eq!(json_field, *field, "{at}");
+
+            let compat = ts_nodes[*id];
+            assert_eq!(compat.kind(), *kind, "{at}");
+            assert_eq!(compat.byte_range(), *range, "{at}");
+            assert_eq!(compat.field_name(), *field, "{at}");
         }
     }
+
+    // The gap recorded in `facts::MATRIX`: these forms do not compile, so no
+    // capture exists to compare. A literal is not a pattern of its own.
+    for pattern in [
+        "(_) @any",
+        "(ERROR) @error",
+        "(MISSING) @missing",
+        r#""+" @operator"#,
+    ] {
+        assert!(
+            compile_query_for_document(pattern, &document).is_err(),
+            "{pattern} now compiles; give it a capture row"
+        );
+    }
+}
+
+/// JSON nodes in preorder, each with the field name on its incoming edge.
+#[cfg(feature = "query")]
+fn json_preorder(root: &Value) -> Vec<(&Value, Option<&str>)> {
+    let mut nodes = Vec::new();
+    let mut pending = vec![(root, None)];
+    while let Some((node, field)) = pending.pop() {
+        nodes.push((node, field));
+        let edges = node["children"].as_array().unwrap();
+        pending.extend(
+            edges
+                .iter()
+                .rev()
+                .map(|edge| (&edge["node"], edge["field_name"].as_str())),
+        );
+    }
+    nodes
+}
+
+/// ts-compat nodes in preorder.
+#[cfg(feature = "query")]
+fn ts_preorder(root: TsNode<'_>) -> Vec<TsNode<'_>> {
+    let mut nodes = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        nodes.push(node);
+        pending.extend(
+            (0..node.child_count())
+                .rev()
+                .map(|i| node.child(i).unwrap()),
+        );
+    }
+    nodes
 }
 
 #[test]
