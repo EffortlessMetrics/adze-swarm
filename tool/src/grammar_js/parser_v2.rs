@@ -30,15 +30,40 @@ pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
     parser.parse()
 }
 
+pub(super) struct GrammarSource<'a> {
+    pub(super) body: std::borrow::Cow<'a, str>,
+    preamble: std::borrow::Cow<'a, str>,
+    constants: Vec<usize>,
+}
+
+impl GrammarSource<'_> {
+    /// Candidate declarations at top level, outside comments, literals
+    /// and helper bodies. Offsets remain valid after blanking comments.
+    pub(super) fn constants(&self) -> impl Iterator<Item = &str> {
+        self.constants
+            .iter()
+            .filter_map(|&i| self.preamble.get(i..))
+    }
+}
+
 /// The file builder may try either importer. Share lexical boundaries and
 /// scanner ordinals so a retry cannot change the meaning of a declaration.
-pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
+pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
     let declaration = Regex::new(r"^module\.exports\s*=\s*grammar\s*\(\s*")?;
     let mut start = None;
-    ImprovedGrammarJsParser::scan_until(
+    let mut constants = Vec::new();
+    let mut comments = Vec::new();
+    let declaration_at = ImprovedGrammarJsParser::scan_until(
         content,
         true,
         |byte, ch| {
+            if ch == 'c'
+                && content
+                    .get(byte..)
+                    .is_some_and(|tail| tail.starts_with("const"))
+            {
+                constants.push(byte);
+            }
             if ch == 'm'
                 && let Some((prefix, tail)) = content.split_at_checked(byte)
                 && !prefix.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'))
@@ -49,26 +74,55 @@ pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
             }
             false
         },
-        |_| {},
+        |span| comments.push(span),
     )?;
     let start = start.context("Could not find module.exports = grammar(...) pattern")?;
+    let preamble = blank_comments(
+        content
+            .get(..declaration_at)
+            .context("Invalid preamble boundary")?,
+        comments,
+    )?;
     let body = content.get(start..).context("Invalid grammar start")?;
     // Blank only actual comments. Preserve byte offsets, quoted comment
     // markers, delimiters inside regex classes and multibyte characters.
     let mut comments = Vec::new();
     let end = ImprovedGrammarJsParser::scan_boundary(body, ')', |span| comments.push(span))?;
     let body = body.get(..end).context("Invalid grammar end")?;
+    Ok(GrammarSource {
+        body: blank_comments(body, comments)?,
+        preamble,
+        constants,
+    })
+}
+
+fn blank_comments(
+    body: &str,
+    comments: Vec<std::ops::Range<usize>>,
+) -> Result<std::borrow::Cow<'_, str>> {
     if comments.is_empty() {
         return Ok(std::borrow::Cow::Borrowed(body));
     }
-    let mut grammar = String::with_capacity(end);
+    let mut grammar = String::with_capacity(body.len());
     let mut start = 0;
     for span in comments {
         grammar.push_str(
             body.get(start..span.start)
                 .context("Invalid comment boundary")?,
         );
-        grammar.extend(std::iter::repeat_n(' ', span.len()));
+        // A line terminator inside a block comment also ends a return
+        // statement. Preserve it while blanking all other source bytes.
+        for ch in body
+            .get(span.clone())
+            .context("Invalid comment span")?
+            .chars()
+        {
+            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                grammar.push(ch);
+            } else {
+                grammar.extend(std::iter::repeat_n(' ', ch.len_utf8()));
+            }
+        }
         start = span.end;
     }
     grammar.push_str(body.get(start..).context("Invalid comment end")?);
@@ -83,9 +137,19 @@ pub(super) fn next_entry(input: &str) -> Result<(&str, &str)> {
     Ok((entry.trim(), rest.strip_prefix(',').unwrap_or(rest)))
 }
 
+/// A function block uses the same lexical boundaries as rule arguments.
+/// The final return expression may omit its semicolon.
+pub(super) fn next_statement(input: &str) -> Result<(&str, &str)> {
+    let end = ImprovedGrammarJsParser::scan_until(input, false, |_, ch| ch == ';', |_| {})?;
+    let (statement, rest) = input
+        .split_at_checked(end)
+        .context("Invalid statement boundary")?;
+    Ok((statement.trim(), rest.strip_prefix(';').unwrap_or(rest)))
+}
+
 /// Look only at properties of the outer grammar object. Text inside a rule,
 /// regex, nested object or ordinary string is never a declaration.
-fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
+pub(super) fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
     let body = body.trim().trim_end_matches(',').trim_end();
     let mut members = body
         .strip_prefix('{')
@@ -113,7 +177,7 @@ fn property<'a>(body: &'a str, name: &str) -> Result<Option<&'a str>> {
 
 // Keep declarations, lexical references and external scanner ordinals in
 // the same identifier domain, including '$' and combining marks.
-const IDENTIFIER: &str = r"[_\p{XID_Start}$][\p{XID_Continue}$\u{200C}\u{200D}]*";
+pub(super) const IDENTIFIER: &str = r"[_\p{XID_Start}$][\p{XID_Continue}$\u{200C}\u{200D}]*";
 
 fn reference_matcher() -> Result<&'static Regex> {
     static SYMBOL: std::sync::LazyLock<Result<Regex, regex::Error>> =
@@ -228,8 +292,8 @@ pub(super) fn externals(body: &str) -> Result<Vec<ExternalToken>> {
     Ok(result)
 }
 
-const MAX_HELPERS: usize = 64;
-const MAX_LIST_ITEMS: usize = 12;
+pub(super) const MAX_HELPERS: usize = 64;
+pub(super) const MAX_LIST_ITEMS: usize = 12;
 
 /// Share complete argument and leaf boundaries with the named-precedence
 /// importer. No caller should be able to retry past an invalid suffix.
@@ -239,6 +303,10 @@ pub(super) fn arguments<'a>(text: &'a str, name: &str) -> Result<&'a str> {
 
 pub(super) fn leaf(text: &str) -> Result<Rule> {
     ImprovedGrammarJsParser::new(text)?.parse_rule(text)
+}
+
+pub(super) fn quoted_value(text: &str) -> Result<String> {
+    ImprovedGrammarJsParser::quoted_value(text)
 }
 
 #[derive(Clone, Copy)]
@@ -268,7 +336,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     }
 
     fn parse(&self) -> Result<GrammarJs> {
-        self.parse_grammar_object(&grammar_body(self.content)?)
+        self.parse_grammar_object(&grammar_source(self.content)?.body)
     }
     fn parse_grammar_object(&self, content: &str) -> Result<GrammarJs> {
         let mut grammar = GrammarJs::new("".to_string());

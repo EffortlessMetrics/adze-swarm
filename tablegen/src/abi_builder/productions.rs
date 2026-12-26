@@ -35,7 +35,9 @@ impl<'a> AbiLanguageBuilder<'a> {
                 "invalid terminal domain ({terminals} columns including EOF)"
             )));
         }
-        if table.grammar.externals != self.grammar.externals
+        let declares_slots =
+            !table.grammar.externals.is_empty() || table.grammar.all_rules().next().is_some();
+        if (declares_slots && table.grammar.externals != self.grammar.externals)
             || table.external_token_count != self.grammar.externals.len()
         {
             return Err(invalid(
@@ -53,6 +55,14 @@ impl<'a> AbiLanguageBuilder<'a> {
                 "external scanner masks must have {} rows of {} slots",
                 table.state_count, table.external_token_count
             )));
+        }
+        // Slots fit in u16. Widen so a full 16-slot mask shifts safely.
+        for (state, mode) in table.lex_modes.iter().take(table.state_count).enumerate() {
+            if (u32::from(mode.external_lex_state) >> table.external_token_count) != 0 {
+                return Err(invalid(format!(
+                    "state {state}: external lex mode enables an undeclared scanner slot. Rebuild the scanner masks and lex modes"
+                )));
+            }
         }
         for (&id, &column) in &table.symbol_to_index {
             let owner = owners.get_mut(column).ok_or_else(|| {
@@ -193,9 +203,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         token.name
                     )));
                 }
-                let shifts = leaves
-                    .iter()
-                    .any(|action| matches!(action, Action::Shift(_)));
+                let requires_lookahead = leaves.iter().any(Action::uses_lookahead);
                 let enabled = table
                     .lex_modes
                     .get(state)
@@ -206,15 +214,29 @@ impl<'a> AbiLanguageBuilder<'a> {
                     .and_then(|mask| mask.get(slot))
                     .copied()
                     .unwrap_or(false);
-                if shifts && (!enabled || !valid) {
+                if requires_lookahead != enabled || requires_lookahead != valid {
                     return Err(invalid(format!(
-                        "state {state}: external '{}' can shift but scanner slot {slot} is disabled. Rebuild the scanner masks and lex modes",
+                        "state {state}: external '{}' in scanner slot {slot} has lookahead={requires_lookahead}, mask={valid}, lex mode={enabled}. Rebuild the scanner masks and lex modes",
                         token.name
                     )));
                 }
             }
         }
         Ok(())
+    }
+
+    /// Raw builders can omit the rule snapshot, but an executable scanner
+    /// still relies on the same per-state lookaheads in the action grid
+    /// and in any independently supplied compressed stream.
+    pub(super) fn binds_action_grid(&self) -> bool {
+        let table = self.parse_table;
+        // Metadata-only builders can declare scanner names without any
+        // syntax rules or executable scanner slots (even with an EOF
+        // accept sentinel). A missing count on a syntax table is stale.
+        table.grammar.all_rules().next().is_some()
+            || table.external_token_count != 0
+            || (!self.grammar.externals.is_empty()
+                && (!table.rules.is_empty() || self.grammar.all_rules().next().is_some()))
     }
 
     /// RuleId is positional. The syntax snapshot carried by the automaton
@@ -229,13 +251,6 @@ impl<'a> AbiLanguageBuilder<'a> {
         };
 
         let snapshot = table.grammar.all_rules().next().is_some();
-        if snapshot && table.action_table.len() != table.state_count {
-            return Err(invalid(format!(
-                "{} action rows for {} states",
-                table.action_table.len(),
-                table.state_count,
-            )));
-        }
         // A metadata-only builder can carry the grammar alongside a grid
         // of empty cells. Once an automaton supplies executable actions,
         // however, its positional reduction array must be complete.
@@ -247,7 +262,15 @@ impl<'a> AbiLanguageBuilder<'a> {
             || self
                 .compressed_tables
                 .is_some_and(|tables| !tables.action_table.data.is_empty());
-        if snapshot && executable {
+        let check_grid = executable && self.binds_action_grid();
+        if (snapshot || check_grid) && table.action_table.len() != table.state_count {
+            return Err(invalid(format!(
+                "{} action rows for {} states",
+                table.action_table.len(),
+                table.state_count,
+            )));
+        }
+        if check_grid {
             self.check_executable_grid()?;
         }
         if ((!table.rules.is_empty() || (snapshot && executable)) && table.rules.len() != count)

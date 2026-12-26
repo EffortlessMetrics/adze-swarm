@@ -29,10 +29,10 @@ use json_projection::{
 };
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
-pub(crate) use source_position::SourceLineIndex;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
 pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
+pub(crate) use source_position::{IndexedSource, SourceLineIndex};
 use tree_builder::build_flat_tree;
 use typed_ast::TypedAstExtractionTarget;
 pub use typed_ast::{Provenance, SyntheticReason, TypedAst};
@@ -156,7 +156,7 @@ impl AdzeDocument {
     }
 
     pub(crate) fn from_parse_result_with_diagnostics(
-        source: &str,
+        source: &IndexedSource<'_>,
         root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
@@ -173,7 +173,7 @@ impl AdzeDocument {
     }
 
     pub(crate) fn from_parse_result_with_diagnostics_and_ambiguities(
-        source: &str,
+        source: &IndexedSource<'_>,
         mut root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
@@ -204,13 +204,13 @@ impl AdzeDocument {
                     && error_count == 0
                     && diagnostics.is_empty() =>
             {
-                tree_builder::build_vector_tree(&mut root, source, &language, program)
+                tree_builder::build_vector_tree(&mut root, source.positions(), &language, program)
             }
-            _ => build_flat_tree(&root, source, &language, error_count),
+            _ => tree_builder::build_from_index(&root, source.positions(), &language, error_count),
         };
         drop(root);
         Self::from_parse_result_with_built_parts(
-            source,
+            source.text(),
             error_count,
             runtime,
             language,
@@ -246,7 +246,7 @@ impl AdzeDocument {
             pure_language: runtime.pure_language,
         };
         if matches!(runtime.field_schema, DocumentFieldSchema::CompleteIr) {
-            document.bind_complete_ir_projection(runtime.grammar);
+            document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);
         }
         document
     }
@@ -1549,6 +1549,19 @@ impl LanguageMetadata {
         self.field_semantics.get(&owner)?.get(field_name)
     }
 
+    /// Canonical grants for checked queries. A complete IR analysis table
+    /// can supply these without any physical field names or numeric slots.
+    pub(crate) fn query_owner_fields(
+        &self,
+        owner: SymbolId,
+    ) -> impl Iterator<Item = (&str, &FieldSemantics)> {
+        self.field_semantics
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|(name, facts)| (name.as_str(), facts))
+    }
+
     /// Return whether canonical facts are available and how they were obtained.
     pub fn field_schema_availability(&self) -> FieldSchemaAvailability {
         self.field_schema_availability
@@ -2586,7 +2599,7 @@ mod tests {
         let mut table = ParseTable::default();
         table.symbol_metadata = vec![
             symbol_metadata("ERROR", SymbolId(0), true),
-            symbol_metadata("a", SymbolId(1), false),
+            symbol_metadata("a", SymbolId(1), true),
             symbol_metadata("b", SymbolId(2), false),
             symbol_metadata("doc", SymbolId(10), true),
             symbol_metadata("repeat_helper", helper, true),
@@ -2615,6 +2628,26 @@ mod tests {
             1,
             vec![node(helper, 0, 1, vec![node(SymbolId(1), 0, 1, vec![])])],
         );
+        #[cfg(feature = "query")]
+        for errors in [0, 1] {
+            use crate::query::compile_query_for_document;
+            let doc = AdzeDocument::from_parse_result(
+                source,
+                root.clone(),
+                errors,
+                "nested-repeat",
+                &grammar,
+                &table,
+            );
+            assert_eq!(doc.outcome() == ParseOutcome::Complete, errors == 0);
+            for pattern in ["(doc xs: (a @v)*)", "(doc xs: (a @v)?)"] {
+                let query = compile_query_for_document(pattern, &doc).unwrap();
+                assert!(
+                    query.matches_document(&doc).unwrap().is_empty(),
+                    "{errors}: {pattern}"
+                );
+            }
+        }
         let document =
             AdzeDocument::from_parse_result(source, root, 0, "nested-repeat", &grammar, &table);
         let owner = (0..document.tree().node_count())
@@ -2866,7 +2899,7 @@ mod tests {
         // Latent state: error_count > 0 alone makes the outcome
         // non-Complete, with empty diagnostics and no error/missing nodes.
         let document = AdzeDocument::from_parse_result_with_diagnostics(
-            source,
+            &IndexedSource::new(source),
             root,
             2,
             DocumentRuntime {

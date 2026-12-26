@@ -515,7 +515,7 @@ pub(super) const OPTIONAL: Fixture = Fixture(
 
 /// What stands behind one fixture family of the matrix.
 pub(super) enum Cell {
-    /// A test in `projection_equivalence.rs`.
+    /// A libtest name in the projection suite, including any module prefix.
     Test(&'static str),
     /// A projection proved by another integration test file, with what it adds.
     Elsewhere(&'static str, &'static str),
@@ -540,6 +540,7 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
         "optional, repeated and delimited fields",
         &[
             Cell::Test("optional_fields_distinguish_outer_and_nested_numbers"),
+            Cell::Test("trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat"),
             Cell::Test("delimited_field_repeats_across_a_line_break"),
             Cell::Elsewhere(
                 "fielded_cardinality_generated.rs",
@@ -564,6 +565,7 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
     (
         "extras, comments and whitespace",
         &[
+            Cell::Test("trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat"),
             Cell::Test("multibyte_comment_and_line_break_are_separate_extras"),
             Cell::Test("delimited_field_repeats_across_a_line_break"),
         ],
@@ -571,6 +573,9 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
     (
         "UTF-8 and multiline ranges",
         &[
+            Cell::Test(
+                "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error",
+            ),
             Cell::Test("multibyte_comment_and_line_break_are_separate_extras"),
             Cell::Test("delimited_field_repeats_across_a_line_break"),
             Cell::Test("glr_streaming_lex_modes_parse_document_ast_and_json_agree"),
@@ -586,6 +591,9 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
     (
         "invalid and misplaced tokens",
         &[
+            Cell::Test(
+                "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error",
+            ),
             Cell::Test("recognized_token_error_is_on_the_second_plus"),
             Cell::Test("glr_ambiguous_expr_recovered_input_diagnostic_json_agrees"),
         ],
@@ -623,6 +631,10 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
     (
         "query captures beyond named kinds and fields",
         &[
+            Cell::Test("trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat"),
+            Cell::Test(
+                "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error",
+            ),
             Cell::Elsewhere(
                 "upstream_query_independent_matrix.rs",
                 "capture agreement against an independent upstream parser",

@@ -130,8 +130,251 @@ fn metadata() -> Vec<SymbolMetadata> {
     ]
 }
 
+fn assert_metadata_anchors(metadata: &[SymbolMetadata]) {
+    let cases = [
+        (
+            "(root . (identifier @id))",
+            "1 a",
+            vec![node(2, 0, 1), node(1, 2, 3)],
+            0,
+        ),
+        (
+            "(root (identifier @id) .)",
+            "a 1",
+            vec![node(1, 0, 1), node(2, 2, 3)],
+            0,
+        ),
+        (
+            "(root . (identifier @id))",
+            "+ a",
+            vec![node(3, 0, 1), node(1, 2, 3)],
+            1,
+        ),
+        (
+            "(root (identifier @id) .)",
+            "a +",
+            vec![node(1, 0, 1), node(3, 2, 3)],
+            1,
+        ),
+        (
+            r#"(root . "+" . (identifier @id))"#,
+            "+ a",
+            vec![node(3, 0, 1), node(1, 2, 3)],
+            1,
+        ),
+    ];
+    for (pattern, source, children, expected) in cases {
+        let q = compile_query(pattern, &grammar()).unwrap();
+        let tree = root(children, source.len());
+        let found = QueryMatcher::new(&q, source, metadata).matches(&tree);
+        assert_eq!(found.len(), expected, "{pattern} on {source:?}");
+    }
+}
+
+#[test]
+fn named_anchors_use_symbol_identity_even_in_automaton_order() {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::Symbol;
+    let mut g = grammar();
+    g.rules.get_mut(&SymbolId(0)).unwrap()[0].rhs =
+        vec![Symbol::Terminal(SymbolId(2)), Symbol::Terminal(SymbolId(1))];
+    g.set_start_symbol(SymbolId(0));
+    let sets = FirstFollowSets::compute(&g).unwrap();
+    let table = build_lr1_automaton(&g, &sets).unwrap();
+    assert_metadata_anchors(&table.symbol_metadata);
+
+    let mut m = metadata();
+    m[3].is_named = false;
+    m.swap(2, 3);
+    assert_metadata_anchors(&m);
+}
+
+#[test]
+fn named_aliases_block_anchors_even_on_anonymous_terminals() {
+    let mut m = metadata();
+    m[3].is_named = false;
+    let mut alias = node(3, 0, 1);
+    alias.alias_symbol_id = Some(SymbolId(2));
+    let tree = root(vec![alias, node(1, 2, 3)], 3);
+    let q = compile_query("(root . (identifier @id))", &grammar()).unwrap();
+    assert!(QueryMatcher::new(&q, "+ a", &m).matches(&tree).is_empty());
+    // A named display alias constrains adjacency but cannot turn the
+    // anonymous grammar token into a named operator.
+    for pattern in ["(root (operator @op))", "(operator @op)"] {
+        let query = compile_query(pattern, &grammar()).unwrap();
+        assert!(
+            QueryMatcher::new(&query, "+ a", &m)
+                .matches(&tree)
+                .is_empty(),
+            "{pattern}"
+        );
+    }
+    let literal = compile_query(r#"(root "+" (identifier @id))"#, &grammar()).unwrap();
+    let found = QueryMatcher::new(&literal, "+ a", &m).matches(&tree);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].captures[0].node.start_byte, 2);
+    // With no metadata, adjacency stays strict even for a literal.
+    let raw = root(vec![node(3, 0, 1), node(1, 2, 3)], 3);
+    assert!(QueryMatcher::new(&q, "+ a", &[]).matches(&raw).is_empty());
+}
+
+#[test]
+fn anonymous_alias_does_not_erase_a_named_grammar_symbol() {
+    let mut m = metadata();
+    m[3].is_named = false;
+    let mut number = node(2, 0, 1);
+    number.alias_symbol_id = Some(SymbolId(3));
+    let tree = root(vec![number, node(1, 2, 3)], 3);
+    for (pattern, first) in [("(root (number @n))", 0), ("(root . (identifier @id))", 2)] {
+        let query = compile_query(pattern, &grammar()).unwrap();
+        let found = QueryMatcher::new(&query, "1 a", &m).matches(&tree);
+        assert_eq!(found.len(), 1, "{pattern}");
+        assert_eq!(found[0].captures[0].node.start_byte, first);
+    }
+}
+
+#[test]
+fn unresolved_alias_uses_grammar_namedness_and_extra_flags() {
+    let mut m = metadata();
+    let mut alias = node(3, 0, 1);
+    alias.alias_symbol_id = Some(SymbolId(65_000));
+    let tree = root(vec![alias, node(1, 2, 3)], 3);
+    let anchored = compile_query("(root . (identifier @id))", &grammar()).unwrap();
+    let operator = compile_query("(root (operator @op))", &grammar()).unwrap();
+    let literal = compile_query(r#"(root "+")"#, &grammar()).unwrap();
+
+    for (named, extra) in [(false, false), (false, true), (true, false), (true, true)] {
+        m[3].is_named = named;
+        m[3].is_extra = extra;
+        let mut moved = m.clone();
+        moved.swap(1, 3);
+        for rows in [&m, &moved] {
+            let found = QueryMatcher::new(&anchored, "+ a", rows).matches(&tree);
+            assert_eq!(found.len(), usize::from(!named || extra));
+            if let Some(hit) = found.first() {
+                assert_eq!(hit.captures[0].node.start_byte, 2);
+            }
+            let found = QueryMatcher::new(&operator, "+ a", rows).matches(&tree);
+            assert_eq!(found.len(), usize::from(named && !extra));
+            let found = QueryMatcher::new(&literal, "+ a", rows).matches(&tree);
+            assert_eq!(found.len(), usize::from(!extra));
+        }
+    }
+    // Strict adjacency remains in effect if neither row can be resolved.
+    assert!(
+        QueryMatcher::new(&anchored, "+ a", &m[..3])
+            .matches(&tree)
+            .is_empty()
+    );
+}
+
+#[test]
+fn moved_extra_metadata_never_hides_a_real_token() {
+    let mut m = metadata();
+    m.push(SymbolMetadata {
+        name: "space".into(),
+        is_extra: true,
+        symbol_id: SymbolId(42),
+        ..m[1].clone()
+    });
+    m.swap(2, 4);
+    let q = compile_query("(root . (number @n) . (identifier @id) .)", &grammar()).unwrap();
+    let tree = root(vec![node(2, 0, 1), node(42, 1, 2), node(1, 2, 3)], 3);
+    let found = QueryMatcher::new(&q, "1 a", &m).matches(&tree);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].captures.len(), 2);
+}
+
+#[test]
+fn backtracking_keeps_only_accepted_occurrences_in_order() {
+    check_repeated_capture_order(2048);
+}
+
+#[test]
+fn overlapping_anchored_runs_keep_the_initial_empty_choice() {
+    let n = 1024;
+    let tree = root(
+        std::iter::once(node(2, 0, 1))
+            .chain((1..=n).map(|i| node(1, i, i + 1)))
+            .collect(),
+        n + 1,
+    );
+    let source = format!("1{}", "a".repeat(n));
+    let metadata = metadata();
+    for anchor in [".", ""] {
+        let pattern = format!("(root (identifier @id)* . (identifier @id)* {anchor} (number @n))");
+        let query = compile_query(&pattern, &grammar()).unwrap();
+        let found = QueryMatcher::new(&query, &source, &metadata).matches(&tree);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].captures.len(), 1);
+        assert_eq!(found[0].captures[0].node.start_byte, 0);
+    }
+}
+
+#[test]
+fn overlapping_repetitions_do_not_leak_on_a_missing_suffix() {
+    let n = 512;
+    let tree = root((0..n).map(|i| node(1, i, i + 1)).collect(), n);
+    let source = "a".repeat(n);
+    let metadata = metadata();
+    for op in ["+", "*"] {
+        let pattern = format!(
+            "(root {} (number))",
+            format!("(identifier @id){op} ").repeat(4)
+        );
+        let query = compile_query(&pattern, &grammar()).unwrap();
+        assert!(
+            QueryMatcher::new(&query, &source, &metadata)
+                .matches(&tree)
+                .is_empty()
+        );
+    }
+}
+
+fn check_repeated_capture_order(n: usize) {
+    let source = format!("0{}9", "a".repeat(n));
+    let tree = root(
+        std::iter::once(node(2, 0, 1))
+            .chain((1..=n).map(|i| node(1, i, i + 1)))
+            .chain(std::iter::once(node(2, n + 1, n + 2)))
+            .collect(),
+        n + 2,
+    );
+    let metadata = metadata();
+    for op in ["+", "*"] {
+        // Backtrack by one. Prefix, run, and suffix share the capture ID.
+        let query = compile_query(
+            &format!("(root (number @x) (identifier @x){op} . (identifier @x) . (number @x))"),
+            &grammar(),
+        )
+        .unwrap();
+        let matches = QueryMatcher::new(&query, &source, &metadata).matches(&tree);
+        assert_eq!(matches.len(), 1);
+        let starts = matches[0]
+            .captures
+            .iter()
+            .map(|c| c.node.start_byte)
+            .collect::<Vec<_>>();
+        assert_eq!(starts, (0..n + 2).collect::<Vec<_>>(), "{op}");
+    }
+}
+
 fn fixtures() -> Vec<QueryFixture> {
     vec![
+        QueryFixture {
+            id: "empty-star-cannot-move-leading-anchor-past-a-named-sibling",
+            query: "(root . (identifier @id)* (number @num))",
+            source: "1 2",
+            tree: root(vec![node(2, 0, 1), node(2, 2, 3)], 3),
+            expected_capture_starts: vec![vec![0]],
+        },
+        QueryFixture {
+            id: "empty-star-cannot-move-an-anchor-past-a-named-sibling",
+            query: "(root (identifier @id)* . (identifier @tail))",
+            source: "1 a",
+            tree: root(vec![node(2, 0, 1), node(1, 2, 3)], 3),
+            expected_capture_starts: Vec::new(),
+        },
         QueryFixture {
             id: "named-node-subsequence",
             query: "(root (identifier @id))",

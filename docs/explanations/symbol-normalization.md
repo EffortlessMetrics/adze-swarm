@@ -155,6 +155,26 @@ these cases
 `compute_normalized(&mut Grammar)` return typed `GLRError`s for
 set-computation problems.
 
+## Known limits
+
+These are current behavior, each pinned by the
+[limit tests](../../ir/tests/normalization_doc_contract.rs).
+
+- **Undefined references pass.** `try_normalize` does not check that a
+  referenced ID is defined. A rule naming an ID with no token, rule or
+  external token behind it normalizes successfully; `Grammar::validate`
+  reports it
+  ([#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)).
+- **`SymbolId(0)` is not refused as input.** Helpers never take the
+  reserved EOF ID, but a grammar that already uses it as a rule owner
+  normalizes successfully
+  ([#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)).
+- **`Epsilon` inside a longer right-hand side is kept.** Flattening
+  `[Sequence(a, Epsilon), b]` gives `[a, Epsilon, b]`. Normalization
+  succeeds, and LR table construction then refuses the rule with
+  `GLRError::ComplexSymbolsNotNormalized`. Only a right-hand side that is
+  exactly `[Epsilon]`, or empty, is an empty alternative.
+
 ## Performance Considerations
 
 - `Optional`, `Repeat`, and `RepeatOne` each add two productions per
@@ -168,11 +188,12 @@ set-computation problems.
 
 - A primitive RHS needs no rewrite and creates no helper. Normalization
   still refreshes the rule-to-production map.
-- A successful rewrite alone does not validate every input symbol.
-  [#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)
-  tracks symbol validation and error propagation through callers.
+- A successful rewrite alone does not validate every input symbol. See
+  [Known limits](#known-limits).
 - The positional metadata tests above inspect normalized IR. Equivalence of
-  generated parsers requires separate evidence. For rules that share a
+  generated parsers requires separate evidence; a bounded comparison of
+  original and normalized grammars is future work under
+  [#984](https://github.com/EffortlessMetrics/adze-swarm/issues/984). For rules that share a
   production slot, [#1060](https://github.com/EffortlessMetrics/adze-swarm/issues/1060)
   tracks how parse tables and runtime consumers distinguish the rules.
 - The [API inventory](../status/API_STABILITY.md) lists `Grammar::normalize`

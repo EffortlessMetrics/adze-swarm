@@ -84,7 +84,14 @@ schema admits it. Applying a quantifier to the pattern root or writing two
 suffixes such as `+*` raises a syntax error at the offending byte. Quantified
 children can backtrack to leave input for later siblings. Checked
 compilation requires a repeated child or field for `+` and `*`.
-Repetition stops at an intervening non-extra child that does not match.
+The matcher tries the earliest nonempty run that satisfies the remaining
+pattern. For `*`, it tries an empty run at the original position only after
+the nonempty choices fail. Extras do not interrupt a run. An intervening
+non-extra child that does not match ends the run, even if it is punctuation.
+For example, on a two-entry JSON-like object, `(Object entries: (Entry @e)*)`
+captures the first entry after the opening brace. The comma ends the run.
+To select both entries, write
+`(Object . entries: (Entry @e) . entries: (Entry @e) .)`.
 
 ### Cursor filtering
 
@@ -208,9 +215,70 @@ Field constraints and anchors are part of the covered subset:
   . (identifier) @first)
 ```
 
-These are covered behavior, not a Stable support-tier claim. They still need
-upstream Tree-sitter differential fixtures before broader Tree-sitter query
-parity promotion.
+The dot constrains the first, last or consecutive **named** children.
+It ignores extras and anonymous punctuation, so the opening brace in a
+JSON-like object does not prevent a leading anchor from finding its first
+entry. A pattern may still match the brace explicitly as a quoted token.
+On the recursive compatibility path, a metadata row belongs to its symbol
+ID even if the automaton emitted the rows in declaration order. A named
+alias counts as a named sibling. If an alias has no metadata row, both
+matchers use the grammar symbol's named and extra flags. When neither
+row is available, anchors keep strict adjacency.
+
+A parenthesized kind pattern uses the grammar symbol and its own named
+flag. A quoted token matches the source text of a grammar terminal. A
+display alias cannot turn an anonymous token into a named grammar kind
+or make its enclosing rule match the token literal.
+
+The independent JSON matrix compares punctuation, anchors and quantified
+captures with Tree-sitter. The query differential and imported selected-tree
+tests check Adze's alias behavior locally. General parity remains outside
+these comparisons.
+
+### Fields behind generated helper nodes
+
+For a complete document, a checked field pattern can select the same
+occurrences as a typed CST accessor even when a generated helper holds
+the elements. For example, the optimized list fixture parses `[abc!?]`.
+The following pattern captures the three existing `letter` nodes in order
+and the existing `note` at bytes `4..6`.
+
+```scheme
+(source_file items: (letter @item)+ note: (note @suffix)?)
+```
+
+Only fields named in this parent pattern use their verified occurrences.
+For example, when two fields are hoisted from one hidden helper, a
+pattern that requests both sees their targets in inner slot order. A
+pattern that requests one sees only that field from the helper. A
+verified absent occurrence contributes no child.
+The physical parent of each capture stays unchanged. Unchecked matching,
+ordinary traversal and patterns that name no fields on that parent keep
+the physical structure. A query for `(letter @item)` still visits each letter once.
+On a complete document a failed projection cannot authorize a field
+match, even with `?` or `*`. A recovered document still exposes its
+direct physical fields. A repeated, optional or hidden-helper transition
+stays unavailable during recovery, including when only an unselected
+alternative declares that transition. A direct target with the same
+field name is still visible at the selected rule's tagged slot. Neither case
+searches descendants to guess a missing binding. Facts-only owners keep
+their physical field behavior.
+
+For older generated descriptors, the declared slot order determines the
+order of captures and typed targets. Revision 1 positions can supply a
+field even without a numeric tag. A tag on an unrelated sibling cannot
+override those positions. Before revision 4, two names cannot own the
+same slot. Newer programs can share a hidden wrapper when they identify
+distinct inner edges.
+
+Field validation and schema comparison use the canonical facts for the
+owner. A complete IR document can use the selected rule's positions when
+its LR analysis table retains the same grammar and has neither a field name
+table nor a field map. A partial table cannot use that fallback. The
+physical tree stays untagged, and a field omitted by the selected alternative
+stays absent. The table remains a separate part of the schema
+comparison. Inspect the [generated field contract](generated-field-schema-transport.md)
+for the supported production shapes.
 
 ## Runnable Cookbook Example
 

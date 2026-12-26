@@ -11,7 +11,7 @@ pub mod engine_observation;
 pub mod extraction;
 use crate::Extract;
 #[cfg(feature = "pure-rust")]
-use crate::document::SourceLineIndex;
+use crate::document::IndexedSource;
 #[cfg(feature = "pure-rust")]
 #[doc(hidden)]
 pub use crate::document::typed_conversion::selected_vector;
@@ -794,8 +794,9 @@ pub(crate) fn parse_document_with_decoded_table(
     } = generated_lr_result(input, lang, &mut token_ends)?;
 
     let error_count = parser_errors.len();
+    let indexed = IndexedSource::new(input);
     let diagnostics =
-        document_diagnostics_for_parse_errors(input, lang, &parser_errors, &token_ends);
+        document_diagnostics_for_parse_errors(&indexed, lang, &parser_errors, &token_ends);
     let root = root
         .as_ref()
         .map(|root_node| {
@@ -815,7 +816,7 @@ pub(crate) fn parse_document_with_decoded_table(
 
     Ok(
         crate::document::AdzeDocument::from_parse_result_with_diagnostics(
-            input,
+            &indexed,
             root,
             error_count,
             crate::document::DocumentRuntime {
@@ -867,17 +868,18 @@ fn parse_document_with_streaming_true_glr_runtime(
                 // document. Return the same driver refusal as typed parsing.
                 _ => return Err(vec![error]),
             };
+            let indexed = IndexedSource::new(input);
             let diagnostic = crate::document::ParseDiagnostic {
                 start_byte: error.start,
                 end_byte: error.end,
-                point_range: SourceLineIndex::new(input).point_range(error.byte_span()),
+                point_range: indexed.positions().point_range(error.byte_span()),
                 found: failure.found,
                 message: error.to_string(),
                 expected: error.expected,
                 related_nodes: Vec::new(),
             };
             return Ok(glr_failure_document(
-                input,
+                &indexed,
                 language,
                 grammar_name,
                 field_schema,
@@ -911,20 +913,20 @@ fn parse_document_with_streaming_true_glr_runtime(
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn recovery_diagnostics_for_document_root_with_missing(
     root: &crate::parser_v4::ParseNode,
-    source: &str,
+    indexed: &IndexedSource<'_>,
     missing: &[(usize, Vec<String>)],
     initial_expected: &[String],
     failure_expected: &[(usize, Vec<String>)],
 ) -> Vec<crate::document::ParseDiagnostic> {
     fn collect(
         node: &crate::parser_v4::ParseNode,
-        source: &str,
-        positions: &std::cell::OnceCell<SourceLineIndex>,
+        indexed: &IndexedSource<'_>,
         missing: &[(usize, Vec<String>)],
         initial_expected: &[String],
         failure_expected: &[(usize, Vec<String>)],
         out: &mut Vec<crate::document::ParseDiagnostic>,
     ) {
+        let source = indexed.text();
         // Iterative preorder: symbol-0 nodes are outermost errors, so
         // their descendants are not visited, exactly as recursion did.
         let mut pending = vec![node];
@@ -985,9 +987,7 @@ fn recovery_diagnostics_for_document_root_with_missing(
             out.push(crate::document::ParseDiagnostic {
                 start_byte,
                 end_byte,
-                point_range: positions
-                    .get_or_init(|| SourceLineIndex::new(source))
-                    .point_range(start_byte..end_byte),
+                point_range: indexed.positions().point_range(start_byte..end_byte),
                 found,
                 expected: expected_override.unwrap_or_else(|| {
                     let from_missing = missing
@@ -1014,12 +1014,10 @@ fn recovery_diagnostics_for_document_root_with_missing(
             });
         }
     }
-    let positions = std::cell::OnceCell::new();
     let mut diagnostics = Vec::new();
     collect(
         root,
-        source,
-        &positions,
+        indexed,
         missing,
         initial_expected,
         failure_expected,
@@ -1090,9 +1088,10 @@ fn adze_document_from_streaming_parse_with_schema(
     collect_leaf_terminals_for_subtree(&parsed.root, language, &mut doc_leaves);
     let failure_expected =
         failure_expected_for_document_root(&root, language, &aligned, &doc_leaves);
+    let indexed = IndexedSource::new(source);
     let diagnostics = recovery_diagnostics_for_document_root_with_missing(
         &root,
-        source,
+        &indexed,
         &missing,
         &initial,
         &failure_expected,
@@ -1100,7 +1099,7 @@ fn adze_document_from_streaming_parse_with_schema(
     let error_count = diagnostics.len();
 
     crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
-        source,
+        &indexed,
         root,
         error_count,
         crate::document::DocumentRuntime {
@@ -1598,6 +1597,40 @@ fn unsupported_conflicted_table() -> Vec<crate::errors::ParseError> {
     }]
 }
 
+/// The compatibility adapter alone accepts a synthetic grammar with no
+/// generated lexer. Both projections must reach the same finish boundary.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn run_legacy_glr(
+    input: &str,
+    aligned: &adze_glr_core::ParseTable,
+) -> core::result::Result<
+    (
+        crate::glr_parser::GLRParser,
+        std::sync::Arc<crate::subtree::Subtree>,
+    ),
+    Vec<crate::errors::ParseError>,
+> {
+    let error = |message, start, end| {
+        vec![crate::errors::ParseError {
+            reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
+            start,
+            end,
+            expected: vec![],
+        }]
+    };
+    let mut parser = crate::glr_parser::GLRParser::new(aligned.clone(), aligned.grammar.clone());
+    let mut lexer = crate::glr_lexer::GLRLexer::new(&aligned.grammar, input.to_owned())
+        .map_err(|message| error(message, 0, input.len()))?;
+    lexer
+        .feed(|symbol, text, offset| parser.process_token(symbol, text, offset))
+        .map_err(|(start, end)| error("unexpected token while lexing".to_string(), start, end))?;
+    parser.process_eof(input.len());
+    let root = parser
+        .finish()
+        .map_err(|message| error(message, 0, input.len()))?;
+    Ok((parser, root))
+}
+
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn parse_document_with_true_glr_runtime(
     input: &str,
@@ -1627,13 +1660,9 @@ fn parse_document_with_true_glr_runtime(
     let mut runtime_parse_table = parse_table.clone();
     align_true_glr_parse_table_to_language_symbols(language, &mut runtime_parse_table);
     let initial_expected = initial_state_expected_names(language, &runtime_parse_table);
-    let execution_grammar = &runtime_parse_table.grammar;
-    let mut parser =
-        crate::glr_parser::GLRParser::new(runtime_parse_table.clone(), execution_grammar.clone());
-
-    let mut lexer = match crate::glr_lexer::GLRLexer::new(execution_grammar, input.to_string()) {
-        Ok(lexer) => lexer,
-        Err(message) => {
+    let (parser, root_node) = match run_legacy_glr(input, &runtime_parse_table) {
+        Ok(parsed) => parsed,
+        Err(errors) => {
             return Ok(parse_document_from_glr_errors(
                 input,
                 language,
@@ -1641,55 +1670,7 @@ fn parse_document_with_true_glr_runtime(
                 field_schema,
                 &grammar,
                 &parse_table,
-                vec![crate::errors::ParseError {
-                    reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                    start: 0,
-                    end: source.len(),
-                    expected: vec![],
-                }],
-            ));
-        }
-    };
-
-    while let Some(token) = lexer.next_token() {
-        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-    }
-    if let Some((start, end)) = lexer.invalid_span() {
-        return Ok(parse_document_from_glr_errors(
-            input,
-            language,
-            grammar_name,
-            field_schema,
-            &grammar,
-            &parse_table,
-            vec![crate::errors::ParseError {
-                reason: crate::errors::ParseErrorReason::UnexpectedToken(
-                    "unexpected token while lexing".to_string(),
-                ),
-                start,
-                end,
-                expected: vec![],
-            }],
-        ));
-    }
-
-    parser.process_eof(source.len());
-    let root_node = match parser.finish() {
-        Ok(root_node) => root_node,
-        Err(message) => {
-            return Ok(parse_document_from_glr_errors(
-                input,
-                language,
-                grammar_name,
-                field_schema,
-                &grammar,
-                &parse_table,
-                vec![crate::errors::ParseError {
-                    reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                    start: 0,
-                    end: source.len(),
-                    expected: vec![],
-                }],
+                errors,
             ));
         }
     };
@@ -1710,9 +1691,10 @@ fn parse_document_with_true_glr_runtime(
     collect_leaf_terminals_for_subtree(&root_node, language, &mut doc_leaves);
     let failure_expected =
         failure_expected_for_document_root(&root, language, &runtime_parse_table, &doc_leaves);
+    let indexed = IndexedSource::new(input);
     let diagnostics = recovery_diagnostics_for_document_root_with_missing(
         &root,
-        input,
+        &indexed,
         &missing,
         &initial_expected,
         &failure_expected,
@@ -1720,7 +1702,7 @@ fn parse_document_with_true_glr_runtime(
     let error_count = diagnostics.len();
     Ok(
         crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
-            input,
+            &indexed,
             root,
             error_count,
             crate::document::DocumentRuntime {
@@ -1749,7 +1731,7 @@ fn parse_document_from_glr_errors(
     use crate::errors::ParseErrorReason;
     // This adapter is only for legacy tables without a generated lexer.
     // The streaming path supplies structured diagnostics directly.
-    let positions = std::cell::OnceCell::new();
+    let indexed = IndexedSource::new(input);
     let diagnostics = errors
         .iter()
         .map(|error| {
@@ -1762,9 +1744,7 @@ fn parse_document_from_glr_errors(
             crate::document::ParseDiagnostic {
                 start_byte,
                 end_byte,
-                point_range: positions
-                    .get_or_init(|| SourceLineIndex::new(input))
-                    .point_range(start_byte..end_byte),
+                point_range: indexed.positions().point_range(start_byte..end_byte),
                 found: match &error.reason {
                     ParseErrorReason::UnexpectedEof => Some("end of input".to_string()),
                     ParseErrorReason::UnexpectedToken(inner) => Some(
@@ -1783,7 +1763,7 @@ fn parse_document_from_glr_errors(
         })
         .collect::<Vec<_>>();
     glr_failure_document(
-        input,
+        &indexed,
         language,
         grammar_name,
         field_schema,
@@ -1795,7 +1775,7 @@ fn parse_document_from_glr_errors(
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn glr_failure_document(
-    input: &str,
+    indexed: &IndexedSource<'_>,
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
@@ -1805,13 +1785,13 @@ fn glr_failure_document(
 ) -> crate::document::AdzeDocument {
     let error_count = diagnostics.len();
     let root = synthetic_document_root_for_errors(
-        input,
+        indexed.text(),
         document_start_symbol(language, parse_table),
         &diagnostics,
     );
 
     crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
-        input,
+        indexed,
         root,
         error_count,
         crate::document::DocumentRuntime {
@@ -2089,48 +2069,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
 
     let source = input.as_bytes();
     align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
-    let grammar = parse_table.grammar.clone();
-    let mut parser = crate::glr_parser::GLRParser::new(parse_table.clone(), grammar.clone());
-
-    let mut lexer = match crate::glr_lexer::GLRLexer::new(&grammar, input.to_string()) {
-        Ok(lexer) => lexer,
-        Err(message) => {
-            return Err(vec![crate::errors::ParseError {
-                reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                start: 0,
-                end: source.len(),
-                expected: vec![],
-            }]);
-        }
-    };
-
-    while let Some(token) = lexer.next_token() {
-        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
-    }
-    if let Some((start, end)) = lexer.invalid_span() {
-        return Err(vec![crate::errors::ParseError {
-            reason: crate::errors::ParseErrorReason::UnexpectedToken(
-                "unexpected token while lexing".to_string(),
-            ),
-            start,
-            end,
-            expected: vec![],
-        }]);
-    }
-
-    parser.process_eof(source.len());
-    let root_node = match parser.finish() {
-        Ok(root_node) => root_node,
-        Err(message) => {
-            return Err(vec![crate::errors::ParseError {
-                reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-                start: 0,
-                end: source.len(),
-                expected: vec![],
-            }]);
-        }
-    };
-
+    let (_, root_node) = run_legacy_glr(input, &parse_table)?;
     let parsed_node = convert_subtree_to_pure(&root_node, language, source);
     finish_typed_extract_from_parsed_node(
         parsed_node,
@@ -2739,19 +2678,19 @@ fn parsed_node_with_document_children(
 
 #[cfg(feature = "pure-rust")]
 fn document_diagnostics_for_parse_errors(
-    input: &str,
+    indexed: &IndexedSource<'_>,
     lang: &crate::pure_parser::TSLanguage,
     parser_errors: &[crate::pure_parser::ParseError],
     token_ends: &[usize],
 ) -> Vec<crate::document::ParseDiagnostic> {
-    let positions = std::cell::OnceCell::new();
+    let input = indexed.text();
     parser_errors
         .iter()
         .enumerate()
         .map(|(i, error)| {
             let facts = lr_diagnostic_facts(input, lang, error, token_ends.get(i).copied());
-            let point_range = positions
-                .get_or_init(|| SourceLineIndex::new(input))
+            let point_range = indexed
+                .positions()
                 .point_range(facts.start_byte..facts.end_byte);
             let message = crate::diagnostic_format::unexpected_token_message(
                 facts.found.clone(),
@@ -3564,8 +3503,12 @@ mod tests {
                 found: language.eof_symbol,
             };
             let typed = map_lr_parse_error(source, &language, native.clone(), None);
-            let diagnostics =
-                document_diagnostics_for_parse_errors(source, &language, &[native], &[]);
+            let diagnostics = document_diagnostics_for_parse_errors(
+                &IndexedSource::new(source),
+                &language,
+                &[native],
+                &[],
+            );
             assert_eq!(diagnostics.len(), 1);
             let diagnostic = &diagnostics[0];
 
@@ -3610,7 +3553,12 @@ mod tests {
             })
             .collect();
         let before = crate::document::index_build_stats();
-        let diagnostics = document_diagnostics_for_parse_errors(source, &language, &errors, &[]);
+        let diagnostics = document_diagnostics_for_parse_errors(
+            &IndexedSource::new(source),
+            &language,
+            &errors,
+            &[],
+        );
         let after = crate::document::index_build_stats();
         assert_eq!(diagnostics.len(), errors.len());
         assert_eq!(after.0 - before.0, 1, "one line-index build per batch");
@@ -3657,7 +3605,9 @@ mod tests {
         assert_ne!(native.found, language.eof_symbol);
         assert!(native.position < source.len());
         let typed = map_lr_parse_error(source, &language, native.clone(), None);
-        let diagnostics = document_diagnostics_for_parse_errors(source, &language, &[native], &[]);
+        let indexed = IndexedSource::new(source);
+        let diagnostics =
+            document_diagnostics_for_parse_errors(&indexed, &language, &[native], &[]);
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].found.as_deref(), Some("end of input"));
         assert_eq!(diagnostics[0].byte_span(), 0..1);
@@ -3674,7 +3624,7 @@ mod tests {
             &diagnostics,
         );
         let document = crate::document::AdzeDocument::from_parse_result_with_diagnostics(
-            source,
+            &indexed,
             root,
             diagnostics.len(),
             crate::document::DocumentRuntime {

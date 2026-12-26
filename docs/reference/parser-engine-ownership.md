@@ -188,8 +188,15 @@ Native lex modes have a 16-bit scanner mask. More than 16 external tokens
 are refused before the tool constructs the automaton.
 Use distinct terminals for skipped input and required syntax. The native
 builder refuses to emit a parser when an extra also shifts to a new state.
-Each required external shift must enable its scanner slot in the masks and
-lex modes. The downstream test uses a stateless LR scanner with both a
+In each state the scanner mask and lex mode must enable exactly the
+external tokens usable as lookahead. This also applies to executable
+tables supplied without a grammar snapshot. Extra bits can change which
+token a scanner returns. For example, parsing `a!` can require the external
+`!` as lookahead to reduce the prefix `a` before shifting `!`. The
+automaton builder also checks the 16-slot limit. The two low-level mode
+helpers return an empty vector for a wider mask.
+
+The downstream test uses a stateless LR scanner with both a
 required token and a skipped token, alongside a controlled lexer for a
 separate external terminal.
 Scanner state across calls and divergent GLR branches remains Experimental
@@ -227,6 +234,36 @@ count from three to zero. Only the complete input yields a typed function.
 | Decoder and streaming | The decoder rebuilds grammar rules in order, reads field and alias rows by slot, and keeps reductions indexed by syntax rule. The streaming projection follows the driver's rule on each reduction. The rule width alone cannot reconstruct arbitrary RHS symbols. |
 | Synthetic language adapters | A lex-function-free GLR caller without a declared or table start still has a legacy slot-zero start heuristic. It does not choose a generated reduction. #897 owns the remaining adapter. |
 
+## Source positions in generated documents
+
+When a native parse produces a document, its diagnostics and selected tree
+share a temporary index of line starts. LF advances the zero-based row.
+Columns count bytes, including CR and tab. The index clamps offsets at EOF.
+The document retains the resulting points and the immutable source. Reading a
+node or diagnostic does not build a new index.
+
+`bash scripts/check-generated-views.sh` counts index builds and indexed bytes
+for generated LR and streaming GLR documents. It checks every node and
+diagnostic against an independent byte count on complete and failed parses
+and on a recovered streaming parse. These counts cover line indexing only.
+Lexing, copying the source into the snapshot and rendering excerpts do
+separate work.
+
+To inspect construction costs locally, run
+
+```sh
+cargo test --locked -p adze --no-default-features \
+  --features pure-rust,glr,runtime-e2e,serialization --lib \
+  flat_document_phases_preserve_one_index_and_shared_clone_storage -- --nocapture
+```
+
+The test reports nine-sample medians for a wide tree and a chain. Each
+has 4,097 nodes and 12,288 source bytes. Timings separate line indexing,
+flat records, traversal with parent checks, 256 snapshot clones, dropping
+those clones and dropping the last owner. They exclude parsing, fixture
+setup and source snapshot creation. This instrumented test gates counts,
+structure and shared storage. Its timings are advisory.
+
 ## Entry-point inventory
 
 | Entry point | Owner/status | Notes |
@@ -261,6 +298,14 @@ boundaries remain:
   lex-fn-less synthetic languages. It is explicitly dispatched, never
   a silent fallback, but it is a second GLR implementation: #897 owns
   deleting or feature-gating it when its callers are migrated.
+  Both projections run the same compatibility adapter. Only a clean
+  token stream can reach EOF. The first invalid scalar stops the parse
+  at its UTF-8 byte range, even after a valid prefix. A zero-width
+  boundary assertion cannot consume a character or mask a real token.
+  Callers of `GLRLexer::tokenize_all` must check `invalid_span()` before
+  accepting the returned prefix. `tokenize_and_parse` returns an error
+  with that byte range after delivering any preceding tokens. Discard
+  the partial parse on error.
 - `parser_v4` remains as the document/`ParseNode` substrate. Deleting
   it is not dispatch work; #897 owns any further consolidation.
 - `runtime2` remains an experimental, dev-only proving ground. Its non-claim

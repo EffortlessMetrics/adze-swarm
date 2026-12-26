@@ -1,27 +1,333 @@
 use super::{GrammarJsConverter, JsRule, RhsAndFields};
 use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+
+// The outer key is the authored alternative. The inner key is the
+// physical child position after a top-level sequence is flattened.
+type ChoiceSlots = BTreeMap<usize, BTreeMap<usize, SymbolId>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChoiceSite {
+    Rule,
+    Nested,
+    Field,
+}
+
+#[derive(Default)]
+struct WrapperUses {
+    count: usize,
+    ranks: Ranks,
+}
+
+// An inner annotation need not survive sequence lowering. Carry all the
+// enclosing levels, retaining only whether there can be more than one.
+#[derive(Clone, Copy, Default)]
+enum Ranks {
+    #[default]
+    Unranked,
+    Single(i32),
+    Multiple,
+}
+
+impl Ranks {
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unranked, rank) | (rank, Self::Unranked) => rank,
+            (Self::Single(a), Self::Single(b)) if a == b => self,
+            _ => Self::Multiple,
+        }
+    }
+}
+
+// A single named terminal can occur in many separately labelled arms.
+// Keep its normalized spelling once, including flattened token sequences.
+#[derive(Default)]
+pub(super) struct WrapperIndex {
+    uses: HashMap<String, WrapperUses>,
+    literals: HashMap<String, (String, adze_ir::LexicalMetadata)>,
+}
+
+/// Only arms with the same complete sequence can collapse. Nested
+/// nonterminals allocated per occurrence already have distinct IDs.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ChildKey<'a> {
+    Literal(Cow<'a, str>, bool, i16),
+    Pattern(&'a str),
+    Named(&'a str),
+    Displayed(&'a str),
+    Empty,
+}
 
 impl GrammarJsConverter {
-    /// Inlined named leaves normally reference their backing token. Two
-    /// alternatives with the same label and spelling would then lose the
-    /// only stable identity that distinguishes the selected transforms.
-    /// Keep their declared wrapper as the field target in that case.
-    fn colliding_leaf_wrappers<'a>(&self, members: &'a [JsRule]) -> HashSet<&'a str> {
-        let mut first = HashMap::new();
-        let mut collisions = HashSet::new();
-        for member in members {
-            if let JsRule::Field { name, content } = member
-                && let JsRule::Symbol { name: wrapper } = &**content
-                && self.grammar_js.has_explicit_wrapper_relation(wrapper)
-                && let Some(token) = self.grammar_js.wrapper_token_relations.get(wrapper)
-                && let Some(previous) = first.insert((name, token), wrapper.as_str())
+    // An LR state can also shift the same literal through another owner,
+    // e.g. root -> pair | "x" ":" "b", with pair's choice starting in x.
+    // Conservatively count all uses once rather than trying to reconstruct
+    // parser states here. A unit wrapper declaration alone is not a use.
+    pub(super) fn wrapper_index(source: &super::GrammarJs) -> WrapperIndex {
+        use super::LexicalLeaf;
+        use adze_ir::TokenPattern;
+
+        let mut uses: HashMap<_, _> = source
+            .wrapper_token_relations
+            .iter()
+            .filter(|(name, _)| source.has_explicit_wrapper_relation(name))
+            .map(|(_, key)| (key.clone(), WrapperUses::default()))
+            .collect();
+        if uses.is_empty() {
+            return WrapperIndex::default();
+        }
+        let literals: HashMap<_, _> = source
+            .rules
+            .iter()
+            .filter_map(|(name, body)| {
+                let (LexicalLeaf::Single(TokenPattern::String(key)), flags) =
+                    Self::leaf_pattern(body, false)?
+                else {
+                    return None;
+                };
+                Some((name.clone(), (key, flags)))
+            })
+            .collect();
+        let mut work = Vec::new();
+        for (name, body) in &source.rules {
+            // A direct token declaration adds no competing reduction.
+            // An explicitly related *syntax* rule can still own a rank,
+            // e.g. low = prec(1, "x") next to a rank-2 alternative.
+            if source.has_explicit_wrapper_relation(name)
+                && matches!(
+                    body,
+                    JsRule::String { .. }
+                        | JsRule::Pattern { .. }
+                        | JsRule::Token { .. }
+                        | JsRule::ImmediateToken { .. }
+                )
             {
-                collisions.extend([previous, wrapper.as_str()]);
+                continue;
+            }
+            work.push((body, Ranks::Unranked));
+            while let Some((child, ranked)) = work.pop() {
+                let mut count = |key: &str| {
+                    if let Some(usage) = uses.get_mut(key) {
+                        usage.count += 1;
+                        usage.ranks = usage.ranks.union(ranked);
+                    }
+                };
+                match child {
+                    JsRule::Symbol { name } => {
+                        if let Some(key) = source.wrapper_token_relations.get(name) {
+                            count(key);
+                        } else if !matches!(ranked, Ranks::Unranked)
+                            && let Some((key, _)) = literals.get(name)
+                        {
+                            // A named lexical rule may inline at a ranked use.
+                            count(key);
+                        }
+                    }
+                    JsRule::String { value } => count(value),
+                    JsRule::Token { content } | JsRule::ImmediateToken { content } => {
+                        // A lexical sequence such as token(seq("x", "y")) can
+                        // shift the same interned terminal as token("xy").
+                        // Count that terminal once, not its source fragments.
+                        match Self::leaf_pattern(child, true).map(|(leaf, _)| leaf) {
+                            Some(LexicalLeaf::Single(TokenPattern::String(value))) => count(&value),
+                            Some(LexicalLeaf::Keywords(words)) => {
+                                for word in words {
+                                    count(&word);
+                                }
+                            }
+                            Some(LexicalLeaf::Single(TokenPattern::Regex(_))) => {}
+                            None => work.push((content, ranked)),
+                        }
+                    }
+                    JsRule::Seq { members } | JsRule::Choice { members } => {
+                        // An entire sequence can also rank a terminal used
+                        // in a competing unit reduction, including its suffix.
+                        work.extend(members.iter().map(|child| (child, ranked)));
+                    }
+                    JsRule::Prec { value, content }
+                    | JsRule::PrecLeft { value, content }
+                    | JsRule::PrecRight { value, content }
+                    | JsRule::PrecDynamic { value, content } => {
+                        work.push((content, ranked.union(Ranks::Single(*value))))
+                    }
+                    JsRule::Optional { value: content }
+                    | JsRule::Field { content, .. }
+                    | JsRule::Repeat { content }
+                    | JsRule::Repeat1 { content }
+                    | JsRule::Alias { content, .. } => {
+                        work.push((content, ranked));
+                    }
+                    JsRule::Blank | JsRule::Pattern { .. } => {}
+                }
             }
         }
-        collisions
+        WrapperIndex { uses, literals }
+    }
+
+    // Match how make_leaf_token interns literals. Independent named regex
+    // declarations have their own tokens even when their text agrees.
+    fn choice_child_key<'a>(&'a self, child: &'a JsRule) -> Option<ChildKey<'a>> {
+        use super::LexicalLeaf;
+        use adze_ir::TokenPattern;
+
+        let literal = |body| {
+            let (LexicalLeaf::Single(TokenPattern::String(value)), flags) =
+                Self::leaf_pattern(body, false)?
+            else {
+                return None;
+            };
+            Some(ChildKey::Literal(
+                Cow::Owned(value),
+                flags.immediate,
+                flags.lexical_priority,
+            ))
+        };
+        match Self::without_precedence(child) {
+            JsRule::Symbol { name } => Some(
+                self.wrappers
+                    .literals
+                    .get(name)
+                    .map(|(value, flags)| {
+                        ChildKey::Literal(
+                            Cow::Borrowed(value),
+                            flags.immediate,
+                            flags.lexical_priority,
+                        )
+                    })
+                    .unwrap_or(ChildKey::Named(name)),
+            ),
+            JsRule::Pattern { value } => Some(ChildKey::Pattern(value)),
+            JsRule::Blank => Some(ChildKey::Empty),
+            leaf @ (JsRule::String { .. }
+            | JsRule::Token { .. }
+            | JsRule::ImmediateToken { .. }) => literal(leaf),
+            _ => None,
+        }
+    }
+
+    /// Preserve distinct declared wrappers only where complete alternatives
+    /// would otherwise inline to the same symbols and fields. Factoring a
+    /// common prefix into separate wrappers can create a reduce/reduce
+    /// conflict before a later literal tells the two alternatives apart.
+    pub(super) fn choice_wrapper_slots(
+        &self,
+        members: &[JsRule],
+        site: ChoiceSite,
+    ) -> Result<ChoiceSlots> {
+        if self.grammar_js.wrapper_token_relations.is_empty() {
+            return Ok(ChoiceSlots::new());
+        }
+        let mut groups = BTreeMap::new();
+        'alternative: for (alternative, member) in members.iter().enumerate() {
+            let (children, sequence) = match Self::without_precedence(member) {
+                JsRule::Seq { members } => (members.as_slice(), true),
+                child => (std::slice::from_ref(child), false),
+            };
+            let mut shape = Vec::with_capacity(children.len());
+            let mut wrappers = Vec::new();
+            for (position, child) in children.iter().enumerate() {
+                let (field, content) = match Self::child_field(child) {
+                    Some((name, content))
+                        if sequence && super::is_generated_tuple_field_name(name) =>
+                    {
+                        (None, content)
+                    }
+                    Some((name, content)) => (Some(name), content),
+                    None => (None, child),
+                };
+                let Some(mut key) = self.choice_child_key(content) else {
+                    continue 'alternative;
+                };
+                if let JsRule::Symbol { name } = Self::without_precedence(content)
+                    && self.grammar_js.has_explicit_wrapper_relation(name)
+                {
+                    let id = self.symbol_names.get(name).copied().ok_or_else(|| {
+                        anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
+                    })?;
+                    let token = self
+                        .grammar_js
+                        .wrapper_token_relations
+                        .get(name)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("missing terminal of explicit wrapper '{name}'")
+                        })?;
+                    let interned = match &key {
+                        ChildKey::Literal(_, immediate, priority) => Some((*immediate, *priority)),
+                        _ => None,
+                    };
+                    wrappers.push((position, id, token, interned));
+                    // The generated extractor dispatches a single field by label
+                    // and displayed kind. Distinct token IDs (even a literal and
+                    // a regex) can display the same kind. Preserve the declared
+                    // wrapper in that case too, without factoring shared prefixes.
+                    if children.len() == 1 {
+                        key = ChildKey::Displayed(token);
+                    }
+                }
+                shape.push((field, key));
+            }
+            if !wrappers.is_empty() {
+                // A static rank belongs to the completed rule. Even for one
+                // child, moving the decision into A -> x and B -> x would
+                // put unranked reductions ahead of the ranked alternatives.
+                let rank = match member {
+                    // field(name, choice(...)) owns the binding and lowers
+                    // its members as symbols, without an outer rule rank.
+                    _ if site == ChoiceSite::Field => None,
+                    JsRule::Prec { value, .. } => Some(("prec", value)),
+                    JsRule::PrecLeft { value, .. } => Some(("prec.left", value)),
+                    JsRule::PrecRight { value, .. } => Some(("prec.right", value)),
+                    JsRule::PrecDynamic { value, .. } if site == ChoiceSite::Nested => {
+                        Some(("prec.dynamic", value))
+                    }
+                    _ => None,
+                };
+                let positions = groups
+                    .entry((sequence, rank, shape))
+                    .or_insert_with(BTreeMap::new);
+                for (position, id, token, interned) in wrappers {
+                    positions
+                        .entry((position, token))
+                        .or_insert_with(Vec::new)
+                        .push((alternative, id, interned));
+                }
+            }
+        }
+        let mut retain = ChoiceSlots::new();
+        for ((sequence, rank, _), positions) in groups {
+            for ((position, token), occurrences) in positions {
+                let Some(usage) = self.wrappers.uses.get(token) else {
+                    continue;
+                };
+                // A shift can need the suffix of a complete sequence. Two
+                // different static levels also disable rank inheritance on
+                // the shared literal, so two unranked wrapper reductions
+                // would turn a unique winner into a tie. Equal display
+                // names on independent regex terminals cannot cause this.
+                let mut terminals = std::collections::BTreeSet::new();
+                let shared_literal = occurrences
+                    .iter()
+                    .filter_map(|(_, _, key)| *key)
+                    .any(|key| !terminals.insert(key));
+                if (sequence
+                    || rank.is_some()
+                    || (shared_literal && matches!(usage.ranks, Ranks::Multiple)))
+                    && usage.count != occurrences.len()
+                {
+                    continue;
+                }
+                if let Some((_, first, _)) = occurrences.first()
+                    && occurrences.iter().any(|(_, id, _)| id != first)
+                {
+                    for (alternative, id, _) in occurrences {
+                        retain.entry(alternative).or_default().insert(position, id);
+                    }
+                }
+            }
+        }
+        Ok(retain)
     }
 
     pub(super) fn convert_choice_rule(
@@ -30,138 +336,153 @@ impl GrammarJsConverter {
         lhs: SymbolId,
         members: &[JsRule],
     ) -> Result<()> {
-        eprintln!(
-            "Debug: Converting CHOICE for {} with {} members",
-            lhs.0,
-            members.len()
-        );
+        self.convert_choice_members(grammar, lhs, members, false)
+    }
 
-        let collisions = self.colliding_leaf_wrappers(members);
+    pub(super) fn convert_choice_members(
+        &mut self,
+        grammar: &mut Grammar,
+        lhs: SymbolId,
+        members: &[JsRule],
+        nested: bool,
+    ) -> Result<()> {
+        let site = if nested {
+            ChoiceSite::Nested
+        } else {
+            ChoiceSite::Rule
+        };
+        let slots = self.choice_wrapper_slots(members, site)?;
         for (index, member) in members.iter().enumerate() {
-            if let JsRule::Field { name, content } = member
-                && let JsRule::Symbol { name: wrapper } = &**content
-                && collisions.contains(wrapper.as_str())
-            {
-                let symbol = self.symbol_names.get(wrapper).copied().ok_or_else(|| {
-                    anyhow::anyhow!("choice field '{name}' has no declared wrapper '{wrapper}'")
-                })?;
-                let field = self.get_or_create_field(name);
-                self.add_rule_with_fields(
-                    grammar,
-                    lhs,
-                    vec![Symbol::NonTerminal(symbol)],
-                    None,
-                    None,
-                    vec![(field, 0)],
-                );
+            let retained = slots.get(&index);
+            if nested && retained.is_none() {
+                // Keep the anonymous helper's epsilon representation,
+                // token declarations and recursive lowering of complex arms.
+                if matches!(member, JsRule::Blank) {
+                    self.push_rule(grammar, lhs, vec![Symbol::Epsilon], None, None, Vec::new())?;
+                } else {
+                    self.convert_rule_body(grammar, member, lhs)
+                        .map_err(|e| e.context("failed to convert nested CHOICE member"))?;
+                }
                 continue;
             }
-            eprintln!("Debug: Converting choice member {} for {}", index, lhs.0);
-            self.convert_choice_member(grammar, lhs, member, index)?;
+            let (body, precedence, associativity) = match member {
+                JsRule::Prec { value, content } => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
+                    None,
+                ),
+                JsRule::PrecLeft { value, content } => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
+                    Some(Associativity::Left),
+                ),
+                JsRule::PrecRight { value, content } => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
+                    Some(Associativity::Right),
+                ),
+                JsRule::PrecDynamic { value, content } if nested => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
+                    None,
+                ),
+                _ => (member, None, None),
+            };
+            let (rhs, fields) =
+                self.choice_member_rhs(grammar, body, retained)
+                    .map_err(|error| {
+                        error.context(format!("failed to convert CHOICE member {index}"))
+                    })?;
+            if !rhs.is_empty() {
+                self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields)?;
+            }
         }
         Ok(())
     }
 
-    fn convert_choice_member(
-        &mut self,
-        grammar: &mut Grammar,
-        lhs: SymbolId,
-        member: &JsRule,
-        index: usize,
-    ) -> Result<()> {
-        match member {
-            JsRule::Prec { value, content } => self.convert_choice_member_with_precedence(
-                grammar,
-                lhs,
-                content,
-                *value,
-                None,
-                "precedence",
-            ),
-            JsRule::PrecLeft { value, content } => self.convert_choice_member_with_precedence(
-                grammar,
-                lhs,
-                content,
-                *value,
-                Some(Associativity::Left),
-                "left precedence",
-            ),
-            JsRule::PrecRight { value, content } => self.convert_choice_member_with_precedence(
-                grammar,
-                lhs,
-                content,
-                *value,
-                Some(Associativity::Right),
-                "right precedence",
-            ),
-            _ => {
-                let (rhs, fields) = self
-                    .choice_member_rhs(grammar, member)
-                    .map_err(|e| e.context(format!("failed to convert CHOICE member {index}")))?;
-                if !rhs.is_empty() {
-                    self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields);
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn choice_member_rhs(
+    pub(super) fn choice_member_rhs(
         &mut self,
         grammar: &mut Grammar,
         member: &JsRule,
+        retained: Option<&BTreeMap<usize, SymbolId>>,
     ) -> Result<RhsAndFields> {
-        // A direct FIELD in CHOICE is an inlined declaration. A single
-        // unnamed leaf emits no FIELD unless the user supplied a label.
-        // Names like V_1 are therefore real labels even though they resemble
-        // the position scaffolding of a multi-child tuple.
-        match member {
-            JsRule::Seq { members } => return self.seq_to_rhs_and_fields(grammar, members),
-            JsRule::Field { name, content } => {
-                let field = self.get_or_create_field(name);
-                return Ok((
-                    vec![self.rule_to_symbol(grammar, content)?],
-                    vec![(field, 0)],
-                ));
+        let body = if retained.is_some() {
+            Self::without_precedence(member)
+        } else {
+            member
+        };
+        if let JsRule::Seq { members } = body {
+            let (mut rhs, fields) = self.seq_to_rhs_and_fields(grammar, members)?;
+            if let Some(slots) = retained {
+                for (&position, &id) in slots {
+                    let child = rhs.get_mut(position).ok_or_else(|| {
+                        anyhow::anyhow!("choice wrapper at missing child position {position}")
+                    })?;
+                    *child = Symbol::NonTerminal(id);
+                }
             }
-            _ => {}
+            return Ok((rhs, fields));
         }
-        if let JsRule::Symbol { name } = member
+        if let Some(&id) = retained.and_then(|slots| slots.get(&0)) {
+            let fields = match Self::child_field(member) {
+                Some((name, content)) => vec![(self.field_for_child(name, content)?, 0)],
+                None => Vec::new(),
+            };
+            return Ok((vec![Symbol::NonTerminal(id)], fields));
+        }
+        if let JsRule::Symbol { name } = Self::without_precedence(member)
             && self.grammar_js.has_explicit_wrapper_relation(name)
         {
-            // A declared wrapper is semantic variant identity (ADR 0003), not
-            // merely another spelling for its backing terminal.
+            // A declared wrapper is semantic variant identity (ADR 0003).
             let symbol = self.symbol_names.get(name).copied().ok_or_else(|| {
                 anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
             })?;
             return Ok((vec![Symbol::NonTerminal(symbol)], Vec::new()));
         }
-        Ok((vec![self.rule_to_symbol(grammar, member)?], Vec::new()))
-    }
-
-    fn convert_choice_member_with_precedence(
-        &mut self,
-        grammar: &mut Grammar,
-        lhs: SymbolId,
-        content: &JsRule,
-        value: i32,
-        associativity: Option<Associativity>,
-        label: &str,
-    ) -> Result<()> {
-        let precedence = Some(PrecedenceKind::Static(value as i16));
-        let (rhs, fields) = self
-            .choice_member_rhs(grammar, content)
-            .map_err(|e| e.context(format!("failed to convert CHOICE member ({label})")))?;
-        if !rhs.is_empty() {
-            self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields);
-        }
-        Ok(())
+        let (symbol, field) = self.child_symbol(grammar, member)?;
+        Ok((vec![symbol], field.into_iter().map(|id| (id, 0)).collect()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::*;
+
+    #[test]
+    fn named_choice_keys_borrow_even_a_flattened_literal_across_all_uses() {
+        use super::ChildKey;
+        use std::borrow::Cow;
+
+        let mut source = GrammarJs::new("choice_keys".into());
+        let prefix = "x".repeat(8192);
+        source.rules.insert(
+            "A".into(),
+            JsRule::Token {
+                content: Box::new(JsRule::Seq {
+                    members: vec![
+                        JsRule::String {
+                            value: prefix.clone(),
+                        },
+                        JsRule::String { value: "y".into() },
+                    ],
+                }),
+            },
+        );
+        source
+            .wrapper_token_relations
+            .insert("A".into(), format!("{prefix}y"));
+        let converter = GrammarJsConverter::new(source);
+        let symbol = JsRule::Symbol { name: "A".into() };
+        let declared = &converter.wrappers.literals["A"].0;
+        assert_eq!(declared, &format!("{prefix}y"));
+        for _ in 0..1024 {
+            assert!(matches!(
+                converter.choice_child_key(&symbol),
+                Some(ChildKey::Literal(Cow::Borrowed(value), _, _))
+                    if std::ptr::eq(value, declared.as_str())
+            ));
+        }
+    }
     use crate::grammar_js::{GrammarJs, Rule as JsRule};
     use adze_ir::{Associativity, PrecedenceKind, Symbol};
 
