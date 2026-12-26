@@ -63,12 +63,19 @@ impl GrammarJsConverter {
             return Ok(ChoiceSlots::new());
         }
         let mut groups = BTreeMap::new();
+        // Count *physical* prefixes across the entire choice, ignoring
+        // fields. A third alternative may consume the same terminal then
+        // a different suffix, even when two wrappers have identical arms.
+        // Intern (parent prefix, child) to avoid copying growing sequences.
+        let mut prefixes = BTreeMap::new();
+        let mut uses = vec![0usize];
         'alternative: for (alternative, member) in members.iter().enumerate() {
             let (children, sequence) = match Self::without_precedence(member) {
                 JsRule::Seq { members } => (members.as_slice(), true),
                 child => (std::slice::from_ref(child), false),
             };
             let mut shape = Vec::with_capacity(children.len());
+            let mut prefix = 0;
             let mut wrappers = Vec::new();
             for (position, child) in children.iter().enumerate() {
                 let (field, content) = match Self::child_field(child) {
@@ -100,10 +107,30 @@ impl GrammarJsConverter {
                         key = ChildKey::Displayed(token.clone());
                     }
                 }
-                shape.push((field, key));
+                prefix = *prefixes.entry((prefix, key)).or_insert_with(|| {
+                    uses.push(0);
+                    uses.len() - 1
+                });
+                uses[prefix] += 1;
+                shape.push((field, prefix));
             }
             if !wrappers.is_empty() {
-                let positions = groups.entry(shape).or_insert_with(BTreeMap::new);
+                // The converter already keeps completed sequence rules
+                // with different precedence or associativity distinct.
+                // A generated single-field alternative instead dispatches
+                // by the displayed kind, even when it has a precedence.
+                let rank = if children.len() > 1 {
+                    match member {
+                        JsRule::Prec { value, .. } => Some(("prec", value)),
+                        JsRule::PrecLeft { value, .. } => Some(("prec.left", value)),
+                        JsRule::PrecRight { value, .. } => Some(("prec.right", value)),
+                        JsRule::PrecDynamic { value, .. } => Some(("prec.dynamic", value)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let positions = groups.entry((rank, shape)).or_insert_with(BTreeMap::new);
                 for (position, id) in wrappers {
                     positions
                         .entry(position)
@@ -113,8 +140,15 @@ impl GrammarJsConverter {
             }
         }
         let mut retain = ChoiceSlots::new();
-        for positions in groups.into_values() {
+        for ((_, shape), positions) in groups {
             for (position, occurrences) in positions {
+                // A unit reduction here would compete with a shift in
+                // another arm before LR has seen the rest of the input.
+                // Keep the common terminal and compare the finished rules
+                // (including precedence) only after their suffixes.
+                if shape.len() > 1 && uses[shape[position].1] != occurrences.len() {
+                    continue;
+                }
                 if let Some((_, first)) = occurrences.first()
                     && occurrences.iter().any(|(_, id)| id != first)
                 {

@@ -465,6 +465,57 @@ fn words(root: Rule) -> adze_ir::Grammar {
 }
 
 #[test]
+fn precedence_and_suffixes_distinguish_completed_rules_after_a_common_prefix() {
+    use adze_ir::{PrecedenceKind, Symbol};
+    let arm = |value, name| Rule::Prec {
+        value,
+        content: Box::new(bracketed(bind("v", named(name)))),
+    };
+    let literal = |value: &str| Rule::String {
+        value: value.into(),
+    };
+    let other = Rule::Seq {
+        members: vec![literal("["), literal("x"), literal("]"), literal("!")],
+    };
+    for members in [
+        vec![arm(1, "A"), arm(2, "B")],
+        vec![arm(1, "A"), arm(2, "B"), other.clone()],
+        vec![other.clone(), arm(1, "A"), arm(2, "B")],
+    ] {
+        let count = members.len();
+        let grammar = collisions(members);
+        let rules = &grammar.rules[&grammar.find_symbol_by_name("root").unwrap()];
+        assert_eq!(rules.len(), count);
+        let terminal = &rules[0].rhs[1];
+        assert!(matches!(terminal, Symbol::Terminal(_)), "{rules:?}");
+        for rule in rules {
+            assert_eq!(&rule.rhs[1], terminal);
+        }
+        let ranked: Vec<_> = rules
+            .iter()
+            .filter_map(|rule| {
+                let rank = rule.precedence?;
+                assert_eq!(rule.fields, [(FieldId(0), 1)]);
+                Some(rank)
+            })
+            .collect();
+        assert_eq!(
+            ranked,
+            [PrecedenceKind::Static(1), PrecedenceKind::Static(2)]
+        );
+    }
+
+    // Even equal ranks must not split a prefix another arm needs.
+    let grammar = collisions(vec![arm(1, "A"), arm(1, "B"), other]);
+    let rules = &grammar.rules[&grammar.find_symbol_by_name("root").unwrap()];
+    assert!(
+        rules
+            .iter()
+            .all(|r| matches!(r.rhs[1], Symbol::Terminal(_)))
+    );
+}
+
+#[test]
 fn choice_slot_identity_on_a_later_child_survives_sequence_lowering() {
     let grammar = collisions(vec![
         bracketed(bind("v", named("A"))),

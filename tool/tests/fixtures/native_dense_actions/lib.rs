@@ -56,19 +56,33 @@ generated!(dense_empty_list);
 generated!(paired_empty_list);
 generated!(dense_suffix);
 generated!(paired_suffix);
+generated!(dense_ranked);
+generated!(paired_ranked);
 
 #[test]
 fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
     use adze::__private::{EngineDispatch, engine_dispatch_for_language};
     type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
-    for (identity, parse) in [
+    for (identity, parse, ranked) in [
         (
             &dense_suffix::START_IDENTITY,
             dense_suffix::parse_document as Parse,
+            false,
         ),
         (
             &paired_suffix::START_IDENTITY,
             paired_suffix::parse_document,
+            false,
+        ),
+        (
+            &dense_ranked::START_IDENTITY,
+            dense_ranked::parse_document,
+            true,
+        ),
+        (
+            &paired_ranked::START_IDENTITY,
+            paired_ranked::parse_document,
+            true,
         ),
     ] {
         let language = identity.language;
@@ -84,7 +98,7 @@ fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
         assert_eq!(
             outcomes,
             [ParseOutcome::Complete; 2],
-            "{conflicts} conflict cells"
+            "ranked={ranked}, {conflicts} conflict cells"
         );
         assert_eq!(conflicts, 0);
         assert_eq!(
@@ -94,7 +108,8 @@ fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
         for (document, text) in documents.iter().zip(["x:a", "x:b"]) {
             let root = document.tree().root();
             assert_eq!(root.child_count(), 3);
-            assert_eq!(root.child(0).unwrap().field_name(), Some("v"));
+            let expected = (!ranked || text == "x:a").then_some("v");
+            assert_eq!(root.child(0).unwrap().field_name(), expected);
             assert_eq!(root.child(0).unwrap().byte_range(), 0..1);
             assert_eq!(root.child(2).unwrap().byte_range(), 2..3);
             let leaves = Leaves(text.chars().map(|c| c.to_string()).collect());

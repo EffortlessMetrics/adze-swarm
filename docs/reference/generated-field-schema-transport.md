@@ -213,11 +213,13 @@ annotation, choice, repetition, optional wrapper or single-child sequence
 between the two labels does not introduce a separate owner. Give the
 inner binding its own named rule if the tree needs both owners.
 
-When two explicit wrappers for the same literal would otherwise produce
-identical sequences of symbols and field bindings, the importer retains
-their identities. Distinct suffixes such as `x:a` and `x:b` already
-distinguish the alternatives. Their shared prefix stays a terminal so
-the parser can shift the colon without an early choice between wrappers.
+The importer retains distinct explicit wrappers for an otherwise
+identical sequence of symbols, field bindings and precedence when every
+alternative using that prefix belongs to the same group. A competing
+suffix keeps the shared terminal inline. For example, two ranked
+alternatives for `x:a` and a third for `x:b` all shift the colon before
+the parser decides between them. The completed rules carry the field
+and precedence. The shared `x` has no extra wrapper node in that case.
 Retaining two alternatives does not resolve a genuinely ambiguous input.
 A plain repetition of a fielded item contributes the named field without
 also granting unfielded children for the same positions.

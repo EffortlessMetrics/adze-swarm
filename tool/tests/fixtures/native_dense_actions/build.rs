@@ -197,7 +197,7 @@ fn unrelated_list(name: &str, x: u16, z: u16, item: u16) -> Grammar {
     grammar
 }
 
-fn wrappers_with_distinct_suffixes(name: &str) -> Grammar {
+fn wrappers_with_distinct_suffixes(name: &str, ranked: bool) -> Grammar {
     use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule};
 
     let mut source = GrammarJs::new(name.into());
@@ -216,12 +216,26 @@ fn wrappers_with_distinct_suffixes(name: &str) -> Grammar {
             literal(suffix),
         ],
     };
-    source.rules.insert(
-        "source_file".into(),
-        Rule::Choice {
-            members: vec![arm("A", "a"), arm("B", "b")],
-        },
-    );
+    let members = if ranked {
+        vec![
+            Rule::Prec {
+                value: 1,
+                content: Box::new(arm("A", "a")),
+            },
+            Rule::Prec {
+                value: 2,
+                content: Box::new(arm("B", "a")),
+            },
+            Rule::Seq {
+                members: vec![literal("x"), literal(":"), literal("b")],
+            },
+        ]
+    } else {
+        vec![arm("A", "a"), arm("B", "b")]
+    };
+    source
+        .rules
+        .insert("source_file".into(), Rule::Choice { members });
     for wrapper in ["A", "B"] {
         source
             .wrapper_token_relations
@@ -232,9 +246,14 @@ fn wrappers_with_distinct_suffixes(name: &str) -> Grammar {
 }
 
 fn main() {
-    for (name, compress_tables) in [("dense_suffix", false), ("paired_suffix", true)] {
+    for (name, compress_tables, ranked) in [
+        ("dense_suffix", false, false),
+        ("paired_suffix", true, false),
+        ("dense_ranked", false, true),
+        ("paired_ranked", true, true),
+    ] {
         build_parser(
-            wrappers_with_distinct_suffixes(name),
+            wrappers_with_distinct_suffixes(name, ranked),
             BuildOptions {
                 compress_tables,
                 ..BuildOptions::default()
