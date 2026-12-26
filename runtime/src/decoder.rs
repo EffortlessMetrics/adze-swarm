@@ -3,9 +3,8 @@
 //! This module reverse-engineers Tree-sitter's compressed parse table format
 //! and decodes it into adze's native structures.
 
-use adze_glr_core::ParseRule;
-use adze_ir::{Grammar, Rule, SymbolId, TokenPattern};
-use indexmap::IndexMap;
+use adze_glr_core::{ParseRule, SymbolMetadata};
+use adze_ir::{Grammar, SymbolId, TokenPattern};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
@@ -134,48 +133,27 @@ pub fn decode_grammar_with_patterns(
     lang: &'static TSLanguage,
     token_patterns: &HashMap<String, TokenPattern>,
 ) -> Grammar {
-    let symbol_names = symbols::decode_symbol_names(lang);
-    let tokens = symbols::decode_tokens(lang, &symbol_names, token_patterns);
-    let field_names_map = fields::decode_field_names(lang);
-    let rule_names = IndexMap::new();
-    let mut rules: IndexMap<SymbolId, Vec<Rule>> = IndexMap::new();
-
-    productions::decode_metadata_rules(lang, &mut rules);
-    let _fields_by_rule = fields::decode_fields_by_rule(lang);
-    let production_ids = productions::decode_fallback_rules(lang, &mut rules);
-    let externals = externals::decode_external_tokens(lang, &symbol_names);
-
-    let mut grammar = Grammar {
-        name: "decoded_grammar".to_string(),
-        rules,
-        tokens,
-        precedences: vec![],
-        conflicts: vec![],
-        externals,
-        extras: vec![],
-        fields: field_names_map,
-        supertypes: vec![],
-        inline_rules: vec![],
-        alias_sequences: IndexMap::new(),
-        production_ids,
-        max_alias_sequence_length: 0,
-        rule_names,
-        symbol_registry: None,
-        word_token: None,
-        lexical_metadata: IndexMap::new(),
-        start_symbol: None,
-        document_start_symbol: None,
-        wrapper_token_relations: IndexMap::new(),
-        optional_origins: IndexMap::new(),
-        optional_field_origins: Vec::new(),
-        repeat_field_origins: Vec::new(),
-    };
-    // Rules and tokens are read from ABI columns; native nodes and parse-table
-    // metadata use public grammar symbols. Translate the grammar exactly once
-    // with the same validated map used by the parse-table decoder.
     let (index_to_symbol, _) = parse_table::decode_symbol_maps(lang, lang.symbol_count as usize);
-    symbols::remap_grammar_symbols(&mut grammar, &index_to_symbol);
-    grammar
+    decode_grammar_and_symbols(lang, token_patterns, &index_to_symbol).0
+}
+
+fn decode_grammar_and_symbols(
+    lang: &'static TSLanguage,
+    token_patterns: &HashMap<String, TokenPattern>,
+    index_to_symbol: &[SymbolId],
+) -> (Grammar, Vec<SymbolMetadata>) {
+    let mut grammar = Grammar::new("decoded_grammar".to_string());
+    grammar.fields = fields::decode_field_names(lang);
+    productions::decode_metadata_rules(lang, &mut grammar.rules);
+    grammar.production_ids = productions::decode_fallback_rules(lang, &mut grammar.rules);
+    // Rule data is stored in ABI columns. Translate it once, before adding
+    // tokens, externals and metadata that already carry public symbol IDs.
+    symbols::remap_grammar_symbols(&mut grammar, index_to_symbol);
+    let names = symbols::decode_symbol_names(lang);
+    grammar.externals = externals::decode_external_tokens(lang, &names, index_to_symbol);
+    let metadata =
+        symbols::decode_symbols(lang, names, index_to_symbol, token_patterns, &mut grammar);
+    (grammar, metadata)
 }
 
 pub(super) fn decode_rules(lang: &TSLanguage) -> Vec<ParseRule> {

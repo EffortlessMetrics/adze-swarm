@@ -98,10 +98,12 @@ cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
 cargo check --locked -p adze --lib --no-default-features
 ```
 
-The first command runs rustdoc separately for each profile. It prints the item count
-for each match and continues after a difference or an extraction error.
-The command exits unsuccessfully if any profile fails. Review the listed
-profiles and the individual errors above the summary.
+The first command starts with the [facade classification](#classify-the-facade)
+of the checked-in files. It then runs rustdoc separately for each profile,
+prints the item count for each match and continues after a difference or
+an extraction error. The command exits unsuccessfully if the classification
+or any profile fails. Review the listed checks and the individual errors
+above the summary.
 
 The second command compiles the compatibility module used when the
 runtime has no backend features. Checking the library alone matters
@@ -167,10 +169,76 @@ Within each profile, all re-export lines stayed the same. The changes fall into 
   `RecursionLimit { depth, limit }` variant to the non-exhaustive
   `ParseErrorReason`.
 
+The four pure-Rust profiles later gained two root re-export lines each,
+`adze::ParsedNode` and `adze::ParsedNodeBuilder`. They give handwritten
+`Extract` implementations a [node path outside `pure_parser`](../API_STABILITY.md#feature-gated-re-exports).
+The two backend profiles stayed at 1,254 lines.
+
 These files cover the documented runtime API. The
 [package inventory](../API_SURFACE_0.10.0.md) has a separate source and
 scope. The [stability matrix](../API_STABILITY.md) and
 [support tiers](../SUPPORT_TIERS.md) still govern the corresponding claims.
+
+## Classify the facade
+
+[`policy/api-facade.toml`](../../../policy/api-facade.toml) gives every line
+of the six files a class, a desired 0.10.0 disposition and an owning issue.
+The check reads the checked-in files and needs no nightly compiler.
+
+```bash
+cargo xtask api-snapshot --classification
+cargo test --locked -p xtask --test api_facade
+```
+
+The command prints the line count of each class for each profile. It fails
+for a public path with no entry and for an entry that decides no line in
+any profile. An entry covers its path and everything below it unless a
+longer entry covers the item. The entry for the crate root covers root
+lines alone, so a new root module or re-export needs its own entry in the
+same change that adds it to a snapshot.
+
+Each file must declare the profile selected by its filename. The checker
+rejects duplicate profiles. A rule with a `profiles` list applies only to
+those profiles. Elsewhere, the closest matching parent applies. For example,
+the four pure-Rust profiles expose `adze::ParsedNode` and
+`adze::ParsedNodeBuilder`. In the two backend-only profiles those root
+aliases are absent. Their engine definitions inherit the macro-only
+`pure_parser` classification.
+
+Each profile listed in a rule must contain that exact path. The
+`reexport_target` entries check both links from a root alias through
+`pure_parser` to its definition. Removing or redirecting either link in
+one profile fails even if the other profiles are unchanged. Repeated
+item lines fail before counting or snapshot comparison. Different items
+such as a field and a method can still share a path.
+
+| `class` | Exposure today | Allowed `desired` |
+| --- | --- | --- |
+| `intended` | A published entry point that users are expected to name | `intended` |
+| `experimental` | Deliberately reachable experimentation | `intended`, `experimental`, `not-public` |
+| `compat` | Kept so existing source and C-shaped layouts keep working | `compat`, `not-public` |
+| `macro-only` | Public because generated code names it across the crate boundary | `macro-only` |
+| `accidental` | Reachable with no user contract and no expected caller | `intended`, `experimental`, `macro-only`, `not-public` |
+
+`desired` records a reviewed proposal for the [0.10.0 facade](https://github.com/EffortlessMetrics/adze-swarm/issues/871).
+An entry changes no visibility, promotes no support tier and makes no
+item Stable. The owning issue decides each move. Entries with a class
+other than `intended` carry a note with the reason.
+
+An intended item must not name a type outside the intended facade in
+its signature. A user who names the item would then have to name that
+type too. The check reads the crate-local definition paths in each
+intended line. It fails for a named type of another class unless a
+`[[signature_exception]]` entry covers the pair with an owning issue and
+a note. An exception that excuses nothing also fails. The current entries
+record existing cases, such as error reporting taking the GLR engine type. Types from other crates and re-export targets
+stay outside this check.
+
+The manifest separates `macro-only` from `accidental`. The
+[package inventory](../API_SURFACE_0.10.0.md#31-class-definitions-applied-identically-to-every-package)
+counted both as accidental, and it counted names once where these files
+count every member line. The two sets of counts are therefore not comparable.
+Hidden items stay outside the snapshots and outside this manifest.
 
 ## Historical `tree-sitter-standard` baseline
 

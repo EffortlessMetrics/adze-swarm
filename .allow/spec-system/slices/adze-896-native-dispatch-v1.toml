@@ -8,20 +8,20 @@ claim_boundary = "Observe actual LR, streaming and legacy entries per invocation
 non_goals = ["No change to GLR selection, cap, scanner semantics, LR-only compatibility, syntax recovery, support tiers or the legacy GlrError enum."]
 return_conditions = ["Rerun both feature profiles, the refusal discriminator and API checks after changing dispatch, capacity guards, failure projection or retained document extraction."]
 owned_seams = [
-    "glr-core/src/driver.rs",
-    "glr-core/tests/parser_driver_tests.rs",
     "runtime/src/__private/engine_observation.rs",
-    "runtime/tests/generated_engine_execution.rs",
     "runtime/tests/generated_streaming_depth.rs",
     "runtime/tests/reliability_streaming_glr.rs",
     "scripts/ci-product.sh",
 ]
 shared_seams = [
+    "runtime/tests/generated_engine_execution.rs",
     ".allow/spec-system/slices/adze-1071-generated-streaming-modes-v1.toml",
     ".allow/spec-system/slices/adze-871-runtime-examples-v1.toml",
     "docs/reference/parser-engine-ownership.md",
     "docs/status/API_STABILITY.md",
     "docs/status/api-snapshot/adze-native-glr.json",
+    "glr-core/src/driver.rs",
+    "glr-core/tests/parser_driver_tests.rs",
     "runtime/src/__private.rs",
     "runtime/src/document.rs",
     "runtime/src/glr_parser.rs",

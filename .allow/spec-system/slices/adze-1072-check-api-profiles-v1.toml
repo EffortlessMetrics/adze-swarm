@@ -7,8 +7,9 @@ change_class = "behavior_change"
 claim_boundary = "Compare each documented runtime feature profile against its own baseline with a single read-only invocation. Run the offline API tool controls in the contributor checks."
 non_goals = ["No change to runtime or extractor behavior, snapshot content, support tiers, compatibility guarantees or release authorization."]
 return_conditions = ["Recheck the profile set, argument conflicts, write protection, independent compiler selections and failure summary when the profile inventory or CLI changes."]
-owned_seams = ["xtask/src/api_snapshot.rs", "xtask/tests/api_snapshot.rs"]
+owned_seams = ["xtask/tests/api_snapshot.rs"]
 shared_seams = [
+    "xtask/src/api_snapshot.rs",
     "xtask/src/main.rs",
     "justfile",
     "CONTRIBUTING.md",

@@ -1,6 +1,6 @@
 #![cfg(all(feature = "pure-rust", feature = "glr", feature = "ts-compat"))]
 
-use adze::decoder::decode_parse_table;
+use adze::decoder::{decode_grammar, decode_grammar_with_patterns, decode_parse_table};
 use adze::pure_parser::{ExternalScanner, TSLanguage, TSLexState, TSParseAction, TSRule};
 use adze_glr_core::Action;
 use adze_glr_core::conflict_inspection::{cell_has_conflict, count_conflicts};
@@ -419,6 +419,173 @@ fn compressed_tslanguage_decode_preserves_multi_action_conflict_cell() {
 }
 
 #[test]
+fn metadata_flags_follow_public_symbols_in_both_decoders() {
+    // Auxiliary marks an immediate token, whereas a supertype is bit 4.
+    static FLAGS: [u8; 4] = [0, 0x0b, 0x04, 0x13];
+    let language = Box::leak(Box::new(TSLanguage {
+        symbol_metadata: FLAGS.as_ptr(),
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let standalone = decode_grammar(language);
+    let patterned = decode_grammar_with_patterns(language, &Default::default());
+    let table = decode_parse_table(language);
+    assert_eq!(table.extras, [SymbolId(8)]);
+    for grammar in [&standalone, &patterned, &table.grammar] {
+        assert_eq!(grammar.extras, [SymbolId(8)]);
+        assert_eq!(grammar.supertypes, [SymbolId(9)]);
+        assert!(grammar.lexical_metadata_for(SymbolId(5)).immediate);
+        assert!(!grammar.lexical_metadata_for(SymbolId(1)).immediate);
+        assert!(!grammar.tokens.contains_key(&SymbolId(9)));
+    }
+    assert!(!table.symbol_metadata[1].is_supertype);
+    assert!(table.symbol_metadata[2].is_extra);
+    assert!(table.symbol_metadata[3].is_supertype);
+}
+
+#[test]
+fn legacy_external_declarations_use_the_validated_column_map() {
+    // A duplicate makes the compatibility decoder keep dense IDs. An
+    // external declaration must not independently consume the rejected map.
+    static DUPLICATE: [u16; 4] = [0, 7, 8, 7];
+    let language = Box::leak(Box::new(TSLanguage {
+        public_symbol_map: DUPLICATE.as_ptr(),
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let standalone = decode_grammar(language);
+    let table = decode_parse_table(language);
+    assert_eq!(table.index_to_symbol[2], SymbolId(2));
+    for grammar in [&standalone, &table.grammar] {
+        assert_eq!(grammar.externals[0].name, "indent");
+        assert_eq!(grammar.externals[0].symbol_id, table.index_to_symbol[2]);
+    }
+}
+
+unsafe extern "C" fn scan_external_one(
+    _: *mut std::ffi::c_void,
+    lexer: *mut std::ffi::c_void,
+    valid: *const bool,
+) -> bool {
+    // SAFETY: the scanner adapter provides one live TsLexer and the
+    // reserved slot plus one valid-symbol entry for this language.
+    unsafe {
+        if !*valid.add(1) {
+            return false;
+        }
+        (*lexer.cast::<adze::lex::TsLexer>()).result_symbol = 1;
+    }
+    true
+}
+
+#[test]
+fn callback_scanner_without_map_uses_identity_columns() {
+    let language = Box::leak(Box::new(TSLanguage {
+        token_count: 1,
+        external_token_count: 1,
+        external_scanner: ExternalScanner {
+            symbol_map: ptr::null(),
+            scan: Some(scan_external_one),
+            ..LANGUAGE.external_scanner
+        },
+        ..LANGUAGE
+    }));
+    let table = decode_parse_table(language);
+    let standalone = decode_grammar(language);
+    let patterned = decode_grammar_with_patterns(language, &Default::default());
+    for grammar in [&standalone, &patterned, &table.grammar] {
+        assert_eq!(grammar.externals.len(), 1);
+        assert_eq!(grammar.externals[0].name, "num");
+        assert_eq!(grammar.externals[0].symbol_id, SymbolId(5));
+        grammar.validate().unwrap();
+    }
+
+    let regular = Box::leak(Box::new(TSLanguage {
+        external_scanner: language.external_scanner,
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let table = decode_parse_table(regular);
+    let standalone = decode_grammar(regular);
+    for grammar in [&standalone, &table.grammar] {
+        assert!(grammar.externals.is_empty());
+        assert!(grammar.tokens.contains_key(&SymbolId(5)));
+    }
+}
+
+#[test]
+fn scanner_declarations_preserve_mask_slots_or_reject_the_whole_map() {
+    static MASKS: [bool; 4] = [false, true, true, false];
+    static PACKED: [u16; 2] = [2, 1];
+    static PADDED: [u16; 3] = [0, 2, 1];
+    static EOF: [u16; 2] = [0, 1];
+    static ORDINARY: [u16; 3] = [0, 1, 2];
+    static NONTERMINAL: [u16; 2] = [3, 2];
+    static INVALID: [u16; 3] = [0, u16::MAX, 2];
+    for (tokens, callback, map, expected) in [
+        (1, false, PACKED.as_ptr(), vec![SymbolId(8), SymbolId(5)]),
+        (1, true, PADDED.as_ptr(), vec![SymbolId(8), SymbolId(5)]),
+        (1, true, ptr::null(), vec![SymbolId(5), SymbolId(8)]),
+        (2, true, ptr::null(), vec![]),
+        (2, true, ORDINARY.as_ptr(), vec![]),
+        (1, false, EOF.as_ptr(), vec![]),
+        (1, false, NONTERMINAL.as_ptr(), vec![]),
+        (1, true, INVALID.as_ptr(), vec![]),
+    ] {
+        let language = Box::leak(Box::new(TSLanguage {
+            token_count: tokens,
+            external_token_count: 2,
+            external_scanner: ExternalScanner {
+                symbol_map: map,
+                states: MASKS.as_ptr().cast(),
+                scan: if callback {
+                    Some(scan_external_one)
+                } else {
+                    None
+                },
+                ..LANGUAGE_WITH_EXTERNAL.external_scanner
+            },
+            ..LANGUAGE_WITH_EXTERNAL
+        }));
+        let table = decode_parse_table(language);
+        let standalone = decode_grammar(language);
+        let patterned = decode_grammar_with_patterns(language, &Default::default());
+        assert_eq!(
+            table.external_scanner_states,
+            [vec![false, true], vec![true, false]]
+        );
+        for grammar in [&standalone, &patterned, &table.grammar] {
+            let actual: Vec<_> = grammar
+                .externals
+                .iter()
+                .map(|token| token.symbol_id)
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "token_count={tokens}, callback={callback}"
+            );
+        }
+    }
+}
+
+#[test]
+fn callback_scanner_declarations_skip_the_reserved_slot() {
+    static CALLBACK_MAP: [u16; 2] = [0, 2];
+    let language = Box::leak(Box::new(TSLanguage {
+        external_scanner: ExternalScanner {
+            symbol_map: CALLBACK_MAP.as_ptr(),
+            scan: Some(scan_external_one),
+            ..LANGUAGE_WITH_EXTERNAL.external_scanner
+        },
+        ..LANGUAGE_WITH_EXTERNAL
+    }));
+    let table = decode_parse_table(language);
+    let standalone = decode_grammar(language);
+    for grammar in [&standalone, &table.grammar] {
+        assert_eq!(grammar.externals.len(), 1);
+        assert_eq!(grammar.externals[0].name, "indent");
+        assert_eq!(grammar.externals[0].symbol_id, SymbolId(8));
+    }
+}
+
+#[test]
 fn compressed_tslanguage_decode_preserves_public_symbol_map() {
     let decoded = decode_parse_table(&LANGUAGE);
 
@@ -481,6 +648,14 @@ fn compressed_tslanguage_decode_preserves_external_token_metadata() {
 #[test]
 fn combined_tslanguage_decode_preserves_metadata_fields_aliases_externals_and_lex_modes() {
     let decoded = decode_parse_table(&LANGUAGE_COMBINED_ABI);
+    let standalone = decode_grammar(&LANGUAGE_COMBINED_ABI);
+    for grammar in [&standalone, &decoded.grammar] {
+        assert_eq!(
+            grammar.rule_by_id(RuleId(0)).unwrap().rhs,
+            [adze_ir::Symbol::External(SymbolId(8))]
+        );
+        grammar.validate().expect("every alias target resolves");
+    }
 
     assert_eq!(decoded.symbol_count, 4);
     assert_eq!(decoded.token_count, 2);
@@ -828,6 +1003,11 @@ fn test_shared_production_alias_reads_stay_within_advertised_row() {
         .rule_by_id(RuleId(0))
         .expect("long syntax alternative");
     assert_eq!(long.rhs.len(), 5);
+    assert_eq!(
+        long.rhs[0],
+        adze_ir::Symbol::NonTerminal(SymbolId(0)),
+        "a zero alias cell does not target EOF"
+    );
     for symbol in &long.rhs[1..] {
         assert_eq!(
             *symbol,

@@ -184,6 +184,19 @@ Production prefixes come from published packages marked `production_use` in
 `policy/package-boundary.toml`. The production file count uses paths. It
 excludes `tests/`, `benches/`, `examples/`, `tests.rs`, `*_test.rs` and
 `*_tests.rs`. Files outside the published prefixes stay `out_of_scope`.
+A package nested below a production package, such as `runtime/fuzz`, has its
+own `Cargo.toml`. Its files stay `out_of_scope` unless the ledger marks that
+nested path as a published production package too.
+
+The checker reads the arguments of function-like macros as ordinary Rust
+where they parse that way. It first tries a comma-separated expression list
+(`format!`, `assert_eq!`, `write!`), then statements (`vec![value; len]`,
+`thread_local!`), and otherwise keeps each top-level `,` or `;` segment that
+is an expression (`matches!(value, Pattern if guard)`). A call such as
+`println!("{}", items[0])` therefore counts in the enclosing function. The
+checker skips `quote!`, `quote_spanned!`, `parse_quote!`,
+`parse_quote_spanned!`, `stringify!` and `macro_rules!` bodies, because
+those tokens are not evaluated at the call site.
 
 Within a production file, the checker marks findings as `test_only` when
 `#![cfg(test)]` gates the file or an enclosing item requires `test`. This
@@ -217,6 +230,46 @@ types or prove that replacing any particular call with `?` would compile.
 The mode is chosen via `--mode` on the command line. `just policy-no-panic`
 defaults to `blocking-ceiling`.
 
+## Linking an executed panic to the ledgers
+
+The scan is static. When a replay, fuzz or test run does panic, pass its log
+to the classifier.
+
+```bash
+cargo run -q -p xtask -- no-panic-classify-log "$work/campaign/replay.log"
+```
+
+It reads each `panicked at path:line:column` report, scans that source file
+and writes `target/policy/no-panic-sites.json`. Use a separate input file.
+The classifier clears the previous output before reading a new log.
+Each distinct location has its count, scope, matching findings and one
+ledger state. Site columns use the compiler's one-based display positions.
+The nested findings keep the scanner's one-based character positions.
+Tabs, combining marks and wide characters can make those numbers differ.
+The classifier matches at the reported position and uses the same package
+and conditional compilation boundaries as the scanner. For example, a
+receipt for an adjacent `unwrap` cannot cover a failed assertion.
+
+| State | Meaning |
+| --- | --- |
+| `receipted` | A reviewed exception in the allowlist covers this call. |
+| `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
+| `advisory` | A finding in test-only or development-only code. |
+| `unscanned_family` | No finding at that position, as can happen with `assert!` or overflow. |
+| `external` | A Rust standard-library source path or a package in the Cargo registry or Git checkout layout under `.cargo` or the current `CARGO_HOME`. Read the backtrace for the caller. |
+| `unresolved_source` | A missing or invalid location, a parent traversal, a symlink or an absolute path from another checkout. |
+
+The command fails when any location is in published production code. A
+receipt or a ceiling row records known debt and does not excuse a panic that
+executed. Repair the call and keep the input as a regression test
+(#879). The command also fails on `unresolved_source`, because a log from
+another revision or another checkout root cannot be classified. Run the
+classifier in the checkout that produced the log. An incomplete panic header
+also fails and increments `malformed_reports`, even alongside valid locations.
+The total `panic_reports` includes those malformed reports. A log without panic reports exits 0
+and says so. That is no evidence that the run completed or was clean, so
+check the runner's own result first.
+
 ## Coverage limits
 
 The gate proves the scanned classes did not regress against the audited
@@ -237,8 +290,13 @@ ceiling. It does not prove panic-freedom. Known limits:
   alone does not change scope. This can overcount test code.
 - **Source boundaries.** The checker scans each file independently. It does
   not follow out-of-line module declarations or `include!` calls, expand
-  macros, follow symlinks, or inspect generated code under `target/`. Each
+  macros, follow symlinks, or inspect generated code under `target/`. Macro
+  arguments are read only where they parse as Rust expressions or
+  statements. Arguments in a macro's own grammar, the code a macro expands
+  to and quoted tokens for generated code are not scanned. Each
   source file takes its own path and gates. A `build.rs` under a production
   prefix counts as production by default.
 - **Static only.** Passing this gate is not runtime evidence. Scoped executed
   evidence is tracked separately (#879/#1071).
+  [The classifier](#linking-an-executed-panic-to-the-ledgers) connects a
+  panic from such a run to this ledger.

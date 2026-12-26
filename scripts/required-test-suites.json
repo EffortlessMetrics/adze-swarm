@@ -1,14 +1,48 @@
 {
+  "generated-engines": [
+    "test_conflicted_stack_limit_cannot_trigger_an_lr_retry",
+    "test_failure_reuse_and_conversion_do_not_retry",
+    "test_inverted_hint_cannot_override_decoded_table",
+    "test_nested_shift_reduce_and_reduce_reduce_entry_points",
+    "test_rejected_identity_cannot_start_a_parser_or_extract",
+    "test_resolved_arithmetic_and_list_are_lr",
+    "test_scoped_observation_detects_every_attempt_and_isolates_threads"
+  ],
+  "generated-lr-only": [
+    "test_lr_only_conflicted_tail_preserves_conversion_span"
+  ],
+  "generated-glr-only": [
+    "test_conflicted_missing_mode_table_rejects_before_execution",
+    "test_external_masks_cannot_authorize_guessed_generated_modes",
+    "test_synthetic_missing_lexer_is_confined_to_legacy_route"
+  ],
+  "streaming-depth": [
+    "test_deep_syntax_failure_precedes_typed_extraction",
+    "test_generated_streaming_typed_boundary",
+    "test_streaming_refusal_never_runs_a_successful_lr_converter"
+  ],
+  "streaming-failures": [
+    "native_failure_facts_1030_fixture_routes_through_streaming_driver",
+    "native_failure_facts_1030_single_extraction_with_identical_facts",
+    "native_failure_facts_1030_syntax_failure_keeps_native_authority",
+    "streaming_document_json_blocks_open_extraction_before_conversion",
+    "streaming_inconsistent_rule_is_not_an_input_diagnostic",
+    "streaming_invalid_lexer_success_is_not_a_source_token",
+    "streaming_nested_recovery_keeps_each_related_missing_node"
+  ],
   "doctor-cli": [
     "doctor_does_not_borrow_an_unrelated_workspace_lock_or_a_shadow_member_lock",
     "doctor_rejects_comment_only_malformed_stale_and_incompatible_locks",
     "doctor_requires_the_declared_default_profile_and_runtime_forwarding",
     "native::cancelled_doctor_stops_the_probe_before_relaying_the_signal",
+    "native::inherited_toolchain_override_is_never_reported_as_the_project_selection",
     "native::missing_executable_cannot_pass",
     "native::present_but_unexecutable_tool_fails_closed",
+    "native::project_blocker_and_inherited_selection_are_both_reported",
     "native::target_build_override_and_project_minimum_cannot_be_ignored",
     "native::target_controls_both_version_probes_and_old_or_malformed_tools_never_pass",
     "native::version_probe_bounds_both_a_live_child_and_descendant_held_pipes",
+    "test_doctor_blocked_project_row_names_which_selection_failed",
     "test_doctor_healthy_project_passes_and_preserves_files",
     "test_doctor_help_lists_command",
     "test_doctor_malformed_manifest_requires_manual_repair",
@@ -19,6 +53,7 @@
   ],
   "windows-doctor-extra": [
     "native::windows_group_break_reaches_a_live_probe_that_swallows_it",
+    "runner_windows::version_probe_deadline_preserves_secondary_supervision_failure",
     "runner_windows_handles::status_wire::tests::test_missing_partial_and_contradictory_terminals_cannot_supply_natural_status",
     "runner_windows_handles::status_wire::tests::test_natural_exit_one_has_distinct_wire_evidence_from_spawn_failure",
     "runner_windows_handles::status_wire::tests::test_terminal_keeps_all_natural_status_bits_and_supported_error_kinds"

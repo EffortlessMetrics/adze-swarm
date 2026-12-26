@@ -1,6 +1,6 @@
 # Known red
 
-**Last updated:** 2026-12-20
+**Last updated:** 2026-12-25
 **Update scope:** Contributor checks and product test selection. The
 existing exclusions and historical results keep their original scope.
 
@@ -11,6 +11,14 @@ This file tracks intentional exclusions from the supported lane:
 - Required `adze-swarm` PR gates: `Rust Small Result` and `Product Proof Result` in GitHub checks
 - Supported local/product proof: `just ci-supported`
 - Lane classification: [CI_LANES.md](../../.github/CI_LANES.md)
+
+`just ci-supported` also runs
+[`scripts/check-generated-views.sh`](../../scripts/check-generated-views.sh).
+It requires separate named passes for the generated LR-only and GLR-enabled
+entry points, streaming depth, and native failure projections including JSON
+(#896, #898, #1030). These opt-in executables can select zero tests in the
+default workspace run. The 2,048-case generated mutation replay remains a
+separate command under #1071.
 
 Rule: if something is excluded from the supported lane, it must be listed here with:
 - what is excluded
@@ -135,7 +143,8 @@ on a broken selection. The other rows would still need their own evidence.
 ### Not in the supported lane (workflows)
 These may run as optional signal (nightly/manual/canary), but are not required for merge:
 
-- fuzzing lanes (8 targets in `runtime/fuzz/fuzz_targets/`; only `fuzz_lexer_simple`, `fuzz_glr_parser`, and `fuzz_incremental_edits` run, in the `ci.yml` `Fuzz Testing` job on schedule or `workflow_dispatch` with `run_full_ci`; the other 5 targets have no CI job)
+- legacy fuzzing lanes (8 targets in `runtime/fuzz/fuzz_targets/`; only `fuzz_lexer_simple`, `fuzz_glr_parser`, and `fuzz_incremental_edits` run, in the `ci.yml` `Fuzz Testing` job on schedule or `workflow_dispatch` with `run_full_ci`; the other 5 targets have no CI job). All eight construct their grammar or subtrees by hand (`GLRLexer`, `GLRParser`, the subtree bridge or `adze-ir` directly) and none drives a generated parser, so none is generated-route evidence ([#1071](https://github.com/EffortlessMetrics/adze-swarm/issues/1071)). The five without a job are recorded as legacy and are deliberately not scheduled.
+- generated replay (`generated-replay.yml`, schedule or `workflow_dispatch` only): the five #1071 suites plus one seeded mutation campaign of at most 2048 cases, with the seed and logs retained as an artifact. A run without a finding is evidence for those bounded cases, not proof of absence.
 - wide platform matrices (`ci.yml` schedule/`workflow_dispatch` only)
 - workflow_dispatch-only CI lanes and manual opt-ins (e.g. feature-matrix examples/burn-in paths)
 - performance regression canaries (`criterion-smoke.yml` weekly/dispatch and label-gated `pure-rust-ci.yml` jobs)
@@ -261,6 +270,7 @@ Notes:
 |---|---|---|
 | `runtime2/`, `cli/`, `lsp-generator/`, `playground/`, `wasm-demo/`, `golden-tests/`, `benchmarks/`, `grammars/*`, `crates/*` | Still real | All directories exist; none is in the 7-crate `scripts/ci-supported.sh` list. Several appear only as bounded product canaries below. |
 | Fuzzing | Real, count corrected | 8 targets (above); `ci.yml` triggers are only `schedule` + `workflow_dispatch`. |
+| Generated replay | Added 2026-12-25 | `generated-replay.yml` has only `schedule` + `workflow_dispatch` triggers; advisory, not a merge gate. No hosted run is recorded here yet. |
 | Wide matrices / dispatch-only / perf canaries | Still real | `ci.yml`, `criterion-smoke.yml`, `pure-rust-ci.yml` triggers/jobs as corrected above. |
 | Deployment (mdBook/pages) | Stale — removed | No workflow in `.github/workflows/` (19 files) references mdBook, Pages, or deployment. |
 | Other `ci.yml` jobs optional | Still real | `.github/settings.yml` requires only `Rust Small Result` and `Product Proof Result`. |

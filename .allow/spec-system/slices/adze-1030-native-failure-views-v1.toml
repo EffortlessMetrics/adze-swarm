@@ -1,0 +1,58 @@
+schema_version = "2.0"
+id = "adze.slice.1030.native-failure-views.v1"
+generation = 1
+source_issue = "issue:1030"
+design_reference = "ADZE-SPEC-0003#parse-document-diagnostics"
+change_class = "behavior_change"
+claim_boundary = "Generated streaming parsing keeps native token facts through typed and document errors. Runtime faults refuse both views at a bounded checkpoint. Exercise the generated profiles by name."
+non_goals = ["No recovery policy, driver error variants, scanner support, dispatch changes or general parity claim."]
+return_conditions = ["Rerun both feature profiles and the negative selection controls when changing generated failure projection, driver checkpoints or required tests."]
+owned_seams = [
+    "scripts/check-generated-views.sh",
+    "scripts/test_generated_views.py",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml",
+    ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/status/API_STABILITY.md",
+    "docs/status/KNOWN_RED.md",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "glr-core/src/driver.rs",
+    "glr-core/tests/parser_driver_tests.rs",
+    "justfile",
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+    "runtime/src/glr_streaming_internal_lexer.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/lib.rs",
+    "runtime/tests/generated_engine_execution.rs",
+    "runtime/tests/native_failure_facts_1030.rs",
+    "scripts/required-test-suites.json",
+    "scripts/run-required-test.py",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+    "tool/tests/native_start_identity.rs",
+]
+forbidden_seams = ["grammars", "macro", "tablegen", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

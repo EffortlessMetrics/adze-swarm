@@ -26,10 +26,20 @@ The parent rule keeps its production slot. At the complex symbol's position,
 `Optional`, `Repeat`, `RepeatOne`, and `Choice` become references to helper
 nonterminals. `Sequence` flattens inline without allocating a helper.
 
+Source rules keep their order in `Grammar::rules` and their dense `RuleId`s.
+Helper rules are appended after them. A grammar with no declared start,
+whose start is its first rule, therefore keeps that start. A `Choice` with
+no alternatives has no helper rule to stand for it, so `try_normalize`
+returns `GrammarError::EmptyChoice` and leaves the grammar unchanged. The
+[source identity tests](../../ir/tests/normalize_source_identity_979.rs)
+check both
+([#979](https://github.com/EffortlessMetrics/adze-swarm/issues/979)).
+
 ### Helper symbol IDs
 
 The allocator reserves `SymbolId(0)` for EOF and skips IDs occupied by
-rules, nested RHS symbols, tokens, externals, and grammar metadata. Its
+rules, nested RHS symbols, tokens, externals, grammar metadata, and retained
+optional and repeat provenance. Its
 search starts at the highest occupied ID plus 1000 and walks upward. When
 that range is exhausted or starts beyond `u16::MAX`, it takes the lowest
 free nonzero ID. A helper can therefore have a low ID. The

@@ -239,6 +239,11 @@ fn main() -> Result<()> {
         && let Some(event) = error
             .downcast_ref::<runner_windows::CaptureError>()
             .and_then(runner_windows::CaptureError::cancellation)
+            .or_else(|| {
+                error
+                    .downcast_ref::<runner_windows::Cancellation>()
+                    .copied()
+            })
     {
         // run_cli has released the temporary runner after bounded job cleanup.
         // Exit this process only; do not broadcast a console event to the shell.

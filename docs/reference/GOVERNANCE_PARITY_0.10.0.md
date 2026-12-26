@@ -18,6 +18,7 @@ for the commit under review. On the December 24 source containing the
 link pairs. Excluding 39 goal records leaves 89 current artifacts. The
 pinned tool reads 227 named links across 225 pairs and 22 support rows.
 There are 492 native-only pairs and no pinned-only pairs on this input.
+The [#920 cutover](#920-cutover-record) removed 73 of those native pairs.
 The machine report enumerates those differences. Counts can change.
 
 The one-link-per-kind projection retains the first eligible link. Additional
@@ -25,7 +26,7 @@ links, original lifecycle terms, milestones and `source_of_truth_for` stay
 with the native ledger. The ledger checker also enforces native file and
 header rules. The requirement graph adds generation, evidence-state and
 seam validation. Its worklist can include unimplemented requirements on a
-clean scan. The active-goal check has no equivalent in the new graph.
+clean scan. The retired active-goal check has no equivalent in the new graph.
 
 For a future change to blocking enforcement under #919, require all of the
 following before moving each structural check.
@@ -43,18 +44,101 @@ following before moving each structural check.
   reference, claim-transition and ownership checks with passing controls.
 - Retain each uncovered native rule or move it explicitly to another
   tested checker. Verify the hosted upload before retiring any owner.
-  #920 removes the active-goal check and its live manifest together without
+  #920 removed the active-goal check and its live manifest together without
   imposing a single-issue rule on the new graph.
 
 The advisory comparison has no authority to retire an existing check.
+
+## #920 cutover record
+
+Sections 2, 7, 8 and 9 below describe the December 14 source, where the
+active-goal file and its checker still existed. This section records
+their removal. `check-doc-artifacts` and the registry freshness control
+are unchanged and stay enforced under the criteria above.
+
+The cutover followed two clean comparisons with the same pin. They agree
+on the artifact, link, support-row and requirement counts. The [hosted run](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/51606619656/job/159508677736)
+observed protected main at `f1cdf2df`. An independent local run observed
+`4f956360` (tree `14e1ba50`). Both exited 0 for the native and pinned
+commands with 0 findings. The hosted run read 47 slices and the later
+local run read 53. Neither comparison covers the removed check, which had no
+counterpart by design.
+
+| Point | Change |
+| --- | --- |
+| E1 live file | `.adze/goals/active.toml` is deleted. Its final content is kept as `.adze/goals/adze-0.10-core-product-completion.toml` with a historical header and `superseded` status. |
+| E2 checker | The `check-active-goal` command, module and tests are removed. |
+| E3 and E4 job and lane | The step, its receipt and summary are removed from `Source of Truth`. The lane entry names the remaining checks. |
+| E5 and E6 registries | Both keep all 128 records, including 39 historical goals. The 73 link targets to the deleted file are removed and one goal status changed. No other field changed. |
+| E9 bootstrap guard | `check-spec-system` rejects `active.toml` under `.adze/goals` and `.allow/goals`. It now runs as a blocking step in `Source of Truth` with its own receipt. |
+| E12 and E13 prose | Agent, contributor, proposal, ADR, plan and release-bundle guidance selects work by issue, requirement and slice. Completed plans and closeouts keep their original text as history. |
+
+Local receipts for the cutover commit `875715e9` (tree `1f415730`), Rust
+1.95.0, Linux:
+
+| Command | Result |
+| --- | --- |
+| `cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking` | exit 0; 128 artifacts; 0 warnings |
+| `cargo run -q --locked -p xtask -- check-spec-system --mode blocking` | exit 0; 128 artifacts in parity view; 0 errors |
+| `cargo test -q --locked -p xtask --bin xtask spec_system` | exit 0; 9 passed, including the live-file rejection in both layouts |
+| `cargo test -q --locked -p xtask --test ci_plan_git` | exit 0; 11 passed |
+| `python3 -B scripts/test_spec_system_ledger.py`, `test_spec_graph.py`, `test_review_spec_system.py` | exit 0; 11, 15 and 8 tests |
+| `python3 -B scripts/review_spec_system.py` | exit 0; `observed`; 89 current artifacts, 22 support rows, 0 findings, 26 requirements, 54 slices, 26 work items |
+
+The comparison on that commit reported 644 native link pairs, 419 of them
+native only, and no pinned-only pair. The full `cargo test -p xtask` run
+was stopped inside the package-wide execution tests after 12 of its test
+binaries passed with 451 tests. Those tests do not read the goal files.
+A hosted `Source of Truth` run on the landed commit is still outstanding.
+
+A draft slice that claimed four files already owned by the #919 slice
+produced four `seam_overlap` findings and a nonzero exit. Declaring the
+joint files shared in both slices cleared them. The #919 and #920 slices
+now validate together with the 52 others.
+
+## Rule rehearsal record
+
+The criteria above ask for one rehearsed invalid input per promoted rule.
+[The rehearsal](SPEC_SYSTEM.md#rehearse-the-candidate-blocking-rules)
+exercises 13 cases across the ten proposed rules in #919. An earlier local
+run on source tree `7b96b769` with pin `0d7c1778` observed eight pinned
+process failures. It inferred the five graph statuses from findings and
+could accept a replay without a report. Use a fresh receipt from the
+corrected collector for process and replay evidence.
+
+| Rule | Check | Finding |
+| --- | --- | --- |
+| Invalid profile syntax | pinned | `profile_config_parse_failure` |
+| Invalid ledger syntax | pinned | `doc_artifact_ledger_parse_failure` |
+| Duplicate artifact ID | pinned | `duplicate_id` |
+| Registered path missing | pinned | `artifact_file_missing` |
+| Invalid kind, invalid status | pinned | `invalid_artifact_kind_or_status` |
+| Unknown linked ID | pinned | `unknown_link_target` |
+| File missing its declared ID | pinned | `artifact_id_not_in_file` |
+| Invalid requirement schema | graph | `invalid_requirement_block` |
+| Invalid slice schema | graph | `invalid_slice` |
+| Unknown requirement reference | graph | `unknown_requirement` |
+| Unsupported claim transition | graph | `support_promotion_without_closure` |
+| Conflicting owned seams | graph | `seam_overlap` |
+
+These limits apply before any promotion. The pinned tool enforces only
+through the profile mode. An explicit `--mode audit`, which the wrapper
+passes, forces a report-only run, so promotion needs a profile and wrapper
+change. That mode covers every blocking-eligible finding together, so the
+pinned rules cannot be promoted one at a time. With an unreadable profile
+the tool reports the default mode and still exits nonzero. The pinned
+cases edit the derived view directly. In the real flow the registry
+freshness control rejects such an edit first, which is one reason to keep
+that control. A hosted rehearsal on main is still outstanding.
 
 ## Claim boundary
 
 This document records structural facts, file/line evidence and local command
 receipts for the current-v2 governance migration. It does not execute product
-proof, promote a support tier, authorize a release, change a workflow, relax
-branch protection, or retire a checker. It does not make #920 eligible; it
-records why #920 is still blocked and what each retirement action depends on.
+proof, promote a support tier, authorize a release or relax branch
+protection. The numbered sections record why #920 was blocked on December 14
+and what each retirement action depended on. The cutover record above
+describes the later change.
 
 ## 1. Pinned tooling identity (#916)
 

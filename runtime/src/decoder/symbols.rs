@@ -1,4 +1,6 @@
-use adze_ir::{SymbolId, Token, TokenPattern};
+use adze_glr_core::SymbolMetadata;
+use adze_ir::{Grammar, SymbolId, Token, TokenPattern};
+use adze_tablegen::abi::symbol_metadata as flags;
 use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
@@ -42,63 +44,67 @@ pub(super) fn decode_symbol_names(lang: &TSLanguage) -> Vec<String> {
     symbol_names
 }
 
-pub(super) fn decode_tokens(
+/// Read native symbol facts once for standalone grammar and table consumers.
+/// Flags describe visibility and token behavior. Column ranges, including
+/// the external range, determine whether a symbol can be shifted.
+pub(super) fn decode_symbols(
     lang: &TSLanguage,
-    symbol_names: &[String],
-    token_patterns: &HashMap<String, TokenPattern>,
-) -> IndexMap<SymbolId, Token> {
-    if !lang.symbol_metadata.is_null() {
-        return decode_tokens_from_metadata(lang, symbol_names, token_patterns);
-    }
-
-    decode_tokens_from_names(lang, symbol_names, token_patterns)
-}
-
-fn decode_tokens_from_metadata(
-    lang: &TSLanguage,
-    symbol_names: &[String],
-    token_patterns: &HashMap<String, TokenPattern>,
-) -> IndexMap<SymbolId, Token> {
-    let mut tokens = IndexMap::new();
-    let symbol_count = lang.symbol_count as usize;
-    if symbol_count == 0 {
-        return tokens;
-    }
-
-    // SAFETY: `lang.symbol_metadata` is non-null (caller branch) and the
-    // TSLanguage contract guarantees the array has `symbol_count` elements.
-    let symbol_metadata_slice =
-        unsafe { std::slice::from_raw_parts(lang.symbol_metadata, symbol_count) };
-
-    for (i, &metadata) in symbol_metadata_slice.iter().enumerate() {
-        if let Some(name) = symbol_names.get(i)
-            && is_terminal(metadata, name)
-        {
-            insert_token(&mut tokens, SymbolId(i as u16), name, token_patterns);
+    names: Vec<String>,
+    public: &[SymbolId],
+    patterns: &HashMap<String, TokenPattern>,
+    grammar: &mut Grammar,
+) -> Vec<SymbolMetadata> {
+    let metadata = if lang.symbol_metadata.is_null() {
+        None
+    } else {
+        // SAFETY: the native ABI provides one byte for each declared symbol.
+        Some(unsafe {
+            std::slice::from_raw_parts(lang.symbol_metadata, lang.symbol_count as usize)
+        })
+    };
+    let terminal_count = super::parse_table::terminal_column_count(lang);
+    let mut symbols = Vec::with_capacity(public.len());
+    for (column, (name, &id)) in names.into_iter().zip(public).enumerate() {
+        let bits = metadata
+            .and_then(|bytes| bytes.get(column))
+            .copied()
+            .unwrap_or(0);
+        let is_terminal = column < terminal_count;
+        let is_extra = bits & flags::HIDDEN != 0;
+        let is_supertype = bits & flags::SUPERTYPE != 0;
+        if is_extra {
+            grammar.extras.push(id);
         }
-    }
-
-    tokens
-}
-
-fn decode_tokens_from_names(
-    lang: &TSLanguage,
-    symbol_names: &[String],
-    token_patterns: &HashMap<String, TokenPattern>,
-) -> IndexMap<SymbolId, Token> {
-    let mut tokens = IndexMap::new();
-
-    for i in 0..lang.symbol_count as usize {
-        let Some(name) = symbol_names.get(i) else {
-            continue;
+        if is_supertype {
+            grammar.supertypes.push(id);
+        }
+        // ABI token_count includes EOF but excludes external scanner
+        // tokens. A visible rule is not a token. Retain the name heuristic
+        // only for legacy languages with no column counts or metadata.
+        let is_token = if terminal_count == 0 && metadata.is_none() {
+            is_likely_terminal_by_name(&name)
+        } else {
+            column < lang.token_count as usize && column != usize::from(lang.eof_symbol)
         };
-
-        if is_likely_terminal_by_name(name) {
-            insert_token(&mut tokens, SymbolId(i as u16), name, token_patterns);
+        if is_token {
+            insert_token(&mut grammar.tokens, id, &name, patterns);
+            if bits & flags::AUXILIARY != 0 {
+                grammar.mark_token_immediate(id);
+            }
         }
+        symbols.push(SymbolMetadata {
+            name,
+            is_visible: bits & flags::VISIBLE != 0,
+            is_named: bits & flags::NAMED != 0,
+            is_supertype,
+            is_terminal,
+            is_extra,
+            is_fragile: false,
+            symbol_id: id,
+        });
     }
-
-    tokens
+    grammar.extras.sort_unstable();
+    symbols
 }
 
 fn insert_token(
@@ -120,22 +126,6 @@ fn insert_token(
             fragile: false,
         },
     );
-}
-
-/// Determine if a symbol is a terminal based on metadata and name.
-fn is_terminal(metadata: u8, name: &str) -> bool {
-    if (metadata & 0x04) != 0 {
-        return true;
-    }
-
-    if (metadata & 0x01) != 0 {
-        if name.starts_with('_') && name[1..].chars().all(|c| c.is_ascii_digit()) {
-            return false;
-        }
-        return true;
-    }
-
-    is_special_terminal_name(name)
 }
 
 /// Heuristic to determine if a symbol is likely a terminal when metadata is unavailable.

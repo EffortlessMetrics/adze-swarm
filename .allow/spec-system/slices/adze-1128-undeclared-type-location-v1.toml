@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.1128.undeclared-type-location.v1"
+generation = 1
+source_issue = "issue:1128"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Refuse a grammar field whose type is not a struct or enum declared in the grammar module during expansion. Report the authored file, line and column of the type with the grammar, owning struct or variant and field. Keep the previous parser."
+non_goals = ["No change to accepted grammars, generated symbols, importer validation of grammar.js input, Cargo build-script termination, runtime diagnostics or support tiers."]
+return_conditions = ["Rerun the starter, configuration sample and installed-starter break controls when changing grammar expansion, declaration lookup or source attribution."]
+owned_seams = [
+    "grammars/test-vec-wrapper/tests/text_capture.rs",
+    "tool/tests/undeclared_type_location.rs",
+    "samples/config-dsl/tests/support/edit_debug_contract.rs",
+]
+shared_seams = [
+    "Cargo.lock",
+    "tool/Cargo.toml",
+    "example/Cargo.lock",
+    "examples/cookbook/Cargo.lock",
+    "repro-issue-74/Cargo.lock",
+    "samples/config-dsl/Cargo.lock",
+    "test-example/Cargo.lock",
+    "tool/tests/fixtures/build_invalidation/Cargo.lock",
+    "tool/src/expansion.rs",
+    "scripts/check-installed-starter.py",
+    "scripts/test_installed_starter.py",
+    "cli/tests/cli_test.rs",
+]
+forbidden_seams = ["tool/src/grammar_js", "runtime/src", "macro/src", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

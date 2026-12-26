@@ -166,8 +166,8 @@ pub struct Driver<'t> {
     /// LR tables used by the driver
     #[allow(dead_code)]
     tables: &'t ParseTable,
-    /// End of the last token-stream token, for EOF failure positions
-    /// when the forest carries no source text.
+    /// Last committed input boundary. Also used for token-stream EOF
+    /// failure positions when the forest carries no source text.
     last_token_end: usize,
     // Kept per invocation so the public GlrError::Parse(String) contract
     // can remain intact without making downstream adapters parse prose.
@@ -245,13 +245,16 @@ impl ReductionPath {
 struct GlrState {
     stacks: Vec<ParseStack>,
     forest: ParseForest,
+    // Indexed by forest node ID. Terminals (including skipped chunks)
+    // occupy no entry until the next reduction fills the gap.
+    reductions: Vec<Option<RuleId>>,
     tried_insertions: bool,
 }
 
 impl GlrState {
     /// Insertion explores several candidates. Do not expose repairs from
     /// rejected branches as diagnostics or charge them to accepted parses.
-    fn into_accepted_forest(mut self) -> ParseForest {
+    fn into_accepted_forest(mut self, tables: &ParseTable) -> Forest {
         if self.tried_insertions {
             // The driver allocates dense IDs. Walk every alternative of every
             // root iteratively, visiting shared prefixes only once.
@@ -267,8 +270,24 @@ impl GlrState {
                 }
             }
             self.forest.nodes.retain(|&id, _| reachable[id]);
+            for (rule, keep) in self.reductions.iter_mut().zip(reachable) {
+                if !keep {
+                    *rule = None;
+                }
+            }
         }
-        self.forest
+        let mut forest = Driver::wrap_forest(self.forest);
+        forest.reductions = self.reductions;
+        forest.columns = Some(
+            tables
+                .symbol_to_index
+                .iter()
+                .filter_map(|(&symbol, &column)| {
+                    (usize::from(symbol.0) != column).then_some((symbol, column))
+                })
+                .collect(),
+        );
+        forest
     }
 }
 
@@ -288,6 +307,7 @@ impl InsertionCheckpoint {
         for id in self.next_node_id..state.forest.next_node_id {
             state.forest.nodes.remove(&id);
         }
+        state.reductions.truncate(self.next_node_id);
         state.forest.next_node_id = self.next_node_id;
         *pos = self.token_start;
     }
@@ -337,6 +357,15 @@ impl<'t> Driver<'t> {
     pub fn active_stack_limit_failure(&self) -> Option<(usize, usize)> {
         self.stack_limit_byte
             .map(|byte| (byte, Self::MAX_ACTIVE_STACKS))
+    }
+
+    /// Last byte boundary committed by this invocation, before any
+    /// uncommitted lookahead. This is a progress checkpoint for driver
+    /// failures, distinct from an offending token's own source range.
+    /// Both streaming and token parsing reset it at entry.
+    #[must_use]
+    pub fn input_checkpoint(&self) -> usize {
+        self.last_token_end
     }
 
     /// Terminals with a real action on at least one of the given stack
@@ -479,6 +508,7 @@ impl<'t> Driver<'t> {
         };
         let estimated_nodes = (input.len() / 10).max(64);
         let mut state = GlrState {
+            reductions: Vec::new(),
             tried_insertions: false,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
@@ -504,6 +534,7 @@ impl<'t> Driver<'t> {
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !state.stacks.is_empty() {
+            self.last_token_end = pos;
             let mut branch_posts: std::collections::HashMap<
                 usize,
                 (crate::ts_lexer::NextToken, ExternalScannerSnapshot),
@@ -664,6 +695,9 @@ impl<'t> Driver<'t> {
                 && token_start > pos
             {
                 pos = token_start;
+                // Reductions can fail before the EOF acceptance check.
+                // The trailing extras have already been consumed here.
+                self.last_token_end = pos;
                 inserts_at_pos = 0;
             }
 
@@ -739,7 +773,7 @@ impl<'t> Driver<'t> {
                             if token_sym == self.tables.eof_symbol {
                                 break;
                             }
-                            return Ok(Self::wrap_forest(state.into_accepted_forest()));
+                            return Ok(state.into_accepted_forest(self.tables));
                         }
                         _ => {}
                     }
@@ -921,6 +955,7 @@ impl<'t> Driver<'t> {
         // Initialize state with grammar from parse table
         // Use initial_state from ParseTable (default 0, Tree-sitter uses 1)
         let mut state = GlrState {
+            reductions: Vec::new(),
             tried_insertions: false,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
@@ -1016,7 +1051,7 @@ impl<'t> Driver<'t> {
             // Collect every accepting branch, including nested forks, before
             // returning a forest for an explicitly supplied EOF.
             if !state.forest.roots.is_empty() {
-                return Ok(Self::wrap_forest(state.into_accepted_forest()));
+                return Ok(state.into_accepted_forest(self.tables));
             }
             if new_stacks.is_empty() {
                 // Restore previous stacks for recovery
@@ -1170,7 +1205,7 @@ impl<'t> Driver<'t> {
                 "DEBUG: Accepting parse with {} root(s)",
                 state.forest.roots.len()
             );
-            return Ok(Self::wrap_forest(state.into_accepted_forest()));
+            return Ok(state.into_accepted_forest(self.tables));
         }
 
         let eof_byte = if state.forest.source.is_empty() {
@@ -1315,6 +1350,10 @@ impl<'t> Driver<'t> {
         // Build nonterminal node
         let id = st.forest.next_node_id;
         st.forest.next_node_id += 1;
+        // Index by the allocated ID, independent of how many tokens,
+        // speculative insertions or discarded bytes precede this node.
+        st.reductions.resize(id, None);
+        st.reductions.push(Some(rid));
         st.forest.nodes.insert(
             id,
             ForestNode {
@@ -1572,6 +1611,8 @@ impl<'t> Driver<'t> {
         let view = Box::new(ParseForestView::new(forest));
         Forest {
             view,
+            reductions: Vec::new(),
+            columns: None,
             #[cfg(any(test, feature = "test-api", feature = "test_helpers"))]
             test_hooks: Some(crate::forest_view::ForestTestHooks { error_stats }),
         }

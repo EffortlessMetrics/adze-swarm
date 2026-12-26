@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use xshell::Shell;
 use xtask::proof;
 
+mod api_facade;
 mod api_snapshot;
 mod badges;
 mod baseline;
@@ -316,6 +317,14 @@ enum Commands {
     },
     /// Regenerate policy/no-panic-production-ceiling.toml from the current scan.
     GenerateNoPanicCeiling,
+    /// Link panic locations in a replay or test log to the no-panic ledgers.
+    ///
+    /// Fails for production panics, unresolved locations or malformed headers.
+    /// An empty report does not verify the outcome of the original run.
+    NoPanicClassifyLog {
+        /// Log file containing Rust panic reports
+        log: std::path::PathBuf,
+    },
     /// Verify non-Rust files against policy/non-rust-allowlist.toml.
     CheckFilePolicy {
         /// Operating mode: advisory | blocking-allowlist | blocking-strict
@@ -424,12 +433,6 @@ enum Commands {
         #[arg(long, default_value = "blocking")]
         mode: String,
     },
-    /// Validate .adze/goals/active.toml: fields present, IDs unique, references valid.
-    CheckActiveGoal {
-        /// Operating mode: advisory (warnings only) | blocking (fail on errors).
-        #[arg(long, default_value = "blocking")]
-        mode: String,
-    },
     /// Validate .allow current-v2 bootstrap parity with legacy doc-artifacts (#916).
     CheckSpecSystem {
         /// Operating mode: advisory (warnings only) | blocking (fail on errors).
@@ -485,6 +488,10 @@ enum Commands {
         /// Diff mode: fail on unintentional public-API change.
         #[arg(long)]
         check: bool,
+        /// Check that policy/api-facade.toml classifies every item in the
+        /// checked-in baselines. Needs no nightly compiler.
+        #[arg(long, conflicts_with_all = ["profile", "output", "all_profiles", "check"])]
+        classification: bool,
     },
     /// Compute the CI plan for the current PR (LEM + lane selection).
     ///
@@ -936,6 +943,9 @@ fn run_cli() -> Result<()> {
         Commands::GenerateNoPanicCeiling => {
             policy::no_panic::run_generate_ceiling()?;
         }
+        Commands::NoPanicClassifyLog { log } => {
+            policy::no_panic::run_classify_log(&log)?;
+        }
         Commands::CheckFilePolicy { mode } => {
             let mode = policy::Mode::parse(&mode)?;
             policy::file_policy::run_check(mode)?;
@@ -999,9 +1009,6 @@ fn run_cli() -> Result<()> {
         }
         Commands::CheckDocArtifacts { mode } => {
             policy::doc_artifacts::run(&mode)?;
-        }
-        Commands::CheckActiveGoal { mode } => {
-            policy::active_goal::run(&mode)?;
         }
         Commands::CheckSpecSystem { mode } => {
             policy::spec_system::run(&mode)?;
@@ -1114,9 +1121,12 @@ fn run_cli() -> Result<()> {
             all_profiles,
             output,
             check,
+            classification,
         } => {
             let root = policy::workspace_root()?;
-            if all_profiles {
+            if classification {
+                api_facade::check(&root)?;
+            } else if all_profiles {
                 api_snapshot::check_all(&root)?;
             } else {
                 api_snapshot::run(

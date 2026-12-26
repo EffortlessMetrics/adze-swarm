@@ -97,6 +97,17 @@ pub struct AdzeDocument {
     pure_language: Option<&'static crate::pure_parser::TSLanguage>,
 }
 
+/// A failed streaming invocation has exactly one native diagnostic. Its
+/// token text, span and expected symbols live in that diagnostic. Preserve
+/// the discriminator so user token spelling cannot change its meaning.
+#[cfg(all(feature = "pure-rust", feature = "glr"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StreamingRejection {
+    StackLimit(usize),
+    Token,
+    Eof,
+}
+
 #[derive(Clone, Debug)]
 struct DocumentSnapshot {
     source: String,
@@ -104,10 +115,8 @@ struct DocumentSnapshot {
     language: LanguageMetadata,
     projection: field_projection::ProjectionIndex,
     diagnostics: Vec<ParseDiagnostic>,
-    // A terminal GLR resource refusal has no unexpected token. Preserve
-    // its native reason separately from the public rendered diagnostic.
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
-    glr_stack_limit: Option<usize>,
+    streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
 }
 
@@ -230,7 +239,7 @@ impl AdzeDocument {
                 language,
                 diagnostics,
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
-                glr_stack_limit: None,
+                streaming_rejection: None,
                 ambiguities,
             }),
             metadata: ParseMetadata::new(error_count),
@@ -243,8 +252,8 @@ impl AdzeDocument {
     }
 
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
-    pub(crate) fn with_glr_stack_limit(mut self, limit: usize) -> Self {
-        Arc::make_mut(&mut self.snapshot).glr_stack_limit = Some(limit);
+    pub(crate) fn with_streaming_rejection(mut self, kind: StreamingRejection) -> Self {
+        Arc::make_mut(&mut self.snapshot).streaming_rejection = Some(kind);
         self
     }
 
@@ -642,13 +651,31 @@ impl AdzeDocument {
         &self,
     ) -> Result<&'static crate::pure_parser::TSLanguage, Vec<crate::errors::ParseError>> {
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
-        if let Some(limit) = self.snapshot.glr_stack_limit
+        if let Some(kind) = self.snapshot.streaming_rejection
             && let [diagnostic] = self.snapshot.diagnostics.as_slice()
         {
-            return Err(vec![crate::errors::ParseError::glr_stack_limit(
-                diagnostic.start_byte,
-                limit,
-            )]);
+            use crate::errors::{ParseError, ParseErrorReason};
+            let reason = match kind {
+                StreamingRejection::StackLimit(limit) => ParseErrorReason::GlrStackLimit { limit },
+                StreamingRejection::Eof => ParseErrorReason::UnexpectedEof,
+                StreamingRejection::Token => match &diagnostic.found {
+                    Some(found) => ParseErrorReason::UnexpectedToken(
+                        crate::diagnostic_format::unexpected_token_message(
+                            found.clone(),
+                            diagnostic.expected.clone(),
+                        ),
+                    ),
+                    None => ParseErrorReason::GlrRuntimeFailure(
+                        "missing native token identity in streaming document".into(),
+                    ),
+                },
+            };
+            return Err(vec![ParseError {
+                reason,
+                start: diagnostic.start_byte,
+                end: diagnostic.end_byte,
+                expected: diagnostic.expected.clone(),
+            }]);
         }
         if !self.snapshot.diagnostics.is_empty() {
             return Err(self

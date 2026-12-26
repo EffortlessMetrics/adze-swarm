@@ -28,7 +28,8 @@
 //! Inventory (intended facade unless noted):
 //! - every profile: `Extract`, `ExtractDefault`, `WithLeaf`, `WithTryLeaf`,
 //!   `Spanned`, `SymbolId`, `errors::{ParseError, ParseErrorReason}`;
-//! - `pure-rust`: `pure_parser::ParsedNode`, `document::AdzeDocument`, and
+//! - `pure-rust`: `ParsedNode` and `ParsedNodeBuilder` at the crate root
+//!   (also reachable as `pure_parser::ParsedNode`), `document::AdzeDocument`, and
 //!   the pure-Rust `Extract::extract` node signature;
 //! - `ts-compat`: `ts_compat::{Language, Parser, Tree}`. This profile is
 //!   document-backed, so enabling it also enables `pure-rust`
@@ -67,7 +68,7 @@ impl Extract<u32> for CoreLeaf {
     type LeafFn = ();
 
     fn extract(
-        node: Option<&adze::pure_parser::ParsedNode>,
+        node: Option<&adze::ParsedNode>,
         source: &[u8],
         _last_idx: usize,
         _leaf_fn: Option<&Self::LeafFn>,
@@ -112,11 +113,35 @@ fn test_api_inventory_custom_extract_defaults_hold_in_selected_profile() {
 #[cfg(feature = "pure-rust")]
 #[test]
 fn test_api_inventory_custom_extract_reads_exact_span_pure_rust() {
-    use adze::pure_parser::ParsedNodeBuilder;
+    use adze::ParsedNodeBuilder;
 
     let source = b"1 + 42";
     let node = ParsedNodeBuilder::new(1, Vec::new(), 4, 6).build();
     assert_eq!(CoreLeaf::extract(Some(&node), source, 0, None), 42);
+}
+
+/// The root path, the engine path and the compatibility alias are one type,
+/// so code written against any of them keeps compiling.
+#[cfg(feature = "pure-rust")]
+#[test]
+fn test_api_inventory_root_node_path_is_the_extract_node_type() {
+    fn span(node: &adze::ParsedNode) -> (usize, usize) {
+        (node.start_byte(), node.end_byte())
+    }
+
+    let engine: adze::pure_parser::ParsedNode =
+        adze::pure_parser::ParsedNodeBuilder::new(7, Vec::new(), 2, 5).build();
+    let compat: &adze::tree_sitter::Node = &engine;
+    assert_eq!(span(&engine), (2, 5));
+    assert_eq!(span(compat), (2, 5));
+
+    let root: adze::ParsedNode = adze::ParsedNodeBuilder::new(7, Vec::new(), 4, 6).build();
+    assert_eq!(root.symbol(), 7);
+    assert_eq!(CoreLeaf::extract(Some(&root), b"1 + 42", 0, None), 42);
+    assert!(matches!(
+        <CoreLeaf as Extract<u32>>::try_extract(Some(&root), b"1 + 42", 0, None),
+        Ok(42)
+    ));
 }
 
 #[cfg(feature = "pure-rust")]

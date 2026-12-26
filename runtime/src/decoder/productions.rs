@@ -67,6 +67,7 @@ fn decode_rule_rhs(
         (0..rhs_len)
             .map(|position| {
                 row.get(position)
+                    .filter(|&&column| column != 0 && u32::from(column) < lang.symbol_count)
                     .map(|&symbol| symbol_for_index(lang, symbol))
                     .unwrap_or(Symbol::NonTerminal(SymbolId(0)))
             })
@@ -114,8 +115,10 @@ pub(super) fn alias_row(
 
 fn symbol_for_index(lang: &TSLanguage, sym_idx: u16) -> Symbol {
     let sym_id = SymbolId(sym_idx);
-    if (sym_idx as u32) < lang.token_count + lang.external_token_count {
+    if u32::from(sym_idx) < lang.token_count {
         Symbol::Terminal(sym_id)
+    } else if usize::from(sym_idx) < super::parse_table::terminal_column_count(lang) {
+        Symbol::External(sym_id)
     } else {
         Symbol::NonTerminal(sym_id)
     }

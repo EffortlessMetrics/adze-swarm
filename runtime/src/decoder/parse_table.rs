@@ -3,15 +3,14 @@
 //! This submodule keeps parse-table reconstruction separate from grammar,
 //! field, production, symbol, and external-token decoding.
 
-use adze_glr_core::{Action, LexMode, ParseRule, ParseTable, SymbolMetadata};
+use adze_glr_core::{Action, LexMode, ParseRule, ParseTable};
 use adze_ir::{RuleId, StateId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::{CStr, c_char};
 
 use crate::pure_parser::{TSLanguage, TSParseAction};
 use crate::ts_format::TSActionTag;
 
-use super::decode_grammar;
+use super::decode_grammar_and_symbols;
 
 fn decode_alias_sequences(
     lang: &TSLanguage,
@@ -60,12 +59,13 @@ fn decode_alias_sequences(
             };
             row.iter()
                 .map(|&raw| {
-                    (raw != 0).then(|| {
-                        index_to_symbol
-                            .get(usize::from(raw))
-                            .copied()
-                            .unwrap_or(SymbolId(raw))
-                    })
+                    // Cells are columns. An invalid column can collide
+                    // with a real public ID in a sparse language.
+                    if raw == 0 {
+                        None
+                    } else {
+                        index_to_symbol.get(usize::from(raw)).copied()
+                    }
                 })
                 .collect()
         })
@@ -96,13 +96,13 @@ fn decode_parse_table_inner(
     let symbol_count = lang.symbol_count as usize;
     let tcols = terminal_column_count(lang);
     let (index_to_symbol, symbol_to_index) = decode_symbol_maps(lang, symbol_count);
-    let mut grammar = decode_grammar(lang);
+    let (mut grammar, symbol_metadata) =
+        decode_grammar_and_symbols(lang, &HashMap::new(), &index_to_symbol);
     let rules = decode_parse_rules(lang, &grammar, &index_to_symbol);
     let rid_by_pair = build_reduce_rule_map(&rules);
     let mut goto_table = empty_goto_table(lang, symbol_count);
-    let mut extras_set = BTreeSet::new();
-
-    let symbol_metadata = decode_symbol_metadata(lang, &index_to_symbol, &mut extras_set);
+    // Legacy dense actions can declare additional extra shifts.
+    let mut extras_set = grammar.extras.iter().copied().collect();
     let mut action_table = decode_large_states(
         lang,
         symbol_count,
@@ -126,7 +126,7 @@ fn decode_parse_table_inner(
     let nonterminal_to_index = build_nonterminal_to_index(&index_to_symbol, tcols);
     let eof_symbol = decode_eof_symbol(lang, &index_to_symbol);
     let extras: Vec<SymbolId> = extras_set.into_iter().collect();
-    let field_map = build_field_map(&grammar);
+    let field_map = build_field_map(lang, &grammar);
     let lex_modes = decode_lex_modes(lang);
     let field_names: Vec<String> = grammar.fields.values().cloned().collect();
     grammar.extras = extras.clone();
@@ -167,8 +167,8 @@ fn decode_parse_table_inner(
     table
 }
 
-fn terminal_column_count(lang: &TSLanguage) -> usize {
-    (lang.token_count + lang.external_token_count) as usize
+pub(super) fn terminal_column_count(lang: &TSLanguage) -> usize {
+    lang.token_count.saturating_add(lang.external_token_count) as usize
 }
 
 fn empty_goto_table(lang: &TSLanguage, symbol_count: usize) -> Vec<Vec<StateId>> {
@@ -265,60 +265,6 @@ fn build_reduce_rule_map(rules: &[ParseRule]) -> HashMap<(u16, u8), u16> {
         rid_by_pair.insert((r.lhs.0, r.rhs_len as u8), i as u16);
     }
     rid_by_pair
-}
-
-fn decode_symbol_metadata(
-    lang: &TSLanguage,
-    index_to_symbol: &[SymbolId],
-    extras_set: &mut BTreeSet<SymbolId>,
-) -> Vec<SymbolMetadata> {
-    index_to_symbol
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(i, sym)| {
-            let (ts_metadata, name) = decode_symbol_metadata_cell(lang, i);
-            if (ts_metadata & 0x04) != 0 {
-                extras_set.insert(sym);
-            }
-
-            SymbolMetadata {
-                name,
-                is_visible: (ts_metadata & 0x01) != 0,
-                is_named: (ts_metadata & 0x02) != 0,
-                is_supertype: (ts_metadata & 0x08) != 0,
-                is_terminal: (i as u32) < lang.token_count + lang.external_token_count,
-                is_extra: (ts_metadata & 0x04) != 0,
-                is_fragile: false,
-                symbol_id: sym,
-            }
-        })
-        .collect()
-}
-
-fn decode_symbol_metadata_cell(lang: &TSLanguage, index: usize) -> (u8, String) {
-    // SAFETY: Pointer arithmetic is valid because callers pass indexes from the
-    // symbol table bounds. Both pointers are null-checked before dereferencing.
-    unsafe {
-        let ts_metadata = if !lang.symbol_metadata.is_null() {
-            *lang.symbol_metadata.add(index)
-        } else {
-            0
-        };
-        let name_ptr = if !lang.symbol_names.is_null() {
-            *lang.symbol_names.add(index)
-        } else {
-            std::ptr::null()
-        };
-        let name = if name_ptr.is_null() {
-            format!("symbol_{}", index)
-        } else {
-            CStr::from_ptr(name_ptr as *const c_char)
-                .to_string_lossy()
-                .into_owned()
-        };
-        (ts_metadata, name)
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -529,8 +475,23 @@ fn decode_eof_symbol(lang: &TSLanguage, index_to_symbol: &[SymbolId]) -> SymbolI
         .unwrap_or(SymbolId(0))
 }
 
-fn build_field_map(grammar: &adze_ir::Grammar) -> BTreeMap<(RuleId, u16), u16> {
+fn build_field_map(lang: &TSLanguage, grammar: &adze_ir::Grammar) -> BTreeMap<(RuleId, u16), u16> {
     let mut field_map = BTreeMap::new();
+    // Grammar reconstruction groups rules by LHS and can omit an invalid
+    // production. Neither operation may renumber a later syntax rule.
+    if !lang.rules.is_null() && lang.rule_count > 0 {
+        for index in 0..lang.rule_count {
+            let Some(slot) = lang.production_for_rule(usize::from(index)) else {
+                continue;
+            };
+            for (field, position) in super::fields::decode_rule_fields(lang, usize::from(slot)) {
+                if let Ok(child) = u16::try_from(position) {
+                    field_map.insert((RuleId(index), child), field.0);
+                }
+            }
+        }
+        return field_map;
+    }
     for (rule_index, rule) in grammar.all_rules().enumerate() {
         for (fid, pos) in &rule.fields {
             field_map.insert((RuleId(rule_index as u16), *pos as u16), fid.0);

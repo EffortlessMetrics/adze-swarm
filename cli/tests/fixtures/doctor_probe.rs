@@ -68,6 +68,15 @@ fn main() {
     let mode = scenario.lines().next().unwrap_or_default();
     match mode {
         "# good" | "# held" | "# timeout" | "# silent" => {}
+        // Stand in for a rustup proxy: the inherited override wins over the
+        // project's own selection, which is the final 1.95.0 line.
+        "# override" => match env::var("RUSTUP_TOOLCHAIN").as_deref() {
+            Ok("newer") => return println!("{program} 1.96.0 (abcde0123 2026-05-01)"),
+            Ok("old") => return println!("{program} 1.42.0 (abcde0123 2020-01-01)"),
+            Ok("broken") => std::process::exit(13),
+            Ok(other) => panic!("unexpected override {other}"),
+            Err(_) => {}
+        },
         "# old" => return println!("{program} 1.42.0 (abcde0123 2020-01-01)"),
         "# old-cargo" if program == "cargo" => return println!("cargo 1.70.0"),
         "# old-cargo" => {}
@@ -89,7 +98,6 @@ fn main() {
         _ => std::process::exit(33),
     }
     if program == "rustc" && mode == "# timeout" {
-        #[cfg(target_os = "linux")]
         eprintln!("sensitive-canary");
         return hold();
     }

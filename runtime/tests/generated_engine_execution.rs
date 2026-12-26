@@ -274,6 +274,35 @@ fn test_failure_reuse_and_conversion_do_not_retry() {
     }
 }
 
+/// A distinct positive witness prevents a feature-unified GLR build from
+/// satisfying the LR-only job with the shared test names.
+#[cfg(not(feature = "glr"))]
+#[test]
+fn test_lr_only_conflicted_tail_preserves_conversion_span() {
+    let input = " 7 + 2147483648\t";
+    let doc = exactly(&LR, || counted::parse_document(input)).unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    assert!(doc.ambiguities().is_empty());
+    assert!(doc.diagnostics().is_empty());
+    for errors in [
+        exactly(&LR, || counted::parse(input)).unwrap_err(),
+        exactly(&[], || doc.ast::<counted::Expr>()).unwrap_err(),
+    ] {
+        let [error] = errors.as_slice() else {
+            panic!("one conversion error required")
+        };
+        assert!(matches!(
+            error.reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(error.byte_span(), 5..15);
+    }
+    assert_eq!(
+        exactly(&LR, || counted::parse("7")).unwrap(),
+        counted::Expr::Number(7)
+    );
+}
+
 #[cfg(feature = "glr")]
 #[test]
 fn test_conflicted_missing_mode_table_rejects_before_execution() {

@@ -28,11 +28,13 @@ GitHub issues/PRs hold live work. Accepted ADZE requirements/specs hold behavior
 PR-local slices hold scope and owned/shared/forbidden seams, receipts hold
 execution evidence, and support tiers hold public claims.
 
-There is no authoritative repository-global active task. `.adze/goals` files
-and older singleton checks are migration artifacts, not a work-selection lock.
-Do not delete or bypass a still-enforced check: #920 owns retirement after
-structural parity. Record a concrete migration blocker for the affected lane
-rather than inventing an active-goal entry or stopping independent work.
+There is no authoritative repository-global active task and no checked-in
+active-goal file. #920 retired that file and its checker. The `.adze/goals`
+files are historical records and cannot authorize work, mutation, proof,
+support or release. Independent lanes proceed concurrently when their owned
+seams do not overlap. Do not add a replacement singleton, and do not bypass
+a check that is still enforced; record a concrete blocker for the affected
+lane instead.
 
 ### Select, implement, review, continue
 

@@ -219,9 +219,108 @@ fn main() {
         ),
     )
     .unwrap();
+    // The same prefix reaches two separate lookahead modes after a
+    // reduce/reduce conflict. One expects "qq", the other expects "rr".
+    let modes = adze_ir::builder::GrammarBuilder::new("fork_modes")
+        .token("x", "x")
+        .token("a", "a")
+        .token("qq", "qq")
+        .token("rr", "rr")
+        .rule("source_file", vec!["left", "a", "qq"])
+        .rule("source_file", vec!["right", "a", "rr"])
+        .rule("left", vec!["x"])
+        .rule("right", vec!["x"])
+        .start("source_file")
+        .build();
+    adze_tool::build_parser(modes, adze_tool::BuildOptions::default()).unwrap();
+
+    for (name, reverse) in [("branch_xy", false), ("branch_yx", true)] {
+        build_branch(name, reverse);
+    }
     adze_tool::build_parser_for_crate(
         std::path::Path::new("src/lib.rs"),
         adze_tool::BuildOptions::default(),
     )
     .unwrap();
+}
+
+// The terminal alternatives have the same owner and width. Only the
+// actual reduction can choose their distinct field and display alias.
+fn build_branch(name: &str, reverse: bool) {
+    use adze_ir::{
+        AliasSequence, FieldId, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern,
+    };
+    let mut grammar = Grammar::new(name.into());
+    for (id, kind, literal) in [
+        (99, "letter_x", "x"),
+        (150, "letter_y", "y"),
+        (42, "plus", "+"),
+    ] {
+        grammar.tokens.insert(
+            SymbolId(id),
+            Token {
+                name: kind.into(),
+                pattern: TokenPattern::String(literal.into()),
+                fragile: false,
+            },
+        );
+    }
+    for (field, label) in [
+        (2, "char_x"),
+        (8, "char_y"),
+        (10, "left"),
+        (11, "right"),
+        (12, "value"),
+    ] {
+        grammar.fields.insert(FieldId(field), label.into());
+    }
+    let file = SymbolId(48);
+    let expr = SymbolId(17);
+    grammar.rule_names.insert(file, "source_file".into());
+    grammar.rule_names.insert(expr, "sum".into());
+    grammar.set_start_symbol(file);
+    grammar.add_rule(Rule {
+        lhs: file,
+        rhs: vec![Symbol::NonTerminal(expr)],
+        precedence: None,
+        associativity: None,
+        fields: vec![(FieldId(12), 0)],
+        production_id: ProductionId(4),
+    });
+    let mut atoms = [(99, 2, 13, "sum"), (150, 8, 6, "source_file")];
+    if reverse {
+        atoms.reverse();
+    }
+    for (id, field, pid, alias) in atoms {
+        grammar.add_rule(Rule {
+            lhs: expr,
+            rhs: vec![Symbol::Terminal(SymbolId(id))],
+            precedence: None,
+            associativity: None,
+            fields: vec![(FieldId(field), 0)],
+            production_id: ProductionId(pid),
+        });
+        grammar.alias_sequences.insert(
+            ProductionId(pid),
+            AliasSequence {
+                aliases: vec![Some(alias.into())],
+            },
+        );
+    }
+    grammar.max_alias_sequence_length = 1;
+    grammar.add_rule(Rule {
+        lhs: expr,
+        rhs: vec![
+            Symbol::NonTerminal(expr),
+            Symbol::Terminal(SymbolId(42)),
+            Symbol::NonTerminal(expr),
+        ],
+        precedence: None,
+        associativity: None,
+        fields: vec![(FieldId(10), 0), (FieldId(11), 2)],
+        production_id: ProductionId(2),
+    });
+    grammar.refresh_production_ids().unwrap();
+    grammar.validate().unwrap();
+    adze_tool::build_parser(grammar, adze_tool::BuildOptions::default()).unwrap();
 }

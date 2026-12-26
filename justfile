@@ -38,7 +38,7 @@ check-fast:
 check-book:
     python3 -B scripts/check_book.py
 
-# Compare the six API snapshots and compile the runtime without backend features
+# Classify the facade, compare the six API snapshots and compile the runtime without backend features
 check-api:
     cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
     cargo check --locked -p adze --lib --no-default-features
@@ -104,6 +104,7 @@ ci-supported:
     # production panic-family debt without spending the full proof budget.
     cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling
     ./scripts/ci-supported.sh
+    bash scripts/check-generated-views.sh
     just check-dev-tools
     @if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then bash scripts/check-proof-receipt-targets.sh; fi
 

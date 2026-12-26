@@ -135,6 +135,39 @@ pub use parser_selection::{
 #[cfg(feature = "pure-rust")]
 pub use glr_incremental::{Edit, GLRToken, IncrementalGLRParser};
 
+/// The syntax node that [`Extract`] and the [`visitor`] traits receive in
+/// the pure-Rust profiles, and a builder for constructing one in tests.
+///
+/// Import these from the crate root when you implement [`Extract`] by hand.
+/// `pure_parser::ParsedNode` and `tree_sitter::Node` name the same type and
+/// keep working.
+///
+/// ```
+/// use adze::{Extract, ParsedNode, ParsedNodeBuilder};
+///
+/// struct Number;
+///
+/// impl Extract<u32> for Number {
+///     type LeafFn = ();
+///
+///     fn extract(
+///         node: Option<&ParsedNode>,
+///         source: &[u8],
+///         _last_idx: usize,
+///         _leaf_fn: Option<&Self::LeafFn>,
+///     ) -> u32 {
+///         node.and_then(|node| node.utf8_text(source).ok())
+///             .and_then(|text| text.parse().ok())
+///             .unwrap_or_default()
+///     }
+/// }
+///
+/// let node = ParsedNodeBuilder::new(1, Vec::new(), 4, 6).build();
+/// assert_eq!(Number::extract(Some(&node), b"1 + 42", 0, None), 42);
+/// ```
+#[cfg(feature = "pure-rust")]
+pub use pure_parser::{ParsedNode, ParsedNodeBuilder};
+
 // Additional stable re-exports can be added here as needed
 // DO NOT move or remove existing re-exports
 
@@ -1816,6 +1849,11 @@ pub mod errors {
         /// configuration. No parser was started and no input was consumed.
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         UnsupportedConflictedTable,
+        /// The streaming lexer, driver or forest could not produce a
+        /// trustworthy syntax result. The zero-width span marks the last
+        /// input checkpoint. The source itself may be valid.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        GlrRuntimeFailure(String),
         /// Constructing the next generated value would exceed the typed
         /// [depth limit](crate::extract_budget). The syntax may still be valid.
         RecursionLimit {
@@ -1969,6 +2007,10 @@ pub mod errors {
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 ParseErrorReason::UnsupportedConflictedTable => {
                     f.write_str("conflicted generated grammar requires a compatible streaming lexer configuration")
+                }
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::GlrRuntimeFailure(detail) => {
+                    write!(f, "streaming GLR failed: {detail}")
                 }
                 #[cfg(feature = "pure-rust")]
                 ParseErrorReason::InvalidLanguageIdentity(error) => {
