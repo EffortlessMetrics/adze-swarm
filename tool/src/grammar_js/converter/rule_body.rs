@@ -172,13 +172,14 @@ impl GrammarJsConverter {
             self.convert_rule_body(grammar, content, lhs)?;
         }
 
-        let symbol = self.rule_to_symbol(grammar, content)?;
-        self.add_rule(
+        let (symbol, field) = self.child_symbol(grammar, content)?;
+        self.add_rule_with_fields(
             grammar,
             lhs,
             vec![Symbol::NonTerminal(lhs), symbol],
             None,
             None,
+            field.into_iter().map(|field| (field, 1)).collect(),
         )?;
         Ok(())
     }
@@ -197,8 +198,15 @@ impl GrammarJsConverter {
                 self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields)?;
             }
             _ => {
-                let symbol = self.rule_to_symbol(grammar, content)?;
-                self.add_rule(grammar, lhs, vec![symbol], precedence, associativity)?;
+                let (symbol, field) = self.child_symbol(grammar, content)?;
+                self.add_rule_with_fields(
+                    grammar,
+                    lhs,
+                    vec![symbol],
+                    precedence,
+                    associativity,
+                    field.into_iter().map(|field| (field, 0)).collect(),
+                )?;
             }
         }
         Ok(())

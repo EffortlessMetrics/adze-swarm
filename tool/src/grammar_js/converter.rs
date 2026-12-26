@@ -307,6 +307,9 @@ impl GrammarJsConverter {
             }
         }
 
+        // The IR iterates field names in lexical order. Keep declaration
+        // IDs stable so existing RHS bindings and production keys still agree.
+        self.fields.sort_keys();
         grammar.fields = self
             .fields
             .into_iter()
@@ -707,7 +710,15 @@ impl GrammarJsConverter {
             JsRule::Pattern { value } => Ok(Symbol::Terminal(
                 self.get_or_create_pattern_token(grammar, value)?,
             )),
-            JsRule::Field { content, .. } => self.rule_to_symbol(grammar, content),
+            JsRule::Field { .. } => {
+                // The caller already bound an outer FIELD to this position.
+                // Keep the inner owner separate instead of dropping the name
+                // or assigning two incompatible labels to the same child.
+                let aux = self.aux_symbol(grammar, "field")?;
+                self.convert_rule_body(grammar, rule, aux)
+                    .context("failed to convert nested FIELD")?;
+                Ok(Symbol::NonTerminal(aux))
+            }
             JsRule::Prec { content, .. }
             | JsRule::PrecLeft { content, .. }
             | JsRule::PrecRight { content, .. } => self.rule_to_symbol(grammar, content),
@@ -800,6 +811,35 @@ impl GrammarJsConverter {
         }
     }
 
+    // A precedence annotation does not consume an RHS position. Look
+    // through the annotation only when locating the field for that child.
+    fn child_field(mut rule: &JsRule) -> Option<(&str, &JsRule)> {
+        while let JsRule::Prec { content, .. }
+        | JsRule::PrecLeft { content, .. }
+        | JsRule::PrecRight { content, .. }
+        | JsRule::PrecDynamic { content, .. } = rule
+        {
+            rule = content;
+        }
+        match rule {
+            JsRule::Field { name, content } => Some((name, content)),
+            _ => None,
+        }
+    }
+
+    fn child_symbol(
+        &mut self,
+        grammar: &mut Grammar,
+        member: &JsRule,
+    ) -> Result<(Symbol, Option<FieldId>)> {
+        if let Some((name, content)) = Self::child_field(member) {
+            let field = self.get_or_create_field(name)?;
+            Ok((self.rule_to_symbol(grammar, content)?, Some(field)))
+        } else {
+            Ok((self.rule_to_symbol(grammar, member)?, None))
+        }
+    }
+
     pub(super) fn seq_to_rhs_and_fields(
         &mut self,
         grammar: &mut Grammar,
@@ -809,8 +849,8 @@ impl GrammarJsConverter {
         let mut fields = Vec::new();
 
         for (index, member) in members.iter().enumerate() {
-            match member {
-                JsRule::Field { name, content } => {
+            match Self::child_field(member) {
+                Some((name, content)) => {
                     let field_id = self.get_or_create_field(name)?;
                     let symbol = self.rule_to_symbol(grammar, content).with_context(|| {
                         format!("failed to convert SEQ member {index} (FIELD '{name}')")
@@ -821,7 +861,7 @@ impl GrammarJsConverter {
                         fields.push((field_id, position));
                     }
                 }
-                _ => {
+                None => {
                     let symbol = self
                         .rule_to_symbol(grammar, member)
                         .with_context(|| format!("failed to convert SEQ member {index}"))?;

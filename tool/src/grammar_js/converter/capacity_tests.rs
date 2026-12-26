@@ -57,6 +57,9 @@ fn field_exhaustion_reports_requested_and_allowed_counts() {
 #[test]
 fn repeated_metadata_is_reused_while_distinct_fields_keep_their_identity() {
     let grammar = GrammarJsConverter::new(named_fields()).convert().unwrap();
+    grammar.validate().unwrap();
+    assert_eq!(grammar.fields[&FieldId(0)], "same");
+    assert_eq!(grammar.fields[&FieldId(1)], "other");
     let rules: Vec<_> = grammar.all_rules().collect();
     let [left, right, other] = rules.as_slice() else {
         panic!("expected three rules")

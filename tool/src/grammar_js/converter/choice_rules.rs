@@ -115,16 +115,8 @@ impl GrammarJsConverter {
         // unnamed leaf emits no FIELD unless the user supplied a label.
         // Names like V_1 are therefore real labels even though they resemble
         // the position scaffolding of a multi-child tuple.
-        match member {
-            JsRule::Seq { members } => return self.seq_to_rhs_and_fields(grammar, members),
-            JsRule::Field { name, content } => {
-                let field = self.get_or_create_field(name)?;
-                return Ok((
-                    vec![self.rule_to_symbol(grammar, content)?],
-                    vec![(field, 0)],
-                ));
-            }
-            _ => {}
+        if let JsRule::Seq { members } = member {
+            return self.seq_to_rhs_and_fields(grammar, members);
         }
         if let JsRule::Symbol { name } = member
             && self.grammar_js.has_explicit_wrapper_relation(name)
@@ -136,7 +128,8 @@ impl GrammarJsConverter {
             })?;
             return Ok((vec![Symbol::NonTerminal(symbol)], Vec::new()));
         }
-        Ok((vec![self.rule_to_symbol(grammar, member)?], Vec::new()))
+        let (symbol, field) = self.child_symbol(grammar, member)?;
+        Ok((vec![symbol], field.into_iter().map(|id| (id, 0)).collect()))
     }
 
     fn convert_choice_member_with_precedence(
