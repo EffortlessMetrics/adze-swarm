@@ -204,7 +204,10 @@ impl LanguageBuilder {
             .iter()
             .find(|external| external.symbol_id == symbol_id)
         {
-            return (external.name.clone(), "external symbol");
+            return (
+                crate::lexical_abi::external_kind(&self.grammar, external).to_owned(),
+                "external symbol",
+            );
         }
 
         let name = self
@@ -298,7 +301,8 @@ impl LanguageBuilder {
             .iter()
             .find(|external| external.symbol_id == symbol_id)
         {
-            let visible = !external.name.starts_with('_');
+            let visible =
+                !crate::lexical_abi::external_kind(&self.grammar, external).starts_with('_');
             return crate::validation::TSSymbolMetadata {
                 visible,
                 named: visible,
@@ -457,6 +461,39 @@ mod tests {
                 std::ffi::CStr::from_ptr(name).to_str().unwrap() == "number"
             })
         );
+    }
+
+    #[test]
+    fn shadowed_scanner_is_private_in_the_language_and_static_inventory() {
+        let grammar = builder::GrammarBuilder::new("shadow")
+            .external("item")
+            .rule("root", vec!["item"])
+            .rule("item", vec!["value"])
+            .token("value", "a")
+            .start("root")
+            .try_build()
+            .unwrap();
+        let scanner = grammar.externals[0].symbol_id;
+        let item = grammar.find_symbol_by_name("item").unwrap();
+        let types = crate::node_types::NodeTypesGenerator::new(&grammar)
+            .generate_static()
+            .unwrap();
+        let inventory: Vec<serde_json::Value> = serde_json::from_str(&types).unwrap();
+        assert_eq!(
+            inventory.iter().filter(|row| row["type"] == "item").count(),
+            1
+        );
+        let ff = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &ff).unwrap();
+        let scanner_column = table.symbol_to_index[&scanner];
+        let item_column = table.symbol_to_index[&item];
+        let builder = LanguageBuilder::new(grammar, table);
+        let scanner_name = builder.symbol_name_for_index(scanner_column, scanner).0;
+        assert!(scanner_name.starts_with('_'));
+        assert_eq!(builder.symbol_name_for_index(item_column, item).0, "item");
+        let flags = builder.build_symbol_metadata();
+        assert!(!flags[scanner_column].named && !flags[scanner_column].visible);
+        assert!(flags[item_column].named && flags[item_column].visible);
     }
 
     #[test]

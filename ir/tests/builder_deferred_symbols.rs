@@ -35,7 +35,35 @@ fn shadowed_scanner_preserves_rule_identity_and_scanner_order() {
         );
         assert_eq!(g.externals[1].symbol_id.0, 6);
         assert!(!g.rules.contains_key(&g.externals[1].symbol_id));
+        let private = &g.rule_names[&g.externals[1].symbol_id];
+        assert!(private.starts_with('_'));
+        let registry = g.try_build_registry().unwrap();
+        let metadata = |name| {
+            registry
+                .get_metadata(registry.get_id(name).unwrap())
+                .unwrap()
+        };
+        assert!(!metadata("x").terminal);
+        assert!(metadata(private).terminal && !metadata(private).visible);
     }
+}
+
+#[test]
+fn a_private_scanner_kind_cannot_steal_a_user_name() {
+    let g = GrammarBuilder::new("collision")
+        .external("item")
+        .extra("item")
+        .rule("root", vec!["item"])
+        .rule("item", vec!["_adze_external_4"])
+        .token("_adze_external_4", "x")
+        .start("root")
+        .try_build()
+        .unwrap();
+    let scanner = g.externals[0].symbol_id;
+    assert_eq!(scanner.0, 4);
+    assert_eq!(g.extras, [scanner]);
+    assert_ne!(g.rule_names[&scanner], "_adze_external_4");
+    assert_eq!(g.find_symbol_by_name("_adze_external_4").unwrap().0, 3);
 }
 
 #[test]

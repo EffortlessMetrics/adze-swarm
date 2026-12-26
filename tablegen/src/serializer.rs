@@ -102,7 +102,7 @@ fn generate_symbol_names(grammar: &Grammar) -> Vec<String> {
 
     // Add externals
     for external in &grammar.externals {
-        names.push(external.name.clone());
+        names.push(crate::lexical_abi::external_kind(grammar, external).to_owned());
     }
 
     names
@@ -194,7 +194,7 @@ mod symbol_metadata {
 
     fn push_externals(grammar: &Grammar, metadata: &mut Vec<u8>) {
         for external in &grammar.externals {
-            let visible = !external.name.starts_with('_');
+            let visible = !crate::lexical_abi::external_kind(grammar, external).starts_with('_');
             let named = visible;
             metadata.push(create_symbol_metadata(visible, named, false, false, false));
         }

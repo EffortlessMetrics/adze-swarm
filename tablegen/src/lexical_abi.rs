@@ -8,6 +8,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::abi::create_symbol_metadata;
 
+/// A scanner's declaration name can belong to an explicit syntax rule.
+/// Use the kind registered for its own ID, as the ABI name table does.
+pub(crate) fn external_kind<'a>(
+    grammar: &'a Grammar,
+    token: &'a adze_ir::ExternalToken,
+) -> &'a str {
+    grammar
+        .rule_names
+        .get(&token.symbol_id)
+        .unwrap_or(&token.name)
+}
+
 /// The native runtime consumes one u16 bit per external scanner slot.
 pub(crate) fn check_scanner_slots(grammar: &Grammar) -> crate::Result<()> {
     if grammar.externals.len() > u16::BITS as usize {

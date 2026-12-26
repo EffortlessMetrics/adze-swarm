@@ -390,13 +390,20 @@ impl Grammar {
 
         // Register externals
         for external in &self.externals {
+            // The scanner declaration can be shadowed by a syntax rule.
+            // Register its distinct kind without replacing the rule's facts.
+            let name = self
+                .rule_names
+                .get(&external.symbol_id)
+                .unwrap_or(&external.name);
+            let private = name != &external.name && name.starts_with('_');
             let metadata = SymbolMetadata {
-                visible: true,
+                visible: !private,
                 named: false,
-                hidden: false,
+                hidden: private,
                 terminal: true,
             };
-            registry.try_register(&external.name, metadata)?;
+            registry.try_register(name, metadata)?;
         }
 
         Ok(registry)

@@ -10,7 +10,6 @@ return_conditions = ["Recheck both language builders, last representable rows an
 owned_seams = [
     "tablegen/src/abi_builder/symbols.rs",
     "tablegen/src/abi_limits.rs",
-    "tablegen/src/generate.rs",
     "tablegen/src/lib.rs",
     "tablegen/tests/alias_handling_comprehensive.rs",
     "tablegen/tests/language_gen_proptest.rs",
@@ -19,6 +18,7 @@ owned_seams = [
     "tablegen/tests/public_symbol_map_comprehensive.rs",
 ]
 shared_seams = [
+    "tablegen/src/generate.rs",
     "tablegen/src/abi_builder.rs",
     "tablegen/src/abi_builder/fields.rs",
     "tablegen/src/abi_builder/parse_tables.rs",

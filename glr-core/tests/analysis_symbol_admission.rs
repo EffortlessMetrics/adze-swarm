@@ -314,6 +314,18 @@ fn root_and_child(g: &Grammar, child: u16) {
 }
 
 #[test]
+fn unused_named_empty_bucket_reserves_an_id_without_a_column() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(3)));
+    g.rules.shift_insert(0, SymbolId(5), vec![]);
+    g.rule_names.insert(SymbolId(5), "unused".into());
+    root_and_child(&g, 3);
+    g.rules[&SymbolId(1)][0].rhs = vec![Symbol::NonTerminal(SymbolId(5))];
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    refused(build_lr1_automaton(&g, &ff), "symbol 5");
+    refused(build_lr1_automaton_v2(&g, &ff), "symbol 5");
+}
+
+#[test]
 fn an_empty_bucket_cannot_reorder_synthetic_start_reductions() {
     let mut g = grammar(Symbol::Terminal(SymbolId(3)));
     g.rules.shift_insert(0, SymbolId(5), vec![]);

@@ -105,6 +105,9 @@ pub(super) fn build_symbol_index(
         .keys()
         .cloned()
         .filter(|id| !symbol_to_index.contains_key(id))
+        // An unused empty bucket reserves its identity during augmentation
+        // but supplies no LHS. Start and RHS ownership are checked separately.
+        .filter(|id| !grammar.rules.get(id).is_some_and(Vec::is_empty))
         .collect();
     other_symbols.sort_by_key(|s| s.0);
     if !other_symbols.is_empty() {

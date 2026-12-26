@@ -248,7 +248,7 @@ impl<'a> LanguageGenerator<'a> {
                 .iter()
                 .find(|e| e.symbol_id == *symbol_id)
             {
-                external.name.clone()
+                crate::lexical_abi::external_kind(self.grammar, external).to_owned()
             } else {
                 self.grammar
                     .rule_names

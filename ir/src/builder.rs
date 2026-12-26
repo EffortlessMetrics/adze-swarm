@@ -314,7 +314,9 @@ impl GrammarBuilder {
 
     /// Add an external scanner token. An explicit rule with the same name
     /// keeps its ID and references. The scanner retains its declaration
-    /// position with a distinct ID allocated after the named symbols.
+    /// name and position with a distinct ID allocated after the named
+    /// symbols. Its syntax kind is private. An explicit extra of the same
+    /// name still requests the scanner, not the rule's component tokens.
     pub fn external(mut self, name: &str) -> Self {
         let symbol_id = self.get_or_create_symbol(name);
         self.externals.push(ExternalToken {
@@ -406,9 +408,21 @@ impl GrammarBuilder {
                     input
                 } else {
                     let input = Self::take_symbol_id(&mut self.next_symbol_id)?;
+                    // The scanner still has its original declaration name
+                    // and slot. Only the rule owns the public syntax kind.
+                    let mut private = format!("_adze_external_{}", input.0);
+                    while self.symbol_ids.contains_key(&private) {
+                        private.push('_');
+                    }
+                    self.rule_names.insert(input, private);
                     shadowed.insert(id, input);
                     input
                 };
+            }
+        }
+        for extra in &mut self.extras {
+            if let Some(&scanner) = shadowed.get(extra) {
+                *extra = scanner;
             }
         }
         let external_ids: indexmap::IndexSet<_> = self

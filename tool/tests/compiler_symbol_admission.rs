@@ -13,6 +13,43 @@ fn working() -> Grammar {
 }
 
 #[test]
+fn shadowed_scanner_extra_preserves_its_rule_and_lexer_slot() {
+    for early in [true, false] {
+        let mut builder = GrammarBuilder::new("scanner_partition");
+        if early {
+            builder = builder.external("comment").extra("comment");
+        }
+        builder = builder
+            .rule("root", vec!["comment"])
+            .rule("comment", vec!["open", "close"])
+            .token("open", "a")
+            .token("close", "b");
+        if !early {
+            builder = builder.extra("comment").external("comment");
+        }
+        let grammar = builder.start("root").try_build().unwrap();
+        let root = grammar.explicit_start_symbol().unwrap();
+        let comment = grammar.find_symbol_by_name("comment").unwrap();
+        let scanner = grammar.externals[0].symbol_id;
+        assert_ne!(comment, scanner);
+        assert_eq!(grammar.rules[&root][0].rhs, [Symbol::NonTerminal(comment)]);
+        let directory = tempfile::tempdir().unwrap();
+        for compress_tables in [false, true] {
+            build_parser(
+                grammar.clone(),
+                BuildOptions {
+                    out_dir: directory.path().display().to_string(),
+                    emit_artifacts: false,
+                    compress_tables,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(grammar.extras, [scanner]);
+    }
+}
+
+#[test]
 fn public_builder_rejects_colliding_inputs_before_writing_and_can_retry() {
     let directory = tempfile::tempdir().unwrap();
     for compress_tables in [false, true] {

@@ -36,6 +36,10 @@ generated!(dense_wrapped);
 generated!(paired_wrapped);
 generated!(dense_handoff);
 generated!(paired_handoff);
+generated!(dense_shadow);
+generated!(paired_shadow);
+generated!(dense_shadow_extra);
+generated!(paired_shadow_extra);
 generated!(dense_slots);
 generated!(paired_slots);
 generated!(dense_zero);
@@ -551,6 +555,28 @@ fn test_lr_external_terminals_are_action_columns() {
 }
 
 #[test]
+fn test_shadowed_scanner_keeps_one_visible_item_rule() {
+    for document in [
+        dense_shadow::parse_document("a").unwrap(),
+        paired_shadow::parse_document("a").unwrap(),
+    ] {
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        let root = document.tree().root();
+        let child = root.child(0).unwrap();
+        assert_eq!(child.grammar_name(), Some("item"));
+        assert_eq!(child.utf8_text().unwrap(), "a");
+        let items: Vec<_> = document
+            .language()
+            .symbols()
+            .iter()
+            .filter(|k| k.name() == "item" && k.is_visible() && k.is_named())
+            .map(|k| k.symbol_id())
+            .collect();
+        assert_eq!(items, [child.grammar_id()]);
+    }
+}
+
+#[test]
 fn test_lr_stateless_scanner_extra_skips_in_both_layouts() {
     use adze::lex::TsLexer;
     use core::ffi::c_void;
@@ -569,11 +595,15 @@ fn test_lr_stateless_scanner_extra_skips_in_both_layouts() {
         }
         true
     }
-    for generated in [
-        &dense_external::LANGUAGE,
-        &paired_external::LANGUAGE,
-        &dense_wrapped::LANGUAGE,
-        &paired_wrapped::LANGUAGE,
+    let single = ["#a", "a#", "#a#", "a"];
+    let sequence = ["#ab", "ab#", "#ab#", "ab", "a#b"];
+    for (generated, inputs) in [
+        (&dense_external::LANGUAGE, single.as_slice()),
+        (&paired_external::LANGUAGE, &single),
+        (&dense_wrapped::LANGUAGE, &single),
+        (&paired_wrapped::LANGUAGE, &single),
+        (&dense_shadow_extra::LANGUAGE, &sequence),
+        (&paired_shadow_extra::LANGUAGE, &sequence),
     ] {
         assert_eq!(generated.external_token_count, 1);
         let mut language = *generated;
@@ -587,7 +617,7 @@ fn test_lr_stateless_scanner_extra_skips_in_both_layouts() {
         language.external_scanner.scan = Some(scan);
         let mut parser = Parser::new();
         parser.set_language(Box::leak(Box::new(language))).unwrap();
-        for input in ["#a", "a#", "#a#", "a"] {
+        for &input in inputs {
             let result = parser.parse_string(input);
             assert!(result.errors.is_empty(), "{input:?} {:?}", result.errors);
             let root = result.root.unwrap();

@@ -240,17 +240,18 @@ impl<'a> TypedCstGenerator<'a> {
             .collect();
         externals.sort_by_key(|external| external.symbol_id);
         for external in externals {
+            let name = crate::lexical_abi::external_kind(self.grammar, external);
             specs
                 .entry(external.symbol_id)
                 .or_insert_with(|| WrapperSpec {
                     declared_external: true,
                     ident: unique_type_ident(
-                        &format!("{}_token", external.name),
+                        &format!("{name}_token"),
                         "Token",
                         external.symbol_id,
                         &mut used_idents,
                     ),
-                    kind_name: external.name.clone(),
+                    kind_name: name.to_owned(),
                 });
         }
 

@@ -110,8 +110,9 @@ impl<'a> NodeTypesGenerator<'a> {
             }
         }
         for external in &self.grammar.externals {
-            if !external.name.starts_with('_') {
-                node_types.push(NodeType::token(&external.name, true));
+            let name = crate::lexical_abi::external_kind(self.grammar, external);
+            if !name.starts_with('_') {
+                node_types.push(NodeType::token(name, true));
             }
         }
         serde_json::to_string_pretty(&node_types)
@@ -345,7 +346,9 @@ impl<'a> NodeTypesGenerator<'a> {
                     .externals
                     .iter()
                     .find(|external| external.symbol_id == *id)
-                    .map(|external| external.name.clone())
+                    .map(|external| {
+                        crate::lexical_abi::external_kind(self.grammar, external).to_owned()
+                    })
                     .unwrap_or_else(|| "external".to_string()),
                 named: !crate::field_schema::is_anonymous_target(self.grammar, symbol),
             },
