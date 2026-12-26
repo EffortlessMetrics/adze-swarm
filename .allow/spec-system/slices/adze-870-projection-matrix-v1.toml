@@ -8,11 +8,10 @@ claim_boundary = "The projection equivalence suite names, per fixture family, it
 non_goals = ["No runtime behavior change, query language expansion, generated alias fixture, external scanner fixture or support-tier promotion."]
 return_conditions = ["Update the manifest when a test is added to or removed from the suite, and move an unsupported cell to a test when its projection gains a generated fixture."]
 owned_seams = [
-    "runtime/tests/projection_equivalence.rs",
     "runtime/tests/projection_equivalence/facts.rs",
 ]
 shared_seams = [
-    "runtime/tests/projection_equivalence/trivia.rs",
+    "runtime/tests/projection_equivalence.rs",
 ]
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", "runtime/src"]
 

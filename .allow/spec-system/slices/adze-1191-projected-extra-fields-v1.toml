@@ -12,7 +12,6 @@ shared_seams = [
     ".allow/spec-system/slices/adze-870-projection-matrix-v1.toml",
     "runtime/src/query/matcher_v2.rs",
     "runtime/tests/projection_equivalence.rs",
-    "runtime/tests/projection_equivalence/facts.rs",
     "runtime/tests/query_differential.rs",
     "runtime/tests/ts_compat_imported_selected_tree.rs",
     "runtime/tests/upstream_query_independent_matrix.rs",
