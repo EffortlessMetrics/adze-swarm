@@ -639,6 +639,41 @@ fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
     assert_eq!(document.outcome(), ParseOutcome::Complete);
     assert_eq!(document.tree().root().byte_range(), 0..1);
     assert!(document.diagnostics().is_empty());
+
+    struct MustNotExtract;
+    impl Extract<Self> for MustNotExtract {
+        type LeafFn = ();
+        fn extract(_: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+            panic!("invalid input reached extraction");
+        }
+    }
+
+    for (input, span) in [
+        ("xλx", 1..3),
+        ("x\0", 1..2),
+        ("x\r\n🦀", 3..7),
+        ("?x", 0..1),
+    ] {
+        let Err(errors) = exactly(&events, || {
+            parse_with_identity::<MustNotExtract>(input, language, Some(&identity))
+        }) else {
+            panic!("accepted an invalid suffix");
+        };
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::UnexpectedToken(_)
+        ));
+        assert_eq!(errors[0].byte_span(), span);
+        let failed = exactly(&events, || {
+            parse_document_with_identity(input, language, Some(&identity), "no_lexer")
+        })
+        .unwrap();
+        assert_eq!(failed.outcome(), ParseOutcome::Failed);
+        assert_eq!(failed.diagnostics().len(), 1);
+        assert_eq!(failed.diagnostics()[0].byte_span(), span);
+        assert!(failed.tree().has_errors());
+    }
 }
 
 #[test]
