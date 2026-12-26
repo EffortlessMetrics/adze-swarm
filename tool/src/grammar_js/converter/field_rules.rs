@@ -10,7 +10,7 @@ impl GrammarJsConverter {
         name: &str,
         content: &JsRule,
     ) -> Result<()> {
-        let field_id = self.get_or_create_field(name)?;
+        let field_id = self.field_for_child(name, content)?;
         // collect_symbols reserves every rule up front. convert_rules visits
         // each declaration once and rule_to_symbol handles forward token
         // references. Re-entering the referenced body here allocates fresh

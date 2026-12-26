@@ -204,8 +204,16 @@ In a plain `grammar.js` rule, `prec.left(1, field("item", $.word))`
 binds `item` to the physical child at position zero. A surrounding
 sequence can place that child at a later position. A repeat can contribute
 more than one occurrence. Two direct labels on one child, such as
-`field("outer", field("inner", $.word))`, are unsupported. Give the
+`field("outer", field("inner", $.word))`, are unsupported. A precedence
+annotation, choice, repetition, optional wrapper or single-child sequence
+between the two labels does not introduce a separate owner. Give the
 inner binding its own named rule if the tree needs both owners.
+
+When two declared leaf wrappers share a spelling and field name in
+one choice, the importer preserves both wrapper identities. A different
+field on the same spelling keeps its original target. A plain repetition
+of a fielded item contributes the named field without also granting
+unfielded children for the same positions.
 
 For generated lists without a delimiter, revision 5 records the element
 name on the first item. The recursive alternative appends the next item

@@ -4,20 +4,29 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 
 impl GrammarJsConverter {
+    fn field_wrapper(member: &JsRule) -> Option<(&str, &str)> {
+        let (field, content) = Self::child_field(member)?;
+        match Self::without_precedence(content) {
+            JsRule::Symbol { name } => Some((field, name)),
+            _ => None,
+        }
+    }
+
     /// Inlined named leaves normally reference their backing token. Two
     /// alternatives with the same label and spelling would then lose the
     /// only stable identity that distinguishes the selected transforms.
     /// Keep their declared wrapper as the field target in that case.
-    fn colliding_leaf_wrappers<'a>(&self, members: &'a [JsRule]) -> HashSet<&'a str> {
+    fn colliding_leaf_wrappers<'a>(&self, members: &'a [JsRule]) -> HashSet<(&'a str, &'a str)> {
         let mut first = HashMap::new();
         let mut collisions = HashSet::new();
         for member in members {
-            if let Some((name, JsRule::Symbol { name: wrapper })) = Self::child_field(member)
+            if let Some((name, wrapper)) = Self::field_wrapper(member)
                 && self.grammar_js.has_explicit_wrapper_relation(wrapper)
                 && let Some(token) = self.grammar_js.wrapper_token_relations.get(wrapper)
-                && let Some(previous) = first.insert((name, token), wrapper.as_str())
+                && let Some(previous) = first.insert((name, token), wrapper)
+                && previous != wrapper
             {
-                collisions.extend([previous, wrapper.as_str()]);
+                collisions.extend([(name, previous), (name, wrapper)]);
             }
         }
         collisions
@@ -71,7 +80,7 @@ impl GrammarJsConverter {
         &mut self,
         grammar: &mut Grammar,
         member: &JsRule,
-        collisions: &HashSet<&str>,
+        collisions: &HashSet<(&str, &str)>,
     ) -> Result<RhsAndFields> {
         if let JsRule::Seq { members } = member {
             return self.seq_to_rhs_and_fields(grammar, members);
@@ -79,8 +88,8 @@ impl GrammarJsConverter {
         // Bind the same field seen by collision detection, even beneath
         // precedence annotations. Its explicit wrapper identifies the
         // selected alternative when literal and field metadata coincide.
-        if let Some((name, JsRule::Symbol { name: wrapper })) = Self::child_field(member)
-            && collisions.contains(wrapper.as_str())
+        if let Some((name, wrapper)) = Self::field_wrapper(member)
+            && collisions.contains(&(name, wrapper))
         {
             let symbol = self.symbol_names.get(wrapper).copied().ok_or_else(|| {
                 anyhow::anyhow!("choice field '{name}' has no declared wrapper '{wrapper}'")
@@ -90,7 +99,7 @@ impl GrammarJsConverter {
                 vec![(self.get_or_create_field(name)?, 0)],
             ));
         }
-        if let JsRule::Symbol { name } = member
+        if let JsRule::Symbol { name } = Self::without_precedence(member)
             && self.grammar_js.has_explicit_wrapper_relation(name)
         {
             // A declared wrapper is semantic variant identity (ADR 0003).

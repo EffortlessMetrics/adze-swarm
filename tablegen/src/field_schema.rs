@@ -455,7 +455,28 @@ fn resolve_symbol_inner(
                     visiting.pop();
                     combined
                 }
-                AuxShape::Repeat { inner } => {
+                AuxShape::Repeat { inner } | AuxShape::RepeatOne { inner } => {
+                    // Both repeat shapes have one base arm and one step.
+                    // A fielded slot is hoisted separately. Only unbound
+                    // items can contribute to a parent child/field target.
+                    let mut base_item = false;
+                    let mut step_item = false;
+                    let mut recurs = false;
+                    for rule in grammar.rules.get(id).into_iter().flatten() {
+                        let unbound = |slot| !rule.fields.iter().any(|f| f.1 == slot);
+                        match rule.rhs.as_slice() {
+                            [base] => base_item = *base != Symbol::Epsilon && unbound(0),
+                            [first, _] => {
+                                let item = usize::from(*first == Symbol::NonTerminal(*id));
+                                step_item = unbound(item);
+                                recurs = unbound(1 - item);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !base_item && !step_item {
+                        return TargetSet::empty_optional();
+                    }
                     visiting.push(*id);
                     let mut resolved =
                         resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous, cache);
@@ -463,19 +484,8 @@ fn resolve_symbol_inner(
                     if resolved.targets.is_empty() {
                         return TargetSet::empty_optional();
                     }
-                    resolved.optional = true;
-                    resolved.multiple = true;
-                    resolved
-                }
-                AuxShape::RepeatOne { inner } => {
-                    visiting.push(*id);
-                    let mut resolved =
-                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous, cache);
-                    visiting.pop();
-                    if resolved.targets.is_empty() {
-                        return TargetSet::empty_optional();
-                    }
-                    resolved.multiple = true;
+                    resolved.optional |= !base_item || (!recurs && !step_item);
+                    resolved.multiple |= recurs && step_item;
                     resolved
                 }
                 AuxShape::Choice { members } => {
@@ -1368,6 +1378,54 @@ mod tests {
                 named || !resolves,
                 "anonymous helper {owner:?} must not own a schema entry"
             );
+        }
+    }
+
+    #[test]
+    fn repeat_slots_grant_only_unbound_items_in_both_directions() {
+        for item_position in [0, 1] {
+            for (base_bound, step_bound, expected) in [
+                (true, true, None),
+                (false, true, Some((true, false))),
+                (true, false, Some((false, true))),
+                (false, false, Some((true, true))),
+            ] {
+                let mut grammar = Grammar::new("mixed".into());
+                let mut pid = 0;
+                let helper = Symbol::NonTerminal(SymbolId(2));
+                let word = Symbol::NonTerminal(SymbolId(3));
+                grammar.rule_names.insert(SymbolId(1), "root".into());
+                grammar.rule_names.insert(SymbolId(3), "word".into());
+                grammar.fields.insert(FieldId(0), "item".into());
+                let binding =
+                    |bound: bool, slot| bound.then_some((FieldId(0), slot)).into_iter().collect();
+                add_rule(&mut grammar, &mut pid, 1, vec![helper.clone()], vec![]);
+                add_rule(
+                    &mut grammar,
+                    &mut pid,
+                    2,
+                    vec![word.clone()],
+                    binding(base_bound, 0),
+                );
+                let mut step = vec![helper];
+                step.insert(item_position, word.clone());
+                add_rule(
+                    &mut grammar,
+                    &mut pid,
+                    2,
+                    step,
+                    binding(step_bound, item_position),
+                );
+                let children = child_semantics_for_grammar(&grammar);
+                let actual = children.get(&SymbolId(1)).map(|facts| {
+                    assert_eq!(facts.targets, [word]);
+                    (facts.required, facts.multiple)
+                });
+                assert_eq!(
+                    actual, expected,
+                    "item slot {item_position}, base {base_bound}, step {step_bound}"
+                );
+            }
         }
     }
 

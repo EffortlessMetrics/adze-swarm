@@ -243,6 +243,189 @@ fn precedence_wrapped_equal_tokens_keep_both_explicit_wrapper_targets() {
     }
 }
 
+fn named(name: &str) -> Rule {
+    Rule::Symbol { name: name.into() }
+}
+
+fn bind(name: &str, rule: Rule) -> Rule {
+    Rule::Field {
+        name: name.into(),
+        content: Box::new(rule),
+    }
+}
+
+fn dynamic(body: Rule) -> Rule {
+    Rule::PrecDynamic {
+        value: 2,
+        content: Box::new(body),
+    }
+}
+
+fn collisions(members: Vec<Rule>) -> adze_ir::Grammar {
+    let mut source = GrammarJs::new("collisions".into());
+    source.rules.insert("root".into(), Rule::Choice { members });
+    for name in ["A", "B"] {
+        source
+            .wrapper_token_relations
+            .insert(name.into(), "x".into());
+        source
+            .rules
+            .insert(name.into(), Rule::String { value: "x".into() });
+    }
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
+#[test]
+fn field_identity_survives_precedence_on_both_sides_of_field() {
+    let grammar = collisions(vec![
+        bind("v", named("A")),
+        dynamic(bind(
+            "v",
+            Rule::Prec {
+                value: 1,
+                content: Box::new(named("B")),
+            },
+        )),
+    ]);
+    let id = |name| grammar.find_symbol_by_name(name).unwrap();
+    let rules = &grammar.rules[&id("root")];
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    for (rule, name) in rules.iter().zip(["A", "B"]) {
+        assert_eq!(rule.fields, [(FieldId(0), 0)]);
+        assert_eq!(rule.rhs, [adze_ir::Symbol::NonTerminal(id(name))]);
+    }
+
+    let grammar = collisions(vec![dynamic(named("A")), dynamic(named("B"))]);
+    let id = |name| grammar.find_symbol_by_name(name).unwrap();
+    let rules = &grammar.rules[&id("root")];
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    for (rule, name) in rules.iter().zip(["A", "B"]) {
+        assert!(rule.fields.is_empty());
+        assert_eq!(rule.rhs, [adze_ir::Symbol::NonTerminal(id(name))]);
+    }
+}
+
+#[test]
+fn field_identity_is_local_to_one_label_and_distinct_wrappers() {
+    let grammar = collisions(vec![
+        bind("v", named("A")),
+        dynamic(bind("v", named("B"))),
+        bind("other", named("A")),
+    ]);
+    let id = |name| grammar.find_symbol_by_name(name).unwrap();
+    let rules = &grammar.rules[&id("root")];
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules[0].rhs, [adze_ir::Symbol::NonTerminal(id("A"))]);
+    assert_eq!(rules[1].rhs, [adze_ir::Symbol::NonTerminal(id("B"))]);
+    assert_eq!(rules[2].fields, [(FieldId(1), 0)]);
+    assert!(
+        matches!(&rules[2].rhs[..], [adze_ir::Symbol::Terminal(_)]),
+        "{rules:?}"
+    );
+
+    let grammar = collisions(vec![bind("v", named("A")), bind("v", named("A"))]);
+    let rules = &grammar.rules[&grammar.find_symbol_by_name("root").unwrap()];
+    assert_eq!(rules.len(), 1);
+    assert!(
+        matches!(&rules[0].rhs[..], [adze_ir::Symbol::Terminal(_)]),
+        "{rules:?}"
+    );
+}
+
+#[test]
+fn field_identity_in_repeats_does_not_add_an_unfielded_grant() {
+    use adze_tablegen::field_schema::{child_semantics_for_grammar, field_semantics_for_grammar};
+    for required in [true, false] {
+        for bound in [true, false] {
+            let mut source = GrammarJs::new("word_list".into());
+            let word = named("word");
+            let content = Box::new(if bound { bind("item", word) } else { word });
+            let repeat = if required {
+                Rule::Repeat1 { content }
+            } else {
+                Rule::Repeat { content }
+            };
+            source.rules.insert(
+                "root".into(),
+                Rule::Seq {
+                    members: vec![
+                        Rule::String { value: "[".into() },
+                        repeat,
+                        Rule::String { value: "]".into() },
+                    ],
+                },
+            );
+            source.rules.insert(
+                "word".into(),
+                Rule::Seq {
+                    members: vec![
+                        Rule::String { value: "x".into() },
+                        Rule::String { value: "y".into() },
+                    ],
+                },
+            );
+            let grammar = GrammarJsConverter::new(source).convert().unwrap();
+            let root = grammar.find_symbol_by_name("root").unwrap();
+            let word = grammar.find_symbol_by_name("word").unwrap();
+            let fields = field_semantics_for_grammar(&grammar);
+            let children = child_semantics_for_grammar(&grammar);
+            assert_eq!(children.contains_key(&root), !bound, "{children:?}");
+            let item = if bound {
+                &fields[&root]["item"]
+            } else {
+                &children[&root]
+            };
+            assert_eq!(item.required, required);
+            assert!(item.multiple);
+            assert_eq!(item.targets, [adze_ir::Symbol::NonTerminal(word)]);
+        }
+    }
+}
+
+#[test]
+fn field_identity_rejects_transparent_nested_labels_but_keeps_named_boundaries() {
+    let inner = || Rule::Choice {
+        members: vec![field("inner", "x"), field("inner", "y")],
+    };
+    for content in [
+        inner(),
+        dynamic(inner()),
+        Rule::Seq {
+            members: vec![inner()],
+        },
+        Rule::Repeat1 {
+            content: Box::new(inner()),
+        },
+    ] {
+        let mut source = GrammarJs::new("nested_choice".into());
+        source.rules.insert(
+            "root".into(),
+            Rule::PrecLeft {
+                value: 1,
+                content: Box::new(bind("outer", content)),
+            },
+        );
+        let error = GrammarJsConverter::new(source).convert().unwrap_err();
+        let report = format!("{error:#}");
+        for fact in ["unsupported nested FIELD", "inner", "nested_choice"] {
+            assert!(report.contains(fact), "{report}");
+        }
+    }
+    let mut source = GrammarJs::new("named_choice".into());
+    source
+        .rules
+        .insert("root".into(), bind("outer", named("payload")));
+    source.rules.insert("payload".into(), inner());
+    let grammar = GrammarJsConverter::new(source).convert().unwrap();
+    let id = |name| grammar.find_symbol_by_name(name).unwrap();
+    let fields = adze_tablegen::field_schema::field_semantics_for_grammar(&grammar);
+    assert_eq!(
+        fields[&id("root")]["outer"].targets,
+        [adze_ir::Symbol::NonTerminal(id("payload"))]
+    );
+    assert!(fields[&id("payload")]["inner"].required);
+}
+
 fn all_slots(tail: Option<Rule>) -> GrammarJs {
     let mut source = GrammarJs::new("syntax_boundary".into());
     // Keep each LHS small, so duplicate detection stays linear overall.

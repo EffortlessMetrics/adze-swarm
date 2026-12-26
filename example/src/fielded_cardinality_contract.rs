@@ -179,7 +179,6 @@ pub mod streaming_lists {
     }
 }
 
-/// One field bound twice in one alternative: mandatory number, optional word.
 /// A named vector without a delimiter must preserve the same zero, one and
 /// many item semantics as the delimited list above.
 #[adze::grammar("undelimited_fielded_vector")]
@@ -202,6 +201,7 @@ pub mod undelimited {
     }
 }
 
+/// One field bound twice in one alternative: mandatory number, optional word.
 #[adze::grammar("fielded_repeated_binding_contract")]
 pub mod repeated_binding {
     #[adze::language]

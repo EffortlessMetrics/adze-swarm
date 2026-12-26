@@ -830,8 +830,8 @@ impl GrammarJsConverter {
     }
 
     // A precedence annotation does not consume an RHS position. Look
-    // through the annotation only when locating the field for that child.
-    fn child_field(mut rule: &JsRule) -> Option<(&str, &JsRule)> {
+    // through it to locate a child or field, leaving scoring to the owner.
+    fn without_precedence(mut rule: &JsRule) -> &JsRule {
         while let JsRule::Prec { content, .. }
         | JsRule::PrecLeft { content, .. }
         | JsRule::PrecRight { content, .. }
@@ -839,10 +839,38 @@ impl GrammarJsConverter {
         {
             rule = content;
         }
-        match rule {
+        rule
+    }
+
+    fn child_field(rule: &JsRule) -> Option<(&str, &JsRule)> {
+        match Self::without_precedence(rule) {
             JsRule::Field { name, content } => Some((name, content)),
             _ => None,
         }
+    }
+
+    /// Do not let a transparent helper put two labels on the same child.
+    /// A named rule creates its own owner. In a multi-child sequence the
+    /// caller can still bind distinct children to independent fields.
+    fn field_for_child(&mut self, name: &str, content: &JsRule) -> Result<FieldId> {
+        let mut pending = Vec::new();
+        let mut next = Some(content);
+        while let Some(rule) = next {
+            match Self::without_precedence(rule) {
+                JsRule::Field { name: inner, .. } => anyhow::bail!(
+                    "unsupported nested FIELD '{inner}' inside '{name}' in grammar '{}': one child cannot carry two direct field labels",
+                    self.grammar_js.name
+                ),
+                JsRule::Choice { members } => pending.extend(members.iter().rev()),
+                JsRule::Seq { members } if members.len() == 1 => pending.push(&members[0]),
+                JsRule::Repeat { content }
+                | JsRule::Repeat1 { content }
+                | JsRule::Optional { value: content } => pending.push(content),
+                _ => {}
+            }
+            next = pending.pop();
+        }
+        self.get_or_create_field(name)
     }
 
     fn child_symbol(
@@ -851,7 +879,7 @@ impl GrammarJsConverter {
         member: &JsRule,
     ) -> Result<(Symbol, Option<FieldId>)> {
         if let Some((name, content)) = Self::child_field(member) {
-            let field = self.get_or_create_field(name)?;
+            let field = self.field_for_child(name, content)?;
             Ok((self.rule_to_symbol(grammar, content)?, Some(field)))
         } else {
             Ok((self.rule_to_symbol(grammar, member)?, None))
@@ -869,7 +897,7 @@ impl GrammarJsConverter {
         for (index, member) in members.iter().enumerate() {
             match Self::child_field(member) {
                 Some((name, content)) => {
-                    let field_id = self.get_or_create_field(name)?;
+                    let field_id = self.field_for_child(name, content)?;
                     let symbol = self.rule_to_symbol(grammar, content).with_context(|| {
                         format!("failed to convert SEQ member {index} (FIELD '{name}')")
                     })?;
