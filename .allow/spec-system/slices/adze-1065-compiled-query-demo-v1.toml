@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.1065.compiled-query-demo.v1"
+generation = 1
+source_issue = "issue:1065"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Compile the packaged query_demo against the public library. Check query capture order and byte ranges on the selected tree of each small unaliased GLR input."
+non_goals = ["No parser or matcher changes, public API expansion, full JSON support, compatibility guarantee, support-tier promotion or release decision."]
+return_conditions = ["Recheck the standalone example and its query tests when the public subtree shape, symbol identities, lexer or GLR query interface changes."]
+owned_seams = ["runtime/examples/query_demo.rs"]
+shared_seams = []
+forbidden_seams = ["runtime/src", "runtime/Cargo.toml", "runtime/tests", "cli", "xtask", "docs/status/SUPPORT_TIERS.md", "policy", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
