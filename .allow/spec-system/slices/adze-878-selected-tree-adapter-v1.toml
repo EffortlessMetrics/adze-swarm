@@ -13,6 +13,7 @@ owned_seams = [
     "scripts/check-selected-trees.sh",
 ]
 shared_seams = [
+    "samples/downstream-demo/examples/inspect_tree.rs",
     "xtask/src/api_snapshot.rs",
     "docs/status/api-snapshot/adze-ts-compat.json",
     "runtime/tests/projection_equivalence.rs",
