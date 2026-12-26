@@ -166,6 +166,10 @@ Rust conversions. In that case the field targets the selected declaration's
 wrapper. Its child is the matched token. Both `parse` and `document.ast()`
 use the wrapper identity, so an overflow in a selected `u8` conversion
 remains an error even if a sibling's string conversion would succeed.
+The same rule applies when a literal such as `_/[0-9]+/` has the same
+displayed kind as a regex token. Distinct token IDs alone cannot tell
+the generated single-field extractor which conversion to call.
+
 A named list variant extracts the list from its generated container
 and projects the individual elements in source order. Before stripping any
 optional wrapper, the extractor checks the selected owner, field and

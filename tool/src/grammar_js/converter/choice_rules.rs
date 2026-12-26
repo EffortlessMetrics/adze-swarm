@@ -14,6 +14,7 @@ enum ChildKey<'a> {
     Literal(String, bool, i16),
     Pattern(&'a str),
     Named(&'a str),
+    Displayed(String),
     Empty,
 }
 
@@ -79,10 +80,9 @@ impl GrammarJsConverter {
                     Some((name, content)) => (Some(name), content),
                     None => (None, child),
                 };
-                let Some(key) = self.choice_child_key(content) else {
+                let Some(mut key) = self.choice_child_key(content) else {
                     continue 'alternative;
                 };
-                shape.push((field, key));
                 if let JsRule::Symbol { name } = Self::without_precedence(content)
                     && self.grammar_js.has_explicit_wrapper_relation(name)
                 {
@@ -90,7 +90,17 @@ impl GrammarJsConverter {
                         anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
                     })?;
                     wrappers.push((position, id));
+                    // The generated extractor dispatches a single field by label
+                    // and displayed kind. Distinct token IDs (even a literal and
+                    // a regex) can display the same kind. Preserve the declared
+                    // wrapper in that case too, without factoring shared prefixes.
+                    if children.len() == 1
+                        && let Some(token) = self.grammar_js.wrapper_token_relations.get(name)
+                    {
+                        key = ChildKey::Displayed(token.clone());
+                    }
                 }
+                shape.push((field, key));
             }
             if !wrappers.is_empty() {
                 let positions = groups.entry(shape).or_insert_with(BTreeMap::new);

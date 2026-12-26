@@ -18,6 +18,79 @@ use adze_example::fielded_cardinality_contract::repeated_binding;
 use adze_ir::SymbolId;
 
 #[test]
+fn generated_enum_uses_the_wrapper_when_token_kinds_collide() {
+    use adze_example::fielded_cardinality_contract::shared_kind::{self, Choice};
+
+    let marker = "_/[0-9]+/";
+    let mut wrappers = Vec::new();
+    for (input, expected) in [
+        ("7", Choice::Number { n: 7 }),
+        (
+            marker,
+            Choice::Marker {
+                text: marker.to_owned(),
+            },
+        ),
+    ] {
+        let document = shared_kind::parse_document(input).unwrap();
+        assert!(
+            document.diagnostics().is_empty(),
+            "{:?}",
+            document.diagnostics()
+        );
+        assert_eq!(shared_kind::parse(input).unwrap(), expected);
+        assert_eq!(document.ast::<Choice>().unwrap(), expected);
+        let parent = kind_named(&document, "Choice");
+        let child = parent.child_by_field_name("value").unwrap();
+        assert_eq!(child.byte_range(), 0..input.len());
+        assert_eq!(child.child_count(), 1);
+        let token = child.child(0).unwrap();
+        assert_eq!(token.utf8_text().unwrap(), input);
+        assert_eq!(token.byte_range(), 0..input.len());
+        wrappers.push(child.grammar_id());
+    }
+    assert_ne!(wrappers[0], wrappers[1]);
+    let overflow = shared_kind::parse_document("256").unwrap();
+    assert!(overflow.diagnostics().is_empty());
+    for result in [overflow.ast::<Choice>(), shared_kind::parse("256")] {
+        assert_overflow(result.unwrap_err());
+    }
+}
+
+fn assert_overflow(errors: Vec<adze::errors::ParseError>) {
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(
+        errors[0].reason,
+        adze::errors::ParseErrorReason::ConversionFailed(_)
+    ));
+    assert_eq!(errors[0].byte_span(), 0..3);
+}
+
+#[test]
+fn generated_enum_keeps_the_selected_wrapper_for_identical_patterns() {
+    use adze_example::fielded_cardinality_contract::shared_regex::{self, Choice};
+    let document = shared_regex::parse_document("7").unwrap();
+    assert!(document.diagnostics().is_empty());
+    let expected = Choice::Number { n: 7 };
+    assert_eq!(shared_regex::parse("7").unwrap(), expected);
+    assert_eq!(document.ast::<Choice>().unwrap(), expected);
+    let wrapper = kind_named(&document, "Choice")
+        .child_by_field_name("value")
+        .unwrap();
+    assert_eq!(wrapper.child_count(), 1);
+    assert_eq!(wrapper.child(0).unwrap().utf8_text().unwrap(), "7");
+    let overflow = shared_regex::parse_document("256").unwrap();
+    assert!(overflow.diagnostics().is_empty());
+    let again = kind_named(&overflow, "Choice")
+        .child_by_field_name("value")
+        .unwrap();
+    assert_eq!(again.grammar_id(), wrapper.grammar_id());
+    for result in [overflow.ast::<Choice>(), shared_regex::parse("256")] {
+        assert_overflow(result.unwrap_err());
+    }
+}
+
+#[test]
 fn generated_undelimited_vectors_agree_across_typed_and_document_views() {
     use adze_example::fielded_cardinality_contract::undelimited::{self, Payload};
     for (source, expected, text) in [

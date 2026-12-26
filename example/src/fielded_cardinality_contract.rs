@@ -179,6 +179,46 @@ pub mod streaming_lists {
     }
 }
 
+/// The two leaves consume different strings, but their generated token
+/// kinds are both "_/[0-9]+/". Dispatch must use the selected wrapper.
+#[adze::grammar("shared_leaf_kind")]
+pub mod shared_kind {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            n: u8,
+        },
+        Marker {
+            #[adze::field("value")]
+            #[adze::leaf(text = "_/[0-9]+/", transform = |s| s.to_owned())]
+            text: String,
+        },
+    }
+}
+
+/// The same regex with different conversions. A failed conversion of
+/// the selected number must not fall through to the text alternative.
+#[adze::grammar("shared_regex")]
+pub mod shared_regex {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            n: u8,
+        },
+        Word {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", transform = |s| s.to_owned())]
+            word: String,
+        },
+    }
+}
+
 /// A named vector without a delimiter must preserve the same zero, one and
 /// many item semantics as the delimited list above.
 #[adze::grammar("undelimited_fielded_vector")]
