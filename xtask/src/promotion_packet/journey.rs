@@ -338,38 +338,58 @@ fn packages(
     Ok(packages)
 }
 
-// Agree with the install verifier on the root compiler artifact. A matching
-// report digest alone does not reconcile its contents with Cargo tracking.
-// Compare the recorded host's spellings as strings. Cargo may report a
-// regular Windows path while the canonical deps path has a verbatim prefix.
+// Use the path spelling for the recorded host, even when reading a Windows
+// report on Linux. Do not open files from the report on the packet host.
 fn recorded_path(path: &str, windows: bool) -> String {
+    if windows {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
+fn same_release_directory(executable: &str, image: &str, windows: bool) -> bool {
+    if executable == image {
+        return true;
+    }
     if !windows {
-        return path.to_owned();
+        return false;
     }
-    let normalized = path.replace('\\', "/");
-    if let Some(unc) = normalized.strip_prefix("//?/UNC/") {
-        return format!("//{unc}");
-    }
-    normalized
-        .strip_prefix("//?/")
-        .unwrap_or(&normalized)
-        .to_owned()
+    // The retained image may use a verbatim directory while Cargo reports
+    // a plain one. Mirror the native length and component checks on the
+    // directory itself. Plain Win32 names can lose a trailing dot or space.
+    let verbatim = image.replace('/', "\\");
+    let Some(path) = crate::local_release_command::plain_windows_candidate(&verbatim) else {
+        return false;
+    };
+    path.to_str().is_some_and(|candidate| {
+        candidate.replace('\\', "/") == executable
+            && candidate
+                .split('\\')
+                .all(|part| !part.ends_with(['.', ' ']))
+    })
 }
 
 fn same_dependency_image(reported: &str, image: &str, windows: bool) -> bool {
     let Some((directory, _)) = reported.rsplit_once('/') else {
         return false;
     };
-    let Some(filename) = image.strip_prefix(&format!("{directory}/deps/{DEFAULT_CLI_BIN}-")) else {
+    let Some((release, filename)) = image.rsplit_once("/deps/") else {
         return false;
     };
     let suffix = if windows { ".exe" } else { "" };
-    filename
-        .strip_suffix(suffix)
-        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    same_release_directory(directory, release, windows)
+        && filename
+            .strip_prefix(DEFAULT_CLI_BIN)
+            .and_then(|name| name.strip_prefix('-'))
+            .and_then(|name| name.strip_suffix(suffix))
+            .is_some_and(|hash| {
+                hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
 }
 
-// Interpret the filename for the recorded host, without opening that path.
+// Agree with the install verifier on the root compiler artifact. A matching
+// report digest alone does not reconcile its contents with Cargo tracking.
 fn check_compiler(build: &Build, registry: &str, version: &str, installed: &str) -> Result<()> {
     let record = &build.tracking;
     let artifact = &build.binary_artifact;

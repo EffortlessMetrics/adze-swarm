@@ -704,6 +704,31 @@ fn reads_executable_name_for_the_reported_host_instead_of_the_packet_host() {
     stage_build(root, &other);
     run(root, false, Some("dependency image"));
     run(root, true, Some("dependency image"));
+    // Compare the release directory as Windows would, even on a Unix packet
+    // host. An ordinary path can lose a trailing dot or space. A candidate
+    // must also leave one UTF-16 code unit for the NUL below MAX_PATH.
+    let mut compare = |dir: &str, canonical: &str, expected: Option<&str>| {
+        let executable = format!(r"{dir}\release\adze.exe");
+        let image = format!(r"{canonical}\release\deps\adze-0123456789abcdef.exe");
+        other["binary_artifact"]["executable"] = json!(executable);
+        other["binary_artifact"]["filenames"] = json!([executable]);
+        other["matching_deps_image"] = json!(image);
+        stage_build(root, &other);
+        for check in [false, true] {
+            run(root, check, expected);
+        }
+    };
+    for dir in [r"C:\scratch.", r"C:\scratch ", r"C:\scratch.\sub"] {
+        compare(dir, &format!(r"\\?\{dir}"), Some("dependency image"));
+    }
+    let long = format!(r"C:\{}\{}", "🦀".repeat(60), "x".repeat(128));
+    assert_eq!(format!(r"{long}\release").encode_utf16().count(), 260);
+    compare(&long, &format!(r"\\?\{long}"), Some("dependency image"));
+    let short = long.strip_suffix('x').unwrap();
+    compare(short, &format!(r"\\?\{short}"), None);
+    compare(r"\\host\share\dir", r"\\?\UNC\host\share\dir", None);
+    compare(r"\\?\C:\scratch.", r"\\?\C:\scratch.", None);
+    compare(r"\\?\C:\scratch", r"C:\scratch", Some("dependency image"));
     build["tracking"]["bins"] = json!(["adze"]);
     stage_build(root, &build);
     run(root, false, Some("compiler record"));
