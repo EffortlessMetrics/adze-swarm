@@ -8,7 +8,7 @@ claim_boundary = "Reject grammar inputs for which the LR symbol metadata cannot 
 non_goals = ["No change to the standalone IR allocator, legacy compatibility wrappers, public signatures, input language syntax or support tiers."]
 return_conditions = ["Rerun typed refusal and whole-grammar equality tests when normalization, symbol partitioning or either table encoding changes. Check both generated table settings against an existing parser output."]
 owned_seams = ["glr-core/tests/analysis_symbol_admission.rs", "tool/tests/compiler_symbol_admission.rs"]
-shared_seams = ["glr-core/src/first_follow.rs", "glr-core/src/automaton/symbols.rs", "glr-core/src/automaton/metadata.rs", "glr-core/src/grammar_start.rs", "glr-core/src/lr_items.rs", "glr-core/tests/parse_table_layout_contract.rs", "glr-core/README.md", "ir/src/builder.rs", "ir/tests/builder_deferred_symbols.rs", "runtime/tests/test_simple_glr.rs"]
+shared_seams = [".allow/spec-system/slices/adze-876-external-lookahead-v1.toml", "glr-core/src/first_follow.rs", "glr-core/src/automaton/symbols.rs", "glr-core/src/automaton/metadata.rs", "glr-core/src/grammar_start.rs", "glr-core/src/lr_items.rs", "glr-core/tests/parse_table_layout_contract.rs", "glr-core/README.md", "ir/src/builder.rs", "ir/tests/builder_deferred_symbols.rs", "runtime/tests/test_simple_glr.rs"]
 forbidden_seams = ["ir/src/lib.rs", "runtime/src", "tool/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
