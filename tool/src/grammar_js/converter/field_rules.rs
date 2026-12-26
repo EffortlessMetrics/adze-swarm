@@ -10,7 +10,7 @@ impl GrammarJsConverter {
         name: &str,
         content: &JsRule,
     ) -> Result<()> {
-        let field_id = self.get_or_create_field(name);
+        let field_id = self.get_or_create_field(name)?;
         // collect_symbols reserves every rule up front. convert_rules visits
         // each declaration once and rule_to_symbol handles forward token
         // references. Re-entering the referenced body here allocates fresh
@@ -25,7 +25,7 @@ impl GrammarJsConverter {
             self.convert_field_choice(grammar, lhs, field_id, members)?;
         } else {
             let symbol = self.rule_to_symbol(grammar, content)?;
-            self.add_rule_with_fields(grammar, lhs, vec![symbol], None, None, vec![(field_id, 0)]);
+            self.add_rule_with_fields(grammar, lhs, vec![symbol], None, None, vec![(field_id, 0)])?;
         }
         Ok(())
     }
@@ -39,7 +39,7 @@ impl GrammarJsConverter {
     ) -> Result<()> {
         for member in members {
             if matches!(member, JsRule::Blank) {
-                self.add_rule(grammar, lhs, vec![], None, None);
+                self.add_rule(grammar, lhs, vec![], None, None)?;
             } else {
                 let symbol = self.rule_to_symbol(grammar, member)?;
                 self.add_rule_with_fields(
@@ -49,7 +49,7 @@ impl GrammarJsConverter {
                     None,
                     None,
                     vec![(field_id, 0)],
-                );
+                )?;
             }
         }
         Ok(())

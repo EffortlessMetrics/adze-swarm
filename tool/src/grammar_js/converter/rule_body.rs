@@ -18,7 +18,7 @@ impl GrammarJsConverter {
                 // A lower-level leaf is local to this alternative. Its helper
                 // LHS is never a cache key for another alternative.
                 for token in self.lower_lexical_leaf(grammar, rule)? {
-                    self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None);
+                    self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None)?;
                 }
                 Ok(())
             }
@@ -52,7 +52,7 @@ impl GrammarJsConverter {
             ),
 
             JsRule::Blank => {
-                self.add_rule(grammar, lhs, vec![], None, None);
+                self.add_rule(grammar, lhs, vec![], None, None)?;
                 Ok(())
             }
             JsRule::Alias { value, .. } => {
@@ -94,7 +94,7 @@ impl GrammarJsConverter {
         } else {
             Symbol::NonTerminal(symbol_id)
         };
-        self.add_rule(grammar, lhs, vec![symbol], None, None);
+        self.add_rule(grammar, lhs, vec![symbol], None, None)?;
         Ok(())
     }
 
@@ -144,7 +144,7 @@ impl GrammarJsConverter {
                 }
             }
         }
-        self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields);
+        self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields)?;
         Ok(())
     }
 
@@ -155,7 +155,7 @@ impl GrammarJsConverter {
         value: &JsRule,
     ) -> Result<()> {
         self.convert_rule_body(grammar, value, lhs)?;
-        self.add_rule(grammar, lhs, vec![], None, None);
+        self.add_rule(grammar, lhs, vec![], None, None)?;
         Ok(())
     }
 
@@ -167,7 +167,7 @@ impl GrammarJsConverter {
         include_empty: bool,
     ) -> Result<()> {
         if include_empty {
-            self.add_rule(grammar, lhs, vec![], None, None);
+            self.add_rule(grammar, lhs, vec![], None, None)?;
         } else {
             self.convert_rule_body(grammar, content, lhs)?;
         }
@@ -179,7 +179,7 @@ impl GrammarJsConverter {
             vec![Symbol::NonTerminal(lhs), symbol],
             None,
             None,
-        );
+        )?;
         Ok(())
     }
 
@@ -194,11 +194,11 @@ impl GrammarJsConverter {
         match content {
             JsRule::Seq { members } => {
                 let (rhs, fields) = self.seq_to_rhs_and_fields(grammar, members)?;
-                self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields);
+                self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields)?;
             }
             _ => {
                 let symbol = self.rule_to_symbol(grammar, content)?;
-                self.add_rule(grammar, lhs, vec![symbol], precedence, associativity);
+                self.add_rule(grammar, lhs, vec![symbol], precedence, associativity)?;
             }
         }
         Ok(())

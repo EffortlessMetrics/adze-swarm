@@ -45,7 +45,7 @@ impl GrammarJsConverter {
                 let symbol = self.symbol_names.get(wrapper).copied().ok_or_else(|| {
                     anyhow::anyhow!("choice field '{name}' has no declared wrapper '{wrapper}'")
                 })?;
-                let field = self.get_or_create_field(name);
+                let field = self.get_or_create_field(name)?;
                 self.add_rule_with_fields(
                     grammar,
                     lhs,
@@ -53,7 +53,7 @@ impl GrammarJsConverter {
                     None,
                     None,
                     vec![(field, 0)],
-                );
+                )?;
                 continue;
             }
             eprintln!("Debug: Converting choice member {} for {}", index, lhs.0);
@@ -99,7 +99,7 @@ impl GrammarJsConverter {
                     .choice_member_rhs(grammar, member)
                     .map_err(|e| e.context(format!("failed to convert CHOICE member {index}")))?;
                 if !rhs.is_empty() {
-                    self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields);
+                    self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields)?;
                 }
                 Ok(())
             }
@@ -118,7 +118,7 @@ impl GrammarJsConverter {
         match member {
             JsRule::Seq { members } => return self.seq_to_rhs_and_fields(grammar, members),
             JsRule::Field { name, content } => {
-                let field = self.get_or_create_field(name);
+                let field = self.get_or_create_field(name)?;
                 return Ok((
                     vec![self.rule_to_symbol(grammar, content)?],
                     vec![(field, 0)],
@@ -153,7 +153,7 @@ impl GrammarJsConverter {
             .choice_member_rhs(grammar, content)
             .map_err(|e| e.context(format!("failed to convert CHOICE member ({label})")))?;
         if !rhs.is_empty() {
-            self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields);
+            self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields)?;
         }
         Ok(())
     }

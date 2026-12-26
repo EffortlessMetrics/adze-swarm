@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.985.import-capacity.v1"
+generation = 1
+source_issue = "issue:985"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Make grammar.js conversion return checked errors for symbol, field, syntax and production exhaustion. Reserve EOF, preserve both declaration order and final rule order, and share only identical field metadata in the alias-free importer."
+non_goals = ["No changes to the public GrammarBuilder, native counts, scanner policy, grammar syntax, parser selection, release graph or support tiers."]
+return_conditions = ["Recheck exact limits, metadata positions, duplicate rules and normalized identities if alias support is admitted or the importer changes its symbol domains."]
+owned_seams = [
+    "tool/src/grammar_js/converter/capacity_tests.rs",
+    "tool/tests/grammar_js_capacity.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
+    "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/converter/choice_rules.rs",
+    "tool/src/grammar_js/converter/field_rules.rs",
+    "tool/src/grammar_js/converter/rule_body.rs",
+]
+forbidden_seams = ["runtime", "macro", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

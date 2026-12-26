@@ -24,8 +24,6 @@ owned_seams = [
     "runtime/tests/generated_streaming_extra_eof.rs",
     "runtime/tests/reliability_campaign.rs",
     "runtime/tests/support/reliability_harness.rs",
-    "tool/src/grammar_js/converter/choice_rules.rs",
-    "tool/src/grammar_js/converter/field_rules.rs",
     "tool/src/grammar_js/helpers.rs",
     "tool/src/pure_rust_builder/vector_fields.rs",
     "tool/src/snapshots/adze_tool__tests__enum_with_unamed_vector.snap",
@@ -49,6 +47,8 @@ shared_seams = [
     "tablegen/src/field_projection.rs",
     "tool/src/expansion.rs",
     "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/converter/choice_rules.rs",
+    "tool/src/grammar_js/converter/field_rules.rs",
     "tool/src/pure_rust_builder.rs",
     "tool/src/pure_rust_builder/build_pipeline.rs",
 ]
