@@ -66,10 +66,9 @@ fn native_view(native: AdzeNode<'_>, node: Node<'_>, source: &str) {
         if let Some(field) = child.field_name() {
             let id = node.language().field_id_for_name(field).unwrap();
             assert_eq!(Some(id), cursor.field_id());
-            assert_eq!(
-                node.child_by_field_id(id.get()).unwrap().grammar_id(),
-                child.grammar_id().0
-            );
+            let by_id = node.child_by_field_id(id.get()).unwrap();
+            assert_eq!(by_id.grammar_id(), child.grammar_id().0);
+            assert_eq!(by_id.byte_range(), child.byte_range());
             assert_eq!(
                 node.child_by_field_name(field).unwrap().byte_range(),
                 child.byte_range()
@@ -309,7 +308,9 @@ fn upstream_rows(node: tree_sitter::Node<'_>, field: Option<&str>, rows: &mut Ve
         assert_eq!(cursor.field_name(), name);
         if let Some(label) = name {
             assert_eq!(node.child_by_field_name(label), Some(child));
-            assert_eq!(node.language().field_id_for_name(label), cursor.field_id());
+            let id = node.language().field_id_for_name(label).unwrap();
+            assert_eq!(Some(id), cursor.field_id());
+            assert_eq!(node.child_by_field_id(id.get()), Some(child));
         }
         upstream_rows(child, name, rows);
         assert_eq!(cursor.goto_next_sibling(), i + 1 < node.child_count());

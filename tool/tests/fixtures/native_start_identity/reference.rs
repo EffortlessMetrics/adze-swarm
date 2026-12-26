@@ -43,7 +43,7 @@ pub fn compile(out: &Path) {
     std::fs::create_dir_all(&headers).unwrap();
     std::fs::write(headers.join("parser.h"), tree_sitter::PARSER_HEADER).unwrap();
     let mut compiler = cc::Build::new();
-    compiler.include(out);
+    compiler.std("c11").include(out);
     for grammar in [MARKED, SUM] {
         let (name, c) =
             tree_sitter_generate::generate_parser_for_grammar(grammar, Some((0, 25, 10))).unwrap();

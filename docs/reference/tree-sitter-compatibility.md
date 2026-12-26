@@ -153,8 +153,15 @@ and UTF-8 byte columns. The JSON cases also run the installed
 
 ### Comparing independent generated parsers
 
-Run `cargo test --locked -p adze-tool --test native_start_identity -- --nocapture`
-with a C compiler. The downstream crate first runs its ordinary and GLR tests.
+From the workspace root, use a C11 compiler and fetch the locked dependencies
+for the host before the first run. The downstream Cargo commands run offline.
+
+```sh
+cargo fetch --locked --target host-tuple
+cargo test --locked -p adze-tool --test native_start_identity -- --nocapture
+```
+
+The downstream crate first runs its ordinary and GLR tests.
 The `selected-trees` configuration also builds two upstream C parsers from
 independent grammar definitions. Each receives the same input bytes as Adze.
 For each Adze result, the test checks the document, its projected tree and a
