@@ -1,8 +1,66 @@
-//! Compile the exact producer embedded into the generated parser.
+//! Compile the embedded producer and check its wire contract through both native CLI parents.
 #[path = "../../src/runner_payload.rs"]
 mod runner_payload;
 
 use serde_json::{Value, json};
+
+// Use the raw CLI harness on both platforms. A successful JSON decode
+// alone cannot establish that different readers see the same fields.
+#[test]
+fn test_positional_header_cannot_replace_the_versioned_object() {
+    let bytes = super::payload();
+    let positional = json!([
+        "adze.static-runner",
+        2,
+        "document-json",
+        "output",
+        bytes.len()
+    ]);
+    super::reject_raw_with_reason(
+        &super::join_raw(&serde_json::to_vec(&positional).unwrap(), &bytes),
+        "typed JSON object",
+    );
+}
+
+fn reject_duplicate(mode: &str, original: &str, repeated: &str) {
+    let raw = String::from_utf8(super::payload()).unwrap();
+    let bytes = raw.replacen(original, repeated, 1);
+    assert_ne!(raw, bytes);
+    let output = super::run_raw(mode, &super::valid_frame(bytes.as_bytes()), b"", 0);
+    assert!(!output.status.success(), "{mode} admitted {bytes}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("duplicate JSON member in runner output"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn test_conflicting_duplicate_outcome_is_rejected_before_forwarding() {
+    reject_duplicate(
+        "document-json",
+        r#""outcome":"complete""#,
+        r#""outcome":"failed","outcome":"complete""#,
+    );
+}
+
+#[test]
+fn test_escaped_duplicate_node_field_is_rejected_before_rendering() {
+    reject_duplicate(
+        "tree",
+        r#""kind":"source_file""#,
+        r#""k\u0069nd":"other","kind":"source_file""#,
+    );
+}
+
+#[test]
+fn test_identical_duplicate_schema_is_still_ambiguous() {
+    reject_duplicate(
+        "json",
+        r#""schema":"adze.document.v1""#,
+        r#""schema":"adze.document.v1","schema":"adze.document.v1""#,
+    );
+}
 
 fn frame(
     document: &str,
