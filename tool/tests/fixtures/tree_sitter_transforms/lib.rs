@@ -35,7 +35,8 @@ pub mod grammar {
     pub struct Measure {
         #[adze::leaf(text = "λ")]
         pub label: String,
-        #[adze::field("quantity")]
+        // The external field name also names an extra. Only the label counts.
+        #[adze::field("Whitespace")]
         #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| super::count(s))]
         pub count: u8,
         #[adze::leaf(pattern = r"[a-z]+", try_transform = |s| super::unit(s))]
@@ -119,6 +120,10 @@ pub mod newtype {
 
 #[adze::grammar("foreign_reference")]
 pub mod reference {
+    fn __adze_field(s: &str) -> Result<Number, &'static str> {
+        super::count(s).map(Number)
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     pub struct Number(
         #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| super::count(s))] pub u8,
@@ -126,7 +131,13 @@ pub mod reference {
     #[derive(Debug, PartialEq, Eq)]
     #[adze::language]
     pub enum Value {
-        Wrapped(#[adze::leaf(try_transform = |s| super::count(s).map(Number))] Number),
+        Wrapped(#[adze::leaf(try_transform = |s| __adze_field(s))] Number),
+        Pair(
+            #[adze::field("part")] Number,
+            #[adze::field("part")]
+            #[adze::leaf(pattern = r"[a-z]+", try_transform = |s| super::unit(s))]
+            super::Unit,
+        ),
         #[adze::leaf(text = "!")]
         Stop,
     }
@@ -215,7 +226,7 @@ mod tests {
                 .find(|n| n.kind() == "Measure")
                 .unwrap();
             assert!(measure.child_by_field_name("count").is_none());
-            let quantity = measure.child_by_field_name("quantity").unwrap();
+            let quantity = measure.child_by_field_name("Whitespace").unwrap();
             assert!(source[quantity.byte_range()].parse::<u32>().is_ok());
         }
         CALLS.set((0, 0));
@@ -365,6 +376,16 @@ mod tests {
         ));
         assert_eq!(errors[0].byte_span(), 0..3);
         assert_eq!(CALLS.get(), (2, 0));
+        assert_eq!(
+            reference::parse("42mm").unwrap(),
+            Value::Pair(Number(42), Unit::Mm)
+        );
+        let errors = reference::parse("42kg").unwrap_err();
+        assert!(matches!(
+            &errors[0].reason, ParseErrorReason::ConversionFailed(reason) if reason == "unknown length unit"
+        ));
+        assert_eq!(errors[0].byte_span(), 2..4);
+        assert_eq!(CALLS.get(), (4, 2));
     }
 
     #[test]

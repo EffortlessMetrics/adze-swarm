@@ -46,9 +46,11 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                if let ::core::option::Option::Some(__adze_field) =
-                    node.child_by_field_name("_bang").filter(|child| {
+                if let ::core::option::Option::Some(__adze_field) = node
+                    .children_by_field_name("_bang", &mut node.walk())
+                    .find(|child| {
                         node.kind() == "Expr"
+                            && !child.is_extra()
                             && child.is_named()
                             && child.kind() == "Expr_Neg__bang"
                     })

@@ -258,7 +258,11 @@ fn extract_field_with<'tree, T, E>(
         loop {
             let n = cursor.node();
             let name = cursor.field_name();
-            if name == Some(field_name) || (name.is_none() && n.kind() == field_name) {
+            // Extras have no slot in a generated constructor, even if their
+            // type name happens to equal an explicit field label.
+            if n.is_extra() {
+                *last_idx = n.end_byte();
+            } else if name == Some(field_name) || (name.is_none() && n.kind() == field_name) {
                 let out = convert(Some(n), *last_idx)?;
                 if !cursor.goto_next_sibling() {
                     *cursor_opt = None;

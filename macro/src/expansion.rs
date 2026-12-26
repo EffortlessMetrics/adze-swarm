@@ -878,12 +878,15 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let variant_name = v.ident.to_string();
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
                         if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol) {
+                            let matched = Ident::new("__adze_field", Span::mixed_site());
                             let take_child = matches!(&v.fields, Fields::Unnamed(f) if f.unnamed.len() == 1)
-                                .then(|| quote! { let node = __adze_field; });
+                                .then(|| quote! { let node = #matched; });
+                            // A repeated label can belong to several children. Only
+                            // the one with this alternative's matcher identifies it.
                             c_field_variants.push(quote! {
-                                if let ::core::option::Option::Some(__adze_field) = node
-                                    .child_by_field_name(#label)
-                                    .filter(|child| node.kind() == #enum_name_str && child.is_named() && child.kind() == #symbol)
+                                if let ::core::option::Option::Some(#matched) = node
+                                    .children_by_field_name(#label, &mut node.walk())
+                                    .find(|child| node.kind() == #enum_name_str && !child.is_extra() && child.is_named() && child.kind() == #symbol)
                                 {
                                     #take_child
                                     return #extract_expr;

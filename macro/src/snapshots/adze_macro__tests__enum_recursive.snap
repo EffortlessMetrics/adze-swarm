@@ -47,9 +47,10 @@ mod grammar {
                     });
                 };
                 if let ::core::option::Option::Some(__adze_field) = node
-                    .child_by_field_name("Expression_Neg_0")
-                    .filter(|child| {
+                    .children_by_field_name("Expression_Neg_0", &mut node.walk())
+                    .find(|child| {
                         node.kind() == "Expression"
+                            && !child.is_extra()
                             && child.is_named()
                             && child.kind() == "Expression_Neg_Expression_Neg_0"
                     })
