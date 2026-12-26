@@ -3,6 +3,78 @@
 use adze_ir::{Associativity, FieldId, GrammarError, PrecedenceKind, ProductionId, RuleId};
 use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule, converter::FieldSpaceExhausted};
 
+#[cfg(feature = "build_parsers")]
+fn check_c_parser(grammar: &serde_json::Value, name: &str) {
+    let (actual, parser) =
+        tree_sitter_generate::generate_parser_for_grammar(&grammar.to_string(), Some((0, 25, 1)))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(actual, name);
+    assert!(parser.contains(&format!("tree_sitter_{name}(")));
+}
+
+#[cfg(feature = "build_parsers")]
+#[test]
+fn shared_named_leaf_wrappers_generate_c_parsers() {
+    use serde_json::json;
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../example/src/fielded_cardinality_contract.rs");
+    let grammars = adze_tool::generate_grammars(&file).unwrap();
+    for (name, conflicts) in [
+        (
+            "shared_regex",
+            json!([["Choice_Number_value", "Choice_Word_value"]]),
+        ),
+        (
+            "shared_literal_roles",
+            json!([["Choice_A_value", "Choice_B_value"]]),
+        ),
+        ("shared_leaf_kind", json!(null)),
+    ] {
+        let grammar = grammars.iter().find(|g| g["name"] == name).unwrap();
+        check_c_parser(grammar, name);
+        assert_eq!(grammar["conflicts"], conflicts, "{name}");
+    }
+}
+
+#[cfg(feature = "build_parsers")]
+#[test]
+fn c_conflicts_follow_identical_reductions_across_field_groups() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("lib.rs");
+    std::fs::write(
+        &file,
+        r#"
+        #[adze::grammar("two_groups")]
+        mod two_groups {
+            #[adze::language]
+            pub enum Choice {
+                A { #[adze::leaf(pattern = "[0-9]+")] value: () },
+                B { #[adze::leaf(pattern = "[0-9]+")] value: () },
+                C { #[adze::leaf(pattern = "[0-9]+")] number: () },
+                D { #[adze::leaf(pattern = "[0-9]+")] number: () },
+                E { #[adze::leaf(text = "x")] value: () },
+                F { #[adze::leaf(text = "x")] value: () },
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    let grammar = adze_tool::generate_grammars(&file).unwrap().remove(0);
+    check_c_parser(&grammar, "two_groups");
+    assert_eq!(
+        grammar["conflicts"],
+        serde_json::json!([
+            [
+                "Choice_A_value",
+                "Choice_B_value",
+                "Choice_C_number",
+                "Choice_D_number"
+            ],
+            ["Choice_E_value", "Choice_F_value"],
+        ])
+    );
+}
+
 fn source(tail: &str) -> GrammarJs {
     let field = |name: String| Rule::Field {
         name,

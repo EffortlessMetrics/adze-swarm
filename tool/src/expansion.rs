@@ -57,21 +57,33 @@ fn variant_leaf_binding<'a>(
 // needs the wrapper as a discriminant. Express that boundary as syntax
 // in the emitted grammar. Leave shared prefixes and ranked arms alone.
 fn preserve_variant_fields(
-    bindings: HashMap<(String, String), Vec<String>>,
+    bindings: IndexMap<(String, String), Vec<String>>,
     rules: &mut Map<String, Value>,
+    conflicts: &mut Vec<Value>,
 ) {
+    // Two syntax wrappers over the same terminal reduce together in the
+    // C generator. Group by the actual matcher across this choice, even
+    // when distinct field groups needed wrappers. A literal can share a
+    // pattern's displayed name without sharing its terminal.
+    let mut reductions = IndexMap::<_, Vec<String>>::new();
     for group in bindings.into_values().filter(|group| group.len() > 1) {
         for wrapper in group {
             if let Some(body) = rules.get_mut(&wrapper)
-                && matches!(
-                    body.get("type").and_then(Value::as_str),
-                    Some("STRING" | "PATTERN")
-                )
+                && let Some(kind @ ("STRING" | "PATTERN")) =
+                    body.get("type").and_then(Value::as_str)
+                && let Some(value) = body.get("value").and_then(Value::as_str)
             {
+                reductions
+                    .entry((kind.to_owned(), value.to_owned()))
+                    .or_default()
+                    .push(wrapper);
                 let leaf = body.take();
                 *body = json!({"type":"SEQ", "members":[leaf]});
             }
         }
+    }
+    for group in reductions.into_values().filter(|group| group.len() > 1) {
+        conflicts.push(json!(group));
     }
 }
 
@@ -1307,7 +1319,7 @@ fn expand_module(
             Item::Enum(e) => {
                 let mut members: Vec<Value> = vec![];
                 let mut wrapper_conflict_set = vec![];
-                let mut variant_leaves = HashMap::new();
+                let mut variant_leaves = IndexMap::new();
 
                 for v in e.variants.iter() {
                     let variant_path = format!("{}_{}", e.ident, v.ident);
@@ -1364,7 +1376,7 @@ fn expand_module(
                     members.push(variant_member);
                 }
 
-                preserve_variant_fields(variant_leaves, &mut rules_map);
+                preserve_variant_fields(variant_leaves, &mut rules_map, &mut conflicts_list);
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }
