@@ -231,9 +231,11 @@ display alias cannot turn an anonymous token into a named grammar kind
 or make its enclosing rule match the token literal.
 
 The independent JSON matrix compares punctuation, anchors and quantified
-captures with Tree-sitter. The query differential and imported selected-tree
-tests check Adze's alias behavior locally. General parity remains outside
-these comparisons.
+captures with Tree-sitter. The [generated sum comparison](tree-sitter-compatibility.md)
+checks two aliases that reuse real rule names. Adze captures the owner
+of each anonymous letter and reads its field. Tree-sitter captures the
+aliased child directly. Both can capture the named operands of the outer
+sum, but choose different groupings for `x+y+x`.
 
 ### Fields behind generated helper nodes
 

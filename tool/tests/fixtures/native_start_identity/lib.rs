@@ -1,3 +1,5 @@
+#[cfg(all(test, feature = "selected-trees"))]
+mod selected;
 #[cfg(all(test, feature = "glr"))]
 mod candidate_fault {
     mod fork_modes {
