@@ -173,13 +173,21 @@ impl GrammarJsConverter {
         }
 
         let (symbol, field) = self.child_symbol(grammar, content)?;
+        let vector = !include_empty
+            && grammar.rule_names.get(&lhs).is_some_and(|name| {
+                self.plain_vectors.contains(name) && self.symbol_names.get(name) == Some(&lhs)
+            });
         self.add_rule_with_fields(
             grammar,
             lhs,
             vec![Symbol::NonTerminal(lhs), symbol],
             None,
             None,
-            field.into_iter().map(|field| (field, 1)).collect(),
+            field
+                .filter(|_| !vector)
+                .into_iter()
+                .map(|field| (field, 1))
+                .collect(),
         )?;
         Ok(())
     }

@@ -198,6 +198,31 @@ without a vector transition use their existing revision. Use
 `try_cast` or `field_projection_view` to distinguish a valid empty list
 from an unavailable or incomplete projection.
 
+## Importing a field declaration
+
+In a plain `grammar.js` rule, `prec.left(1, field("item", $.word))`
+binds `item` to the physical child at position zero. A surrounding
+sequence can place that child at a later position. A repeat can contribute
+more than one occurrence. Two direct labels on one child, such as
+`field("outer", field("inner", $.word))`, are unsupported. Give the
+inner binding its own named rule if the tree needs both owners.
+
+For generated lists without a delimiter, revision 5 records the element
+name on the first item. The recursive alternative appends the next item
+without another physical label. The builder checks the declared container,
+element name and item symbol against the original `REPEAT1` and its
+prepared rules. A plain imported repetition keeps its own field bindings.
+It cannot claim the generated vector projection by matching a rule name.
+
+Field names iterate in lexical order. Look up a field by its ID instead
+of using the iteration position. Distinct syntax rules can share one
+production record when their ordered field IDs and child positions agree.
+For exhaustion, the Rust converter returns a downcastable
+`adze_tool::grammar_js::converter::FieldSpaceExhausted` for field names
+or `adze_ir::GrammarError` for symbols, rule IDs and metadata slots.
+The importer reserves symbol zero for EOF. Downstream tables and scanners
+also have their own limits.
+
 ## Upgrading generated parsers
 
 Update `adze` and the build dependency `adze-tool` together. Rebuild the

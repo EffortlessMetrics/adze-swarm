@@ -12,8 +12,7 @@ impl GrammarJsConverter {
         let mut first = HashMap::new();
         let mut collisions = HashSet::new();
         for member in members {
-            if let JsRule::Field { name, content } = member
-                && let JsRule::Symbol { name: wrapper } = &**content
+            if let Some((name, JsRule::Symbol { name: wrapper })) = Self::child_field(member)
                 && self.grammar_js.has_explicit_wrapper_relation(wrapper)
                 && let Some(token) = self.grammar_js.wrapper_token_relations.get(wrapper)
                 && let Some(previous) = first.insert((name, token), wrapper.as_str())
@@ -38,117 +37,72 @@ impl GrammarJsConverter {
 
         let collisions = self.colliding_leaf_wrappers(members);
         for (index, member) in members.iter().enumerate() {
-            if let JsRule::Field { name, content } = member
-                && let JsRule::Symbol { name: wrapper } = &**content
-                && collisions.contains(wrapper.as_str())
-            {
-                let symbol = self.symbol_names.get(wrapper).copied().ok_or_else(|| {
-                    anyhow::anyhow!("choice field '{name}' has no declared wrapper '{wrapper}'")
-                })?;
-                let field = self.get_or_create_field(name)?;
-                self.add_rule_with_fields(
-                    grammar,
-                    lhs,
-                    vec![Symbol::NonTerminal(symbol)],
+            let (body, precedence, associativity) = match member {
+                JsRule::Prec { value, content } => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
                     None,
-                    None,
-                    vec![(field, 0)],
-                )?;
-                continue;
+                ),
+                JsRule::PrecLeft { value, content } => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
+                    Some(Associativity::Left),
+                ),
+                JsRule::PrecRight { value, content } => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
+                    Some(Associativity::Right),
+                ),
+                _ => (member, None, None),
+            };
+            let (rhs, fields) =
+                self.choice_member_rhs(grammar, body, &collisions)
+                    .map_err(|error| {
+                        error.context(format!("failed to convert CHOICE member {index}"))
+                    })?;
+            if !rhs.is_empty() {
+                self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields)?;
             }
-            eprintln!("Debug: Converting choice member {} for {}", index, lhs.0);
-            self.convert_choice_member(grammar, lhs, member, index)?;
         }
         Ok(())
-    }
-
-    fn convert_choice_member(
-        &mut self,
-        grammar: &mut Grammar,
-        lhs: SymbolId,
-        member: &JsRule,
-        index: usize,
-    ) -> Result<()> {
-        match member {
-            JsRule::Prec { value, content } => self.convert_choice_member_with_precedence(
-                grammar,
-                lhs,
-                content,
-                *value,
-                None,
-                "precedence",
-            ),
-            JsRule::PrecLeft { value, content } => self.convert_choice_member_with_precedence(
-                grammar,
-                lhs,
-                content,
-                *value,
-                Some(Associativity::Left),
-                "left precedence",
-            ),
-            JsRule::PrecRight { value, content } => self.convert_choice_member_with_precedence(
-                grammar,
-                lhs,
-                content,
-                *value,
-                Some(Associativity::Right),
-                "right precedence",
-            ),
-            _ => {
-                let (rhs, fields) = self
-                    .choice_member_rhs(grammar, member)
-                    .map_err(|e| e.context(format!("failed to convert CHOICE member {index}")))?;
-                if !rhs.is_empty() {
-                    self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields)?;
-                }
-                Ok(())
-            }
-        }
     }
 
     fn choice_member_rhs(
         &mut self,
         grammar: &mut Grammar,
         member: &JsRule,
+        collisions: &HashSet<&str>,
     ) -> Result<RhsAndFields> {
-        // A direct FIELD in CHOICE is an inlined declaration. A single
-        // unnamed leaf emits no FIELD unless the user supplied a label.
-        // Names like V_1 are therefore real labels even though they resemble
-        // the position scaffolding of a multi-child tuple.
         if let JsRule::Seq { members } = member {
             return self.seq_to_rhs_and_fields(grammar, members);
+        }
+        // Bind the same field seen by collision detection, even beneath
+        // precedence annotations. Its explicit wrapper identifies the
+        // selected alternative when literal and field metadata coincide.
+        if let Some((name, JsRule::Symbol { name: wrapper })) = Self::child_field(member)
+            && collisions.contains(wrapper.as_str())
+        {
+            let symbol = self.symbol_names.get(wrapper).copied().ok_or_else(|| {
+                anyhow::anyhow!("choice field '{name}' has no declared wrapper '{wrapper}'")
+            })?;
+            return Ok((
+                vec![Symbol::NonTerminal(symbol)],
+                vec![(self.get_or_create_field(name)?, 0)],
+            ));
         }
         if let JsRule::Symbol { name } = member
             && self.grammar_js.has_explicit_wrapper_relation(name)
         {
-            // A declared wrapper is semantic variant identity (ADR 0003), not
-            // merely another spelling for its backing terminal.
+            // A declared wrapper is semantic variant identity (ADR 0003).
             let symbol = self.symbol_names.get(name).copied().ok_or_else(|| {
                 anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
             })?;
             return Ok((vec![Symbol::NonTerminal(symbol)], Vec::new()));
         }
+        // A direct FIELD in CHOICE is an inlined declaration, including
+        // names like V_1 that resemble sequence scaffolding.
         let (symbol, field) = self.child_symbol(grammar, member)?;
         Ok((vec![symbol], field.into_iter().map(|id| (id, 0)).collect()))
-    }
-
-    fn convert_choice_member_with_precedence(
-        &mut self,
-        grammar: &mut Grammar,
-        lhs: SymbolId,
-        content: &JsRule,
-        value: i32,
-        associativity: Option<Associativity>,
-        label: &str,
-    ) -> Result<()> {
-        let precedence = Some(PrecedenceKind::Static(value as i16));
-        let (rhs, fields) = self
-            .choice_member_rhs(grammar, content)
-            .map_err(|e| e.context(format!("failed to convert CHOICE member ({label})")))?;
-        if !rhs.is_empty() {
-            self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields)?;
-        }
-        Ok(())
     }
 }
 

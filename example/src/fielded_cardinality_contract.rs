@@ -180,6 +180,28 @@ pub mod streaming_lists {
 }
 
 /// One field bound twice in one alternative: mandatory number, optional word.
+/// A named vector without a delimiter must preserve the same zero, one and
+/// many item semantics as the delimited list above.
+#[adze::grammar("undelimited_fielded_vector")]
+pub mod undelimited {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct List {
+        #[adze::leaf(text = "[")]
+        pub open: (),
+        #[adze::field("item")]
+        pub items: Vec<Payload>,
+        #[adze::leaf(text = "]")]
+        pub close: (),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Payload {
+        Number(#[adze::leaf(pattern = "[0-9]+", try_transform = |value| value.parse::<u8>())] u8),
+        Word(#[adze::leaf(pattern = "[a-z]+", transform = |value| value.to_owned())] String),
+    }
+}
+
 #[adze::grammar("fielded_repeated_binding_contract")]
 pub mod repeated_binding {
     #[adze::language]

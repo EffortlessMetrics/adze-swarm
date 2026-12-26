@@ -18,14 +18,12 @@ owned_seams = [
     "runtime/src/document/tree_builder.rs",
     "runtime/src/document/typed_conversion.rs",
     "runtime/src/document/vector_fields.rs",
-    "runtime/tests/fielded_cardinality_generated.rs",
     "runtime/tests/generated_parse_errors.rs",
     "runtime/tests/generated_schema_transport.rs",
     "runtime/tests/generated_streaming_extra_eof.rs",
     "runtime/tests/reliability_campaign.rs",
     "runtime/tests/support/reliability_harness.rs",
     "tool/src/grammar_js/helpers.rs",
-    "tool/src/pure_rust_builder/vector_fields.rs",
     "tool/src/snapshots/adze_tool__tests__enum_with_unamed_vector.snap",
     "tool/src/snapshots/adze_tool__tests__grammar_repeat.snap",
     "tool/src/snapshots/adze_tool__tests__grammar_repeat1.snap",
@@ -33,6 +31,8 @@ owned_seams = [
     "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
 ]
 shared_seams = [
+    "runtime/tests/fielded_cardinality_generated.rs",
+    "tool/src/pure_rust_builder/vector_fields.rs",
     "docs/reference/generated-field-schema-transport.md",
     "example/src/fielded_cardinality_contract.rs",
     "macro/src/expansion.rs",

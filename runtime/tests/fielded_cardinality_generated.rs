@@ -17,6 +17,68 @@ use adze_example::fielded_cardinality_contract::grammar as cardinality;
 use adze_example::fielded_cardinality_contract::repeated_binding;
 use adze_ir::SymbolId;
 
+#[test]
+fn generated_undelimited_vectors_agree_across_typed_and_document_views() {
+    use adze_example::fielded_cardinality_contract::undelimited::{self, Payload};
+    for (source, expected, text) in [
+        ("[]", vec![], vec![]),
+        ("[42]", vec![Payload::Number(42)], vec!["42"]),
+        (
+            "[9abc10]",
+            vec![
+                Payload::Number(9),
+                Payload::Word("abc".into()),
+                Payload::Number(10),
+            ],
+            vec!["9", "abc", "10"],
+        ),
+    ] {
+        let direct = undelimited::parse(source).unwrap();
+        assert_eq!(direct.items, expected, "{source}");
+        let document = undelimited::parse_document(source).unwrap();
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.ast::<undelimited::List>().unwrap(), direct);
+        let owner = kind_named(&document, "List");
+        assert_eq!(edge_texts_with_field(&owner, "item"), text);
+        assert_eq!(document.validate_fields_strict_at(owner.node_id()), Ok(()));
+        let view = document
+            .field_projection_view(owner.node_id(), &["item"])
+            .unwrap();
+        let typed = undelimited::syntax::List::try_cast(&document, owner.node_id())
+            .unwrap()
+            .unwrap();
+        let items = typed.item();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.text().unwrap())
+                .collect::<Vec<_>>(),
+            text
+        );
+        assert_eq!(
+            items.iter().map(SyntaxNode::node_id).collect::<Vec<_>>(),
+            view.nodes("item")
+                .map(|item| item.node_id())
+                .collect::<Vec<_>>()
+        );
+    }
+    let source = "[9abc256]";
+    let document = undelimited::parse_document(source).unwrap();
+    assert!(document.diagnostics().is_empty());
+    for result in [
+        undelimited::parse(source),
+        document.ast::<undelimited::List>(),
+    ] {
+        let errors = result.unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].reason,
+            adze::errors::ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(errors[0].byte_span(), 5..8);
+    }
+}
+
 fn node<'doc>(document: &'doc AdzeDocument, id: NodeId) -> AdzeNode<'doc> {
     document
         .tree()

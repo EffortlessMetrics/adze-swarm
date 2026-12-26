@@ -683,6 +683,15 @@ fn hoisted_field_targets(
                     let nested = hoisted_field_targets(grammar, member, visiting);
                     merge_within_alternative(&mut alt_map, nested);
                 }
+                // Visiting cuts a transparent self-edge to bound traversal.
+                // Every field emitted on this recursive branch can occur
+                // again in the same visible owner. Keep requiredness tied
+                // to the separate base/empty alternative.
+                if rule.rhs.contains(&Symbol::NonTerminal(*id)) {
+                    for set in alt_map.values_mut() {
+                        set.multiple = true;
+                    }
+                }
                 alternatives.push(alt_map);
             }
             visiting.pop();

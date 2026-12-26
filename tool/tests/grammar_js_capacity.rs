@@ -142,30 +142,105 @@ fn wrappers_keep_fields_on_their_physical_child() {
 }
 
 #[test]
-fn nested_field_bindings_keep_independent_owners() {
-    let mut source = GrammarJs::new("nested".into());
-    source.rules.insert(
-        "root".into(),
-        Rule::Field {
-            name: "outer".into(),
-            content: Box::new(field("inner", "x")),
-        },
-    );
-    let grammar = GrammarJsConverter::new(source).convert().unwrap();
-    grammar.validate().unwrap();
-    let (root, _) = grammar
-        .rule_names
-        .iter()
-        .find(|(_, name)| *name == "root")
-        .unwrap();
-    let owner = &grammar.rules[root][0];
-    assert_eq!(owner.fields, [(FieldId(0), 0)]);
-    let [adze_ir::Symbol::NonTerminal(nested)] = owner.rhs.as_slice() else {
-        panic!("expected a separate owner for the nested field");
+fn direct_nested_fields_are_refused_instead_of_hoisting_the_inner_name() {
+    for name in ["outer", "inner"] {
+        let mut source = GrammarJs::new("nested".into());
+        source.rules.insert(
+            "root".into(),
+            Rule::Field {
+                name: "outer".into(),
+                content: Box::new(field(name, "x")),
+            },
+        );
+        let error = GrammarJsConverter::new(source).convert().unwrap_err();
+        let report = format!("{error:#}");
+        for fact in ["unsupported nested FIELD", name, "nested"] {
+            assert!(report.contains(fact), "{report}");
+        }
+    }
+}
+#[test]
+fn direct_repetition_reports_multiple_field_occurrences() {
+    for required in [true, false] {
+        let mut source = GrammarJs::new("list".into());
+        let content = Box::new(field("item", "x"));
+        let repeat = if required {
+            Rule::Repeat1 { content }
+        } else {
+            Rule::Repeat { content }
+        };
+        source.rules.insert(
+            "root".into(),
+            Rule::Seq {
+                members: vec![
+                    Rule::String { value: "[".into() },
+                    repeat,
+                    Rule::String { value: "]".into() },
+                ],
+            },
+        );
+        let grammar = GrammarJsConverter::new(source).convert().unwrap();
+        let root = grammar.find_symbol_by_name("root").unwrap();
+        let facts = adze_tablegen::field_schema::field_semantics_for_grammar(&grammar);
+        let item = &facts[&root]["item"];
+        assert_eq!(item.required, required);
+        assert!(item.multiple, "{item:?}");
+        assert_eq!(item.targets.len(), 1);
+    }
+}
+
+#[test]
+fn precedence_wrapped_equal_tokens_keep_both_explicit_wrapper_targets() {
+    let wrapped = |name: &str| Rule::Field {
+        name: "v".into(),
+        content: Box::new(Rule::Symbol { name: name.into() }),
     };
-    assert_eq!(grammar.rules[nested][0].fields, [(FieldId(1), 0)]);
-    assert_eq!(grammar.fields[&FieldId(0)], "outer");
-    assert_eq!(grammar.fields[&FieldId(1)], "inner");
+    let left = |rule| Rule::PrecLeft {
+        value: 1,
+        content: Box::new(rule),
+    };
+    for members in [
+        vec![
+            wrapped("A"),
+            Rule::PrecDynamic {
+                value: 2,
+                content: Box::new(wrapped("B")),
+            },
+        ],
+        vec![
+            left(wrapped("A")),
+            left(Rule::Prec {
+                value: 2,
+                content: Box::new(wrapped("B")),
+            }),
+        ],
+    ] {
+        let mut source = GrammarJs::new("collisions".into());
+        source.rules.insert("root".into(), Rule::Choice { members });
+        for name in ["A", "B"] {
+            source
+                .wrapper_token_relations
+                .insert(name.into(), "x".into());
+            source
+                .rules
+                .insert(name.into(), Rule::String { value: "x".into() });
+        }
+        let grammar = GrammarJsConverter::new(source).convert().unwrap();
+        let id = |name| grammar.find_symbol_by_name(name).unwrap();
+        let alternatives = &grammar.rules[&id("root")];
+        assert_eq!(alternatives.len(), 2);
+        for (rule, name) in alternatives.iter().zip(["A", "B"]) {
+            assert_eq!(rule.fields, [(FieldId(0), 0)]);
+            assert_eq!(rule.rhs, [adze_ir::Symbol::NonTerminal(id(name))]);
+        }
+        if alternatives[0].precedence.is_some() {
+            assert!(
+                alternatives
+                    .iter()
+                    .all(|rule| rule.associativity == Some(Associativity::Left))
+            );
+        }
+    }
 }
 
 fn all_slots(tail: Option<Rule>) -> GrammarJs {

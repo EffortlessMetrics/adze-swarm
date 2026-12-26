@@ -5,7 +5,7 @@ source_issue = "issue:985"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
 claim_boundary = "Make grammar.js conversion return checked errors for symbol, field, syntax and production exhaustion. Reserve EOF, retain declaration IDs in a name-sorted map, bind wrapped fields at their physical positions and share only identical field metadata in the alias-free importer."
-non_goals = ["No changes to the public GrammarBuilder, native counts, scanner policy, grammar syntax, parser selection, release graph or support tiers."]
+non_goals = ["No changes to the public GrammarBuilder, native counts, scanner policy, parser selection, release graph or support tiers. No new vector schema revision or arbitrary nested field support."]
 return_conditions = ["Recheck exact limits, metadata positions, duplicate rules and normalized identities if alias support is admitted or the importer changes its symbol domains."]
 owned_seams = [
     "tool/src/grammar_js/converter/capacity_tests.rs",
@@ -14,12 +14,19 @@ owned_seams = [
 shared_seams = [
     ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
     ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
+    "docs/reference/generated-field-schema-transport.md",
+    "example/src/fielded_cardinality_contract.rs",
+    "runtime/tests/fielded_cardinality_generated.rs",
+    "tablegen/src/field_schema.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/src/pure_rust_builder/vector_fields.rs",
     "tool/src/grammar_js/converter.rs",
     "tool/src/grammar_js/converter/choice_rules.rs",
     "tool/src/grammar_js/converter/field_rules.rs",
     "tool/src/grammar_js/converter/rule_body.rs",
 ]
-forbidden_seams = ["runtime", "macro", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["runtime/src", "macro", "tablegen/src/abi_builder", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0010#shared-language-schema"

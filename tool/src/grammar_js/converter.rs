@@ -19,7 +19,7 @@ use adze_ir::{
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use indexmap::IndexMap as OrderedMap;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // Opt-in conversion tracing: no-op in release builds, RUST_LOG-gated in debug
 // builds. Adding a bare `std::eprintln!` here would make ordinary builds noisy.
@@ -91,6 +91,7 @@ pub struct GrammarJsConverter {
     fields: IndexMap<String, FieldId>,
     rule_count: usize,
     productions: HashMap<Vec<(FieldId, usize)>, ProductionId>,
+    plain_vectors: HashSet<String>,
 }
 
 impl GrammarJsConverter {
@@ -108,7 +109,28 @@ impl GrammarJsConverter {
             fields: IndexMap::new(),
             rule_count: 0,
             productions: HashMap::new(),
+            plain_vectors: HashSet::new(),
         }
+    }
+
+    // The vector producer declares the exact element binding. Its revision-5
+    // carrier labels the base item only. Recheck the physical rule before
+    // granting that representation, and never infer this from the rule name.
+    pub(crate) fn declare_plain_vector(
+        &mut self,
+        entry: &str,
+        element: &str,
+        item: &str,
+    ) -> Result<()> {
+        let matches = matches!(self.grammar_js.rules.get(entry),
+            Some(JsRule::Repeat1 { content }) if matches!(&**content,
+                JsRule::Field {name, content} if name == element &&
+                    matches!(&**content, JsRule::Symbol {name} if name == item)
+            )
+        );
+        anyhow::ensure!(matches, "stale vector declaration for '{entry}'");
+        self.plain_vectors.insert(entry.to_owned());
+        Ok(())
     }
 
     fn alloc_symbol_id(&mut self) -> Result<SymbolId> {
@@ -161,7 +183,8 @@ impl GrammarJsConverter {
     /// Repeated field names reuse one ID. Distinct syntax rules can share a
     /// production ID when their ordered field positions are identical, so
     /// use the rule's ordinal in [`Grammar::all_rules`] for syntax identity.
-    /// The number of IDs in the IR does not establish downstream ABI limits.
+    /// Double labels on one physical child are unsupported. Use a named
+    /// rule for the inner owner. Downstream tables have additional limits.
     ///
     /// # Errors
     ///
@@ -710,15 +733,10 @@ impl GrammarJsConverter {
             JsRule::Pattern { value } => Ok(Symbol::Terminal(
                 self.get_or_create_pattern_token(grammar, value)?,
             )),
-            JsRule::Field { .. } => {
-                // The caller already bound an outer FIELD to this position.
-                // Keep the inner owner separate instead of dropping the name
-                // or assigning two incompatible labels to the same child.
-                let aux = self.aux_symbol(grammar, "field")?;
-                self.convert_rule_body(grammar, rule, aux)
-                    .context("failed to convert nested FIELD")?;
-                Ok(Symbol::NonTerminal(aux))
-            }
+            JsRule::Field { name, .. } => anyhow::bail!(
+                "unsupported nested FIELD '{name}' in grammar '{}': one child cannot carry two direct field labels",
+                self.grammar_js.name
+            ),
             JsRule::Prec { content, .. }
             | JsRule::PrecLeft { content, .. }
             | JsRule::PrecRight { content, .. } => self.rule_to_symbol(grammar, content),
