@@ -1,35 +1,62 @@
 use super::{GrammarJsConverter, JsRule, RhsAndFields};
 use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use std::collections::BTreeMap;
+
+// The outer key is the authored alternative. The inner key is the
+// physical child position after a top-level sequence is flattened.
+type ChoiceSlots = BTreeMap<usize, BTreeMap<usize, SymbolId>>;
 
 impl GrammarJsConverter {
-    fn field_wrapper(member: &JsRule) -> Option<(&str, &str)> {
-        let (field, content) = Self::child_field(member)?;
-        match Self::without_precedence(content) {
-            JsRule::Symbol { name } => Some((field, name)),
-            _ => None,
-        }
-    }
-
-    /// Inlined named leaves normally reference their backing token. Two
-    /// alternatives with the same label and spelling would then lose the
-    /// only stable identity that distinguishes the selected transforms.
-    /// Keep their declared wrapper as the field target in that case.
-    fn colliding_leaf_wrappers<'a>(&self, members: &'a [JsRule]) -> HashSet<(&'a str, &'a str)> {
-        let mut first = HashMap::new();
-        let mut collisions = HashSet::new();
-        for member in members {
-            if let Some((name, wrapper)) = Self::field_wrapper(member)
-                && self.grammar_js.has_explicit_wrapper_relation(wrapper)
-                && let Some(token) = self.grammar_js.wrapper_token_relations.get(wrapper)
-                && let Some(previous) = first.insert((name, token), wrapper)
-                && previous != wrapper
-            {
-                collisions.extend([(name, previous), (name, wrapper)]);
+    /// Retain wrappers only at a choice position where distinct declared
+    /// names would inline to the same spelling and the same field. Inspect
+    /// the whole choice before converting its first arm, so source order
+    /// cannot decide which variant survives duplicate-rule elimination.
+    pub(super) fn choice_wrapper_slots(&self, members: &[JsRule]) -> Result<ChoiceSlots> {
+        let mut groups = BTreeMap::new();
+        for (alternative, member) in members.iter().enumerate() {
+            let sequence = matches!(Self::without_precedence(member), JsRule::Seq { .. });
+            let children = match Self::without_precedence(member) {
+                JsRule::Seq { members } => members.as_slice(),
+                child => std::slice::from_ref(child),
+            };
+            for (position, child) in children.iter().enumerate() {
+                let (field, content) = match Self::child_field(child) {
+                    Some((name, content))
+                        if sequence && super::is_generated_tuple_field_name(name) =>
+                    {
+                        (None, content)
+                    }
+                    Some((name, content)) => (Some(name), content),
+                    None => (None, child),
+                };
+                let JsRule::Symbol { name } = Self::without_precedence(content) else {
+                    continue;
+                };
+                if !self.grammar_js.has_explicit_wrapper_relation(name) {
+                    continue;
+                }
+                let Some(token) = self.grammar_js.wrapper_token_relations.get(name) else {
+                    continue;
+                };
+                let id = self.symbol_names.get(name).copied().ok_or_else(|| {
+                    anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
+                })?;
+                groups
+                    .entry((position, field, token))
+                    .or_insert_with(Vec::new)
+                    .push((alternative, id));
             }
         }
-        collisions
+        let mut retain = ChoiceSlots::new();
+        for ((position, _, _), occurrences) in groups {
+            if occurrences.windows(2).any(|pair| pair[0].1 != pair[1].1) {
+                for (alternative, id) in occurrences {
+                    retain.entry(alternative).or_default().insert(position, id);
+                }
+            }
+        }
+        Ok(retain)
     }
 
     pub(super) fn convert_choice_rule(
@@ -38,14 +65,30 @@ impl GrammarJsConverter {
         lhs: SymbolId,
         members: &[JsRule],
     ) -> Result<()> {
-        eprintln!(
-            "Debug: Converting CHOICE for {} with {} members",
-            lhs.0,
-            members.len()
-        );
+        self.convert_choice_members(grammar, lhs, members, false)
+    }
 
-        let collisions = self.colliding_leaf_wrappers(members);
+    pub(super) fn convert_choice_members(
+        &mut self,
+        grammar: &mut Grammar,
+        lhs: SymbolId,
+        members: &[JsRule],
+        nested: bool,
+    ) -> Result<()> {
+        let slots = self.choice_wrapper_slots(members)?;
         for (index, member) in members.iter().enumerate() {
+            let retained = slots.get(&index);
+            if nested && retained.is_none() {
+                // Keep the anonymous helper's epsilon representation,
+                // token declarations and recursive lowering of complex arms.
+                if matches!(member, JsRule::Blank) {
+                    self.push_rule(grammar, lhs, vec![Symbol::Epsilon], None, None, Vec::new())?;
+                } else {
+                    self.convert_rule_body(grammar, member, lhs)
+                        .map_err(|e| e.context("failed to convert nested CHOICE member"))?;
+                }
+                continue;
+            }
             let (body, precedence, associativity) = match member {
                 JsRule::Prec { value, content } => (
                     &**content,
@@ -62,10 +105,15 @@ impl GrammarJsConverter {
                     Some(PrecedenceKind::Static(*value as i16)),
                     Some(Associativity::Right),
                 ),
+                JsRule::PrecDynamic { value, content } if nested => (
+                    &**content,
+                    Some(PrecedenceKind::Static(*value as i16)),
+                    None,
+                ),
                 _ => (member, None, None),
             };
             let (rhs, fields) =
-                self.choice_member_rhs(grammar, body, &collisions)
+                self.choice_member_rhs(grammar, body, retained)
                     .map_err(|error| {
                         error.context(format!("failed to convert CHOICE member {index}"))
                     })?;
@@ -76,28 +124,35 @@ impl GrammarJsConverter {
         Ok(())
     }
 
-    fn choice_member_rhs(
+    pub(super) fn choice_member_rhs(
         &mut self,
         grammar: &mut Grammar,
         member: &JsRule,
-        collisions: &HashSet<(&str, &str)>,
+        retained: Option<&BTreeMap<usize, SymbolId>>,
     ) -> Result<RhsAndFields> {
-        if let JsRule::Seq { members } = member {
-            return self.seq_to_rhs_and_fields(grammar, members);
+        let body = if retained.is_some() {
+            Self::without_precedence(member)
+        } else {
+            member
+        };
+        if let JsRule::Seq { members } = body {
+            let (mut rhs, fields) = self.seq_to_rhs_and_fields(grammar, members)?;
+            if let Some(slots) = retained {
+                for (&position, &id) in slots {
+                    let child = rhs.get_mut(position).ok_or_else(|| {
+                        anyhow::anyhow!("choice wrapper at missing child position {position}")
+                    })?;
+                    *child = Symbol::NonTerminal(id);
+                }
+            }
+            return Ok((rhs, fields));
         }
-        // Bind the same field seen by collision detection, even beneath
-        // precedence annotations. Its explicit wrapper identifies the
-        // selected alternative when literal and field metadata coincide.
-        if let Some((name, wrapper)) = Self::field_wrapper(member)
-            && collisions.contains(&(name, wrapper))
-        {
-            let symbol = self.symbol_names.get(wrapper).copied().ok_or_else(|| {
-                anyhow::anyhow!("choice field '{name}' has no declared wrapper '{wrapper}'")
-            })?;
-            return Ok((
-                vec![Symbol::NonTerminal(symbol)],
-                vec![(self.get_or_create_field(name)?, 0)],
-            ));
+        if let Some(&id) = retained.and_then(|slots| slots.get(&0)) {
+            let fields = match Self::child_field(member) {
+                Some((name, content)) => vec![(self.field_for_child(name, content)?, 0)],
+                None => Vec::new(),
+            };
+            return Ok((vec![Symbol::NonTerminal(id)], fields));
         }
         if let JsRule::Symbol { name } = Self::without_precedence(member)
             && self.grammar_js.has_explicit_wrapper_relation(name)
@@ -108,8 +163,6 @@ impl GrammarJsConverter {
             })?;
             return Ok((vec![Symbol::NonTerminal(symbol)], Vec::new()));
         }
-        // A direct FIELD in CHOICE is an inlined declaration, including
-        // names like V_1 that resemble sequence scaffolding.
         let (symbol, field) = self.child_symbol(grammar, member)?;
         Ok((vec![symbol], field.into_iter().map(|id| (id, 0)).collect()))
     }

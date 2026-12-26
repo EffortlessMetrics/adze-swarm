@@ -755,23 +755,7 @@ impl GrammarJsConverter {
             }
             JsRule::Choice { members } => {
                 let aux_id = self.aux_symbol(grammar, "choice")?;
-                for member in members {
-                    match member {
-                        JsRule::Blank => {
-                            self.push_rule(
-                                grammar,
-                                aux_id,
-                                vec![Symbol::Epsilon],
-                                None,
-                                None,
-                                Vec::new(),
-                            )?;
-                        }
-                        _ => self
-                            .convert_rule_body(grammar, member, aux_id)
-                            .context("failed to convert nested CHOICE member")?,
-                    }
-                }
+                self.convert_choice_members(grammar, aux_id, members, true)?;
                 // Retain the source optional choice at allocation time. The
                 // constructor knows which source member is empty; consumers
                 // must not infer this later from the helper's name or shape.
@@ -1157,6 +1141,41 @@ impl GrammarJsConverter {
     ) -> Result<()> {
         // The authoritative map is built once in final LHS group order.
         let production_id = self.allocate_rule(&fields)?;
+        // All emitters converge here after duplicate elimination, including
+        // precedence and choice arms. Keep the physical binding in the
+        // optional's present arm and record the actual owning alternative.
+        let alternative = grammar.rules.get(&lhs).map_or(0, Vec::len);
+        for (position, symbol) in rhs.iter().enumerate() {
+            let Symbol::NonTerminal(helper) = symbol else {
+                continue;
+            };
+            let Some(origin) = grammar.optional_origins.get(helper) else {
+                continue;
+            };
+            let Some(present) = grammar
+                .rules
+                .get(helper)
+                .and_then(|rules| rules.get(origin.present_alternative))
+            else {
+                continue;
+            };
+            for &(field, child) in &present.fields {
+                if child == 0 {
+                    grammar
+                        .optional_field_origins
+                        .push(adze_ir::OptionalFieldOrigin {
+                            source_rule: adze_ir::SourceRuleId {
+                                owner: lhs,
+                                alternative,
+                            },
+                            source_rhs_position: position,
+                            lowered_rhs_position: position,
+                            field,
+                            helper: *helper,
+                        });
+                }
+            }
+        }
         grammar.add_rule(Rule {
             lhs,
             rhs,

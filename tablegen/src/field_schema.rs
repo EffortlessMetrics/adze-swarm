@@ -513,6 +513,9 @@ fn resolve_symbol_inner(
                     };
                     for (idx, member) in members.iter().enumerate() {
                         if fielded_flags.get(idx).copied().unwrap_or(false) {
+                            // This alternative contributes only a named
+                            // binding. No unfielded child is required.
+                            combined.optional = true;
                             continue;
                         }
                         combined.union_into(resolve_symbol_inner(

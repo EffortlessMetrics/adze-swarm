@@ -1,5 +1,5 @@
 use super::{GrammarJsConverter, JsRule};
-use adze_ir::{FieldId, Grammar, SymbolId};
+use adze_ir::{FieldId, Grammar, Symbol, SymbolId};
 use anyhow::Result;
 
 impl GrammarJsConverter {
@@ -37,11 +37,26 @@ impl GrammarJsConverter {
         field_id: FieldId,
         members: &[JsRule],
     ) -> Result<()> {
-        for member in members {
+        let retained = self.choice_wrapper_slots(members)?;
+        for (index, member) in members.iter().enumerate() {
             if matches!(member, JsRule::Blank) {
                 self.add_rule(grammar, lhs, vec![], None, None)?;
             } else {
-                let symbol = self.rule_to_symbol(grammar, member)?;
+                let symbol = if let Some(slots) = retained.get(&index) {
+                    if matches!(Self::without_precedence(member), JsRule::Seq { .. }) {
+                        let helper = self.aux_symbol(grammar, "seq")?;
+                        let (rhs, fields) = self.choice_member_rhs(grammar, member, Some(slots))?;
+                        self.add_rule_with_fields(grammar, helper, rhs, None, None, fields)?;
+                        Symbol::NonTerminal(helper)
+                    } else {
+                        let id = slots.get(&0).ok_or_else(|| {
+                            anyhow::anyhow!("missing choice wrapper at field position zero")
+                        })?;
+                        Symbol::NonTerminal(*id)
+                    }
+                } else {
+                    self.rule_to_symbol(grammar, member)?
+                };
                 self.add_rule_with_fields(
                     grammar,
                     lhs,

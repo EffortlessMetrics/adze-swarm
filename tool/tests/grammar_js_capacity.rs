@@ -262,8 +262,12 @@ fn dynamic(body: Rule) -> Rule {
 }
 
 fn collisions(members: Vec<Rule>) -> adze_ir::Grammar {
+    with_wrappers(Rule::Choice { members })
+}
+
+fn with_wrappers(root: Rule) -> adze_ir::Grammar {
     let mut source = GrammarJs::new("collisions".into());
-    source.rules.insert("root".into(), Rule::Choice { members });
+    source.rules.insert("root".into(), root);
     for name in ["A", "B"] {
         source
             .wrapper_token_relations
@@ -424,6 +428,148 @@ fn field_identity_rejects_transparent_nested_labels_but_keeps_named_boundaries()
         [adze_ir::Symbol::NonTerminal(id("payload"))]
     );
     assert!(fields[&id("payload")]["inner"].required);
+}
+
+fn bracketed(rule: Rule) -> Rule {
+    Rule::Seq {
+        members: vec![
+            Rule::String { value: "[".into() },
+            rule,
+            Rule::String { value: "]".into() },
+        ],
+    }
+}
+
+fn prec(rule: Rule) -> Rule {
+    Rule::PrecLeft {
+        value: 1,
+        content: Box::new(rule),
+    }
+}
+
+fn words(root: Rule) -> adze_ir::Grammar {
+    let mut source = GrammarJs::new("mixed".into());
+    source.rules.insert("root".into(), root);
+    for (name, parts) in [("word", ["x", "y"]), ("other", ["z", "w"])] {
+        source.rules.insert(
+            name.into(),
+            Rule::Seq {
+                members: parts
+                    .into_iter()
+                    .map(|text| Rule::String { value: text.into() })
+                    .collect(),
+            },
+        );
+    }
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
+#[test]
+fn choice_slot_identity_on_a_later_child_survives_sequence_lowering() {
+    let grammar = collisions(vec![
+        bracketed(bind("v", named("A"))),
+        bracketed(prec(bind("v", named("B")))),
+    ]);
+    let id = |name| grammar.find_symbol_by_name(name).unwrap();
+    let rules = &grammar.rules[&id("root")];
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    for (rule, name) in rules.iter().zip(["A", "B"]) {
+        assert_eq!(rule.fields, [(FieldId(0), 1)]);
+        assert_eq!(rule.rhs[1], adze_ir::Symbol::NonTerminal(id(name)));
+    }
+}
+
+#[test]
+fn choice_slot_identity_in_an_anonymous_choice() {
+    for sequence in [false, true] {
+        let arm = |name| {
+            let item = bind("v", named(name));
+            if sequence { bracketed(item) } else { item }
+        };
+        let grammar = with_wrappers(bracketed(Rule::Choice {
+            members: vec![arm("A"), arm("B")],
+        }));
+        let id = |name| grammar.find_symbol_by_name(name).unwrap();
+        let adze_ir::Symbol::NonTerminal(helper) = grammar.rules[&id("root")][0].rhs[1] else {
+            panic!("missing choice helper")
+        };
+        let rules = &grammar.rules[&helper];
+        assert_eq!(rules.len(), 2, "{rules:?}");
+        let position = usize::from(sequence);
+        for (rule, name) in rules.iter().zip(["A", "B"]) {
+            assert_eq!(rule.fields, [(FieldId(0), position)]);
+            assert_eq!(rule.rhs[position], adze_ir::Symbol::NonTerminal(id(name)));
+        }
+    }
+}
+
+#[test]
+fn choice_slot_identity_when_one_field_owns_the_choice() {
+    let grammar = with_wrappers(bind(
+        "v",
+        Rule::Choice {
+            members: vec![named("A"), prec(named("B"))],
+        },
+    ));
+    let id = |name| grammar.find_symbol_by_name(name).unwrap();
+    let rules = &grammar.rules[&id("root")];
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    for (rule, name) in rules.iter().zip(["A", "B"]) {
+        assert_eq!(rule.fields, [(FieldId(0), 0)]);
+        assert_eq!(rule.rhs, [adze_ir::Symbol::NonTerminal(id(name))]);
+    }
+}
+
+#[test]
+fn choice_slot_identity_unbound_child_is_optional_if_another_arm_has_only_a_field() {
+    use adze_tablegen::field_schema::{child_semantics_for_grammar, field_semantics_for_grammar};
+    for reverse in [true, false] {
+        let mut members = vec![prec(bind("v", named("word"))), named("other")];
+        if reverse {
+            members.reverse();
+        }
+        let grammar = words(bracketed(Rule::Choice { members }));
+        let id = |name| grammar.find_symbol_by_name(name).unwrap();
+        let root = id("root");
+        let fields = field_semantics_for_grammar(&grammar);
+        let children = child_semantics_for_grammar(&grammar);
+        for (facts, expected) in [(&fields[&root]["v"], "word"), (&children[&root], "other")] {
+            assert!(!facts.required && !facts.multiple, "{facts:?}");
+            assert_eq!(facts.targets, [adze_ir::Symbol::NonTerminal(id(expected))]);
+        }
+    }
+}
+
+#[test]
+fn choice_slot_identity_optional_field_has_no_unbound_child_under_precedence() {
+    use adze_tablegen::field_schema::{child_semantics_for_grammar, field_semantics_for_grammar};
+    let seq = bracketed(Rule::Choice {
+        members: vec![prec(bind("v", named("word"))), Rule::Blank],
+    });
+    for body in [
+        seq.clone(),
+        prec(seq.clone()),
+        Rule::Choice { members: vec![seq] },
+    ] {
+        let grammar = words(body);
+        let root = grammar.find_symbol_by_name("root").unwrap();
+        let fields = field_semantics_for_grammar(&grammar);
+        let field = &fields[&root]["v"];
+        assert!(!field.required && !field.multiple, "{field:?}");
+        assert_eq!(
+            field.targets,
+            [adze_ir::Symbol::NonTerminal(
+                grammar.find_symbol_by_name("word").unwrap()
+            )]
+        );
+        let children = child_semantics_for_grammar(&grammar);
+        assert!(!children.contains_key(&root), "{children:?}");
+        assert_eq!(grammar.optional_field_origins.len(), 1);
+        let origin = &grammar.optional_field_origins[0];
+        assert_eq!(origin.source_rule.owner, root);
+        assert_eq!(origin.source_rule.alternative, 0);
+        assert_eq!(origin.lowered_rhs_position, 1);
+    }
 }
 
 fn all_slots(tail: Option<Rule>) -> GrammarJs {
