@@ -193,15 +193,28 @@ fn an_in_range_action_column_substitution_is_refused() {
 
 #[test]
 fn mapped_and_direct_gotos_round_trip_in_their_own_layout() {
-    let (mapped, original) = pair();
+    // Declare the nonterminal first so its id cannot double as its
+    // mapped column after the terminal partition.
+    let grammar = GrammarBuilder::new("distinct_goto_columns")
+        .rule("pair", vec!["a", "plus", "b"])
+        .token("a", "a")
+        .token("plus", "+")
+        .token("b", "b")
+        .start("pair")
+        .try_build()
+        .unwrap();
+    let (mapped, original) = compile(&grammar);
     assert!(matches!(mapped.goto_indexing, GotoIndexing::NonterminalMap));
+    let start = grammar.start_symbol().unwrap();
+    let target = mapped.goto(mapped.initial_state, start).unwrap();
+    let width = mapped.goto_table[0].len();
+    assert_ne!(usize::from(start.0), mapped.nonterminal_to_index[&start]);
     let direct = mapped.remap_goto_to_direct_symbol_id();
     assert!(matches!(direct.goto_indexing, GotoIndexing::DirectSymbolId));
-    let mut packed = original;
-    let compressor = TableCompressor::new();
-    packed.goto_table = compressor
-        .compress_goto_table_small(&direct.goto_table)
-        .unwrap();
+    assert_ne!(width, direct.goto_table[0].len());
+    assert_eq!(direct.goto(direct.initial_state, start), Some(target));
+    assert!(original.validate(&direct).is_err());
+    let mut packed = compress(&grammar, &direct);
     packed.validate(&direct).unwrap();
     packed.goto_table.row_offsets.fill(0);
     packed.goto_table.data.clear();
