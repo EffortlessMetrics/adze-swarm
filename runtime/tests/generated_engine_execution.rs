@@ -412,6 +412,82 @@ fn test_conflicted_stack_limit_cannot_trigger_an_lr_retry() {
 }
 
 #[test]
+fn test_generated_documents_share_one_source_index() {
+    use adze::__private::engine_observation::document_index_counts;
+    use adze::document::{DocumentPoint, PointRange};
+
+    fn point(text: &str, at: usize) -> DocumentPoint {
+        let prefix = &text.as_bytes()[..at];
+        let row = prefix.iter().filter(|&&b| b == b'\n').count();
+        let column = prefix.iter().rev().take_while(|&&b| b != b'\n').count();
+        DocumentPoint {
+            row: row as u32,
+            column: column as u32,
+        }
+    }
+    type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
+    let mut scans = Vec::new();
+    let mut check = |input: &str, events: &[Event], parse: Parse| {
+        let before = document_index_counts();
+        let document = exactly(events, || parse(input)).unwrap();
+        let after = document_index_counts();
+        let outcome = document.outcome();
+        let observed = (after.0 - before.0, after.1 - before.1);
+        if observed != (1, input.len()) {
+            scans.push((
+                format!("{events:?} {input:?} {outcome:?}"),
+                observed,
+                input.len(),
+            ));
+        }
+        assert_eq!(document.tree().root().kind_name(), Some("source_file"));
+        assert_eq!(
+            document.diagnostics().is_empty(),
+            outcome == ParseOutcome::Complete
+        );
+        let expected = |range: std::ops::Range<usize>| PointRange {
+            start: point(input, range.start),
+            end: point(input, range.end),
+        };
+        for diagnostic in document.diagnostics() {
+            assert_eq!(diagnostic.point_range, expected(diagnostic.byte_span()));
+        }
+        for i in 0..document.tree().node_count() {
+            let node = document
+                .tree()
+                .node(adze::document::NodeId::new(i))
+                .unwrap();
+            assert_eq!(node.point_range(), expected(node.byte_range()));
+        }
+        assert_eq!(document_index_counts(), after);
+        outcome
+    };
+    assert_eq!(
+        check("1 +\n 2", &LR, arithmetic::parse_document),
+        ParseOutcome::Complete
+    );
+    for input in ["", "1 +\n", "1 +\né", "1+\0"] {
+        assert_eq!(
+            check(input, &LR, arithmetic::parse_document),
+            ParseOutcome::Failed
+        );
+    }
+    #[cfg(feature = "glr")]
+    for (input, outcome) in [
+        ("7 + 7", ParseOutcome::Complete),
+        ("7 +\r\n  ", ParseOutcome::Recovered),
+        ("7 +\r\n 🦀", ParseOutcome::Failed),
+        ("7 +\0", ParseOutcome::Failed),
+    ] {
+        assert_eq!(check(input, &CONFLICTED, counted::parse_document), outcome);
+    }
+    assert!(
+        scans.is_empty(),
+        "unexpected index builds or byte visits: {scans:?}"
+    );
+}
+
+#[test]
 fn test_failure_reuse_and_conversion_do_not_retry() {
     for source in ["7+7", "7+\0", "7+λ", "7+", "7+7"] {
         let direct = exactly(&CONFLICTED, || counted::parse(source));
