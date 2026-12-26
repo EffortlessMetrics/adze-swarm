@@ -130,3 +130,45 @@ fn value_only_hashing_goes_through_the_value_field() {
     assert_eq!(whole, value_then_span);
     assert_ne!(whole, value_only);
 }
+
+#[test]
+fn method_calls_between_two_spanned_values_now_include_the_span() {
+    // These calls compiled before the derives and still compile. They used to
+    // reach the value's `eq` and `ne` through `Deref` and deref coercion of
+    // the argument, so equal values at different positions compared equal.
+    // They now compare the span as well, and the result flips.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Word(u32);
+
+    let first = Spanned {
+        value: Word(42),
+        span: (0, 2),
+    };
+    let later = Spanned {
+        value: Word(42),
+        span: (3, 5),
+    };
+    assert!(!first.eq(&later));
+    assert!(first.ne(&later));
+
+    // The value-only result is unchanged through the field.
+    assert!(first.value.eq(&later.value));
+    assert!(!first.value.ne(&later.value));
+}
+
+#[test]
+fn value_only_inequality_goes_through_the_value_field() {
+    // Before the derives, `spanned.ne(&Word(0))` reached `Word::ne` through
+    // `Deref`. Like `eq`, it now expects `&Spanned<Word>`, so code comparing
+    // against a bare value names the field.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Word(u32);
+
+    let spanned = Spanned {
+        value: Word(42),
+        span: (0, 2),
+    };
+    assert!(spanned.value.ne(&Word(0)));
+    assert!(!spanned.value.ne(&Word(42)));
+    assert!(*spanned != Word(0));
+}

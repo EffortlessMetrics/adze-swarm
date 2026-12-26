@@ -238,8 +238,10 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > `Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does.
 > Equality and hashing include the span. Compare `.value` to ignore the
 > position. Method calls that reached the value through `Deref` change:
-> `spanned.eq(&value)` no longer compiles and `spanned.hash(..)` now
-> includes the span. Use `spanned.value.eq(..)` and `spanned.value.hash(..)`;
+> `spanned.eq(&value)` and `spanned.ne(&value)` no longer compile.
+> `a.eq(&b)` and `a.ne(&b)` between two spanned values and
+> `spanned.hash(..)` still compile but now include the span. Use
+> `.value.eq(..)`, `.value.ne(..)` and `.value.hash(..)`;
 > see the [upgrade guide](../how-to/upgrade-a-parser.md#spanned-comparisons).
 > Trait implementations stay outside the profile snapshots, so the six
 > files do not change.

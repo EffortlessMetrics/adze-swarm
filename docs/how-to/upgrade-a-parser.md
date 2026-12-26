@@ -131,13 +131,18 @@ construct these structs directly.
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when
 `T` does. Equality and hashing include the span, so a type with a `Spanned`
-field can derive all three. Two method calls that used to reach the value
-through `Deref` now reach `Spanned` itself.
+field can derive all three. Method calls named `eq`, `ne` and `hash` that
+used to reach the value through `Deref` now reach `Spanned` itself.
 
-- `spanned.eq(&value)` fails with E0308, expected `&Spanned<T>`. Compare
-  the value field instead.
-- `spanned.hash(&mut hasher)` hashes the value and then the span. Hash the
-  value field to keep the earlier result.
+- `spanned.eq(&value)` and `spanned.ne(&value)` fail with E0308, expected
+  `&Spanned<T>`. Compare the value field instead.
+- `a.eq(&b)` and `a.ne(&b)` between two spanned values **still compile but
+  now include the span**. Equal values at different positions used to give
+  `(true, false)` and now give `(false, true)`. No compiler error points at
+  these calls, so search for `.eq(` and `.ne(` on spanned values. Compare
+  the value fields to keep the earlier result.
+- `spanned.hash(&mut hasher)` hashes the value and then the span. This also
+  still compiles. Hash the value field to keep the earlier result.
 
 ```rust
 use adze::Spanned;
@@ -145,9 +150,18 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 let spanned = Spanned { value: 42_u32, span: (0, 2) };
+let later = Spanned { value: 42_u32, span: (3, 5) };
 
-// Before: spanned.eq(&42_u32)
+// Before: spanned.eq(&42_u32), spanned.ne(&7_u32)
 assert!(spanned.value.eq(&42_u32));
+assert!(spanned.value.ne(&7_u32));
+
+// Before: spanned.eq(&later) was true and spanned.ne(&later) was false.
+// Both calls now compare the span too.
+assert!(!spanned.eq(&later));
+assert!(spanned.ne(&later));
+assert!(spanned.value.eq(&later.value));
+assert!(!spanned.value.ne(&later.value));
 
 // Before: spanned.hash(&mut hasher)
 let mut hasher = DefaultHasher::new();

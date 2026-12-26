@@ -51,9 +51,10 @@ for publication and install verification.
 ### Changed
 - `adze::Spanned<T>` now has its own `PartialEq`, `Eq` and `Hash`, so
   method calls that used to reach the value through `Deref` change.
-  `spanned.eq(&value)` no longer compiles, and `spanned.hash(..)` hashes
-  the value and the span. Use `spanned.value.eq(..)` and
-  `spanned.value.hash(..)`. See the
+  `spanned.eq(&value)` and `spanned.ne(&value)` no longer compile.
+  `a.eq(&b)` and `a.ne(&b)` between two spanned values and
+  `spanned.hash(..)` still compile but now include the span. Use
+  `.value.eq(..)`, `.value.ne(..)` and `.value.hash(..)`. See the
   [upgrade guide](./docs/how-to/upgrade-a-parser.md#spanned-comparisons) (#871)
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
