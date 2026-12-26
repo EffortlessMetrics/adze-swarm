@@ -54,6 +54,60 @@ generated!(dense_same);
 generated!(paired_same);
 generated!(dense_empty_list);
 generated!(paired_empty_list);
+generated!(dense_suffix);
+generated!(paired_suffix);
+
+#[test]
+fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
+    for (identity, parse) in [
+        (
+            &dense_suffix::START_IDENTITY,
+            dense_suffix::parse_document as Parse,
+        ),
+        (
+            &paired_suffix::START_IDENTITY,
+            paired_suffix::parse_document,
+        ),
+    ] {
+        let language = identity.language;
+        let table = identity.decode_for(language).unwrap();
+        let conflicts = table
+            .action_table
+            .iter()
+            .flatten()
+            .filter(|cell| cell.len() > 1)
+            .count();
+        let documents = ["x:a", "x:b"].map(|text| parse(text).unwrap());
+        let outcomes = documents.each_ref().map(|d| d.outcome());
+        assert_eq!(
+            outcomes,
+            [ParseOutcome::Complete; 2],
+            "{conflicts} conflict cells"
+        );
+        assert_eq!(conflicts, 0);
+        assert_eq!(
+            engine_dispatch_for_language(language),
+            EngineDispatch::DeterministicLr
+        );
+        for (document, text) in documents.iter().zip(["x:a", "x:b"]) {
+            let root = document.tree().root();
+            assert_eq!(root.child_count(), 3);
+            assert_eq!(root.child(0).unwrap().field_name(), Some("v"));
+            assert_eq!(root.child(0).unwrap().byte_range(), 0..1);
+            assert_eq!(root.child(2).unwrap().byte_range(), 2..3);
+            let leaves = Leaves(text.chars().map(|c| c.to_string()).collect());
+            assert_eq!(document.ast::<Leaves>().unwrap(), leaves);
+            assert_eq!(
+                adze::__private::parse_with_identity::<Leaves>(text, language, Some(identity))
+                    .unwrap(),
+                leaves
+            );
+        }
+        assert_ne!(parse("x:c").unwrap().outcome(), ParseOutcome::Complete);
+    }
+}
 
 #[test]
 #[cfg(feature = "glr")]

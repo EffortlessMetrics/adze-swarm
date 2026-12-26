@@ -209,11 +209,14 @@ annotation, choice, repetition, optional wrapper or single-child sequence
 between the two labels does not introduce a separate owner. Give the
 inner binding its own named rule if the tree needs both owners.
 
-When two declared leaf wrappers share a spelling and field name in
-one choice, the importer preserves both wrapper identities. A different
-field on the same spelling keeps its original target. A plain repetition
-of a fielded item contributes the named field without also granting
-unfielded children for the same positions.
+When two explicit wrappers for the same literal would otherwise produce
+identical sequences of symbols and field bindings, the importer retains
+their identities. Distinct suffixes such as `x:a` and `x:b` already
+distinguish the alternatives. Their shared prefix stays a terminal so
+the parser can shift the colon without an early choice between wrappers.
+Retaining two alternatives does not resolve a genuinely ambiguous input.
+A plain repetition of a fielded item contributes the named field without
+also granting unfielded children for the same positions.
 
 For generated lists without a delimiter, revision 5 records the element
 name on the first item. The recursive alternative appends the next item

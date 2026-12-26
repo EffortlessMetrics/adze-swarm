@@ -7,19 +7,68 @@ use std::collections::BTreeMap;
 // physical child position after a top-level sequence is flattened.
 type ChoiceSlots = BTreeMap<usize, BTreeMap<usize, SymbolId>>;
 
+/// Only arms with the same complete sequence can collapse. Nested
+/// nonterminals allocated per occurrence already have distinct IDs.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ChildKey<'a> {
+    Literal(String, bool, i16),
+    Pattern(&'a str),
+    Named(&'a str),
+    Empty,
+}
+
 impl GrammarJsConverter {
-    /// Retain wrappers only at a choice position where distinct declared
-    /// names would inline to the same spelling and the same field. Inspect
-    /// the whole choice before converting its first arm, so source order
-    /// cannot decide which variant survives duplicate-rule elimination.
-    pub(super) fn choice_wrapper_slots(&self, members: &[JsRule]) -> Result<ChoiceSlots> {
-        let mut groups = BTreeMap::new();
-        for (alternative, member) in members.iter().enumerate() {
-            let sequence = matches!(Self::without_precedence(member), JsRule::Seq { .. });
-            let children = match Self::without_precedence(member) {
-                JsRule::Seq { members } => members.as_slice(),
-                child => std::slice::from_ref(child),
+    // Match how make_leaf_token interns literals. Independent named regex
+    // declarations have their own tokens even when their text agrees.
+    fn choice_child_key<'a>(&self, child: &'a JsRule) -> Option<ChildKey<'a>> {
+        use super::LexicalLeaf;
+        use adze_ir::TokenPattern;
+
+        let literal = |body| {
+            let (LexicalLeaf::Single(TokenPattern::String(value)), flags) =
+                Self::leaf_pattern(body, false)?
+            else {
+                return None;
             };
+            Some(ChildKey::Literal(
+                value,
+                flags.immediate,
+                flags.lexical_priority,
+            ))
+        };
+        match Self::without_precedence(child) {
+            JsRule::Symbol { name } => Some(
+                self.grammar_js
+                    .rules
+                    .get(name)
+                    .and_then(literal)
+                    .unwrap_or(ChildKey::Named(name)),
+            ),
+            JsRule::Pattern { value } => Some(ChildKey::Pattern(value)),
+            JsRule::Blank => Some(ChildKey::Empty),
+            leaf @ (JsRule::String { .. }
+            | JsRule::Token { .. }
+            | JsRule::ImmediateToken { .. }) => literal(leaf),
+            _ => None,
+        }
+    }
+
+    /// Preserve distinct declared wrappers only where complete alternatives
+    /// would otherwise inline to the same symbols and fields. Factoring a
+    /// common prefix into separate wrappers can create a reduce/reduce
+    /// conflict before a later literal tells the two alternatives apart.
+    pub(super) fn choice_wrapper_slots(&self, members: &[JsRule]) -> Result<ChoiceSlots> {
+        if self.grammar_js.wrapper_token_relations.is_empty() {
+            return Ok(ChoiceSlots::new());
+        }
+        let mut groups = BTreeMap::new();
+        'alternative: for (alternative, member) in members.iter().enumerate() {
+            let (children, sequence) = match Self::without_precedence(member) {
+                JsRule::Seq { members } => (members.as_slice(), true),
+                child => (std::slice::from_ref(child), false),
+            };
+            let mut shape = Vec::with_capacity(children.len());
+            let mut wrappers = Vec::new();
             for (position, child) in children.iter().enumerate() {
                 let (field, content) = match Self::child_field(child) {
                     Some((name, content))
@@ -30,31 +79,38 @@ impl GrammarJsConverter {
                     Some((name, content)) => (Some(name), content),
                     None => (None, child),
                 };
-                let JsRule::Symbol { name } = Self::without_precedence(content) else {
-                    continue;
+                let Some(key) = self.choice_child_key(content) else {
+                    continue 'alternative;
                 };
-                if !self.grammar_js.has_explicit_wrapper_relation(name) {
-                    continue;
+                shape.push((field, key));
+                if let JsRule::Symbol { name } = Self::without_precedence(content)
+                    && self.grammar_js.has_explicit_wrapper_relation(name)
+                {
+                    let id = self.symbol_names.get(name).copied().ok_or_else(|| {
+                        anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
+                    })?;
+                    wrappers.push((position, id));
                 }
-                let Some(token) = self.grammar_js.wrapper_token_relations.get(name) else {
-                    continue;
-                };
-                let id = self.symbol_names.get(name).copied().ok_or_else(|| {
-                    anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
-                })?;
-                groups
-                    .entry((position, field, token))
-                    .or_insert_with(Vec::new)
-                    .push((alternative, id));
+            }
+            if !wrappers.is_empty() {
+                let positions = groups.entry(shape).or_insert_with(BTreeMap::new);
+                for (position, id) in wrappers {
+                    positions
+                        .entry(position)
+                        .or_insert_with(Vec::new)
+                        .push((alternative, id));
+                }
             }
         }
         let mut retain = ChoiceSlots::new();
-        for ((position, _, _), occurrences) in groups {
-            if let Some((_, first)) = occurrences.first()
-                && occurrences.iter().any(|(_, id)| id != first)
-            {
-                for (alternative, id) in occurrences {
-                    retain.entry(alternative).or_default().insert(position, id);
+        for positions in groups.into_values() {
+            for (position, occurrences) in positions {
+                if let Some((_, first)) = occurrences.first()
+                    && occurrences.iter().any(|(_, id)| id != first)
+                {
+                    for (alternative, id) in occurrences {
+                        retain.entry(alternative).or_default().insert(position, id);
+                    }
                 }
             }
         }

@@ -197,7 +197,51 @@ fn unrelated_list(name: &str, x: u16, z: u16, item: u16) -> Grammar {
     grammar
 }
 
+fn wrappers_with_distinct_suffixes(name: &str) -> Grammar {
+    use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule};
+
+    let mut source = GrammarJs::new(name.into());
+    let literal = |value: &str| Rule::String {
+        value: value.into(),
+    };
+    let arm = |wrapper: &str, suffix: &str| Rule::Seq {
+        members: vec![
+            Rule::Field {
+                name: "v".into(),
+                content: Box::new(Rule::Symbol {
+                    name: wrapper.into(),
+                }),
+            },
+            literal(":"),
+            literal(suffix),
+        ],
+    };
+    source.rules.insert(
+        "source_file".into(),
+        Rule::Choice {
+            members: vec![arm("A", "a"), arm("B", "b")],
+        },
+    );
+    for wrapper in ["A", "B"] {
+        source
+            .wrapper_token_relations
+            .insert(wrapper.into(), "x".into());
+        source.rules.insert(wrapper.into(), literal("x"));
+    }
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
 fn main() {
+    for (name, compress_tables) in [("dense_suffix", false), ("paired_suffix", true)] {
+        build_parser(
+            wrappers_with_distinct_suffixes(name),
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
     // The same lookahead starts the optional list and the required tail.
     // Dropping even just the empty-list reduction would lose the one-token input.
     for (name, compressed) in [("dense_empty_list", false), ("paired_empty_list", true)] {

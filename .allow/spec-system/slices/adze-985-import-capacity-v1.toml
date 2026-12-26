@@ -12,6 +12,10 @@ owned_seams = [
     "tool/tests/grammar_js_capacity.rs",
 ]
 shared_seams = [
+    ".allow/spec-system/slices/adze-1060-native-dense-actions-v1.toml",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
     ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
     ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
     "docs/reference/generated-field-schema-transport.md",
