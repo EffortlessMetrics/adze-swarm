@@ -560,6 +560,43 @@ fn matrix_names_every_test_and_every_gap() {
         Vec::<&&str>::new(),
         "tests missing from facts::MATRIX"
     );
+
+    // The #870 families, listed here and not derived from `MATRIX`, so that
+    // deleting a row fails. `true` marks a family with a known gap: it must
+    // keep an unsupported cell, or gain a test in this file that replaces it.
+    let required = [
+        ("deterministic arithmetic with precedence", false),
+        ("optional, repeated and delimited fields", false),
+        ("object-like named fields", false),
+        ("visible aliases versus grammar identity", true),
+        ("extras, comments and whitespace", false),
+        ("UTF-8 and multiline ranges", false),
+        ("unexpected end of input and missing syntax", false),
+        ("invalid and misplaced tokens", false),
+        ("shift/reduce and reduce/reduce ambiguity", true),
+        ("repeated runs and reuse after a failure", false),
+        ("one conversion per typed projection", false),
+        ("query captures beyond named kinds and fields", true),
+        ("external scanner", true),
+    ];
+    let listed: Vec<&str> = MATRIX.iter().map(|(family, _)| *family).collect();
+    let expected: Vec<&str> = required.iter().map(|(family, _)| *family).collect();
+    assert_eq!(listed, expected, "families in facts::MATRIX");
+    for ((family, cells), (_, has_gap)) in MATRIX.iter().zip(required) {
+        let gap = cells
+            .iter()
+            .any(|cell| matches!(cell, Cell::Unsupported(..)));
+        let test = cells.iter().any(|cell| matches!(cell, Cell::Test(_)));
+        assert!(
+            if has_gap { gap || test } else { test },
+            "{family}: needs {}a test in this file",
+            if has_gap {
+                "its unsupported cell or "
+            } else {
+                ""
+            }
+        );
+    }
 }
 
 fn fielded_arithmetic_language() -> Arc<Language> {
