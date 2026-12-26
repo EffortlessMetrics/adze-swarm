@@ -68,10 +68,19 @@ decodes their names and columns, verifies the valid-symbol masks
 the GLR driver. The selected `document` forest root spans `0..5` with two children,
 `HEREDOC_BODY` at `0..3` and `TEMPLATE_STRING` at `3..5`, and no recovery.
 
+Another native parser uses a stateless scanner for the required `!` in
+`a!`. Only the second scanner slot is valid while reducing `a` to
+`prefix`. The LR tree retains `prefix` at `0..1` and the external token
+at `1..2`. The same parser rejects `a`, `!a`, `a!!` and `a?` and then
+accepts `a!` again. Both ABI writers reject missing or spurious scanner
+bits on a direct reduction or the same reduction inside a fork. They
+also reject a compressed stream that moves the reduction to the unused
+slot, including when the table omits the grammar snapshot.
+
 Run `cargo test --locked -p adze-tablegen --test external_scanner_integration --test helpers_util_tests --test lex_mode_lookahead_1186 -- --nocapture`
-(3 + 12 + 1 passed, 0 ignored). The wrapper compiles and executes all 6
-downstream controls with `pure-rust` and `glr`. This test supplies token
-boundaries. Scanner callbacks and branch-local state remain Experimental
+(3 + 12 + 2 passed, 0 ignored). The wrapper compiles and executes all 7
+downstream controls with `pure-rust` and `glr`. The sparse-ID case supplies
+token boundaries. Scanner callbacks and branch-local state remain Experimental
 under [#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
 
 ## Gap and blocked rows (not supported claims)

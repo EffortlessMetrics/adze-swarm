@@ -4,6 +4,10 @@ mod external {
     const GRAMMAR_NAME: &str = "shell";
     include!(concat!(env!("OUT_DIR"), "/external.rs"));
 }
+mod boundary {
+    const GRAMMAR_NAME: &str = "boundary";
+    include!(concat!(env!("OUT_DIR"), "/boundary.rs"));
+}
 #[cfg(test)]
 mod tests {
     mod fixture {
@@ -17,6 +21,76 @@ mod tests {
         Action, Driver, FirstFollowSets, LexMode, ParseTable, build_lr1_automaton,
     };
     use adze_ir::SymbolId;
+
+    #[test]
+    fn external_lookahead_enables_a_reduction_before_the_shift() {
+        use adze::lex::TsLexer;
+        use core::ffi::c_void;
+        unsafe extern "C" fn scan(_: *mut c_void, ptr: *mut c_void, valid: *const bool) -> bool {
+            let lexer = ptr.cast::<TsLexer>();
+            // SAFETY: two scanner slots, one-based flag array, and a live
+            // lexer borrowed from the parser for this call.
+            unsafe {
+                if *valid.add(1) || !*valid.add(2) || ((*lexer).lookahead)(lexer) != u32::from(b'!')
+                {
+                    return false;
+                }
+                ((*lexer).advance)(lexer, false);
+                ((*lexer).mark_end)(lexer);
+                (*lexer).result_symbol = 2;
+            }
+            true
+        }
+        let generated = &super::boundary::LANGUAGE;
+        let table = super::boundary::START_IDENTITY
+            .decode_for(generated)
+            .unwrap();
+        assert_eq!(generated.external_token_count, 2);
+        let [unused, end] = table.grammar.externals.as_slice() else {
+            panic!("scanner slots")
+        };
+        assert_eq!((unused.name.as_str(), end.name.as_str()), ("unused", "end"));
+        let column = |id| u16::try_from(table.symbol_to_index[&id]).unwrap();
+        let mut language = *generated;
+        language.external_scanner.symbol_map = Box::leak(Box::new([
+            0,
+            column(unused.symbol_id),
+            column(end.symbol_id),
+        ]))
+        .as_ptr();
+        language.external_scanner.scan = Some(scan);
+        let mut parser = adze::pure_parser::Parser::new();
+        parser.set_language(Box::leak(Box::new(language))).unwrap();
+        for input in ["a!", "a", "!a", "a!!", "a?", "a!"] {
+            let parsed = parser.parse_string(input);
+            if input != "a!" {
+                assert!(!parsed.errors.is_empty(), "accepted {input:?}");
+                continue;
+            }
+            assert!(parsed.errors.is_empty(), "{input:?} {:?}", parsed.errors);
+            let root = parsed.root.unwrap();
+            let [prefix, last] = root.children() else {
+                panic!("expected both children")
+            };
+            assert_eq!((prefix.start_byte(), prefix.end_byte()), (0, 1));
+            assert_eq!(
+                (last.symbol(), last.start_byte(), last.end_byte()),
+                (column(end.symbol_id), 1, 2)
+            );
+        }
+        let mut reductions = 0;
+        for (state, row) in table.action_table.iter().enumerate() {
+            if matches!(
+                row[usize::from(column(end.symbol_id))].as_slice(),
+                [Action::Reduce(_)]
+            ) {
+                assert_eq!(table.external_scanner_states[state], [false, true]);
+                assert_eq!(table.lex_modes[state].external_lex_state, 2);
+                reductions += 1;
+            }
+        }
+        assert_eq!(reductions, 1);
+    }
 
     #[test]
     fn native_external_first_grammar_keeps_distinct_columns_and_masks() {

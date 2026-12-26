@@ -474,8 +474,10 @@ mod tests {
             symbol_id: SymbolId(100),
         });
         let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
-        let mut table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
-        table.external_scanner_states[0] = vec![true, false];
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        assert_eq!(table.external_scanner_states[0], [false, false]);
+        let mut surplus = table.clone();
+        surplus.external_scanner_states[0] = vec![true, false];
         AbiLanguageBuilder::new(&grammar, &table)
             .try_generate_for_module()
             .unwrap();
@@ -491,6 +493,7 @@ mod tests {
             (&grammar, &missing),
             (&grammar, &short),
             (&grammar, &long),
+            (&grammar, &surplus),
             (&reordered, &table),
         ] {
             let builder = AbiLanguageBuilder::new(g, t);
