@@ -28,6 +28,9 @@ shared_seams = [
     "tool/src/build_parsers/c_backend.rs",
     "tool/src/build_parsers/mod.rs",
     "tool/src/lib.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/tests/fixtures/mixed_artifacts/exercise.py",
     "xtask/tests/readme_numeric_conversion.rs",
 ]
 forbidden_seams = ["runtime/src", "macro/src", "ir", "glr-core", "tablegen", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]

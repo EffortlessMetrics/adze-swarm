@@ -28,6 +28,12 @@ build can leave files from earlier stages or grammars in `OUT_DIR`.
 Enable a local `pure-rust` feature or set `ADZE_USE_PURE_RUST=1` to require
 Rust generation and skip C. Otherwise C compilation is required. The
 optional Rust pass on that route emits a Cargo warning if it fails.
+If Cargo reuses `OUT_DIR`, a successful C build also replaces stale
+generated Rust modules for these grammars with a compile error that
+includes the cause. This matters when a dependency enables
+`adze/pure-rust` without a matching local feature. Fix the grammar
+and rebuild to regenerate the modules. C-only consumers can continue
+using the compiled C parser.
 
 ## Inspect a build
 

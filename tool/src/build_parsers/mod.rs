@@ -25,15 +25,18 @@ pub fn build_parsers(root_file: &Path) {
     }
     // Keep the reviewed legacy C expansion boundary separate from
     // required Rust generation and compiler or artifact failures.
-    let grammars = prepare_c(root_file).unwrap_or_else(|error| panic!("{error:#}"));
-    c_backend::compile_or_panic(root_file, grammars, &options);
+    let build = prepare_c(root_file).unwrap_or_else(|error| panic!("{error:#}"));
+    c_backend::compile_or_panic(root_file, build, &options);
 }
 
 /// Generate parsers for the annotated grammars in a crate from `build.rs`.
 ///
 /// With the local `pure-rust` feature or `ADZE_USE_PURE_RUST` set, Rust
 /// generation is required and C is never attempted. Otherwise the C parser
-/// is required and failure of the optional Rust pass emits a Cargo warning.
+/// is required. If the optional Rust pass fails, Cargo gets a warning with
+/// the cause. After successful C generation, stale Rust modules for the
+/// same grammars are replaced with a compile error. A consumer enabling
+/// Rust through a dependency cannot silently use an earlier parser.
 ///
 /// # Errors
 ///
@@ -52,11 +55,16 @@ pub fn try_build_parsers(root_file: &Path) -> Result<()> {
     if options.use_pure_rust {
         return pure_rust::build_required(root_file);
     }
-    let grammars = prepare_c(root_file)?;
-    c_backend::compile_all(root_file, grammars, &options)
+    let build = prepare_c(root_file)?;
+    c_backend::compile_all(root_file, build, &options)
 }
 
-fn prepare_c(root_file: &Path) -> Result<Vec<serde_json::Value>> {
+struct CBuild {
+    grammars: Vec<serde_json::Value>,
+    rust_failure: Option<String>,
+}
+
+fn prepare_c(root_file: &Path) -> Result<CBuild> {
     // Build pure-Rust parser modules opportunistically even on the C-codegen path.
     //
     // Why: downstream crates can enable `adze/pure-rust` without having a
@@ -64,17 +72,25 @@ fn prepare_c(root_file: &Path) -> Result<Vec<serde_json::Value>> {
     // is not set for the build script, but the proc-macro still expands to an
     // `include!(.../parser_<grammar>.rs)` path. Generating the Rust parser here
     // avoids that mismatch and keeps C codegen behavior unchanged.
-    if let Err(error) = run_pure_rust_builder(root_file) {
+    // Cargo directives occupy one line even for multiline source errors.
+    let rust_failure = run_pure_rust_builder(root_file)
+        .err()
+        .map(|error| format!("{error:#}").replace(['\r', '\n'], " "));
+    if let Some(error) = &rust_failure {
         println!("cargo:warning=Failed to build optional pure-Rust parser modules: {error}");
     }
 
     c_backend::ensure_tree_sitter_cli_if_required();
 
-    c_backend::grammars(root_file).with_context(|| {
+    let grammars = c_backend::grammars(root_file).with_context(|| {
         format!(
             "adze: failed to generate grammars from {}",
             root_file.display()
         )
+    })?;
+    Ok(CBuild {
+        grammars,
+        rust_failure,
     })
 }
 

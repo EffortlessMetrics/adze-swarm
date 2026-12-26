@@ -77,22 +77,22 @@ fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::To
 
 pub(super) fn compile_or_panic(
     root_file: &std::path::Path,
-    grammars: Vec<Value>,
+    build: super::CBuild,
     options: &BuildParserOptions,
 ) {
-    if let Err(error) = compile_all(root_file, grammars, options) {
+    if let Err(error) = compile_all(root_file, build, options) {
         panic!("{error:#}");
     }
 }
 
 pub(super) fn compile_all(
     root_file: &std::path::Path,
-    grammars: Vec<Value>,
+    build: super::CBuild,
     options: &BuildParserOptions,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
-    for grammar in grammars {
-        compile_grammar(&grammar, options).with_context(|| {
+    for grammar in &build.grammars {
+        compile_grammar(grammar, options).with_context(|| {
             let name = grammar
                 .get("name")
                 .and_then(|name| name.as_str())
@@ -102,6 +102,21 @@ pub(super) fn compile_all(
                 root_file.display()
             )
         })?;
+    }
+    if let Some(reason) = build.rust_failure {
+        for grammar in &build.grammars {
+            let name = grammar
+                .get("name")
+                .and_then(Value::as_str)
+                .context("missing grammar name after C generation")?;
+            super::pure_rust::invalidate_stale_module(&options.out_dir, name, &reason)
+                .with_context(|| {
+                    format!(
+                        "invalidating Rust output for {name} from {} after {reason}",
+                        root_file.display()
+                    )
+                })?;
+        }
     }
     Ok(())
 }
