@@ -1,0 +1,48 @@
+schema_version = "2.0"
+id = "adze.slice.878.selected-tree-adapter.v1"
+generation = 2
+source_issue = "issue:878"
+design_reference = "ADZE-SPEC-0006#selected-tree-adapter"
+change_class = "behavior_change"
+claim_boundary = "Let compatibility parsing use the co-generated start identity, field projection and advisory schema. Compare selected trees with native documents and upstream JSON, and check the named projections and compatibility witnesses in Supported Proof. Check that the standalone example still resolves the adapter's locked dependencies on the host before running those suites (#1058)."
+non_goals = ["No full Tree-sitter parity, upstream recovery emulation, incremental reuse guarantee, raw ABI extensions, changes to parser selection or support promotion."]
+return_conditions = ["Recheck independent JSON observations, direct and projected trees, field cardinalities, metadata rejection and named suite coverage when generated descriptors, start identity or the adapter change. Recheck the example lock when adapter dependencies or example features change."]
+owned_seams = [
+    "runtime/src/ts_compat/generated.rs",
+    "runtime/tests/ts_compat_upstream_differential.rs",
+    "scripts/check-selected-trees.sh",
+]
+shared_seams = [
+    "example/Cargo.lock",
+    "samples/downstream-demo/examples/inspect_tree.rs",
+    "xtask/src/api_snapshot.rs",
+    "docs/status/api-snapshot/adze-ts-compat.json",
+    "runtime/tests/projection_equivalence.rs",
+    "docs/reference/migrating-from-tree-sitter.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "docs/status/KNOWN_RED.md",
+    "justfile",
+    "runtime/Cargo.toml",
+    "runtime/src/ts_compat/mod.rs",
+    "scripts/required-test-suites.json",
+    "scripts/run-required-test.py",
+    "scripts/test_generated_views.py",
+]
+forbidden_seams = ["golden-tests/expected", "macro", "tool", "glr-core", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0006#selected-tree-adapter"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

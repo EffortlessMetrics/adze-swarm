@@ -20,6 +20,7 @@ dependencies = [
  "rayon",
  "regex",
  "regex-automata",
+ "serde_json",
  "smallvec",
  "thiserror",
  "tree-sitter",

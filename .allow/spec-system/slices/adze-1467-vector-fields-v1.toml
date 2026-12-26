@@ -13,9 +13,7 @@ owned_seams = [
     "macro/tests/pattern_leaf_native.rs",
     "macro/tests/fixtures/pattern_leaf_native/build.rs",
     "macro/tests/fixtures/pattern_leaf_native/lib.rs",
-    "runtime/src/document/field_projection.rs",
     "runtime/src/document/runtime_metadata.rs",
-    "runtime/src/document/tree_builder.rs",
     "runtime/src/document/vector_fields.rs",
     "runtime/tests/fielded_cardinality_generated.rs",
     "runtime/tests/generated_parse_errors.rs",
@@ -34,6 +32,7 @@ owned_seams = [
     "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
 ]
 shared_seams = [
+    "runtime/src/document/tree_builder.rs",
     "runtime/src/document/typed_conversion.rs",
     "docs/reference/generated-field-schema-transport.md",
     "example/src/fielded_cardinality_contract.rs",
@@ -43,6 +42,7 @@ shared_seams = [
     ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml",
     "runtime/src/__private.rs",
     "runtime/src/document.rs",
+    "runtime/src/document/field_projection.rs",
     "runtime/src/generated_schema.rs",
     "runtime/tests/generated_lr_diagnostic_parity.rs",
     "runtime/tests/upstream_query_independent_matrix.rs",

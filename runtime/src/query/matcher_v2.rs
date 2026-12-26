@@ -6,7 +6,7 @@ use super::schema_identity;
 #[cfg(feature = "query")]
 use super::schema_identity::QuerySchemaError;
 #[cfg(feature = "query")]
-use crate::document::{AdzeDocument, LanguageMetadata, NodeId, SyntaxTree};
+use crate::document::{AdzeDocument, NodeId};
 use crate::parser_v4::ParseNode;
 use adze_glr_core::SymbolMetadata;
 use adze_ir::SymbolId;
@@ -92,6 +92,10 @@ trait ViewNode<'s>: Clone + Copy {
     fn child_count(self) -> usize;
     /// Child node by child index
     fn child(self, index: usize) -> Option<Self>;
+    /// Physical children, verified occurrences, or an incomplete projection.
+    fn field_sequence(self, _pattern: &PatternNode) -> Result<Option<Vec<Self>>, ()> {
+        Ok(None)
+    }
     /// Test a kind pattern against the same grammar symbol as `symbol`.
     fn grammar_named(self) -> Option<bool>;
     /// Anchors consider the selected tree's visible siblings, including aliases.
@@ -106,6 +110,35 @@ trait ViewNode<'s>: Clone + Copy {
     fn is_extra(self) -> bool;
     /// Source text covered by this node, if available and well-formed
     fn text(self) -> Option<&'s str>;
+}
+
+/// A local sibling sequence for a single pattern. Traversal always uses the
+/// physical children of the original node. Only checked field predicates can
+/// ask a generated document to substitute its verified occurrence targets.
+#[derive(Clone, Copy)]
+struct Siblings<'a, V> {
+    owner: V,
+    sequence: Option<&'a [V]>,
+}
+
+impl<V: Copy> Siblings<'_, V> {
+    fn child_count<'s>(self) -> usize
+    where
+        V: ViewNode<'s>,
+    {
+        self.sequence
+            .map_or_else(|| self.owner.child_count(), <[V]>::len)
+    }
+
+    fn child<'s>(self, index: usize) -> Option<V>
+    where
+        V: ViewNode<'s>,
+    {
+        match self.sequence {
+            Some(nodes) => nodes.get(index).copied(),
+            None => self.owner.child(index),
+        }
+    }
 }
 
 // A generated automaton may list tokens, rules and externals in declaration
@@ -216,21 +249,22 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
 #[cfg(feature = "query")]
 #[derive(Clone, Copy)]
 struct FlatView<'s> {
-    syntax: &'s SyntaxTree,
-    language: &'s LanguageMetadata,
-    source: &'s str,
+    document: &'s AdzeDocument,
+    checked: bool,
+    field: Option<&'s str>,
     id: NodeId,
 }
 
 #[cfg(feature = "query")]
 impl<'s> FlatView<'s> {
     fn record(self) -> Option<&'s crate::document::NodeRecord> {
-        self.syntax.node_record(self.id)
+        self.document.syntax().node_record(self.id)
     }
 
     fn visible(self) -> Option<&'s crate::document::NodeKind> {
         let record = self.record()?;
-        self.language
+        self.document
+            .language()
             .display_kind(record.grammar_id(), record.alias_symbol_id())
     }
 }
@@ -252,10 +286,7 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn field_name(self) -> Option<&'s str> {
-        self.syntax
-            .parent_edge_record(self.id)
-            .and_then(|edge| edge.field_id())
-            .and_then(|field_id| self.language.field_name_for_id(field_id.get()))
+        self.field
     }
 
     fn child_count(self) -> usize {
@@ -265,17 +296,38 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn child(self, index: usize) -> Option<Self> {
-        self.syntax.child_id(self.id, index).map(|id| FlatView {
-            syntax: self.syntax,
-            language: self.language,
-            source: self.source,
-            id,
+        let edge = self.document.syntax().child_edge_record(self.id, index)?;
+        Some(FlatView {
+            field: edge
+                .field_id()
+                .and_then(|field_id| self.document.language().field_name_for_id(field_id.get())),
+            id: edge.child_id(),
+            ..self
         })
+    }
+
+    fn field_sequence(self, pattern: &PatternNode) -> Result<Option<Vec<Self>>, ()> {
+        if !self.checked {
+            return Ok(None);
+        }
+        self.document.query_field_children(
+            self.id,
+            pattern
+                .fields
+                .iter()
+                .map(|(name, node)| (name.as_str(), node.symbol))
+                .chain(pattern.children.iter().filter_map(|child| match child {
+                    PatternChild::Field { name, node } => Some((name.as_str(), node.symbol)),
+                    _ => None,
+                })),
+            |id, field| Self { id, field, ..self },
+        )
     }
 
     fn grammar_named(self) -> Option<bool> {
         Some(
-            self.language
+            self.document
+                .language()
                 .symbol(self.symbol())
                 .is_none_or(|kind| kind.is_named()),
         )
@@ -286,7 +338,8 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn is_terminal(self) -> bool {
-        self.language
+        self.document
+            .language()
             .symbol(self.symbol())
             .is_some_and(|kind| kind.is_terminal())
     }
@@ -297,7 +350,7 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
 
     fn text(self) -> Option<&'s str> {
         let range = self.byte_range();
-        self.source.get(range)
+        self.document.source_text().get(range)
     }
 }
 
@@ -552,7 +605,7 @@ impl<'a> QueryMatcher<'a> {
         root_only: bool,
     ) -> Result<Vec<DocumentQueryMatch>, QuerySchemaError> {
         self.verify_document_schema(document)?;
-        Ok(self.matches_document_with_options(document, root_id, byte_range, root_only))
+        Ok(self.document_matches(document, root_id, byte_range, root_only, true))
     }
 
     /// Match all patterns against a document, starting at `root_id` when given.
@@ -570,15 +623,27 @@ impl<'a> QueryMatcher<'a> {
         byte_range: Option<&Range<usize>>,
         root_only: bool,
     ) -> Vec<DocumentQueryMatch> {
+        self.document_matches(document, root_id, byte_range, root_only, false)
+    }
+
+    #[cfg(feature = "query")]
+    fn document_matches(
+        &self,
+        document: &AdzeDocument,
+        root_id: Option<NodeId>,
+        byte_range: Option<&Range<usize>>,
+        root_only: bool,
+        checked: bool,
+    ) -> Vec<DocumentQueryMatch> {
         let syntax = document.syntax();
         let selected_root = root_id.unwrap_or_else(|| syntax.root_id());
         let Some(_) = syntax.node_record(selected_root) else {
             return Vec::new();
         };
         let view = FlatView {
-            syntax,
-            language: document.language(),
-            source: document.source_text(),
+            document,
+            checked,
+            field: None,
             id: selected_root,
         };
         self.match_all_with_options(
@@ -778,6 +843,23 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
+        let fields = if !pattern.fields.is_empty()
+            || pattern
+                .children
+                .iter()
+                .any(|c| matches!(c, PatternChild::Field { .. }))
+        {
+            let Ok(fields) = node.field_sequence(pattern) else {
+                return false;
+            };
+            fields
+        } else {
+            None
+        };
+        let node = Siblings {
+            owner: node,
+            sequence: fields.as_deref(),
+        };
         // Check field assertions. A field-matched child is consumed: the
         // positional child sequence below must not reuse it for a second
         // pattern (Tree-sitter matches each tree child at most once in a
@@ -881,7 +963,7 @@ impl<'a> QueryMatcher<'a> {
     fn match_child_sequence<'s, V>(
         &self,
         pattern_children: &[PatternChild],
-        parent: V,
+        parent: Siblings<'_, V>,
         pattern_idx: usize,
         node_idx: usize,
         state: &mut MatchState<V>,
@@ -916,7 +998,7 @@ impl<'a> QueryMatcher<'a> {
     fn match_child_sequence_from<'s, V>(
         &self,
         pattern_children: &[PatternChild],
-        parent: V,
+        parent: Siblings<'_, V>,
         pattern_idx: usize,
         node_idx: usize,
         state: MatchState<V>,
@@ -1033,7 +1115,7 @@ impl<'a> QueryMatcher<'a> {
         &self,
         pattern_children: &[PatternChild],
         pattern_idx: usize,
-        parent: V,
+        parent: Siblings<'_, V>,
         node_idx: usize,
         consumed: &[usize],
     ) -> bool
@@ -1057,7 +1139,7 @@ impl<'a> QueryMatcher<'a> {
 
     fn candidate_indices<'s, V>(
         &self,
-        parent: V,
+        parent: Siblings<'_, V>,
         range: Range<usize>,
         anchored_next: bool,
         consumed: &[usize],
@@ -1090,7 +1172,7 @@ impl<'a> QueryMatcher<'a> {
         pattern_node: &PatternNode,
         field_name: Option<&str>,
         pattern_children: &[PatternChild],
-        parent: V,
+        parent: Siblings<'_, V>,
         position: (usize, usize),
         state: MatchState<V>,
         anchored_next: bool,
@@ -1177,7 +1259,7 @@ impl<'a> QueryMatcher<'a> {
         pattern_node: &PatternNode,
         field_name: Option<&str>,
         pattern_children: &[PatternChild],
-        parent: V,
+        parent: Siblings<'_, V>,
         position: (usize, usize),
         state: MatchState<V>,
         anchored_next: bool,
@@ -1218,7 +1300,7 @@ impl<'a> QueryMatcher<'a> {
         pattern_node: &PatternNode,
         field_name: Option<&str>,
         pattern_children: &[PatternChild],
-        parent: V,
+        parent: Siblings<'_, V>,
         position: (usize, usize),
         state: MatchState<V>,
         anchored_next: bool,
@@ -1278,7 +1360,7 @@ impl<'a> QueryMatcher<'a> {
         &self,
         token: &str,
         pattern_children: &[PatternChild],
-        parent: V,
+        parent: Siblings<'_, V>,
         position: (usize, usize),
         state: MatchState<V>,
         anchored_next: bool,
@@ -1330,7 +1412,7 @@ impl<'a> QueryMatcher<'a> {
         &self,
         pattern: &PatternNode,
         field_name: Option<&str>,
-        parent: V,
+        parent: Siblings<'_, V>,
         range: Range<usize>,
         pattern_idx: usize,
         search: &ChildSearch<'_>,

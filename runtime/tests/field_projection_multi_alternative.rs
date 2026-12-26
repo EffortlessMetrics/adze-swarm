@@ -177,6 +177,198 @@ fn assert_case(document: &AdzeDocument, source: &str, expected: &str) {
     assert_eq!(projected_text(document, id), vec![expected.to_string()]);
 }
 
+#[cfg(feature = "query")]
+#[test]
+fn analysis_table_keeps_direct_fields_without_inventing_physical_tags() {
+    let grammar = direct_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    assert!(table.field_names.is_empty() && table.field_map.is_empty());
+    let mut parser = Parser::new(grammar, table, "analysis_fields".into());
+    for (source, pattern) in [
+        ("7", "(Payload value: (num @n))"),
+        ("word", "(Payload value: (word @n))"),
+    ] {
+        let document = parser.parse_document(source).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        let owner = document.tree().node(payload(&document)).unwrap();
+        assert!(owner.child_edges().all(|edge| edge.field_name().is_none()));
+        assert_eq!(checked_text(&document, pattern), [[source]]);
+        assert_case(&document, source, source);
+    }
+}
+
+#[test]
+#[cfg(feature = "query")]
+fn analysis_table_keeps_prepared_hidden_alternatives() {
+    let grammar = hidden_variant_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    assert!(table.field_names.is_empty() && table.field_map.is_empty());
+    let mut parser = Parser::new(grammar, table, "analysis_fields".into());
+    for (source, pattern) in [
+        ("7", "(Payload value: (num @n))"),
+        ("word", "(Payload value: (word @n))"),
+    ] {
+        let document = parser.parse_document(source).unwrap();
+        assert_eq!(checked_text(&document, pattern), [[source]]);
+        assert_case(&document, source, source);
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn analysis_positions_include_syntactic_children_presented_as_extras() {
+    for hidden in [false, true] {
+        let mut grammar = if hidden {
+            hidden_variant_grammar()
+        } else {
+            direct_grammar()
+        };
+        let second = &mut grammar.rules.get_mut(&SymbolId(11)).unwrap()[1];
+        second.rhs = vec![Symbol::Terminal(SymbolId(2)), Symbol::Terminal(SymbolId(1))];
+        second.fields.clear();
+        let (comment, declaration) = token(3, "comment", TokenPattern::String("#".into()));
+        grammar.tokens.insert(comment, declaration);
+        let ff = FirstFollowSets::compute(&grammar).unwrap();
+        let original = build_lr1_automaton(&grammar, &ff).unwrap();
+        let long = original
+            .rules
+            .iter()
+            .position(|rule| rule.lhs == SymbolId(11) && rule.rhs_len == 2)
+            .unwrap();
+        for alias in [false, true] {
+            let mut table = original.clone();
+            let extra = if alias { comment } else { SymbolId(2) };
+            table
+                .symbol_metadata
+                .iter_mut()
+                .find(|entry| entry.symbol_id == extra)
+                .unwrap()
+                .is_extra = true;
+            if alias {
+                table.alias_sequences.resize(table.rules.len(), vec![]);
+                table.alias_sequences[long] = vec![Some(comment), None];
+            }
+            let mut parser = Parser::new(grammar.clone(), table, "presented_extra".into());
+            let pattern = "(Payload value: (num @v))";
+            let short = parser.parse_document("7").unwrap();
+            assert_case(&short, "7", "7");
+            assert_eq!(checked_text(&short, pattern), [["7"]]);
+            let long = parser.parse_document("x7").unwrap();
+            assert_eq!(long.outcome(), ParseOutcome::Complete);
+            let owner = payload(&long);
+            let pre = long
+                .tree()
+                .node(owner)
+                .unwrap()
+                .child_edges()
+                .next()
+                .unwrap()
+                .child()
+                .unwrap();
+            assert_eq!(pre.grammar_id(), SymbolId(2));
+            assert!(
+                pre.is_extra(),
+                "fixture must exercise the presentation flag"
+            );
+            assert!(
+                projected_text(&long, owner).is_empty(),
+                "hidden={hidden}, alias={alias}"
+            );
+            assert!(checked_text(&long, pattern).is_empty());
+        }
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn tagged_reductions_keep_the_selected_rhs_despite_display_flags() {
+    for optional in [true, false] {
+        let mut grammar = base_grammar("tagged_width");
+        let num = Symbol::Terminal(SymbolId(1));
+        let mut rhs = vec![Symbol::Terminal(SymbolId(2)), num.clone()];
+        if optional {
+            let (bang, token) = token(3, "bang", TokenPattern::String("!".into()));
+            grammar.tokens.insert(bang, token);
+            let suffix = Symbol::Terminal(bang);
+            grammar.add_rule(rule(
+                11,
+                vec![Symbol::Optional(Box::new(num)), suffix.clone()],
+                vec![(FieldId(1), 0)],
+                1,
+            ));
+            rhs.push(suffix);
+        }
+        let fields = if optional {
+            vec![]
+        } else {
+            vec![(FieldId(1), 1)]
+        };
+        grammar.add_rule(rule(11, rhs, fields, 2));
+        grammar.try_normalize().unwrap();
+        let mut table = table_for(&grammar);
+        table
+            .symbol_metadata
+            .iter_mut()
+            .find(|entry| entry.symbol_id == SymbolId(2))
+            .unwrap()
+            .is_extra = true;
+        let mut parser = Parser::new(grammar, table, "tagged_width".into());
+        let pattern = "(Payload value: (num @v))";
+        if optional {
+            let short = parser.parse_document("7!").unwrap();
+            assert_case(&short, "7!", "7");
+            assert_eq!(checked_text(&short, pattern), [["7"]]);
+        }
+        let source = if optional { "x7!" } else { "x7" };
+        let long = parser.parse_document(source).unwrap();
+        assert_eq!(long.outcome(), ParseOutcome::Complete);
+        let owner = payload(&long);
+        let pre = long
+            .tree()
+            .node(owner)
+            .unwrap()
+            .child_edges()
+            .next()
+            .unwrap()
+            .child()
+            .unwrap();
+        assert_eq!(pre.grammar_id(), SymbolId(2));
+        assert!(pre.is_extra());
+        if optional {
+            assert!(checked_text(&long, pattern).is_empty());
+            assert!(projected_text(&long, owner).is_empty());
+        } else {
+            assert_eq!(checked_text(&long, pattern), [["7"]]);
+            assert_case(&long, "x7", "7");
+        }
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn analysis_positions_cannot_override_another_grammar_or_a_partial_field_table() {
+    let grammar = direct_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let mut stale = table.clone();
+    stale.grammar.rules.get_mut(&SymbolId(11)).unwrap()[0]
+        .fields
+        .clear();
+    let mut names_only = table.clone();
+    names_only.field_names = vec![String::new(), "value".to_string()];
+    let mut map_only = with_generated_fields(&grammar, table);
+    map_only.field_names.clear();
+    for incomplete in [stale, names_only, map_only] {
+        let mut parser = Parser::new(grammar.clone(), incomplete, "stale".into());
+        let doc = parser.parse_document("7").unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        assert!(doc.validate_fields_strict_at(payload(&doc)).is_err());
+        assert!(checked_text(&doc, "(Payload value: (num @n))").is_empty());
+    }
+}
+
 #[test]
 fn test_direct_multi_alternative_owner_projects_each_declared_target() {
     let grammar = direct_grammar();
@@ -288,7 +480,10 @@ fn test_optional_field_omitted_by_the_selected_alternative_is_empty() {
             .fields
             .clear();
         let mut parser = parser(grammar);
-        assert_case(&parser.parse_document("7").unwrap(), "7", "7");
+        let present = parser.parse_document("7").unwrap();
+        assert_case(&present, "7", "7");
+        #[cfg(feature = "query")]
+        assert_eq!(checked_text(&present, "(Payload value: (num @x))"), [["7"]]);
         let document = parser.parse_document("word").unwrap();
         assert_eq!(document.outcome(), ParseOutcome::Complete);
         let fact = document
@@ -301,6 +496,8 @@ fn test_optional_field_omitted_by_the_selected_alternative_is_empty() {
         let id = payload(&document);
         assert_eq!(document.validate_fields_strict_at(id), Ok(()));
         assert!(projected_text(&document, id).is_empty());
+        #[cfg(feature = "query")]
+        assert!(checked_text(&document, "(Payload value: (num @x))").is_empty());
     }
 }
 
@@ -401,6 +598,53 @@ fn test_hoisted_bindings_use_inner_slot_order() {
     let doc = parser(grammar).parse_document("7x").unwrap();
     assert_eq!(doc.outcome(), ParseOutcome::Complete);
     assert_eq!(projected_text(&doc, payload(&doc)), ["7", "x"]);
+    #[cfg(feature = "query")]
+    assert_eq!(
+        checked_text(&doc, "(Payload value: (num @v) value: (word @v))"),
+        [["7", "x"]]
+    );
+}
+
+#[cfg(feature = "query")]
+fn checked_text<'a>(doc: &'a AdzeDocument, pattern: &str) -> Vec<Vec<&'a str>> {
+    adze::query::compile_query_for_document(pattern, doc)
+        .unwrap()
+        .matches_document(doc)
+        .unwrap()
+        .iter()
+        .map(|m| {
+            m.captures
+                .iter()
+                .map(|c| doc.tree().node(c.node_id).unwrap().utf8_text().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn checked_fields_share_a_helper_only_at_distinct_inner_positions() {
+    let mut grammar = hidden_variant_grammar();
+    grammar.fields.insert(FieldId(2), "other".into());
+    let rule = &mut grammar.rules.get_mut(&SymbolId(12)).unwrap()[0];
+    rule.rhs.push(Symbol::Terminal(SymbolId(2)));
+    rule.fields.insert(0, (FieldId(2), 1));
+    let doc = parser(grammar).parse_document("7x").unwrap();
+    assert_case(&doc, "7x", "7");
+    let tail = doc
+        .field_projection_view(payload(&doc), &["other"])
+        .unwrap();
+    let ids: Vec<_> = tail.nodes("other").map(|n| n.node_id()).collect();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(doc.tree().node(ids[0]).unwrap().byte_range(), 1..2);
+    assert_eq!(checked_text(&doc, "(Payload value: (num @x))"), [["7"]]);
+    assert_eq!(checked_text(&doc, "(Payload other: (word @y))"), [["x"]]);
+    assert_eq!(
+        checked_text(&doc, "(Payload value: (num @x) other: (word @y))"),
+        [["7", "x"]]
+    );
+    assert!(checked_text(&doc, "(Payload other: (word @y) value: (num @x))").is_empty());
+    assert!(checked_text(&doc, "(Payload value: (num @x) (word @y))").is_empty());
 }
 
 #[test]
@@ -429,7 +673,7 @@ fn test_multi_child_hidden_rule_does_not_shadow_a_direct_unary_alternative() {
 /// A nearby carrier cannot certify a moved, missing or extra direct FIELD.
 /// Both numbers have the same grammar identity, so shape alone cannot
 /// distinguish the correct child.
-fn assert_mixed_bindings(carrier: Symbol) {
+fn mixed_grammar(carrier: Symbol) -> Grammar {
     let mut grammar = base_grammar("mixed_field_bindings");
     grammar.tokens.get_mut(&SymbolId(1)).unwrap().pattern = TokenPattern::Regex("[0-9]".into());
     grammar.fields.insert(FieldId(2), "tail".into());
@@ -450,6 +694,179 @@ fn assert_mixed_bindings(carrier: Symbol) {
         2,
     ));
     grammar.normalize();
+    grammar
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn recovered_mixed_fields_keep_only_the_observed_direct_occurrence() {
+    use adze::query::{compile_query_for_document, matcher_v2::QueryMatcher};
+    let mut grammar = base_grammar("mixed_recovery");
+    for (id, name, target) in [(12, "Text", 2), (13, "Numeric", 1)] {
+        grammar.rule_names.insert(SymbolId(id), name.into());
+        grammar.supertypes.push(SymbolId(id));
+        grammar.add_rule(rule(
+            id,
+            vec![Symbol::Terminal(SymbolId(target))],
+            vec![],
+            id,
+        ));
+    }
+    grammar.add_rule(rule(
+        11,
+        vec![
+            Symbol::Terminal(SymbolId(2)),
+            Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(1)))),
+        ],
+        vec![(FieldId(1), 0), (FieldId(1), 1)],
+        1,
+    ));
+    grammar.normalize();
+    let mut parser = parser(grammar);
+    let clean = parser.parse_document("abc7").unwrap();
+    assert_eq!(clean.outcome(), ParseOutcome::Complete);
+    for (supertype, expected) in [("Text", "abc"), ("Numeric", "7")] {
+        let kind = format!("(Payload value: ({supertype} @v))");
+        assert_eq!(checked_text(&clean, &kind), [[expected]]);
+    }
+    assert_eq!(
+        checked_text(&clean, "(Payload value: (word @v) value: (num @n))"),
+        [["abc", "7"]]
+    );
+    let pattern = "(Payload value: (word @v))";
+    for source in ["abc7@", "@abc7", "abc@"] {
+        let doc = parser.parse_document(source).unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Recovered);
+        let query = compile_query_for_document(pattern, &doc).unwrap();
+        let matcher = QueryMatcher::new(&query, "", &[]);
+        let raw = matcher.matches_document(&doc);
+        assert_eq!(raw.len(), 1);
+        assert_eq!(checked_text(&doc, pattern), [["abc"]], "{source}");
+        assert_eq!(
+            checked_text(&doc, "(Payload value: (Text @v))"),
+            [["abc"]],
+            "{source}"
+        );
+        let checked = query.matches_document(&doc).unwrap();
+        assert_eq!(raw[0].captures[0].node_id, checked[0].captures[0].node_id);
+        for unavailable in [
+            "(Payload value: (Numeric @n))",
+            "(Payload value: (Numeric @n)*)",
+            "(Payload value: (num @n))",
+            "(Payload value: (num @n)*)",
+            "(Payload value: (word @v) value: (num @n)*)",
+        ] {
+            assert!(
+                checked_text(&doc, unavailable).is_empty(),
+                "{source}: {unavailable}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn recovered_unselected_carrier_never_uses_an_unrelated_tag() {
+    use adze::query::{
+        DocumentQueryError, QueryError, compile_query_for_document, matcher_v2::QueryMatcher,
+    };
+    for carrier in [
+        Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(2)))),
+        Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(2)))),
+    ] {
+        let repeating = matches!(&carrier, Symbol::Repeat(_));
+        let grammar = mixed_grammar(carrier);
+        let direct = grammar
+            .all_rules_with_ids()
+            .find(|(_, r)| r.lhs == SymbolId(11) && r.rhs == [Symbol::Terminal(SymbolId(2))])
+            .unwrap()
+            .0;
+        let table = table_for(&grammar);
+        let mut moved = table.clone();
+        assert_eq!(moved.field_map.insert((direct, 0), 2), Some(1));
+        let mut stale = Parser::new(grammar.clone(), moved, "stale_tag".into());
+        let mut valid = Parser::new(grammar, table, "intact_tag".into());
+        for source in ["abc@", "@abc"] {
+            let doc = stale.parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Recovered);
+            let pattern = "(Payload tail: (word @x))";
+            let query = compile_query_for_document(pattern, &doc).unwrap();
+            let matcher = QueryMatcher::new(&query, "", &[]);
+            let raw = matcher.matches_document(&doc);
+            assert_eq!(raw.len(), 1);
+            assert_eq!(
+                doc.tree()
+                    .node(raw[0].captures[0].node_id)
+                    .unwrap()
+                    .utf8_text()
+                    .unwrap(),
+                "abc"
+            );
+            assert!(checked_text(&doc, pattern).is_empty(), "{source}");
+            let intact = valid.parse_document(source).unwrap();
+            assert_eq!(intact.outcome(), ParseOutcome::Recovered);
+            assert_eq!(
+                checked_text(&intact, "(Payload value: (word @x))"),
+                [["abc"]]
+            );
+            for recovered in [&doc, &intact] {
+                assert!(checked_text(recovered, "(Payload tail: (word @x)?)").is_empty());
+                let star = "(Payload tail: (word @x)*)";
+                if repeating {
+                    assert!(checked_text(recovered, star).is_empty());
+                } else {
+                    assert!(matches!(
+                        compile_query_for_document(star, recovered),
+                        Err(DocumentQueryError::Query(QueryError::InvalidQuantifier {
+                            quantifier: "*",
+                            ..
+                        }))
+                    ));
+                }
+            }
+        }
+        let clean = valid.parse_document("12abc").unwrap();
+        assert_eq!(clean.outcome(), ParseOutcome::Complete);
+        assert_eq!(checked_text(&clean, "(Payload tail: (word @x))"), [["abc"]]);
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn checked_field_does_not_trust_a_stale_tag_for_an_absent_carrier() {
+    use adze::query::{compile_query_for_document, matcher_v2::QueryMatcher};
+    for carrier in [
+        Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(1)))),
+        Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(1)))),
+    ] {
+        let grammar = mixed_grammar(carrier);
+        let rule_id = grammar
+            .all_rules_with_ids()
+            .find(|(_, r)| r.lhs == SymbolId(11) && r.rhs.len() == 3)
+            .unwrap()
+            .0;
+        let mut moved = table_for(&grammar);
+        assert_eq!(moved.field_map.remove(&(rule_id, 2)), Some(2));
+        moved.field_map.insert((rule_id, 1), 2);
+        let mut stale = Parser::new(grammar, moved, "moved_carrier".into());
+        let doc = stale.parse_document("78").unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        assert!(doc.validate_fields_strict_at(payload(&doc)).is_err());
+        let pattern = "(Payload tail: (num @x))";
+        let query = compile_query_for_document(pattern, &doc).unwrap();
+        let matcher = QueryMatcher::new(&query, "", &[]);
+        let raw = matcher.matches_document(&doc);
+        assert_eq!(raw.len(), 1);
+        let node = doc.tree().node(raw[0].captures[0].node_id).unwrap();
+        assert_eq!(node.utf8_text().unwrap(), "8");
+        assert!(matcher.matches_document_checked(&doc).unwrap().is_empty());
+        assert!(checked_text(&doc, pattern).is_empty());
+        assert!(checked_text(&doc, "(Payload tail: (num @x)?)").is_empty());
+    }
+}
+
+fn assert_mixed_bindings(carrier: Symbol) {
+    let grammar = mixed_grammar(carrier);
     let mut valid = parser(grammar.clone());
     for (source, value, tail) in [("78x", "7", Some("x")), ("78", "7", None), ("x", "x", None)] {
         let doc = valid.parse_document(source).unwrap();
@@ -643,6 +1060,25 @@ fn test_repeat_one_keeps_its_required_first_item_after_optimization() {
                 .unwrap();
             assert!(fact.required && fact.multiple);
             assert_eq!(projected_text(&doc, id), expected);
+        }
+        #[cfg(feature = "query")]
+        for source in ["abc@", "@abc", "78@", "@78"] {
+            use adze::query::{compile_query_for_document, matcher_v2::QueryMatcher};
+            let doc = parser.parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), ParseOutcome::Recovered, "{source}");
+            let pattern = "(Payload value: (word @v))";
+            let query = compile_query_for_document(pattern, &doc).unwrap();
+            let raw = QueryMatcher::new(&query, "", &[]).matches_document(&doc);
+            if source.contains("abc") {
+                assert_eq!(raw.len(), 1, "{source}");
+                assert_eq!(checked_text(&doc, pattern), [["abc"]], "{source}");
+                let checked = query.matches_document(&doc).unwrap();
+                assert_eq!(raw[0].captures[0].node_id, checked[0].captures[0].node_id);
+                assert!(checked_text(&doc, "(Payload value: (num @n)*)").is_empty());
+            } else {
+                assert!(raw.is_empty());
+                assert!(checked_text(&doc, "(Payload value: (num @n)+)").is_empty());
+            }
         }
     }
 }

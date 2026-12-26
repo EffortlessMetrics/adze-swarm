@@ -1,0 +1,41 @@
+schema_version = "2.0"
+id = "adze.slice.876.external-lookahead.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Enable required external lookahead before the reduction that leads to its shift. Refuse a native automaton whose external slots exceed the u16 mode mask. Test a stateless scanner against compiler output."
+non_goals = ["No stateful scanner or branch isolation claim, runtime selection, Tree-sitter ABI change, lexer priority change or support promotion."]
+return_conditions = ["Run the low-level automaton boundary and emitted parser controls when changing external declarations, lookahead eligibility, scanner masks or lex mode width."]
+owned_seams = [
+    "glr-core/src/automaton/lex_modes.rs",
+    "glr-core/src/automaton/metadata.rs",
+    "glr-core/tests/external_lookahead_bound.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-generated-contract-v1.toml",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/lib.rs",
+    "tablegen/src/abi_builder.rs",
+    "tablegen/src/abi_builder/parse_tables.rs",
+    "tablegen/src/abi_builder/productions.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "docs/reference/parser-engine-ownership.md",
+    "tablegen/tests/fixtures/lex_mode_lookahead/build.rs",
+    "tablegen/tests/fixtures/lex_mode_lookahead/lib.rs",
+    "tablegen/tests/lex_mode_lookahead_1186.rs",
+]
+forbidden_seams = ["glr-core/src/driver.rs", "runtime/src", "tablegen/src/lexer_gen.rs", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

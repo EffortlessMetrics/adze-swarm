@@ -20,6 +20,17 @@ entry points, streaming depth, and native failure projections including JSON
 default workspace run. The 2,048-case generated mutation replay remains a
 separate command under #1071.
 
+[`scripts/check-selected-trees.sh`](../../scripts/check-selected-trees.sh)
+runs the projection matrix and generated compatibility comparisons by name
+under `just ci-supported` (#870, #878). This profile enables the grammar
+fixtures, document queries, serialization and GLR. A run without the trivia
+cases or the selected GLR comparison cannot satisfy the named suites.
+Only the shared JSON fixtures compare two independent parsers. The other
+cases check Adze's own projections and metadata.
+The script first checks the standalone example's locked dependencies for
+the current host (#1058). The package-wide workflow still fetches for all
+targets and runs the separate example tests.
+
 Rule: if something is excluded from the supported lane, it must be listed here with:
 - what is excluded
 - why
