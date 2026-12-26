@@ -30,15 +30,40 @@ pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
     parser.parse()
 }
 
+pub(super) struct GrammarSource<'a> {
+    pub(super) body: std::borrow::Cow<'a, str>,
+    preamble: std::borrow::Cow<'a, str>,
+    constants: Vec<usize>,
+}
+
+impl GrammarSource<'_> {
+    /// Candidate declarations at top level, outside comments, literals
+    /// and helper bodies. Offsets remain valid after blanking comments.
+    pub(super) fn constants(&self) -> impl Iterator<Item = &str> {
+        self.constants
+            .iter()
+            .filter_map(|&i| self.preamble.get(i..))
+    }
+}
+
 /// The file builder may try either importer. Share lexical boundaries and
 /// scanner ordinals so a retry cannot change the meaning of a declaration.
-pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
+pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
     let declaration = Regex::new(r"^module\.exports\s*=\s*grammar\s*\(\s*")?;
     let mut start = None;
-    ImprovedGrammarJsParser::scan_until(
+    let mut constants = Vec::new();
+    let mut comments = Vec::new();
+    let declaration_at = ImprovedGrammarJsParser::scan_until(
         content,
         true,
         |byte, ch| {
+            if ch == 'c'
+                && content
+                    .get(byte..)
+                    .is_some_and(|tail| tail.starts_with("const"))
+            {
+                constants.push(byte);
+            }
             if ch == 'm'
                 && let Some((prefix, tail)) = content.split_at_checked(byte)
                 && !prefix.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'))
@@ -49,19 +74,36 @@ pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
             }
             false
         },
-        |_| {},
+        |span| comments.push(span),
     )?;
     let start = start.context("Could not find module.exports = grammar(...) pattern")?;
+    let preamble = blank_comments(
+        content
+            .get(..declaration_at)
+            .context("Invalid preamble boundary")?,
+        comments,
+    )?;
     let body = content.get(start..).context("Invalid grammar start")?;
     // Blank only actual comments. Preserve byte offsets, quoted comment
     // markers, delimiters inside regex classes and multibyte characters.
     let mut comments = Vec::new();
     let end = ImprovedGrammarJsParser::scan_boundary(body, ')', |span| comments.push(span))?;
     let body = body.get(..end).context("Invalid grammar end")?;
+    Ok(GrammarSource {
+        body: blank_comments(body, comments)?,
+        preamble,
+        constants,
+    })
+}
+
+fn blank_comments(
+    body: &str,
+    comments: Vec<std::ops::Range<usize>>,
+) -> Result<std::borrow::Cow<'_, str>> {
     if comments.is_empty() {
         return Ok(std::borrow::Cow::Borrowed(body));
     }
-    let mut grammar = String::with_capacity(end);
+    let mut grammar = String::with_capacity(body.len());
     let mut start = 0;
     for span in comments {
         grammar.push_str(
@@ -290,7 +332,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     }
 
     fn parse(&self) -> Result<GrammarJs> {
-        self.parse_grammar_object(&grammar_body(self.content)?)
+        self.parse_grammar_object(&grammar_source(self.content)?.body)
     }
     fn parse_grammar_object(&self, content: &str) -> Result<GrammarJs> {
         let mut grammar = GrammarJs::new("".to_string());

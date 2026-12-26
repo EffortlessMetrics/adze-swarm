@@ -34,6 +34,7 @@ mod lexing;
 pub struct GrammarJsParserV3 {
     content: String,
     precedence_map: IndexMap<String, i32>,
+    precedence_constants: IndexMap<String, i32>,
 }
 
 impl GrammarJsParserV3 {
@@ -42,6 +43,7 @@ impl GrammarJsParserV3 {
         Self {
             content,
             precedence_map: IndexMap::new(),
+            precedence_constants: IndexMap::new(),
         }
     }
 
@@ -54,11 +56,14 @@ impl GrammarJsParserV3 {
     /// nested arguments and 12 nested separated-list items. A call with
     /// no arguments is a leaf. A block may expand up to
     /// 1 MiB of syntax, including argument and built-in list copies.
+    /// A discarded argument must be a rule, an alias boolean, an integer,
+    /// or a property of the top-level `const PREC` object. Declare this
+    /// object with identifier keys and integer values. Quoted precedence
+    /// labels in the grammar are independent of these constants.
     pub fn parse(&mut self) -> Result<GrammarJs> {
-        // First, extract any JavaScript constants like PREC
-        self.extract_js_constants()?;
-
-        let body = super::parser_v2::grammar_body(&self.content)?.into_owned();
+        let source = super::parser_v2::grammar_source(&self.content)?;
+        self.precedence_constants = Self::parse_prec_constants(&source)?;
+        let body = source.body.into_owned();
         self.parse_grammar_content(&body)
     }
     fn parse_grammar_content(&mut self, content: &str) -> Result<GrammarJs> {
@@ -111,47 +116,52 @@ impl GrammarJsParserV3 {
         Ok(grammar)
     }
 
-    fn extract_js_constants(&mut self) -> Result<()> {
-        // Look for const PREC = { ... } or similar patterns
-        let const_regex = Regex::new(r"const\s+(\w+)\s*=\s*\{")?;
-
-        if let Some(mat) = const_regex.find(&self.content) {
-            let const_name = self.content[mat.start()..mat.end()]
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("")
-                .trim_end_matches('=');
-
-            if const_name == "PREC" {
-                // Extract the object content
-                let start = mat.end();
-                let end = self.find_matching_brace(&self.content[start..])?;
-                let prec_content = self.content[start..start + end].to_string();
-
-                // Parse the precedence object
-                self.parse_prec_object(&prec_content)?;
+    // A quoted precedence label and an actual PREC property are separate
+    // namespaces. Do not mine comments or accept a numeric expression prefix.
+    fn parse_prec_constants(
+        source: &super::parser_v2::GrammarSource<'_>,
+    ) -> Result<IndexMap<String, i32>> {
+        use super::parser_v2::{IDENTIFIER, next_entry, next_statement};
+        let mut constants = IndexMap::new();
+        let prefix = Regex::new(r"^const\s+PREC\s*=\s*")?;
+        let identifier = Regex::new(&format!(r"^{IDENTIFIER}$"))?;
+        let mut declared = false;
+        for candidate in source.constants() {
+            let Some(declaration) = prefix.find(candidate) else {
+                continue;
+            };
+            if declared {
+                bail!("Duplicate const PREC declaration");
+            }
+            declared = true;
+            let rest = candidate
+                .get(declaration.end()..)
+                .context("Invalid PREC declaration")?;
+            let (object, _) = next_statement(rest)?;
+            let mut members = object
+                .strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .context("Expected a static object for const PREC")?;
+            while !members.trim().is_empty() {
+                let (member, tail) = next_entry(members)?;
+                members = tail;
+                let (name, literal) = member
+                    .split_once(':')
+                    .context("Expected a PREC property and integer")?;
+                let name = name.trim();
+                if !identifier.is_match(name) {
+                    bail!("Invalid PREC property {name:.96}");
+                }
+                let level = literal
+                    .trim()
+                    .parse::<i32>()
+                    .with_context(|| format!("Expected an integer for PREC.{name}"))?;
+                if constants.insert(name.to_owned(), level).is_some() {
+                    bail!("Duplicate PREC.{name}");
+                }
             }
         }
-
-        Ok(())
-    }
-
-    fn parse_prec_object(&mut self, content: &str) -> Result<()> {
-        // Parse JavaScript object like { lambda: -2, typed_parameter: -1, ... }
-        // Use a simple regex to extract key: value pairs
-        let pair_regex = Regex::new(r"(\w+)\s*:\s*(-?\d+)")?;
-
-        for caps in pair_regex.captures_iter(content) {
-            let name = caps[1].to_string();
-            let value: i32 = caps[2].parse()?;
-            self.precedence_map.insert(name, value);
-        }
-
-        Ok(())
-    }
-
-    fn find_matching_brace(&self, content: &str) -> Result<usize> {
-        self.find_matching_bracket(content, '{', '}')
+        Ok(constants)
     }
 
     fn extract_extras(&self, content: &str) -> Result<Vec<Rule>> {
@@ -330,14 +340,14 @@ impl GrammarJsParserV3 {
         if let Ok(val) = level_str.parse::<i32>() {
             Ok(val)
         } else {
-            // Try to look up named precedence
-            let name = if level_str.starts_with("PREC.") {
-                // Handle PREC.name format
-                &level_str[5..]
-            } else {
-                // Handle 'name' format
-                level_str.trim_matches(|c| c == '\'' || c == '"')
-            };
+            if let Some(name) = level_str.strip_prefix("PREC.") {
+                return self
+                    .precedence_constants
+                    .get(name)
+                    .copied()
+                    .with_context(|| format!("Unknown precedence constant: {level_str:.96}"));
+            }
+            let name = level_str.trim_matches(|c| c == '\'' || c == '"');
             self.precedence_map
                 .get(name)
                 .copied()

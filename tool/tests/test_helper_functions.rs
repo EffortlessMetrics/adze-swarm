@@ -305,6 +305,53 @@ module.exports = grammar({
 }
 
 #[test]
+fn used_and_discarded_precedence_constants_require_real_declarations() {
+    let source = r#"module.exports = grammar({
+        name: 'demo',
+        precedences: $ => [['missing()', 'high']],
+        rules: {
+            root: $ => {
+                const mark = level => prec(level, $.item);
+                return mark(PREC.high);
+            },
+            item: $ => 'x'
+        }
+    });"#;
+    let fixed = source.replace("prec(level,", "prec(1,");
+    for (body, expected) in [(source, -3), (fixed.as_str(), 1)] {
+        for declaration in [
+            "const PREC={high:-3};",
+            "const other = {}; const PREC = { high: -3, };",
+            "const /*é*/ PREC = /* } */ { /* high: 9 */ high: -3 };",
+            "const other = 'const PREC = { high: 9 };'; const PREC = {high:-3};",
+        ] {
+            check_expansion(
+                &format!("{declaration}\n{body}"),
+                "root",
+                json!({"type":"PREC","value":expected,"content":symbol("item")}),
+            );
+        }
+        for preamble in [
+            "// const PREC = { high: 3 };",
+            "const PREC = { /* high: 3 */ low: 1 };",
+            "const PREC = { high: 3 + missing() };",
+            "const text = 'const PREC = { high: 3 };';",
+            "function ignored() { const PREC = { high: 3 }; }",
+            "const p = /const PREC = { high: 3 }/;",
+            "const PREC = { high: 3 } || other;",
+        ] {
+            let err = GrammarJsParserV3::new(format!("{preamble}\n{body}"))
+                .parse()
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("PREC"), "{preamble}: {err:#}");
+        }
+        let call = body.replace("PREC.high", "PREC.missing()");
+        let err = GrammarJsParserV3::new(call).parse().unwrap_err();
+        assert!(format!("{err:#}").contains("PREC.missing()"), "{err:#}");
+    }
+}
+
+#[test]
 fn unsupported_local_definitions_and_calls_are_named_errors() {
     for (block, expected) in [
         ("const h = x => h(x); return h('x');", "nested calls"),

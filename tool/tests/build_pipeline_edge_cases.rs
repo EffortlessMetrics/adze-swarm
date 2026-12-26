@@ -511,6 +511,34 @@ module.exports = grammar({
 }
 
 #[test]
+fn file_builder_preserves_static_arguments_even_if_the_helper_stops_using_them() {
+    let source = "const OTHER={}; const PREC={rank:2}; module.exports=grammar({name:'demo',rules:{root:$=>{const mark = level => prec(1, 'x'); return mark(2);}}});";
+    let explicit = "module.exports=grammar({name:'demo',rules:{root:$=>prec(1, 'x')}});";
+    let (expected, code) = emitted(explicit);
+    for arg in ["2", "true", "false", "PREC.rank"] {
+        let text = source.replace("mark(2)", &format!("mark({arg})"));
+        let (actual, written) = emitted(&text);
+        assert_same_artifact("discarded scalar parser", &code, &written);
+        assert_same_artifact(
+            "discarded scalar node types",
+            &expected.node_types_json,
+            &actual.node_types_json,
+        );
+    }
+    for invalid in ["PREC.other", "PREC.rank()", "2147483648", "2 + 1"] {
+        let text = source.replace("mark(2)", &format!("mark({invalid})"));
+        let err = build_from_grammar_js(&text)
+            .err()
+            .expect("invalid argument");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("inline helper mark") && message.contains(invalid),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn file_builder_repeated_helper_matches_explicit_semicolon_lists() {
     let inline = r#"
 module.exports = grammar({
