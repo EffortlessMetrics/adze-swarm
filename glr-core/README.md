@@ -19,9 +19,12 @@ Register each external scanner ID exactly once. The named grammar builder
 reserves a separate ID for a scanner declaration shadowed by an explicit
 rule, without changing scanner order or declaration names. Rule references
 keep their original ID. An extra of the same name enables the scanner slot,
-which gets a private kind in the symbol inventory. An unused empty rule
-bucket reserves its ID without adding a GOTO column. Only actual productions
-can supply a start or satisfy a rule reference.
+which gets a private kind in the symbol inventory. For handwritten IR,
+`ExternalToken::kind_name` keeps the scanner declaration authoritative
+even if its ID has an unrelated rule label. An unused empty rule bucket
+keeps its ID through normalization without adding a GOTO column, node
+type or typed wrapper. Only actual productions can supply a start or
+satisfy a rule reference.
 
 A terminal and external reference
 that identify the same scanner input share a transition and keep both

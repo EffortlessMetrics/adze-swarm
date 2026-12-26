@@ -61,7 +61,7 @@ fn build_serializable_language(
 
     SerializableLanguage {
         version: TREE_SITTER_LANGUAGE_VERSION,
-        symbol_count: calculate_symbol_count(grammar) as u32,
+        symbol_count: symbol_names.len() as u32,
         alias_count: 0,
         token_count: grammar.tokens.len() as u32,
         external_token_count: grammar.externals.len() as u32,
@@ -89,12 +89,10 @@ fn generate_symbol_names(grammar: &Grammar) -> Vec<String> {
     }
 
     // Sort non-terminals by ID
-    let mut rules: Vec<_> = grammar.rules.iter().collect();
-    rules.sort_by_key(|(id, _)| id.0);
-    for (id, _) in rules {
+    for id in sorted_rule_ids(grammar) {
         let name = grammar
             .rule_names
-            .get(id)
+            .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("rule_{}", id.0));
         names.push(name);
@@ -102,7 +100,7 @@ fn generate_symbol_names(grammar: &Grammar) -> Vec<String> {
 
     // Add externals
     for external in &grammar.externals {
-        names.push(crate::lexical_abi::external_kind(grammar, external).to_owned());
+        names.push(external.kind_name(grammar).to_owned());
     }
 
     names
@@ -175,17 +173,15 @@ mod symbol_metadata {
     }
 
     fn push_rules(grammar: &Grammar, metadata: &mut Vec<u8>) {
-        let mut rules: Vec<_> = grammar.rules.iter().collect();
-        rules.sort_by_key(|(id, _)| id.0);
-        for (id, _) in rules {
+        for id in sorted_rule_ids(grammar) {
             let name = grammar
                 .rule_names
-                .get(id)
+                .get(&id)
                 .cloned()
                 .unwrap_or_else(|| format!("rule_{}", id.0));
             let visible = !name.starts_with('_');
             let named = visible;
-            let supertype = grammar.supertypes.contains(id);
+            let supertype = grammar.supertypes.contains(&id);
             metadata.push(create_symbol_metadata(
                 visible, named, false, false, supertype,
             ));
@@ -194,7 +190,7 @@ mod symbol_metadata {
 
     fn push_externals(grammar: &Grammar, metadata: &mut Vec<u8>) {
         for external in &grammar.externals {
-            let visible = !crate::lexical_abi::external_kind(grammar, external).starts_with('_');
+            let visible = !external.kind_name(grammar).starts_with('_');
             let named = visible;
             metadata.push(create_symbol_metadata(visible, named, false, false, false));
         }
@@ -221,11 +217,8 @@ fn generate_lex_modes(parse_table: &ParseTable) -> Vec<SerializableLexState> {
         .collect()
 }
 
-fn calculate_symbol_count(grammar: &Grammar) -> usize {
-    1 + // EOF
-    grammar.tokens.len() +
-    grammar.rules.len() +
-    grammar.externals.len()
+fn sorted_rule_ids(grammar: &Grammar) -> std::collections::BTreeSet<adze_ir::SymbolId> {
+    grammar.all_rules().map(|rule| rule.lhs).collect()
 }
 
 fn calculate_production_count(grammar: &Grammar) -> usize {

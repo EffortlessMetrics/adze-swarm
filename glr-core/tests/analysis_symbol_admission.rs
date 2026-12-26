@@ -314,6 +314,18 @@ fn root_and_child(g: &Grammar, child: u16) {
 }
 
 #[test]
+fn normalized_named_bucket_cannot_claim_a_synthetic_symbol() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(3)));
+    g.rules.shift_insert(0, SymbolId(5), vec![]);
+    g.rule_names.insert(SymbolId(5), "unused".into());
+    FirstFollowSets::compute_normalized(&mut g).unwrap();
+    root_and_child(&g, 3);
+    let once = g.clone();
+    g.try_normalize().unwrap();
+    assert_eq!(g, once);
+}
+
+#[test]
 fn unused_named_empty_bucket_reserves_an_id_without_a_column() {
     let mut g = grammar(Symbol::Terminal(SymbolId(3)));
     g.rules.shift_insert(0, SymbolId(5), vec![]);

@@ -49,6 +49,29 @@ fn shadowed_scanner_preserves_rule_identity_and_scanner_order() {
 }
 
 #[test]
+fn unrelated_rule_label_does_not_replace_a_scanner_declaration() {
+    for label in ["root", "_unused"] {
+        let mut grammar = GrammarBuilder::new("label")
+            .external("scan")
+            .rule("root", vec!["scan"])
+            .start("root")
+            .try_build()
+            .unwrap();
+        let scan = grammar.externals[0].symbol_id;
+        grammar.rule_names.insert(scan, label.into());
+        let registry = grammar.try_build_registry().unwrap();
+        let metadata = |name| {
+            registry
+                .get_metadata(registry.get_id(name).unwrap())
+                .unwrap()
+        };
+        assert!(!metadata("root").terminal);
+        assert!(metadata("scan").terminal && metadata("scan").visible);
+        assert!(registry.get_id("_unused").is_none());
+    }
+}
+
+#[test]
 fn a_private_scanner_kind_cannot_steal_a_user_name() {
     let g = GrammarBuilder::new("collision")
         .external("item")

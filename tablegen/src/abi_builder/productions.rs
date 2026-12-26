@@ -105,7 +105,9 @@ impl<'a> AbiLanguageBuilder<'a> {
             )));
         }
         let mut goto_width = 0;
-        for id in self.grammar.rules.keys() {
+        // An unused empty rule bucket reserves a symbol, not a GOTO.
+        for rule in self.grammar.all_rules() {
+            let id = &rule.lhs;
             let Some(&column) = table.symbol_to_index.get(id) else {
                 return Err(invalid(format!("no column for nonterminal {}", id.0)));
             };

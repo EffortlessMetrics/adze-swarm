@@ -150,7 +150,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                     .find(|e| e.symbol_id == *symbol_id)
                 {
                     // External token
-                    let name = crate::lexical_abi::external_kind(self.grammar, external);
+                    let name = external.kind_name(self.grammar);
                     let visible = !name.starts_with('_');
                     let named = visible;
                     let meta_byte = symbol_metadata_byte(

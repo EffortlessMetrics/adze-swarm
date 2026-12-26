@@ -49,13 +49,10 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     }
 
     for external in &grammar.externals {
-        let name = grammar
-            .rule_names
-            .get(&external.symbol_id)
-            .unwrap_or(&external.name);
+        let name = external.kind_name(grammar);
         let visible = !name.starts_with('_');
         symbol_metadata.push(SymbolMetadata {
-            name: name.clone(),
+            name: name.to_owned(),
             is_visible: visible,
             is_named: visible,
             is_supertype: false,

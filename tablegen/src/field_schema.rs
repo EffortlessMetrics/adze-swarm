@@ -188,8 +188,7 @@ pub(crate) fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
             token.name.starts_with('_') || !matches!(token.pattern, adze_ir::TokenPattern::Regex(_))
         }),
         Symbol::External(id) => grammar.externals.iter().any(|external| {
-            external.symbol_id == *id
-                && crate::lexical_abi::external_kind(grammar, external).starts_with('_')
+            external.symbol_id == *id && external.kind_name(grammar).starts_with('_')
         }),
         _ => false,
     }

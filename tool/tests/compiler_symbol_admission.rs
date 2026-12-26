@@ -13,6 +13,30 @@ fn working() -> Grammar {
 }
 
 #[test]
+fn named_empty_bucket_requires_no_native_goto() {
+    let mut g = working();
+    g.rules.entry(SymbolId(5)).or_default();
+    g.rule_names.insert(SymbolId(5), "unused".into());
+    let directory = tempfile::tempdir().unwrap();
+    for compress_tables in [false, true] {
+        let result = build_parser(
+            g.clone(),
+            BuildOptions {
+                out_dir: directory.path().display().to_string(),
+                emit_artifacts: false,
+                compress_tables,
+            },
+        )
+        .unwrap();
+        assert!(
+            !result.node_types_json.contains("\"unused\""),
+            "{}",
+            result.node_types_json
+        );
+    }
+}
+
+#[test]
 fn shadowed_scanner_extra_preserves_its_rule_and_lexer_slot() {
     for early in [true, false] {
         let mut builder = GrammarBuilder::new("scanner_partition");

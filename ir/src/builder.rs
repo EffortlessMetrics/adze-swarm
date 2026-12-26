@@ -410,7 +410,7 @@ impl GrammarBuilder {
                     let input = Self::take_symbol_id(&mut self.next_symbol_id)?;
                     // The scanner still has its original declaration name
                     // and slot. Only the rule owns the public syntax kind.
-                    let mut private = format!("_adze_external_{}", input.0);
+                    let mut private = ExternalToken::private_kind(input);
                     while self.symbol_ids.contains_key(&private) {
                         private.push('_');
                     }

@@ -8,7 +8,6 @@ claim_boundary = "Keep the checked alias row encoding in both language builders.
 non_goals = ["No changes to the native layout, support tier, deployed artifacts or production ID allocation."]
 return_conditions = ["Recheck both language builders, last representable rows and generated parser consumers when column domains, field packing or reader widths change."]
 owned_seams = [
-    "tablegen/src/abi_builder/symbols.rs",
     "tablegen/src/abi_limits.rs",
     "tablegen/src/lib.rs",
     "tablegen/tests/alias_handling_comprehensive.rs",
@@ -23,6 +22,7 @@ shared_seams = [
     "tablegen/src/abi_builder/fields.rs",
     "tablegen/src/abi_builder/parse_tables.rs",
     "tablegen/src/abi_builder/productions.rs",
+    "tablegen/src/abi_builder/symbols.rs",
 ]
 forbidden_seams = ["runtime/src", "glr-core", "ir", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
