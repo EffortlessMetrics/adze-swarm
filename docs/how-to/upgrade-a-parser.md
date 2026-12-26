@@ -69,6 +69,41 @@ fails, keep its first error and check for mixed dependency sources before
 changing your grammar. Generating a new starter would replace the code you
 need to test.
 
+### When the application is a workspace member
+
+An application inside the old checkout's workspace, such as
+`samples/downstream-demo`, reaches Adze through `../../runtime`. Work in a
+copy of that checkout so the original stays as your rollback. Count the
+extra directory levels when you point at the candidate. With the two
+checkouts side by side, the three entries change like this.
+
+```diff
+ [dependencies]
+-adze = { path = "../../runtime", default-features = false }
++adze = { path = "../../../adze-candidate/runtime", default-features = false }
+
+ [dev-dependencies]
+-adze = { path = "../../runtime", default-features = false, features = ["ts-compat"] }
++adze = { path = "../../../adze-candidate/runtime", default-features = false, features = ["ts-compat"] }
+
+ [build-dependencies]
+-adze-tool = { path = "../../tool" }
++adze-tool = { path = "../../../adze-candidate/tool" }
+```
+
+The application keeps the old workspace's manifest and lockfile. Entries
+written as `{ workspace = true }` still take their versions from the old
+workspace. The first run without `--locked` rewrites that workspace's
+`Cargo.lock`. Expect both Adze versions there afterwards, because other
+members still use the old sources. Cargo may also move shared dependencies
+to satisfy the candidate. With the preserved example, `serde_json` moved
+from `1.0.149` to `1.0.157`. Check with `cargo tree --locked --depth 1`
+that the application itself lists only the candidate `adze` and `adze-tool`.
+
+A relative `--target-dir` is resolved from the directory where you run
+Cargo. Run from the application directory and the output lands in
+`<application>/target/`, not in the workspace's `target/`.
+
 Keep using the matching output directories when switching revisions.
 To **roll back**, restore the saved manifests, lockfile and prior Adze
 source revision. Repeat the baseline command with `target/adze-before` and
@@ -139,6 +174,13 @@ The same consumer passed on
 and [Windows x86_64 MSVC](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/49643296953/job/152896171652)
 with Rust 1.95.0. Both versions refer to source checkouts. The rollback
 pin for this example is `174f9dfb646cafb8a3df901e0629089c12cc32a5`.
+That result belongs to `a14a0ec4`. To check a later revision, repeat the
+comparison below or follow [the workspace-member steps](#when-the-application-is-a-workspace-member)
+by hand with the two checkouts.
+
+The historical grammar unwraps its numeric conversion, so this example
+says nothing about overflow. The application also ignores its arguments
+and always parses `1 + 2 * 3`.
 
 ### Compare a branch on both native hosts
 

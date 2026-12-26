@@ -41,7 +41,9 @@ The sibling directory does not inherit the checkout's toolchain file.
 With rustup, use `cargo +1.95.0` there, including in the diagnostic example
 below. You can omit `+1.95.0` if Cargo already uses Rust 1.95.0 or newer.
 Keep the checkout in place. The new project still depends on its runtime
-and build tool.
+and build tool. `--output` also accepts an absolute parent directory. The
+generated `Cargo.toml` then records absolute paths to the checkout, so
+regenerate or edit those two paths if you move the checkout.
 
 ### Check the files
 
@@ -107,8 +109,21 @@ Try a token the grammar doesn't accept:
 cargo run --quiet --example parse -- "1 + @"
 ```
 
-The example exits with an error and points to `@`. The generated tests check
-the same span using the typed parser:
+The example exits with status 1 and prints two diagnostics on standard error.
+The first points to `@` at bytes `4..5`. The parser then reaches the end of
+the input still needing a number, so it reports that position too. Fix the
+first diagnostic and the second usually goes away.
+
+```text
+unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
+1 + @
+    ^
+unexpected end of input, expected one of: number at 1:6 (bytes 5..5)
+1 + @
+     ^
+```
+
+The generated tests check the first span using the typed parser:
 
 ```rust
 let source = "1 + @";
