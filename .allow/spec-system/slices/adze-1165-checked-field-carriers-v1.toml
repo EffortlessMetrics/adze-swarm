@@ -1,0 +1,49 @@
+schema_version = "2.0"
+id = "adze.slice.1165.checked-field-carriers.v1"
+generation = 1
+source_issue = "issue:1165"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Use the verified target IDs of direct, transparent, repeat and optional fields in checked document queries. Reject competing claims on a legacy slot. Bind the owner's canonical grants to the compiled schema even when no physical field table is present."
+non_goals = ["No query syntax change, implicit descendant search, second syntax tree, extraction on incomplete documents, raw edge rewrites, compatibility change or support promotion."]
+return_conditions = ["Recheck schema binding, optional and repeated grants, capture order, raw traversal and range controls after changes to projection programs, field validation or query matching."]
+owned_seams = ["runtime/tests/generated_repeat_carrier_entry/checked_queries.rs"]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    "runtime/src/document.rs",
+    "runtime/src/document/field_projection.rs",
+    "runtime/src/generated_schema.rs",
+    "runtime/src/query/compiler.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/src/query/schema_identity.rs",
+    "runtime/tests/field_projection_left_recursion.rs",
+    "runtime/tests/field_projection_multi_alternative.rs",
+    "runtime/tests/generated_repeat_carrier_entry.rs",
+    "docs/reference/query-compatibility.md",
+]
+forbidden_seams = ["runtime/src/pure_parser", "glr-core", "tablegen", "tool", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#typed-field-projection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

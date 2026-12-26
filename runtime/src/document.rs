@@ -246,7 +246,7 @@ impl AdzeDocument {
             pure_language: runtime.pure_language,
         };
         if matches!(runtime.field_schema, DocumentFieldSchema::CompleteIr) {
-            document.bind_complete_ir_projection(runtime.grammar);
+            document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);
         }
         document
     }
@@ -1549,6 +1549,19 @@ impl LanguageMetadata {
         self.field_semantics.get(&owner)?.get(field_name)
     }
 
+    /// Canonical grants for checked queries. A complete IR analysis table
+    /// can supply these without any physical field names or numeric slots.
+    pub(crate) fn query_owner_fields(
+        &self,
+        owner: SymbolId,
+    ) -> impl Iterator<Item = (&str, &FieldSemantics)> {
+        self.field_semantics
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|(name, facts)| (name.as_str(), facts))
+    }
+
     /// Return whether canonical facts are available and how they were obtained.
     pub fn field_schema_availability(&self) -> FieldSchemaAvailability {
         self.field_schema_availability
@@ -2586,7 +2599,7 @@ mod tests {
         let mut table = ParseTable::default();
         table.symbol_metadata = vec![
             symbol_metadata("ERROR", SymbolId(0), true),
-            symbol_metadata("a", SymbolId(1), false),
+            symbol_metadata("a", SymbolId(1), true),
             symbol_metadata("b", SymbolId(2), false),
             symbol_metadata("doc", SymbolId(10), true),
             symbol_metadata("repeat_helper", helper, true),
@@ -2615,6 +2628,26 @@ mod tests {
             1,
             vec![node(helper, 0, 1, vec![node(SymbolId(1), 0, 1, vec![])])],
         );
+        #[cfg(feature = "query")]
+        for errors in [0, 1] {
+            use crate::query::compile_query_for_document;
+            let doc = AdzeDocument::from_parse_result(
+                source,
+                root.clone(),
+                errors,
+                "nested-repeat",
+                &grammar,
+                &table,
+            );
+            assert_eq!(doc.outcome() == ParseOutcome::Complete, errors == 0);
+            for pattern in ["(doc xs: (a @v)*)", "(doc xs: (a @v)?)"] {
+                let query = compile_query_for_document(pattern, &doc).unwrap();
+                assert!(
+                    query.matches_document(&doc).unwrap().is_empty(),
+                    "{errors}: {pattern}"
+                );
+            }
+        }
         let document =
             AdzeDocument::from_parse_result(source, root, 0, "nested-repeat", &grammar, &table);
         let owner = (0..document.tree().node_count())
