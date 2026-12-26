@@ -6,6 +6,11 @@ export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 features=pure-rust,glr,runtime-e2e,serialization,ts-compat,query,with-grammars
 
+# The standalone consumer resolves ts-compat against its own lockfile.
+# Check the same graph as the package-wide fetch, limited to this host.
+echo "Checking locked example dependencies for selected-tree compatibility"
+cargo fetch --locked --manifest-path example/Cargo.toml --target host-tuple
+
 selected_tree_target() {
     local suite="$1" target="$2"
     python3 scripts/run-required-test.py --required-suite "$suite" \
