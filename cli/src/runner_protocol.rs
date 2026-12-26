@@ -49,6 +49,12 @@ pub(crate) fn unframe(bytes: &mut Vec<u8>, requested_operation: &str) -> Result<
         .context("missing complete private header within 4096 bytes including LF")?;
     let header_text =
         std::str::from_utf8(&bytes[..header_end]).context("private runner header is not UTF-8")?;
+    // Serde can also decode a struct from a positional array. The wire
+    // contract requires named fields even when their values happen to fit.
+    ensure!(
+        header_text.trim_start().starts_with('{'),
+        "private runner header is not one complete typed JSON object"
+    );
     let header: Header = serde_json::from_str(header_text)
         .context("private runner header is not one complete typed JSON object")?;
     ensure!(
